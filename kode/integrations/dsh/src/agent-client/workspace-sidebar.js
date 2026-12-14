@@ -982,15 +982,34 @@
       ...decorated.foldedChildren.map(row => ({ parent: row.parent_session_id, child: row.id })),
       ...(ownsNativeCatalog ? linkedSessions.filter(link => !link.archived) : []),
     ]
-    const waitingForTree = !firstPaint && props.wide !== false
-    return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
-      waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
-      h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
+    const wide = props.wide !== false
+    const workspacesHidden = useSidebarWorkspacesHidden()
+    const sectionScroller = typeof props.useSectionScroller === 'function' ? props.useSectionScroller() : null
+    const openPartnerSession = id => (typeof openBotChat === 'function' ? openBotChat(id) : open(id))
+    const waitingForTree = !workspacesHidden && !firstPaint && wide
+    return h('div', {
+      className: 'kode-unified-workspaces',
+      'aria-busy': busy || waitingForTree,
+      'data-kode-tree-pending': waitingForTree || undefined,
+      'data-workspaces-hidden': workspacesHidden ? 'true' : undefined,
+      'data-sidebar-rail': wide ? undefined : 'true',
+      ref: treeRoot,
+    },
+      typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
+        wide,
+        openSession: openPartnerSession,
+        expandSidebar: props.expandSidebar,
+        workspacesHidden,
+        bindScrollerRef: wide && workspacesHidden ? sectionScroller?.bindScrollerRef : undefined,
+      }),
+      !workspacesHidden && waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
+      !workspacesHidden && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks, foldedChildParents }),
-      h('style', null, remoteCss + savedCss + foldedCss),
+      !workspacesHidden && h(WorkspaceHeaderHideControl, { root: treeRoot, wide, onHide: () => setSidebarWorkspacesHidden(true) }),
+      !workspacesHidden && h('style', null, remoteCss + savedCss + foldedCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
-      h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
+      !workspacesHidden && h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })
@@ -1012,6 +1031,13 @@
         },
         unarchiveSession: id => { unarchivedIds.current.add(id); return merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id) },
       }),
+      workspacesHidden && wide && h('div', { className: 'kode-ws-hidden-bar', 'data-kode-workspaces-hidden-bar': '' },
+        h('span', { className: 'kode-ws-hidden-label' }, kodeT('工作区已隐藏')),
+        h('button', {
+          type: 'button',
+          className: 'kode-ws-restore-btn',
+          onClick: () => setSidebarWorkspacesHidden(false),
+        }, kodeT('恢复显示'))),
       h(Modal, { open: Boolean(resumeTarget), title: '恢复原生会话', closeLabel: '关闭', onClose: closeResume },
         resumeTarget?.choices?.length > 1 && h('label', { className: 'kode-field' }, 'Agent', h('select', { value: resumeTarget.profile.id, disabled: busy, onChange: event => {
           const profile = resumeTarget.choices.find(row => row.id === event.target.value)
@@ -1031,6 +1057,51 @@
         (nativePage.next || nativePage.error) && h(Button, { variant: 'outline', disabled: busy || nativePage.loading, onClick: () => void loadNativePage(resumeTarget, nativePage.next) }, nativePage.error ? '重试读取' : '加载更多会话'),
         h(Failure, { text: error })),
     )
+  }
+  function WorkspaceHeaderHideControl({ root, wide, onHide }) {
+    const [target, setTarget] = useState(null)
+    useEffect(() => {
+      if (!wide) { setTarget(null); return }
+      const scope = root?.current
+      if (!scope || typeof scope.querySelector !== 'function') { setTarget(null); return }
+      let frame, disposed = false
+      const locate = () => {
+        frame = undefined
+        if (disposed) return
+        const next = scope.querySelector('[data-sidebar-workspace-header] [class*="headerActions"]')
+          ?? scope.querySelector('[data-sidebar-workspace-header]')
+        setTarget(previous => previous === next ? previous : next)
+      }
+      locate()
+      if (typeof MutationObserver === 'undefined') return () => { disposed = true }
+      const observer = new MutationObserver(records => {
+        if (records.every(record => record.target?.closest?.('.kode-ws-hide-btn'))) return
+        if (frame === undefined) frame = requestAnimationFrame(locate)
+      })
+      observer.observe(scope, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sidebar-workspace-header'] })
+      return () => {
+        disposed = true
+        observer.disconnect()
+        if (frame !== undefined) cancelAnimationFrame(frame)
+      }
+    }, [root, wide])
+    if (!wide || !target) return null
+    const label = kodeT('隐藏工作区')
+    const button = h('button', {
+      type: 'button',
+      className: 'kode-ws-hide-btn',
+      title: label,
+      'aria-label': label,
+      onClick: event => { event.stopPropagation(); onHide?.() },
+    }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+      h('path', { d: 'M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49' }),
+      h('path', { d: 'M14.084 14.158a3 3 0 0 1-4.242-4.242' }),
+      h('path', { d: 'M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143' }),
+      h('path', { d: 'm2 2 20 20' })))
+    const content = typeof Tooltip === 'function'
+      ? h(Tooltip, { label, side: 'bottom', delayMs: 500, portal: true }, button)
+      : button
+    return createPortal(content, target, 'kode-ws-hide')
   }
   function WorkspaceArrival({ uiWorkspace, workspaces, sessions, layout }) {
     const workspacePhase = useSyncExternalStore(React.useCallback(fn => workspaces.list.subscribe(fn), [workspaces]), () => workspaces.list.getSnapshot().phase)
