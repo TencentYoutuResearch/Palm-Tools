@@ -1,4 +1,5 @@
 //! Read-only subscription quota probes. Never expose raw provider responses.
+use kode_core::config::Config;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -227,6 +228,27 @@ fn executable(name: &str) -> Option<PathBuf> {
         .map(|p| p.join(name))
         .find(|p| p.is_file())
 }
+fn backend_executable(
+    config: &Config,
+    backend: &str,
+    default: &str,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    config
+        .backends
+        .get(backend)
+        .map(|b| b.command.as_str())
+        .filter(|cmd| !cmd.is_empty() && *cmd != default)
+        .and_then(|cmd| {
+            let path = Path::new(cmd);
+            if path.is_absolute() {
+                path.is_file().then(|| path.to_path_buf())
+            } else {
+                lookup(cmd)
+            }
+        })
+        .or_else(|| lookup(default))
+}
 fn command(path: PathBuf) -> Command {
     let mut c = Command::new(path);
     c.kill_on_drop(true).stderr(std::process::Stdio::null());
@@ -387,10 +409,33 @@ async fn agy_probe(path: PathBuf) -> Option<BackendQuota> {
     }
     agy_parse(&serde_json::from_slice(&out.stdout).ok()?)
 }
+fn copilot_probe_path(
+    config: &Config,
+    home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    // gh can report account quotas even without a local Copilot installation.
+    let gh = lookup("gh")?;
+    if backend_executable(config, "copilot", "copilot", lookup).is_some() {
+        return Some(gh);
+    }
+    let data = xdg_data_home
+        .filter(|p| p.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|h| h.join(".local/share")))?;
+    data.join("gh/extensions/gh-copilot").is_dir().then_some(gh)
+}
 fn copilot_parse(v: &Value) -> Option<BackendQuota> {
     let mut q = quota("copilot", "cli");
     q.plan = string(&v["copilot_plan"]);
     for (id, data) in v["quota_snapshots"].as_object().into_iter().flatten() {
+        let limit = data["entitlement"].as_u64();
+        if data["has_quota"].as_bool() == Some(false)
+            || (limit == Some(0) && data["unlimited"].as_bool() != Some(true))
+        {
+            continue;
+        }
         let Some(remaining) = data["percent_remaining"].as_f64() else {
             continue;
         };
@@ -402,7 +447,7 @@ fn copilot_parse(v: &Value) -> Option<BackendQuota> {
             None,
             reset(data.get("reset_date").unwrap_or(&v["quota_reset_date"])),
         );
-        w.limit = data["entitlement"].as_u64();
+        w.limit = limit;
         w.used = data["used"].as_u64().or_else(|| {
             w.limit
                 .zip(data["remaining"].as_u64())
@@ -684,20 +729,11 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
             });
         }
     }
+    let config = Config::load();
     if let Some(path) = std::env::var_os("ANTIGRAVITY_CLI_PATH")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
-        .or_else(|| {
-            let config = kode_core::config::Config::load();
-            let path = &config.backends.get("antigravity")?.command;
-            let p = PathBuf::from(path);
-            if p.is_absolute() && p.is_file() {
-                Some(p)
-            } else {
-                executable(path)
-            }
-        })
-        .or_else(|| executable("agy"))
+        .or_else(|| backend_executable(&config, "antigravity", "agy", executable))
     {
         jobs.spawn(async move {
             (
@@ -709,7 +745,21 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
             )
         });
     }
-    if let Some(path) = executable("gh").filter(|_| !backoff.contains_key("copilot")) {
+    let copilot_gh = copilot_probe_path(
+        &config,
+        dirs::home_dir().as_deref(),
+        std::env::var_os("XDG_DATA_HOME").as_deref().map(Path::new),
+        executable,
+    );
+    let mut backends: Vec<BackendQuota> = cache
+        .as_ref()
+        .into_iter()
+        .flat_map(|c| c.snapshot.backends.iter())
+        .filter(|q| backoff.contains_key(&q.backend))
+        .filter(|q| q.backend != "copilot" || copilot_gh.is_some())
+        .cloned()
+        .collect();
+    if let Some(path) = copilot_gh.filter(|_| !backoff.contains_key("copilot")) {
         jobs.spawn(async move {
             (
                 "copilot",
@@ -720,13 +770,6 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
             )
         });
     }
-    let mut backends: Vec<BackendQuota> = cache
-        .as_ref()
-        .into_iter()
-        .flat_map(|c| c.snapshot.backends.iter())
-        .filter(|q| backoff.contains_key(&q.backend))
-        .cloned()
-        .collect();
     while let Some(Ok((key, result))) = jobs.join_next().await {
         if let Some(mut q) = result {
             if q.status == "rate_limited" {
@@ -856,6 +899,75 @@ mod tests {
             .unwrap();
             assert_eq!(q.plan.as_deref(), Some("AI Ultra"), "{field}");
         }
+    }
+    #[test]
+    fn copilot_probe_requires_more_than_gh_and_leftover_config() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        std::fs::create_dir(home.join(".copilot")).unwrap();
+        std::fs::write(home.join(".copilot/config.json"), "{}").unwrap();
+        let gh_only = |name: &str| (name == "gh").then(|| home.join("gh"));
+        let config = Config::default();
+        assert_eq!(copilot_probe_path(&config, Some(home), None, gh_only), None);
+
+        let xdg = home.join("xdg");
+        for root in [xdg.clone(), home.join(".local/share")] {
+            std::fs::create_dir_all(root.join("gh/extensions/gh-copilot")).unwrap();
+            let data = (root == xdg).then_some(xdg.as_path());
+            assert_eq!(
+                copilot_probe_path(&config, Some(home), data, gh_only),
+                Some(home.join("gh"))
+            );
+            assert_eq!(
+                copilot_probe_path(&config, Some(home), data, |_| None),
+                None
+            );
+        }
+    }
+    #[test]
+    fn copilot_probe_uses_gh_for_default_and_custom_cli() {
+        let mut config = Config::default();
+        let probe = |config: &Config, installed: &[&str]| {
+            copilot_probe_path(config, None, None, |name| {
+                installed.contains(&name).then(|| PathBuf::from(name))
+            })
+        };
+        let gh = Some(PathBuf::from("gh"));
+        assert_eq!(probe(&config, &["gh", "copilot"]), gh);
+        assert_eq!(probe(&config, &["copilot"]), None);
+        config.backends.get_mut("copilot").unwrap().command = "my-copilot".into();
+        assert_eq!(probe(&config, &["gh", "my-copilot"]), gh);
+        assert_eq!(probe(&config, &["gh", "copilot"]), gh);
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        config.backends.get_mut("copilot").unwrap().command = file.path().to_str().unwrap().into();
+        assert_eq!(probe(&config, &["gh"]), gh);
+        file.close().unwrap();
+        assert_eq!(probe(&config, &["gh"]), None);
+    }
+    #[test]
+    fn copilot_skips_unavailable_quota_but_keeps_exhausted_and_unlimited_windows() {
+        let mut response = json!({
+            "copilot_plan": "free_limited_copilot",
+            "quota_snapshots": {
+                "premium_interactions": {
+                    "has_quota": false, "entitlement": 0, "used": 0, "percent_remaining": 0
+                },
+                "disabled": {"has_quota": false, "entitlement": 10, "percent_remaining": 0},
+                "empty": {"entitlement": 0, "percent_remaining": 0}
+            }
+        });
+        assert!(copilot_parse(&response).is_none());
+        response["quota_snapshots"]["chat"] =
+            json!({"entitlement": 50, "remaining": 0, "percent_remaining": 0});
+        response["quota_snapshots"]["completions"] =
+            json!({"unlimited": true, "entitlement": 0, "percent_remaining": 100});
+        let q = copilot_parse(&response).unwrap();
+        assert_eq!(q.windows.len(), 2);
+        let chat = q.windows.iter().find(|w| w.id == "chat").unwrap();
+        assert_eq!(chat.remaining_percent, 0.);
+        assert_eq!(chat.used, Some(50));
+        assert!(q.windows.iter().any(|w| w.id == "completions"));
     }
     #[test]
     fn other_provider_shapes() {
