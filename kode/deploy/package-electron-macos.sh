@@ -54,11 +54,7 @@ fi
 # zip retains a complete signed .app and resource forks; DMG provides the
 # standard drag-to-Applications installation experience.
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/$NAME.app.zip"
-staging="$(mktemp -d)"
-trap 'rmdir "$staging/Applications" 2>/dev/null || true; if [[ -L "$staging/Applications" ]]; then unlink "$staging/Applications"; fi; if [[ -d "$staging/Kode.app" ]]; then /bin/rm -R "$staging/Kode.app"; fi; rmdir "$staging"' EXIT
-ditto "$APP" "$staging/Kode.app"
-ln -s /Applications "$staging/Applications"
-hdiutil create -ov -format UDZO -volname Kode -srcfolder "$staging" "$OUT/$NAME.dmg"
+bash deploy/electron-dmg.sh build "$APP" "$OUT/$NAME.dmg"
 if [[ -n "${KODE_ELECTRON_SIGN_IDENTITY:-}" ]]; then
   codesign --force --sign "$KODE_ELECTRON_SIGN_IDENTITY" --timestamp "$OUT/$NAME.dmg"
   codesign --verify --strict "$OUT/$NAME.dmg"
