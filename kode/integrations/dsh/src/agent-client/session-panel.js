@@ -5,6 +5,80 @@
   const childStatusLabel = child => childStatusLabels[child.status] ?? childStatusLabels.unknown
   const childStateDot = child => h(StateDot, { state: childDotStates[child.status] ?? 'idle', size: 14 })
   const deliveryStatusLabels = { queued: '已入队', received: '已到达目标节点', delivering: '正在投递', accepted: '已交给目标会话', uncertain: '投递结果待确认', rejected: '已拒绝', expired: '已过期' }
+  // ── Profile-card child rows: the Agent's own avatar leads, exactly one tag trails ──
+  const panelKindLabels = { watch: '关注', subtask: '子任务', side: '会话', helper: '子会话', main: '主对话' }
+  const panelStateLabels = { running: '运行中', awaiting: '等待确认', failed: '执行报错', done: '已完成', idle: '空闲' }
+  const panelAvatarStates = { running: 'running', busy: 'running', starting: 'running', working: 'running', in_progress: 'running', awaiting: 'awaiting', waiting: 'awaiting', needs_user: 'awaiting', done: 'done', completed: 'done', failed: 'failed', error: 'failed', idle: 'idle', planned: 'idle', cancelled: 'idle' }
+  // Only these types have a packaged icon; anything else wears a two-letter monogram instead of a 404.
+  const panelAgentIcons = new Set(['codex', 'claude', 'codebuddy', 'cursor', 'antigravity', 'dsh', 'kode'])
+  const panelAgentNames = { codex: 'Codex', claude: 'Claude Code', codebuddy: 'CodeBuddy', cursor: 'Cursor', antigravity: 'Antigravity', dsh: 'DeepSeek Harness', kode: 'Kode' }
+  const panelAgentTokens = [[/codex/i, 'codex'], [/claude/i, 'claude'], [/code\s*buddy/i, 'codebuddy'], [/cursor/i, 'cursor'], [/antigravity/i, 'antigravity'], [/deepseek|\bdsh\b/i, 'dsh'], [/\bkode\b/i, 'kode']]
+  /** A pending prompt outranks running, which outranks whatever status the row reports. */
+  function panelAvatarState(status, { pending, running, unread } = {}) {
+    if (pending) return 'awaiting'
+    if (running === true) return 'running'
+    const reported = panelAvatarStates[status]
+    if (reported === 'failed') return 'failed'
+    if (unread) return 'done'
+    return reported ?? 'idle'
+  }
+  function panelAgentTypeFromName(name) { return panelAgentTokens.find(([pattern]) => pattern.test(String(name ?? '')))?.[1] }
+  function panelRosterAgentType(agents, row) {
+    const key = row?.agent_id ?? row?.agent
+    return (agents ?? []).find(entry => entry && (entry.profile_id === key || entry.backend_key === key || entry.name === key))?.type
+  }
+  function panelMonogram(name) {
+    const letters = [...String(name ?? '').replace(/[\s._\-/]+/g, '')].slice(0, 2).join('')
+    return letters.toUpperCase()
+  }
+  /** Server row first, then this Host's directory, then the roster, then the name; unknown Agents get a monogram. */
+  function panelAgentProfile(row, { directoryRow, agents } = {}) {
+    const name = row?.agent ?? directoryRow?.agent?.name ?? null
+    const type = row?.agent_type ?? directoryRow?.agent?.type ?? panelRosterAgentType(agents, row) ?? panelAgentTypeFromName(name)
+    if (type && panelAgentIcons.has(type)) return { type, name: panelAgentNames[type] ?? name ?? type, profile: { ...(directoryRow?.agent?.avatar ? { avatar: directoryRow.agent.avatar } : {}), type } }
+    const monogram = panelMonogram(name)
+    return { type: null, name: name ?? 'Agent', profile: monogram ? { type: 'custom', monogram } : { type: 'custom' } }
+  }
+  /** The full model id stays in the tooltip; the row shows only what tells two models apart. */
+  function shortModelLabel(raw) {
+    if (!raw) return ''
+    return String(raw).split('[')[0].trim()
+      .replace(/^claude-(opus|sonnet|haiku)-(\d+)[.-](\d+)(?:-\d{6,8})?$/i, '$1-$2.$3')
+      .replace(/^claude-(\d+\.\d+)-(opus|sonnet|haiku)$/i, '$2-$1')
+      .replace(/^gemini-(\d+\.\d+-(?:pro|flash))(?:-[a-z0-9-]+)?$/i, 'gemini-$1')
+      .replace(/^deepseek-reasoner$/i, 'deepseek-r1')
+      .replace(/-\d{8}$/, '')
+  }
+  function panelRelativeTime(value, now = Date.now()) {
+    const time = typeof value === 'number' ? value : Date.parse(value ?? '')
+    if (!Number.isFinite(time) || time <= 0) return ''
+    const minutes = Math.floor((now - time) / 60000)
+    if (minutes < 1) return '刚刚'
+    if (minutes < 60) return `${minutes} 分钟前`
+    const hours = Math.floor(minutes / 60)
+    return hours < 24 ? `${hours} 小时前` : `${Math.floor(hours / 24)} 天前`
+  }
+  /** One tag, never two: an exception replaces the model, so the title keeps the width the Agent tag used to take. */
+  function panelDetailTag(state, model, kind) {
+    if (state === 'awaiting') return h(SettingsTag, { tone: 'warning' }, '待确认')
+    if (state === 'failed') return h(SettingsTag, { tone: 'error' }, '报错')
+    const short = shortModelLabel(model)
+    return h(SettingsTag, { tone: short ? 'version' : 'kind' }, short || kind)
+  }
+  /** One profile-card row, shared by 子任务与会话 and 子会话. */
+  function PanelAgentRow({ row, title, kind, onOpen, trailing, remove }) {
+    const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
+    const directoryRow = directory.hosts.flatMap(host => host.sessions ?? []).find(item => item.id === row.id)
+    const status = statuses.get(row.id)
+    const state = panelAvatarState(row.status, { pending: status?.pendingInteraction, running: status?.running ?? directoryRow?.running, unread: status?.completionUnread })
+    const agent = panelAgentProfile(row, { directoryRow, agents: roster?.agents })
+    const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at)
+    return h(SessionPanelRow, { compact: true, onClick: onOpen, remove,
+      icon: h(AgentAvatar, { profile: agent.profile, size: 18, status: state, compact: true }),
+      hint: kind, label: title, detail: panelDetailTag(state, model, kind), detailTitle: '',
+      preview: [title, [agent.name, model].filter(Boolean).join(' · '), [kind, panelStateLabels[state], relative].filter(Boolean).join(' · ')],
+      actionLabel: kodeT('打开{kind}「{name}」', { kind, name: title }), trailing })
+  }
   function useSlotEntry(slots, seat, id) {
     const subscribe = useCallback(listener => slots.subscribe(seat, listener), [slots, seat])
     return useSyncExternalStore(subscribe, () => slots.entries(seat).some(entry => entry.options.id === id))
@@ -425,10 +499,8 @@
     const unread = new Set(botUnreadSessionIds(bot, statuses))
     const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
     return h(PanelList, { key: cardKey(sessionId), rows: others, renderFactorySlot, visibleLimit: 5, renderRow: row => {
-      const kind = row.kind === 'watch' ? '关注' : row.kind === 'subtask' ? '子任务' : '会话'
-      return h(SessionPanelRow, { key: row.id, compact: true, onClick: () => open(row.id),
-        icon: h(row.kind === 'watch' ? IconClockOutlineRegular : row.kind === 'subtask' ? IconBranchOutlineRegular : IconMailReadOutlineRegular, { size: 16 }),
-        hint: kind, label: row.title, detail: kind, actionLabel: kodeT('打开{kind}「{name}」', { kind, name: row.title }),
+      const kind = panelKindLabels[row.kind] ?? '会话'
+      return h(PanelAgentRow, { key: row.id, row, title: row.title, kind, onOpen: () => open(row.id),
         trailing: h(React.Fragment, null,
           h(PendingBadge, { kind: statuses.get(row.id)?.pendingInteraction?.kind }),
           unread.has(row.id) && h('span', { className: 'kode-bot-session-unread', title: '有新回复' }),
