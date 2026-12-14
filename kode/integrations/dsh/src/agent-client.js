@@ -15,6 +15,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const markdownLabels = { code: { get copyLabel() { return kodeT('复制') }, get copiedLabel() { return kodeT('已复制') }, toolbarLabels: markdownToolbarLabels }, get footnotes() { return kodeT('脚注') } }
   // @include agent-directory.js
   // @include composer.js
+  /* @localMarkdownFileLinks */
+  // @include html-external-open.js
   // @include media-references.js
   // @include composer-arrow-guard.js
   // @include session-appearance.js
@@ -55,10 +57,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     installKodeLocale(ctx)
     composerArrowGuard.install(ctx)
+    installCmdClickTracker(ctx)
     ctx.provide('kodeActivity', globalActivity)
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
     ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({ name: 'conversation.input.overlay', id: 'kode-conversation-background', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, ConversationBackground))
     ctx.inject(['kodeTransport'], scope => {
@@ -164,7 +168,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       () => props => h(NativeMediaReference, { ...props, kind: 'directory' }))
     wrapSlot(ctx, 'conversation.user.text.node', entry => entry.options.key === 'file', native => props => {
       const kind = attachmentKind(props.node.data.path)
-      return kind === 'file' ? h(native, props) : h(NativeMediaReference, { ...props, kind })
+      return kind === 'file' ? h(NativeFileReference, { ...props, native }) : h(NativeMediaReference, { ...props, kind })
     })
     wrapSlot(ctx, 'shell.leading', entry => typeof entry.component === 'function', native => props => {
       const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)

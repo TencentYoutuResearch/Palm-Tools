@@ -13,6 +13,18 @@
     })
   }
 
+  function NativeFileReference({ native, ...props }) {
+    const { openFile, resolveFilePath, sessionId } = props
+    const wrappedOpenFile = useCallback(path => {
+      const host = transport?.current ?? 'local'
+      const resolved = resolveFilePath?.(path) ?? workspaceReferencePath(mediaSessionDirectory(sessionId), path)
+      if (typeof maybeOpenLocalHtmlExternally === 'function'
+        && maybeOpenLocalHtmlExternally({ path: resolved, sessionId, host, kind: 'file' })) return
+      return openFile?.(path)
+    }, [openFile, resolveFilePath, sessionId])
+    return h(native, { ...props, openFile: openFile ? wrappedOpenFile : openFile })
+  }
+
   function workspaceReferencePath(cwd, path) {
     if (!cwd || /^(?:~[\\/]|[\\/]|[A-Za-z]:[\\/])/.test(path)) return path
     return cwd.replace(/[\\/]+$/, '') + '/' + path.replace(/^(?:\.[\\/])+/, '')
@@ -175,14 +187,21 @@
   }
 
   function RemoteMediaMarkdown({ text, streaming = false, file, preview, addReference }) {
+    const delegate = typeof useMarkdownDelegate === 'function' ? useMarkdownDelegate() : undefined
+    const normalizedText = useMemo(() => typeof text === 'string' && typeof localMarkdownFileLinks === 'function'
+      ? localMarkdownFileLinks(text) : text, [text])
     const texts = useMemo(() => [text], [text])
     const resolveFilePath = useCallback(path => path, [])
     const refs = useMediaReferences({ texts, host: file.host, sessionId: file.sessionId, device: file.node, resolveFilePath, streaming })
     const fileMentions = useMemo(() => refs && { resolve(value) {
       const child = refs.get(normalizeMediaReference(value))
       if (!child) return undefined
-      const open = () => preview(child)
-      return { label: value, title: child.path, open, contextMenuProps: remoteMediaTrigger(child, open, addReference) }
+      const openPreview = () => preview(child)
+      const open = () => {
+        if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(child)) return
+        openPreview()
+      }
+      return { label: value, title: child.path, open, contextMenuProps: remoteMediaTrigger(child, openPreview, addReference) }
     } }, [refs, preview, addReference])
     const fileImages = {
       resolve(path) {
@@ -200,13 +219,24 @@
       },
     }
     return h(MarkdownDelegateProvider, {
-      openFile: path => { const child = refs?.get(normalizeMediaReference(path)); if (child) preview(child) },
+      ...delegate,
+      openFile: (path, options) => {
+        const child = refs?.get(normalizeMediaReference(path))
+        if (child) {
+          if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(child)) return
+          return preview(child)
+        }
+        const htmlPath = typeof normalizeLocalHtmlPath === 'function' ? normalizeLocalHtmlPath(path) : null
+        if (htmlPath && typeof maybeOpenLocalHtmlExternally === 'function'
+          && maybeOpenLocalHtmlExternally({ ...file, path: htmlPath })) return
+        return delegate?.openFile?.(path, options)
+      },
       getTriggerProps: ({ path }) => {
         const child = refs?.get(normalizeMediaReference(path))
         return child ? remoteMediaTrigger(child, () => preview(child), addReference) : undefined
       },
       fileImages,
-    }, h(MarkdownText, { text, streaming, labels: markdownLabels, fileMentions: fileMentions ?? undefined }))
+    }, h(MarkdownText, { text: normalizedText, streaming, labels: markdownLabels, fileMentions: fileMentions ?? undefined }))
   }
 
   function remoteMediaTrigger(file, open, addReference) {
@@ -263,16 +293,25 @@
         const existing = existingMentions?.resolve(value)
         const file = probed?.get(normalizeMediaReference(value))
         if (existing && !file && !probed?.restricted) {
+          const targetFile = { host, sessionId, kind: 'file', path: resolvePath(existing.title || value) }
+          const open = () => {
+            if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(targetFile)) return
+            return existing.open?.()
+          }
           const contextMenuProps = existing.contextMenuProps
           const fallback = contextMenuProps?.onContextMenu ? contextMenuProps : {
             ...contextMenuProps,
-            ...remoteMediaTrigger({ host, sessionId, kind: 'file', path: resolvePath(existing.title || value) }, existing.open),
+            ...remoteMediaTrigger(targetFile, existing.open),
           }
-          return { ...existing, contextMenuProps: { ...fallback, 'data-kode-kind': 'file' } }
+          return { ...existing, open, contextMenuProps: { ...fallback, 'data-kode-kind': 'file' } }
         }
         if (!file) return undefined
         return { label: existing?.label ?? value, title: file.path,
-          open: () => openConversationPreview(file), contextMenuProps: trigger(file) }
+          open: () => {
+            if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file)) return
+            openConversationPreview(file)
+          },
+          contextMenuProps: trigger(file) }
       } }
     }
 
@@ -293,7 +332,13 @@
       ...delegate,
       openFile: (path, options) => {
         const file = probed?.get(normalizeMediaReference(path))
-        if (file) return openConversationPreview(file)
+        if (file) {
+          if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file)) return
+          return openConversationPreview(file)
+        }
+        const htmlPath = typeof normalizeLocalHtmlPath === 'function' ? normalizeLocalHtmlPath(path) : null
+        if (htmlPath && typeof maybeOpenLocalHtmlExternally === 'function'
+          && maybeOpenLocalHtmlExternally({ path: resolvePath(htmlPath), host, sessionId })) return
         return (delegate.openFile ?? openFile)?.(path, options)
       },
       getTriggerProps: target => {
