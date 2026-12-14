@@ -13,26 +13,33 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1985 / 1985 | 100.0% |
-| en | English | 1985 / 1985 | 100.0% |
-| ja | 日本語 | 1916 / 1985 | 96.5% |
-| es | Español | 1908 / 1985 | 96.1% |
-| fr | Français | 1908 / 1985 | 96.1% |
-| de | Deutsch | 1908 / 1985 | 96.1% |
-| ru | Русский | 1908 / 1985 | 96.1% |
-| pt | Português (Brasil) | 1908 / 1985 | 96.1% |
+| zh | 中文 | 1992 / 1992 | 100.0% |
+| en | English | 1992 / 1992 | 100.0% |
+| ja | 日本語 | 1923 / 1992 | 96.5% |
+| es | Español | 1915 / 1992 | 96.1% |
+| fr | Français | 1915 / 1992 | 96.1% |
+| de | Deutsch | 1915 / 1992 | 96.1% |
+| ru | Русский | 1915 / 1992 | 96.1% |
+| pt | Português (Brasil) | 1915 / 1992 | 96.1% |
 
-源文案 1985 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1992 条；Client 源码中尚未收录的中文文案 222 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 添加路径 | Add path | パスを追加 | Añadir ruta | Ajouter le chemin | Pfad hinzufügen | Добавить путь | Adicionar caminho |
+| 输入路径 | Enter path | パスを入力 | Introducir ruta | Saisir un chemin | Pfad eingeben | Ввести путь | Digitar caminho |
 | 手动输入路径 | Enter a path manually | パスを手入力 | Introducir ruta manualmente | Saisir un chemin manuellement | Pfad manuell eingeben | Ввести путь вручную | Digitar caminho manualmente |
 | 请输入工作区路径 | Enter a workspace path | ワークスペースのパスを入力してください | Introduce la ruta del espacio de trabajo | Saisissez le chemin de l’espace de travail | Gib einen Arbeitsbereichspfad ein | Введите путь к рабочему пространству | Digite o caminho do espaço de trabalho |
 | 此工作区已关联 | This workspace is already linked | このワークスペースは関連付け済みです | Este espacio de trabajo ya está vinculado | Cet espace de travail est déjà associé | Dieser Arbeitsbereich ist bereits verknüpft | Это рабочее пространство уже привязано | Este espaço de trabalho já está vinculado |
 | 无法打开该文件夹，请检查路径和访问权限。 | Could not open this folder. Check the path and access permissions. | フォルダーを開けません。パスとアクセス権限を確認してください。 | No se pudo abrir la carpeta. Comprueba la ruta y los permisos. | Impossible d’ouvrir ce dossier. Vérifiez le chemin et les droits d’accès. | Der Ordner konnte nicht geöffnet werden. Prüfe den Pfad und die Zugriffsrechte. | Не удалось открыть папку. Проверьте путь и права доступа. | Não foi possível abrir a pasta. Verifique o caminho e as permissões de acesso. |
+| 工作区排序 | Workspace sorting | ワークスペースの並び順 | Orden de espacios de trabajo | Tri des espaces de travail | Arbeitsbereiche sortieren | Сортировка рабочих областей | Ordenação dos espaços de trabalho |
+| 按名称 | By name | 名前順 | Por nombre | Par nom | Nach Name | По имени | Por nome |
+| 最近活跃 | Recently active | 最近のアクティビティ順 | Actividad reciente | Activité récente | Zuletzt aktiv | Недавняя активность | Atividade recente |
+| 已关联 ({n}) | Associated ({n}) | 関連付け済み ({n}) | Asociados ({n}) | Associés ({n}) | Verknüpft ({n}) | Связанные ({n}) | Associados ({n}) |
+| 可添加项目 ({n}) | Available projects ({n}) | 追加できるプロジェクト ({n}) | Proyectos disponibles ({n}) | Projets disponibles ({n}) | Verfügbare Projekte ({n}) | Доступные проекты ({n}) | Projetos disponíveis ({n}) |
+| 目录不存在 | Directory missing | ディレクトリが存在しません | Carpeta inexistente | Dossier introuvable | Ordner fehlt | Папка не существует | Pasta inexistente |
 | 按名称或路径筛选工作区 | Filter workspaces by name or path | 名前またはパスで絞り込む | Filtrar por nombre o ruta | Filtrer par nom ou chemin | Nach Name oder Pfad filtern | Фильтр по имени или пути | Filtrar por nome ou caminho |
 | 清除 | Clear | クリア | Borrar | Effacer | Leeren | Очистить | Limpar |
 | 已选 {n}/{limit} | Selected {n}/{limit} | {n}/{limit} 件選択済み | {n}/{limit} seleccionados | {n}/{limit} sélectionnés | {n}/{limit} ausgewählt | Выбрано {n}/{limit} | {n}/{limit} selecionados |

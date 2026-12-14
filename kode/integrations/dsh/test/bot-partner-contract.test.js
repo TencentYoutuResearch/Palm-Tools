@@ -223,7 +223,7 @@ test('Bug-Bot Dialog & Layout: left-text alignment, sidebar header actions, flus
   assert.match(source, /\.kode-field-select\{[^}]*text-align:left/)
   assert.match(source, /\.kode-field-select>span\{min-width:0;text-align:left;/)
   assert.match(source, /\.kode-agent-editor \.kode-field>span,\.kode-bot-quick-create \.kode-field>span,\.kode-bot-start \.kode-field>span\{display:block;min-width:0;text-align:left\}/)
-  assert.match(source, /\.kode-bot-workspaces-field,\.kode-bot-workspaces-title>strong,\.kode-bot-workspace-text,\.kode-bot-workspace-text>strong,\.kode-bot-workspace-text>span,\.kode-bot-workspaces-note,\.kode-bot-workspaces-manual>summary\{text-align:left\}/)
+  assert.match(source, /\.kode-bot-workspaces-field,\.kode-bot-workspaces-title>strong,\.kode-bot-workspace-text,\.kode-bot-workspace-text>strong,\.kode-bot-workspace-text>span,\.kode-bot-workspaces-note\{text-align:left\}/)
   assert.match(source, /className: 'kode-bot-routine-picks'/)
   assert.match(source, /\.kode-bot-nameplate-body\{display:flex;flex-direction:column;gap:8px;padding:46px 18px 14px\}/, 'the nameplate body lines up with the 2px-offset avatar')
   assert.match(source, /\.kode-internal-body\{padding:12px 16px 16px 38px;/)

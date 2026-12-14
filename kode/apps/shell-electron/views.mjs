@@ -1,6 +1,7 @@
-import { WebContentsView, shell } from 'electron'
+import { WebContentsView, app, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { configureExtensionProxy, prepareExtensionAssets, recoverExtensionStyles } from './extension-session.mjs'
 
 export function extensionUrl(raw) {
   const url = new URL(raw)
@@ -47,8 +48,26 @@ export class Views {
       const contribution = resolved.contribution
       const platform = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
       const config = { platform, localDsh: extension === 'kode.new-ui' && view === 'dsh', drag: contribution.drag_region, attributes: { ...contribution.html_attributes?.['*'], ...contribution.html_attributes?.[platform] } }
+      const extensionSession = session.fromPartition('persist:kode-extensions')
+      await (this.extensionProxy ??= configureExtensionProxy(extensionSession).catch(error => {
+        this.extensionProxy = undefined
+        throw error
+      }))
+      if (config.localDsh) {
+        const prepare = (this.extensionAssets ?? Promise.resolve()).catch(() => {}).then(async () => {
+          const installed = (await this.engine.invoke('extension_list')).find(row => row.id === extension)
+          if (!installed) throw new Error('DSH extension metadata unavailable')
+          if (await prepareExtensionAssets(extensionSession, join(app.getPath('userData'), 'dsh-extension-assets.sha256'),
+            { version: app.getVersion(), extension: installed })) {
+            console.info('DSH extension version changed; cleared cached assets')
+          }
+        })
+        this.extensionAssets = prepare
+        await prepare
+      }
+      if (this.pending.get(id) !== generation) return
       const native = new WebContentsView({
-        webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'persist:kode-extensions', additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
+        webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
       })
       current = { extension, name: view, view: native, origin: url.origin, url: resolved.url, visible: true, parent }
       this.items.set(id, current)
@@ -120,6 +139,14 @@ export class Views {
   closeExtension(id) {
     this.hide(id)
     for (const record of [...this.items.values()]) if (record.extension === id) this.close(record)
+  }
+  async diagnose(record, params) {
+    console.info('extension', record.extension, String(params.message ?? '').slice(0, 500))
+    if (record.extension === 'kode.new-ui' && record.name === 'dsh' && params.event === 'stylesheet-load-failed') {
+      try {
+        if (await recoverExtensionStyles(record)) console.warn('DSH stylesheet load failed; cleared asset caches and reloaded once')
+      } catch (error) { console.warn('DSH stylesheet cache recovery failed:', error.message) }
+    }
   }
   async post({ extension, view, message }) {
     const record = this.get(extension, view)

@@ -38,6 +38,23 @@ function fakeAdmin({ outbound } = {}) {
 const agent = (id, cwd = '/repo') => ({ id, session: { header: { cwd } } })
 const tool = (admin, a, name) => Object.fromEntries(botTools(admin, a).map(([n, , , run]) => [n, run]))[name]
 
+test('a DSH partner can propose a Git clone and pass registration options to Bridge', async () => {
+  const calls = []
+  const signal = new AbortController().signal
+  const args = { action: 'add', workspaces: ['/projects/example'], git_url: 'https://example.com/example.git',
+    name: 'Example', register_workspace: false, reason: 'Review the project' }
+  const client = { call: async (...request) => { calls.push(request); return { task: { status: 'needs_user' } } } }
+  const [, , schema, run] = botTools({}, agent('main-1'), client, async signal => { calls.push(['lineage', signal]) })
+    .find(([name]) => name === 'bot_workspaces_propose')
+  assert.equal(schema.git_url.type, 'string')
+  assert.equal(schema.name.type, 'string')
+  assert.equal(schema.register_workspace.type, 'boolean')
+  assert.equal(schema.register_workspace.default, true)
+  assert.equal((await run(args, signal)).task.status, 'needs_user')
+  assert.deepEqual(calls, [['lineage', signal], ['/api/v1/messaging/session-tools/call',
+    { name: 'bot_workspaces_propose', arguments: args }, signal]])
+})
+
 test('a session belongs to the bot whose main, filed, run or own folder it is', async () => {
   const { admin } = fakeAdmin()
   assert.equal((await ownerOf(admin, 'main-1', '/repo')).bot.id, 'b1')

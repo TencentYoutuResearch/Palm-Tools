@@ -53,14 +53,27 @@ impl Store {
         }
     }
     pub fn save_document(&self, key: &str, expected: u64, value: serde_json::Value) -> Result<serde_json::Value> {
+        Ok(self.save_documents([(key, expected, value)])?.remove(0))
+    }
+
+    /// Commit related catalog edits together, with the same revision checks as
+    /// a single-document write.
+    pub(super) fn save_documents<'a>(
+        &self,
+        documents: impl IntoIterator<Item = (&'a str, u64, serde_json::Value)>,
+    ) -> Result<Vec<serde_json::Value>> {
         let mut db = self.db.lock();
         let transaction = db.transaction()?;
-        let current: u64 = transaction.query_row("SELECT revision FROM workbench_documents WHERE key=?1", [key], |row| row.get(0)).optional()?.unwrap_or(0);
-        if current != expected { bail!("configuration changed; reload before saving") }
-        let revision = current + 1;
-        transaction.execute("INSERT INTO workbench_documents VALUES (?1,?2,?3) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,value=excluded.value", params![key, revision, serde_json::to_string(&value)?])?;
+        let mut saved = Vec::new();
+        for (key, expected, value) in documents {
+            let current: u64 = transaction.query_row("SELECT revision FROM workbench_documents WHERE key=?1", [key], |row| row.get(0)).optional()?.unwrap_or(0);
+            if current != expected { bail!("configuration changed; reload before saving") }
+            let revision = current + 1;
+            transaction.execute("INSERT INTO workbench_documents VALUES (?1,?2,?3) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,value=excluded.value", params![key, revision, serde_json::to_string(&value)?])?;
+            saved.push(serde_json::json!({"revision":revision,"value":value}));
+        }
         transaction.commit()?;
-        Ok(serde_json::json!({"revision":revision,"value":value}))
+        Ok(saved)
     }
     pub fn open(path: &Path, node_id: &str) -> Result<Self> {
         if !valid_id(node_id) {

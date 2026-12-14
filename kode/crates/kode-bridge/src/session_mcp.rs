@@ -110,6 +110,8 @@ impl Client {
             .into_iter()
             .map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"],"x-kode-extension":true}))
             .collect();
+        // Bridge owns orchestration schemas for both HTTP and STDIO clients,
+        // including the optional Git checkout fields on bot_workspaces_propose.
         let orchestration: Vec<Value> = if settings["messaging_enabled"] == true {
             self.call("session-tools", None)
                 .await

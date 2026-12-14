@@ -48,9 +48,11 @@ export class BackendClient {
     return this.request(body === undefined ? 'GET' : 'POST', path, body, signal)
   }
   async request(method, path, body, signal) {
-    if (!path.startsWith('/api/v1/messaging/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
+    const localPreview = method === 'GET' && /^\/api\/v1\/sessions\/\d+(?:\/fs-(?:stat|list)\?[^#]*)?$/.test(path)
+    if (!localPreview && !path.startsWith('/api/v1/messaging/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
     const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
+      : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'approve' ? 330000
       : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
@@ -90,7 +92,7 @@ export class BackendClient {
     return result
   }
   media(path, method, range, signal) {
-    if (!/^\/api\/v1\/(?:nodes\/[^/?#]+\/)?sessions\/[^/?#]+\/media\?/.test(path)) throw new Error('unsupported backend path')
+    if (!/^\/api\/v1\/(?:nodes\/[^/?#]+\/)?sessions\/[^/?#]+\/(?:media|fs-download|fs-archive)\?/.test(path)) throw new Error('unsupported backend path')
     return this.fetch(`${this.url}${path}`, {
       method,
       headers: { authorization: `Bearer ${this.token}`, ...(range ? { range } : {}) },

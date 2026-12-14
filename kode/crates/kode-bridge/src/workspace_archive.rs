@@ -149,8 +149,8 @@ fn archive(root: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     Ok(Some(zip.finish()?.into_inner()))
 }
 
-pub(crate) async fn download(ctx: &crate::Ctx, id: u64, raw: String) -> Response {
-    let Some(roots) = load_roots(ctx, id).await else {
+pub(crate) async fn download(ctx: &crate::Ctx, id: u64, raw: String, owner: bool) -> Response {
+    let Some(roots) = load_roots(ctx, id, owner).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let Ok(permit) = ARCHIVE_SLOTS.try_acquire() else {
@@ -189,6 +189,7 @@ pub(crate) async fn download(ctx: &crate::Ctx, id: u64, raw: String) -> Response
 }
 
 fn prepare(path: &Path) -> Result<(String, Vec<u8>), StatusCode> {
+    if path.parent().is_none() { return Err(StatusCode::FORBIDDEN); }
     if !path.is_dir() {
         return Err(StatusCode::NOT_FOUND);
     }

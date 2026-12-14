@@ -1387,6 +1387,10 @@ async fn get_model_usage(
     Ok(Json(snapshot))
 }
 
+fn owner_request(ctx: &Ctx, headers: &HeaderMap) -> bool {
+    bearer(headers.get(header::AUTHORIZATION)).is_some_and(|token| ctx.is_admin_token(&token))
+}
+
 async fn auth_layer(
     Extension(ctx): Extension<Arc<Ctx>>,
     req: Request<axum::body::Body>,
@@ -1998,9 +2002,10 @@ async fn file_preview(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    headers: HeaderMap,
 ) -> Response {
     let payload = json!({"local_session_id": id, "path": query.path, "offset": query.offset});
-    let (status, body) = file_preview::read(&ctx, payload).await;
+    let (status, body) = file_preview::read(&ctx, payload, owner_request(&ctx, &headers)).await;
     (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(body)).into_response()
 }
 
@@ -2008,16 +2013,18 @@ async fn session_file_list(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
     Query(query): Query<FsPreviewQuery>,
+    headers: HeaderMap,
 ) -> Response {
-    file_preview::inspect(&ctx, id, query.path, true).await
+    file_preview::inspect(&ctx, id, query.path, true, owner_request(&ctx, &headers)).await
 }
 
 async fn session_file_stat(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
     Query(query): Query<FsPreviewQuery>,
+    headers: HeaderMap,
 ) -> Response {
-    file_preview::inspect(&ctx, id, query.path, false).await
+    file_preview::inspect(&ctx, id, query.path, false, owner_request(&ctx, &headers)).await
 }
 
 async fn session_media(
@@ -2026,7 +2033,8 @@ async fn session_media(
     Query(query): Query<FsPreviewQuery>,
     headers: HeaderMap,
 ) -> Response {
-    file_preview::media(&ctx, id, query.path, headers, false).await
+    let owner = owner_request(&ctx, &headers);
+    file_preview::media(&ctx, id, query.path, headers, false, owner).await
 }
 
 async fn session_download(
@@ -2035,15 +2043,17 @@ async fn session_download(
     Query(query): Query<FsPreviewQuery>,
     headers: HeaderMap,
 ) -> Response {
-    file_preview::media(&ctx, id, query.path, headers, true).await
+    let owner = owner_request(&ctx, &headers);
+    file_preview::media(&ctx, id, query.path, headers, true, owner).await
 }
 
 async fn session_archive_download(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
     Query(query): Query<FsPreviewQuery>,
+    headers: HeaderMap,
 ) -> Response {
-    workspace_archive::download(&ctx, id, query.path).await
+    workspace_archive::download(&ctx, id, query.path, owner_request(&ctx, &headers)).await
 }
 
 async fn get_image(Path(id): Path<String>, Query(q): Query<ImageQuery>) -> Response {
