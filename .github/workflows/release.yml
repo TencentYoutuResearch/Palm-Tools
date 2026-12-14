@@ -266,6 +266,13 @@ jobs:
             echo "::warning::No Apple signing identity; building an ad-hoc signed local-use package."
           fi
           bash deploy/package-electron-macos.sh
+      - name: Verify released DMG Finder layout
+        shell: bash
+        run: |
+          shopt -s nullglob
+          dmgs=(release-assets/macos/*.dmg)
+          [[ ${#dmgs[@]} -eq 1 ]]
+          bash kode/deploy/electron-dmg.sh verify "${dmgs[0]}"
       - uses: actions/upload-artifact@v6
         with:
           name: macos-app-${{ matrix.arch }}

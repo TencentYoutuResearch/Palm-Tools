@@ -20,7 +20,7 @@ func text(_ value: String, y: CGFloat, font: NSFont, color ink: NSColor) {
     let width = (value as NSString).size(withAttributes: attributes).width
     (value as NSString).draw(at: NSPoint(x: (size.width - width) / 2, y: y), withAttributes: attributes)
 }
-text("Drag kode to Applications", y: 307, font: .systemFont(ofSize: 20, weight: .medium), color: color(58, 58, 60))
+text("Drag Kode to Applications", y: 307, font: .systemFont(ofSize: 20, weight: .medium), color: color(58, 58, 60))
 
 // Finder places the real icons at (180, 205) and (480, 205), measured from top.
 // Leave their entire icon and filename areas blank; the background is guidance.

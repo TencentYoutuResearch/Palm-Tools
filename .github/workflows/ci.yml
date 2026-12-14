@@ -171,6 +171,9 @@ jobs:
             kode/apps/gui/pnpm-lock.yaml
             kode/apps/specops/pnpm-lock.yaml
             kode/apps/specops/frontend/pnpm-lock.yaml
+      - name: Test macOS installer layout
+        if: runner.os == 'macOS'
+        run: python3 deploy/test_dmg_layout.py
       - name: Test shared PTY behavior
         run: |
           cargo test --locked -p kode-core --lib pty::tests:: -- --test-threads=1
