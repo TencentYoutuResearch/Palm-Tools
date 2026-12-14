@@ -64,6 +64,26 @@ async function fixture(t, initial = null) {
   return { backend, request, value: () => value }
 }
 
+test('monitor options round-trip independently of legacy fields and preserve concurrent edits', async t => {
+  const options = { tokenMetric: 'total', quotaMode: 'remaining', autoIncludeNew: false, excluded: ['codex'], included: ['cursor'] }
+  const { backend, request, value } = await fixture(t, { presentation: { interface: { ...defaults, theme: 'dark' } } })
+  assert.deepEqual(await request('PUT', JSON.stringify(options)), { status: 200, body: { ...defaults, ...options } })
+  assert.deepEqual((await request()).body, { ...defaults, ...options })
+  await request('POST', JSON.stringify(options))
+  assert.equal(backend.writes, 1)
+  backend.beforeWrite = count => {
+    if (count === 2) backend.change({ presentation: { interface: { ...value().presentation.interface, tokenPeriod: 'month' } } })
+  }
+  const patch = { included: [], autoIncludeNew: true }
+  const expected = { ...defaults, ...options, ...patch, tokenPeriod: 'month' }
+  assert.deepEqual((await request('POST', JSON.stringify(patch))).body, expected)
+  assert.deepEqual(value().presentation.interface, { ...expected, theme: 'dark' })
+  assert.deepEqual((await request('PUT', '{"tokenIsland":false}')).body, { ...expected, tokenIsland: false })
+  for (const bad of [{ tokenMetric: 0 }, { quotaMode: '' }, { autoIncludeNew: 0 }, { excluded: {} }, { included: [null] }]) {
+    assert.equal((await request('PUT', JSON.stringify(bad))).status, 400)
+  }
+})
+
 test('interface preferences require a Host owner for reads and writes', async t => {
   const { backend, request } = await fixture(t)
   for (const principal of [null, 'agent']) {

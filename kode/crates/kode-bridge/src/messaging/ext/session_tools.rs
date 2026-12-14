@@ -1094,8 +1094,8 @@ async fn exec_sessions_create(
 
     let role_request = if let Some(raw) = args.get("role_id") {
         let id = raw.as_str().filter(|id| valid_id(id)).ok_or_else(|| bad("invalid role_id"))?;
-        if ["agent", "model", "reasoning_effort"].iter().any(|key| args.get(key).is_some()) {
-            return Err(bad("role_id cannot be combined with agent, model or reasoning_effort"));
+        if ["agent", "model", "reasoning_effort", "fast", "model_config"].iter().any(|key| args.get(key).is_some()) {
+            return Err(bad("role_id cannot be combined with agent, model or model options"));
         }
         // The owner's route can change or disappear between a success and a retry.
         // Compare the caller's original request before resolving any mutable catalog.
@@ -1232,7 +1232,7 @@ async fn exec_sessions_create(
     let worktree_options = worktree_option(&args["worktree"])?;
     let mut profile_id = None;
     let mut route_to_pin = None;
-    let (mut backend_key, mut model, mut effort) = if let Some((id, fingerprint)) = &role_request {
+    let (mut backend_key, mut model, mut effort, fast, model_config) = if let Some((id, _)) = &role_request {
         // Persist the route before issuing a runtime request. A lost reply or
         // an interrupted assignment may need the same payload after an edit.
         let pinned = saved_role_route.as_ref().and_then(|record| record.get("route"));
@@ -1244,6 +1244,9 @@ async fn exec_sessions_create(
         };
         let mut model = role.model.clone();
         let mut effort = role.reasoning_effort.clone();
+        if requested_runtime != "dsh" && (role.fast.is_some() || role.model_config.is_some()) {
+            return Err(bad("Delegation role Fast and modelConfig options require the DSH runtime"));
+        }
         let key = if let Some(key) = saved_role_route.as_ref().and_then(|s| s["backend_key"].as_str()) {
             key.to_owned()
         } else if requested_runtime == "dsh" {
@@ -1256,6 +1259,9 @@ async fn exec_sessions_create(
                 if selection["fast"] == true {
                     return Err(bad("The selected Agent uses Fast mode; choose the DSH runtime to inherit this default"));
                 }
+                if selection["modelConfig"].as_object().is_some_and(|options| !options.is_empty()) {
+                    return Err(bad("The selected Agent uses modelConfig; choose the DSH runtime to inherit this default"));
+                }
                 model = selection["model"].as_str()
                     .or_else(|| agents["value"]["desktop_backends"][&key]["default_model"].as_str())
                     .map(str::to_owned);
@@ -1267,14 +1273,14 @@ async fn exec_sessions_create(
             let mut snapshot = json!(role);
             if let Some(model) = &model { snapshot["model"] = json!(model); }
             if let Some(effort) = &effort { snapshot["reasoningEffort"] = json!(effort); }
-            route_to_pin = Some(json!({"fingerprint":fingerprint,"status":"pending","runtime":requested_runtime,"backend_key":key,"route":snapshot}));
+            route_to_pin = Some(json!({"status":"pending","runtime":requested_runtime,"backend_key":key,"route":snapshot}));
         }
         profile_id = Some(role.profile_id);
-        (key, model, effort)
+        (key, model, effort, role.fast, role.model_config)
     } else {
         let key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str()).await?;
         (key, args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
-            explicit_effort.map(str::to_owned))
+            explicit_effort.map(str::to_owned), None, None)
     };
     if requested_runtime == "dsh" && (role_request.is_some() || explicit_effort.is_some()) {
         let runtime = &bridge_ctx.runtimes;
@@ -1378,14 +1384,24 @@ async fn exec_sessions_create(
         "task_id": task_id,
         "worktree": worktree_options,
     });
-    if let Some(effort) = &effort {
-        identity["reasoning_effort"] = json!(effort);
-    }
-    let fingerprint = role_request.as_ref().map(|(_, fp)| fp.clone())
-        .unwrap_or_else(|| store::digest(&identity.to_string()));
-    if let Some(result) = cached_create(hub, &state_key, &fingerprint)? { return Ok(result); }
-    if let Some(route) = route_to_pin {
+    let mut options = serde_json::Map::new();
+    if let Some(effort) = &effort { options.insert("reasoning_effort".into(), json!(effort)); }
+    if let Some(fast) = fast { options.insert("fast".into(), json!(fast)); }
+    if let Some(config) = &model_config { options.insert("model_config".into(), json!(config)); }
+    identity.as_object_mut().unwrap().extend(options.clone());
+    // Compare retries by the caller's request before consulting the mutable
+    // catalog, and fence the resolved runtime payload separately.
+    let route_fingerprint = store::digest(&identity.to_string());
+    let fingerprint = role_request.as_ref().map(|(_, fp)| fp).unwrap_or(&route_fingerprint);
+    if let Some(result) = cached_create(hub, &state_key, fingerprint)? { return Ok(result); }
+    if let Some(mut route) = route_to_pin {
+        route["fingerprint"] = json!(fingerprint);
+        route["route_fingerprint"] = json!(route_fingerprint);
         hub.ext.store.set_state(&state_key, &route)?;
+    } else if let Some(saved) = &saved_role_route {
+        if saved.get("route_fingerprint").is_some_and(|fp| fp != &route_fingerprint) {
+            return Err(Error(StatusCode::CONFLICT, "Pinned delegation route changed".into()));
+        }
     }
     let rid = format!("st.{}", &store::digest(&state_key)[..40]);
     // The worktree is created first (idempotently, keyed like the session)
@@ -1435,9 +1451,7 @@ async fn exec_sessions_create(
     if role_request.is_some() || effort.is_some() {
         create_payload["strict_selection"] = json!(true);
     }
-    if let Some(effort) = &effort {
-        create_payload["reasoning_effort"] = json!(effort);
-    }
+    create_payload.as_object_mut().unwrap().extend(options);
 
     let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) = if requested_runtime == "dsh" {
         if !bridge_ctx.runtimes.available("dsh") {
@@ -1663,12 +1677,17 @@ async fn exec_sessions_create(
         "message_id": message.id,
         "delivery_status": message.status,
     });
-    if let Some((id, _)) = role_request {
+    if let Some((id, _)) = &role_request {
         response["role_id"] = json!(id);
     }
     if let Some(id) = profile_id { response["profile_id"] = json!(id); }
     if let Some(model) = model { response["model"] = json!(model); }
     if let Some(effort) = effort { response["reasoning_effort"] = json!(effort); }
+    for key in ["fast", "model_config"] {
+        if let Some(value) = dto.get(key).or_else(|| identity.get(key)) {
+            response[key] = value.clone();
+        }
+    }
     if !worktree_summary.is_null() {
         response["worktree"] = worktree_summary;
     }

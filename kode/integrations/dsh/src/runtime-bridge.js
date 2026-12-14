@@ -6,7 +6,7 @@ import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
 import { creationModelPreference, cursorModelVariant, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
-import { appendModelConfigPreference, normalizeModelConfig } from './model-config.js'
+import { appendModelConfigPreference } from './model-config.js'
 import { COLD_INSPECTION_RETRY_MS, needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck } from './empty-session.js'
 /** Project the existing dsh runtime into Kode. Never run a second Agent loop. */
 import { randomUUID, createHash } from 'node:crypto'
@@ -736,6 +736,7 @@ export class RuntimeBridge {
       return { models: models.map(model => ({
         id: model.id, label: model.name, is_default: profile.defaultModel ? model.id === profile.defaultModel : model.isDefault,
         reasoning_efforts: model.reasoningEfforts, default_reasoning_effort: model.defaultReasoningEffort,
+        ...(model.fastCapability ? { fastCapability: model.fastCapability } : {}),
         ...(model.modelConfigOptions?.length ? { modelConfigOptions: model.modelConfigOptions } : {}),
       })), custom_allowed: true }
     }
@@ -753,8 +754,8 @@ export class RuntimeBridge {
       if (!isAbsolute(payload.cwd ?? '') || !(await stat(payload.cwd)).isDirectory()) throw new Error('Choose an existing absolute directory on the execution Host')
       const provider = profileRoute(profile.id)
       if (payload.strict_selection || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, payload.cwd)
-      let preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined, payload.reasoning_effort ?? undefined)
-      if (payload.model_config !== undefined) preference = { ...preference, modelConfig: { ...preference?.modelConfig, ...normalizeModelConfig(payload.model_config) } }
+      const preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined,
+        payload.reasoning_effort ?? undefined, { fast: payload.fast, modelConfig: payload.model_config })
       const hint = preference?.model ?? profile.defaultModel
       // Creating a conversation must not wait for a cold native CLI probe.
       // Reuse a catalog this Host already read; otherwise give the probe a short
@@ -763,7 +764,7 @@ export class RuntimeBridge {
       // finish in the background. The first turn resolves the advertised model
       // and fails there if it is unknown.
       let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
-      if (payload.strict_selection || runtime.profiles.authorityNodeId || payload.model_config !== undefined || payload.reasoning_effort != null) {
+      if (payload.strict_selection || runtime.profiles.authorityNodeId || payload.fast !== undefined || payload.model_config !== undefined || payload.reasoning_effort != null) {
         models ??= await runtime.adapter.listModels(provider, profile, hint)
       } else if (!models && hint) {
         const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint))
@@ -838,6 +839,7 @@ export class RuntimeBridge {
         this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
       })
       return { id: publicId, runtime_session_id: created.sessionId, agent: profile.name, model: route.model,
+        ...(fast !== undefined ? { fast } : {}),
         ...(modelConfig ? { model_config: modelConfig } : {}),
         ...(payload.strict_selection ? { profile_id: profile.id, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
     }
@@ -938,9 +940,11 @@ export class RuntimeBridge {
       const provider = profileRoute(profile.id)
       const effort = payload.reasoning_effort ?? undefined
       let result, selection
-      if (payload.model_config !== undefined) {
+      if (payload.fast !== undefined || payload.model_config !== undefined) {
+        if (payload.fast !== undefined && typeof payload.fast !== 'boolean') throw new Error('Fast 必须是布尔值。')
         result = await runtime.selectConversation({
           sessionId, profileId: profile.id, model: payload.model, modelConfig: payload.model_config, reasoningEffort: effort,
+          ...(payload.fast !== undefined ? { fast: payload.fast } : {}),
         })
         selection = result?.next ?? result ?? { model: payload.model, reasoningEffort: effort }
       } else {

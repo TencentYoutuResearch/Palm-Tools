@@ -49,6 +49,31 @@ test('lists model efforts and projects an effort-only switch before the next tur
   assert.equal(bridge.projection({ sessionId: 's' }, agent).reasoning_effort, 'high')
 })
 
+test('runtime exposes Fast capabilities and sends Fast-only or combined changes through conversation selection', async () => {
+  const profile = { id: 'worker', type: 'cursor' }
+  const fastCapability = { transport: 'config-option', defaultEnabled: true }
+  const model = { id: 'grok', fastCapability, modelConfigOptions: [{ id: 'context', options: [{ value: '256k' }] }] }
+  const calls = []
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], binding: () => ({ profile }) },
+      adapter: { listModels: async () => [model] },
+      selectConversation: async input => { calls.push(input); return { next: input } },
+    },
+    sessionController: { resolveAgent: async () => ({ agent: {} }) },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, {})
+  const { models } = await bridge.execute({ kind: 'models', payload: { backend_key: 'dsh:worker' } })
+  assert.deepEqual(models[0].fastCapability, fastCapability)
+  assert.deepEqual(models[0].modelConfigOptions, model.modelConfigOptions)
+  const select = payload => bridge.execute({ kind: 'model', session_id: 's', id: 'switch', payload: { model: 'grok', ...payload } })
+  await select({ fast: false })
+  await select({ fast: true, model_config: { context: '256k' }, reasoning_effort: 'high' })
+  assert.equal(calls[0].fast, false)
+  assert.deepEqual(calls[1], { sessionId: 's', profileId: 'worker', model: 'grok', fast: true, reasoningEffort: 'high', modelConfig: { context: '256k' } })
+  await assert.rejects(select({ fast: 'false' }), /Fast/)
+})
+
 test('blank handoffs stay hidden while explicit mobile creations remain idle across publications', async () => {
   const agents = new Map(), rows = [], publications = []
   let creates = 0, allocations = 0
@@ -357,6 +382,11 @@ test('mobile session creation applies the shared default model, effort and Fast'
   assert.deepEqual(selections, [{ provider: 'kode-agent-worker', model: 'fast-model', reasoningEffort: 'high' }])
   const fast = session.snapshotEvents().find(event => event.type === 'plugin:kode/model-fast')
   assert.equal(fast.data.fast, true); assert.equal(fast.data.serviceTier, 'priority')
+  const override = await bridge.execute({ id: 'create-fast-off', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: '/tmp', fast: false } })
+  assert.equal(override.fast, false)
+  assert.equal(session.snapshotEvents().findLast(event => event.type === 'plugin:kode/model-fast').data.fast, false)
+  runtime.adapter.listModels = async () => [{ id: 'fast-model' }]
+  await assert.rejects(bridge.execute({ id: 'unsupported', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: '/tmp', fast: true } }), /Fast/)
 })
 
 test('continued timed questions stay answerable through the original dsh service', async () => {

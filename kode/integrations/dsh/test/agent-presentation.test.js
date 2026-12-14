@@ -22,6 +22,22 @@ test('the configured native CodeBuddy is one built-in choice; independently adde
   assert.equal(rows.length, 2); assert.equal(rows[0].name, 'CodeBuddy'); assert.equal(rows[0].origin, 'builtin'); assert.equal(rows[0].id, 'kode-codebuddy')
   assert.deepEqual(rows[0].args, ['--profile', 'work']); assert.equal(rows[1].origin, 'custom'); assert.deepEqual(profiles, before)
 })
+test('already-presented CodeBuddy stays visible and resolves profile and session avatars', () => {
+  const profile = { id: 'kode-codebuddy', name: 'CodeBuddy', type: 'codebuddy', origin: 'builtin' }
+  const sharedState = { desktop_ids: { [profile.id]: profile.type } }
+  const profiles = [{ ...profile, id: 'builtin-codebuddy' }, profile]
+  assert.deepEqual(profilePresentations(profiles, sharedState).map(p => p.id), [profile.id])
+  const appearance = new SessionAppearance({}, { sharedState, list: () => profiles })
+  appearance.index = { presentation: { agentAvatars: { [profile.id]: 'gallery/work' }, sessionAvatars: { one: 'gallery/fox', reset: null } } }
+  const view = appearance.profileView(profile, 'normal')
+  assert.deepEqual(view, appearance.profilesView()[0])
+  assert.equal(view.id, profile.id)
+  assert.equal(view.name, profile.name)
+  assert.equal(view.type, profile.type)
+  assert.equal(view.avatar.id, 'gallery/work')
+  assert.equal(appearance.profileView(profile, 'one').avatar.id, 'gallery/fox')
+  assert.equal(appearance.profileView(profile, 'reset').avatar.id, null)
+})
 test('session avatars are independent for conversations using the same Agent and guard gallery paths', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-avatar-'))
   let value = { version: 1, native_sessions: [{ backend_key: 'codex', session_id: 'native-a', dsh_session_id: 'session-a' }, { backend_key: 'codex', session_id: 'native-b', dsh_session_id: 'session-b' }] }, revision = 0

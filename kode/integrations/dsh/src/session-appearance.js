@@ -1,5 +1,6 @@
 /** Frontend avatar resources, session appearance, and shared interface preferences. */
 import { admitHostRequest } from './host-admission.js'
+import { isDeepStrictEqual } from 'node:util'
 import { readdir, readFile, stat, realpath, lstat, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
@@ -13,6 +14,17 @@ import { writePrivateJson } from './agent-profiles.js'
 
 const states = new Set(['idle', 'running', 'awaiting', 'error'])
 const tokenPeriods = new Set(['today', 'month', 'all', 'follow'])
+const preferenceId = value => typeof value === 'string' && value.length <= 160 && value.trim() !== '' && !/\p{Cc}/u.test(value)
+const preferenceIds = value => Array.isArray(value) && value.every(preferenceId)
+const interfaceFields = {
+  tokenIsland: value => typeof value === 'boolean',
+  tokenPeriod: value => tokenPeriods.has(value),
+  tokenMetric: preferenceId,
+  quotaMode: preferenceId,
+  autoIncludeNew: value => typeof value === 'boolean',
+  excluded: preferenceIds,
+  included: preferenceIds,
+}
 const MAX_INTERFACE_PREFERENCES_BYTES = 4096
 const icons = { brand: 'kode-logo.png', 'brand-ink': 'kode-wordmark-ink.png', 'brand-red': 'kode-wordmark-red.png', dsh: 'kode.png', kode: 'kode.png', codex: 'codex.png', claude: 'claudecode.png', codebuddy: 'codebuddy.png', cursor: 'cursor.png', antigravity: 'antigravity.png' }
 const validAvatarId = id => typeof id === 'string' && /^gallery\/[^/\\\x00]+$/.test(id) && !id.includes('..')
@@ -20,10 +32,11 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 
 function interfacePreferences(value) {
   const preferences = value?.presentation?.interface
-  return {
-    tokenIsland: typeof preferences?.tokenIsland === 'boolean' ? preferences.tokenIsland : true,
-    tokenPeriod: tokenPeriods.has(preferences?.tokenPeriod) ? preferences.tokenPeriod : 'today',
+  const result = { tokenIsland: true, tokenPeriod: 'today' }
+  for (const [key, valid] of Object.entries(interfaceFields)) {
+    if (valid(preferences?.[key])) result[key] = preferences[key]
   }
+  return result
 }
 function resolveGalleryId(id, catalog) {
   const seen = new Set()
@@ -51,7 +64,7 @@ export class SessionAppearance {
       const value = isObject(current) ? current : { version: 1 }
       if (!isObject(value.presentation)) value.presentation = {}
       const previous = value.presentation.interface
-      if (previous?.tokenIsland === preferences.tokenIsland && previous?.tokenPeriod === preferences.tokenPeriod) return preferences
+      if (Object.entries(preferences).every(([key, value]) => isDeepStrictEqual(previous?.[key], value))) return preferences
       value.presentation.interface = { ...(isObject(previous) ? previous : {}), ...preferences }
       try {
         return interfacePreferences(await document.write(value))
@@ -72,7 +85,7 @@ export class SessionAppearance {
     const id = gui?.avatar_id ?? native?.avatar_id ?? (Object.hasOwn(pending ?? {}, sessionId) ? pending[sessionId] : fallback)
     return { id, url: `/api/kode/avatars/media?${id ? `avatar=${encodeURIComponent(id)}` : `type=${encodeURIComponent(type)}`}&state=idle` }
   }
-  profileView(profile, sessionId, index) { return { ...profilePresentations([profile], this.profiles.sharedState)[0], avatar: this.avatarForSession(sessionId, profile.type, index, profile.id) } }
+  profileView(profile, sessionId, index) { return { ...(profilePresentations([profile], this.profiles.sharedState)[0] ?? profile), avatar: this.avatarForSession(sessionId, profile.type, index, profile.id) } }
   async gallery() {
     // Picker visibility is entry-frontend metadata. Keep media IDs stable so
     // existing conversations can retain artwork removed from the picker.
@@ -283,10 +296,7 @@ export function registerInterfacePreferencesApi(ctx, appearance) {
         } catch {
           return send(400, { error: 'Invalid JSON body' })
         }
-        if (!isObject(patch)
-          || Object.keys(patch).some(key => key !== 'tokenIsland' && key !== 'tokenPeriod')
-          || (Object.hasOwn(patch, 'tokenIsland') && typeof patch.tokenIsland !== 'boolean')
-          || (Object.hasOwn(patch, 'tokenPeriod') && !tokenPeriods.has(patch.tokenPeriod))) {
+        if (!isObject(patch) || Object.entries(patch).some(([key, value]) => !Object.hasOwn(interfaceFields, key) || !interfaceFields[key](value))) {
           return send(400, { error: 'Invalid interface preferences' })
         }
       } else if (req.method !== 'GET') {

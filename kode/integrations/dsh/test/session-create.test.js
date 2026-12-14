@@ -354,6 +354,58 @@ test('delegation rejects missing models, unsupported efforts and conflicting exp
   assert.equal(h.createdIds.length, 0)
 })
 
+test('local and SSH Cursor delegation pin overrides while inheriting legacy bracketed effort', async () => {
+  const origin = fixture(), remote = fixture()
+  const role = { id: 'review', name: 'Review', description: 'Check', profileId: 'worker', enabled: true,
+    model: 'grok-4.7[context=256k,reasoning_effort=high,fast=true]', fast: false, modelConfig: { context: '500k' } }
+  origin.roles.push(role)
+  const input = { title: 'MR-Review', task: 'check', idempotency_key: 'remote', role_id: role.id }
+  const route = await origin.creator.roleForRemote(input, 'source', 'work.example')
+  assert.deepEqual(route, { id: role.id, profileId: role.profileId, model: role.model, fast: false, modelConfig: role.modelConfig })
+  const hint = roleCatalogSummary(await origin.creator.catalog())
+  assert.match(hint, /"fast":false/)
+  assert.match(hint, /"modelConfig":\{"context":"500k"\}/)
+  for (const h of [origin, remote]) {
+    const { profiles, adapter } = h.services.kodeAgents
+    profiles.list()[0].type = 'cursor'
+    adapter.listModels = async () => [{ id: 'grok-4.7', reasoningEfforts: [{ id: 'high' }],
+      fastCapability: { transport: 'config-option', defaultEnabled: true },
+      modelConfigOptions: [{ id: 'context', options: [{ value: '256k' }, { value: '500k' }] }] }]
+    const initial = createTestSession('cursor-role')
+    h.agent.session = createTestSession(initial.id, [], { ...initial.header, cwd: '/example/project' })
+    const result = h === origin ? await h.create({ ...input, idempotency_key: 'local' }, readOnlySource())
+      : await h.create({ ...input, requester: 'origin/source' }, undefined, route)
+    assert.equal(result.model, 'grok-4.7')
+    assert.equal(result.reasoning_effort, 'high')
+    assert.equal(result.fast, false)
+    assert.deepEqual(result.model_config, { context: '500k' })
+    const events = h.agent.session.snapshotEvents()
+    assert.equal(events.find(e => e.type === 'plugin:kode/model-fast').data.fast, false)
+    assert.deepEqual(events.find(e => e.type === 'plugin:kode/model-config').data.modelConfig, { context: '500k' })
+  }
+  role.fast = true
+  role.modelConfig.context = '256k'
+  assert.deepEqual(await origin.creator.roleForRemote(input, 'source', 'work.example'), route)
+})
+
+test('CodeBuddy creation binds registry identity without the presentation avatar or builtin origin', async () => {
+  const h = fixture(), runtime = h.services.kodeAgents
+  const raw = Object.assign(runtime.profiles.list()[0], { id: 'kode-codebuddy', origin: 'custom', type: 'codebuddy' })
+  runtime.appearance = { profilesView: () => [{ ...raw, name: 'CodeBuddy', origin: 'builtin', avatar: { id: 'gallery/fox' } }] }
+  let bound, recorded
+  runtime.profiles.bind = async (_, id, selected) => {
+    assert.equal(id, raw.id)
+    bound = selected ?? raw
+    return { profile: bound }
+  }
+  runtime.recordBinding = (_, profile) => { recorded = profile }
+  await h.create({ title: 'Bug-Avatar', task: 'check', agent: 'CodeBuddy', idempotency_key: 'buddy' })
+  assert.equal(bound, raw)
+  assert.equal(recorded, raw)
+  assert.equal(bound.avatar, undefined)
+  assert.equal(bound.origin, 'custom')
+})
+
 test('SSH delegation takes the originating role, validates the target and pins the route on retry', async () => {
   const origin = fixture(), target = fixture()
   const role = { id: 'ops', name: '构建', description: '构建目标', profileId: 'worker', model: 'real-model', enabled: true }

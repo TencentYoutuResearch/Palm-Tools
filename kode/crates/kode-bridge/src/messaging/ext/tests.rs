@@ -860,6 +860,78 @@ async fn delegation_trigger_settings_are_owner_editable_and_live_in_session_cata
 }
 
 #[tokio::test]
+async fn session_index_round_trips_monitor_interface_options() {
+    let s = server().await;
+    let http = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/workbench/documents/session-index", s.url);
+    let interface = json!({
+        "tokenIsland":true, "tokenPeriod":"today", "tokenMetric":"total", "quotaMode":"remaining",
+        "autoIncludeNew":false, "excluded":["codex"], "included":["cursor"]
+    });
+    let value = json!({"version":1, "presentation":{"interface":interface}});
+    let revision = s.hub.store.document("session-index").unwrap()["revision"].clone();
+    http.post(&url).bearer_auth(ADMIN).json(&json!({"expected_revision":revision,"value":value}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let saved: Value = http.get(&url).bearer_auth(ADMIN).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(saved["value"]["presentation"]["interface"], interface);
+}
+
+#[tokio::test]
+async fn session_tools_pin_cursor_delegation_role_options_and_reject_tui() {
+    let s = server().await;
+    let register = |id: &str| s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: id.into(), runtime: "dsh".into(), title: id.into(), owner_token: None,
+    }).unwrap();
+    let caller = register("cursor-caller");
+    register("cursor-child");
+    let work = tempfile::tempdir().unwrap();
+    let role = json!({"id":"review","name":"Review","description":"Check","enabled":true,
+        "profileId":"builtin-cursor","model":"grok","fast":false,"modelConfig":{"context":"256k"}});
+    s.hub.store.save_document("delegation-roles", 0, json!({"version":1,"roles":[role]})).unwrap();
+    let http = reqwest::Client::new();
+    let create = |runtime: &str| http.post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+        .bearer_auth(&caller.owner_token)
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"Review-Change","task":"Check",
+            "runtime":runtime,"role_id":"review","cwd":work.path(),"idempotency_key":"cursor-review"}}))
+        .send();
+    let rejected = create("tui").await.unwrap();
+    assert!(rejected.status().is_client_error());
+    assert!(rejected.text().await.unwrap().contains("DSH"));
+    let runtime = &s.ctx.runtimes;
+    runtime.publish(&s.ctx, serde_json::from_value(json!({
+        "runtime":"dsh","boot_id":"dsh-test","sessions":[]
+    })).unwrap()).unwrap();
+    let run_host = async {
+        for kind in ["backends", "create_session"] {
+            let batch = runtime.claim_wait("dsh", "dsh-test", std::time::Duration::from_secs(5)).await.unwrap();
+            let command = &batch["commands"][0];
+            assert_eq!(command["kind"], kind);
+            let mut value = json!({"capabilities":{"delegationSelection":true}});
+            if kind == "create_session" {
+                let payload = &command["payload"];
+                assert_eq!(payload["backend_key"], "dsh:builtin-cursor");
+                assert_eq!(payload["fast"], false);
+                assert_eq!(payload["model_config"], role["modelConfig"]);
+                let digest = super::store::digest("cursor-caller\ncursor-review");
+                let state = s.hub.ext.store.state(&format!("session_create:{}", &digest[..48])).unwrap().unwrap();
+                assert_eq!(state["route"], role);
+                assert!(state["route_fingerprint"].is_string());
+                assert_ne!(state["route_fingerprint"], state["fingerprint"]);
+                value = json!({"id":42,"runtime_session_id":"cursor-child","model":"grok"});
+            }
+            runtime.settle("dsh", "dsh-test", command["id"].as_str().unwrap(), json!({"value":value})).unwrap();
+        }
+    };
+    let (response, ()) = tokio::join!(create("dsh"), run_host);
+    let result: Value = response.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(result["fast"], false);
+    assert_eq!(result["model_config"], role["modelConfig"]);
+    s.hub.store.save_document("delegation-roles", 1, json!({"version":1,"roles":[]})).unwrap();
+    assert_eq!(create("dsh").await.unwrap().json::<Value>().await.unwrap(), result);
+}
+
+#[tokio::test]
 async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_survive_edits() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));

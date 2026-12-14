@@ -241,6 +241,7 @@ fn imported_session_id(row: &Value) -> Option<String> {
 fn resolve_session_avatar_from_index(
     dto: &Value,
     index: &Value,
+    desktop_ids: &Value,
     session_keys: &[String],
 ) -> Option<String> {
     let value = index.get("value").unwrap_or(index);
@@ -299,18 +300,20 @@ fn resolve_session_avatar_from_index(
             }
         }
     }
-    if !backend.is_empty() {
-        if let Some(fallback) = value
-            .pointer("/presentation/agentAvatars")
-            .and_then(Value::as_object)
-            .and_then(|map| map.get(backend))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(fallback.to_string());
-        }
+    if backend.is_empty() {
+        return None;
     }
-    None
+    let avatars = value.pointer("/presentation/agentAvatars")?.as_object()?;
+    let avatar = |key: &str| avatars.get(key)?.as_str().filter(|s| !s.trim().is_empty());
+    avatar(backend)
+        .or_else(|| avatar(&format!("kode-{backend}")))
+        .or_else(|| avatar(&format!("builtin-{backend}")))
+        .or_else(|| {
+            desktop_ids.as_object()?.iter()
+                .filter(|(_, key)| key.as_str() == Some(backend))
+                .find_map(|(id, _)| avatar(id))
+        })
+        .map(str::to_owned)
 }
 
 /// A session DTO's own identities: runtime/native ids and its GUI principal.
@@ -467,6 +470,7 @@ pub(crate) fn project_session_identity(
     snapshots: &mut [Value],
     bots_doc: &Value,
     index_doc: &Value,
+    desktop_ids: &Value,
     avatar_root: Option<&Path>,
     main_aliases: &HashMap<String, HashSet<String>>,
 ) {
@@ -549,7 +553,7 @@ pub(crate) fn project_session_identity(
                     .filter(|a| !a.trim().is_empty())
                     .map(str::to_string)
             })
-            .or_else(|| resolve_session_avatar_from_index(dto, index_doc, &session_keys));
+            .or_else(|| resolve_session_avatar_from_index(dto, index_doc, desktop_ids, &session_keys));
 
         let Some(avatar_id) = raw_avatar
             .as_deref()
@@ -604,10 +608,20 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
         project_mobile_workspaces(snapshots, &workspaces, &index);
         let avatar_root = avatar_root_dir();
         let main_aliases = main_aliases_for(ctx, &bots, &index);
+        // The registry also holds all bindings. Avoid loading it on the
+        // directory hot path when there is no per-Agent artwork to resolve.
+        let agents = if index["value"]["presentation"]["agentAvatars"]
+            .as_object().is_some_and(|map| !map.is_empty())
+        {
+            store.document("agents").unwrap_or_default()
+        } else {
+            Value::Null
+        };
         project_session_identity(
             snapshots,
             &bots,
             &index,
+            &agents["value"]["desktop_ids"],
             avatar_root.as_deref(),
             &main_aliases,
         );
@@ -653,6 +667,30 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codebuddy_avatar_prefers_session_then_backend_and_profile_aliases() {
+        let dto = json!({"backend_key":"codebuddy"});
+        let ids = json!({"team-buddy":"codebuddy","other":"codex"});
+        let mut index = json!({"presentation":{"agentAvatars":{
+            "codebuddy":"gallery/native", "kode-codebuddy":"gallery/kode",
+            "builtin-codebuddy":"gallery/builtin", "team-buddy":"gallery/team","other":"gallery/other"
+        }}});
+        let resolve = |index: &Value| resolve_session_avatar_from_index(&dto, index, &ids, &["s".into()]);
+        for (key, expected) in [
+            ("codebuddy", "gallery/native"), ("kode-codebuddy", "gallery/kode"),
+            ("builtin-codebuddy", "gallery/builtin"), ("team-buddy", "gallery/team"),
+        ] {
+            assert_eq!(resolve(&index).as_deref(), Some(expected));
+            index["presentation"]["agentAvatars"][key] = Value::Null;
+        }
+        assert_eq!(resolve(&index), None);
+        index["presentation"]["agentAvatars"]["kode-codebuddy"] = json!("gallery/kode");
+        index["presentation"]["sessionAvatars"] = json!({"s":"gallery/session"});
+        assert_eq!(resolve(&index).as_deref(), Some("gallery/session"));
+        index["presentation"]["sessionAvatars"]["s"] = Value::Null;
+        assert_eq!(resolve(&index), None);
+    }
 
     /// The projection normally receives the runtime-wide expansion from
     /// `main_aliases_for`; tests build it from their own snapshots so the
@@ -787,6 +825,7 @@ mod tests {
             &mut snapshots,
             &bots_doc,
             &index_doc,
+            &Value::Null,
             Some(dir.path()),
             &main_aliases,
         );
@@ -875,7 +914,7 @@ mod tests {
                 "session_uuid": "s-fox-exited", "native_thread_id": "thread-fox", "backend_key": "claude",
                 "cwd": "/bots/fox", "status": "exited"}}),
         ];
-        project_session_identity(&mut snapshots, &bots_doc, &index_doc, None, &aliases);
+        project_session_identity(&mut snapshots, &bots_doc, &index_doc, &Value::Null, None, &aliases);
 
         assert_eq!(snapshots[0]["dto"]["bot_id"], "fox");
         assert_eq!(
@@ -929,7 +968,7 @@ mod tests {
                 "native_thread_id": "thread", "backend_key": "claude", "cwd": "/work", "status": "idle"}}),
         ];
         let aliases = test_main_aliases(&bots_doc, &index_doc, &snapshots);
-        project_session_identity(&mut snapshots, &bots_doc, &index_doc, None, &aliases);
+        project_session_identity(&mut snapshots, &bots_doc, &index_doc, &Value::Null, None, &aliases);
         assert_eq!(snapshots[0]["dto"]["bot_kind"], "main");
         assert_ne!(
             snapshots[1]["dto"]["bot_kind"], "main",

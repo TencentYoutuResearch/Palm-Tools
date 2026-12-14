@@ -4,7 +4,10 @@ use super::{agent_authority, model::valid_id, Hub};
 use anyhow::{Context, ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 pub(super) const KEY: &str = "delegation-roles";
 const MAX_ROLES: usize = 64;
@@ -28,7 +31,22 @@ pub(super) struct Role {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_config: Option<BTreeMap<String, String>>,
     pub enabled: bool,
+}
+
+// Match DSH model-config.js, including JavaScript's UTF-16 length limit.
+pub(super) fn valid_model_config(config: &BTreeMap<String, String>) -> bool {
+    config.iter().all(|(key, value)| {
+        key.len() <= 128
+            && key.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            && (1..=256).contains(&value.encode_utf16().count())
+            && !value.chars().any(char::is_control)
+    })
 }
 
 fn text_ok(text: &str, max: usize, multiline: bool) -> bool {
@@ -68,6 +86,11 @@ pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
                 .as_deref()
                 .is_none_or(|e| role.model.is_some() && text_ok(e, 64, false)),
             "reasoning effort requires a model and a valid effort ID"
+        );
+        ensure!(role.fast.is_none() || role.model.is_some(), "Fast requires a model");
+        ensure!(
+            role.model_config.as_ref().is_none_or(|config| role.model.is_some() && valid_model_config(config)),
+            "modelConfig requires a model and valid model options"
         );
     }
     Ok(doc.roles)
@@ -186,4 +209,33 @@ pub(super) fn summary(roles: &[Value]) -> String {
         }
     }
     serde_json::to_string(&rows).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegation_roles_preserve_false_and_validate_dsh_options() {
+        let mut role = json!({"id":"review","name":"Review","description":"Check","profileId":"cursor","enabled":true});
+        let check = |row: &Value| validate(&json!({"version":1,"roles":[row]}));
+        assert_eq!(json!(check(&role).unwrap()[0]), role);
+        role["fast"] = json!(false);
+        assert!(check(&role).is_err());
+        role.as_object_mut().unwrap().remove("fast");
+        role["modelConfig"] = json!({});
+        assert!(check(&role).is_err());
+        role["model"] = json!("grok");
+        role["fast"] = json!(false);
+        role["modelConfig"] = json!({"context":"256k", "a.b_c-d":"🦀".repeat(128)});
+        assert_eq!(json!(check(&role).unwrap()[0]), role);
+        for config in [
+            json!({"_id":"x"}), json!({"a:b":"x"}), json!({("x".repeat(129)):"x"}),
+            json!({"a":""}), json!({"a":"\u{0080}"}), json!({"a":"🦀".repeat(129)}),
+            json!({"a":true}),
+        ] {
+            role["modelConfig"] = config;
+            assert!(check(&role).is_err());
+        }
+    }
 }

@@ -267,6 +267,21 @@ struct CursorProfile;
 struct OpencodeProfile;
 struct KimiProfile;
 struct AntigravityUsage;
+
+// Keep native history and both DSH isolation locations (agent-session-isolation.js).
+fn with_isolated_usage(
+    mut roots: Vec<PathBuf>,
+    isolated: PathBuf,
+    env: &str,
+    suffix: &str,
+) -> Vec<PathBuf> {
+    for root in extra_usage::roots(isolated.join(suffix), env, suffix) {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+}
 #[path = "extra_usage.rs"]
 mod extra_usage;
 
@@ -302,7 +317,10 @@ impl BackendProfile for CodebuddyProfile {
         )
     }
     fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
-        vec![home.join(".codebuddy/projects")]
+        with_isolated_usage(
+            extra_usage::roots(home.join(".codebuddy/projects"), "CODEBUDDY_CONFIG_DIR", "projects"),
+            home.join(".kode/codebuddy-home"), "KODE_CODEBUDDY_HOME", "projects",
+        )
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
         request_file_events(path, BackendProfile::usage_key(self), fallback_ms, parse_codebuddy_request)
@@ -354,7 +372,10 @@ impl BackendProfile for ClaudeProfile {
         if self.0 == Backend::Tclaude {
             vec![home.join(".tclaude/projects")]
         } else {
-            extra_usage::roots(home.join(".claude/projects"), "CLAUDE_CONFIG_DIR", "projects")
+            with_isolated_usage(
+                extra_usage::roots(home.join(".claude/projects"), "CLAUDE_CONFIG_DIR", "projects"),
+                home.join(".kode/claude-home"), "KODE_CLAUDE_HOME", "projects",
+            )
         }
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
@@ -468,7 +489,12 @@ impl BackendProfile for CodexProfile {
         } else {
             self.0.codex_home(home)
         };
-        vec![codex_home.join("sessions")]
+        let roots = vec![codex_home.join("sessions")];
+        if self.0 == Backend::Codex {
+            with_isolated_usage(roots, home.join(".kode/codex-home"), "KODE_CODEX_HOME", "sessions")
+        } else {
+            roots
+        }
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
         codex_file_events(path, BackendProfile::usage_key(self), fallback_ms)
@@ -786,7 +812,9 @@ impl UsageSource for AntigravityUsage {
                 roots.push(candidate);
             }
         }
-        roots
+        with_isolated_usage(
+            roots, home.join(".gemini/kode-antigravity"), "KODE_ANTIGRAVITY_HOME", "brain",
+        )
     }
 
     fn usage_file_matches(&self, path: &Path) -> bool {
@@ -1635,7 +1663,8 @@ mod tests {
         std::env::set_var("CLAUDE_CONFIG_DIR","/tmp/example-claude");
         let roots=profile_for_key("claude").unwrap().usage_roots(home);
         match old {Some(v)=>std::env::set_var("CLAUDE_CONFIG_DIR",v),None=>std::env::remove_var("CLAUDE_CONFIG_DIR")}
-        assert_eq!(roots,vec![home.join(".claude/projects"),PathBuf::from("/tmp/example-claude/projects")]);
+        assert!(roots.starts_with(&[home.join(".claude/projects"), PathBuf::from("/tmp/example-claude/projects")]));
+        assert!(roots.contains(&home.join(".kode/claude-home/projects")));
     }
 
     #[test]
@@ -1649,14 +1678,41 @@ mod tests {
             Some(value) => std::env::set_var("CODEX_HOME", value),
             None => std::env::remove_var("CODEX_HOME"),
         }
-        assert_eq!(
-            codex,
-            vec![PathBuf::from("/tmp/example-codex-home/sessions")]
-        );
+        assert_eq!(codex[0], PathBuf::from("/tmp/example-codex-home/sessions"));
+        assert!(codex.contains(&home.join(".kode/codex-home/sessions")));
         assert_eq!(
             tcodex,
             vec![PathBuf::from("/tmp/example-home/.tcodex/sessions")]
         );
+    }
+
+    #[test]
+    fn isolated_usage_roots_include_overrides_and_deduplicate_native_paths() {
+        let home = Path::new("/tmp/example-home");
+        for (key, env, dir, suffix) in [
+            ("antigravity", "KODE_ANTIGRAVITY_HOME", ".gemini/kode-antigravity", "brain"),
+            ("codebuddy", "KODE_CODEBUDDY_HOME", ".kode/codebuddy-home", "projects"),
+            ("claude", "KODE_CLAUDE_HOME", ".kode/claude-home", "projects"),
+            ("codex", "KODE_CODEX_HOME", ".kode/codex-home", "sessions"),
+        ] {
+            let source = usage_sources().iter().find(|s| s.usage_key() == key).unwrap();
+            let old = std::env::var_os(env);
+            std::env::set_var(env, home.join("override"));
+            let roots = source.usage_roots(home);
+            std::env::set_var(env, home.join(dir));
+            let same = source.usage_roots(home);
+            match old {
+                Some(value) => std::env::set_var(env, value),
+                None => std::env::remove_var(env),
+            }
+            assert!(roots.contains(&home.join(dir).join(suffix)));
+            assert!(roots.contains(&home.join("override").join(suffix)));
+            assert_eq!(same.iter().collect::<HashSet<_>>().len(), same.len());
+            if key == "antigravity" {
+                assert!(roots.contains(&home.join(".gemini/antigravity-cli/brain")));
+                assert!(roots.contains(&home.join(".gemini/antigravity/brain")));
+            }
+        }
     }
 
     #[test]
