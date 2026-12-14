@@ -260,6 +260,53 @@
     const ids = botSessionIds(bot, catalogById)
     return ids.map(id => ({ id, kind: statuses?.get?.(id)?.pendingInteraction?.kind })).filter(row => pendingBadges[row.kind])
   }
+  function botLinkedSessionIds(bot, catalogById, links) {
+    const ids = new Set(botSessionIds(bot, catalogById))
+    const tree = links ?? (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
+    if (Array.isArray(tree) && tree.length) {
+      const byParent = new Map()
+      for (const link of tree) {
+        if (!link?.parent || !link.child || link.archived || link.parent === link.child) continue
+        if (!byParent.has(link.parent)) byParent.set(link.parent, [])
+        byParent.get(link.parent).push(link.child)
+      }
+      const queue = [...ids]
+      for (const parent of queue) {
+        for (const child of byParent.get(parent) ?? []) {
+          if (ids.has(child)) continue
+          ids.add(child)
+          queue.push(child)
+        }
+      }
+    }
+    return [...ids]
+  }
+  function botActivityState(bot, statuses, catalogById, watches, links) {
+    const ids = botLinkedSessionIds(bot, catalogById, links)
+    const running = id => {
+      const live = statuses?.get?.(id)
+      if (live && typeof live.running === 'boolean') return live.running
+      return catalogById?.[id]?.running === true
+    }
+    if (bot?.main_session_id && running(bot.main_session_id)) return 'ongoing'
+    if (watches?.runs?.some(run => run.bot === bot?.id && ['starting', 'running'].includes(run.status))) return 'ongoing'
+    if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
+    return undefined
+  }
+  function botsActivitySummary(bots, statuses, catalogById, watches, links) {
+    let ongoing = 0, delegating = 0
+    for (const bot of bots ?? []) {
+      const state = botActivityState(bot, statuses, catalogById, watches, links)
+      if (state === 'ongoing') ongoing++
+      else if (state === 'delegating') delegating++
+    }
+    const state = ongoing > 0 ? 'ongoing' : delegating > 0 ? 'delegating' : undefined
+    const label = [
+      ongoing ? kodeT('{n} 位伙伴进行中', { n: ongoing }) : '',
+      delegating ? kodeT('{n} 位伙伴委派中', { n: delegating }) : '',
+    ].filter(Boolean).join(' · ')
+    return { state, ongoing, delegating, label }
+  }
   function BotsNavTrailing(props) {
     const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     return snap.activeDeviceId ? null : h(LocalBotsNavTrailing, props)
@@ -276,18 +323,24 @@
     const readCatalog = () => catalog?.getSnapshot?.()?.byId
     const subscribe = listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
-      return () => { a?.(); b?.() }
+      const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
+      tree?.add?.(listener)
+      return () => { a?.(); b?.(); tree?.delete?.(listener) }
     }
-    // The sidebar badges only depend on unread/pending facts for the roster.
+    // The sidebar badges only depend on unread/pending/activity facts for the roster.
     // Native list updates for unrelated sessions no longer rerender the nest.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows)]))
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
     const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botNotificationUnread(bot, watches), 0)
     const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses, catalogById))
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
+    const activity = botsActivitySummary(data?.bots ?? [], statuses, catalogById, watches)
+    const activityDot = activity.state
+      ? h('span', { className: 'kode-bots-activity-dot', 'data-status': activity.state, role: 'img', 'aria-label': activity.label, title: activity.label })
+      : null
     const anchor = useRef(null), [host, setHost] = useState(null)
     // The trailing slot declares whether the sidebar is wide. Mount the roster
     // next to the entry so its interactive rows sit outside the navigation button.
@@ -319,13 +372,14 @@
     if (!wide) {
       return pendingBadge || (totalUnseen > 0
         ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
-        : null)
+        : activityDot)
     }
     // Two lightweight icon buttons on the 伙伴 title row: create, and switch between card/avatar-rail layouts.
     const styleLabel = style === 'rail' ? '切换为卡片列表视图' : '切换为紧凑头像视图'
     return h('span', { ref: anchor, className: 'kode-bots-trailing' },
       collapsed && pendingBadge,
       collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
+      collapsed && !pendingBadge && totalUnseen === 0 && activityDot,
       host && createPortal(h('span', { className: 'kode-bots-header-actions', 'data-kode-bots-header-actions': '', onMouseDown: event => event.stopPropagation() },
         h('button', {
           type: 'button', className: 'kode-bots-header-button', title: '新建伙伴', 'aria-label': '新建伙伴',
@@ -474,14 +528,20 @@
     const catalog = avatarContext?.sessions?.list
     const subscribe = listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
-      return () => { a?.(); b?.() }
+      const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
+      tree?.add?.(listener)
+      return () => { a?.(); b?.(); tree?.delete?.(listener) }
     }
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
-      const ids = botSessionIds(bot, byId)
-      const running = id => (byId[id]?.running ?? statuses?.get?.(id)?.running) === true
+      const ids = botLinkedSessionIds(bot, byId)
+      const running = id => {
+        const live = statuses?.get?.(id)
+        if (live && typeof live.running === 'boolean') return live.running
+        return byId[id]?.running === true
+      }
       if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
       if (bot?.main_session_id && running(bot.main_session_id)) return 'running'
       // The main conversation is idle while a subtask, watch run or side
@@ -1180,7 +1240,6 @@
     useEffect(() => { setDraft({ ...bot }) }, [bot.id])
     useEffect(() => { selectTab(requestedTab) }, [bot.id, requestedTab, requestSeq])
     const editable = ['identity', 'appearance', 'runtime'].includes(tab)
-    const wideTab = ['connectors', 'automation', 'skills'].includes(tab)
     const openTasks = (useWatches().data?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length
     const activeConnectors = (bot.connectors ?? []).filter(row => row.enabled !== false).length
     const dirty = JSON.stringify(draft.workspaces ?? []) !== JSON.stringify(bot.workspaces ?? []) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
@@ -1377,7 +1436,7 @@
                 h('strong', null, `删除伙伴「${bot.name}」`),
                 h('span', { className: 'kode-config-note' }, '它的会话、伙伴空间里的文件和记忆都会保留。')),
               h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: async () => { if (confirm(kodeT('删除「{name}」？', { name: bot.name })) && await run({ action: 'delete', id: bot.id })) { onDeleted?.(); closeSettings() } } }, '删除伙伴')))))
-    return h('div', { className: `kode-settings-page kode-agent-settings kode-bot-settings${wideTab ? ' is-wide-tab' : ''}` },
+    return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings' },
       h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}` },
         h('div', { className: 'kode-bot-brand-left' },
           h(BotAvatar, { bot: draft, size: 36 }),

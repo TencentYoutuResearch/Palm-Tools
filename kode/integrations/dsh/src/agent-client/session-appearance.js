@@ -55,8 +55,39 @@
     const running = rendered?.running ?? catalogRunning ?? status?.running
     return (rendered?.pendingInteraction ?? status?.pendingInteraction) ? 'awaiting' : running === true ? 'running' : running === false ? 'idle' : undefined
   }
-  // A delegating parent is itself idle, so its artwork keeps the idle animation.
-  function avatarAnimationStatus(status) { return status === 'running' ? 'awaiting' : status === 'delegating' ? 'idle' : status }
+  // Map component states to gallery animation buckets (Scheme B):
+  // running -> running[0..4] (focused work), delegating -> running[8..12] (tea/listening standby at 360ms),
+  // awaiting -> awaiting, failed/error -> error, idle -> idle (static frame 0 unless preview).
+  function avatarAnimationStatus(status) {
+    if (status === 'failed' || status === 'error') return 'error'
+    return status
+  }
+  function avatarAnimationFrames(artwork, status) {
+    const animations = artwork?.animations
+    if (!animations) return []
+    const animationStatus = avatarAnimationStatus(status)
+    const idle = Array.isArray(animations.idle) ? animations.idle : []
+    const running = Array.isArray(animations.running) ? animations.running : []
+    const awaiting = Array.isArray(animations.awaiting) ? animations.awaiting : []
+    if (animationStatus === 'delegating') {
+      if (running.length >= 12) return running.slice(8, 12)
+      if (running.length > 0) return running.slice(0, 4)
+      return idle.slice(0, 4)
+    }
+    if (animationStatus === 'running') {
+      if (running.length >= 4) return running.slice(0, 4)
+      if (awaiting.length > 0) return awaiting
+      return idle
+    }
+    if (animationStatus === 'error') {
+      return Array.isArray(animations.error) && animations.error.length > 0 ? animations.error : idle
+    }
+    if (animationStatus === 'awaiting') {
+      return awaiting.length > 0 ? awaiting : idle
+    }
+    const own = animations[animationStatus]
+    return Array.isArray(own) && own.length > 0 ? own : idle
+  }
   const avatarAnimationListeners = new Set()
   let avatarAnimationTimer, avatarAnimationVisibility
   // The ticker drives every animated avatar's frame swap, and each swap decodes
@@ -91,10 +122,11 @@
     const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), element = React.useRef(null)
     const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
     const artwork = library.avatars.find(row => row.id === profile?.avatar?.id || row.aliases?.includes(profile?.avatar?.id))
-    const animationStatus = avatarAnimationStatus(status), frames = artwork?.animations?.[animationStatus] ?? artwork?.animations?.idle ?? []
+    const animationStatus = avatarAnimationStatus(status), frames = avatarAnimationFrames(artwork, status)
     const frameKey = frames.join('|')
+    const stepDivisor = animationStatus === 'delegating' ? 2 : 1
     useEffect(() => {
-      if ((!preview && animationStatus === 'idle') || frames.length < 2) return
+      if ((!preview && animationStatus === 'idle') || frames.length < 2) { setMoving(false); return }
       const motion = window.matchMedia('(prefers-reduced-motion: reduce)'); let visible = true
       const update = () => setMoving(visible && !document.hidden && !motion.matches)
       const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; update() }) : undefined
@@ -105,8 +137,13 @@
     useEffect(() => {
       setFrame(0)
       if (!moving || (!preview && animationStatus === 'idle') || frames.length < 2) return
-      return subscribeAvatarAnimation(() => setFrame(value => (value + 1) % frames.length))
-    }, [frameKey, moving, preview, animationStatus])
+      let ticks = 0
+      return subscribeAvatarAnimation(() => {
+        ticks += 1
+        if (ticks % stepDivisor !== 0) return
+        setFrame(value => (value + 1) % frames.length)
+      })
+    }, [frameKey, moving, preview, animationStatus, stepDivisor])
     const typeFallback = profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null
     const primarySource = frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback
     const usingTypeFallback = failedStage === 1 && Boolean(typeFallback && primarySource !== typeFallback)
