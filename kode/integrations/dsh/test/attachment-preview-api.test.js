@@ -7,14 +7,14 @@ import { PassThrough } from 'node:stream'
 import { unzipSync } from 'fflate'
 import { attachmentMime, attachmentTarget, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from '../src/attachment-preview-api.js'
 
-function serve(root, workspace = false, roots = []) {
+function serve(root, workspace = false, roots = [], options) {
   const routes = new Map()
   let principalKind = 'owner'
   const context = {
     connection: { admit: () => ({ peer: { principal: { kind: principalKind } } }) },
     webServer: { register: route => { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
-  if (workspace) registerWorkspacePreviewApi(context, id => id === 'test-session' ? root : null, undefined, typeof roots === 'function' ? roots : async () => roots)
+  if (workspace) registerWorkspacePreviewApi(context, id => id === 'test-session' ? root : null, undefined, typeof roots === 'function' ? roots : async () => roots, options)
   else registerAttachmentPreviewApi(context, { root })
   const request = async (method, url, headers = {}) => {
     const res = new PassThrough()
@@ -128,7 +128,7 @@ test('workspace references distinguish media, list folders and download bounded 
   assert.equal((await request('GET', url('stat', 'folder'))).status, 403)
 })
 
-test('bot sessions can browse only their authorized workspace roots', async t => {
+test('non-partner sessions remain confined to their authorized workspace roots', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-cross-workspace-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const bot = join(root, 'bot'), workspace = join(root, 'nienie')
@@ -147,4 +147,53 @@ test('bot sessions can browse only their authorized workspace roots', async t =>
   }
   setPrincipal('guest')
   assert.equal((await read('stat', workspace)).status, 403)
+})
+
+test('owner can stat, list, download, stream and archive an unregistered local partner directory', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-partner-unregistered-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const cwd = join(home, 'bot-seat'), defaults = join(home, 'bot-default'), bound = join(home, 'bound')
+  const child = join(home, 'related'), registered = join(home, 'registered')
+  const project = join(home, 'Projects', 'fish-wechat'), external = join(home, 'Downloads', 'unregistered')
+  for (const directory of [cwd, defaults, bound, child, registered, project, external]) await mkdir(directory, { recursive: true })
+  await writeFile(join(external, 'source.js'), 'export const unregistered = true')
+  await writeFile(join(external, 'pond.png'), Buffer.from('PNG fixture'))
+  await writeFile(join(project, 'unique-in-project.js'), 'export const found = true')
+  await writeFile(join(defaults, 'precedence.js'), 'default')
+  await writeFile(join(bound, 'precedence.js'), 'bound')
+  await writeFile(join(child, 'precedence.js'), 'related')
+  if (process.platform !== 'win32') await symlink(join(project, 'unique-in-project.js'), join(external, 'skip.js'))
+  const { request, setPrincipal } = serve(cwd, true, async () => ({
+    localPartner: true, roots: [defaults, bound, child, registered],
+  }), { home })
+  const url = (action, path, extras = {}) =>
+    '/api/kode/fs/' + action + '?' + new URLSearchParams({ path, session_id: 'test-session', ...extras })
+  const info = await request('GET', url('stat', '~/Downloads/unregistered/source.js'))
+  assert.equal(info.status, 200)
+  const canonical = JSON.parse(info.body).absolutePath
+  assert.equal((await request('GET', url('download', canonical))).body.toString(), 'export const unregistered = true')
+  const media = await request('GET', url('media', join(external, 'pond.png')))
+  assert.equal(media.status, 200)
+  assert.equal(media.headers['content-type'], 'image/png')
+  assert.equal(media.body.toString(), 'PNG fixture')
+  const list = await request('GET', url('list', external))
+  assert.equal(list.status, 200)
+  assert.equal(JSON.parse(list.body).atRoot, false)
+  const archive = await request('GET', url('archive', external))
+  assert.equal(archive.status, 200)
+  assert.deepEqual(Object.keys(unzipSync(archive.body)).sort(), ['pond.png', 'source.js'])
+  assert.equal((await request('GET', url('download', 'precedence.js'))).body.toString(), 'default')
+  await writeFile(join(cwd, 'precedence.js'), 'cwd')
+  assert.equal((await request('GET', url('download', 'precedence.js'))).body.toString(), 'cwd')
+  assert.equal((await request('GET', url('download', 'unique-in-project.js'))).body.toString(), 'export const found = true')
+  assert.equal(JSON.parse((await request('GET', url('stat', 'fish-wechat'))).body).kind, 'directory')
+  assert.equal((await request('GET', url('stat', 'no-such-file'))).status, 404)
+  assert.equal((await request('GET', url('stat', canonical, { node_id: 'remote' }))).status, 404)
+  assert.equal((await request('GET', url('stat', canonical, { session_id: 'remote-session' }))).status, 404)
+  if (process.platform !== 'win32') {
+    assert.equal((await request('GET', url('download', '/dev/null'))).status, 404)
+    assert.equal((await request('GET', url('archive', '/'))).status, 403)
+  }
+  setPrincipal('guest')
+  assert.equal((await request('GET', url('download', canonical))).status, 403)
 })

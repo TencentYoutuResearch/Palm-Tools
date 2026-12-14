@@ -164,7 +164,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       () => props => h(NativeMediaReference, { ...props, kind: 'directory' }))
     wrapSlot(ctx, 'conversation.user.text.node', entry => entry.options.key === 'file', native => props => {
       const kind = attachmentKind(props.node.data.path)
-      return kind === 'file' ? h(native, props) : h(NativeMediaReference, { ...props, kind })
+      return kind === 'file' && (transport?.current ?? 'local') !== 'local'
+        ? h(native, props) : h(NativeMediaReference, { ...props, kind })
     })
     wrapSlot(ctx, 'shell.leading', entry => typeof entry.component === 'function', native => props => {
       const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)

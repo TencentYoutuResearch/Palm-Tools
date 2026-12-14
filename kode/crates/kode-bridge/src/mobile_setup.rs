@@ -227,7 +227,7 @@ fn resolve_backend_route(
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
     if kind == kode_relay_protocol::SETUP_KIND_FILE_PREVIEW {
-        return crate::file_preview::read(&ctx, payload).await;
+        return crate::file_preview::read(&ctx, payload, true).await;
     }
     if kind == kode_relay_protocol::SETUP_KIND_ATTACHMENT {
         return crate::attachments::receive(payload).await;

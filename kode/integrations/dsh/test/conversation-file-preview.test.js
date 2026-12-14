@@ -34,7 +34,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
   const routes = new Map()
   registerWorkspacePreviewApi({ webServer: { register: route => routes.set(route.path, route.handler) },
     connection: { admit: () => ({ rejection: 403 }) },
-  }, async id => id === sessionId ? home : null, undefined, async () => [project, ...lineage.related.map(row => row.cwd)])
+  }, async id => id === sessionId ? home : null, undefined, async () => ({ localPartner: true, roots: lineage.related.map(row => row.cwd) }))
   const server = createServer((req, res) => {
     const path = req.url.split('?')[0]
     // Exercise a carrier that strips Content-Length and supplies an authenticated peer.
@@ -59,6 +59,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
   let tab, probed, hookSlots, cursor, effects
   const scope = {
     h: (type, props, ...children) => ({ type, props, children }),
+    ReferenceChip: 'reference-chip', UserTextRun: 'user-text',
     useMemo: fn => fn(), useMarkdownDelegate: () => ({}), MarkdownDelegateProvider: 'delegate',
     useMediaReferences: () => probed, normalizeMediaReference: path => path,
     remoteMediaTrigger: () => ({}), workspaceReferencePath: (cwd, path) => cwd + '/' + path,
@@ -85,17 +86,19 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
   const ui = runInNewContext([
     section("  const videoPreviewTab", '  function previewMediaTrigger'),
     "const filePreviewTab = 'kode-file-preview'",
+    section('  function NativeMediaReference', '  function workspaceReferencePath'),
     section('  function AssistantMediaReferences', '  function registerMediaMenus'),
     section('  async function readWorkspaceText', '  function mediaMention'),
     section('  function ConversationFilePreview', '  function InlineFileChat'),
     source.slice(source.indexOf('  function InlineFileChat'), source.indexOf('  function InlineFileChat') + source.slice(source.indexOf('  function InlineFileChat')).indexOf('\n  }') + 4),
-    '({ AssistantMediaReferences, ConversationPreviewTab, InlineFileChat, workspaceFileUrl, readWorkspaceText })',
+    '({ AssistantMediaReferences, ConversationPreviewTab, InlineFileChat, NativeMediaReference, workspaceFileUrl, readWorkspaceText })',
   ].filter(Boolean).join('\n'), scope)
   for (const [name, directory, expected] of fixtures) {
-    const info = await fetchHost(ui.workspaceFileUrl({ path: name, sessionId }, 'stat'), {}, 'local').then(res => res.json())
+    const messagePath = directory === project ? join(project, name) : name
+    const info = await fetchHost(ui.workspaceFileUrl({ path: messagePath, sessionId }, 'stat'), {}, 'local').then(res => res.json())
     assert.equal(info.name, name)
     assert.equal(info.absolutePath, await realpath(join(directory, name)))
-    probed = new Map([[name, { ...info, path: info.absolutePath }]])
+    probed = new Map([[messagePath, { ...info, path: info.absolutePath }]])
     const chip = ui.AssistantMediaReferences({ sessionId, native: 'native', useTurnData: () => ({}),
       node: { data: { status: 'settled', blocks: [] }, location: { turn: { status: 'closed' } } } })
     // Native markdown can dispatch the canonical path rather than the authored text.
@@ -104,7 +107,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     // The conversation-level native opener also resolves relative files from the session.
     tab = undefined
     const native = ui.InlineFileChat({ native: 'native', sessionId, cwd: home, openFile: () => assert.fail('delegated an authorized file') })
-    await native.props.openFile(name)
+    await native.props.openFile(messagePath)
     assert.equal(tab.navigation.params.path, info.absolutePath)
     assert.equal(tab.kind, 'kode-file-preview')
     assert.equal(tab.navigation.params.sessionId, sessionId)
@@ -132,10 +135,26 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
       } else assert.equal(body.children[0], expected)
     }
   }
-  await assert.rejects(ui.readWorkspaceText({ path: 'tests.js', sessionId, host: 'local' }, undefined, 4))
+  // The native mention seat says "missing" for paths outside its workspace.
+  const mentioned = join(project, 'tests.js')
+  const mentionProps = { node: { data: { path: mentioned, label: 'tests.js' } },
+    raw: '@tests.js', sessionId, interactive: true, kind: 'file', usePathPresence: () => 'missing' }
+  hookSlots = []; cursor = 0; effects = []
+  assert.equal(ui.NativeMediaReference(mentionProps).type, 'user-text')
+  const disposers = effects.map(effect => effect())
+  effects = null
+  for (let i = 0; !hookSlots[0] && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  cursor = 0
+  const mention = ui.NativeMediaReference(mentionProps)
+  assert.equal(mention.type, 'reference-chip')
+  mention.props.onActivate()
+  assert.equal(tab.navigation.params.path, await realpath(mentioned))
+  for (const dispose of disposers) dispose?.()
+
+  await assert.rejects(ui.readWorkspaceText({ path: join(project, 'tests.js'), sessionId, host: 'local' }, undefined, 4))
   const forbidden = join(root, 'unrelated.js')
   await writeFile(forbidden, 'private')
   for (const action of ['stat', 'download', 'media', 'list', 'archive']) {
-    assert.equal((await fetchHost(ui.workspaceFileUrl({ path: forbidden, sessionId }, action), {}, 'local')).status, 403)
+    assert.equal((await fetchHost(ui.workspaceFileUrl({ path: forbidden, sessionId: 'unavailable-remote' }, action), {}, 'local')).status, 404)
   }
 })

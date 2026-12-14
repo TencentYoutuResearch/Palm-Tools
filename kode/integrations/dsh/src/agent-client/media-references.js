@@ -1,13 +1,24 @@
   function NativeMediaReference({ node, raw, sessionId, interactive, usePathPresence, resolveFilePath, kind }) {
-    const presence = usePathPresence(node.data.path)
-    if (presence !== 'present') return h(UserTextRun, { text: raw })
+    const authored = node.data.path
     const host = transport?.current ?? 'local'
-    const cwd = mediaSessionDirectory(sessionId)
-    const path = resolveFilePath?.(node.data.path) ?? workspaceReferencePath(cwd, node.data.path)
-    const file = { path, sessionId, host, kind }
+    const local = host === 'local' && sessionId != null && sessionId !== ''
+    const presence = usePathPresence(authored)
+    const [resolved, setResolved] = useState(null)
+    useEffect(() => {
+      if (!local) return
+      let active = true
+      void probeMediaReference({ host, sessionId, path: authored }).then(info => {
+        if (active && info?.absolutePath) setResolved({ sessionId, authored, info })
+      })
+      return () => { active = false }
+    }, [host, sessionId, authored, local])
+    const info = resolved?.sessionId === sessionId && resolved?.authored === authored ? resolved.info : null
+    if (local ? !info : presence !== 'present') return h(UserTextRun, { text: raw })
+    const path = local ? info.absolutePath : resolveFilePath?.(authored) ?? workspaceReferencePath(mediaSessionDirectory(sessionId), authored)
+    const file = { path, sessionId, host, kind: local ? info.kind : kind }
     const open = () => openConversationPreview(file)
     return h(ReferenceChip, {
-      appearance: kind === 'directory' ? 'folder' : 'file', label: node.data.label, title: raw,
+      appearance: file.kind === 'directory' ? 'folder' : 'file', label: node.data.label, title: raw,
       contextMenuProps: interactive ? remoteMediaTrigger(file, open) : undefined,
       onActivate: interactive ? open : undefined,
     })
@@ -83,7 +94,7 @@
   function useMediaWorkspaceCatalog(sessionId, cwd, host, device) {
     const roster = useBotsData()
     const links = useLinkedSessions()
-    if (device || host !== 'local') return { workspaces: [], restricted: false }
+    if (device || host !== 'local') return { workspaces: [], partner: false }
     const registry = avatarContext?.get?.('workspaces')?.list?.getSnapshot()?.items ?? []
     const sessions = avatarContext?.sessions?.list.getSnapshot()?.byId ?? {}
     const seen = new Set()
@@ -97,11 +108,11 @@
         ?? roster?.bots?.find(bot => directory && bot.home && (directory === bot.home || directory.startsWith(bot.home + '/')))
       if (bot) {
         const paths = [...new Set([cwd, bot.default_cwd, ...(bot.workspaces ?? [])].filter(Boolean))]
-        return { restricted: true, workspaces: paths.map(path => registry.find(row => row.path === path) ?? { path }) }
+        return { partner: true, workspaces: paths.map(path => registry.find(row => row.path === path) ?? { path }) }
       }
       id = String(row?.parentSessionId ?? links.find(link => String(link.child) === id)?.parent ?? '')
     }
-    return { workspaces: registry, restricted: false }
+    return { workspaces: registry, partner: false }
   }
 
   function useMediaReferences({ texts, host, sessionId, device, cwd, resolveFilePath, produced, streaming }) {
@@ -112,10 +123,10 @@
     const pattern = /(?<!`)`([^`\n]{1,240})`(?!`)|!?\[[^\]\n]*\]\(([^()\s]{1,240})\)/g
     const producedKey = JSON.stringify(produced ? [...textKey.matchAll(pattern)].map(match =>
       produced.resolve(normalizeMediaReference((match[1] ?? match[2]).trim()))?.title ?? null) : [])
-    const { workspaces, restricted } = useMediaWorkspaceCatalog(sessionId, cwd, host, device)
+    const { workspaces, partner } = useMediaWorkspaceCatalog(sessionId, cwd, host, device)
     const workspaceKey = JSON.stringify(workspaces.map(({ name, title, path }) => ({ name: title ?? name, path })))
     const deviceId = device?.device_id
-    const inputKey = JSON.stringify([textKey, host, sessionId, deviceId, cwd, streaming, workspaceKey, producedKey, restricted])
+    const inputKey = JSON.stringify([textKey, host, sessionId, deviceId, cwd, streaming, workspaceKey, producedKey, partner])
     useEffect(() => {
       if (streaming) return
       const controller = new AbortController()
@@ -137,7 +148,7 @@
           }
           if (candidates.size >= 32) break
         }
-        if (restricted) {
+        if (partner) {
           for (const name of bare) {
             if (candidates.size >= 32) break
             candidates.add(name)
@@ -153,10 +164,9 @@
         const refs = await Promise.all([...candidates].map(async value => {
           const authoredPath = produced?.resolve(value)?.title ?? value
           const file = { host, node: device, sessionId, path: value === rootName ? cwd : registeredMediaPath(authoredPath, workspaces) ?? (/^~[\\/]/.test(authoredPath) ? authoredPath : resolveFilePath?.(authoredPath) ?? workspaceReferencePath(cwd, authoredPath)) }
-          const paths = [file.path]
-          if (restricted && !/^(?:[~/]|[A-Za-z]:)/.test(authoredPath) && !registeredMediaPath(authoredPath, workspaces)) {
-            paths.push(...workspaces.map(row => workspaceReferencePath(row.path, authoredPath)), authoredPath)
-          }
+          // Only the Host has the complete, ordered local search roots.
+          const paths = partner ? [authoredPath, registeredMediaPath(authoredPath, workspaces)].filter(Boolean)
+            : !device && host === 'local' ? [authoredPath, file.path] : [file.path]
           for (const path of new Set(paths)) {
             const info = await probeMediaReference({ ...file, path })
             if (info) return [value, { ...file, path: info.absolutePath ?? path, kind: info.kind }]
@@ -165,12 +175,12 @@
         }))
         if (!controller.signal.aborted) {
           const files = new Map(refs.filter(([, file]) => file))
-          files.restricted = restricted
+          files.partner = partner
           setProbed({ inputKey, refs: files })
         }
       }, 120)
       return () => { clearTimeout(timer); controller.abort() }
-    }, [inputKey, textKey, host, sessionId, cwd, streaming, workspaceKey, producedKey, restricted])
+    }, [inputKey, textKey, host, sessionId, cwd, streaming, workspaceKey, producedKey, partner])
     return !streaming && probed?.inputKey === inputKey ? probed.refs : null
   }
 
@@ -267,7 +277,7 @@
       return { resolve(value) {
         const existing = existingMentions?.resolve(value)
         const file = previewFile(value)
-        if (existing && !file && !probed?.restricted) {
+        if (existing && !file && !probed?.partner) {
           const contextMenuProps = existing.contextMenuProps
           const fallback = contextMenuProps?.onContextMenu ? contextMenuProps : {
             ...contextMenuProps,

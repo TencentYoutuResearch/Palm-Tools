@@ -3590,7 +3590,7 @@ test('media probe survives fresh render callbacks and upgrades a registered work
     workspaceFileUrl: file => file.path,
     async fetchHost(path) {
       calls.push(path)
-      return { ok: true, json: async () => ({ absolutePath: path, kind: path.endsWith('.mp4') ? 'video' : 'directory' }) }
+      return { ok: true, json: async () => ({ absolutePath: path === 'nienie' ? '/projects/nienie' : path, kind: path.endsWith('.mp4') ? 'video' : 'directory' }) }
     },
   })
   const render = () => useMediaReferences({
@@ -3603,7 +3603,8 @@ test('media probe survives fresh render callbacks and upgrades a registered work
   await done
   assert.equal(render().get('nienie').kind, 'directory')
   assert.equal(render().get('/bot/clip.mp4').kind, 'video')
-  assert.deepEqual(calls, ['/projects/nienie', '/bot/clip.mp4'])
+  assert.equal(render().get('nienie').path, '/projects/nienie')
+  assert.deepEqual(calls, ['nienie', '/bot/clip.mp4'])
   cleanup()
 })
 
