@@ -21,14 +21,14 @@ pub enum Command {
 fn stamp() -> String { chrono::DateTime::<chrono::Utc>::from_timestamp_millis(super::model::now() as i64).unwrap().to_rfc3339() }
 fn initial() -> Value { json!({"version":2,"tables":{"workspaces":{}},"global":{"initialized":true,"workspaceIds":[],"archivedSessionIds":[],"pinnedSessionIds":[]}}) }
 fn state_path() -> Option<std::path::PathBuf> { std::env::var_os("KODE_GUI_STATE_PATH").map(Into::into).or_else(|| dirs::config_dir().map(|path| path.join("kode/state.json"))) }
-fn canonical(path: &str) -> Result<String> {
+pub(super) fn canonical(path: &str) -> Result<String> {
     if path.len()>4096 || !Path::new(path).is_absolute() { bail!("workspace path must be an absolute directory on this node") }
     // Windows canonicalize yields `\\?\C:\...`; cmd.exe-run CLIs reject that cwd and fall back to C:\Windows.
     let path=kode_core::pty::simplify_windows_path(&std::fs::canonicalize(path)?);
     if !path.is_dir() { bail!("workspace path is not a directory") }
     Ok(path.to_string_lossy().into())
 }
-fn title(value: &str) -> Result<String> { let value=value.trim(); if value.is_empty() || value.len()>512 { bail!("workspace title must contain 1–512 bytes") }; Ok(value.into()) }
+pub(super) fn title(value: &str) -> Result<String> { let value=value.trim(); if value.is_empty() || value.len()>512 { bail!("workspace title must contain 1–512 bytes") }; Ok(value.into()) }
 fn simplified(path: &str) -> String { kode_core::pty::simplify_windows_path(Path::new(path)).to_string_lossy().into() }
 /// Rewrites catalog rows registered before verbatim prefixes were stripped.
 fn simplify_paths(value: &mut Value) {
@@ -100,6 +100,57 @@ pub(super) fn local(hub: &Hub, command: Command) -> Result<Value> {
     let items=value["global"]["workspaceIds"].as_array().unwrap().iter().filter_map(|id| {let key=id.as_str()?;let row=value["tables"]["workspaces"].get(key)?;let mut row=row.as_object()?.clone();row.insert("id".into(),json!(key));Some(Value::Object(row))}).collect::<Vec<_>>();
     Ok(json!({"node_id":hub.node_id(),"revision":stored["revision"],"workspaces":items,"workspace_id":id}))
 }
+pub(super) struct Registration<'a> {
+    pub title: Option<&'a str>,
+}
+
+/// Prepare a catalog update while the caller holds the workbench mutation gate.
+pub(super) fn prepare_registration(hub: &Hub, paths: &[String], name: Option<&str>) -> Result<Option<(u64, Value)>> {
+    if paths.is_empty() { return Ok(None) }
+    let stored = ensure(hub)?;
+    let mut value = stored["value"].clone();
+    simplify_paths(&mut value);
+    for path in paths {
+        insert(&mut value, canonical(path)?, name.map(str::to_owned))?;
+    }
+    if value == stored["value"] { return Ok(None) }
+    validate(&value)?;
+    Ok(Some((stored["revision"].as_u64().unwrap(), value)))
+}
+
+pub(super) fn unregister_missing_worktrees(hub: &Hub, root: &Path, removed: &[String]) -> Result<()> {
+    let _gate = hub.gate.lock();
+    let stored = hub.store.document("workspaces")?;
+    let mut value = stored["value"].clone();
+    let default_root = super::worktrees::effective_root_dir(&super::integrations::Settings::default());
+    let roots = [root, default_root.as_path()].into_iter().filter(|root| root.is_absolute())
+        .map(|root| super::worktrees::normalize_worktree_key(&root.to_string_lossy())).collect::<Vec<_>>();
+    let Some(rows) = value["tables"]["workspaces"].as_object_mut() else { return Ok(()) };
+    let mut deleted = HashSet::new();
+    rows.retain(|id, row| {
+        let Some(path) = row["path"].as_str() else { return true };
+        let key = super::worktrees::normalize_worktree_key(path);
+        let managed = removed.contains(&key) || roots.iter().any(|root| {
+            key != *root && Path::new(&key).starts_with(root)
+        });
+        if managed && std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+            deleted.insert(id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if !deleted.is_empty() {
+        value["global"]["workspaceIds"].as_array_mut().unwrap()
+            .retain(|id| id.as_str().is_none_or(|id| !deleted.contains(id)));
+        if value["global"]["defaultWorkspaceId"].as_str().is_some_and(|id| deleted.contains(id)) {
+            value["global"].as_object_mut().unwrap().remove("defaultWorkspaceId");
+        }
+        hub.store.save_document("workspaces", stored["revision"].as_u64().unwrap(), value)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn execute(hub: Arc<Hub>, command: Command) -> Result<Value> { tokio::task::spawn_blocking(move || local(&hub,command)).await? }
 
 #[cfg(all(test, windows))]

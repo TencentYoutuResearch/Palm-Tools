@@ -4,6 +4,10 @@ import { BackendDocument } from './backend-state.js'
 export const name = 'kode-workspace-backend'
 export const inject = ['kodeBackend', 'storage']
 const same = (left,right) => JSON.stringify(left) === JSON.stringify(right)
+const sameRecord = (left, right) => {
+  const fields = new Set([...Object.keys(left ?? {}), ...Object.keys(right ?? {})])
+  return Boolean(left) === Boolean(right) && [...fields].every(key => same(left?.[key], right?.[key]))
+}
 export function mergeWorkspaceEdit(before, after, current) {
   if (same(before,after)) return structuredClone(current)
   if (Array.isArray(before) && Array.isArray(after) && Array.isArray(current)) {
@@ -77,6 +81,16 @@ export class KodeWorkspaceBackend {
     const write = mutate => {
       const task=chain.then(async()=>{
         check();const before=snapshot,next=structuredClone(before);mutate(next)
+        // Replaying an already durable Bridge write updates the DSH domain
+        // cache without issuing the same write against a newer revision.
+        if (projected && Object.keys(next.tables.workspaces).every(id =>
+          same(before.tables.workspaces[id], next.tables.workspaces[id])
+            || sameRecord(projected.tables.workspaces[id], next.tables.workspaces[id]))
+          && Object.keys(before.tables.workspaces).every(id => next.tables.workspaces[id] || !projected.tables.workspaces[id])
+          && (same(before.global, next.global) || sameRecord(next.global, projected.global))) {
+          snapshot = next
+          return
+        }
         for(let attempt=0;attempt<6;attempt++) {
           const latest=await document.read()
           if(latest?.version!==2)throw new Error('Unsupported Kode workspace catalog')
@@ -94,7 +108,13 @@ export class KodeWorkspaceBackend {
       })
       chain=task.catch(()=>{});return task
     }
+    let projected
     const unit = {
+      refresh: async apply => {
+        const catalog = await readConsistentCatalog(document)
+        projected = catalog
+        try { await apply(catalog) } finally { projected = undefined }
+      },
       loadAll: async () => { check(); return structuredClone({ tables: snapshot.tables, global: snapshot.global }) },
       putRecord: async (table, key, value) => { if (table !== 'workspaces') throw new Error('Unknown workspace table'); await write(next => { next.tables.workspaces[key] = value }) },
       deleteRecord: async (table, key) => { if (table !== 'workspaces') throw new Error('Unknown workspace table'); await write(next => { delete next.tables.workspaces[key] }) },

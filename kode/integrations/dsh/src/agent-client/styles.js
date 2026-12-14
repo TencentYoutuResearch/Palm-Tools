@@ -1177,6 +1177,10 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-bot-workspaces-header,.kode-bot-workspaces-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
 .kode-bot-workspaces-header{justify-content:space-between}
 .kode-bot-workspaces-title>strong{font-weight:600}
+.kode-bot-workspace-group-title { padding: 6px 8px; font-size: 12px; font-weight: 600; }
+.kode-bot-workspace-missing { opacity: .7; font-size: 11px; }
+.kode-bot-workspaces-toolbar select { width: auto; flex: 0 0 auto; }
+
 .kode-bot-workspaces-toolbar{display:flex;align-items:center;gap:8px}
 .kode-bot-workspaces-toolbar input[type="search"]{min-height:30px;padding:4px 8px;font-size:12px}
 .kode-bot-workspaces-clear,.kode-bot-workspaces-count{flex:none;border-radius:var(--dsw-radius-sm);padding:2px 6px;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary)}

@@ -1007,3 +1007,5 @@ fn project(
     }
     Ok(completed)
 }
+
+mod workspace_clone;

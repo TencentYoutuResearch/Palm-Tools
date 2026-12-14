@@ -3665,7 +3665,9 @@ test('associated workspace picker preserves saved paths and supports removing th
   assert.equal(header.children[0].children[0].children[0], '关联工作区（可多选）')
   assert.equal(header.children[0].children[1].children[0], '已选 1/32')
   assert.equal(list.props.className, 'kode-bot-workspaces-list')
-  const [approved, saved] = list.children[0]
+  const [associated, available] = list.children[0]
+  const [saved] = associated.children[1]
+  const [approved] = available.children[1]
   assert.equal(approved.props.className, 'kode-bot-workspace-option')
   assert.equal(approved.props.title, path)
   assert.equal(approved.children[0].props.type, 'checkbox')
@@ -3683,16 +3685,18 @@ test('associated workspace picker preserves saved paths and supports removing th
   assert.equal(search.props.type, 'search')
   for (const keyword of [' APPROVED ', '/Users/example', '~/projects']) {
     search.props.onChange({ target: { value: keyword } })
-    assert.deepEqual(Array.from(render().children[2].children[0], option => option.props.title), [path])
+    assert.deepEqual(Array.from(render().children[2].children[0].flatMap(group => group.children[1]), option => option.props.title), [path])
   }
   search.props.onChange({ target: { value: 'missing' } })
   assert.equal(render().children[2].children[0].children[0], '没有匹配的工作区')
-  render().children[1].children[1].props.onClick()
+  render().children[1].children[2].props.onClick()
   assert.equal(render().children[2].children[0].length, 2)
 
   const full = render({ value: ['/saved', ...Array.from({ length: 31 }, (_, i) => `/fixture/${i}`)] })
   assert.equal(full.children[0].children[0].children[1].children[0], '已选 32/32')
-  const [blocked, removable] = full.children[2].children[0]
+  const [fullAssociated, fullAvailable] = full.children[2].children[0]
+  const [blocked] = fullAvailable.children[1]
+  const removable = fullAssociated.children[1].find(row => row.props.title === '/saved')
   assert.equal(blocked.children[0].props.disabled, true)
   blocked.children[0].props.onChange({ target: { checked: true } })
   assert.deepEqual(Array.from(updated), [])
@@ -3760,7 +3764,7 @@ test('associated workspace picker adds folders and manual paths without duplicat
   await opened.props.onPicked('/unregistered')
   assert.deepEqual(value, ['/saved', '/unregistered'])
   assert.equal(flow(render()).props.open, false)
-  assert.equal(render().children[2].children[0][1].children[0].props.checked, true)
+  assert.equal(render().children[2].children[0][0].children[1].find(row => row.props.title === '/unregistered').children[0].props.checked, true)
 
   const pathControls = () => manual(render()).children[1].children
   await pathControls()[1].props.onClick()

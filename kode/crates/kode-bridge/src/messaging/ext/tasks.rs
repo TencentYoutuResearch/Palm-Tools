@@ -281,6 +281,13 @@ fn ensure_trace(task: &mut TaskRecord, inherited: Option<&str>, parent: Option<&
 }
 
 pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
+    if input.payload.as_ref().is_some_and(|payload| payload.get("workspace_access").is_some()) {
+        return Err(bad("工作区权限申请须通过专用工具提交"));
+    }
+    save_task_input(hub, input)
+}
+
+pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     let store = &hub.ext.store;
     let now = crate::now_ms();
         let mut task = match &input.id {
@@ -472,7 +479,26 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
             let action = access["action"].as_str().ok_or_else(|| bad("missing workspace action"))?;
             let paths = |key: &str| serde_json::from_value::<Vec<String>>(access[key].clone())
                 .map_err(|err| bad(err.to_string()));
-            super::super::bots::apply_workspace_change(hub, &task.bot, action, &paths("requested")?, &paths("prev")?)
+            let mut requested = paths("requested")?;
+            if action != "remove" {
+                if let Some(url) = access["git_url"].as_str() {
+                    let target = requested.first().filter(|_| action == "add" && requested.len() == 1)
+                        .ok_or_else(|| bad("invalid Git checkout request"))?;
+                    if let Err(error) = super::workspace_clone::checkout(url, std::path::Path::new(target)) {
+                        task.reason = error.to_string();
+                        task.updated = crate::now_ms();
+                        store.save_task(&task)?;
+                        hub.ext.watches.changed(hub);
+                        return Err(bad(task.reason));
+                    }
+                }
+                for path in &mut requested {
+                    *path = super::super::workspaces::canonical(path).map_err(|err| bad(err.to_string()))?;
+                }
+            }
+            let registration = access["register_workspace"].as_bool().unwrap_or(true)
+                .then(|| super::super::workspaces::Registration { title: access["name"].as_str() });
+            super::super::bots::apply_workspace_change(hub, &task.bot, action, &requested, &paths("prev")?, registration)
                 .map_err(|err| bad(err.to_string()))?;
             task.status = BotTaskStatus::Done.as_str().into();
             "工作区权限已批准"
@@ -671,7 +697,9 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
 
 pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<Change>) -> Result<Json<Value>> {
     super::admin(&hub, &h)?;
-    let applied = apply_change(&hub, change)?;
+    let worker = hub.clone();
+    let applied = tokio::task::spawn_blocking(move || apply_change(&worker, change))
+        .await.map_err(|err| bad(err.to_string()))??;
     // A closed task finishes its bound session right away; the same plan,
     // cascade and release effects as the background pass handle the rest.
     if matches!(applied["task"]["status"].as_str(), Some("done" | "cancelled")) {

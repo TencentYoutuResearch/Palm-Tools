@@ -492,8 +492,9 @@
   }
   // Fields the dsh view adds to a bot; the roster stores the rest.
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
-  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors']
-  function BotWorkspacePicker({ catalog = [], value = [], disabled, onChange, slots, renderFactorySlot }) {
+  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'home', 'sessions', 'connectors']
+  function BotWorkspacePicker({ catalog = [], value = [], missing = [], disabled, onChange, slots, renderFactorySlot }) {
+    const [sort, setSort] = useState('name')
     const [query, setQuery] = useState('')
     const [pathInput, setPathInput] = useState('')
     const [picking, setPicking] = useState(false)
@@ -528,14 +529,17 @@
         setChecking(false)
       }
     }
-    const entries = new Map(catalog.filter(row => row.path).map(row => [row.path, row.title]))
-    for (const path of value) if (!entries.has(path)) entries.set(path)
+    const entries = new Map(catalog.filter(row => row.path).map(row => [row.path, row]))
+    for (const path of value) if (!entries.has(path)) entries.set(path, {})
     const keyword = query.trim().toLowerCase()
-    const options = Array.from(entries, ([path, title]) => {
-      const name = title && title !== path ? title : path.split('/').filter(Boolean).at(-1) ?? path
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    const options = Array.from(entries, ([path, { title, updatedAt }]) => {
+      const name = title && title !== path ? title : path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
       const shortPath = path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
-      return { path, name, shortPath }
+      return { path, name, shortPath, activity: Date.parse(updatedAt) || 0 }
     }).filter(({ path, name, shortPath }) => [path, name, shortPath].some(text => text.toLowerCase().includes(keyword)))
+      .sort((a, b) => (sort === 'activity' ? b.activity - a.activity : 0)
+        || collator.compare(a.name, b.name) || collator.compare(a.path, b.path))
     const searchLabel = kodeT('按名称或路径筛选工作区')
     const label = kodeT('关联工作区（可多选）')
     return h('fieldset', { className: 'kode-field kode-bot-workspaces-field', disabled, 'aria-label': label },
@@ -548,22 +552,33 @@
       h('div', { className: 'kode-bot-workspaces-toolbar' },
         h('input', { type: 'search', value: query, placeholder: searchLabel, 'aria-label': searchLabel,
           onChange: event => setQuery(event.target.value) }),
+        h('select', { value: sort, 'aria-label': kodeT('工作区排序'), onChange: event => setSort(event.target.value) },
+          h('option', { value: 'name' }, kodeT('按名称')),
+          h('option', { value: 'activity' }, kodeT('最近活跃'))),
         query && h('button', { type: 'button', className: 'kode-bot-workspaces-clear', onClick: () => setQuery('') }, kodeT('清除'))),
       h('div', { className: 'kode-bot-workspaces-list' },
-        options.length ? options.map(({ path, name, shortPath }) => {
-          const checked = value.includes(path)
-          const unavailable = Boolean(disabled || (!checked && atLimit))
-          return h('label', { key: path, title: path, className: 'kode-bot-workspace-option',
-            'data-selected': checked, 'data-disabled': unavailable },
-            h('input', { type: 'checkbox', checked, disabled: unavailable,
-              onChange: event => {
-                if (unavailable || event.target.checked === checked) return
-                setNotice('')
-                onChange(event.target.checked ? [...value, path] : value.filter(item => item !== path))
-              } }),
-            h('span', { className: 'kode-bot-workspace-icon', 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 16 })),
-            h('span', { className: 'kode-bot-workspace-text' },
-              h('strong', null, name), h('span', { title: path }, shortPath)))
+        options.length ? [true, false].map(selected => {
+          const group = options.filter(row => value.includes(row.path) === selected)
+          return h('div', { key: String(selected), className: 'kode-bot-workspace-group' },
+            h('div', { className: 'kode-bot-workspace-group-title' }, selected
+              ? kodeT('已关联 ({n})', { n: group.length })
+              : kodeT('可添加项目 ({n})', { n: group.length })),
+            group.map(({ path, name, shortPath }) => {
+                const checked = value.includes(path)
+                const unavailable = Boolean(disabled || (!checked && atLimit))
+                return h('label', { key: path, title: path, className: 'kode-bot-workspace-option',
+                  'data-selected': checked, 'data-disabled': unavailable },
+                  h('input', { type: 'checkbox', checked, disabled: unavailable,
+                    onChange: event => {
+                      if (unavailable || event.target.checked === checked) return
+                      setNotice('')
+                      onChange(event.target.checked ? [...value, path] : value.filter(item => item !== path))
+                    } }),
+                  h('span', { className: 'kode-bot-workspace-icon', 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 16 })),
+                  h('span', { className: 'kode-bot-workspace-text' },
+                    h('strong', null, name), h('span', { title: path }, shortPath),
+                    missing.includes(path) && h('span', { className: 'kode-bot-workspace-missing' }, kodeT('目录不存在'))))
+            }))
         }) : h('p', { className: 'kode-bot-workspaces-note', role: 'status' },
           entries.size ? kodeT('没有匹配的工作区') : kodeT('没有可关联的工作区'))),
       h('details', { className: 'kode-bot-workspaces-manual' },
@@ -592,14 +607,21 @@
     const action = access.action === 'add' ? kodeT('添加') : access.action === 'remove' ? kodeT('移除') : kodeT('设置')
     return h('div', { className: 'kode-inbox-text' },
       h('strong', null, kodeT('工作区权限申请')), h('p', null, action),
+      access.git_url && h('p', null, access.git_url),
+      access.name && h('p', null, access.name),
       access.reason && h('p', null, kodeT('申请理由：{reason}', { reason: access.reason })),
       paths(kodeT('申请的工作区'), access.requested),
       paths(kodeT('现有关联工作区'), access.prev),
       paths(kodeT('变更后关联工作区'), access.next))
   }
+  function sortedBotWorkspaces(paths = []) {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    const name = path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+    return [...new Set(paths)].filter(Boolean).sort((a, b) => collator.compare(name(a), name(b)) || collator.compare(a, b))
+  }
   function storedBotFields(bot) {
     const stored = Object.fromEntries(Object.entries(bot).filter(([key]) => !BOT_VIEW_FIELDS.includes(key)))
-    return { ...stored, workspaces: stored.workspaces ?? [], model: stored.model?.trim?.() || null, tagline: stored.tagline?.trim() || null }
+    return { ...stored, workspaces: sortedBotWorkspaces(stored.workspaces), model: stored.model?.trim?.() || null, tagline: stored.tagline?.trim() || null }
   }
   const BOT_TONE_FALLBACK = [
     { id: 'colleague', label: '靠谱同事', summary: '像坐旁边的资深搭档，自然平实、说人话、有事直说', example: '「刚帮你扫了一眼，这处有个小坑，我先记在看板上了，你看现在顺手处理还是晚点？」' },
@@ -840,10 +862,23 @@
     const selectTab = id => { setTab(id); clearError() }
     const closeSettings = () => { clearError(); onClose() }
     useEffect(() => { setDraft({ ...bot }); selectTab(initialTab) }, [bot.id, initialTab])
+    const workspaceBaseline = useRef(bot.workspaces)
+    const workspaceKey = JSON.stringify(bot.workspaces ?? [])
+    useEffect(() => {
+      const previous = new Set(workspaceBaseline.current ?? [])
+      const latest = bot.workspaces ?? []
+      workspaceBaseline.current = latest
+      setDraft(current => {
+        const selected = new Set(current.workspaces ?? [])
+        const kept = latest.filter(path => !previous.has(path) || selected.has(path))
+        const added = [...selected].filter(path => !previous.has(path))
+        return { ...current, workspaces: sortedBotWorkspaces([...kept, ...added]) }
+      })
+    }, [workspaceKey])
     const editable = ['profile', 'persona', 'run'].includes(tab)
     const openTasks = (useWatches().data?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length
     const activeConnectors = (bot.connectors ?? []).filter(row => row.enabled !== false).length
-    const dirty = JSON.stringify(draft.workspaces ?? []) !== JSON.stringify(bot.workspaces ?? []) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
+    const dirty = JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces)) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
     const run = async (body, close = false) => {
       setBusy(true); setError('')
       const scope = errorScope.current
@@ -886,7 +921,7 @@
         (needsAgentSync || draft.backend_key !== bot.backend_key) && h('span', { className: 'kode-config-note' }, '保存后，伙伴会在原对话里使用所选 Agent 和模型继续。'),
         h(SelectField, { label: '权限上限', value: draft.permission_ceiling, options: BOT_CEILINGS, disabled: busy, onChange: value => set({ permission_ceiling: value }) }),
         h(SelectField, { label: '默认工作区', value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }),
-        h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) }),
+        h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces, missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) }),
         h(SelectField, { label: '对外消息（企业微信等）', value: draft.outbound ?? 'direct', options: BOT_OUTBOUND, disabled: busy, onChange: value => set({ outbound: value === 'direct' ? null : value }) }),
         draft.outbound === 'draft' && h('span', { className: 'kode-config-note' }, '伙伴要发出去的消息会先放进伙伴页的「待你处理」，你改好、点发送才会发出。'))
       : tab === 'connectors' ? h(BotConnectorsPanel, { bot, data })

@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { readSessionList } from './session-list-read.js'
 import { startupTrace } from './startup-trace.js'
 import { markViewInteractive } from './startup-priority.js'
@@ -78,19 +79,26 @@ export function agentFor(runtime, backendKey) {
  *  in the bot's own folder (generated assets, side tasks) or is one of its
  *  watch runs. Each bot sees only its own. */
 function inside(path, folder) { return Boolean(path && folder) && (path === folder || path.startsWith(`${folder.replace(/\/$/, '')}/`)) }
+const workspaceNames = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+const workspaceTitle = path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+const directoryExists = path => Boolean(statSync(path, { throwIfNoEntry: false })?.isDirectory())
+const isDirectory = path => {
+  try { return directoryExists(path) } catch { return false }
+}
+
 export function botsView(roster, { runtime, sessions, archived, workspaces, worktreeRoot, worktreeParents = {}, runs = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
-  const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot)]
-  const builderPaths = [roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')]
-    .filter(Boolean).map(root => resolve(root, '.builder'))
+  const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot),
+    roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(root => resolve(root))
   const candidateWorkspaces = workspaces.filter(row => {
-    if (Object.hasOwn(worktreeParents, row.id)) return false
+    if (!row.path || Object.hasOwn(worktreeParents, row.id)) return false
     const path = resolve(row.path)
-    if (builderPaths.includes(path)) return false
+    if (path === resolve(homedir()) || !isDirectory(path)) return false
     return !roots.some(root => {
       const child = relative(root, path)
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))
     })
-  })
+  }).sort((a, b) => workspaceNames.compare(a.title ?? workspaceTitle(a.path), b.title ?? workspaceTitle(b.path))
+    || workspaceNames.compare(a.path, b.path))
   const live = new Set(sessions.map(row => row.sessionId))
   const rowAliases = row => [
     row.sessionId,
@@ -161,12 +169,15 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, work
         .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
       const botConnectors = connectors.filter(row => row.bot_id === bot.id)
       const voice = normalizeTone(voices?.[bot.id]?.tone ?? bot.tone ?? DEFAULT_TONE, voices?.[bot.id]?.tone_note ?? bot.tone_note ?? '')
-      return { ...bot, workspace: roster.workspaces?.[bot.id] ?? bot.default_cwd ?? null, home, agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null, main_session_id: mainSessionId, main_agent_mismatch: Boolean(agent && boundProfile && boundProfile.id !== agent.id), sessions: owned, connectors: botConnectors, tone: voice.tone, tone_note: voice.tone_note }
+      const workspaces = [...new Set(bot.workspaces ?? [])].filter(Boolean)
+        .sort((a, b) => workspaceNames.compare(workspaceTitle(a), workspaceTitle(b)) || workspaceNames.compare(a, b))
+      const missing_workspaces = workspaces.filter(path => !isDirectory(path))
+      return { ...bot, workspaces, missing_workspaces, workspace: roster.workspaces?.[bot.id] ?? bot.default_cwd ?? null, home, agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null, main_session_id: mainSessionId, main_agent_mismatch: Boolean(agent && boundProfile && boundProfile.id !== agent.id), sessions: owned, connectors: botConnectors, tone: voice.tone, tone_note: voice.tone_note }
     }),
     root: roster.root ?? null,
     default_root: roster.default_root ?? null,
     agents: offered(runtime).map(profile => ({ profile_id: profile.id, name: profile.name, type: profile.type, backend_key: runtime.profiles.sharedState?.desktop_ids?.[profile.id] ?? profile.type })),
-    workspaces: candidateWorkspaces.map(row => ({ id: row.id, title: row.title, path: row.path })),
+    workspaces: candidateWorkspaces.map(row => ({ id: row.id, title: row.title ?? workspaceTitle(row.path), name: row.title ?? workspaceTitle(row.path), path: row.path, updatedAt: row.updatedAt })),
     templates,
     routines,
     connector_catalog: connectorCatalog,
@@ -721,7 +732,11 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       }
       if (TASK_ACTIONS.includes(input?.action)) {
         const { action, ...rest } = input
-        return send(res, 200, await backend.call(TASKS, { ...rest, action: action.slice('task_'.length) }))
+        const result = await backend.call(TASKS, { ...rest, action: action.slice('task_'.length) })
+        if (action === 'task_approve' && result.task?.payload?.workspace_access) {
+          await ctx.get('workspaceRegistry')?.refreshCatalog?.()
+        }
+        return send(res, 200, result)
       }
       if (input?.action === 'outbox_send') { await sendDraft(input); return send(res, 200, { sent: true }) }
       if (WATCH_ACTIONS.includes(input?.action)) return send(res, 200, await backend.call(WATCHES, { ...input, action: input.action.slice('watch_'.length) }))

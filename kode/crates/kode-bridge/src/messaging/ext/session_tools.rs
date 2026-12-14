@@ -331,36 +331,61 @@ fn validate_session_title(raw: &str) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
-fn workspace_catalog(hub: &Hub) -> Vec<Value> {
+pub(super) fn workspace_catalog(hub: &Hub) -> Vec<Value> {
     let doc = hub
         .store
         .document("workspaces")
         .map(|d| d["value"].clone())
         .unwrap_or_default();
-    if let Some(ids) = doc["global"]["workspaceIds"].as_array() {
-        return ids.iter().filter_map(|id| {
+    let mut rows: Vec<Value> = if let Some(ids) = doc["global"]["workspaceIds"].as_array() {
+        ids.iter().filter_map(|id| {
             let id = id.as_str()?;
             let row = &doc["tables"]["workspaces"][id];
             let path = row["path"].as_str()?;
             Some(json!({"id": id, "title": row["title"].as_str().unwrap_or(path), "path": path}))
-        }).collect();
-    }
-    doc["workspaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|w| {
-            let path = w["path"].as_str()?.trim();
-            if path.is_empty() {
-                return None;
-            }
-            Some(json!({
-                "id": w["id"].as_str().unwrap_or(path),
-                "title": w["title"].as_str().or_else(|| w["name"].as_str()).unwrap_or(path),
-                "path": path,
-            }))
+        }).collect()
+    } else {
+        doc["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                let path = w["path"].as_str()?.trim();
+                if path.is_empty() {
+                    return None;
+                }
+                Some(json!({
+                    "id": w["id"].as_str().unwrap_or(path),
+                    "title": w["title"].as_str().or_else(|| w["name"].as_str()).unwrap_or(path),
+                    "path": path,
+                }))
+            })
+            .collect()
+    };
+    rows.retain(|row| row["path"].as_str().is_some_and(|path| Path::new(path).is_dir()));
+    let root = worktrees::effective_root_dir(&integrations::settings(hub).unwrap_or_default());
+    let default_root = worktrees::effective_root_dir(&integrations::Settings::default());
+    let home = dirs::home_dir();
+    let ordinary = |row: &Value| {
+        let path = Path::new(row["path"].as_str().unwrap_or_default());
+        !path.starts_with(&root) && !path.starts_with(&default_root) && home.as_ref().is_none_or(|home| {
+            path != home && !path.starts_with(home.join(".kode/plugins/bots"))
         })
-        .collect()
+    };
+    rows.sort_by_cached_key(|row| {
+        let title = row["title"].as_str().unwrap_or_default().to_lowercase();
+        let chunks = title.split_inclusive(|c: char| !c.is_ascii_digit()).map(|chunk| {
+            let digits = chunk.trim_end_matches(|c: char| !c.is_ascii_digit());
+            if digits.is_empty() {
+                (chunk.chars().next().unwrap_or_default(), 0, String::new(), String::new())
+            } else {
+                let number = digits.trim_start_matches('0');
+                ('0', number.len(), number.to_owned(), chunk[digits.len()..].to_owned())
+            }
+        }).collect::<Vec<_>>();
+        (!ordinary(row), chunks, row["path"].as_str().unwrap_or_default().to_owned())
+    });
+    rows
 }
 
 async fn agent_catalog(hub: &Arc<Hub>) -> Vec<Value> {
@@ -543,12 +568,15 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "bot_workspaces_propose",
-                "description": "Request human approval to add, remove, or set associated workspaces.",
+                "description": "Request human approval to add, remove, or set associated workspaces. An approved add can clone a Git repository and register it as a global workspace.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "action": {"type": "string", "enum": ["add", "remove", "set"]},
                         "workspaces": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                        "git_url": {"type": "string", "description": "Remote Git URL to clone after approval, for a single add destination"},
+                        "name": {"type": "string", "description": "Global workspace display name"},
+                        "register_workspace": {"type": "boolean", "default": true},
                         "reason": {"type": "string"}
                     },
                     "required": ["action", "workspaces"],
@@ -1809,11 +1837,34 @@ pub(super) fn propose_workspaces(hub: &Hub, bot: &bots::Bot, args: &Value) -> Re
     let action = args["action"].as_str().ok_or_else(|| bad("workspace action is required"))?;
     let values = args["workspaces"].as_array().filter(|rows| rows.len() <= 32)
         .ok_or_else(|| bad("workspaces must contain at most 32 entries"))?;
+    for key in ["git_url", "name"] {
+        if args.get(key).is_some_and(|value| !value.is_string()) {
+            return Err(bad(format!("{key} must be a string")));
+        }
+    }
+    if args.get("register_workspace").is_some_and(|value| !value.is_boolean()) {
+        return Err(bad("register_workspace must be a boolean"));
+    }
+    let git_url = args["git_url"].as_str();
+    if git_url.is_some() && (action != "add" || values.len() != 1) {
+        return Err(bad("git_url requires add with one checkout destination"));
+    }
+    let display_name = args["name"].as_str().map(super::super::workspaces::title)
+        .transpose().map_err(|err| bad(err.to_string()))?;
+    let register_workspace = action != "remove" && args["register_workspace"].as_bool().unwrap_or(true);
     let catalog = workspace_catalog(hub);
     let mut requested = Vec::new();
     for value in values {
         let name = value.as_str().map(str::trim).filter(|name| !name.is_empty())
             .ok_or_else(|| bad("workspace must be a nonempty name or absolute path"))?;
+        let expanded;
+        let name = if name == "~" || name.starts_with("~/") {
+            expanded = dirs::home_dir().ok_or_else(|| bad("home directory unavailable"))?
+                .join(name.strip_prefix("~/").unwrap_or("")).to_string_lossy().into_owned();
+            expanded.as_str()
+        } else {
+            name
+        };
         let path = if Path::new(name).is_absolute() {
             name
         } else {
@@ -1829,25 +1880,37 @@ pub(super) fn propose_workspaces(hub: &Hub, bot: &bots::Bot, args: &Value) -> Re
             }
             path
         };
-        if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
+        let destination = Path::new(path);
+        if !destination.is_absolute() || destination.parent().is_none() {
+            return Err(bad("workspace must be an absolute non-root path"));
+        }
+        if let Some(url) = git_url {
+            super::workspace_clone::validate(url, destination).map_err(|err| bad(err.to_string()))?;
+        } else if action != "remove" && !destination.is_dir() {
             return Err(bad(format!("workspace is not an available directory: {path}")));
         }
         requested.push(path.to_owned());
     }
     let requested = bots::normalize_workspaces(requested).map_err(|err| bad(err.to_string()))?;
     let next = bots::workspace_change(&bot.workspaces, action, &requested).map_err(|err| bad(err.to_string()))?;
-    if next == bot.workspaces {
+    if next == bot.workspaces && !register_workspace {
         return Err(bad("workspace request has no changes"));
     }
     let reason = args["reason"].as_str().unwrap_or_default().trim();
-    let title = "工作区权限申请";
-    let task = tasks::upsert(hub, tasks::Input {
+    let title = format!("工作区权限申请 · {action} · {}", requested.join(", ").chars().take(90).collect::<String>());
+    let name = display_name.as_deref().or_else(|| {
+        requested.first().and_then(|path| Path::new(path).file_name()).and_then(|name| name.to_str())
+    }).unwrap_or_default();
+    let detail = format!("{action} · {name}\n{}\n{}\n{reason}", requested.join("\n"), git_url.unwrap_or_default());
+    let task = tasks::save_task_input(hub, tasks::Input {
         bot: Some(bot.id.clone()),
         kind: Some("plan".into()),
-        title: Some(title.into()),
+        title: Some(title.clone()),
+        detail: Some(detail),
         status: Some("needs_user".into()),
         payload: Some(json!({"workspace_access": {
-            "action": action, "requested": requested, "prev": bot.workspaces, "next": next, "reason": reason
+            "action": action, "requested": requested, "prev": bot.workspaces, "next": next, "reason": reason,
+            "git_url": git_url, "name": display_name, "register_workspace": register_workspace
         }})),
         ..Default::default()
     })?;

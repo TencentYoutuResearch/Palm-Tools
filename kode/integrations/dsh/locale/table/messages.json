@@ -67,6 +67,60 @@
       "ru": "Не удалось открыть папку. Проверьте путь и права доступа.",
       "pt": "Não foi possível abrir a pasta. Verifique o caminho e as permissões de acesso."
     },
+    "工作区排序": {
+      "en": "Workspace sorting",
+      "ja": "ワークスペースの並び順",
+      "es": "Orden de espacios de trabajo",
+      "fr": "Tri des espaces de travail",
+      "de": "Arbeitsbereiche sortieren",
+      "ru": "Сортировка рабочих областей",
+      "pt": "Ordenação dos espaços de trabalho"
+    },
+    "按名称": {
+      "en": "By name",
+      "ja": "名前順",
+      "es": "Por nombre",
+      "fr": "Par nom",
+      "de": "Nach Name",
+      "ru": "По имени",
+      "pt": "Por nome"
+    },
+    "最近活跃": {
+      "en": "Recently active",
+      "ja": "最近のアクティビティ順",
+      "es": "Actividad reciente",
+      "fr": "Activité récente",
+      "de": "Zuletzt aktiv",
+      "ru": "Недавняя активность",
+      "pt": "Atividade recente"
+    },
+    "已关联 ({n})": {
+      "en": "Associated ({n})",
+      "ja": "関連付け済み ({n})",
+      "es": "Asociados ({n})",
+      "fr": "Associés ({n})",
+      "de": "Verknüpft ({n})",
+      "ru": "Связанные ({n})",
+      "pt": "Associados ({n})"
+    },
+    "可添加项目 ({n})": {
+      "en": "Available projects ({n})",
+      "ja": "追加できるプロジェクト ({n})",
+      "es": "Proyectos disponibles ({n})",
+      "fr": "Projets disponibles ({n})",
+      "de": "Verfügbare Projekte ({n})",
+      "ru": "Доступные проекты ({n})",
+      "pt": "Projetos disponíveis ({n})"
+    },
+    "目录不存在": {
+      "en": "Directory missing",
+      "ja": "ディレクトリが存在しません",
+      "es": "Carpeta inexistente",
+      "fr": "Dossier introuvable",
+      "de": "Ordner fehlt",
+      "ru": "Папка не существует",
+      "pt": "Pasta inexistente"
+    },
     "按名称或路径筛选工作区": {
       "en": "Filter workspaces by name or path",
       "ja": "名前またはパスで絞り込む",

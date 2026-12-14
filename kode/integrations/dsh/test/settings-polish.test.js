@@ -281,7 +281,8 @@ test('switching from run settings to skills clears a save error', async () => {
     BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel',
     BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
   }
-  vm.runInNewContext(between('  const BOT_SETTINGS_TABS', '  // Where bots without'), scope)
+  vm.runInNewContext(between('  function sortedBotWorkspaces', '  function storedBotFields') +
+    between('  const BOT_SETTINGS_TABS', '  // Where bots without'), scope)
   const props = {
     bot: { id: 'b1', name: '伙伴', backend_key: 'claude', main_agent_mismatch: true },
     data: { agents: [], workspaces: [] }, initialTab: 'run',

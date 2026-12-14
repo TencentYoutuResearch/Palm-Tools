@@ -51,6 +51,7 @@ export class BackendClient {
     if (!path.startsWith('/api/v1/messaging/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
     const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
+      : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'approve' ? 330000
       : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
