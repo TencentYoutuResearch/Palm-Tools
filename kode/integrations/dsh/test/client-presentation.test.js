@@ -1623,9 +1623,9 @@ test('workspace status gives awaiting highest priority, then completion, then ru
  const collapsed=scope.sessionStateMap({busy:{running:false},done:{},review:{},idle:{}},new Map([['busy',{running:true}],['done',{running:true,completionUnread:true}],['review',{running:true,completionUnread:true,pendingInteraction:{kind:'approval'}}],['idle',{running:false}]]))
  assert.equal(collapsed.get('busy'),'ongoing');assert.equal(collapsed.get('done'),'ongoing');assert.equal(collapsed.get('review'),'awaiting');assert.equal(collapsed.has('idle'),false)
  const statuses=new Map([['busy','ongoing'],['done','done'],['review','awaiting'],['idle','idle']])
- assert.deepEqual({...scope.workspaceStatusSummary(['busy','done','review','idle'],statuses)},{ongoing:1,done:1,awaiting:1})
- assert.deepEqual({...scope.workspaceStatusSummary(['done','idle'],statuses)},{ongoing:0,done:1,awaiting:0})
- assert.deepEqual({...scope.workspaceStatusSummary(['idle','missing'],statuses)},{ongoing:0,done:0,awaiting:0})
+ assert.deepEqual({...scope.workspaceStatusSummary(['busy','done','review','idle'],statuses)},{delegating:0,ongoing:1,done:1,awaiting:1})
+ assert.deepEqual({...scope.workspaceStatusSummary(['done','idle'],statuses)},{delegating:0,ongoing:0,done:1,awaiting:0})
+ assert.deepEqual({...scope.workspaceStatusSummary(['idle','missing'],statuses)},{delegating:0,ongoing:0,done:0,awaiting:0})
  const h=(type,props,...children)=>({type,props,children}),workspace={id:'project',seat:{},ongoing:1,done:2,awaiting:1},states=[[],[workspace]]
  Object.assign(scope,{React:{Fragment:'fragment'},h,createPortal:element=>element,useState:()=>[states.shift(),()=>{}],useEffect:()=>{}})
  vm.runInNewContext(source.slice(source.indexOf('  function SessionStatusAvatars'),source.indexOf('  function FederatedWorkspaceBrowser')),scope)
@@ -1988,7 +1988,7 @@ test('global activity uses project priority across Hosts and updates without mou
  const live=new Map([['same',{running:true,completionUnread:false}],['review',{pendingInteraction:false}]])
  const catalog={byId:{done:{completed:true},blank:{blank:true,running:true}}}
  const result=scope.globalSessionActivity(data,catalog,live)
- assert.equal(result.state,'done');assert.deepEqual({...result.counts},{ongoing:2,done:1,awaiting:0})
+ assert.equal(result.state,'done');assert.deepEqual({...result.counts},{delegating:0,ongoing:2,done:1,awaiting:0})
  live.set('review',{pendingInteraction:undefined,running:false,completionUnread:false})
  assert.equal(scope.globalSessionActivity(data,catalog,live).state,'done', 'native undefined interaction clears stale catalog awaiting state')
  live.set('review',{pendingInteraction:{kind:'approval'},running:true,completionUnread:true})

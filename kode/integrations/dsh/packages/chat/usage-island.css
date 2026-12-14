@@ -3,10 +3,12 @@
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:space-between;width:100%;height:100%;gap:inherit}
 .kode-island-camera-gap{display:none}
 .kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}
-.kode-island-host>i{width:6px;height:6px;border-radius:50%;corner-shape:round;flex-shrink:0;background:#858c98}
+.kode-island-host>i{position:relative;width:6px;height:6px;border-radius:50%;corner-shape:round;flex-shrink:0;background:#858c98}
 .kode-island-host>i[data-state=ongoing]{background:#5b8def}
 .kode-island-host>i[data-state=done]{background:#65c799}
 .kode-island-host>i[data-state=awaiting]{background:#f0bd55}
+.kode-island-host>i[data-state=delegating]{background:#a78bfa;display:grid;place-items:center}
+.kode-island-host>i[data-state=delegating]::before{content:"";width:2.2px;height:2.2px;border-radius:50%;corner-shape:round;background:#ede9fe}
 .kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;margin-left:auto;white-space:nowrap}
 .kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}
 .kode-island-usage>span{color:var(--island-muted);font-size:9px}
