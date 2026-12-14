@@ -544,7 +544,12 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\)\{--workspace-toolbar-height:30px\}/)
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]\{--workspace-toolbar-height:30px;height:30px;min-height:30px\}/)
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]>\[class\*="sectionLabel"\]\{font-size:12px;font-weight:500;line-height:16px\}/)
-  assert.match(styles, /\.kode-ws-hidden-bar\{[^}]*height:var\(--workspace-toolbar-height,30px\);[^}]*font-size:12px;/)
+  assert.match(styles, /\.kode-ws-section-toggle\{[^}]*height:26px;margin-left:-3px;padding:0 4px 0 2px;[^}]*font-size:12px;font-weight:500;line-height:16px;/)
+  assert.match(styles, /\.kode-ws-section-chevron\{[^}]*width:12px;height:12px;/)
+  assert.match(styles, /\.kode-ws-section-toggle\[aria-expanded=false\] \.kode-ws-section-chevron\{transform:rotate\(-90deg\)\}/)
+  assert.match(styles, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\)>:has\(>\[data-sidebar-workspace-header\]\)\{flex:none;height:auto;min-height:0\}/)
+  assert.match(styles, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\) \[data-sidebar-list-area\]\{display:none\}/)
+  assert.doesNotMatch(styles, /\.kode-ws-hide-btn\b|\.kode-ws-hidden-bar\b/)
 
   // 5. Systemic overflow containment for compiled/dev Menu_root & SelectField, BranchPicker, SettingsTag, watch-grid, and notch popover.
   assert.match(styles, /\.kode-field\{display:grid;grid-template-columns:minmax\(0,1fr\);min-width:0;max-width:100%;/)

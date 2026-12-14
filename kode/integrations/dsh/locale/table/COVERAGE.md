@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**1996** 条（其中带占位符的模板 key 221 条）
+- 字典收录源文案：**1993** 条（其中带占位符的模板 key 221 条）
 - 尚未收录的 UI 文案：**220** 条（出现 239 次）
 - 需人工判断的中文字符串：**136** 条（出现 138 次）
 - 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
@@ -359,7 +359,7 @@
 | src/agent-client/session-appearance.js | 211 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 183 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 316 | ${botCount} 伙伴 |
-| src/agent-client/workspace-sidebar.js | 1205 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 1273 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 97 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 192 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 178 | ${displayName} · 失败 |
@@ -372,7 +372,7 @@
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/session-panel.js | 63 | ${hours} 小时前 |
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
-| src/agent-client/workspace-sidebar.js | 1204 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 1272 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/account-devices.js | 757 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
 | src/agent-client/remote-device-conversation.js | 432 | ${labels[0]}并${stripShared(labels[1])} |

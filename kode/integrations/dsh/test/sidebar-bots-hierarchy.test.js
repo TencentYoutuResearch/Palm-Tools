@@ -135,6 +135,12 @@ function loadClientHarness({ storage = new Map(), bots = [], sessionsById = {}, 
     },
   }
 
+  let observerCallback = null
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; observerCallback = cb }
+    observe() {}
+    disconnect() { if (observerCallback === this.cb) observerCallback = null }
+  }
   const sandbox = {
     window: {
       __ModuleLoader__: { load(entry) { mod = entry } },
@@ -149,10 +155,11 @@ function loadClientHarness({ storage = new Map(), bots = [], sessionsById = {}, 
       head: { append() {} },
       body: { append() {} },
       documentElement: { classList: { toggle() {}, remove() {} } },
-      createElement: () => ({ setAttribute() {}, remove() {}, style: {} }),
+      createElement: tag => ({ tagName: tag, className: '', parentNode: null, setAttribute() {}, remove() { this.parentNode = null }, style: {} }),
       addEventListener() {},
       removeEventListener() {},
     },
+    MutationObserver: FakeMutationObserver,
     localStorage: {
       getItem: key => storage.has(key) ? storage.get(key) : null,
       setItem: (key, value) => storage.set(key, String(value)),
@@ -191,6 +198,7 @@ function loadClientHarness({ storage = new Map(), bots = [], sessionsById = {}, 
     panelSelections,
     openedSessions,
     beginRender,
+    triggerMutation: (records = [{ target: { nodeType: 1, closest: () => null } }]) => observerCallback?.(records),
     flushEffects: () => { const pending = [...effects]; effects = []; for (const fn of pending) fn?.() },
     publishSessions: (nextById, nextStatuses) => {
       if (nextById) currentSessionsById = nextById
@@ -213,7 +221,7 @@ test('Scheme A: kode-bots is removed from sidebar.panellist and trailing while m
   assert.ok(mainBots, 'All Partners management page remains registered in main slot')
 })
 
-test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Workspaces, supports collapse and All Partners button, and syncs hide/restore with KodeSettings', () => {
+test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Workspaces, collapses Workspaces in place via left toggle, auto-expands on search, and syncs with KodeSettings', () => {
   const storage = new Map()
   const bots = [
     { id: 'b1', name: '小奏', main_session_id: 's-bot-1', last_active_at: 200, notification_unread: 1 },
@@ -221,12 +229,14 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   ]
   const harness = loadClientHarness({ storage, bots })
   const bindCalls = []
+  const scrollerApi = { bindScrollerRef: el => bindCalls.push(el) }
+  const useSectionScroller = () => scrollerApi
   const baseBrowserProps = {
     wide: true,
     useSessions: sel => sel({ ids: ['s-ws-1'], byId: { 's-ws-1': { id: 's-ws-1', title: 'Workspace task' } }, projectionsBySession: {}, phase: 'ready' }),
     useWorkspaces: sel => sel({ items: [{ workspaceId: 'w1', title: 'kode', path: '/tmp/kode', sessionIds: ['s-ws-1'] }], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' }),
     useStore: sel => sel({ archivedFilter: 'default', groupExpansion: {}, sessionOrderByAccount: {} }),
-    useSectionScroller: () => ({ bindScrollerRef: el => bindCalls.push(el) }),
+    useSectionScroller,
     actions: {},
     open() {},
     startSession() {},
@@ -244,17 +254,19 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
     return wrapperTree.type(wrapperTree.props)
   }
 
-  // 1. Default state: Partners section renders ABOVE native WorkspaceBrowser
+  // 1. Default state: Partners section renders ABOVE native WorkspaceBrowser with left collapse toggle
   const initial = renderBrowser()
   assert.equal(initial.props.className, 'kode-unified-workspaces')
   assert.equal(initial.props['data-workspaces-hidden'], undefined)
   const botsIndex = initial.children.findIndex(c => c?.type?.name === 'BotsSidebarSection')
   const wsIndex = initial.children.findIndex(c => c?.type?.name === 'nativeWorkspaceComponent')
-  const hideControlIndex = initial.children.findIndex(c => c?.type?.name === 'WorkspaceHeaderHideControl')
+  const collapseCtrlIndex = initial.children.findIndex(c => c?.type?.name === 'WorkspaceHeaderCollapseControl')
   assert.ok(botsIndex >= 0, 'BotsSidebarSection is rendered inside FederatedWorkspaceBrowser')
   assert.ok(wsIndex > botsIndex, 'Partners section renders ABOVE Workspaces')
-  assert.ok(hideControlIndex >= 0, 'WorkspaceHeaderHideControl is mounted when workspaces are visible')
-  assert.equal(findAll(initial, n => n.props?.className === 'kode-ws-hidden-bar').length, 0)
+  assert.ok(collapseCtrlIndex >= 0, 'WorkspaceHeaderCollapseControl is mounted')
+  assert.equal(initial.children.some(c => c?.type?.name === 'WorkspaceHeaderHideControl'), false, 'old hide control is removed')
+  assert.equal(findAll(initial, n => n.props?.className === 'kode-ws-hidden-bar').length, 0, 'old restore bar is removed')
+  assert.equal(initial.children[wsIndex].props.useSectionScroller, useSectionScroller, 'native owns scroll handoff while expanded')
 
   // Verify BotsSidebarSection wide header actions include 2x2 toggle, 全部伙伴 management entry, and + create
   const botsSectionNode = initial.children[botsIndex]
@@ -267,34 +279,91 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   actions.children[1].props.onClick({ stopPropagation() {} })
   assert.deepEqual(harness.panelSelections, ['kode-bots'], '全部伙伴 button opens kode-bots management page')
 
-  // 2. Click WorkspaceHeaderHideControl hide action -> persists and hides native WorkspaceBrowser
-  const hideControlNode = initial.children[hideControlIndex]
-  const fakeHeaderActions = { id: 'headerActions' }
-  const fakeRoot = { current: { querySelector: sel => sel.includes('headerActions') ? fakeHeaderActions : null } }
-  harness.beginRender('hide-ctrl')
-  hideControlNode.type({ ...hideControlNode.props, root: fakeRoot })
+  // 2. Build a fake workspace header DOM and test left collapse toggle + dynamic label sync + search auto-expand
+  const headerListeners = new Map()
+  let labelContent = '工作区'
+  let searchExpanded = false
+  const fakeHeader = {
+    firstChild: { id: 'sectionLabel' },
+    inserted: [],
+    insertBefore(node) { node.parentNode = this; this.inserted.unshift(node); return node },
+    addEventListener(type, fn) { headerListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (headerListeners.get(type) === fn) headerListeners.delete(type) },
+    querySelector(sel) {
+      if (sel.includes('sectionLabelHidden') || sel.includes('searchExpanded')) return searchExpanded ? { id: 'searchExpanded' } : null
+      if (sel.includes('sectionLabel')) return { textContent: labelContent }
+      return null
+    },
+  }
+  const fakeRoot = { current: { querySelector: sel => sel.includes('data-sidebar-workspace-header') ? fakeHeader : null } }
+  const renderCollapseControl = browserTree => {
+    const node = browserTree.children.find(c => c?.type?.name === 'WorkspaceHeaderCollapseControl')
+    harness.beginRender('ws-collapse-ctrl')
+    return node.type({ ...node.props, root: fakeRoot })
+  }
+
+  renderCollapseControl(initial)
   harness.flushEffects()
-  harness.beginRender('hide-ctrl')
-  const hidePortal = hideControlNode.type({ ...hideControlNode.props, root: fakeRoot })
-  assert.equal(hidePortal.target, fakeHeaderActions)
-  const hideBtn = findAll(hidePortal, n => n.props?.className === 'kode-ws-hide-btn')[0]
-  assert.equal(hideBtn.props['aria-label'], '隐藏工作区')
-  hideBtn.props.onClick({ stopPropagation() {} })
+  const expandedPortal = renderCollapseControl(initial)
+  assert.equal(expandedPortal.target, fakeHeader.inserted[0], 'toggle portals into leading slot of workspace header')
+  assert.equal(expandedPortal.target.className, 'kode-ws-toggle-slot')
+  const toggleBtn = findAll(expandedPortal, n => n.props?.className === 'kode-ws-section-toggle')[0]
+  assert.ok(toggleBtn, 'left collapse toggle button is rendered')
+  assert.equal(toggleBtn.props['aria-expanded'], true)
+  assert.equal(textOf(toggleBtn), '工作区')
+  const chevron = findAll(toggleBtn, n => n.props?.className === 'kode-ws-section-chevron')[0]
+  assert.ok(chevron, 'chevron wrapper is rendered')
+  assert.equal(chevron.children[0].props.size, 12, 'chevron uses 12px IconChevronDownOutlineRegular matching Partners')
 
+  // Dynamic label sync when native switches groupBy from Workspaces to Sessions (flat)
+  labelContent = '会话'
+  harness.triggerMutation()
+  const flatPortal = renderCollapseControl(initial)
+  assert.equal(textOf(findAll(flatPortal, n => n.props?.className === 'kode-ws-section-toggle')[0]), '会话')
+  labelContent = '工作区'
+  harness.triggerMutation()
+
+  // Click toggle -> persists collapsed state, keeps native mounted in place, hands scroll to BotsSidebarSection
+  toggleBtn.props.onClick({ stopPropagation() {} })
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1')
-  const hiddenTree = renderBrowser()
-  assert.equal(hiddenTree.props['data-workspaces-hidden'], 'true')
-  assert.equal(hiddenTree.children.some(c => c?.type?.name === 'nativeWorkspaceComponent'), false, 'native WorkspaceBrowser is hidden')
-  const hiddenBotsSection = hiddenTree.children.find(c => c?.type?.name === 'BotsSidebarSection')
-  assert.equal(hiddenBotsSection.props.workspacesHidden, true)
-  assert.equal(typeof hiddenBotsSection.props.bindScrollerRef, 'function', 'Partners section takes scroll handoff when workspaces are hidden')
-  const restoreBar = findAll(hiddenTree, n => n.props?.className === 'kode-ws-hidden-bar')[0]
-  assert.ok(restoreBar, 'inline restore bar is visible below partners')
-  assert.match(textOf(restoreBar), /工作区已隐藏/)
-  const restoreBtn = findAll(restoreBar, n => n.props?.className === 'kode-ws-restore-btn')[0]
-  assert.equal(textOf(restoreBtn), '恢复显示')
+  const collapsedTree = renderBrowser()
+  assert.equal(collapsedTree.props['data-workspaces-hidden'], 'true')
+  const collapsedNative = collapsedTree.children.find(c => c?.type?.name === 'nativeWorkspaceComponent')
+  assert.ok(collapsedNative, 'native WorkspaceBrowser stays mounted in place while collapsed')
+  assert.notEqual(collapsedNative.props.useSectionScroller, useSectionScroller, 'native yields scroll handoff while collapsed')
+  const collapsedBotsSection = collapsedTree.children.find(c => c?.type?.name === 'BotsSidebarSection')
+  assert.equal(collapsedBotsSection.props.workspacesHidden, true)
+  assert.equal(collapsedBotsSection.props.bindScrollerRef, scrollerApi.bindScrollerRef, 'Partners section takes scroll handoff when workspaces are collapsed')
+  assert.equal(findAll(collapsedTree, n => n.props?.className === 'kode-ws-hidden-bar').length, 0)
 
-  // 3. KodeSettings → 个性化 reflects hidden state and toggles it back in real time
+  const collapsedPortal = renderCollapseControl(collapsedTree)
+  const collapsedToggle = findAll(collapsedPortal, n => n.props?.className === 'kode-ws-section-toggle')[0]
+  assert.equal(collapsedToggle.props['aria-expanded'], false)
+
+  // Clicking search button in collapsed state auto-expands workspaces
+  headerListeners.get('click')?.({ target: { nodeType: 1, closest: sel => sel.includes('searchSlot') ? {} : null } })
+  assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0', 'clicking search auto-expands collapsed workspaces')
+
+  // Programmatic / shortcut search expansion (searchExpanded class mutation) in collapsed state auto-expands workspaces
+  collapsedToggle.props.onClick({ stopPropagation() {} })
+  assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1')
+  renderCollapseControl(renderBrowser())
+  searchExpanded = true
+  harness.triggerMutation()
+  assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0', 'activating search via shortcut auto-expands collapsed workspaces')
+  searchExpanded = false
+  harness.triggerMutation()
+
+  // 3. Narrow rail (!wide) does NOT inject wide collapse button and keeps native WorkspaceBrowser mounted
+  collapsedToggle.props.onClick({ stopPropagation() {} })
+  assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1')
+  const railTree = renderBrowser({ wide: false })
+  assert.equal(railTree.props['data-sidebar-rail'], 'true')
+  assert.ok(railTree.children.find(c => c?.type?.name === 'nativeWorkspaceComponent'), 'native WorkspaceBrowser stays mounted in narrow rail')
+  assert.equal(railTree.children.find(c => c?.type?.name === 'BotsSidebarSection').props.workspacesHidden, false, 'narrow rail keeps divider before native workspace icons')
+  assert.equal(renderCollapseControl(railTree), null, 'narrow rail does not inject wide collapse button')
+
+  // 4. KodeSettings → 个性化 reflects collapsed state with updated copy and toggles it in real time
   const KodeSettings = harness.ctx.slots.entries('settings.section').find(e => e.options.id === 'agent-presets').component
   const renderPersonalizationSwitch = () => {
     harness.beginRender('settings')
@@ -306,33 +375,53 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
     const layoutBody = findAll(pTree, n => n.type?.name === 'SidebarLayoutSettingsBody')[0]
     assert.ok(layoutBody, 'SidebarLayoutSettingsBody renders inside personalization tab')
     const bodyTree = layoutBody.type(layoutBody.props)
-    assert.match(textOf(bodyTree), /在侧边栏显示工作区/)
+    const bodyText = textOf(bodyTree)
+    assert.match(bodyText, /在侧边栏展开工作区/)
+    assert.doesNotMatch(bodyText, /伙伴列表下方/, 'settings note no longer mentions removed restore bar')
     return findAll(bodyTree, n => n.props?.role === 'switch')[0]
   }
-  const switchWhileHidden = renderPersonalizationSwitch()
-  assert.equal(switchWhileHidden.props.checked, false, 'settings switch reflects hidden workspaces')
-  switchWhileHidden.props.onChange({ target: { checked: true } })
+  const switchWhileCollapsed = renderPersonalizationSwitch()
+  assert.equal(switchWhileCollapsed.props.checked, false, 'settings switch reflects collapsed workspaces')
+  switchWhileCollapsed.props.onChange({ target: { checked: true } })
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0')
 
-  const restoredTree = renderBrowser()
-  assert.equal(restoredTree.props['data-workspaces-hidden'], undefined)
-  assert.equal(restoredTree.children.some(c => c?.type?.name === 'nativeWorkspaceComponent'), true, 'native WorkspaceBrowser is restored')
+  const expandedAgain = renderBrowser()
+  assert.equal(expandedAgain.props['data-workspaces-hidden'], undefined)
+  assert.equal(expandedAgain.children.find(c => c?.type?.name === 'nativeWorkspaceComponent').props.useSectionScroller, useSectionScroller)
 
-  // 4. Toggle hidden via settings switch and restore via inline restore button
+  // 5. Collapse via settings switch and expand back via left workspace toggle
   renderPersonalizationSwitch().props.onChange({ target: { checked: false } })
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1')
-  const hiddenAgain = renderBrowser()
-  findAll(hiddenAgain, n => n.props?.className === 'kode-ws-restore-btn')[0].props.onClick()
+  const collapsedAgain = renderBrowser()
+  const portalAgain = renderCollapseControl(collapsedAgain)
+  findAll(portalAgain, n => n.props?.className === 'kode-ws-section-toggle')[0].props.onClick({ stopPropagation() {} })
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0')
-  assert.equal(renderBrowser().children.some(c => c?.type?.name === 'nativeWorkspaceComponent'), true)
+  assert.equal(renderBrowser().props['data-workspaces-hidden'], undefined)
 
-  // 5. Underlying globalActivity still updates while workspaces are hidden
+  // 6. Underlying globalActivity still updates while workspaces are collapsed
   renderPersonalizationSwitch().props.onChange({ target: { checked: false } })
   harness.publishSessions(
     { live: { id: 'live', running: true } },
     new Map([['live', { running: true }]]),
   )
-  assert.equal(harness.services.kodeActivity.getSnapshot().state, 'ongoing', 'global activity stays live even when sidebar workspaces are hidden')
+  assert.equal(harness.services.kodeActivity.getSnapshot().state, 'ongoing', 'global activity stays live even when sidebar workspaces are collapsed')
+})
+
+test('Sidebar headers align hover-reveal actions, in-place collapse geometry, and search-expanded hiding rules', () => {
+  // Removed legacy hide button and bottom restore bar styles
+  assert.doesNotMatch(source, /\.kode-ws-hide-btn\b|\.kode-ws-hidden-bar\b|\.kode-ws-restore-btn\b/)
+  // In-place collapse shrinks WorkspaceBrowser root to 30px header and hides list area
+  assert.match(source, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\)>:has\(>\[data-sidebar-workspace-header\]\)\{flex:none;height:auto;min-height:0\}/)
+  assert.match(source, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\) \[data-sidebar-list-area\]\{display:none\}/)
+  assert.match(source, /\.kode-bots-section\.is-solo\.is-collapsed\{flex:none;margin-bottom:2px\}/)
+  // Left toggle mirrors Partners toggle and hides cleanly when native search expands
+  assert.match(source, /\.kode-ws-section-toggle\{[^}]*height:26px;margin-left:-3px;padding:0 4px 0 2px;[^}]*font-size:12px;font-weight:500;line-height:16px;/)
+  assert.match(source, /\.kode-ws-section-toggle\[aria-expanded=false\] \.kode-ws-section-chevron\{transform:rotate\(-90deg\)\}/)
+  assert.match(source, /\[data-sidebar-workspace-header\]:has\(\[class\*="sectionLabelHidden"\]\) \.kode-ws-section-toggle/)
+  // Right actions on workspace header default-hide and fade in on hover/focus-within/searchExpanded/open popup
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="searchSlot"\]:not\(\[class\*="searchSlotExpanded"\]\)\{opacity:0;pointer-events:none;transition:[^}]*opacity 120ms ease\}/)
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\)\{opacity:0;pointer-events:none;transition:[^}]*opacity 120ms ease/)
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]:is\(:hover,:focus-within,:has\(\[class\*="searchExpanded"\]\),:has\(\[class\*="searchSlot"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\)\),:has\(\[class\*="headerActions"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\)\)\) :is\(\[class\*="searchSlot"\],\[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\)\)/)
 })
 
 test('Scheme A: narrow rail (!wide) renders compact partner avatars both when workspaces are shown and hidden', () => {

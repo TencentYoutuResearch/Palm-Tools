@@ -269,8 +269,8 @@
       h('div', { className: 'kode-settings-card' },
         h('label', { className: 'kode-integration-row' },
           h('span', null,
-            h('strong', null, '在侧边栏显示工作区'),
-            h('span', { className: 'kode-config-note' }, '关闭后侧边栏仅展示伙伴区块，可在伙伴列表下方或此处随时恢复。')),
+            h('strong', null, '在侧边栏展开工作区'),
+            h('span', { className: 'kode-config-note' }, '关闭后原地折叠工作区列表，仅保留标题栏；可点击侧边栏「工作区」标题或在此处随时展开。')),
           h('input', {
             type: 'checkbox',
             role: 'switch',
