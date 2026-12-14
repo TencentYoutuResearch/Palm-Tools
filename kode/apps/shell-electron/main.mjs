@@ -194,7 +194,7 @@ async function start() {
       return
     }
     if (action === 'hide-window') { window.hide(); return }
-    if (action === 'view-diag') { console.info('extension', owner.extension, String(params.message ?? '').slice(0, 500)); return }
+    if (action === 'view-diag') return views.diagnose(owner, params)
     if (action === 'reconnect-local-dsh') {
       if (owner.extension !== 'kode.new-ui') throw new Error('DSH view required')
       const resolved = await engine.invoke('extension_resolve_view', { extension: owner.extension, view: owner.name })

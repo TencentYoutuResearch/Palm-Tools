@@ -227,7 +227,7 @@ fn resolve_backend_route(
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
     if kind == kode_relay_protocol::SETUP_KIND_FILE_PREVIEW {
-        return crate::file_preview::read(&ctx, payload).await;
+        return crate::file_preview::read(&ctx, payload, true).await;
     }
     if kind == kode_relay_protocol::SETUP_KIND_ATTACHMENT {
         return crate::attachments::receive(payload).await;
@@ -412,7 +412,8 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             let hub = require_messaging_hub(&ctx)?;
             let change: crate::messaging::ext::tasks::Change =
                 serde_json::from_value(payload).map_err(decode)?;
-            crate::messaging::ext::tasks::apply_change(&hub, change).map_err(map_ext_error)
+            tokio::task::spawn_blocking(move || crate::messaging::ext::tasks::apply_change(&hub, change))
+                .await.map_err(|error| ApiError::Internal(error.to_string()))?.map_err(map_ext_error)
         }
         kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_GET => {
             let hub = require_messaging_hub(&ctx)?;

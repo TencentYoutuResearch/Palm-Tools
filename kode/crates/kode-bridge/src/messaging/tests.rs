@@ -1249,6 +1249,43 @@ async fn workspaces_are_one_durable_node_owned_catalog_without_default_recreatio
     let empty:Value=client.get(&url).bearer_auth("admin-test").send().await.unwrap().json().await.unwrap();assert!(empty["workspaces"].as_array().unwrap().is_empty());assert!(path.is_dir());
     assert!(s.hub.store.document("workspaces").unwrap()["value"]["global"].get("defaultWorkspaceId").is_none());
 }
+#[tokio::test]
+async fn workspace_endpoint_omits_missing_paths_and_prunes_only_managed_worktrees() {
+    let s = server("workspace-prune", vec![]).await;
+    s.hub.store.save_document("workspaces", 0, empty_workspaces()).unwrap();
+    let root = s._root.path().join("worktrees");
+    super::integrations::configure(&s.hub, super::integrations::Settings {
+        worktree_root_dir: root.to_string_lossy().into_owned(),
+        ..Default::default()
+    }).unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/workbench/workspaces", s.url);
+    let mut ids = Vec::new();
+    for (path, title) in [
+        (root.join("orphan"), "Orphan"),
+        (root.join("live"), "AAA live worktree"),
+        (s._root.path().join("external"), "External project"),
+        (s._root.path().join("project2"), "Project 2"),
+        (s._root.path().join("project10"), "Project 10"),
+    ] {
+        std::fs::create_dir_all(&path).unwrap();
+        let created: Value = client.post(&url).bearer_auth("admin-test")
+            .json(&json!({"action":"create","path":path,"title":title}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        ids.push(created["workspace_id"].clone());
+    }
+    std::fs::remove_dir(root.join("orphan")).unwrap();
+    std::fs::remove_dir(s._root.path().join("external")).unwrap();
+    let viewed: Value = client.get(&url).query(&[("node_id", "workspace-prune")])
+        .bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let visible = viewed["workspaces"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect::<Vec<_>>();
+    assert_eq!(visible, [ids[3].clone(), ids[4].clone(), ids[1].clone()]);
+    let doc = s.hub.store.document("workspaces").unwrap();
+    assert!(doc["value"]["tables"]["workspaces"].get(ids[0].as_str().unwrap()).is_none());
+    assert!(doc["value"]["tables"]["workspaces"].get(ids[2].as_str().unwrap()).is_some());
+    assert_eq!(doc["revision"], viewed["revision"]);
+}
+
 #[cfg(not(windows))]
 #[tokio::test]
 async fn workspace_operations_route_to_the_ssh_peer_node_and_cannot_use_local_ids() {

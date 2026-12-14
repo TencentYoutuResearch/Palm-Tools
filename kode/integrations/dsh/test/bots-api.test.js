@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { agentFor, botAgentTypes, botRoutines, botsView, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
 import { tonePrompt } from '../src/bot-voice.js'
 import { botMainPromptProjection } from '../src/bot-main-prompt.js'
@@ -32,11 +32,11 @@ test('bots map to the dsh Agent that runs their backend and only keep live main 
     { id: 'b2', name: 'Rex', backend_key: 'codex', main_session: { runtime: 'dsh', session_id: 'archived' } },
     { id: 'b3', name: 'Ann', backend_key: 'claude', main_session: { runtime: 'gui', session_id: 'live' } },
   ] }
-  const view = botsView(roster, { runtime, sessions: [{ sessionId: 'live' }, { sessionId: 'archived' }], archived: new Set(['archived']), workspaces: [{ id: 'w', title: 'kode', path: '/p/kode', extra: 1 }] })
+  const view = botsView(roster, { runtime, sessions: [{ sessionId: 'live' }, { sessionId: 'archived' }], archived: new Set(['archived']), workspaces: [{ id: 'w', title: 'kode', path: tmpdir(), extra: 1 }] })
   assert.equal(Object.hasOwn(view, 'default_bot'), false)
   assert.deepEqual(view.bots.map(bot => [bot.agent, bot.agent_type, bot.main_session_id]), [['TClaude', 'claude', 'live'], [null, null, null], ['Claude Code', 'claude', null]])
   assert.deepEqual(view.agents.map(agent => agent.backend_key), ['claude', 'tclaude'])
-  assert.deepEqual(view.workspaces, [{ id: 'w', title: 'kode', path: '/p/kode' }])
+  assert.deepEqual(view.workspaces, [{ id: 'w', title: 'kode', name: 'kode', path: tmpdir(), updatedAt: undefined }])
   const mismatched = botsView(roster, {
     runtime: { ...runtime, profiles: { ...runtime.profiles, binding: () => ({ profile: { id: 'p-claude' } }) } },
     sessions: [{ sessionId: 'live' }], archived: new Set(), workspaces: [],
@@ -792,19 +792,29 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
   assert.deepEqual(data[1].sessions.map(row => row.id), ['other-agent'])
 })
 
-test('partner workspace choices hide temporary worktrees and builder directories', () => {
-  const candidates = [
-    ['project', '/p/kode'],
-    ['default-worktree', join(homedir(), '.local/share/kode/worktrees/kode/feature')],
-    ['custom-worktree', '/p/worktrees/kode/feature'],
-    ['linked-worktree', '/p/feature'],
-    ['default-builder', join(homedir(), '.kode/plugins/bots/.builder')],
-    ['custom-builder', '/p/bots/.builder'],
-    ['neighbor', '/p/worktrees-other'],
-  ].map(([id, path]) => ({ id, title: id, path }))
-  const view = botsView({ bots: [], root: '/p/bots' }, {
-    workspaces: candidates, sessions: [], archived: new Set(),
-    worktreeRoot: '/p/worktrees', worktreeParents: { 'linked-worktree': 'project' },
+test('partner workspace choices hide internal, temporary and missing directories and sort naturally', async t => {
+  const { mkdtemp, mkdir, rm, writeFile } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'kode-workspace-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const rows = [
+    ['Project 10', join(root, 'project10')],
+    ['Project 2', join(root, 'project2')],
+    ['Builder', join(root, 'bots', '.builder')],
+    ['Bot', join(root, 'bots', 'bot_example')],
+    ['Worktree', join(root, 'worktrees', 'feature')],
+    ['Linked worktree', join(root, 'feature')],
+    ['Home', homedir()],
+  ]
+  await Promise.all(rows.slice(0, -1).map(([, path]) => mkdir(path, { recursive: true })))
+  const file = join(root, 'file')
+  await writeFile(file, '')
+  const missing = join(root, 'missing')
+  const view = botsView({ bots: [{ id: 'bot_example', workspaces: [missing, missing] }], root: join(root, 'bots') }, {
+    workspaces: [...rows, ['Missing', missing], ['File', file]].map(([title, path]) => ({ id: title, title, path })),
+    sessions: [], archived: new Set(), worktreeRoot: join(root, 'worktrees'),
+    worktreeParents: { 'Linked worktree': 'Project 2' },
   })
-  assert.deepEqual(view.workspaces, [candidates[0], candidates.at(-1)])
+  assert.deepEqual(view.workspaces.map(row => row.name), ['Project 2', 'Project 10'])
+  assert.deepEqual(view.bots[0].workspaces, [missing])
+  assert.deepEqual(view.bots[0].missing_workspaces, [missing])
 })

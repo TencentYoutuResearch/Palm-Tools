@@ -330,7 +330,11 @@ export function registerWorktreeApi(ctx, config = {}) {
         return send(400, { error: '未知的 worktree 操作。' })
       }
       try {
-        return send(200, await config.backendClient.call(endpoint, payload))
+        const result = await config.backendClient.call(endpoint, payload)
+        if (action === 'cleanup' || action === 'prune') {
+          await ctx.get('workspaceRegistry')?.refreshCatalog?.()
+        }
+        return send(200, result)
       } catch (error) {
         if (error?.status === 404) {
           if (action === 'prune' || (action === 'cleanup' && payload.prune_only)) {

@@ -218,9 +218,16 @@ mod tests {
             "other": {"parent": "unknown", "parent_id": 7, "kind": "subtask"}
         }}});
         let aliases = HashMap::from([("fox".into(), HashSet::from(["old-main".into(), "7".into()]))]);
-        project(&mut snapshots, &keys, &document, &aliases, &HashMap::new(), &HashSet::new());
+        let activity = HashMap::from([
+            (7, crate::runtime::Activity { recent_turn_floor: Some(100), ..Default::default() }),
+            (8, crate::runtime::Activity { recent_turn_floor: Some(2_000), ..Default::default() }),
+            (9, crate::runtime::Activity { started_at: 200, last_active_at: 900, ..Default::default() }),
+        ]);
+        project(&mut snapshots, &keys, &document, &aliases, &activity, &HashSet::new());
         assert_eq!(snapshots[2]["dto"]["parent_session_id"], 8);
         assert_eq!(snapshots[3]["dto"]["parent_session_id"], 8);
+        assert_eq!(snapshots[2]["dto"]["child_recent_floor"], 2_000);
+        assert_eq!(snapshots[2]["dto"]["child_last_active_at"], 900);
     }
 
     #[test]

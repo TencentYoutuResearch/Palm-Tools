@@ -5,7 +5,7 @@ import { createServer, request as httpRequest } from 'node:http'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { once } from 'node:events'
@@ -91,7 +91,13 @@ export class ProjectHosts {
       try {
         if (!node) throw new Error('This SSH Host has no registered Kode backend node')
         const result = await client.call(`/api/v1/messaging/workbench/workspaces?node_id=${encodeURIComponent(node)}`)
-        return { name, kind, node_id: node, workspaces: result.workspaces.map(row => ({ id: row.id, name: row.title, path: row.path })) }
+        const rows = result.workspaces
+        const present = kind === 'local'
+          ? await Promise.all(rows.map(async row => (await stat(row.path).catch(() => null))?.isDirectory()))
+          : null
+        const workspaces = rows.filter((_, index) => !present || present[index])
+          .map(row => ({ id: row.id, name: row.title, path: row.path }))
+        return { name, kind, node_id: node, workspaces }
       } catch (error) { return { name, kind, workspaces: [], error: error.message } }
     }
     return Promise.all([view('此计算机', 'local', nodes.local_node_id), ...this.hosts.map(host => view(host.name, 'ssh', nodes.hosts.find(node => normalize(node.ssh_host) === normalize(host.host))?.node_id))])

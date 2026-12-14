@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProjectHosts, validateHost } from '../src/project-hosts.js'
@@ -32,6 +32,27 @@ test('an unavailable SSH host cannot break the directory when GUI has saved remo
  manager.directoryCache.set('build',{checkedAt:Date.now(),status:'offline',error:'Connection unavailable'})
  try{const snapshot=await manager.directory();assert.equal(snapshot.hosts[1].status,'offline');assert.equal(snapshot.hosts[1].sessions[0].title,'Remote helper');assert.deepEqual(snapshot.hosts[1].workspaces,[])}finally{await manager.close()}
 })
+test('workspace catalog drops missing local directories without probing SSH paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-workspace-catalog-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const missing = join(root, 'removed-worktree'), file = join(root, 'file')
+  await writeFile(file, '')
+  const workspace = (id, path) => ({ id, title: id, path })
+  const backendClient = { call: async path => {
+    if (path.endsWith('/hosts')) return { local_node_id: 'local-node', hosts: [{ node_id: 'ssh-node', ssh_host: 'build.example' }] }
+    if (path.endsWith('=local-node')) return { workspaces: [
+      workspace('project', root), workspace('stale', missing), workspace('file', file),
+    ] }
+    assert.ok(path.endsWith('=ssh-node'))
+    return { workspaces: [workspace('remote', missing)] }
+  } }
+  const manager = new ProjectHosts({}, { backendClient })
+  manager.load = async () => { manager.hosts = [{ name: 'Build', host: 'build.example' }] }
+  const [local, remote] = await manager.workspaceCatalog()
+  assert.deepEqual(local.workspaces, [{ id: 'project', name: 'project', path: root }])
+  assert.deepEqual(remote.workspaces, [{ id: 'remote', name: 'remote', path: missing }])
+})
+
 test('SSH settings edits retain private credentials, persist changes, and protect the active host', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'kode-ssh-settings-'))
   const file = join(directory, 'hosts.json'), manager = new ProjectHosts({}, { projectHostsFile: file })

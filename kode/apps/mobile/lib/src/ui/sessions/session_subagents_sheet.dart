@@ -6,6 +6,8 @@
 // separate pills so child sessions and CLI subagents never conflate concepts or
 // counts.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -81,8 +83,9 @@ List<SubagentItem> subagentItemsFor(
           s.id != currentId && s.id != current?.id)
         s,
   ]..sort((a, b) => b.id.compareTo(a.id));
-  final visibleChildren = children.where((s) => !s.childArchived).toList();
-  final childIds = {for (final s in visibleChildren) s.id};
+  final floor = children.fold(current?.recentTurnFloor ?? 0,
+      (latest, child) => math.max(latest, child.childRecentFloor ?? 0));
+  final childIds = {for (final s in children) s.id};
   final subagents = <String, SubagentDto>{
     for (final child in current?.subagents ?? const <SubagentDto>[])
       child.id: child,
@@ -94,7 +97,7 @@ List<SubagentItem> subagentItemsFor(
     }
   }
   final items = [
-    for (final s in visibleChildren)
+    for (final s in children)
       SubagentItem(
         key: 'session:${s.id}',
         title: s.title.trim().isEmpty ? 'Untitled session' : s.title.trim(),
@@ -122,9 +125,12 @@ List<SubagentItem> subagentItemsFor(
           lastActiveAt: child.updatedAt,
         ),
   ];
+  final visible = items.where((item) => !item.archived &&
+      (item.active || floor <= 0 ||
+          math.max(item.startedAt ?? 0, item.lastActiveAt ?? 0) >= floor));
   return [
-    ...items.where((item) => item.active),
-    ...items.where((item) => !item.active),
+    ...visible.where((item) => item.active),
+    ...visible.where((item) => !item.active),
   ];
 }
 

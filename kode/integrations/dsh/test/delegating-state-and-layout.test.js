@@ -503,7 +503,8 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
     BotsKanbanBoard: 'BotsKanbanBoard', BotWatches: 'BotWatches',
     BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
   }
-  vm.runInNewContext(between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
+  vm.runInNewContext(between('  function sortedBotWorkspaces', '  function storedBotFields') +
+    between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
   for (const tab of ['identity', 'appearance', 'runtime', 'connectors', 'automation', 'skills']) {
     state.length = 0
     cursor = 0

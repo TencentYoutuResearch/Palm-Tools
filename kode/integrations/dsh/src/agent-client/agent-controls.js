@@ -18,11 +18,12 @@
   function Failure({ text }) { return text ? h('p', { className: 'kode-error', role: 'alert' }, text) : null }
   function SelectField({ label, labelHeading = false, showLabel = true, value, options, onChange, disabled = false }) {
     const [open, setOpen] = useState(false)
+    const selected = options.find(option => option.value === value)
     return h('div', { className: 'kode-field' }, showLabel && h(labelHeading ? 'h3' : 'span', labelHeading ? { className: 'kode-settings-group-title' } : null, label), h(Menu, {
       open, onClose: () => setOpen(false), portal: true, selectedId: value,
       items: options.map(option => ({ id: option.value, label: option.label })),
       onSelect: id => { setOpen(false); onChange(id) },
-      anchor: h('button', { type: 'button', className: 'kode-field-select', disabled, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen(!open) }, h('span', null, options.find(option => option.value === value)?.label ?? value), h(IconChevronDownOutlineRegular, { size: 14 })),
+      anchor: h('button', { type: 'button', className: 'kode-field-select', title: selected?.title, disabled, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen(!open) }, h('span', null, selected?.label ?? value), h(IconChevronDownOutlineRegular, { size: 14 })),
     }))
   }
   function FastSwitch({ checked, disabled = false, onChange, label = 'Fast' }) {

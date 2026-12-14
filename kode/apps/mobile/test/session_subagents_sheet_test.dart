@@ -383,7 +383,7 @@ void main() {
     },
   );
 
-  test('completed child sessions survive the turn floor and keep real activity', () {
+  test('completed child sessions must start or finish within the last two turns', () {
     final parent = _session(7, 'Main');
     final sessions = [
       parent,
@@ -391,11 +391,12 @@ void main() {
         'parent_session_id': 7,
         'child_started_at': 900,
         'child_last_active_at': 1500,
+        'updated_at': 9999,
         'child_recent_floor': 2000,
       }),
       _session(9, 'Prev', extra: {
         'parent_session_id': 7,
-        'child_started_at': 2100,
+        'child_started_at': 1900,
         'child_last_active_at': 2500,
         'child_recent_floor': 2000,
       }),
@@ -414,13 +415,13 @@ void main() {
       }),
     ];
     final items = subagentItemsFor(parent, 7, sessions);
-    expect(items.map((i) => i.key).toList(), ['session:11', 'session:9', 'session:8']);
+    expect(items.map((i) => i.key).toList(), ['session:11', 'session:9']);
     expect(items.first.archived, isFalse);
     expect(sessions[3].childArchived, isTrue);
-    expect(sessions[2].childStartedAt, 2100);
+    expect(sessions[2].childStartedAt, 1900);
     expect(sessions[2].childLastActiveAt, 2500);
     expect(sessions[2].childRecentFloor, 2000);
-    expect(sessions[2].copyWith(title: 'Renamed').childStartedAt, 2100);
+    expect(sessions[2].copyWith(title: 'Renamed').childStartedAt, 1900);
     final finished = items.lastWhere((i) => i.key == 'session:9');
     expect(subagentElapsed(finished, DateTime.fromMillisecondsSinceEpoch(2500)), '0s');
     const unknown = SubagentItem(key: 'session:12', title: 'No activity', kind: 'helper', status: 'completed');
