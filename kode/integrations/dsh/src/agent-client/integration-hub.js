@@ -11,7 +11,7 @@
     }
     return value
   }
-  function PowerSettings({ host }) {
+  function PowerSettings({ host, bare = false }) {
     const [data, setData] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(false)
     useEffect(() => {
       const stop = new AbortController()
@@ -25,18 +25,20 @@
       catch (error) { setError(error.message) }
       finally { setBusy(false) }
     }
+    const card = h('div', { className: 'kode-settings-card' },
+      // Fixed wording renders at once; the state tag and switch wait for this host's answer.
+      (data || !error) && h(React.Fragment, null,
+        !data && h(LoadingStatus, { label: '正在读取电源设置' }),
+        h('label', { className: 'kode-integration-row', 'aria-busy': !data || undefined }, h('span', null,
+            h('strong', null, '息屏后继续运行', data && !data.power.error && h(SettingsTag, { tone: data.power.active ? 'success' : 'kind', role: 'status' }, data.power.active ? '保持唤醒' : data.power.supported ? '系统默认' : '不支持')),
+            h('span', { className: 'kode-config-note' }, '阻止自动休眠，屏幕仍可熄灭；合盖与手动休眠由系统控制。')),
+          h('input', { type: 'checkbox', role: 'switch', checked: data?.keepAwake ?? false, disabled: busy || !data?.power.supported, 'data-pending': !data || undefined, onChange: event => void update(event.target.checked) })),
+        data?.power.error && h('p', { className: 'kode-config-note kode-error', role: 'status' }, data.power.error)),
+      h(Failure, { text: error }))
+    if (bare) return card
     return h('div', { className: 'kode-settings-group kode-power-settings' },
       h(SettingsTitle, { icon: IconGaugeOutlineRegular }, '电源'),
-      h('div', { className: 'kode-settings-card' },
-        // Fixed wording renders at once; the state tag and switch wait for this host's answer.
-        (data || !error) && h(React.Fragment, null,
-          !data && h(LoadingStatus, { label: '正在读取电源设置' }),
-          h('label', { className: 'kode-integration-row', 'aria-busy': !data || undefined }, h('span', null,
-              h('strong', null, '息屏后继续运行', data && !data.power.error && h(SettingsTag, { tone: data.power.active ? 'success' : 'kind', role: 'status' }, data.power.active ? '保持唤醒' : data.power.supported ? '系统默认' : '不支持')),
-              h('span', { className: 'kode-config-note' }, '阻止自动休眠，屏幕仍可熄灭；合盖与手动休眠由系统控制。')),
-            h('input', { type: 'checkbox', role: 'switch', checked: data?.keepAwake ?? false, disabled: busy || !data?.power.supported, 'data-pending': !data || undefined, onChange: event => void update(event.target.checked) })),
-          data?.power.error && h('p', { className: 'kode-config-note kode-error', role: 'status' }, data.power.error)),
-        h(Failure, { text: error })))
+      card)
   }
   const hubTargetNames = { dsh: 'DeepSeek Harness', codex: 'Codex', claude: 'Claude Code', codebuddy: 'CodeBuddy', cursor: 'Cursor', antigravity: 'Antigravity', tcodex: 'TCodex', tclaude: 'TClaude' }
   function sourceProfileTarget(profile, data) {
@@ -90,7 +92,7 @@
     })
   }
   const hubSettingsCache = new Map()
-  function HubSettings({ host, hosts = [], sessions, slots }) {
+  function HubSettings({ host, hosts = [], sessions, slots, embedded = false }) {
     // Mounted per host (keyed by the caller); re-entering the same host starts from its last read.
     const [data, setHubData] = useState(() => hubSettingsCache.get(host) ?? null)
     const setData = next => setHubData(prior => { const value = typeof next === 'function' ? next(prior) : next; if (value) hubSettingsCache.set(host, value); return value })
@@ -282,9 +284,11 @@
       h('div', { className: 'kode-source-editor-actions' },
         h(Button, { variant: 'outline', disabled: busy, onClick: () => setDraft(null) }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.targets.length }, busy ? '保存中…' : draft.editing ? '保存修改' : '添加来源')))
-    return h('div', { className: 'kode-settings-group kode-hub-settings' },
-      h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular }, '插件与技能来源',
-        host !== 'local' && h(SettingsTag, { 'aria-label': '配置主机 ' + (hosts.find(row => row.id === host)?.name ?? host) }, hosts.find(row => row.id === host)?.name ?? host)),
+    const hostTag = host !== 'local' && h(SettingsTag, { 'aria-label': '配置主机 ' + (hosts.find(row => row.id === host)?.name ?? host) }, hosts.find(row => row.id === host)?.name ?? host)
+    return h('div', { className: embedded ? 'kode-hub-settings kode-hub-embedded' : 'kode-settings-group kode-hub-settings' },
+      embedded
+        ? h('div', { className: 'kode-settings-subhead' }, h('strong', null, '插件与技能来源'), hostTag)
+        : h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular }, '插件与技能来源', hostTag),
       h(Failure, { text: error || agentError }),
       (!data || !agents) && !error && !agentError && h('div', { className: 'kode-settings-card kode-agent-list-card kode-hub-sources-card kode-skeleton', 'aria-busy': true },
         h(LoadingStatus, { label: '正在读取 Agent 和来源' }),

@@ -134,11 +134,11 @@
     return h('label', { className: 'kode-package-toggle' },
       h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) }))
   }
-  function DelegationTriggerSettings({ slots }) {
+  function DelegationTriggerSettings({ slots, embedded = false }) {
     const { data, busy, error, recoveryNeeded, update } = useIntegrationSettings('local')
     const prompt = data?.settings.delegation_trigger_prompt
     const defaultPrompt = data?.delegationTrigger?.defaultPrompt
-    return h('div', { className: 'kode-settings-group', 'aria-label': '委派触发规则' },
+    const parts = [
       !data && !error && h(SkeletonRows, { label: '正在读取委派触发规则', control: 'button', note: true }),
       data && h('div', { className: 'kode-settings-card kode-settings-card-padded' },
         typeof prompt === 'string' && typeof defaultPrompt === 'string'
@@ -151,7 +151,12 @@
             h('strong', null, '委派触发规则'),
             h('p', { className: 'kode-config-note' }, '更新 Kode 服务后即可设置。'),
             h(ServiceRecoveryLink, { host: 'local', slots }))),
-      h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host: 'local', slots }))
+      h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host: 'local', slots }),
+    ]
+    if (embedded) return h(React.Fragment, null, ...parts)
+    return h('div', { className: 'kode-settings-group', 'aria-label': '委派触发规则' },
+      h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '委派触发规则'),
+      ...parts)
   }
   function DelegationSettingsBody({ slots } = {}) {
     const reg = directory(undefined, 'local', true)
@@ -289,19 +294,20 @@
         }))
     }
     return h('section', { className: 'kode-agent-settings', 'aria-label': '会话委派' },
-      h(DelegationTriggerSettings, { slots }),
-      h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '委派职责'),
+      h('div', { className: 'kode-settings-group', 'aria-label': '委派触发与职责' },
+        h(SettingsTitle, { icon: IconAgentPresetOutlineRegular, note: '定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。' }, '委派触发与职责'),
+        h(DelegationTriggerSettings, { slots, embedded: true }),
         loading ? h(SkeletonRows, { label: '正在读取职责', rows: 2 }) : h(React.Fragment, null,
           (error || stale || snap.error) && h(React.Fragment, null,
             h(Failure, { text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error }),
             h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { void reg.load(true); void load() } }, '重新加载')),
           rev.current !== null && h('div', { className: 'kode-settings-card kode-agent-list-card' },
             roles.length ? h('ul', { className: 'kode-agent-rows' }, roles.map(row))
-              : h('p', { className: 'kode-config-note' }, '暂无委派职责')))),
-      h(SettingsAddButton, {
-        disabled: loading || blocked || !!draft || !profiles.length || roles.length >= 64,
-        onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', profileId: profiles[0]?.id || '', enabled: true }) },
-      }, '添加职责'),
+              : h('p', { className: 'kode-config-note' }, '暂无委派职责'))),
+        h(SettingsAddButton, {
+          disabled: loading || blocked || !!draft || !profiles.length || roles.length >= 64,
+          onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', profileId: profiles[0]?.id || '', enabled: true }) },
+        }, '添加职责')),
       draft && h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-agent-row-head' }, h('strong', { className: 'kode-agent-version-identity' }, '新职责'),
           h(DelegationRoleToggle, { label: '启用新职责', checked: draft.enabled, disabled: blocked,

@@ -208,7 +208,7 @@
       { value: 'none', label: '不显示（仅光环）' },
     ]
     return h(React.Fragment, null,
-      h(SettingsTitle, { icon: IconGaugeOutlineRegular }, '状态与用量'),
+      h(SettingsTitle, { icon: IconGaugeOutlineRegular, note: '控制顶部 Token 刘海、订阅额度 CLI 环与右侧费用读数。' }, '状态栏与刘海'),
       h('div', { className: 'kode-settings-card' },
         h('label', { className: 'kode-integration-row' },
           h('span', null, h('strong', null, '显示 Token 刘海')),
@@ -250,7 +250,7 @@
     const run = async action => { setBusy(true); setError(''); try { await action() } catch (error) { setError(error.message || '无法打开通知设置，请手动前往系统设置。') } finally { setBusy(false) } }
     const tagTone = { on: 'success', system: 'success', error: 'error', checking: 'kind', off: 'kind' }[state.tone]
     return h(React.Fragment, null,
-      h(SettingsTitle, { icon: IconInfoOutlineRegular }, '会话通知'),
+      h(SettingsTitle, { icon: IconInfoOutlineRegular, note: '管理 macOS 通知授权以及完成或等待操作时的提醒。' }, '系统通知'),
       h('div', { className: 'kode-settings-card' },
         h('div', { className: 'kode-integration-row kode-notification-permission', 'data-tone': state.tone },
           h('span', { className: 'kode-notification-state' },
@@ -262,11 +262,20 @@
         ...[{ key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' }, { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' }].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail }, h('span', null, h('strong', null, item.label)), h('input', { type: 'checkbox', role: 'switch', checked: snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) })))),
       h(Failure, { text: error }))
   }
-  const settingsSections = [['account', '账号与设备'], ['agents', 'Agent 与委派'], ['experience', '主机、Worktree 与体验']]
+  const settingsSections = [
+    ['account', '账号与设备'],
+    ['agents', 'Agent 与模型'],
+    ['collab', '协作与委派'],
+    ['sessions', '会话与通知'],
+    ['personalization', '个性化'],
+  ]
   function resolveSettingsSection(section) {
-    if (section === 'agents' || section === 'delegation') return 'agents'
-    if (!section || ['account', 'devices', 'mobile'].includes(section)) return 'account'
-    return 'experience'
+    if (!section || ['account', 'devices', 'mobile', 'ssh'].includes(section)) return 'account'
+    if (['agents', 'interface'].includes(section)) return 'agents'
+    if (['collab', 'delegation', 'integrations', 'worktrees'].includes(section)) return 'collab'
+    if (['sessions', 'behavior', 'notifications'].includes(section)) return 'sessions'
+    if (['personalization', 'appearance'].includes(section)) return 'personalization'
+    return 'account'
   }
   function KodeSettings({ sessions, slots, close }) {
     const { data: hosts } = useProjectHosts()
@@ -294,19 +303,26 @@
     const bodies = {
       account: () => h(React.Fragment, null,
         h(AccountSettingsBody),
-        h(MobileSettingsBody, { host: 'local', slots })),
-      agents: () => h(React.Fragment, null,
-        h(AgentSettingsBody, { sessions, slots, executionHosts: hosts.hosts }),
-        h(DelegationSettingsBody, { slots })),
-      experience: () => h(React.Fragment, null,
-        h(SshSettings, { host: serviceHost, onBusyChange: setServiceBusy }),
-        h(WorktreeSettings, { host: 'local', slots }),
-        h(IntegrationSettingsBody, { host: 'local', hubHost, hosts: hosts.hosts, slots, sessions }),
-        h('div', { className: 'kode-settings-group' }, h(SessionBehaviorSettings, { host: 'local', slots })),
-        h('div', { className: 'kode-settings-group' }, h(NotificationSettingsBody)),
-        h('div', { className: 'kode-settings-group' }, h(InterfaceSettingsBody)),
-        h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconPersonalizationOutlineRegular }, '头像与背景'),
-          h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
+        h(MobileSettingsBody, { host: 'local', slots }),
+        h('section', { className: 'kode-settings-group', 'aria-label': '服务与电源' },
+          h(SettingsTitle, { icon: IconDatabaseOutlineRegular, note: '查看主机服务版本、重启恢复与息屏保持唤醒。' }, '服务与电源'),
+          h(HostServiceStatus, { key: 'service:' + serviceHost, host: serviceHost, onBusyChange: setServiceBusy, bare: true }),
+          h(PowerSettings, { key: 'power:' + serviceHost, host: serviceHost, bare: true })),
+        h(SshSettings, { host: serviceHost, onBusyChange: setServiceBusy })),
+      agents: () => h(AgentSettingsBody, {
+        sessions, slots, executionHosts: hosts.hosts,
+        afterDefault: h('div', { className: 'kode-settings-group', 'aria-label': '状态栏与刘海' }, h(InterfaceSettingsBody)),
+      }),
+      collab: () => h(React.Fragment, null,
+        h(DelegationSettingsBody, { slots }),
+        h('div', { className: 'kode-settings-group', 'aria-label': 'Git Worktree' }, h(WorktreeSettings, { host: 'local', slots })),
+        h(IntegrationSettingsBody, { host: 'local', hubHost, hosts: hosts.hosts, slots, sessions })),
+      sessions: () => h(React.Fragment, null,
+        h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' }, h(SessionBehaviorSettings, { host: 'local', slots })),
+        h('div', { className: 'kode-settings-group', 'aria-label': '系统通知' }, h(NotificationSettingsBody))),
+      personalization: () => h('div', { className: 'kode-settings-group', 'aria-label': '头像与会话背景' },
+        h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '为当前会话或全局偏好设置头像、动态背景与 AI 生成形象。' }, '头像与会话背景'),
+        h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close }))),
     }
     const title = settingsSections.find(([id]) => id === active)?.[1]
     return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings' },
@@ -438,7 +454,7 @@
   function SettingsAddButton({ children, disabled, onClick }) {
     return h(Button, { variant: 'outline', className: 'kode-agent-add', disabled, onClick }, h(IconPlusOutlineRegular, { size: 16 }), children)
   }
-  function AgentSettingsBody({ sessions, slots, executionHosts }) {
+  function AgentSettingsBody({ sessions, slots, executionHosts, afterDefault }) {
     const settingsHost = 'local'
     const [cliHost, setCliHost] = useState(() => transport?.current ?? 'local')
     const store = directory(undefined, settingsHost, true)
@@ -529,9 +545,10 @@
       h('p', { className: 'kode-config-note' }, data?.authorityNodeId ? 'Agent 配置由连接此主机的 Kode 管理。' : '本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。'),
       executionHosts?.length > 1 && h('div', { className: 'kode-settings-card kode-settings-card-padded' },
         h(SelectField, { label: '检查 CLI 的主机', value: cliHost, options: executionHosts.map(row => ({ value: row.id, label: row.name })), onChange: setCliHost })),
-      h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '默认 Agent'),
+      h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '默认执行器'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h('div', { className: 'kode-settings-scope' },
           h(SelectField, { label: '默认 Agent', showLabel: false, value: data?.configuredDefaultProfileId ?? '', disabled: busy || defaultBusy || !data || Boolean(data?.authorityNodeId), options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } })))),
+      afterDefault,
       error && h(Button, { variant: 'outline', onClick: () => store.load(), disabled: busy }, '重试连接'),
       saved && h('p', { className: 'kode-config-note', role: 'status' }, '已保存'),
       h(Failure, { text: !editing ? formError || error || versionState.error : '' }),

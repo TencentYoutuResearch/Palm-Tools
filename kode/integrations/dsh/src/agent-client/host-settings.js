@@ -1,6 +1,12 @@
   // Section headings carry a native glyph so the title can stay a noun; short facts (状态、版本、范围) ride beside a label as tags instead of sentences.
-  function SettingsTitle({ icon, children }) {
-    return h('h3', { className: 'kode-settings-group-title' }, icon && h(icon, { size: 16, 'aria-hidden': true }), children)
+  function SettingsTitle({ icon, action, note, children }) {
+    const heading = h('h3', { className: 'kode-settings-group-title' }, icon && h(icon, { size: 16, 'aria-hidden': true }), children)
+    if (!action && !note) return heading
+    return h('div', { className: 'kode-settings-group-head' },
+      h('div', { className: 'kode-settings-group-head-main' },
+        heading,
+        note && h('p', { className: 'kode-config-note kode-settings-group-note' }, note)),
+      action && h('div', { className: 'kode-settings-group-head-action' }, action))
   }
   function SettingsTag({ tone = 'kind', children, ...props }) {
     return h('span', { className: 'kode-settings-tag', 'data-tone': tone, ...props }, children)
@@ -132,17 +138,19 @@
       h(Button, { variant: 'outline', onClick: open }, '前往主机与服务'),
       h(Failure, { text: error }))
   }
-  function HostServiceStatus({ host, onBusyChange }) {
+  function HostServiceStatus({ host, onBusyChange, bare = false }) {
     const settings = useIntegrationSettings(host), version = settings.data?.kodeVersion
+    const card = h('div', { className: 'kode-settings-card kode-host-service' },
+      h(ServiceRecovery, { host, settings, onBusyChange, status: h('p', { className: 'kode-service-status', role: 'status', 'data-state': settings.error ? 'error' : settings.data ? 'connected' : 'checking' },
+        settings.error ? h(IconWarningOutlineRegular, { size: 14, className: 'kode-service-error-icon', 'aria-hidden': true })
+          : settings.data ? h(IconCheckOutlineRegular, { size: 14, className: 'kode-service-connected-icon', 'aria-hidden': true }) : h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }),
+        h('strong', null, settings.error ? '服务连接异常' : settings.data ? '服务已连接' : '正在检查服务状态…'),
+        !settings.error && version && h(SettingsTag, { tone: 'version', 'aria-label': kodeT('Kode 服务版本 {version}', { version }) }, `kode v${version}`)) }),
+      h(Failure, { text: settings.error }))
+    if (bare) return card
     return h('section', { className: 'kode-settings-group', 'aria-label': '服务状态' },
       h(SettingsTitle, { icon: IconDatabaseOutlineRegular }, '服务状态'),
-      h('div', { className: 'kode-settings-card kode-host-service' },
-        h(ServiceRecovery, { host, settings, onBusyChange, status: h('p', { className: 'kode-service-status', role: 'status', 'data-state': settings.error ? 'error' : settings.data ? 'connected' : 'checking' },
-          settings.error ? h(IconWarningOutlineRegular, { size: 14, className: 'kode-service-error-icon', 'aria-hidden': true })
-            : settings.data ? h(IconCheckOutlineRegular, { size: 14, className: 'kode-service-connected-icon', 'aria-hidden': true }) : h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }),
-          h('strong', null, settings.error ? '服务连接异常' : settings.data ? '服务已连接' : '正在检查服务状态…'),
-          !settings.error && version && h(SettingsTag, { tone: 'version', 'aria-label': kodeT('Kode 服务版本 {version}', { version }) }, `kode v${version}`)) }),
-        h(Failure, { text: settings.error })))
+      card)
   }
   function IntegrationSettingsBody({ host, hubHost, hosts, slots, sessions }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
@@ -152,8 +160,8 @@
     const pendingIntegration = label => h('div', { className: 'kode-integration-row', 'aria-hidden': true }, h('span', null, h('strong', null, label)), h('input', { type: 'checkbox', role: 'switch', checked: false, disabled: true, tabIndex: -1, 'data-pending': true }))
     const namingPrompt = data?.settings.session_naming_prompt
     return h(React.Fragment, null,
-      h('div', { className: 'kode-settings-group', 'aria-label': '内置能力' },
-        h(SettingsTitle, { icon: IconSkillOutlineRegular }, '内置能力'),
+      h('div', { className: 'kode-settings-group', 'aria-label': '会话协作与记忆' },
+        h(SettingsTitle, { icon: IconSkillOutlineRegular, note: '跨会话通信、AI 命名规则与长期共享记忆。' }, '会话协作与记忆'),
         !data && !error && h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },
           h(LoadingStatus, { label: '正在读取集成配置' }),
           h('div', { className: 'kode-messaging-settings', 'aria-hidden': true },
@@ -176,10 +184,10 @@
           integration('memory_enabled', '共享记忆'),
           typeof openMemoryPage === 'function' && h(MemoryApprovalRow)),
         h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })),
-      host === 'local' && typeof TapdBridgeCard === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '研发协作接入' },
-        h(SettingsTitle, { icon: IconLinkOutlineRegular }, '研发协作接入'),
-        h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(TapdBridgeCard))),
-      h(HubSettings, { key: hubHost, host: hubHost, hosts, sessions, slots }))
+      h('div', { className: 'kode-settings-group', 'aria-label': '插件与研发连接' },
+        h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular, note: '接入研发协作平台（TAPD）与团队插件及技能来源。' }, '插件与研发连接'),
+        host === 'local' && typeof TapdBridgeCard === 'function' && h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(TapdBridgeCard)),
+        h(HubSettings, { key: hubHost, host: hubHost, hosts, sessions, slots, embedded: true })))
   }
   function MemoryApprovalRow() {
     const pending = useMemorySummary().data?.stats?.pending ?? 0
@@ -277,7 +285,7 @@
   function SessionBehaviorSettings({ host, slots }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     return h(React.Fragment, null,
-      h(SettingsTitle, { icon: IconClockOutlineRegular }, '会话行为'),
+      h(SettingsTitle, { icon: IconClockOutlineRegular, note: '管理任务中断续接、协作会话自动清理与归档保留阈值。' }, '会话生命周期'),
       // The row's wording is fixed, so it renders at once; only the switch waits for the host.
       !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },
         !data && h(LoadingStatus, { label: '正在读取会话配置' }),

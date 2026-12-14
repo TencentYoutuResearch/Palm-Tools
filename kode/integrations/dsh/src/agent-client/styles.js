@@ -1206,7 +1206,13 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-settings-page .kode-settings-section{display:flex;flex-direction:column;width:100%;gap:28px}
 .kode-settings-general{display:flex;flex-direction:column;gap:28px}
 .kode-settings-page .kode-settings-group{gap:8px}
+.kode-settings-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.kode-settings-group-head-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.kode-settings-group-head-action{display:inline-flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .kode-settings-page .kode-settings-group>.kode-settings-group-title,.kode-settings-page .kode-settings-group-title{margin:0;font-size:14px;font-weight:600;line-height:22px}
+.kode-settings-page .kode-settings-group-note{margin:0;color:var(--dsw-alias-label-secondary)}
+.kode-hub-embedded{display:flex;flex-direction:column;gap:8px;min-width:0}
+.kode-settings-subhead{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;font-weight:600;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .kode-settings-page .kode-settings-group>.kode-config-note{margin:-4px 0 4px;color:var(--dsw-alias-label-secondary)}
 .kode-settings-page .kode-config-note{font-size:12px;font-weight:400;line-height:18px}
 .kode-settings-page .kode-integration-row>span{gap:2px}
@@ -1370,8 +1376,7 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-account-trigger[data-collapsed="true"]{justify-content:center;padding:6px}
 .kode-account-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5b8def) 22%,var(--dsw-alias-bg-layer2));color:var(--dsw-alias-label-primary);font-size:12px;font-weight:700;flex:none;overflow:visible}
 .kode-account-avatar>img{width:100%;height:100%;border-radius:999px;object-fit:cover}
-.kode-account-settings{display:flex;flex-direction:column;gap:20px;container-type:inline-size}
-.kode-account-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.kode-account-settings{display:flex;flex-direction:column;gap:28px;container-type:inline-size}
 .kode-account-refresh.kode-account-refresh{width:26px;min-width:26px;height:26px;padding:0;justify-content:center}
 .kode-integration-row>span.kode-account-row-main{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 auto}
 .kode-account-row-copy{display:grid;gap:2px;min-width:0}

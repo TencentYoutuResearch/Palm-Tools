@@ -371,10 +371,10 @@ test('Agent list keeps editors collapsed until requested', () => {
   const settings = findNode(tree, child => child.type?.name === 'AgentSettingsBody')
   const body = settings.type(settings.props)
   assert.match(JSON.stringify(body), /本机 Kode 的 Agent 配置/)
-  assert.match(JSON.stringify(body), /默认 Agent/); assert.match(JSON.stringify(body), /添加 Agent/)
+  assert.match(JSON.stringify(body), /默认执行器/); assert.match(JSON.stringify(body), /添加 Agent/)
   const defaultAgent = findNode(body, child => child?.props?.label === '默认 Agent')
   assert.equal(defaultAgent.props.showLabel, false)
-  const heading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('默认 Agent'))
+  const heading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('默认执行器'))
   assert.ok(heading, 'section titles go through the shared heading')
   assert.equal(heading.type(heading.props).type, 'h3', 'and still render a native h3')
   assert.equal(heading.props.icon, 'IconAgentPresetOutlineRegular', 'with the native Agent glyph')
@@ -2027,7 +2027,7 @@ test('interface settings toggle the device service directly and report save fail
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
-test('Kode configuration groups settings in three switchable pages', () => {
+test('Kode configuration groups settings in five switchable pages with unified titles', () => {
   let active = 'account'
   const c = client(undefined, {}, {}, { requestAnimationFrame() {} }, {
     useState(value) {
@@ -2037,19 +2037,31 @@ test('Kode configuration groups settings in three switchable pages', () => {
   })
   const draw = () => c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const tabs = () => findNode(draw(), node => node.type === 'nav').children
-  assert.deepEqual(Array.from(tabs(), tab => tab.children[0]), ['账号与设备', 'Agent 与委派', '主机、Worktree 与体验'])
+  assert.deepEqual(Array.from(tabs(), tab => tab.children[0]), ['账号与设备', 'Agent 与模型', '协作与委派', '会话与通知', '个性化'])
   for (const [index, names] of [
-    [0, ['AccountSettingsBody', 'MobileSettingsBody']],
-    [1, ['AgentSettingsBody', 'DelegationSettingsBody']],
-    [2, ['SshSettings', 'WorktreeSettings', 'IntegrationSettingsBody', 'SessionBehaviorSettings',
-      'NotificationSettingsBody', 'InterfaceSettingsBody', 'PersonalizationSettings']],
+    [0, ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
+    [1, ['AgentSettingsBody', 'InterfaceSettingsBody']],
+    [2, ['DelegationSettingsBody', 'WorktreeSettings', 'IntegrationSettingsBody']],
+    [3, ['SessionBehaviorSettings', 'NotificationSettingsBody']],
+    [4, ['PersonalizationSettings']],
   ]) {
     tabs()[index].props.onClick()
     assert.equal(tabs()[index].props['aria-current'], 'page')
     const tree = draw()
-    for (const name of names) assert.ok(findNode(tree, node => node.type?.name === name), name)
+    // For agents tab, InterfaceSettingsBody is passed via afterDefault into AgentSettingsBody
+    for (const name of names) assert.ok(
+      findNode(tree, node => node.type?.name === name || node.props?.afterDefault && findNode(node.props.afterDefault, child => child.type?.name === name)),
+      name,
+    )
     assert.doesNotMatch(JSON.stringify(tree), /原生设置|二级管理/)
   }
+  assert.doesNotMatch(source, /kode-account-group-head/, 'AccountSettingsBody uses unified SettingsTitle instead of custom .kode-account-group-head')
+  assert.match(source, /SettingsTitle, \{ icon: IconAgentPresetOutlineRegular[^}]*\}, '委派触发与职责'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconGaugeOutlineRegular[^}]*\}, '状态栏与刘海'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconRemoteConnectionOutlineRegular[^}]*\}, 'SSH 远端主机'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconClockOutlineRegular[^}]*\}, '会话生命周期'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconInfoOutlineRegular[^}]*\}, '系统通知'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconPersonalizationOutlineRegular[^}]*\}, '头像与会话背景'/)
 })
 
 test('Agent naming is grouped under conversation communication and missing support is explained', () => {
@@ -3094,7 +3106,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }, { device_id: 'b', name: 'Mac Studio', online: true }, { device_id: 'c', name: 'M4 编译机' }], selfDeviceId: 'a', activeDeviceId: 'b', loaded: true, loading: false, error: '' })
   tree = render({ 7: ['email', 'palmx'] })
   titles = all(tree, x => x.type === 'SettingsTitle')
-  assert.deepEqual(titles.map(t => visibleText(t).trim()), ['Kode 账号', '设备'])
+  assert.deepEqual(titles.map(t => visibleText(t).trim()), ['Kode 账号', '关联设备'])
   const [profile, inactive, methods, ...rest] = rows(tree)
   assert.match(rowText(profile), /^P paradix 未启用同步 p@x\.dev · relay\.kode\.dev/)
   assert.deepEqual(buttons(profile), ['修改名称', '退出登录'])
@@ -3107,7 +3119,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.deepEqual(devices.map(d => all(d, x => x.type === 'i')[0].props['data-online']), ['', '', undefined])
   all(devices[0], x => x.type === 'Button')[0].props.onClick()
   assert.match(rowText(rows(render({ 7: [] })).find(r => r.props['data-device'] === 'a')), /正在查看/, '切回此设备 still selects the local device')
-  const refresh = all(tree, x => x.props?.className === 'kode-account-refresh')[0]
+  const refresh = all(titles[1].props.action ?? tree, x => x.props?.className === 'kode-account-refresh')[0]
   assert.equal(refresh.props['aria-label'], '刷新设备'); assert.equal(refresh.props.variant, 'ghost')
   // Editing the name swaps the title for an inline field and hides the row actions.
   tree = render({ 7: [], 8: 'paradix 的工作台', 9: true })
