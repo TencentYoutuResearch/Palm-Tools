@@ -359,7 +359,7 @@ export async function apply(ctx, config = {}) {
           if (!parameters?.[roleId ? 'role_id' : 'reasoning_effort']) throw new Error('请更新 Kode 服务后再按职责或推理强度创建终端会话。')
         }
         const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
-        const mappedPerm = mode === 'read-only' ? 'plan' : 'acceptEdits'
+        const mappedPerm = mode === 'read-only' ? 'plan' : mode === 'danger-full-access' ? 'bypassPermissions' : 'acceptEdits'
         const res = await admin.call(`${PREFIX}session-tools/call`, {
           caller_session: String(agent.id),
           name: 'kode_sessions_create',
@@ -409,7 +409,7 @@ export async function apply(ctx, config = {}) {
         if (roleId && !creator) throw new Error('Delegation catalog is unavailable')
         const portal = await hosts.connect(matches[0].id)
         const delegationRoute = roleId && await creator.roleForRemote(args, agent.id, matches[0].id)
-        created = await portal.createSession({ ...args, host: undefined, ...(delegationRoute ? { delegationRoute } : {}), permission: mode === 'danger-full-access' ? 'workspace-write' : mode, requester: `${node.node_id}/${agent.id}` }, signal)
+        created = await portal.createSession({ ...args, host: undefined, ...(delegationRoute ? { delegationRoute } : {}), permission: mode, requester: `${node.node_id}/${agent.id}` }, signal)
       } else {
         if (!creator) throw new Error('Session creation service is unavailable')
         created = await creator.create(args, agent)

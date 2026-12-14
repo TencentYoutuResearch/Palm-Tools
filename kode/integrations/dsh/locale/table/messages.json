@@ -17502,26 +17502,29 @@
     "切换为紧凑头像视图": {
       "en": "Switch to compact avatar view"
     },
-    "隐藏工作区": {
-      "en": "Hide workspaces"
-    },
-    "工作区已隐藏": {
-      "en": "Workspaces hidden"
-    },
-    "恢复显示": {
-      "en": "Show"
-    },
     "侧边栏布局": {
       "en": "Sidebar Layout"
     },
     "控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。": {
       "en": "Control how top-level sidebar sections are shown, synced in real time with sidebar header actions."
     },
-    "在侧边栏显示工作区": {
-      "en": "Show workspaces in sidebar"
+    "在侧边栏展开工作区": {
+      "en": "Expand workspaces in sidebar"
     },
-    "关闭后侧边栏仅展示伙伴区块，可在伙伴列表下方或此处随时恢复。": {
-      "en": "When turned off, only the Partners section is shown in the sidebar. You can restore workspaces below the partner list or here at any time."
+    "关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。": {
+      "en": "When turned off, collapses the workspace list in place and keeps its header. Use the toggle on the right of the Workspaces header or here to expand at any time."
+    },
+    "折叠伙伴": {
+      "en": "Collapse partners"
+    },
+    "展开伙伴": {
+      "en": "Expand partners"
+    },
+    "折叠工作区": {
+      "en": "Collapse workspaces"
+    },
+    "展开工作区": {
+      "en": "Expand workspaces"
     },
     "无法在外部浏览器打开该 HTML 文件（HTTP {status}）。": {
       "en": "Could not open this HTML file in an external browser (HTTP {status})."

@@ -62,6 +62,19 @@ test('new helper cannot escalate a read-only caller',async()=>{
   await assert.rejects(h.create({title:'helper',task:'inspect',idempotency_key:'deny',permission:'danger-full-access'},source),/cannot escalate/)
   assert.equal(h.starts(),0)
 })
+test('danger-full-access caller grants danger-full-access to created child sessions',async()=>{
+  const h=fixture(), source={id:'boss',session:{header:{}},ctx:{get:name=>name==='sandboxPolicy'?{resolve:()=>({mode:'danger-full-access'})}:undefined}}
+  const result=await h.create({title:'helper',task:'fix',idempotency_key:'grant-full'},source)
+  assert.equal(result.status,'ready');assert.deepEqual(h.permissions,['danger-full-access'])
+})
+test('trusted host creation without source grants danger-full-access while workspace-write caller cannot escalate',async()=>{
+  const h=fixture()
+  const ownerResult=await h.create({title:'Owner Bot',task:'fix',idempotency_key:'owner-full',permission:'danger-full-access'})
+  assert.equal(ownerResult.status,'started');assert.deepEqual(h.permissions,['danger-full-access'])
+  const writer={id:'writer',session:{header:{}},ctx:{get:name=>name==='sandboxPolicy'?{resolve:()=>({mode:'workspace-write'})}:undefined}}
+  await assert.rejects(h.create({title:'helper',task:'fix',idempotency_key:'deny-writer',permission:'danger-full-access'},writer),/cannot escalate/)
+  assert.deepEqual(h.permissions,['danger-full-access'])
+})
 test('model-created helper waits for its durable peer assignment and inherits read-only policy',async()=>{
   const h=fixture(), source={id:'reader',session:{header:{}},ctx:{get:name=>name==='sandboxPolicy'?{resolve:()=>({mode:'read-only'})}:undefined}}
   const result=await h.create({title:'helper',task:'inspect',idempotency_key:'delegate'},source)

@@ -59,8 +59,8 @@ function templateCatalog() {
 export async function botTemplates() { return (await templateCatalog()).templates }
 /** Recurring routines (standup, weekly brief, …) a bot can be given. */
 export async function botRoutines() { return (await templateCatalog()).routines ?? [] }
-// The owner session creator caps new sessions at workspace-write.
-const MODES = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'workspace-write' }
+// Map each partner's permission ceiling directly to the DSH sandbox mode.
+const MODES = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' }
 const permissionMode = bot => MODES[bot.permission_ceiling ?? 'default'] ?? 'read-only'
 
 /** The dsh Agent profile that runs `backendKey`, if this Host has one. */

@@ -408,20 +408,14 @@
         !workspacesHidden && h('span', { className: 'kode-bots-rail-divider', 'aria-hidden': true }))
     }
     const styleLabel = style === 'rail' ? kodeT('切换为卡片列表视图') : kodeT('切换为紧凑头像视图')
+    const collapseLabel = collapsed ? kodeT('展开伙伴') : kodeT('折叠伙伴')
     return h('section', {
       className: `kode-bots-section${workspacesHidden ? ' is-solo' : ''}${collapsed ? ' is-collapsed' : ''}`,
       'data-kode-bots-section': '',
       'aria-label': kodeT('伙伴'),
     },
       h('div', { className: 'kode-bots-section-header', 'data-sidebar-bots-header': '' },
-        h('button', {
-          type: 'button',
-          className: 'kode-bots-section-toggle',
-          'aria-expanded': !collapsed,
-          onClick: () => setBotsCollapsed(!botsCollapseStore.getSnapshot()),
-        },
-          h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 12 })),
-          h('span', { className: 'kode-bots-section-label' }, kodeT('伙伴'))),
+        h('span', { className: 'kode-bots-section-label' }, kodeT('伙伴')),
         collapsed && h('span', { className: 'kode-bots-section-status' },
           pendingBadge,
           totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
@@ -443,7 +437,11 @@
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: kodeT('新建伙伴'), 'aria-label': kodeT('新建伙伴'),
             onClick: event => { event.stopPropagation(); openBotStart(null) },
-          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
+          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
+          h('button', {
+            type: 'button', className: 'kode-bots-header-button kode-bots-collapse-btn', title: collapseLabel, 'aria-label': collapseLabel, 'aria-expanded': !collapsed,
+            onClick: event => { event.stopPropagation(); setBotsCollapsed(!botsCollapseStore.getSnapshot()) },
+          }, h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
         h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession })))
   }
@@ -1329,24 +1327,14 @@
   }
   /** 资料卡横幅: only the right-hand profile card and the hover nameplate. */
   function BotBannerCard({ draft, busy, onChange }) {
-    const library = useAvatarLibrary(Boolean(draft.avatar))
-    const banner = botBannerStyle(library, draft)
-    const previewStyle = banner?.kind === 'image'
-      ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
-      : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
     const bannerValue = draft.banner ?? 'auto'
     const customColor = /^color:#[0-9a-fA-F]{6}$/.test(bannerValue) ? bannerValue.slice(6) : '#7c3aed'
     return h('div', { className: 'kode-settings-group' },
       h('div', { className: 'kode-settings-group-head' },
         h('h3', { className: 'kode-settings-group-title' }, '资料卡与侧栏名片横幅（Banner）')),
-      h('p', { className: 'kode-config-note' }, '仅作用于侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。'),
+      h('p', { className: 'kode-config-note' }, '实时作用于本页顶部名片条、侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。'),
       h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-banner-card' },
-        h('div', { className: 'kode-bot-banner-split' },
-          h('div', { className: 'kode-bot-nameplate-preview-wrap' },
-            h('div', { className: `kode-bot-row kode-bot-nameplate-preview${banner ? ` has-banner is-${banner.kind}` : ''}`, style: previewStyle },
-              h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: draft, size: 32, preview: true })),
-              h('span', { className: 'kode-bot-name' }, draft.name?.trim() || '伙伴预览'))),
-          h('div', { className: 'kode-bot-banner-picker', 'aria-label': '资料卡横幅风格' },
+        h('div', { className: 'kode-bot-banner-picker', 'aria-label': '资料卡横幅风格' },
             h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': bannerValue === 'auto', disabled: busy, onClick: () => onChange({ ...draft, banner: null }) }, '跟随头像背景'),
             h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': bannerValue === 'none', disabled: busy, onClick: () => onChange({ ...draft, banner: 'none' }) }, '无横幅'),
             ...BOT_BANNER_PRESETS.map(preset => h('button', {
@@ -1355,7 +1343,7 @@
             }, preset.label)),
             h('label', { className: 'kode-banner-chip kode-banner-color', title: '自定义资料卡横幅颜色' },
               h('input', { type: 'color', value: customColor, disabled: busy, onChange: event => onChange({ ...draft, banner: `color:${event.target.value}` }) }),
-              h('span', null, '自定义色'))))))
+              h('span', null, '自定义色')))))
   }
   // Single unified partner settings page (Proposal A): lives inside the conversation's 设置 tab.
   function BotSettingsPage({ bot, data, initialTab = 'identity', requestSeq = 0, ui, onClose, onDeleted, slots, renderFactorySlot }) {
@@ -1585,8 +1573,13 @@
                 h('strong', null, `删除伙伴「${bot.name}」`),
                 h('span', { className: 'kode-config-note' }, '它的会话、伙伴空间里的文件和记忆都会保留。')),
               h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: async () => { if (confirm(kodeT('删除「{name}」？', { name: bot.name })) && await run({ action: 'delete', id: bot.id })) { onDeleted?.(); closeSettings() } } }, '删除伙伴')))))
+    const settingsLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(draft.avatar)) : null
+    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft) : null
+    const topbarStyle = topbarBanner?.kind === 'image'
+      ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
+      : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings' },
-      h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}` },
+      h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}${topbarBanner ? ` has-banner is-${topbarBanner.kind}` : ''}`, style: topbarStyle },
         h('div', { className: 'kode-bot-brand-left' },
           h(BotAvatar, { bot: draft, size: 36 }),
           h('div', { className: 'kode-bot-brand-meta' },

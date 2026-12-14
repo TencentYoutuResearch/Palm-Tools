@@ -497,7 +497,7 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
   assert.equal(restored.body.bots[0].main_session_id, 'old-main')
   assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'old-main' })
   assert.equal(created.length, 2)
-  for (const [configured, expected] of [['plan', 'read-only'], ['default', 'workspace-write'], ['bypassPermissions', 'workspace-write']]) {
+  for (const [configured, expected] of [['plan', 'read-only'], ['default', 'workspace-write'], ['acceptEdits', 'workspace-write'], ['bypassPermissions', 'danger-full-access']]) {
     ceiling = configured
     assert.equal((await post({ action: 'greet', id: 'b1', force: true })).statusCode, 200)
     assert.equal(created.at(-1).permission, expected)
@@ -817,4 +817,90 @@ test('partner workspace choices hide internal, temporary and missing directories
   assert.deepEqual(view.workspaces.map(row => row.name), ['Project 2', 'Project 10'])
   assert.deepEqual(view.bots[0].workspaces, [missing])
   assert.deepEqual(view.bots[0].missing_workspaces, [missing])
+})
+
+test('bypassPermissions keeps danger-full-access on upsert, mainConfig sync, and child inheritance', async () => {
+  const id = 'session-bypass-main'
+  let bot = { id: 'b1', name: '小奏', backend_key: 'claude', permission_ceiling: 'bypassPermissions', main_session: { runtime: 'dsh', session_id: id } }
+  let mode = 'workspace-write'
+  const presetHistory = []
+  const session = createTestSession(id)
+  const agent = { session, ctx: { sessions: { flush: async () => {} } } }
+  const services = {
+    kodeAgents: runtime,
+    permissionPresets: { current: () => mode, set: (_target, next) => { presetHistory.push(next); mode = next } },
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: id, projections: { values: { title: '小奏', permissions: { currentValue: mode } } } }] }),
+      resolveAgent: async () => ({ agent }),
+      rename: async () => {},
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path !== botsPath) return {}
+    if (!body) return { bots: [bot] }
+    bot = { ...body.bot, main_session: bot.main_session }
+    return { saved_id: bot.id }
+  } }
+  const request = botsRequest(services, backend)
+  const firstWrite = await request({ action: 'upsert', bot })
+  assert.equal(firstWrite.statusCode, 200)
+  assert.equal(firstWrite.body.saved_id, 'b1')
+  assert.deepEqual(presetHistory, ['danger-full-access'])
+  assert.equal(mode, 'danger-full-access')
+
+  // Saving another unrelated field does not silently downgrade danger-full-access back to workspace-write.
+  const secondWrite = await request({ action: 'upsert', bot: { ...bot, tagline: 'updated' } })
+  assert.equal(secondWrite.statusCode, 200)
+  assert.equal(mode, 'danger-full-access')
+})
+
+test('bypassPermissions bot start and greet succeed through real installSessionCreator with danger-full-access', async () => {
+  const { installSessionCreator } = await import('../src/session-create.js')
+  const { createTestSession } = await import('./session-fixture.js')
+  const { mkdtemp } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = await mkdtemp(join(tmpdir(), 'kode-bots-real-create-'))
+  const ws = join(root, 'bot-home')
+  let creatorState = null, creatorRev = 0, nextSeq = 0
+  const permissions = [], registered = [], createdSessions = []
+  const profile = { id: 'kode-claude', name: 'Claude', type: 'claude', executable: process.execPath }
+  const agent = { id: '', session: createTestSession('seed'), selectModel() {}, followup() {}, ctx: { sessions: { flush: async () => {} } } }
+  let creator
+  const services = {
+    agents: { get: id => createdSessions.includes(id) ? agent : undefined },
+    kodeAgents: { profiles: { list: () => [profile], binding: () => undefined, bind: async () => ({ profile }) }, hasRuntime: () => true, recordBinding() {}, adapter: { listModels: async () => [{ id: 'real-model', isDefault: true }] } },
+    workspaceRegistry: { list: () => registered, get: id => registered.find(row => row.id === id), resolveByPath: async p => registered.find(row => row.path === p), create: async (path, title) => { const w = { id: `ws-${registered.length}`, path, title }; registered.push(w); return w } },
+    sessionController: { list: async () => ({ items: [] }), create: async req => {
+      createdSessions.push(req.sessionId)
+      agent.id = req.sessionId
+      const base = createTestSession(req.sessionId)
+      agent.session = createTestSession(req.sessionId, [], { ...base.header, cwd: ws })
+      return { sessionId: req.sessionId }
+    }, resolveAgent: async () => ({ agent }), selectModel: async () => {}, rename: async () => {} },
+    permissionPresets: { set: (_s, next) => permissions.push(next) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }
+  let bot = { id: 'b1', name: '小奏', backend_key: 'claude', permission_ceiling: 'bypassPermissions', default_cwd: null }
+  const client = {
+    call: async (path, body) => {
+      if (path.endsWith('/delegation-roles')) return { revision: 1, value: { version: 1, roles: [] } }
+      if (path === botsPath) {
+        if (!body) return { bots: [bot], workspaces: { b1: ws }, persona_prompts: { b1: 'Persona' } }
+        if (body.action === 'set_main_session') bot = { ...bot, main_session: { runtime: 'dsh', session_id: body.session_id } }
+        return { saved_id: bot.id }
+      }
+      if (!body) return { value: creatorState && structuredClone(creatorState), revision: creatorRev }
+      creatorState = structuredClone(body.value)
+      return { value: creatorState, revision: ++creatorRev }
+    },
+  }
+  installSessionCreator({ get: k => services[k], provide: (_k, v) => { creator = v }, effect() {} }, client, 'local.example')
+  services.kodeSessionCreator = creator
+  const request = botsRequest(services, client)
+  const started = await request({ action: 'start', id: 'b1', message: 'hello', idempotency_key: `s-${++nextSeq}` })
+  assert.equal(started.statusCode, 200, JSON.stringify(started.body))
+  const greeted = await request({ action: 'greet', id: 'b1', fresh: true, force: true, idempotency_key: `g-${++nextSeq}` })
+  assert.equal(greeted.statusCode, 200, JSON.stringify(greeted.body))
+  assert.deepEqual(permissions, ['danger-full-access', 'danger-full-access'])
 })
