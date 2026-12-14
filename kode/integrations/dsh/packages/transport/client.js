@@ -892,6 +892,11 @@ defineMethod("transform", [
   "preserve"
 ], ({ inner }, isInner) => inner.toString(isInner));
 
+// node_modules/@deepseek-ai/dsh-brand/lib/index.js
+function brandString(value) {
+  return value;
+}
+
 // node_modules/@deepseek-ai/dsh-client-connection/lib/client.node.js
 var MAX_TIMER_MS = 2147483647;
 var ConnectionRecoveryConfigSchema = Schema.object({
@@ -899,7 +904,8 @@ var ConnectionRecoveryConfigSchema = Schema.object({
   backoffFactor: Schema.number().min(1).max(Number.MAX_VALUE).default(2),
   backoffMaxMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(1e4),
   generationReadyWarnMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(3e3),
-  generationReadyTimeoutMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(15e3)
+  generationReadyTimeoutMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(15e3),
+  followBrowserNetwork: Schema.boolean().default(true)
 });
 function resolveConnectionConfig(config = {}) {
   const resolved = ConnectionRecoveryConfigSchema(config);
@@ -943,6 +949,10 @@ var ConnectionController = class {
     this.source = source;
     this.sinks = sinks;
     this.config = resolveConnectionConfig(config);
+  }
+  /** Whether browser network reports drive {@link ConnectionController.setNetworkAvailable} under the resolved recovery policy. */
+  get followsBrowserNetwork() {
+    return this.config.followBrowserNetwork;
   }
   /** Idempotent: begin the connect/pump/reconnect loop. */
   start() {
@@ -1139,9 +1149,6 @@ function waitForReady(ready, config, signal) {
     });
   });
 }
-function RpcId(id) {
-  return id;
-}
 function randomUuid() {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1157,7 +1164,7 @@ function createWebConnectionRpc(doFetch, openStream) {
   return {
     async call(channel, endpoint, payload, signal) {
       assertTarget(channel, endpoint);
-      const rpcId = RpcId(randomUuid());
+      const rpcId = brandString(randomUuid());
       const message = {
         type: "client-request",
         rpcId,
@@ -1236,7 +1243,7 @@ function parseConnectionResponse(value) {
   const result = value.result;
   if (!isRecord(result)) throw new TypeError("connection: invalid server-response result");
   if (result.ok === true) return {
-    rpcId: RpcId(value.rpcId),
+    rpcId: brandString(value.rpcId),
     result: {
       ok: true,
       value: result.value
@@ -1246,7 +1253,7 @@ function parseConnectionResponse(value) {
   const error = result.error;
   if (typeof error.code !== "string" || typeof error.message !== "string" || !isRecord(error.details)) throw new TypeError("connection: invalid server-response failure");
   return {
-    rpcId: RpcId(value.rpcId),
+    rpcId: brandString(value.rpcId),
     result: {
       ok: false,
       error: {
@@ -1401,7 +1408,8 @@ function installConnection(ctx, options = {}) {
         token,
         source,
         controller,
-        stopNetworkWatch: watchBrowserNetwork(controller)
+        stopNetworkWatch: controller.followsBrowserNetwork ? watchBrowserNetwork(controller) : () => {
+        }
       };
       owner = current;
       controller.start();
