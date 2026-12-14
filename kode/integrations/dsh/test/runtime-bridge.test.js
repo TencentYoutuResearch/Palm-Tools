@@ -839,6 +839,86 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   assert.ok(['a','b','c','d','e'].every(id => records.get(id)?.cold_stamp))
 })
 
+const historyStamp = (row, version = 3) => createHash('sha256').update(JSON.stringify([version, JSON.stringify([row, null, null])])).digest('hex').slice(0, 16)
+
+test('runtime replay shares the title with the sidebar before a missing checkpoint becomes visible', async () => {
+  const { hostDirectory } = await import('../src/workspace-directory.js')
+  const row = { sessionId: 'cold', blank: false, updatedAt: 1, projections: { values: { sessionListMetadata: { blank: false } } } }
+  let reads = 0, writes = 0
+  const services = {
+    sessionController: { list: async () => ({ items: [row] }) },
+    workspaceRegistry: { archivedSessionIds: [], list: () => [] },
+    kodeAgents: { profiles: { binding: () => undefined } },
+    sessionQuery: { observeSession: async id => {
+      reads++
+      return { header: { id }, inheritedEventCount: 0, persistedEventCount: 1,
+        events: [{ seq: 0, type: 'session/title', data: { title: 'Recovered' } }], [Symbol.dispose]() {} }
+    } },
+    sessionProjectionCache: { coldSnapshot() { writes++ } },
+  }
+  const ctx = { get: key => services[key] }
+  const bridge = new RuntimeBridge(ctx, { call: async () => ({ sessions: [] }) })
+  await bridge.publish()
+  const sidebar = await hostDirectory(ctx, { deferCold: true })
+  assert.equal(sidebar.sessions[0].title, 'Recovered')
+  assert.equal(reads, 1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(writes, 1)
+})
+
+test('cold replay repairs v2 and placeholder stamps, preserves real names and retries unnamed histories', async () => {
+  const rows = ['v2', 'placeholder', 'prior', 'unknown', 'projected'].map(sessionId => ({
+    sessionId, blank: false, updatedAt: 10,
+    projections: { values: { sessionListMetadata: {}, title: sessionId === 'projected' ? 'Projected' : ' ' } },
+  }))
+  const records = new Map(rows.map((row, id) => [row.sessionId, {
+    id, runtime: 'dsh', runtime_session_id: row.sessionId, status: 'idle',
+    title: ['v2', 'prior'].includes(row.sessionId) ? 'Prior' : '未命名会话',
+    cold_stamp: historyStamp(row, ['v2', 'prior'].includes(row.sessionId) ? 2 : 3),
+  }]))
+  const reads = []
+  let recovered = false
+  const ctx = {
+    sessionController: {
+      list: async () => ({ items: rows }),
+      inspect: async id => {
+        reads.push(id)
+        const titles = id === 'prior' || (id === 'unknown' && !recovered) ? [] : ['First', ' Last ', '', '未命名会话']
+        return { events: titles.map((title, seq) => ({ seq, type: 'session/title', data: { title } })) }
+      },
+    },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const backend = { call: async (path, body) => {
+    if (path.includes('/sessions')) return { sessions: [...records.values()] }
+    if (!path.endsWith('/publish')) return {}
+    return { sessions: body.sessions.map(({ session_id, dto }) => {
+      const id = records.get(session_id).id
+      records.set(session_id, { ...dto, id, runtime: 'dsh', runtime_session_id: session_id })
+      return { session_id, id }
+    }) }
+  } }
+  const bridge = new RuntimeBridge(ctx, backend)
+  await bridge.publish({ directoryOnly: true })
+  assert.deepEqual(reads, [])
+  assert.equal(records.get('prior').title, 'Prior')
+  assert.equal(records.get('placeholder').cold_stamp, undefined)
+  await bridge.publish()
+  assert.deepEqual(reads, rows.map(row => row.sessionId))
+  assert.deepEqual([...records.values()].map(row => row.title), ['Last', 'Last', 'Prior', '未命名会话', 'Projected'])
+  assert.equal(records.get('unknown').cold_stamp, undefined)
+  assert.equal(records.get('v2').cold_stamp, historyStamp(rows[0]))
+  reads.length = 0
+  await bridge.publish()
+  assert.deepEqual(reads, [], 'no per-tick replay of an unnamed log')
+  recovered = true
+  await bridge.publish({ priorityIds: ['unknown'] })
+  assert.deepEqual(reads, ['unknown'])
+  assert.equal(records.get('unknown').title, 'Last')
+  await new RuntimeBridge(ctx, backend).publish()
+  assert.deepEqual(reads, ['unknown'], 'repaired checkpoints survive restart')
+})
+
 test('checkpointed sessions fill missing previews without replaying history', async () => {
   const preview = { text: 'last reply', role: 'assistant', ts: 2 }
   const rows = [
@@ -848,9 +928,8 @@ test('checkpointed sessions fill missing previews without replaying history', as
     { sessionId: 'unreadable', blank: false, updatedAt: 4 },
     { sessionId: 'maintenance', blank: false, updatedAt: 3 },
   ]
-  const coldStamp = row => createHash('sha256').update(JSON.stringify([2, JSON.stringify([row, null, null])])).digest('hex').slice(0, 16)
   const records = rows.map((row, index) => ({
-    id: index + 1, runtime: 'dsh', runtime_session_id: row.sessionId, cold_stamp: coldStamp(row), cold_cursor: 10, status: 'idle',
+    id: index + 1, runtime: 'dsh', runtime_session_id: row.sessionId, title: row.sessionId, cold_stamp: historyStamp(row), cold_cursor: 10, status: 'idle',
   }))
   const inspected = [], published = []
   const ctx = {
@@ -888,7 +967,7 @@ test('checkpointed sessions fill missing previews without replaying history', as
   assert.deepEqual(inspected, ['legacy', 'unreadable', 'maintenance'])
   assert.deepEqual(published.map(entry => entry.session_id), ['projected', 'legacy', 'maintenance'])
   for (const row of rows.slice(2, 4)) {
-    assert.equal(bridge.known.get(row.sessionId).cold_stamp, coldStamp(row))
+    assert.equal(bridge.known.get(row.sessionId).cold_stamp, historyStamp(row))
     assert.equal(bridge.known.get(row.sessionId).cold_cursor, 10)
   }
   assert.equal(published.at(-1).dto.cold_cursor, 10)

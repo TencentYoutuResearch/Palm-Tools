@@ -587,12 +587,54 @@ pub(crate) fn project_session_identity(
     }
 }
 
+fn missing_dsh_title(dto: &Value) -> bool {
+    dto["runtime"] == "dsh" && !dto["title"].as_str().is_some_and(crate::runtime::usable_session_title)
+}
+
+/// Read the local registration table once per incomplete batch. Do not use
+/// the federated catalog here: it can write the index and re-enter projection.
+fn project_registered_titles(store: &super::Store, snapshots: &mut [Value]) {
+    if !snapshots.iter().any(|s| missing_dsh_title(&s["dto"])) {
+        return;
+    }
+    let titles: HashMap<_, _> = match store.sessions() {
+        Ok(rows) => rows
+            .into_iter()
+            .filter(|s| crate::runtime::usable_session_title(&s.title))
+            .map(|s| (s.address.session_id, s.title))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "registered session titles unavailable");
+            return;
+        }
+    };
+    for snapshot in snapshots {
+        let dto = &mut snapshot["dto"];
+        if !missing_dsh_title(dto) {
+            continue;
+        }
+        let id = dto["runtime_session_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .or_else(|| dto["session_uuid"].as_str());
+        if let Some(title) = id.and_then(|id| titles.get(id)) {
+            dto["title"] = json!(title);
+            // The runtime also bootstraps from this view. A registration
+            // must not make a placeholder checkpoint look authoritative.
+            if let Some(fields) = dto.as_object_mut() {
+                fields.remove("cold_stamp");
+            }
+        }
+    }
+}
+
 /// Run workspace + bot + gallery artwork projection against a live `Ctx`
 /// for both Cloud Sync snapshots and direct `/api/v1/sessions` / `/ws` callers.
 pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
     let mut archived: HashSet<String> = HashSet::new();
     let store = ctx.runtimes.workbench_store.lock().upgrade();
     if let Some(store) = store {
+        project_registered_titles(&store, snapshots);
         let workspaces = store.document("workspaces").unwrap_or_else(|error| {
             tracing::warn!(%error, "mobile workspace projection unavailable");
             json!({"value": null})
@@ -667,6 +709,38 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn registered_titles_only_fill_missing_dsh_snapshots_without_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let store = std::sync::Arc::new(
+            crate::messaging::Store::open(&dir.path().join("sessions.sqlite"), "local").unwrap(),
+        );
+        *ctx.runtimes.workbench_store.lock() = std::sync::Arc::downgrade(&store);
+        store.register(crate::messaging::model::RegisterRequest {
+            session_id: "cold".into(),
+            runtime: "dsh".into(),
+            title: "Saved".into(),
+            owner_token: None,
+        }).unwrap();
+        let mut snapshots = vec![
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"cold","title":"未命名会话","cold_stamp":"bad"}}),
+            json!({"dto":{"runtime":"dsh","session_uuid":"cold"}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"cold","title":"New","cold_stamp":"good"}}),
+            json!({"dto":{"runtime":"gui","runtime_session_id":"cold","title":"未命名会话"}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"other","session_uuid":"cold","title":""}}),
+        ];
+        project_ctx_sessions(&ctx, &mut snapshots);
+        for (row, expected) in snapshots.iter().zip(["Saved", "Saved", "New", "未命名会话", ""]) {
+            assert_eq!(row["dto"]["title"], expected);
+        }
+        assert!(snapshots[0]["dto"].get("cold_stamp").is_none());
+        assert_eq!(snapshots[2]["dto"]["cold_stamp"], "good");
+        assert_eq!(store.sessions().unwrap()[0].title, "Saved");
+        assert!(ctx.runtimes.snapshots().is_empty());
+    }
 
     #[test]
     fn codebuddy_avatar_prefers_session_then_backend_and_profile_aliases() {

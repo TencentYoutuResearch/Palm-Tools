@@ -3,7 +3,7 @@ import { readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 /** Cold, owner-only workspace metadata. Reading the sidebar never resumes an Agent. */
 import { BackendDocument } from './backend-state.js'
-import { classifyEmptySessions } from './empty-session.js'
+import { classifyEmptySessions, sessionTitle } from './empty-session.js'
 import { savedSessionProfile } from './saved-session-profile.js'
 import { groupWorktreeProjects } from './worktree-projects.js'
 import { importedSessionId, savedSessionTime, openSavedTabs, localSavedTabs, savedDirectoryId, savedSessionOperation } from './saved-session-state.js'
@@ -53,6 +53,36 @@ function deferTranscript(client, tab) {
   }
   return undefined
 }
+async function fillMissingTitles(sessions, index, client, nodeId) {
+  const missing = sessions.filter(row => !row.title)
+  if (!missing.length) return
+  const titles = new Map()
+  const savedTitle = id => sessionTitle(index?.gui?.session_titles?.[id])
+  // An open tab can have a newer name than its native history entry.
+  for (const tab of [...openSavedTabs(index), ...localSavedTabs(index)]) {
+    const title = savedTitle(tab.session_id) ?? sessionTitle(tab.title)
+    if (!title) continue
+    const id = tab.dsh_session_id ?? (tab.transport_kind === 'runtime' ? tab.session_id : importedSessionId(tab))
+    if (!titles.has(id)) titles.set(id, title)
+    if (!titles.has(tab.session_id)) titles.set(tab.session_id, title)
+  }
+  for (const row of missing) {
+    row.title = savedTitle(row.id) ?? titles.get(row.id)
+      ?? (row.nativeThreadId && (savedTitle(row.nativeThreadId) ?? titles.get(row.nativeThreadId)))
+  }
+  if (!nodeId || missing.every(row => row.title)) return
+  // One bounded, read-only directory request; the workbench catalog can
+  // update session-index and must not be called during directory projection.
+  try {
+    const directory = await client.call('/api/v1/messaging/sessions', undefined, AbortSignal.timeout(500))
+    const registered = new Map()
+    for (const { address, title } of directory.sessions) {
+      if (address?.node_id === nodeId && sessionTitle(title)) registered.set(address.session_id, sessionTitle(title))
+    }
+    for (const row of missing) row.title ||= registered.get(row.id) ?? registered.get(row.nativeThreadId)
+  } catch { /* The directory remains usable while messaging is unavailable. */ }
+}
+
 export async function hostDirectory(ctx, config = {}, indexRead) {
   const registry = ctx.get('workspaceRegistry')
   if (!registry) throw new Error('工作区服务尚未就绪。')
@@ -60,7 +90,7 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
   const client = config.backendClient
   const [items, metadata] = await Promise.all([
     readSessionList(controller).then(page => classifyEmptySessions(controller, page.items, ctx.get?.('sessionQuery'), {
-      deferCold: config.deferCold === true, persistence: ctx.get?.('sessionPersistence'),
+      deferCold: config.deferCold === true, persistence: ctx.get?.('sessionPersistence'), projectionCache: ctx.get?.('sessionProjectionCache'),
     })),
     client ? Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')]) : null,
   ])
@@ -76,10 +106,12 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
     const type = profile?.type ?? (provider?.startsWith('kode-agent-') ? undefined : 'dsh')
     if (type && runtime?.hasRuntime && !runtime.hasRuntime(type) && !item.blank) { hiddenSessionIds.push(item.sessionId); return [] }
     if (item.blank) { hiddenSessionIds.push(item.sessionId); return [] }
-    return [{ id: item.sessionId, title: values.title || '未命名会话', cwd: item.cwd, updatedAt: item.updatedAt, running: item.running,
+    return [{ id: item.sessionId, title: sessionTitle(values.title) ?? sessionTitle(item.title), cwd: item.cwd, updatedAt: item.updatedAt, running: item.running,
       ...(item.origin ? { origin: item.origin, parentSessionId: item.parentSessionId } : {}),
       ...(profile ? { agent: presentation(profile) } : {}), ...(binding?.threadId ? { nativeThreadId: binding.threadId } : {}) }]
   })
+  if (metadata) await fillMissingTitles(sessions, metadata[0], client, metadata[2]?.node_id)
+  for (const row of sessions) row.title ||= '未命名会话'
   const pendingCount = items.filter(row => row.pendingClassification).length
   const result = { ...(pendingCount ? { pendingSessionChecks: true, pendingSessionCheckCount: pendingCount } : {}), archivedSessionIds: [...registry.archivedSessionIds], pinnedSessionIds: [...(registry.pinnedSessionIds ?? [])], hiddenSessionIds, sessions,
     workspaces: registry.list().map(w => ({ id: w.id, title: w.title, path: w.path, sessionIds: [...w.sessionIds], createdAt: w.createdAt, updatedAt: w.updatedAt })) }

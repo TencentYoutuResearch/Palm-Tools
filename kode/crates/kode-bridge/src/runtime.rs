@@ -19,6 +19,10 @@ use std::{
 
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
 
+pub(crate) fn usable_session_title(title: &str) -> bool {
+    !matches!(title.trim(), "" | "未命名会话")
+}
+
 /// Native identity for a GUI tab that survives a GUI restart: the backend plus
 /// the CLI thread uuid used by `--resume`. Returns `None` for tabs whose CLI
 /// has not reported a thread yet (they keep their process-local reservation).
@@ -762,11 +766,30 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 dto["runtime"] = json!(input.runtime);
                 dto["runtime_session_id"] = json!(session.session_id);
                 dto["transport_kind"] = json!("runtime");
-                if dto["status"] == "exited" {
-                    let prev_exited = prior
+                let missing_title = !dto["title"].as_str().is_some_and(usable_session_title);
+                let previous = if missing_title || dto["status"] == "exited" {
+                    prior.as_ref().and_then(|(_, _, raw)| serde_json::from_str::<Value>(raw).ok())
+                } else {
+                    None
+                };
+                if missing_title {
+                    // A cold directory miss is not a rename. Never certify a
+                    // placeholder as a complete history, even on older Hosts.
+                    if input.runtime == "dsh" {
+                        if let Some(fields) = dto.as_object_mut() {
+                            fields.remove("cold_stamp");
+                        }
+                    }
+                    if let Some(title) = previous
                         .as_ref()
-                        .and_then(|(_, _, raw)| serde_json::from_str::<Value>(raw).ok())
-                        .and_then(|prev| prev["exited_at"].as_u64());
+                        .and_then(|prev| prev["title"].as_str())
+                        .filter(|title| usable_session_title(title))
+                    {
+                        dto["title"] = json!(title);
+                    }
+                }
+                if dto["status"] == "exited" {
+                    let prev_exited = previous.as_ref().and_then(|prev| prev["exited_at"].as_u64());
                     dto["exited_at"] = json!(prev_exited.unwrap_or_else(crate::now_ms));
                 } else if let Some(obj) = dto.as_object_mut() {
                     obj.remove("exited_at");
@@ -1421,6 +1444,33 @@ pub async fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cold_publication_preserves_real_title_but_accepts_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |dto: Value| {
+            let batch = serde_json::from_value(json!({
+                "runtime":"dsh","boot_id":"boot","sessions":[{"session_id":"cold","dto":dto,"events":[]}]
+            })).unwrap();
+            let result = ctx.runtimes.publish(&ctx, batch).unwrap();
+            ctx.runtimes.snapshot(result["sessions"][0]["id"].as_u64().unwrap()).unwrap()
+        };
+        publish(json!({"title":"Original","status":"idle"}));
+        for title in [Value::Null, json!(""), json!("  "), json!(" 未命名会话 ")] {
+            let dto = publish(json!({"title":title,"status":"busy","cold_stamp":"bad"}));
+            assert_eq!(dto["title"], "Original");
+            assert_eq!(dto["status"], "busy");
+            assert!(dto.get("cold_stamp").is_none());
+        }
+        let dto = publish(json!({"title":"New","cold_stamp":"good","status":"idle"}));
+        assert_eq!(dto["title"], "New");
+        assert_eq!(dto["cold_stamp"], "good");
+        let exited = publish(json!({"status":"exited"}));
+        assert_eq!(exited["title"], "New");
+        assert_eq!(publish(json!({"status":"exited"}))["exited_at"], exited["exited_at"]);
+    }
 
     #[test]
     fn process_liveness_uses_a_real_pid_on_every_platform() {
