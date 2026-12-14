@@ -147,7 +147,8 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
     source.slice(inlineStart, inlineEnd),
     `probeMediaReference = async file => {
       probeCalls.push(file)
-      return { kind: 'file', absolutePath: file.path }
+      if (file.path === 'src/app.ts') return null
+      return { kind: 'file', absolutePath: workspaceReferencePath('/workspace/app', file.path) }
     }`,
     `Object.assign(globalThis, {
       localMarkdownFileLinks, isPrimaryCmdClick, installCmdClickTracker, getActiveClickEvent,
@@ -554,6 +555,8 @@ test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on loca
   const overlays = []
   const disposers = []
 
+  const previewPaths = []
+  let resolvedReference = null
   let currentHost = 'local'
   const mockTransport = {
     get current() { return currentHost },
@@ -569,7 +572,9 @@ test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on loca
   const slotMap = new Map([['conversation.user.text.node', [fileSlotEntry]]])
   const ctx = {
     provide() {},
-    get() { return undefined },
+    get(key) {
+      if (key === 'sidebarRight') return { openTab: (_tab, { params }) => previewPaths.push(params.path) }
+    },
     effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); return d },
     inject(deps, fn) {
       if (Array.isArray(deps) && deps.includes('kodeTransport')) {
@@ -590,7 +595,7 @@ test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on loca
   const react = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     Fragment: 'fragment',
-    useState: v => [typeof v === 'function' ? v() : v, () => {}],
+    useState: v => [v === null && resolvedReference ? resolvedReference : typeof v === 'function' ? v() : v, () => {}],
     useEffect() {},
     useMemo: fn => fn(),
     useRef: v => ({ current: v }),
@@ -658,40 +663,44 @@ test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on loca
       raw: '@' + path,
       sessionId: 's1',
       interactive: true,
+      usePathPresence: () => 'present',
       resolveFilePath: p => `/workspace/app/${p}`,
       openFile: p => sidebarResourceCalls.push(p),
     })
-    return wrapped.type(wrapped.props)
+    // Simulate the local stat result that populated the chip on a previous render.
+    resolvedReference = { sessionId: 's1', authored: path, info: { absolutePath: `/workspace/app/${path}`, kind: 'file' } }
+    try { return wrapped.type(wrapped.props) } finally { resolvedReference = null }
   }
 
   const openExternalCalls = () => fetchCalls.filter(call => call.url === '/api/kode/fs/open-external')
 
   // Cmd+Click on @report.html -> opens externally, does NOT call openFile (sidebarRight.openResource)
   const htmlChip = renderFileChip('report.html')
-  fire(cmdClickEvent(), () => htmlChip.props.openFile('report.html'))
+  fire(cmdClickEvent(), () => htmlChip.props.onActivate())
   assert.equal(openExternalCalls().length, 1)
   assert.equal(openExternalCalls()[0].url, '/api/kode/fs/open-external')
   assert.equal(openExternalCalls()[0].host, 'local')
   assert.deepEqual(JSON.parse(openExternalCalls()[0].options.body), { path: '/workspace/app/report.html', session_id: 's1' })
   assert.equal(sidebarResourceCalls.length, 0)
+  assert.equal(previewPaths.length, 0)
 
-  // Normal click on @report.html -> keeps original sidebarRight.openResource behavior
-  fire(normalClickEvent(), () => htmlChip.props.openFile('report.html'))
+  // Normal click on @report.html -> opens the file preview
+  fire(normalClickEvent(), () => htmlChip.props.onActivate())
   assert.equal(openExternalCalls().length, 1)
-  assert.deepEqual(sidebarResourceCalls, ['report.html'])
+  assert.deepEqual(previewPaths, ['/workspace/app/report.html'])
 
-  // Cmd+Click on non-HTML @README.md -> keeps original sidebarRight.openResource behavior
+  // Cmd+Click on non-HTML @README.md -> opens the file preview
   const mdChip = renderFileChip('README.md')
-  fire(cmdClickEvent(), () => mdChip.props.openFile('README.md'))
+  fire(cmdClickEvent(), () => mdChip.props.onActivate())
   assert.equal(openExternalCalls().length, 1)
-  assert.deepEqual(sidebarResourceCalls, ['report.html', 'README.md'])
+  assert.deepEqual(previewPaths, ['/workspace/app/report.html', '/workspace/app/README.md'])
 
   // Cmd+Click on @report.html while connected to remote SSH host -> keeps original sidebarRight.openResource behavior
   currentHost = 'ssh:build'
   const sshHtmlChip = renderFileChip('report.html')
   fire(cmdClickEvent(), () => sshHtmlChip.props.openFile('report.html'))
   assert.equal(openExternalCalls().length, 1)
-  assert.deepEqual(sidebarResourceCalls, ['report.html', 'README.md', 'report.html'])
+  assert.deepEqual(sidebarResourceCalls, ['report.html'])
 
   for (const dispose of disposers) dispose()
   assert.equal(captureListeners.length, 0, 'capture-phase click listener cleaned up on dispose')

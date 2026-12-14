@@ -839,7 +839,7 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   assert.ok(['a','b','c','d','e'].every(id => records.get(id)?.cold_stamp))
 })
 
-const historyStamp = (row, version = 3) => createHash('sha256').update(JSON.stringify([version, JSON.stringify([row, null, null])])).digest('hex').slice(0, 16)
+const historyStamp = (row, version = 4) => createHash('sha256').update(JSON.stringify([version, JSON.stringify([row, null, null])])).digest('hex').slice(0, 16)
 
 test('runtime replay shares the title with the sidebar before a missing checkpoint becomes visible', async () => {
   const { hostDirectory } = await import('../src/workspace-directory.js')

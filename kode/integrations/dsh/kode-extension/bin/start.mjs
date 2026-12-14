@@ -24,12 +24,14 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readFile, writeFile, rename, rm, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withInstallLock } from './install-lock.mjs'
 import { recoverStalePluginOperation } from './plugin-recovery.mjs'
+import { clearStaleLock, damagedPlugin, installWithRegistryFallback, integrationReady, packageReady, probeLocalStyles,
+  quarantineDependencies, startupEnvironment } from './startup-health.mjs'
 
 const PROFILE = 'kode'
 const here = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -53,7 +55,7 @@ if (!connection) fail('Kode did not pass KODE_WORKBENCH_CONNECTION')
 const desktopHostUrl = existsSync(join(here, 'bin', 'desktop-host.mjs'))
   ? new URL('./desktop-host.mjs', import.meta.url)
   : new URL('../../src/desktop-host.mjs', import.meta.url)
-const { waitForDesktopHost } = await import(desktopHostUrl)
+const { activeDshRuntime, waitForDesktopHost } = await import(desktopHostUrl)
 
 // Kode holds stdin open from spawn, including while another launcher owns the
 // install lock or while attached to an externally owned DSH Host.
@@ -65,6 +67,9 @@ process.stdin.resume()
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop)
 
 async function attach(attached) {
+  try { await probeLocalStyles(attached.url, { signal: lifetime.signal }) }
+  catch { if (!lifetime.signal.aborted) log('existing DSH Host did not pass the stylesheet health probe') }
+  if (lifetime.signal.aborted) process.exit(0)
   process.stdout.write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: attached.url }) + '\n')
   // Leave the externally owned Host running when Kode closes the view.
   const watch = setInterval(() => {
@@ -81,10 +86,50 @@ async function attach(attached) {
 const runtime = join(data, 'runtime')
 const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
 // CI keeps pnpm (driven by `dsh plugin`) from waiting on interactive prompts.
-const env = { ...process.env, DSH_HOME: dshHome, CI: '1' }
-// @kode/dsh only auto-joins the Kode workbench when it owns no private home.
-delete env.KODE_DSH_HOME
-delete env.KODE_BRIDGE_TOKEN
+const env = startupEnvironment(process.env, dshHome)
+const profileDirectory = join(dshHome, 'profiles', PROFILE)
+const profileLock = join(profileDirectory, 'package.json.lock')
+const lockOptions = { signal: lifetime.signal, onWait: () => progress(1, '正在等待另一个 Kode 进程完成 dsh 安装'), log }
+
+async function withProfileLock(operation) {
+  const directory = await lstat(profileDirectory)
+  if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Cannot repair a linked DSH profile')
+  await clearStaleLock(profileLock, log)
+  await writeFile(profileLock, `${process.pid}
+`, { flag: 'wx', mode: 0o600 })
+  try { return await operation() } finally { await unlink(profileLock) }
+}
+
+async function recoverPluginOperation() {
+  const manager = await lstat(join(profileDirectory, '.plugin-manager')).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (manager?.isSymbolicLink()) throw new Error('Cannot repair linked DSH plugin-manager state')
+  const recovered = await recoverStalePluginOperation({ data, dshHome, profile: PROFILE, sharedHome: true })
+  if (recovered.recovered) log('recovered stale Kode profile installer', recovered.reason)
+}
+
+let profileRepairAttempted = false
+async function recoverProfile() {
+  if (profileRepairAttempted) throw new Error('The DSH plugin cache has already been repaired during this startup')
+  profileRepairAttempted = true
+  await withProfileLock(async () => {
+    if (await activeDshRuntime(connection)) throw new Error('Another DSH Host is using the Kode profile')
+    await recoverPluginOperation()
+    await quarantineDependencies(profileDirectory, log)
+    await rm(join(data, 'plugin.stamp'), { force: true })
+  })
+}
+
+async function installPlugin(bin) {
+  try { await ensurePlugin(bin) }
+  catch (error) {
+    if (!damagedPlugin(error.output ?? error.message)) throw error
+    await recoverProfile()
+    await ensurePlugin(bin)
+  }
+}
 
 let dsh
 const sharedHost = () => waitForDesktopHost(connection, {
@@ -94,30 +139,36 @@ try {
   const existing = await sharedHost()
   if (existing) await attach(existing)
   dsh = await withInstallLock(data, async () => {
+    const nodeHome = join(data, 'node-24')
+    for (const home of [runtime, nodeHome]) await clearStaleLock(join(home, 'package.json.lock'), log)
     await ensureNode()
     await mkdir(runtime, { recursive: true })
     const bin = await ensureDsh()
     await ensureProfile(bin)
-    await ensurePlugin(bin)
+    await withProfileLock(recoverPluginOperation)
+    await installPlugin(bin)
     return bin
-  }, { signal: lifetime.signal, onWait: () => progress(1, '正在等待另一个 Kode 进程完成 dsh 安装') })
+  }, lockOptions)
   // Desktop may have finished booting while the runtime was being installed.
   const startedDuringInstall = await sharedHost()
   if (startedDuringInstall) await attach(startedDuringInstall)
   lifetime.signal.throwIfAborted()
-  serve()
-} catch (error) {
-  process.stdin.pause()
-  if (!lifetime.signal.aborted) throw error
-}
-
-async function readPackageVersion(path) {
-  if (!existsSync(path)) return null
-  try {
-    return JSON.parse(await readFile(path, 'utf8')).version ?? null
-  } catch {
-    return null
+  let result = await serve(dsh)
+  if (!lifetime.signal.aborted && !result.ready && damagedPlugin(result.output)) {
+    await withInstallLock(data, async () => {
+      await recoverProfile()
+      await ensurePlugin(dsh)
+    }, lockOptions)
+    result = await serve(dsh)
   }
+  if (!lifetime.signal.aborted) {
+    if (!result.ready) throw result.error ?? new Error(`dsh exited before readiness (${result.code})`)
+    process.exitCode = result.code ?? 1
+  }
+} catch (error) {
+  if (!lifetime.signal.aborted) throw error
+} finally {
+  process.stdin.pause()
 }
 
 async function ensureNode() {
@@ -130,11 +181,16 @@ async function ensureNode() {
     const nodeBin = join(nodeHome, 'node_modules', 'node', 'bin')
     const nodeManifest = join(nodeHome, 'node_modules', 'node', 'package.json')
     const executable = process.platform === 'win32' ? 'node.exe' : 'node'
-    if (!existsSync(join(nodeBin, executable)) || (await readPackageVersion(nodeManifest)) !== fallbackNode) {
+    if (!await packageReady(nodeManifest, fallbackNode, join(nodeBin, executable), process.platform !== 'win32')) {
       progress(1, `正在安装 dsh 专用 Node.js ${fallbackNode}`)
       log(`current Node.js is ${process.version}; installing private node@${fallbackNode} into ${nodeHome}`)
       await mkdir(nodeHome, { recursive: true })
-      await run('npm', ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', nodeHome, `node@${fallbackNode}`])
+      if (existsSync(join(nodeHome, 'package.json.lock'))) throw new Error('Fallback Node install is in use')
+      await quarantineDependencies(nodeHome, log)
+      await installWithRegistryFallback(run, ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', nodeHome, `node@${fallbackNode}`], log)
+      if (!await packageReady(nodeManifest, fallbackNode, join(nodeBin, executable), process.platform !== 'win32')) {
+        throw new Error('Installed fallback Node is incomplete')
+      }
     }
     env.PATH = [nodeBin, env.PATH ?? env.Path].filter(Boolean).join(delimiter)
   } else {
@@ -149,14 +205,19 @@ async function ensureDsh() {
     ? join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
     : join(runtime, 'node_modules/.bin/dsh')
   const installed = join(runtime, 'node_modules/@deepseek-ai/dsh/package.json')
-  const current = await readPackageVersion(installed)
-  if (current !== dshVersion || !existsSync(bin) || !existsSync(join(runtime, 'install.complete'))) {
+  const entry = join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+  const complete = async () => await packageReady(installed, dshVersion, entry)
+    && await packageReady(installed, dshVersion, bin, process.platform !== 'win32')
+  if (!await complete() || !existsSync(join(runtime, 'install.complete'))) {
+    if (existsSync(join(runtime, 'package.json.lock'))) throw new Error('DSH runtime install is in use')
     await rm(join(runtime, 'install.complete'), { force: true })
     await rm(join(data, 'plugin.stamp'), { force: true })
     progress(1, `正在安装 dsh ${dshVersion} 运行环境（仅首次，约 1–3 分钟）`)
     log(`installing @deepseek-ai/dsh@${dshVersion} (first start can take a few minutes)`)
     if (!existsSync(join(runtime, 'package.json'))) await writeFile(join(runtime, 'package.json'), '{"private":true}\n')
-    await run('npm', ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', runtime, `@deepseek-ai/dsh@${dshVersion}`])
+    await quarantineDependencies(runtime, log)
+    await installWithRegistryFallback(run, ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', runtime, `@deepseek-ai/dsh@${dshVersion}`], log)
+    if (!await complete()) throw new Error('Installed dsh runtime is incomplete')
     await writeFile(join(runtime, 'install.complete'), dshVersion + '\n')
   }
   return bin
@@ -170,11 +231,6 @@ async function ensureProfile(dsh) {
 }
 
 async function ensurePlugin(dsh) {
-  const recovered = await recoverStalePluginOperation({ data, dshHome, profile: PROFILE, sharedHome: true })
-  if (recovered.recovered) {
-    const pids = recovered.pids?.length ? `, pids ${recovered.pids.join(', ')}` : recovered.pid ? `, pid ${recovered.pid}` : ''
-    log(`recovered a Kode dsh plugin operation (${recovered.reason}${pids})`)
-  }
   const tgz = join(here, 'vendor/kode-dsh.tgz')
   if (!existsSync(tgz)) throw new Error('vendor/kode-dsh.tgz is missing; run `npm run build:kode-extension (in integrations/dsh)`')
   const stamp = createHash('sha256').update(await readFile(tgz)).digest('hex')
@@ -182,7 +238,10 @@ async function ensurePlugin(dsh) {
   const installStamp = `${dshVersion}:${stamp}`
   const pluginManifest = join(dshHome, 'profiles', PROFILE, 'node_modules', '@kode', 'dsh', 'package.json')
   const updating = existsSync(pluginManifest)
-  if (updating && existsSync(stampFile) && (await readFile(stampFile, 'utf8')).trim() === installStamp) return
+  if (existsSync(stampFile) && (await readFile(stampFile, 'utf8')).trim() === installStamp) {
+    if (await integrationReady(pluginManifest)) return
+    throw new Error('Cannot find module @kode/dsh in the previously installed profile')
+  }
   await rm(stampFile, { force: true })
   progress(3, '正在安装 Kode 会话整合')
   log('installing the vendored @kode/dsh integration')
@@ -221,46 +280,52 @@ async function ensurePlugin(dsh) {
   log(`installed the vendored @kode/dsh integration in ${Math.round(performance.now() - started)} ms`)
 }
 
-function serve() {
+async function serve(dsh) {
   progress(4, '正在启动 dsh')
   const [program, args] = launchCommand(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'])
-  const child = spawn(program, args, {
-    env,
-    stdio: ['ignore', 'pipe', 'inherit'],
-  })
-  let ready = false
-  let buffer = ''
-  child.stdout.setEncoding('utf8')
-  child.stdout.on('data', chunk => {
+  const child = spawn(program, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let ready = false, probing = false, buffer = '', output = '', failure, timer
+  const stop = () => {
+    child.kill('SIGINT')
+    timer ??= setTimeout(() => child.kill('SIGKILL'), 5000)
+    timer.unref()
+  }
+  const record = text => {
+    output = (output + text).slice(-16_384)
+    process.stderr.write(text)
+  }
+  lifetime.signal.addEventListener('abort', stop, { once: true })
+  child.stderr.setEncoding('utf8').on('data', record)
+  child.stdout.setEncoding('utf8').on('data', chunk => {
     buffer += chunk
     let newline
     while ((newline = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, newline).trimEnd()
       buffer = buffer.slice(newline + 1)
-      if (line.startsWith('dsh web: http://127.0.0.1:')) {
-        if (ready) continue
+      if (!line.startsWith('dsh web: http://127.0.0.1:')) { record(line + '\n'); continue }
+      if (probing) continue
+      probing = true
+      void (async () => {
         const url = new URL(line.slice('dsh web: '.length))
-        if (url.hostname !== '127.0.0.1' || !url.searchParams.get('token')) continue
+        if (url.hostname !== '127.0.0.1' || !url.searchParams.get('token')) throw new Error('Invalid DSH readiness URL')
+        await probeLocalStyles(url, { signal: lifetime.signal })
+        if (child.exitCode !== null || child.signalCode !== null || lifetime.signal.aborted) return
         ready = true
         process.stdout.write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: url.href }) + '\n')
-      } else {
-        process.stderr.write(line + '\n')
-      }
+      })().catch(error => {
+        // Never log the launch URL or its credential.
+        failure = new Error(`DSH startup health check failed: ${error.name === 'AbortError' ? 'timed out' : error.message.replace(/https?:\/\/\S+/g, '[local URL]')}`)
+        stop()
+      })
     }
   })
-  let stopping = false
-  const stop = () => {
-    if (stopping) return
-    stopping = true
-    child.kill('SIGINT')
-    setTimeout(() => child.kill('SIGKILL'), 5000).unref()
+  try {
+    const [code, signal] = await once(child, 'close')
+    return { ready, output, code: code ?? signal, error: failure }
+  } finally {
+    clearTimeout(timer)
+    lifetime.signal.removeEventListener('abort', stop)
   }
-  lifetime.signal.addEventListener('abort', stop, { once: true })
-  child.on('error', error => { log(`dsh 启动失败：${error.message}`); process.exit(1) })
-  child.on('exit', (code, signal) => {
-    if (!stopping) log(`dsh exited (${signal ?? code})`)
-    process.exit(stopping ? 0 : code ?? 1)
-  })
 }
 
 // Node's Windows installer ships npm alongside node.exe. Resolve npm-cli.js
@@ -283,7 +348,14 @@ async function run(command, args, { quiet = false } = {}) {
   // Own the installation process group so all writers stop before we unlock.
   const ownGroup = process.platform !== 'win32'
   const [program, argv] = launchCommand(command, args)
-  const child = spawn(program, argv, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : process.stderr, process.stderr] })
+  const child = spawn(program, argv, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : 'pipe', 'pipe'] })
+  let output = ''
+  const record = chunk => {
+    output = (output + chunk).slice(-16_384)
+    process.stderr.write(chunk)
+  }
+  child.stdout?.setEncoding('utf8').on('data', record)
+  child.stderr.setEncoding('utf8').on('data', record)
   function terminate(sig) {
     if (!child.pid) return
     try {
@@ -300,9 +372,9 @@ async function run(command, args, { quiet = false } = {}) {
   }
   signal.addEventListener('abort', cancel, { once: true })
   try {
-    const [code, exitSignal] = await once(child, 'exit')
+    const [code, exitSignal] = await once(child, 'close')
     signal.throwIfAborted()
-    if (code !== 0) throw new Error(`${command} ${args.join(' ')} exited ${exitSignal ?? code}`)
+    if (code !== 0) throw Object.assign(new Error(`${command} ${args.join(' ')} exited ${exitSignal ?? code}`), { output })
   } finally {
     signal.removeEventListener('abort', cancel)
     if (timer) {

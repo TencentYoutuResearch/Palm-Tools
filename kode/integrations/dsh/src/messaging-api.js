@@ -137,6 +137,7 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
       const projectedParent = dshIdByAlias.get(String(rt?.parent_session_id))
       const parentRuntime = runtimeByKey.get(row.parent) ?? runtimeById.get(String(row.parent_id ?? row.parent))
       const parent = projectedParent && projectedParent !== child ? projectedParent : resolveKey(row.parent, parentRuntime)
+      const recentFloor = rt?.child_recent_floor ?? (runtimeByKey.get(parent) ?? parentRuntime)?.recent_turn_floor
       const item = itemsById.get(child)
       const agent = agents?.get?.(child)
       const execution = sessionExecution(item, profiles, agent, rt)
@@ -170,7 +171,7 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
         // runtime log. `created` is only the link time, never a start time.
         ...(Number.isFinite(rt?.child_started_at) ? { started_at: rt.child_started_at } : {}),
         ...(Number.isFinite(rt?.child_last_active_at) ? { last_active_at: rt.child_last_active_at } : {}),
-        ...(Number.isFinite(rt?.child_recent_floor) ? { recent_floor: rt.child_recent_floor } : {}),
+        ...(Number.isFinite(recentFloor) ? { recent_floor: recentFloor } : {}),
         ...(rt?.child_archived === true || archived.has(child) || archived.has(rawChild) ? { archived: true } : {}),
       }
     })

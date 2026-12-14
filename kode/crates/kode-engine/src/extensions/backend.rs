@@ -169,6 +169,17 @@ impl Backends {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Respect both spellings used by proxy-aware tools and retain user exclusions.
+        let bypass = loopback_no_proxy(["NO_PROXY", "no_proxy"].map(|name| {
+            command.get_envs().find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+                .or_else(|| std::env::var_os(name))
+                .unwrap_or_default().to_string_lossy().into_owned()
+        }));
+        command.env("NO_PROXY", &bypass).env("no_proxy", &bypass);
+        if id == "kode.new-ui" {
+            command.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+        }
         if let Some(bin_dir) = prepend_bin {
             if let Some(joined) = prepend_path_dir(&bin_dir) {
                 command.env("PATH", joined);
@@ -309,6 +320,8 @@ fn node_supports_dsh(version: (u32, u32, u32)) -> bool {
 fn probe_node_version(program: &Path) -> Option<(u32, u32, u32)> {
     let output = Command::new(program)
         .hide_console()
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
         .arg("-v")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -319,6 +332,16 @@ fn probe_node_version(program: &Path) -> Option<(u32, u32, u32)> {
         return None;
     }
     parse_node_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn loopback_no_proxy(values: [String; 2]) -> String {
+    let mut entries = Vec::new();
+    for value in values.iter().map(String::as_str).chain(["127.0.0.1,localhost,::1,[::1]"]) {
+        for entry in value.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+            if !entries.contains(&entry) { entries.push(entry); }
+        }
+    }
+    entries.join(",")
 }
 
 fn prepend_path_dir(dir: &Path) -> Option<std::ffi::OsString> {
@@ -647,7 +670,12 @@ fn discover_modern_node(data_dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
         .join("node")
         .join("bin");
     let legacy_node = legacy_bin.join(exe);
-    if legacy_node.is_file()
+    let legacy_version = legacy_bin.parent()
+        .and_then(|dir| std::fs::read(dir.join("package.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|manifest| manifest["version"].as_str().map(str::to_owned));
+    if legacy_version.as_deref() == Some(MANAGED_NODE_VERSION)
+        && legacy_node.is_file()
         && probe_node_version(&legacy_node).is_some_and(node_supports_dsh)
     {
         return Some((legacy_node, Some(legacy_bin)));
@@ -795,6 +823,14 @@ fn with_tail(error: String, log: &Mutex<VecDeque<String>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_proxy_exclusions_keep_both_spellings_and_add_loopback() {
+        assert_eq!(
+            loopback_no_proxy(["example.com,localhost".into(), "internal, example.com".into()]),
+            "example.com,localhost,internal,127.0.0.1,::1,[::1]"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

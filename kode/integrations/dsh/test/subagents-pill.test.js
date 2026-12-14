@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { sessionTreeLinks } from '../src/messaging-api.js'
+import { emptySessionActivity, foldSessionActivity, sessionActivityView } from '../src/session-activity.js'
 
 function createHarness({ historyEvents = [], devices = [], sessions = [], links = [], localSessions = {}, running = {}, sessionStatuses = new Map() } = {}) {
   // Unified node directory fixture: one local node, relay-cloud remote nodes.
@@ -332,13 +333,17 @@ test('a conversation without children shows no pill', async () => {
 
 test('remote conversations fold Kode reports and separate child sessions from CLI subagents', async () => {
   const source = await readAgentClientSource()
-  const parent = { id: 42, title: '主会话', backend_key: 'claude', cwd: '/srv', status: 'busy',
+  const parent = { id: 42, title: '主会话', backend_key: 'claude', cwd: '/srv', status: 'busy', recent_turn_floor: 2000,
     subagents: [{ id: 'tu_1', title: 'Trace rewards', status: 'working', kind: 'Explore', started_at: Date.now() - 1000, prompt: 'Find why', output: '' }] }
-  const child = { id: 43, title: '子任务会话', backend_key: 'claude', cwd: '/srv', status: 'idle', parent_session_id: 42, child_kind: 'subtask' }
+  const child = { id: 43, title: '子任务会话', backend_key: 'claude', cwd: '/srv', status: 'idle', parent_session_id: 42, child_kind: 'subtask', child_started_at: 1500, child_last_active_at: 2000 }
   const remoteDevice = { device_id: 'remote-studio', name: 'Studio-Host', online: true }
   const h = createHarness({
     devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
-    sessions: [parent, child],
+    sessions: [parent, child,
+      { ...child, id: 44, title: 'Old alias task', child_last_active_at: 1999, updated_at: 9999 },
+      { ...child, id: 45, title: 'Archived', child_archived: true, status: 'busy' },
+      { ...child, id: 46, title: 'Awaiting approval', status: 'waiting', child_last_active_at: 1999 },
+    ],
     historyEvents: [
       { ts: 1000, type: 'message', payload: { id: 'r1', role: 'user', text: '【关注 · 企业微信】你在独立会话里完成了这次关注任务…', report: { kind: 'watch', title: '关注 · 企业微信', body: '已更新台账。' } } },
       { ts: 2000, type: 'message', payload: { id: 'u1', role: 'user', text: '真正的用户消息' } },
@@ -365,10 +370,12 @@ test('remote conversations fold Kode reports and separate child sessions from CL
   assert.doesNotMatch(collectText(conv), /你在独立会话里完成了这次关注任务/)
 
   const pill = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /1 子会话 · 1\/1 Subagent/)
+  assert.match(collectText(pill), /1\/2 子会话 · 1\/1 Subagent/)
   pill.props.onClick()
   conv = h.render(() => expand(h.mainShell.component({})))
   const rows = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-row')
+  assert.doesNotMatch(rows.map(collectText).join(' | '), /Old alias task|Archived/)
+  assert.match(rows.map(collectText).join(' | '), /Awaiting approval/)
   const childRow = rows.find(row => collectText(row).includes('子任务会话'))
   assert.match(collectText(childRow), /子会话 · 任务 · 已完成/)
   childRow.props.onClick()
@@ -394,7 +401,7 @@ test('the subagent pill is the topmost input dock strip on the y axis', async ()
   }
 })
 
-test('the dock keeps completed agents and child sessions from earlier turns', async () => {
+test('the dock hides earlier turns and keeps recent and running agents', async () => {
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
@@ -407,26 +414,26 @@ test('the dock keeps completed agents and child sessions from earlier turns', as
   const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
   const children = {
     old: { id: 'old', name: 'Old agent', status: 'completed', output: '', startSeq: 12, startedAt: 1000, updatedAt: 1500 },
-    prev: { id: 'prev', name: 'Prev agent', status: 'completed', output: '', startSeq: 110, startedAt: 2000, updatedAt: 2500 },
+    prev: { id: 'prev', name: 'Prev agent', status: 'completed', output: '', startSeq: 0, startedAt: 1800, updatedAt: 2500 },
     current: { id: 'current', name: 'Current agent', status: 'running', output: '', startSeq: 210, startedAt: 3000, updatedAt: 3200 },
     'old-active': { id: 'old-active', name: 'Background agent', status: 'running', output: '', startSeq: 15, startedAt: 500, updatedAt: 3200 },
   }
   const turnOutline = [{ turn: 1, seq: 10 }, { turn: 2, seq: 100 }, { turn: 3, seq: 200 }]
   const props = { sessionId: 'session-main', sessions: h.ctx.sessions,
-    useProjection: key => key === 'kodeNativeSubagents' ? children : key === 'turnOutline' ? turnOutline : undefined }
+    useProjection: key => key === 'kodeNativeSubagents' ? children : key === 'turnOutline' ? turnOutline : key === 'kodeSessionActivity' ? { recent_turn_floor: 2000 } : undefined }
   h.resetRender(() => expand(dock.component(props)))
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /3 子会话 · 2\/4 Subagent/, 'counts cover all linked children')
+  assert.match(collectText(pill), /2 子会话 · 2\/3 Subagent/, 'counts cover only recent and running children')
 
   pill.props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
-  assert.equal(rows.length, 7)
+  assert.equal(rows.length, 5)
   const text = rows.map(collectText).join(' | ')
-  assert.match(text, /Old agent/)
-  assert.match(text, /Old task/)
+  assert.doesNotMatch(text, /Old agent/)
+  assert.doesNotMatch(text, /Old task/)
   assert.match(text, /Prev agent|Prev task/)
   assert.match(text, /Current agent|Current task/)
   assert.match(text, /Background agent/, 'an older still-running child is never hidden')
@@ -438,11 +445,11 @@ test('the dock keeps completed agents and child sessions from earlier turns', as
   assert.match(collectText(findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]), /3 子会话 · 2\/4 Subagent/)
 })
 
-test('completed linked sessions remain visible and archived children stay hidden', async () => {
+test('linked rows use durable activity and exclude archived children', async () => {
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
-      { child: 'old', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 900, started_at: 900, last_active_at: 1500, recent_floor: 2000 },
+      { child: 'old', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 900, started_at: 900, last_active_at: 1500, updated_at: 9999, recent_floor: 2000 },
       { child: 'prev', parent: 'session-main', kind: 'subtask', title: 'Prev task', created: 2100, started_at: 2100, last_active_at: 2500, recent_floor: 2000 },
       { child: 'current', parent: 'session-main', kind: 'helper', title: 'Current task', created: 3100, started_at: 3100, last_active_at: 3200, recent_floor: 2000 },
       { child: 'archived', parent: 'session-main', kind: 'helper', title: 'Archived task', created: 3300, started_at: 3300, last_active_at: 3400, recent_floor: 2000, archived: true },
@@ -458,13 +465,13 @@ test('completed linked sessions remain visible and archived children stay hidden
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /1\/4 子会话/, 'completed child sessions appear without a CLI subagent')
-  assert.match(pill.props['aria-label'], /1\/4 个子会话运行中/)
+  assert.match(collectText(pill), /1\/3 子会话/, 'completed child sessions appear without a CLI subagent')
+  assert.match(pill.props['aria-label'], /1\/3 个子会话运行中/)
   pill.props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   const text = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row').map(collectText).join(' | ')
   assert.doesNotMatch(text, /Archived task/)
-  assert.match(text, /Old task/)
+  assert.doesNotMatch(text, /Old task/)
   assert.match(text, /Still working/, 'an older still-running child is never hidden')
   assert.match(text, /Prev task/); assert.match(text, /Current task/)
 })
@@ -535,4 +542,21 @@ test('linked descendants are filtered from the workspace sidebar without a discl
   const workspace = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
   assert.doesNotMatch(source + workspace, /SidebarChildSessions/)
   assert.match(workspace, /remoteCss \+ savedCss \+ foldedCss/)
+})
+
+
+test('DSH history preserves the two human turns and real activity on replay', () => {
+  const events = [
+    { type: 'user/message', time: 1000, data: {} },
+    { type: 'user/message', time: 2000, data: { source: { kind: 'user' } } },
+    { type: 'user/message', time: 3000, data: {} },
+    { type: 'user/message', time: 3250, data: { source: { kind: 'agent-message' } } },
+    { type: 'turn/end', time: 3500 },
+    { type: 'session/config', time: 9999 },
+    { type: 'plugin:kode/subagent-update', time: 9999, data: { at: 3400 } },
+  ]
+  const replay = events.reduce(foldSessionActivity, emptySessionActivity())
+  const firstBatch = events.slice(0, 3).reduce(foldSessionActivity, emptySessionActivity())
+  assert.deepEqual(replay, events.slice(3).reduce(foldSessionActivity, firstBatch))
+  assert.deepEqual(sessionActivityView(replay), { started_at: 1000, last_active_at: 3500, recent_turn_floor: 2000 })
 })

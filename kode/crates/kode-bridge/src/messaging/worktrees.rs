@@ -656,6 +656,11 @@ pub fn effective_root_dir(settings: &integrations::Settings) -> PathBuf {
     home.join(".local").join("share").join("kode").join("worktrees")
 }
 
+pub(crate) fn preview_worktree_roots(hub: &Hub) -> [PathBuf; 2] {
+    let settings = integrations::settings(hub).unwrap_or_default();
+    [effective_root_dir(&settings), effective_root_dir(&Default::default())]
+}
+
 fn temp_roots() -> Vec<PathBuf> {
     let temp = std::env::temp_dir();
     vec![PathBuf::from("/tmp"), PathBuf::from("/private/tmp"), normal(&temp), temp]
@@ -2054,6 +2059,8 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
     for view in &targets {
         pruned.extend(prune(hub, view)?);
     }
+    let root = effective_root_dir(&integrations::settings(hub)?);
+    super::workspaces::unregister_missing_worktrees(hub, &root, &pruned)?;
     if input.prune_only {
         return Ok(json!({"pruned": pruned, "removed": [], "skipped": []}));
     }
@@ -2075,7 +2082,12 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
         skipped.extend(refused);
         for worktree in ordered {
             match removal::remove(hub, &view, worktree, force) {
-                Ok(done) => removed.push(done),
+                Ok(done) => {
+                    if let Some(path) = done["path"].as_str() {
+                        super::workspaces::unregister_missing_worktrees(hub, &root, &[path.to_owned()])?;
+                    }
+                    removed.push(done);
+                }
                 Err(reason) => skipped.push(json!({"path": worktree.path, "reason": reason})),
             }
         }

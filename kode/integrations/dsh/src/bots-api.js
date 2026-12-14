@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { readSessionList } from './session-list-read.js'
 import { startupTrace } from './startup-trace.js'
 import { markViewInteractive } from './startup-priority.js'
@@ -9,7 +10,7 @@ import { markViewInteractive } from './startup-priority.js'
  */
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { admitHostRequest } from './host-admission.js'
@@ -83,20 +84,26 @@ export function agentFor(runtime, backendKey) {
  *  watch runs. Each bot sees only its own. */
 function inside(path, folder) { return Boolean(path && folder) && (path === folder || path.startsWith(`${folder.replace(/\/$/, '')}/`)) }
 const sameWorkspace = (a, b) => normalize(a).replace(/\/$/, '') === normalize(b).replace(/\/$/, '')
+const workspaceNames = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+const workspaceTitle = path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+const directoryExists = path => Boolean(statSync(path, { throwIfNoEntry: false })?.isDirectory())
+const isDirectory = path => {
+  try { return directoryExists(path) } catch { return false }
+}
 
-function partnerWorkspaces(roster, workspaces, worktreeRoot, worktreeParents) {
-  const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot)]
-  const builderPaths = [roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')]
-    .filter(Boolean).map(root => resolve(root, '.builder'))
+export function botWorkspaceCandidates(roster, workspaces, worktreeRoot, worktreeParents = {}) {
+  const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot),
+    roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(root => resolve(root))
   return workspaces.filter(row => {
-    if (Object.hasOwn(worktreeParents ?? {}, row.id)) return false
+    if (!row.path || Object.hasOwn(worktreeParents, row.id)) return false
     const path = resolve(row.path)
-    if (builderPaths.includes(path)) return false
+    if (path === resolve(homedir()) || path === dirname(path) || !isDirectory(path)) return false
     return !roots.some(root => {
       const child = relative(root, path)
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))
     })
-  })
+  }).sort((a, b) => workspaceNames.compare(a.title ?? workspaceTitle(a.path), b.title ?? workspaceTitle(b.path))
+    || workspaceNames.compare(a.path, b.path))
 }
 
 function sessionAliases(runtime, row) {
@@ -276,13 +283,16 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, work
       }
       owned.sort((a, b) => b.updated_at - a.updated_at)
       const botConnectors = connectors.filter(row => row.bot_id === bot.id)
+      const workspaces = [...new Set(bot.workspaces ?? [])].filter(Boolean)
+        .sort((a, b) => workspaceNames.compare(workspaceTitle(a), workspaceTitle(b)) || workspaceNames.compare(a, b))
+      const missing_workspaces = workspaces.filter(path => !isDirectory(path))
       const voice = botVoice(bot, voices)
       const execution = sessionExecution(mainRow, runtime?.profiles)
       const expectedModel = configuredModel(bot, runtime, agent)
       const applied = mainRow?.projections?.values?.kodeBotMainPrompt
       const projectedPreview = mainRow?.projections?.values?.kodeMessagePreview
       return {
-        ...bot, workspace, home,
+        ...bot, workspaces, missing_workspaces, workspace, home,
         pinned: bot.pinned === true, pinned_at: bot.pinned_at ?? null,
         notification_unread: bot.notification_unread ?? 0,
         last_active_at: activityTime(mainRow?.updatedAt, mainRow?.updated_at, owned[0]?.updated_at, bot.updated_at),
@@ -301,7 +311,7 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, work
     root: roster.root ?? null,
     default_root: roster.default_root ?? null,
     agents: offered(runtime).map(profile => ({ profile_id: profile.id, name: profile.name, type: profile.type, backend_key: runtime.profiles.sharedState?.desktop_ids?.[profile.id] ?? profile.type })),
-    workspaces: partnerWorkspaces(roster, workspaces, worktreeRoot, worktreeParents).map(row => ({ id: row.id, title: row.title, path: row.path })),
+    workspaces: botWorkspaceCandidates(roster, workspaces, worktreeRoot, worktreeParents).map(row => ({ id: row.id, title: row.title ?? workspaceTitle(row.path), name: row.title ?? workspaceTitle(row.path), path: row.path, updatedAt: row.updatedAt })),
     templates,
     routines,
     connector_catalog: connectorCatalog,
@@ -982,7 +992,11 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       }
       if (TASK_ACTIONS.includes(input?.action)) {
         const { action, ...rest } = input
-        return send(res, 200, await backend.call(TASKS, { ...rest, action: action.slice('task_'.length) }))
+        const result = await backend.call(TASKS, { ...rest, action: action.slice('task_'.length) })
+        if (action === 'task_approve' && result.task?.payload?.workspace_access) {
+          await ctx.get('workspaceRegistry')?.refreshCatalog?.()
+        }
+        return send(res, 200, result)
       }
       if (input?.action === 'outbox_send') { await sendDraft(input); return send(res, 200, { sent: true }) }
       if (WATCH_ACTIONS.includes(input?.action)) return send(res, 200, await backend.call(WATCHES, { ...input, action: input.action.slice('watch_'.length) }))

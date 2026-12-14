@@ -1364,6 +1364,81 @@ async fn workspace_access_waits_for_human_review() {
 }
 
 #[tokio::test]
+async fn approved_workspace_clone_registers_and_associates_idempotently() {
+    let s = server().await;
+    let fixture = tempfile::tempdir().unwrap();
+    let origin = fixture.path().join("origin.git");
+    assert!(std::process::Command::new("git").args(["init", "--bare"]).arg(&origin)
+        .output().unwrap().status.success());
+    let target = fixture.path().join("checkout");
+    let created = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let id = created["saved_id"].as_str().unwrap();
+    let read = || crate::messaging::bots::resolve(&s.hub, id).unwrap().0;
+    let propose = |args| super::session_tools::propose_workspaces(&s.hub, &read(), &args);
+    let args = json!({"action":"add","workspaces":[target],"git_url":origin,"name":"Checkout","reason":"Review"});
+    for invalid in ["-u malicious", "ext::command"] {
+        let mut bad_args = args.clone();
+        bad_args["git_url"] = json!(invalid);
+        assert!(propose(bad_args).is_err());
+    }
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("conflict"), "keep").unwrap();
+    assert!(propose(args.clone()).is_err());
+    std::fs::remove_file(target.join("conflict")).unwrap();
+    let home = dirs::home_dir().unwrap();
+    let home_request = propose(json!({"action":"add","workspaces":["~/"],"register_workspace":false}))
+        .unwrap_or_else(|error| panic!("{}", error.1));
+    assert_eq!(home_request["task"]["payload"]["workspace_access"]["requested"][0], json!(home.canonicalize().unwrap()));
+    let mut registered_id = None;
+    for _ in 0..2 {
+        let request = propose(args.clone()).unwrap_or_else(|error| panic!("{}", error.1));
+        let (status, approved) = tasks(&s, json!({"action":"approve","id":request["task"]["id"]})).await;
+        assert!(status.is_success(), "{approved}");
+        assert_eq!(approved["task"]["status"], "done");
+        assert!(target.join(".git").is_dir());
+        let path = target.canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(read().workspaces, vec![path.clone()]);
+        let list = crate::messaging::workspaces::local(&s.hub, crate::messaging::workspaces::Command::List).unwrap();
+        let matches: Vec<_> = list["workspaces"].as_array().unwrap().iter().filter(|row| row["path"] == path).collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["title"], "Checkout");
+        if let Some(id) = &registered_id { assert_eq!(&matches[0]["id"], id); }
+        registered_id = Some(matches[0]["id"].clone());
+    }
+}
+
+#[tokio::test]
+async fn missing_worktree_catalog_entries_are_filtered_and_unregistered() {
+    use crate::messaging::workspaces::{self, Command};
+    let s = server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("worktrees");
+    let orphan = root.join("orphan");
+    let live = root.join("live");
+    let outside = temp.path().join("unrelated");
+    let mut ids = vec![];
+    for path in [&orphan, &live, &outside] {
+        std::fs::create_dir_all(path).unwrap();
+        let row = workspaces::local(&s.hub, Command::Create {
+            path: path.to_string_lossy().into_owned(), title: None,
+        }).unwrap();
+        ids.push(row["workspace_id"].clone());
+    }
+    std::fs::remove_dir(&orphan).unwrap();
+    std::fs::remove_dir(&outside).unwrap();
+    let catalog = super::session_tools::workspace_catalog(&s.hub);
+    assert!(catalog.iter().any(|row| row["id"] == ids[1]));
+    assert!(catalog.iter().all(|row| row["id"] != ids[0] && row["id"] != ids[2]));
+    workspaces::unregister_missing_worktrees(&s.hub, &root, &[]).unwrap();
+    let list = workspaces::local(&s.hub, Command::List).unwrap();
+    let rows = list["workspaces"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["id"] != ids[0]));
+    assert!(rows.iter().any(|row| row["id"] == ids[1]));
+    assert!(rows.iter().all(|row| row["id"] != ids[2]));
+    assert!(s.hub.store.document("workspaces").unwrap()["value"]["tables"]["workspaces"].get(ids[2].as_str().unwrap()).is_some());
+}
+
+#[tokio::test]
 async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     let s = server().await;
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;

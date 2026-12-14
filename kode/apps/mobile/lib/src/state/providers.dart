@@ -793,6 +793,7 @@ Object _sessionFields(SessionDto s) => (
   s.childStartedAt,
   s.childLastActiveAt,
   s.childRecentFloor,
+  s.recentTurnFloor,
 );
 
 bool sameSessionPresentation(SessionDto a, SessionDto b) =>

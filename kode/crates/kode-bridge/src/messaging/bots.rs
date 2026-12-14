@@ -199,7 +199,7 @@ pub(super) fn normalize_workspaces(paths: Vec<String>) -> Result<Vec<String>> {
             bail!("workspace must be an absolute path");
         }
         let normalized = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let normalized = normalized.to_string_lossy().into_owned();
+        let normalized = kode_core::pty::simplify_windows_path(&normalized).to_string_lossy().into_owned();
         if !result.contains(&normalized) {
             result.push(normalized);
         }
@@ -221,19 +221,27 @@ pub(super) fn workspace_change(current: &[String], action: &str, requested: &[St
     })
 }
 
-pub(super) fn apply_workspace_change(hub: &Hub, id: &str, action: &str, requested: &[String], previous: &[String]) -> Result<()> {
+pub(super) fn apply_workspace_change(hub: &Hub, id: &str, action: &str, requested: &[String], previous: &[String], registration: Option<super::workspaces::Registration>) -> Result<()> {
     let _gate = hub.gate.lock();
     let (revision, mut roster) = roster(hub)?;
     let bot = roster.bots.iter_mut().find(|bot| bot.id == id).context("unknown bot")?;
     if action == "set" && bot.workspaces != previous && bot.workspaces != requested {
         bail!("associated workspaces have changed since the request");
     }
-    if !requested.iter().all(|path| std::path::Path::new(path).is_dir() && std::path::Path::new(path).canonicalize().is_ok_and(|resolved| resolved.as_os_str() == std::ffi::OsStr::new(path))) {
+    if action != "remove" && !requested.iter().all(|path| super::workspaces::canonical(path).is_ok_and(|resolved| resolved == *path)) {
         bail!("requested workspace is no longer an available directory");
     }
     bot.workspaces = workspace_change(&bot.workspaces, action, requested)?;
     bot.updated_at = crate::now_ms();
-    hub.store.save_document(DOCUMENT, revision, serde_json::to_value(&roster)?)?;
+    let mut edits = vec![(DOCUMENT, revision, serde_json::to_value(&roster)?)];
+    if action != "remove" {
+        if let Some(registration) = registration {
+            if let Some((revision, value)) = super::workspaces::prepare_registration(hub, requested, registration.title)? {
+                edits.push(("workspaces", revision, value));
+            }
+        }
+    }
+    hub.store.save_documents(edits)?;
     Ok(())
 }
 

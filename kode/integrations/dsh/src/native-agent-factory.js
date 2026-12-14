@@ -1,3 +1,4 @@
+import { sessionActivityProjection } from './session-activity.js'
 import { symbols } from '@deepseek-ai/cordis'
 import { contextUsageProjection } from './context-usage.js'
 import { nativeSubagentsProjection } from './native-subagents.js'
@@ -534,6 +535,7 @@ export async function apply(ctx) {
     yield ctx.sessionProjections.register(modelConfigProjection)
     yield ctx.sessionProjections.register(botMainPromptProjection)
     yield ctx.sessionProjections.register(nativeSubagentsProjection)
+    yield ctx.sessionProjections.register(sessionActivityProjection)
     yield ctx.sessionProjections.register(sessionPanelProjection)
     yield () => factory.close()
     readiness.resolve()

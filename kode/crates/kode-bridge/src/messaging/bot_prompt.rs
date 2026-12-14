@@ -252,7 +252,7 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
         if bot.workspaces.is_empty() { String::new() } else {
             format!("已授权关联工作区（可读取、引用与派发子任务）：\n{}", bot.authorized_workspaces().collect::<Vec<_>>().join("\n"))
         },
-        "如需新增或变更关联工作区，可调用 bot_workspaces_propose 提交申请等待用户审核。".to_owned(),
+        "用户要求添加目录时，调用 bot_workspaces_propose 提交审批。用户要求下载或克隆仓库时，优先使用用户指定的项目路径，否则从 kode_sessions_list 的已有项目工作区推断公共父目录，无已有项目时使用 ~/Projects。以仓库名作为子目录，提交 action=add、workspaces=[目标路径]、git_url、name 和 reason。批准后系统自动克隆、注册全局工作区并关联当前伙伴。".to_owned(),
     ];
     parts
         .into_iter()
