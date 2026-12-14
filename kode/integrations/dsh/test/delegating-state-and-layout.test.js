@@ -203,7 +203,7 @@ test('AgentAvatar drives delegating at 360ms (every 2 ticks) on the single 180ms
   for (const rec of effectRecords) rec?.cleanup?.()
 })
 
-test('workspace and global status priority follows awaiting > done > ongoing > delegating > idle with same-workspace folded deduplication', () => {
+test('workspace status only reflects direct main-agent states while global status preserves delegating priority', () => {
   const scope = { kodeT }
   vm.runInNewContext(`${between('  const avatarStateRank', '  function SessionStatusAvatars')}\nthis.__avatarStateRank = avatarStateRank`, scope)
 
@@ -213,26 +213,25 @@ test('workspace and global status priority follows awaiting > done > ongoing > d
   assert.equal(scope.preferredAvatarState('delegating', 'ongoing', 'done'), 'done')
   assert.equal(scope.preferredAvatarState('delegating', 'ongoing', 'done', 'awaiting'), 'awaiting')
 
-  // Same-workspace folded child: child's ongoing is deduplicated so the workspace shows violet delegating.
+  // Workspace dot ignores delegating and excludes all child sessions (ongoing/done/awaiting),
+  // whether in the same workspace or a cross-worktree workspace.
   const sameWsStates = new Map([['parent', 'delegating'], ['child', 'ongoing']])
   const foldedMap = new Map([['child', 'parent']])
-  const sameWsSummary = scope.workspaceStatusSummary(['parent', 'child'], sameWsStates, foldedMap)
-  assert.deepEqual(plain(sameWsSummary), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], sameWsStates, foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent'], sameWsStates, foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['child'], sameWsStates, foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
 
-  // Cross-worktree child: parent is in wsA, child is in wsB -> wsA is delegating, wsB is ongoing!
-  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent'], sameWsStates, foldedMap)), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
-  assert.deepEqual(plain(scope.workspaceStatusSummary(['child'], sameWsStates, foldedMap)), { delegating: 0, ongoing: 1, done: 0, awaiting: 0 })
+  // Child awaiting or done must NOT bubble into the workspace status dot either.
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], new Map([['parent', 'delegating'], ['child', 'awaiting']]), foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], new Map([['child', 'done']]), foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
 
-  // Same-workspace folded child awaiting MUST bubble up to awaiting (amber).
-  const awaitingChildStates = new Map([['parent', 'delegating'], ['child', 'awaiting']])
-  const awaitingSummary = scope.workspaceStatusSummary(['parent', 'child'], awaitingChildStates, foldedMap)
-  assert.deepEqual(plain(awaitingSummary), { delegating: 1, ongoing: 0, done: 0, awaiting: 1 })
-  assert.equal(scope.preferredAvatarState('delegating', 'awaiting'), 'awaiting')
+  // Independent top-level/main sessions in the same workspace still drive the workspace dot.
+  const mixedStates = new Map([['parent', 'delegating'], ['child', 'awaiting'], ['other', 'ongoing']])
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child', 'other'], mixedStates, foldedMap)), { ongoing: 1, done: 0, awaiting: 0 })
 
-  // Another top-level ongoing session in the same workspace outranks delegating (blue > violet).
-  const mixedStates = new Map([['parent', 'delegating'], ['child', 'ongoing'], ['other', 'ongoing']])
-  const mixedSummary = scope.workspaceStatusSummary(['parent', 'child', 'other'], mixedStates, foldedMap)
-  assert.deepEqual(plain(mixedSummary), { delegating: 1, ongoing: 1, done: 0, awaiting: 0 })
+  // Main session's own direct state is preserved while linked child states are ignored.
+  const mainDoneChildAwait = new Map([['parent', 'done'], ['child', 'awaiting']])
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], mainDoneChildAwait, foldedMap)), { ongoing: 0, done: 1, awaiting: 0 })
 
   // Global activity: only a parent delegating to its linked running child -> global state is delegating!
   const data = { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'parent' }, { id: 'child' }] }] }
@@ -258,41 +257,142 @@ test('workspace and global status priority follows awaiting > done > ongoing > d
   assert.equal(gMixed.label, '全局：1 个会话正在运行 · 1 个会话委派中')
 })
 
-test('SessionStatusAvatars renders delegating workspace badge and tooltip with folded child deduplication', () => {
-  const wsSeat = { setAttribute() {}, removeAttribute() {} }
-  const root = { current: { querySelectorAll: sel => sel.includes('workspace:') ? [{ getAttribute: () => 'workspace:ws1', firstElementChild: wsSeat }] : [] } }
-  const stateValues = [[], []]
-  let cursor = 0
-  const scope = {
-    kodeT,
-    React: { Fragment: 'fragment' },
-    h,
-    AgentAvatar: 'avatar',
-    createPortal: element => element,
-    MutationObserver: class { observe() {} disconnect() {} },
-    useEffect: fn => fn(),
-    useState: () => {
-      const idx = cursor++
-      return [stateValues[idx], next => { stateValues[idx] = typeof next === 'function' ? next(stateValues[idx]) : next }]
+test('SessionStatusAvatars keeps parent row avatar delegating while workspace dot uses only direct main-agent states', () => {
+  const renderAvatars = (props, domRows) => {
+    const root = {
+      current: {
+        querySelectorAll: sel => sel.includes('workspace:')
+          ? domRows.workspaces
+          : sel.includes('session:')
+            ? domRows.sessions
+            : [],
+      },
+    }
+    const stateValues = [[], []]
+    let cursor = 0
+    const scope = {
+      kodeT,
+      React: { Fragment: 'fragment' },
+      h,
+      AgentAvatar: 'avatar',
+      createPortal: (element, seat) => ({ ...element, seat }),
+      MutationObserver: class { observe() {} disconnect() {} },
+      useEffect: fn => fn(),
+      useState: () => {
+        const idx = cursor++
+        return [stateValues[idx], next => { stateValues[idx] = typeof next === 'function' ? next(stateValues[idx]) : next }]
+      },
+    }
+    vm.runInNewContext(between('  const avatarStateRank', '  function FederatedWorkspaceBrowser'), scope)
+    scope.SessionStatusAvatars({ ...props, root })
+    cursor = 0
+    return scope.SessionStatusAvatars({ ...props, root })
+  }
+
+  const wsSeat1 = { id: 'ws1', setAttribute() {}, removeAttribute() {} }
+  const wsSeat2 = { id: 'ws2', setAttribute() {}, removeAttribute() {} }
+  const parentSeat = { id: 'parent', setAttribute() {}, removeAttribute() {} }
+  const domRows = {
+    workspaces: [
+      { getAttribute: () => 'workspace:ws1', firstElementChild: wsSeat1 },
+      { getAttribute: () => 'workspace:ws2', firstElementChild: wsSeat2 },
+    ],
+    sessions: [
+      { getAttribute: () => 'session:parent', firstElementChild: parentSeat },
+    ],
+  }
+
+  // 1. Idle parent + working/awaiting/done children (same workspace, cross-worktree, subagent):
+  //    parent session row avatar STILL shows delegating, while NEITHER workspace shows a status dot.
+  for (const childStatus of [
+    { running: true },
+    { running: false, pendingInteraction: { kind: 'approval' } },
+    { running: false, completionUnread: true },
+  ]) {
+    const tree = renderAvatars({
+      rows: {
+        parent: { agent: { type: 'codex' } },
+        child: { agent: { type: 'codex' } },
+        crossChild: { agent: { type: 'codex' } },
+        sub: { origin: 'subagent', agent: { type: 'codex' } },
+      },
+      workspaces: [
+        { workspaceId: 'ws1', sessionIds: ['parent', 'child', 'sub'] },
+        { workspaceId: 'ws2', sessionIds: ['crossChild'] },
+      ],
+      statuses: new Map([
+        ['parent', { running: false }],
+        ['child', childStatus],
+        ['crossChild', childStatus],
+        ['sub', childStatus],
+      ]),
+      links: [
+        { parent: 'parent', child: 'child' },
+        { parent: 'parent', child: 'crossChild' },
+      ],
+    }, domRows)
+    const wsDots = tree.children.filter(node => node?.props?.className === 'kode-workspace-status')
+    assert.equal(wsDots.length, 0, 'child activity alone never lights up workspace status dots')
+    const parentOverlay = tree.children.find(node => node?.props?.className === 'kode-status-avatar-overlay' && node.seat === parentSeat)
+    if (childStatus.running || childStatus.pendingInteraction) {
+      assert.ok(parentOverlay, 'parent row avatar keeps its delegating overlay when child is working')
+      assert.equal(parentOverlay.children[0].props['data-status'], 'delegating')
+      assert.equal(parentOverlay.children[0].children[0].props.status, 'delegating')
+    }
+  }
+
+  // 2. Main agent itself is ongoing while its child is awaiting:
+  //    workspace dot reflects ONLY the main agent's ongoing state (never child's awaiting).
+  const mainOngoingTree = renderAvatars({
+    rows: {
+      parent: { agent: { type: 'codex' } },
+      child: { agent: { type: 'codex' } },
+      crossChild: { agent: { type: 'codex' } },
     },
-  }
-  vm.runInNewContext(between('  const avatarStateRank', '  function FederatedWorkspaceBrowser'), scope)
-  const props = {
-    root,
-    rows: { parent: { agent: { type: 'codex' } }, child: { agent: { type: 'codex' } } },
-    workspaces: [{ workspaceId: 'ws1', sessionIds: ['parent', 'child'] }],
-    statuses: new Map([['parent', { running: false }], ['child', { running: true }]]),
-    links: [{ parent: 'parent', child: 'child' }],
-  }
-  // First pass runs scan and populates stateValues[1]; second pass renders the portal.
-  scope.SessionStatusAvatars(props)
-  cursor = 0
-  const tree = scope.SessionStatusAvatars(props)
-  const dot = tree.children.find(node => node?.props?.className === 'kode-workspace-status')
-  assert.ok(dot, 'renders workspace status dot for pure delegating workspace')
-  assert.equal(dot.props['data-status'], 'delegating')
-  assert.equal(dot.props['aria-label'], '1 个会话委派中')
-  assert.equal(dot.props.title, '1 个会话委派中')
+    workspaces: [
+      { workspaceId: 'ws1', sessionIds: ['parent', 'child'] },
+      { workspaceId: 'ws2', sessionIds: ['crossChild'] },
+    ],
+    statuses: new Map([
+      ['parent', { running: true }],
+      ['child', { running: false, pendingInteraction: { kind: 'approval' } }],
+      ['crossChild', { running: true }],
+    ]),
+    links: [
+      { parent: 'parent', child: 'child' },
+      { parent: 'parent', child: 'crossChild' },
+    ],
+  }, domRows)
+  const wsDots = mainOngoingTree.children.filter(node => node?.props?.className === 'kode-workspace-status')
+  assert.equal(wsDots.length, 1, 'only ws1 with an active main session gets a workspace dot')
+  assert.equal(wsDots[0].seat, wsSeat1)
+  assert.equal(wsDots[0].props['data-status'], 'ongoing')
+  assert.equal(wsDots[0].props['aria-label'], '1 个会话进行中')
+  assert.equal(wsDots[0].props.title, '1 个会话进行中')
+
+  // 3. Main agent done/awaiting priority works normally, and foldedChildParents also excludes children.
+  const mainPriorityTree = renderAvatars({
+    rows: {
+      parent: { agent: { type: 'codex' } },
+      otherMain: { agent: { type: 'codex' } },
+      foldedOnly: { agent: { type: 'codex' } },
+    },
+    workspaces: [
+      { workspaceId: 'ws1', sessionIds: ['parent', 'otherMain'] },
+      { workspaceId: 'ws2', sessionIds: ['foldedOnly'] },
+    ],
+    statuses: new Map([
+      ['parent', { running: false, completionUnread: true }],
+      ['otherMain', { running: false, pendingInteraction: { kind: 'question' } }],
+      ['foldedOnly', { running: false, pendingInteraction: { kind: 'approval' } }],
+    ]),
+    foldedChildParents: new Map([['foldedOnly', 'parent']]),
+  }, domRows)
+  const priorityDots = mainPriorityTree.children.filter(node => node?.props?.className === 'kode-workspace-status')
+  assert.equal(priorityDots.length, 1)
+  assert.equal(priorityDots[0].seat, wsSeat1)
+  assert.equal(priorityDots[0].props['data-status'], 'awaiting')
+  assert.equal(priorityDots[0].props['aria-label'], '1 个会话等待审核 · 1 个会话已完成')
 })
 
 test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when collapsed or in narrow rail without numeric badges', () => {
@@ -349,13 +449,13 @@ test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when colla
   assert.equal(railBadge?.props?.className, 'kode-bot-badge')
 })
 
-test('Scheme B violet double-core dot styles and usage-island delegating dot are in place', () => {
+test('Scheme B violet double-core dot styles stay on partner sidebar and usage-island while workspace status omits delegating', () => {
   const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
-  assert.match(styles, /\.kode-workspace-status\[data-status=delegating\]\{--kode-ws-violet:#7c3aed;--kode-ws-violet-core:#ffffff;display:grid;place-items:center;background:var\(--kode-ws-violet\);animation:kode-workspace-delegating-calm 2800ms ease-in-out infinite\}/)
-  assert.match(styles, /body\[data-ds-dark-theme\] \.kode-workspace-status\[data-status=delegating\]\{--kode-ws-violet:#a78bfa;--kode-ws-violet-core:#ede9fe\}/)
-  assert.match(styles, /\.kode-workspace-status\[data-status=delegating\]::before\{content:"";width:2\.2px;height:2\.2px;border-radius:50%;corner-shape:round;background:var\(--kode-ws-violet-core\)\}/)
+  assert.doesNotMatch(styles, /\.kode-workspace-status\[data-status=delegating\]/)
+  assert.match(styles, /\.kode-bots-activity-dot\[data-status=delegating\]\{--kode-ws-violet:#7c3aed;--kode-ws-violet-core:#ffffff;background:var\(--kode-ws-violet\);animation:kode-workspace-delegating-calm 2800ms ease-in-out infinite\}/)
+  assert.match(styles, /body\[data-ds-dark-theme\] \.kode-bots-activity-dot\[data-status=delegating\]\{--kode-ws-violet:#a78bfa;--kode-ws-violet-core:#ede9fe\}/)
+  assert.match(styles, /\.kode-bots-activity-dot\[data-status=delegating\]::before\{content:"";width:2\.2px;height:2\.2px;border-radius:50%;corner-shape:round;background:var\(--kode-ws-violet-core\)\}/)
   assert.match(styles, /@keyframes kode-workspace-delegating-calm\{0%,100%\{opacity:\.94\}50%\{opacity:\.52\}\}/)
-  assert.match(styles, /\.kode-bots-activity-dot\[data-status=delegating\]::before\{[^}]*background:var\(--kode-ws-violet-core\)\}/)
   assert.match(styles, /@media\(prefers-reduced-motion:reduce\)\{[^}]*\.kode-workspace-status\[data-status\],\.kode-bots-activity-dot\[data-status\]/)
 
   const islandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
