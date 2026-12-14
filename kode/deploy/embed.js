@@ -66,12 +66,12 @@
     request('view-diag', {
       level,
       event,
-      message: String(message ?? '').slice(0, 500),
+      message: String(message ?? '').slice(0, 4000),
     })
   }
   window.addEventListener('error', event => {
     const loc = event.filename ? ` (${event.filename}:${event.lineno}:${event.colno})` : ''
-    reportDiag('error', 'js-error', `${event.message || 'Script error'}${loc}`)
+    reportDiag('error', 'js-error', event.error?.stack || `${event.message || 'Script error'}${loc}`)
   })
   window.addEventListener('unhandledrejection', event => {
     const reason = event.reason instanceof Error ? (event.reason.stack || event.reason.message) : String(event.reason ?? 'unhandled rejection')

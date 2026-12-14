@@ -21,6 +21,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
   const urls = [], openedSections = []
 
   const react = {
+    Component: class { constructor(props) { this.props = props } },
     Fragment: 'Fragment',
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
     useState(initial) {
@@ -62,7 +63,9 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
       const prevKey = activeKey, prevCursor = hookCursor
       activeKey = compKey; hookCursor = 0
       try {
-        return expandWithPath(node.type(node.props), compKey)
+        return expandWithPath(node.type.prototype?.render
+          ? new node.type({ ...node.props, children: node.children }).render()
+          : node.type(node.props), compKey)
       } finally {
         activeKey = prevKey; hookCursor = prevCursor
       }
@@ -429,9 +432,10 @@ const deviceSidebarProps = {
   useWorkspaces: select => select({ items: [], archivedSessionIds: [] }),
 }
 
-test('source errors retain the active remote session and healthy removal restores local scope', async () => {
+test('source errors and incomplete device or session directories retain the selected conversation', async () => {
   const localButton = { type: 'local-create', props: {}, children: [] }
   let directory = { nodes: [relayNode('A')] }
+  let sessions = [{ id: 'session-a', title: 'Session A', subagents: { invalid: true } }]
   let activePanelId = 'kode-memory'
   const panelListeners = new Set()
   const layout = {
@@ -446,8 +450,9 @@ test('source errors retain the active remote session and healthy removal restore
   }
   const harness = createHarness({
     layout,
-    sessions: [{ id: 'session-a', title: 'Session A' }],
-    fetchNode: url => url === '/api/kode/nodes' ? deviceResponse(directory) : undefined,
+    historyEvents: [null, { type: 'tool_use', payload: [] }],
+    fetchNode: url => url === '/api/kode/nodes' ? deviceResponse(directory)
+      : String(url).endsWith('/sessions') ? deviceResponse({ sessions }) : undefined,
   })
   await harness.mount(await readAgentClientSource())
   const switcher = harness.registry.find(row => row.options.id === 'kode-device-switcher').component
@@ -530,9 +535,18 @@ test('source errors retain the active remote session and healthy removal restore
   directory = { nodes: [] }
   menu().props.onSelect('__refresh__')
   await flushDeviceRequests()
-  assert.equal(findAll(main(), row => row.type === 'native-main').length, 1)
-  assert.equal(right().type, 'native-rightbar')
-  assert.equal(menu(), undefined)
+  assert.equal(menu().props.selectedId, 'A')
+  assert.match(collectText(main()), /Session A.*离线/)
+  assert.equal(right(), null)
+
+  sessions = []
+  directory = { nodes: [relayNode('A')] }
+  menu().props.onSelect('__refresh__')
+  await flushDeviceRequests()
+  harness.resetRender(() => harness.sidebarShell.component(deviceSidebarProps), 'sessions')
+  await flushDeviceRequests()
+  assert.match(collectText(main()), /Session A.*正在同步会话/)
+  assert.equal(findAll(main(), row => row.type === 'textarea')[0].props.disabled, true)
 })
 
 test('switching A to B cancels in-flight directory and sidebar reads immediately', async () => {

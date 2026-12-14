@@ -96,7 +96,10 @@
     if (!Object.keys(inputObj).length && resultObj) {
       const fallback = resultObj.input ?? resultObj.rawInput
       if (typeof fallback === 'string') {
-        try { inputObj = JSON.parse(fallback) } catch { inputObj = { command: fallback } }
+        try {
+          const parsed = JSON.parse(fallback)
+          inputObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { command: fallback }
+        } catch { inputObj = { command: fallback } }
       } else if (fallback && typeof fallback === 'object') {
         inputObj = fallback
       }
@@ -108,7 +111,7 @@
     if (resultObj?.aggregatedOutput !== undefined) {
       output = String(resultObj.aggregatedOutput ?? '')
     } else if (editing && Array.isArray(resultObj?.changes)) {
-      output = resultObj.changes.map(change => [change.path, change.diff].filter(Boolean).join('\n')).join('\n\n')
+      output = resultObj.changes.map(change => [change?.path, change?.diff].filter(Boolean).join('\n')).join('\n\n')
     }
 
     const isError = p.status === 'error' || p.status === 'failed' || ['failed', 'declined'].includes(resultObj?.status)
@@ -269,7 +272,7 @@
         if (p.source_kind === 'user-approval') continue
         if (p.role === 'user' && p.report && typeof p.report === 'object') {
           // Kode's own report (watch result, task update): never a human bubble.
-          rows.push({ key, ts, event, kind: 'report', sections: [{ tag: 'report', title: p.report.title || '系统通知', body: String(p.report.body ?? ''), fields: [] }], text: '', isTurnStart: true })
+          rows.push({ key, ts, event, kind: 'report', sections: [{ tag: 'report', title: typeof p.report.title === 'string' && p.report.title || '系统通知', body: String(p.report.body ?? ''), fields: [] }], text: '', isTurnStart: true })
           continue
         }
         const relay = p.source_kind === 'agent-message' ? remoteRelay(p.text) : undefined
@@ -527,10 +530,15 @@
     )
   }
 
+  function validRemoteEvent(event) {
+    return typeof event?.type === 'string' && event.payload != null
+      && typeof event.payload === 'object' && !Array.isArray(event.payload)
+  }
+
   /** Appends events in arrival order, skipping ones already shown. */
   function appendRemoteEvents(prior, incoming) {
     const seen = new Set(prior.map(nodeEventKey))
-    const fresh = incoming.filter(event => { const key = nodeEventKey(event); if (seen.has(key)) return false; seen.add(key); return true })
+    const fresh = incoming.filter(event => { if (!validRemoteEvent(event)) return false; const key = nodeEventKey(event); if (seen.has(key)) return false; seen.add(key); return true })
     return fresh.length ? [...prior, ...fresh].slice(-REMOTE_HISTORY_KEEP) : prior
   }
 
@@ -564,7 +572,7 @@
         const res = await kodeAccountFetch(
           nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/history`)
           + `?from=${from ? from + 1 : 0}&limit=${REMOTE_HISTORY_PAGE}`, undefined, scope.signal)
-        const page = Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])
+        const page = (Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])).filter(validRemoteEvent)
         if (scope.current()) {
           const restart = !from || page.length >= REMOTE_HISTORY_PAGE
           if (restart || page.length) setEvents(prior => appendRemoteEvents(restart ? [] : prior, page))
@@ -597,7 +605,7 @@
         onEvent: event => {
           if (!request.current()) return
           if (event.type === 'stream.missed') { cursorRef.current = 0; void poll(); return }
-          if (event.type === 'stream.heartbeat' || String(event.session_id) !== String(session.id)) return
+          if (!validRemoteEvent(event) || event.type === 'stream.heartbeat' || String(event.session_id) !== String(session.id)) return
           setEvents(prior => appendRemoteEvents(prior, [event]))
           cursorRef.current = Math.max(cursorRef.current, Number(event.ts) || 0)
         },
@@ -696,7 +704,8 @@
         return h('div', { className: 'kode-remote-assistant-row', key: row.key },
           ...row.sections.map((section, index) => h(InternalDisclosure, { key: `section:${index}`, section })),
           row.text && h('div', { className: 'kode-remote-assistant-body' },
-            h(RemoteMediaMarkdown, { text: row.text, streaming: !canOperate || row.event.payload?.streaming === true, file: previewScope, preview: showPreview, addReference }),
+            renderRemoteBoundary({ resetValue: row.text, fallback: h('div', null, row.text) },
+              h(RemoteMediaMarkdown, { text: row.text, streaming: !canOperate || row.event.payload?.streaming === true, file: previewScope, preview: showPreview, addReference })),
           ),
         )
       }

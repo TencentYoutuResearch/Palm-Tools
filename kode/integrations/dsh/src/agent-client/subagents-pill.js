@@ -29,12 +29,13 @@
   }
   /** Direct child sessions plus CLI subagents, without duplicates; running first. */
   function subagentEntries({ childSessions = [], subagents = [] }) {
-    const sessionIds = new Set(childSessions.map(session => String(session.id)))
+    const children = (Array.isArray(childSessions) ? childSessions : []).filter(session => session?.id != null)
+    const sessionIds = new Set(children.map(session => String(session.id)))
     const rows = [
-      ...childSessions.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
+      ...children.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
         status: sessionEntryStatus(session), started_at: session.child_started_at ?? session.started_at, updated_at: session.updated_at,
         last_active_at: session.child_last_active_at ?? session.last_active_at, archived: session.child_archived ?? session.archived, recent_floor: session.child_recent_floor ?? session.recent_floor, childSessionId: session.id })),
-      ...subagents.filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
+      ...(Array.isArray(subagents) ? subagents : []).filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
         .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
           status: subagentStatusLabels[child.status] ? child.status : 'working', model: child.model, started_at: child.started_at, updated_at: child.updated_at,
           last_active_at: child.updated_at, seq: child.seq, prompt: child.prompt, output: child.output, childSessionId: child.child_session_id ?? undefined })),
@@ -55,7 +56,7 @@
   }
   /** Children of `session` among `sessions` (DTOs with `parent_session_id`). */
   function childSessionsOf(session, sessions) {
-    return (sessions ?? []).filter(row => row && session && row.parent_session_id != null && String(row.parent_session_id) === String(session.id) && row.id !== session.id)
+    return (Array.isArray(sessions) ? sessions : []).filter(row => row && session && row.parent_session_id != null && String(row.parent_session_id) === String(session.id) && row.id !== session.id)
   }
 
   /** Changes when a session's child sessions or CLI subagents change. */

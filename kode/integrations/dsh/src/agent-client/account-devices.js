@@ -75,7 +75,7 @@
     const cloud = node.transports?.cloud
     return {
       device_id: node.node_id,
-      name: node.display_name || node.node_id,
+      name: typeof node.display_name === 'string' && node.display_name || node.node_id,
       online: Boolean(node.online),
       transport: node.preferred_transport,
       transports: node.transports ?? {},
@@ -190,23 +190,20 @@
       .then(result => {
         if (!request.current()) return
         if (!Array.isArray(result?.nodes)) throw new Error('设备目录响应无效')
-        const local = result.nodes.find(n => n.is_local)
-        const sourceErrors = Array.isArray(result.source_errors) ? result.source_errors : []
-        const list = result.nodes.filter(n => !n.is_local).map(nodeDevice)
+        const nodes = result.nodes.filter(n => typeof n?.node_id === 'string' && n.node_id)
+        const local = nodes.find(n => n.is_local)
+        const sourceErrors = Array.isArray(result.source_errors) ? result.source_errors.filter(error => typeof error?.source === 'string') : []
+        const list = nodes.filter(n => !n.is_local).map(nodeDevice)
         const ids = new Set(list.map(device => device.device_id))
         for (const device of devicesSnapshot.devices) {
           // A missing cloud entry means nothing while its source is failing.
-          if (!ids.has(device.device_id) && deviceSourceError({ ...device, transport: 'offline' }, sourceErrors)) {
+          if (!ids.has(device.device_id) && (device.device_id === devicesSnapshot.activeDeviceId
+            || deviceSourceError({ ...device, transport: 'offline' }, sourceErrors))) {
             list.push({ ...device, online: false, transport: 'offline' })
           }
         }
-        const activeId = devicesSnapshot.activeDeviceId
-        if (activeId && !list.some(device => device.device_id === activeId)) {
-          remoteSessionMemory.delete(activeId)
-          selectAccountDevice(null, { refresh: false })
-        }
         publishDevices({
-          ...devicesSnapshot, devices: list, sourceErrors,
+          ...devicesSnapshot, devices: list, sourceErrors, hostBootId: result.host_boot_id,
           selfDeviceId: String(local?.node_id ?? ''), selfDeviceName: String(local?.display_name ?? ''),
           loaded: true, loading: false, error: '',
         })
@@ -249,12 +246,20 @@
       if (!current()) return
       if (!Array.isArray(result?.sessions)) throw new Error('远端会话目录响应无效')
       const sessions = result.sessions
+        .filter(row => (typeof row?.id === 'string' && row.id) || Number.isSafeInteger(row?.id))
+        .map(row => {
+          const session = { ...row, subagents: Array.isArray(row.subagents) ? row.subagents : [] }
+          for (const field of ['title', 'bot_name', 'backend_key', 'model', 'cwd', 'avatar_id', 'status', 'bot_tagline']) {
+            if (typeof session[field] !== 'string') delete session[field]
+          }
+          return session
+        })
       const remembered = remoteSessionMemory.get(id)
       const selection = sessions.find(session => session.id === remembered)
-      if (remembered !== undefined && !selection) remoteSessionMemory.delete(id)
-      publishDevices({ ...devicesSnapshot, sessions, sessionState: 'online', sessionError: '' })
-      if (selection && !sharedTarget) openRemoteDeviceSession(id, selection.id)
-      else if (!selection && sharedTarget?.deviceId === id) showShared(null)
+      const previous = devicesSnapshot.sessions.find(session => session.id === remembered)
+      if (!selection && previous) sessions.push(previous)
+      publishDevices({ ...devicesSnapshot, sessions, sessionState: remembered && !selection ? 'syncing' : 'online', sessionError: '' })
+      if (remembered && !sharedTarget) openRemoteDeviceSession(id, remembered)
     } catch (error) {
       if (current()) publishDevices({ ...devicesSnapshot, sessionState: error.status === 401 || error.code === 'auth_expired' ? 'auth_expired' : 'error', sessionError: error.message })
     }

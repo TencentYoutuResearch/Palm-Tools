@@ -12,6 +12,27 @@
       for (const listener of openingListeners) listener()
     },
   }
+  let RemoteRenderBoundary
+  function renderRemoteBoundary(props, child) {
+    RemoteRenderBoundary ??= class extends React.Component {
+      state = { failed: false }
+      static getDerivedStateFromError() { return { failed: true } }
+      componentDidCatch(error, info) {
+        console.error('Remote render failed', error?.stack, info.componentStack)
+      }
+      componentDidUpdate(previous) {
+        if (this.state.failed && previous.resetValue !== this.props.resetValue) this.setState({ failed: false })
+      }
+      render() {
+        if (!this.state.failed) return this.props.children
+        if (this.props.fallback !== undefined) return this.props.fallback
+        return h('div', { className: 'kode-remote-empty', role: 'alert' },
+          h('p', null, '远端会话显示失败。'),
+          h(Button, { onClick: () => this.setState({ failed: false }) }, '重试'))
+      }
+    }
+    return h(RemoteRenderBoundary, props, child)
+  }
   function ConversationNavigation({ native, ...props }) {
     const loading = useSyncExternalStore(sessionOpening.subscribe, sessionOpening.getSnapshot)
     const devicesSnap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
@@ -22,7 +43,8 @@
       const session = target?.deviceId === device.device_id
         ? devicesSnap.sessions.find(row => row.id === target.sessionId) : undefined
       const body = session
-        ? h(RemoteDeviceConversation, { key: `remote:${device.device_id}:${session.id}`, device, state, session, sessions: devicesSnap.sessions })
+        ? renderRemoteBoundary({ key: `remote:${device.device_id}:${session.id}` },
+          h(RemoteDeviceConversation, { device, state, session, sessions: devicesSnap.sessions }))
         : h(RemoteDeviceEmptyState, { device, state })
       return h('div', { className: 'kode-conversation-navigation' },
         h('div', { className: 'kode-conversation-body' }, body))

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2004 / 2004 | 100.0% |
-| en | English | 2004 / 2004 | 100.0% |
-| ja | 日本語 | 1923 / 2004 | 96.0% |
-| es | Español | 1915 / 2004 | 95.6% |
-| fr | Français | 1915 / 2004 | 95.6% |
-| de | Deutsch | 1915 / 2004 | 95.6% |
-| ru | Русский | 1915 / 2004 | 95.6% |
-| pt | Português (Brasil) | 1915 / 2004 | 95.6% |
+| zh | 中文 | 2005 / 2005 | 100.0% |
+| en | English | 2005 / 2005 | 100.0% |
+| ja | 日本語 | 1924 / 2005 | 96.0% |
+| es | Español | 1916 / 2005 | 95.6% |
+| fr | Français | 1916 / 2005 | 95.6% |
+| de | Deutsch | 1916 / 2005 | 95.6% |
+| ru | Русский | 1916 / 2005 | 95.6% |
+| pt | Português (Brasil) | 1916 / 2005 | 95.6% |
 
-源文案 2004 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2005 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2032,3 +2032,4 @@
 | 展开工作区 | Expand workspaces | — | — | — | — | — | — |
 | 无法在外部浏览器打开该 HTML 文件（HTTP {status}）。 | Could not open this HTML file in an external browser (HTTP {status}). | — | — | — | — | — | — |
 | 无法在外部浏览器打开该 HTML 文件，请检查连接后重试。 | Could not open this HTML file in an external browser. Check your connection and try again. | — | — | — | — | — | — |
+| 远端会话显示失败。 | Could not display the remote conversation. | リモート会話を表示できませんでした。 | No se pudo mostrar la conversación remota. | Impossible d’afficher la conversation distante. | Die Remotesitzung konnte nicht angezeigt werden. | Не удалось отобразить удалённый сеанс. | Não foi possível exibir a conversa remota. |

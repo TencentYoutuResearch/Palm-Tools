@@ -700,7 +700,9 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 .optional()?;
             if let Some((boot, seen)) = previous {
                 if boot != input.boot_id {
-                    if crate::now_ms().saturating_sub(seen) < 15000 {
+                    let age = crate::now_ms().saturating_sub(seen);
+                    if age < 15000 {
+                        tracing::debug!(runtime = %input.runtime, owner_age_ms = age, retry_after_ms = 15000 - age, "runtime publication rejected while the owner lease is live");
                         bail!("Another Host already owns this runtime; stop it before reconnecting")
                     }
                     tx.execute("UPDATE runtime_commands SET status='done',result=?2 WHERE runtime=?1 AND status='queued'",params![input.runtime,json!({"error":"Runtime disconnected before dispatch; operation was not replayed"}).to_string()])?;
@@ -1317,6 +1319,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             params![runtime, boot, crate::now_ms()],
         )?;
         if updated == 0 {
+            tracing::debug!(%runtime, "runtime claim rejected because the caller no longer owns the lease");
             bail!("runtime ownership changed; publish before claiming")
         }
         let bodies: Vec<String> = {

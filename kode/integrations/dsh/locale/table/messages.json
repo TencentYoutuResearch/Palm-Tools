@@ -17531,6 +17531,15 @@
     },
     "无法在外部浏览器打开该 HTML 文件，请检查连接后重试。": {
       "en": "Could not open this HTML file in an external browser. Check your connection and try again."
+    },
+    "远端会话显示失败。": {
+      "en": "Could not display the remote conversation.",
+      "ja": "リモート会話を表示できませんでした。",
+      "es": "No se pudo mostrar la conversación remota.",
+      "fr": "Impossible d’afficher la conversation distante.",
+      "de": "Die Remotesitzung konnte nicht angezeigt werden.",
+      "ru": "Не удалось отобразить удалённый сеанс.",
+      "pt": "Não foi possível exibir a conversa remota."
     }
   }
 }
