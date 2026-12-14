@@ -365,6 +365,8 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     payload["permission_mode"].as_str(),
                     payload["model"].as_str(),
                     payload["reasoning_effort"].as_str(),
+                    crate::hosted_sessions::DshOptions::deserialize(&payload)
+                        .map_err(|error| ApiError::BadRequest(error.to_string()))?,
                     payload["title"].as_str(),
                     payload["prompt"].as_str(),
                     payload["system_prompt"].as_str(),

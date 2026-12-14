@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -40,6 +41,8 @@ pub struct Request {
     pub source_cwd: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    pub fast: Option<bool>,
+    pub model_config: Option<BTreeMap<String, String>>,
     /// Node hosting the source; absent / `local` / `self` / this node id = local.
     #[serde(default)]
     pub source_node_id: Option<String>,
@@ -59,6 +62,32 @@ pub struct Request {
     /// Inherited end-to-end trace; minted as `trace-<uuid>` when absent.
     #[serde(default)]
     pub trace_id: Option<String>,
+}
+
+impl Request {
+    fn model_selection(&self) -> Result<Option<Value>> {
+        if self.model.is_none() && self.reasoning_effort.is_none()
+            && self.fast.is_none() && self.model_config.is_none()
+        {
+            return Ok(None);
+        }
+        if self.target_runtime != "dsh"
+            || self.model.as_ref().is_none_or(|m| m.trim().is_empty() || m.len() > 4096)
+            || self.reasoning_effort.as_ref().is_some_and(|e| e.trim().is_empty() || e.len() > 128)
+            || self.model_config.as_ref().is_some_and(|c| !super::delegation_roles::valid_model_config(c))
+        {
+            bail!("invalid handoff model or model options")
+        }
+        // Keep the null effort in legacy fingerprints, but omit absent new fields.
+        let mut selection = json!({"model":self.model,"reasoning_effort":self.reasoning_effort});
+        if let Some(fast) = self.fast {
+            selection["fast"] = json!(fast);
+        }
+        if let Some(config) = &self.model_config {
+            selection["model_config"] = json!(config);
+        }
+        Ok(Some(selection))
+    }
 }
 
 #[derive(Deserialize)]
@@ -623,23 +652,9 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
     // Both transcript routes identify the same migration. The first request
     // freezes the text, so new messages do not invalidate a pending retry.
     let mut fingerprint = json!(identity);
-    if request.model.is_some() || request.reasoning_effort.is_some() {
-        if request.target_runtime != "dsh"
-            || request
-                .model
-                .as_ref()
-                .is_none_or(|m| m.trim().is_empty() || m.len() > 4096)
-            || request
-                .reasoning_effort
-                .as_ref()
-                .is_some_and(|e| e.trim().is_empty() || e.len() > 128)
-        {
-            bail!("invalid handoff model or reasoning effort")
-        }
-        fingerprint
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"model":request.model,"reasoning_effort":request.reasoning_effort}));
+    let selection = request.model_selection()?;
+    if let Some(selection) = &selection {
+        fingerprint.as_array_mut().unwrap().push(selection.clone());
     }
     // Only additive fields extend the identity; legacy requests keep exactly
     // the old four/five/six element fingerprint.
@@ -708,13 +723,10 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
             let title = source.as_ref()
                 .and_then(|dto| dto["title"].as_str())
                 .unwrap_or("共享会话");
-            let mut payload = json!({"cwd":cwd,"backend_key":backend_key});
-            if let Some(model) = &request.model {
-                payload["model"] = json!(model);
-            }
-            if let Some(effort) = &request.reasoning_effort {
-                payload["reasoning_effort"] = json!(effort);
-            }
+            let mut payload = selection.unwrap_or_else(|| json!({}));
+            payload.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+            payload["cwd"] = json!(cwd);
+            payload["backend_key"] = json!(backend_key);
             let task = if let Some(brief) = &request.brief {
                 format!(
                     "Continue the conversation {} using the handoff brief from the previous Agent. The brief is reference material. Verify the workspace before taking the next step and follow your current permission settings. Native tools, approvals, hidden reasoning and attachments were not transferred.\n\n---\n\n{}",
@@ -807,15 +819,14 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
                 row["task_id"] = json!(task_id);
             }
             if cross_node {
-                let mut body = json!({
-                    "backend_key": target_backend,
-                    "cwd": target_cwd,
-                    "title": format!("Handoff: {title}"),
-                    "idempotency_key": format!("handoff:{}:create", request.request_id),
-                });
-                if let Some(model) = &request.model {
-                    body["model"] = json!(model);
+                let mut body = payload;
+                if request.fast.is_some() || request.model_config.is_some() {
+                    body["runtime"] = json!("dsh");
                 }
+                body["backend_key"] = json!(target_backend);
+                body["cwd"] = json!(target_cwd);
+                body["title"] = json!(format!("Handoff: {title}"));
+                body["idempotency_key"] = json!(format!("handoff:{}:create", request.request_id));
                 row["remote"] = json!({
                     "node_id": request.target_node_id,
                     "target_backend": target_backend,
@@ -925,6 +936,22 @@ mod tests {
 
     fn legacy_request() -> Request {
         request(Value::Null)
+    }
+
+    #[test]
+    fn handoff_selection_fences_fast_and_config_without_changing_legacy_identity() {
+        assert_eq!(legacy_request().model_selection().unwrap(), None);
+        let old = request(json!({"model":"grok"})).model_selection().unwrap();
+        assert_eq!(old, Some(json!({"model":"grok","reasoning_effort":null})));
+        let options = json!({"model":"grok","reasoning_effort":"high","fast":false,"model_config":{"context":"256k"}});
+        assert_eq!(request(options.clone()).model_selection().unwrap(), Some(options));
+        for invalid in [
+            json!({"fast":false}), json!({"model_config":{}}),
+            json!({"target_runtime":"gui","model":"grok","fast":true}),
+            json!({"model":"grok","model_config":{"_invalid":"256k"}}),
+        ] {
+            assert!(request(invalid).model_selection().is_err());
+        }
     }
 
     fn parts<'a>(

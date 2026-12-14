@@ -2,7 +2,7 @@
 import { constants } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { copyFile, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -83,6 +83,45 @@ async function readWith(reader, id, path) {
     if (reader.locate(handle.header).path !== path || handle.header.id !== id) fail('Session storage path does not match its header: ' + id)
     return data
   } finally { await handle.close() }
+}
+
+async function projectionDirectory(root, create) {
+  let dir = dirname(root)
+  for (const part of ['storages', 'session_projcache', 'sessions']) {
+    dir = join(dir, part)
+    const stat = await lstat(dir).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (stat && !stat.isDirectory()) fail('Unexpected or linked projection directory: ' + dir)
+    if (!stat) {
+      if (!create) return
+      await mkdir(dir, { mode: 0o700 })
+    }
+  }
+  return dir
+}
+
+async function copyMissingProjections(from, to, entries) {
+  const source = await projectionDirectory(from, false)
+  if (!source) return
+  let destination
+  for (const entry of entries) {
+    // A rekeyed history cannot reuse the original checkpoint's identity.
+    if (entry.id !== entry.targetId) continue
+    const name = entry.id + '.json'
+    const path = join(source, name)
+    const stat = await lstat(path).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!stat?.isFile()) continue
+    destination ??= await projectionDirectory(to, true)
+    try {
+      await copyFile(path, join(destination, name), constants.COPYFILE_EXCL)
+      entry.projectionCopied = true
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+    }
+  }
 }
 
 export async function migrateDshSessions({ source, target, runtimeModules, apply = false, offline = false, backupDir }) {
@@ -175,6 +214,8 @@ export async function migrateDshSessions({ source, target, runtimeModules, apply
         await readWith(destination, entry.targetId, join(folder, artifact))
       }
     }
+    // Also repair identical histories migrated by earlier script versions.
+    if (apply) await copyMissingProjections(from, to, report.sessions)
     return report
   } finally { await rm(staging, { recursive: true, force: true }) }
 }

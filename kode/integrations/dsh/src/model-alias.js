@@ -1,4 +1,4 @@
-import { effectiveModelConfig, validateModelConfig } from './model-config.js'
+import { effectiveModelConfig, normalizeModelConfig, validateModelConfig } from './model-config.js'
 
 /** Resolve only identities or unique advertised labels; never guess another model. */
 export function resolveAdvertisedModel(models, requested) {
@@ -33,9 +33,13 @@ export function resolveModelIntent(models, requested, { cursor = false, exact = 
   return { model: resolveAdvertisedModel(models, requested) }
 }
 
-export function creationModelPreference(defaults, model, reasoningEffort) {
-  const preference = model === undefined ? defaults : { model }
-  return reasoningEffort === undefined ? preference : { ...preference, reasoningEffort }
+export function creationModelPreference(defaults, model, reasoningEffort, { fast, modelConfig } = {}) {
+  // An explicit model starts a new route; never apply another model's defaults.
+  let preference = model === undefined ? defaults : { model }
+  if (reasoningEffort !== undefined) preference = { ...preference, reasoningEffort }
+  if (fast !== undefined) preference = { ...preference, fast }
+  if (modelConfig !== undefined) preference = { ...preference, modelConfig: { ...preference?.modelConfig, ...normalizeModelConfig(modelConfig) } }
+  return preference
 }
 
 /** Resolve one advertised new-session default, including both Fast transports. */

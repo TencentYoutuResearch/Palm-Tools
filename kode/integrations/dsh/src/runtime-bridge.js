@@ -6,8 +6,8 @@ import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
 import { creationModelPreference, cursorModelVariant, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
-import { appendModelConfigPreference, normalizeModelConfig } from './model-config.js'
-import { COLD_INSPECTION_RETRY_MS, needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck } from './empty-session.js'
+import { appendModelConfigPreference } from './model-config.js'
+import { COLD_INSPECTION_RETRY_MS, needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck, sessionTitle, lastSessionTitle } from './empty-session.js'
 /** Project the existing dsh runtime into Kode. Never run a second Agent loop. */
 import { randomUUID, createHash } from 'node:crypto'
 import { scheduler } from 'node:timers/promises'
@@ -30,8 +30,8 @@ export function permissionSnapshot(service, session, row) {
 }
 
 const PREFIX = '/api/v1/messaging/runtime/'
-// Invalidate old checkpoints so the bridge can recover replies dropped on sequence reuse.
-const HISTORY_PROJECTION_VERSION = 2
+// v2 could certify histories without folding their session/title events.
+const HISTORY_PROJECTION_VERSION = 3
 const PUBLISH_BATCH_MAX_BYTES = 2 * 1024 * 1024
 const PUBLISH_EVENT_MAX_BYTES = 1536 * 1024
 const PUBLISH_CHUNK_MAX_EVENTS = 128
@@ -168,7 +168,7 @@ export class RuntimeBridge {
     this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
     this.bootId = randomUUID(); this.stop = new AbortController(); this.ids = new Map(); this.pending = new Map(); this.extra = new Map(); this.results = new Map(); this.streams = new Map(); this.known = null; this.knownDtoJson = new Map(); this.liveState = new Map(); this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map(); this.setupOnlyStamps = new Map()
     this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.coldRound = new Set(); this.warmColdNextAt = Date.now() + WARM_HISTORY_IDLE_MS; this.oldColdNextAt = Date.now() + COLD_HISTORY_IDLE_MS; this.dirty = true; this.lastPublishAt = 0
-    this.oversizedCold = new Map()
+    this.coldRetries = new Map()
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
   get ownsRuntime() { return !this.stop.signal.aborted && Date.now() < (this.runtimeLeaseUntil ?? 0) }
@@ -184,13 +184,15 @@ export class RuntimeBridge {
       throw error
     }
   }
-  projection(row, agent) {
+  projection(row, agent, observedTitle) {
     const state = agent?.ctx?.sessionProjections?.stateOf(agent.session, 'modelSelection') ?? row.projections?.values?.modelSelection
     const selection = state?.pending ?? state?.next ?? agent?.session.requestHeader?.()?.config ?? state?.lastUsed ?? {}
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)
     const profile = binding?.profile
     const running = agent ? agent.status === 'running' : Boolean(row.running)
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    const title = sessionTitle(row.projections?.values?.title) ?? observedTitle ?? sessionTitle(row.title)
+      ?? sessionTitle(this.known?.get(row.sessionId)?.title) ?? '未命名会话'
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     if (this.publishActive) {
@@ -248,7 +250,7 @@ export class RuntimeBridge {
     const listed = new Set(items.map(row => row.sessionId))
     for (const id of this.coldStamps.keys()) if (!listed.has(id)) this.coldStamps.delete(id)
     for (const id of this.setupOnlyStamps.keys()) if (!listed.has(id)) this.setupOnlyStamps.delete(id)
-    for (const id of this.oversizedCold.keys()) if (!listed.has(id)) this.oversizedCold.delete(id)
+    for (const id of this.coldRetries.keys()) if (!listed.has(id)) this.coldRetries.delete(id)
     const exited = []
     for (const [sessionId, dto] of this.known) if (!listed.has(sessionId) && dto.status !== 'exited') {
       exited.push({ session_id: sessionId, dto: { ...dto, status: 'exited' }, events: [] })
@@ -262,7 +264,7 @@ export class RuntimeBridge {
       }
     }
     const query = this.service('sessionQuery')
-    const inspect = sessionInspector(controller, query, this.service('sessionPersistence'))
+    const inspect = sessionInspector(controller, query, this.service('sessionPersistence'), this.service('sessionProjectionCache'))
     const pendingBySession = new Set([...this.pending.values()].map(request => request.sessionId))
     const priorities = new Set(priorityIds)
     const work = items.map(row => {
@@ -286,7 +288,7 @@ export class RuntimeBridge {
         initial
         && stamp
         && !this.coldStamps.has(row.sessionId)
-        && knownDto
+        && sessionTitle(knownDto?.title)
         && knownDto.status !== 'exited'
         && knownDto.cold_stamp
         && knownDto.cold_stamp === getStampHash()
@@ -304,7 +306,7 @@ export class RuntimeBridge {
       const historyCurrent = Boolean(
         stamp
         && this.coldStamps.get(row.sessionId) === stamp
-        && knownDto
+        && sessionTitle(knownDto?.title)
         && knownDto.status !== 'exited'
         && !hasPendingInteraction
       )
@@ -314,8 +316,8 @@ export class RuntimeBridge {
       const previewOnly = missingPreview && preview !== undefined
       const legacyPreview = missingPreview && !previewOnly && knownDto.cold_cursor >= 0
       const unchanged = setupOnlyUnchanged || (historyCurrent && !previewOnly && !(missingPreview && priority))
-      const oversized = this.oversizedCold.get(row.sessionId)
-      const skipped = !priority && !agent && !hasPendingInteraction && oversized?.stamp === stamp && oversized.retryAt > Date.now()
+      const retry = this.coldRetries.get(row.sessionId)
+      const skipped = !priority && !agent && !hasPendingInteraction && retry?.stamp === stamp && retry.retryAt > Date.now()
       return { row, agent, stamp, getStampHash, unchanged, previewOnly, legacyPreview, priority, skipped }
     })
     if (initial && directoryOnly) {
@@ -380,6 +382,7 @@ export class RuntimeBridge {
       // live snapshots that no longer extend the previous snapshot.
       const cursor = canIncrement ? prev.lastEvent?.seq ?? -1 : -1
       const scanEvents = canIncrement ? allEvents.slice(prev.count) : allEvents
+      const observedTitle = lastSessionTitle(scanEvents)
       let lastSeq = null
       for (let i = scanEvents.length - 1; i >= 0; i--) {
         if (scanEvents[i].seq > cursor) { lastSeq = scanEvents[i].seq; break }
@@ -439,7 +442,7 @@ export class RuntimeBridge {
         && subagents.every(sub => sub.status !== 'running')
       )
       const preview = row.projections?.values?.kodeMessagePreview
-      return { setupOnly: false, projected, subagents, effectiveCursor, settledCold, nextLiveState,
+      return { setupOnly: false, projected, subagents, effectiveCursor, settledCold, nextLiveState, observedTitle,
         replayId: canIncrement ? undefined : randomUUID(),
         preview: preview === undefined ? (agent ? null : previewFromHistory(allEvents)) : preview,
       }
@@ -487,8 +490,10 @@ export class RuntimeBridge {
     const finalizeEntry = entry => {
       this.known.set(entry.row.sessionId, entry.dto)
       this.knownDtoJson.set(entry.row.sessionId, entry.dtoJson)
-      if (entry.oversized) this.oversizedCold.set(entry.row.sessionId, { stamp: entry.stamp, retryAt: Date.now() + COLD_INSPECTION_RETRY_MS })
-      else if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
+      // Unnamed histories must remain retryable without replaying every tick.
+      if (entry.stamp && (entry.oversized || !sessionTitle(entry.dto.title))) {
+        this.coldRetries.set(entry.row.sessionId, { stamp: entry.stamp, retryAt: Date.now() + COLD_INSPECTION_RETRY_MS })
+      } else if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
       if (entry.liveState) this.liveState.set(entry.row.sessionId, entry.liveState)
       this.extra.set(entry.row.sessionId, (this.extra.get(entry.row.sessionId) ?? []).filter(event => !entry.extra.includes(event)))
     }
@@ -505,16 +510,16 @@ export class RuntimeBridge {
         try {
           const observed = await inspect(row.sessionId, this.stop.signal, { priority })
           if (observed) {
-            this.oversizedCold.delete(row.sessionId)
-            noteEmptySessionCheck(controller, query, row, observed)
+            this.coldRetries.delete(row.sessionId)
             if (legacyPreview) {
               const prior = this.known.get(row.sessionId)
               prepared = { projected: [], subagents: prior.subagents ?? [], effectiveCursor: prior.cold_cursor,
-                settledCold: true, preview: previewFromHistory(observed.events) }
+                settledCold: true, observedTitle: lastSessionTitle(observed.events), preview: previewFromHistory(observed.events) }
             } else prepared = prepareObserved(item, observed)
+            noteEmptySessionCheck(controller, query, row, observed, prepared.observedTitle)
           } else {
             if (legacyPreview) {
-              this.oversizedCold.set(row.sessionId, { stamp, retryAt: Date.now() + COLD_INSPECTION_RETRY_MS })
+              this.coldRetries.set(row.sessionId, { stamp, retryAt: Date.now() + COLD_INSPECTION_RETRY_MS })
               continue
             }
             oversized = true
@@ -582,10 +587,10 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const baseDto = { ...this.projection(row, agent), preview: prepared.preview, subagents }
+      const baseDto = { ...this.projection(row, agent, prepared.observedTitle), preview: prepared.preview, subagents }
       const dto = {
         ...baseDto,
-        ...(settledCold && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),
+        ...(settledCold && sessionTitle(baseDto.title) && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),
       }
       const dtoJson = JSON.stringify(dto)
       const dtoBytes = Buffer.byteLength(dtoJson, 'utf8')
@@ -736,6 +741,7 @@ export class RuntimeBridge {
       return { models: models.map(model => ({
         id: model.id, label: model.name, is_default: profile.defaultModel ? model.id === profile.defaultModel : model.isDefault,
         reasoning_efforts: model.reasoningEfforts, default_reasoning_effort: model.defaultReasoningEffort,
+        ...(model.fastCapability ? { fastCapability: model.fastCapability } : {}),
         ...(model.modelConfigOptions?.length ? { modelConfigOptions: model.modelConfigOptions } : {}),
       })), custom_allowed: true }
     }
@@ -753,8 +759,8 @@ export class RuntimeBridge {
       if (!isAbsolute(payload.cwd ?? '') || !(await stat(payload.cwd)).isDirectory()) throw new Error('Choose an existing absolute directory on the execution Host')
       const provider = profileRoute(profile.id)
       if (payload.strict_selection || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, payload.cwd)
-      let preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined, payload.reasoning_effort ?? undefined)
-      if (payload.model_config !== undefined) preference = { ...preference, modelConfig: { ...preference?.modelConfig, ...normalizeModelConfig(payload.model_config) } }
+      const preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined,
+        payload.reasoning_effort ?? undefined, { fast: payload.fast, modelConfig: payload.model_config })
       const hint = preference?.model ?? profile.defaultModel
       // Creating a conversation must not wait for a cold native CLI probe.
       // Reuse a catalog this Host already read; otherwise give the probe a short
@@ -763,7 +769,7 @@ export class RuntimeBridge {
       // finish in the background. The first turn resolves the advertised model
       // and fails there if it is unknown.
       let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
-      if (payload.strict_selection || runtime.profiles.authorityNodeId || payload.model_config !== undefined || payload.reasoning_effort != null) {
+      if (payload.strict_selection || runtime.profiles.authorityNodeId || payload.fast !== undefined || payload.model_config !== undefined || payload.reasoning_effort != null) {
         models ??= await runtime.adapter.listModels(provider, profile, hint)
       } else if (!models && hint) {
         const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint))
@@ -838,6 +844,7 @@ export class RuntimeBridge {
         this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
       })
       return { id: publicId, runtime_session_id: created.sessionId, agent: profile.name, model: route.model,
+        ...(fast !== undefined ? { fast } : {}),
         ...(modelConfig ? { model_config: modelConfig } : {}),
         ...(payload.strict_selection ? { profile_id: profile.id, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
     }
@@ -938,9 +945,11 @@ export class RuntimeBridge {
       const provider = profileRoute(profile.id)
       const effort = payload.reasoning_effort ?? undefined
       let result, selection
-      if (payload.model_config !== undefined) {
+      if (payload.fast !== undefined || payload.model_config !== undefined) {
+        if (payload.fast !== undefined && typeof payload.fast !== 'boolean') throw new Error('Fast 必须是布尔值。')
         result = await runtime.selectConversation({
           sessionId, profileId: profile.id, model: payload.model, modelConfig: payload.model_config, reasoningEffort: effort,
+          ...(payload.fast !== undefined ? { fast: payload.fast } : {}),
         })
         selection = result?.next ?? result ?? { model: payload.model, reasoningEffort: effort }
       } else {

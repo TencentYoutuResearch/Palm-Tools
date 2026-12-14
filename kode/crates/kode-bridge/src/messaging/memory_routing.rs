@@ -53,6 +53,7 @@ impl Routing {
                 &mut snapshots,
                 &bots,
                 &index,
+                &routing.agents["desktop_ids"],
                 None,
                 &main_aliases,
             );

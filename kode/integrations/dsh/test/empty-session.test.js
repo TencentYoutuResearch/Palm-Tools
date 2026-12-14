@@ -2,6 +2,31 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { classifyEmptySessions, setupOnlySession, sessionInspector } from '../src/empty-session.js'
 
+test('cold classification shares the last real title and asynchronously seeds only missing durable checkpoints', async () => {
+  const events = ['First', '  Latest ', ' ', '未命名会话'].map((title, seq) => ({ seq, type: 'session/title', data: { title } }))
+  const writes = [], disposed = []
+  const query = { observeSession: async id => ({
+    header: { id }, source: id === 'live' ? 'live' : 'prepared', inheritedEventCount: 1,
+    persistedEventCount: id === 'recovery' ? 2 : events.length, events,
+    [Symbol.dispose]() { disposed.push(id) },
+  }) }
+  const projectionCache = {
+    cachedSnapshot: header => header.id === 'cached' ? { values: { title: 'Prior' } } : undefined,
+    coldSnapshot(header, inherited, log) { writes.push([header.id, inherited, log, disposed.includes(header.id)]) },
+  }
+  const items = ['cold', 'live', 'recovery', 'cached'].map(sessionId => ({ sessionId, blank: false, updatedAt: 1, title: '未命名会话' }))
+  const result = await classifyEmptySessions({}, items, query, { projectionCache })
+  assert.ok(result.every(row => row.title === 'Latest'))
+  assert.ok(items.every(row => row.title === '未命名会话'))
+  assert.deepEqual(writes, [])
+  const next = await classifyEmptySessions({}, items, query, { deferCold: true, projectionCache })
+  assert.deepEqual(next, result)
+  assert.equal(disposed.length, 4, 'the next directory read uses the inspection cache')
+  await sessionInspector({}, query, undefined, projectionCache)('cold')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(writes, [['cold', 1, events, true]])
+})
+
 test('cold empty setup is hidden, while unknown, forked and queued histories remain visible',async()=>{
  const items=['empty','message','queued','fork','unreadable'].map(sessionId=>({sessionId,blank:false,running:false}))
  const controller={inspect:async id=>{
