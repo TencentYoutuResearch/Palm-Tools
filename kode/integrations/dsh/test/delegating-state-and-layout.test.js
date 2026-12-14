@@ -535,15 +535,20 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
   assert.match(styles, /\[data-conversation-scroll\]:has\(\.kode-bot-settings-view\)>\[data-composer-seat\]\{display:none\}/)
   assert.doesNotMatch(between('  function BotBannerCard(', '  function BotSettingsPage('), /kode-bot-nameplate-preview-wrap/, 'redundant banner preview sample card removed')
 
-  // 4. Sidebar partners and hidden-workspace bar align with native DSH compact scale.
-  assert.match(styles, /\.kode-bot-item\{min-height:36px;/)
-  assert.match(styles, /\.kode-bot-row \.kode-bot-avatar\{width:22px;height:22px;font-size:10px\}/)
+  // 4. Sidebar partner banner cards retain classic sizing while Partners & Workspaces headers share a compact 12px/30px scale.
+  assert.match(styles, /\.kode-bot-item\{min-height:46px;padding:6px 10px\}/)
+  assert.match(styles, /\.kode-bot-row \.kode-bot-avatar\{width:24px;height:24px;font-size:11px\}/)
   assert.match(styles, /\.kode-bots-header-button\{[^}]*width:28px;height:28px;/)
-  assert.match(styles, /\.kode-ws-hidden-bar\{[^}]*height:var\(--workspace-toolbar-height,36px\);[^}]*font-size:14px;/)
+  assert.match(styles, /\.kode-bots-section-header\{[^}]*height:var\(--workspace-toolbar-height,30px\);/)
+  assert.match(styles, /\.kode-bots-section-toggle\{[^}]*font-size:12px;font-weight:500;line-height:16px;/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\)\{--workspace-toolbar-height:30px\}/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]>\[class\*="sectionLabel"\]\{font-size:12px;font-weight:500;line-height:16px\}/)
+  assert.match(styles, /\.kode-ws-hidden-bar\{[^}]*height:var\(--workspace-toolbar-height,30px\);[^}]*font-size:12px;/)
 
-  // 5. Systemic overflow containment for Menu/SelectField, BranchPicker, SettingsTag, watch-grid, and notch popover.
+  // 5. Systemic overflow containment for compiled/dev Menu_root & SelectField, BranchPicker, SettingsTag, watch-grid, and notch popover.
   assert.match(styles, /\.kode-field\{display:grid;grid-template-columns:minmax\(0,1fr\);min-width:0;max-width:100%;/)
-  assert.match(styles, /\.kode-field>\[class\*="Menu_root"\]\{display:block;min-width:0;max-width:100%;width:100%\}/)
+  assert.match(styles, /\.kode-field>:is\(\[class\$="_root"\],\[class\*="Menu_root"\]\)\{display:block;min-width:0;max-width:100%;width:100%\}/)
+  assert.match(styles, /\.kode-hero-controls \.kode-mode-control>:is\(\[class\$="_root"\],\[class\*="Menu_root"\]\)/)
   assert.match(styles, /\.kode-field-select\{[^}]*max-width:100%;overflow:hidden;/)
   assert.match(styles, /\.kode-bot-row-control\.is-wide\{flex:0 1 320px;min-width:0;max-width:100%\}/)
   assert.match(styles, /\.kode-branch-trigger\{[^}]*min-width:0;max-width:100%;/)
@@ -551,4 +556,62 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
   assert.match(styles, /\.kode-watch-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);gap:10px\}/)
   assert.match(styles, /\.kode-model-control \.kode-trigger\{max-width:100%\}/)
   assert.match(styles, /\.kode-notch-cli-popover\{[^}]*max-width:calc\(100vw - 32px\)/)
+})
+
+test('built @kode/dsh-chat dispatches mermaid, mmd, svg, and kode-bot fences through conversation.chat.markdown.fence with MarkdownText fallback', () => {
+  const chatSource = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  const start = chatSource.indexOf('function localMarkdownFileLinks(')
+  const end = chatSource.indexOf('const AssistantMarkdown = ')
+  assert.ok(start > 0 && end > start, 'renderAssistantMarkdown block present in built chat client')
+  const slotCalls = []
+  const markdownTexts = []
+  const scope = {
+    react: { Fragment: 'fragment' },
+    react_jsx_runtime: {
+      Fragment: 'fragment',
+      jsx: (type, props) => {
+        if (type === 'MarkdownText') markdownTexts.push(props.text)
+        return { type, props }
+      },
+    },
+    _deepseek_ai_dsh_client_ui_primitives: { MarkdownText: 'MarkdownText' },
+  }
+  vm.runInNewContext(chatSource.slice(start, end) + '\nObject.assign(globalThis, { renderAssistantMarkdown })', scope)
+  const renderSlot = (slot, props, options) => {
+    slotCalls.push({ slot, props, options })
+    return { slot, entryKey: options.entryKey, props }
+  }
+
+  // While streaming, falls back directly to MarkdownText without invoking fence slot.
+  scope.renderAssistantMarkdown('```mermaid\ngraph TD\nA-->B\n```', { streaming: true }, renderSlot)
+  assert.equal(slotCalls.length, 0)
+  assert.equal(markdownTexts.length, 1)
+
+  const doc = [
+    'Before',
+    '```mermaid title="Flow"',
+    'graph TD',
+    '  A-->B',
+    '```',
+    '```svg',
+    '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
+    '```',
+    '```python',
+    'print(1)',
+    '```',
+    '```kode-bot',
+    '{"name":"小奏"}',
+    '```',
+  ].join('\n')
+  scope.renderAssistantMarkdown(doc, { streaming: false }, renderSlot)
+  assert.deepEqual(slotCalls.map(call => call.options.entryKey), ['mermaid', 'svg', 'kode-bot'])
+  assert.equal(slotCalls[0].slot, 'conversation.chat.markdown.fence')
+  assert.equal(slotCalls[0].props.lang, 'mermaid')
+  assert.equal(slotCalls[0].props.meta, 'title="Flow"')
+  assert.equal(slotCalls[0].props.code, 'graph TD\n  A-->B\n')
+  assert.equal(slotCalls[0].props.streaming, false)
+  assert.equal(slotCalls[0].props.children, slotCalls[0].options.fallback)
+  assert.equal(slotCalls[1].props.lang, 'svg')
+  assert.match(slotCalls[1].props.code, /<svg viewBox="0 0 10 10">/)
+  assert.equal(slotCalls[2].props.code, '{"name":"小奏"}')
 })

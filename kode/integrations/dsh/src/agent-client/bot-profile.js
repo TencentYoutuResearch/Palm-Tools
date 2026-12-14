@@ -389,7 +389,7 @@
               onClick: () => openCompactBot(bot),
             },
               h('span', { className: 'kode-bot-avatar-frame' },
-                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 22 }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
+                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28 }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
               botPending.length > 0
                 ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
                 : unread > 0
@@ -430,20 +430,20 @@
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
             onClick: event => { event.stopPropagation(); toggleBotsSidebarStyle() },
-          }, h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
             h('rect', { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.4 }),
             h('rect', { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }))),
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: kodeT('全部伙伴'), 'aria-label': kodeT('全部伙伴'),
             onClick: event => { event.stopPropagation(); openBotsPage?.() },
-          }, h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
             h('line', { x1: 4, y1: 6.5, x2: 20, y2: 6.5 }),
             h('line', { x1: 4, y1: 12, x2: 20, y2: 12 }),
             h('line', { x1: 4, y1: 17.5, x2: 20, y2: 17.5 }))),
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: kodeT('新建伙伴'), 'aria-label': kodeT('新建伙伴'),
             onClick: event => { event.stopPropagation(); openBotStart(null) },
-          }, h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true })))),
+          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
         h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession })))
   }
@@ -798,7 +798,7 @@
         'aria-current': row.selected ? 'page' : undefined,
         onClick: () => openBot(row.bot),
       },
-        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 22 })),
+        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
         h('span', { className: 'kode-bot-meta' },
           h('span', { className: 'kode-bot-meta-top' },
             h('span', { className: 'kode-bot-name' }, row.bot.name),

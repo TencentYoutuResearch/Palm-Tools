@@ -8119,13 +8119,25 @@ function renderAssistantMarkdown(text, props, renderSlot) {
       continue;
     }
     if (match[1][0] !== open[1][0] || match[1].length < open[1].length || match[2].trim()) continue;
-    if (open[2].trim() === "kode-bot") {
+    const info = open[2].trim();
+    const parts = info ? info.split(/\s+/) : [];
+    const lang = (parts[0] || "").toLowerCase();
+    if (lang === "kode-bot" || lang === "mermaid" || lang === "mmd" || lang === "svg") {
       if (open.index > offset) children.push(markdown(text.slice(offset, open.index)));
       const end = match.index + match[0].length;
+      const bodyStart = open.index + open[0].length;
+      const bodyOffset = text.startsWith("\r\n", bodyStart) ? 2 : text[bodyStart] === "\n" ? 1 : 0;
+      const rawBody = text.slice(bodyStart + bodyOffset, match.index);
+      const code = lang === "kode-bot" ? rawBody.trim() : rawBody;
+      const fallback = markdown(text.slice(open.index, end));
+      const meta = parts.slice(1).join(" ");
       children.push(renderSlot("conversation.chat.markdown.fence", {
-        code: text.slice(open.index + open[0].length, match.index).trim(),
-        streaming: false
-      }, { entryKey: "kode-bot", fallback: markdown(text.slice(open.index, end)) }));
+        lang,
+        code,
+        streaming: false,
+        ...(meta ? { meta } : {}),
+        children: fallback,
+      }, { entryKey: lang, fallback }));
       offset = end;
     }
     open = undefined;
