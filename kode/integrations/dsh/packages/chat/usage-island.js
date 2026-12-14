@@ -364,7 +364,8 @@ function accountWindowEntries(account) {
     if (group.short) entries.push({ key: `${group.key}:short`, shortLabel: isAgy ? `${group.label} 5h` : '5h', title: [prefix, '5h'].filter(Boolean).join(' · '), window: group.short })
     if (group.week) entries.push({ key: `${group.key}:week`, shortLabel: isAgy ? `${group.label} 周` : '周', title: [prefix, '周'].filter(Boolean).join(' · '), window: group.week })
     group.other.forEach((window, index) => {
-      const periodName = window.window_minutes === 43200 ? '月度' : (window.label || window.id || '订阅额度')
+      const isMonthly = window.window_minutes === 43200 && (!window.label || window.label === 'Monthly')
+      const periodName = isMonthly ? '月度' : (window.label || window.id || '订阅额度')
       entries.push({ key: `${group.key}:other:${index}`, shortLabel: periodName, title: [prefix, periodName].filter(Boolean).join(' · '), window })
     })
   }

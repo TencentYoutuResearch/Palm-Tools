@@ -326,6 +326,19 @@ test('compact C2 quota halos clamp accessible readings and draw concentric rings
   assert.equal(halo.props['aria-label'], 'Codex · 月度剩余 100%')
 })
 
+test('monthly quota windows keep explicit backend labels instead of collapsing to 月度', () => {
+  const { quotaGroups, accountWindowEntries } = vm.runInNewContext(source + '\n({ quotaGroups, accountWindowEntries })', { Intl })
+  const labelsOf = windows => Array.from(accountWindowEntries({ backend: 'cursor', groups: quotaGroups(windows, 'cursor', 'Cursor') }), entry => entry.shortLabel)
+  const monthly = (label, id) => ({ group: 'Cursor', label, id, window_minutes: 43200, remaining_percent: 50 })
+  assert.deepEqual(labelsOf([monthly('Monthly', 'monthly')]), ['月度'], 'a Monthly label still reads as 月度')
+  assert.deepEqual(labelsOf([{ group: 'Cursor', id: 'monthly', window_minutes: 43200, remaining_percent: 50 }]), ['月度'], 'an unlabelled monthly window still reads as 月度')
+  assert.deepEqual(labelsOf([monthly('Included', 'included'), monthly('Auto', 'auto'), monthly('API', 'api')]), ['Included', 'Auto', 'API'],
+    'named Cursor monthly windows keep their own labels')
+  assert.deepEqual(labelsOf([{ group: 'Codex', label: '5h Session', id: 'codex-primary', window_minutes: 300, remaining_percent: 50 },
+    { group: 'Codex', label: 'Weekly', id: 'codex-secondary', window_minutes: 10080, remaining_percent: 50 }]), ['5h', '周'],
+    '5h / weekly buckets keep their existing labels')
+})
+
 test('DSH explains missing local Codex quota without deriving it from token usage', () => {
   const render = vm.runInNewContext(source + '\nrenderQuota', { Intl })
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
