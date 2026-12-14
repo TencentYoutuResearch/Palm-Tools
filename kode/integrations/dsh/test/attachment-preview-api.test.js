@@ -29,7 +29,7 @@ function serve(root, workspace = false, roots = [], deps) {
       res.on('end', () => resolve(Buffer.concat(chunks)))
       res.on('error', () => resolve(Buffer.alloc(0)))
     })
-    const req = Object.assign(Readable.from([Buffer.from(body)]), { method, url, headers })
+    const req = Object.assign(Readable.from(Array.isArray(body) ? body : [Buffer.from(body)]), { method, url, headers })
     await routes.get(url.split('?')[0]).handler(req, res)
     return { status: res.statusCode, headers: res.headers, body: await done }
   }
@@ -162,6 +162,7 @@ test('external HTML requires an owner, POST and bounded JSON', async t => {
   for (const method of ['GET', 'HEAD', 'PUT']) assert.equal((await request(method, openUrl)).status, 405)
   assert.equal((await request('POST', openUrl, {}, '{')).status, 400)
   assert.equal((await request('POST', openUrl, {}, JSON.stringify({ path: '文'.repeat(6000) }))).status, 413)
+  assert.equal((await request('POST', openUrl, {}, [' '.repeat(16384), '{}'])).status, 413)
   assert.equal(openBrowser.mock.callCount(), 0)
 })
 
@@ -173,7 +174,7 @@ test('external HTML rejects non-local, out-of-root and non-HTML targets before o
   const html = join(workspace, 'page.html')
   const script = join(workspace, 'page.js')
   await mkdir(workspace)
-  await Promise.all([outside, html, script].map(path => writeFile(path, '')))
+  await Promise.all([outside, html].map(path => writeFile(path, '')))
   await mkdir(join(workspace, 'folder.html'))
   const openBrowser = t.mock.fn()
   const { request } = serve(workspace, true, [], { openBrowser })
@@ -184,7 +185,10 @@ test('external HTML rejects non-local, out-of-root and non-HTML targets before o
   assert.equal((await post(html, '123')).status, 404)
   assert.equal((await post(outside)).status, 403)
   assert.equal((await post(`${workspace}/../outside.html`)).status, 403)
-  assert.equal((await post(script)).status, 415)
+  for (const path of [script, join(workspace, 'page.html.txt'), join(workspace, 'page.sh')]) {
+    await writeFile(path, '')
+    assert.equal((await post(path)).status, 415)
+  }
   if (process.platform !== 'win32') {
     await symlink(outside, join(workspace, 'escape.htm'))
     await symlink(script, join(workspace, 'fake.html'))
@@ -228,8 +232,12 @@ test('external HTML opens canonical workspace, upload and registered paths and r
     assert.deepEqual(openBrowser.mock.calls.at(-1).arguments, [canonical])
   }
   assert.equal(openBrowser.mock.callCount(), files.length)
-  openBrowser.mock.mockImplementation(async () => { throw new Error('Launch failed') })
-  const failed = await post(files[0])
+  const openExternal = t.mock.fn(async () => { throw new Error('Launch failed') })
+  const failing = serve(workspace, true, [], { openExternal })
+  const bytes = Buffer.from(JSON.stringify(files[0]))
+  const split = bytes.indexOf('文') + 1
+  const failed = await failing.request('POST', openUrl, {}, [bytes.subarray(0, split), bytes.subarray(split)])
+  assert.equal(openExternal.mock.callCount(), 1)
   assert.equal(failed.status, 500)
   assert.ok(JSON.parse(failed.body).error)
 })
