@@ -1211,6 +1211,7 @@
   "devices.exited": { "message": "该会话已结束" },
   "devices.placeholder": { "message": "给 {device} 上的会话发消息" },
   "devices.stop": { "message": "停止" },
+  "devices.stopping": { "message": "停止中…" },
   "devices.send": { "message": "发送" },
   "devices.attachFiles": { "message": "添加文件" },
   "devices.removeAttachment": { "message": "移除附件" },

@@ -2363,13 +2363,13 @@ struct InputReq {
 }
 
 #[cfg(not(windows))]
-const TEXT_INPUT_SUBMIT_DELAY: Duration = Duration::from_millis(50);
+const TEXT_INPUT_SUBMIT_DELAY: Duration = Duration::from_millis(300);
 
 // ConPTY and Windows TUI renderers can consume the text after the bridge has
 // already written it. Keep Enter separate, but leave enough time for the
 // composer to become ready so a later mobile message cannot append to it.
 #[cfg(windows)]
-const TEXT_INPUT_SUBMIT_DELAY: Duration = Duration::from_millis(300);
+const TEXT_INPUT_SUBMIT_DELAY: Duration = Duration::from_millis(500);
 
 /// REST `text` 表示一条要提交的消息，不是原始 PTY 字节。
 ///
@@ -2558,11 +2558,14 @@ pub fn interrupt_session(ctx: &Ctx, id: SessionId) -> Result<(), TextInputError>
             reason: Some("ACP cancellation failed"),
         });
     }
-    let sessions = ctx.sessions.lock();
-    let session = sessions.get(&id).ok_or(TextInputError {
+    let mut sessions = ctx.sessions.lock();
+    let session = sessions.get_mut(&id).ok_or(TextInputError {
         session_id: id,
         reason: None,
     })?;
+    if !session.claim_turn_interrupt() {
+        return Ok(());
+    }
     session.write_input(b"\x03");
     Ok(())
 }
