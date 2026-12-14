@@ -220,7 +220,8 @@
     return '/api/kode/fs/' + action + '?' + new URLSearchParams({ path: file.path, session_id: file.sessionId })
   }
   function openConversationPreview(file) {
-    avatarContext.get('sidebarRight').openTab(file.kind === 'directory' ? directoryPreviewTab : attachmentKind(file.path) === 'video' ? videoPreviewTab : filePreviewTab, { params: file })
+    if (!file?.path || file.sessionId == null || file.sessionId === '') return
+    avatarContext.get('sidebarRight').openTab(file.kind === 'directory' ? directoryPreviewTab : attachmentKind(file.path) === 'video' ? videoPreviewTab : filePreviewTab, { params: { ...file, host: file.host ?? 'local', sessionId: String(file.sessionId) } })
   }
   function ConversationPreviewTab({ useTabInfo, useContextMenu }) {
     const file = useTabInfo().tab.navigation.params
@@ -398,16 +399,17 @@
       if (!target && (options?.line || match)) {
         return props.openFile(path, match ? { ...options, line: options?.line ?? Number(match[2] ?? match[3]) } : options)
       }
-      const base = target?.session?.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
+      const base = target?.session?.cwd ?? props.cwd ?? mediaSessionDirectory(props.sessionId)
       const file = {
         path: workspaceReferencePath(base, path), host: target?.host ?? transport?.current ?? 'local',
         sessionId: target?.session?.id ?? props.sessionId, shared: Boolean(target),
       }
-      const info = file.sessionId != null ? await probeMediaReference(file) : null
-      if (!target && info?.kind !== 'directory' && attachmentKind(path) === 'file' && !/\.(?:html?|md|markdown|txt)$/i.test(path) && !/[\\/]$/.test(path)) {
+      if (file.sessionId == null || file.sessionId === '') return props.openFile(path, options)
+      const info = await probeMediaReference({ ...file, path })
+      if (!target && !info?.kind && attachmentKind(path) === 'file' && !/\.(?:html?|md|markdown|txt)$/i.test(path) && !/[\\/]$/.test(path)) {
         return props.openFile(path, options)
       }
-      openConversationPreview({ ...file, kind: info?.kind ?? (/[\\/]$/.test(path) ? 'directory' : undefined) })
-    }, [target, props.sessionId, props.openFile])
+      openConversationPreview({ ...file, path: info?.absolutePath ?? file.path, kind: info?.kind ?? (/[\\/]$/.test(path) ? 'directory' : undefined) })
+    }, [target, props.sessionId, props.cwd, props.openFile])
     return target && target.kind !== 'remote-device' ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
   }

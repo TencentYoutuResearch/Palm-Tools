@@ -10,7 +10,7 @@ import { markViewInteractive } from './startup-priority.js'
  */
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { admitHostRequest } from './host-admission.js'
 import { installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, skillhub, skillRecord, validSlug } from './bot-skills.js'
@@ -86,19 +86,23 @@ const isDirectory = path => {
   try { return directoryExists(path) } catch { return false }
 }
 
-export function botsView(roster, { runtime, sessions, archived, workspaces, worktreeRoot, worktreeParents = {}, runs = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
+export function botWorkspaceCandidates(roster, workspaces, worktreeRoot, worktreeParents = {}) {
   const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot),
     roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(root => resolve(root))
-  const candidateWorkspaces = workspaces.filter(row => {
+  return workspaces.filter(row => {
     if (!row.path || Object.hasOwn(worktreeParents, row.id)) return false
     const path = resolve(row.path)
-    if (path === resolve(homedir()) || !isDirectory(path)) return false
+    if (path === resolve(homedir()) || path === dirname(path) || !isDirectory(path)) return false
     return !roots.some(root => {
       const child = relative(root, path)
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))
     })
   }).sort((a, b) => workspaceNames.compare(a.title ?? workspaceTitle(a.path), b.title ?? workspaceTitle(b.path))
     || workspaceNames.compare(a.path, b.path))
+}
+
+export function botsView(roster, { runtime, sessions, archived, workspaces, worktreeRoot, worktreeParents = {}, runs = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
+  const candidateWorkspaces = botWorkspaceCandidates(roster, workspaces, worktreeRoot, worktreeParents)
   const live = new Set(sessions.map(row => row.sessionId))
   const rowAliases = row => [
     row.sessionId,

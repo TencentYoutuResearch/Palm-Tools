@@ -84,6 +84,39 @@ async function serve(req, res, path, mime, roots, limit = Infinity, disposition)
   await pipeline(createReadStream(path, { start, end }), res).catch(() => res.destroy())
 }
 
+// Walk ancestors and descendants separately. A sibling must not grant a root.
+export async function previewSessionLineage(sessionId, links, readSession, nodeId) {
+  const localLinks = Object.entries(links).filter(([, link]) =>
+    [link.child_node_id, link.parent_node_id].every(node => !node || node === nodeId))
+  const visited = new Set()
+  const read = async id => {
+    if (!id || visited.has(id) || visited.size >= 256) return null
+    const row = { id, ...await readSession(id) }
+    if ([id, ...(row.aliases ?? [])].some(alias => visited.has(alias))) return null
+    for (const alias of [id, ...(row.aliases ?? [])]) visited.add(alias)
+    return row
+  }
+  const start = await read(sessionId)
+  if (!start) return { ancestry: [], related: [] }
+  const keys = row => new Set([row.id, ...(row.aliases ?? [])])
+  const ancestry = [start], descendants = [start]
+  for (let row = start; row;) {
+    const names = keys(row)
+    const link = localLinks.find(([child, link]) => names.has(child) || names.has(String(link.child_id ?? '')))?.[1]
+    row = await read(String(link?.parent ?? link?.parent_id ?? row.parent ?? '').replace(/^kode:runtime:gui:/, ''))
+    if (row) ancestry.push(row)
+  }
+  for (const row of descendants) {
+    const names = keys(row)
+    for (const [child, link] of localLinks) {
+      if (!names.has(link.parent) && !names.has(String(link.parent_id ?? ''))) continue
+      const descendant = await read(String(child).replace(/^kode:runtime:gui:/, ''))
+      if (descendant) descendants.push(descendant)
+    }
+  }
+  return { ancestry, related: [...ancestry, ...descendants.slice(1)] }
+}
+
 export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => []) {
   const routes = ['media', 'stat', 'list', 'download', 'archive'].map(action => ctx.webServer.register({
     kind: 'exact',
@@ -95,43 +128,48 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
       const query = new URL(req.url, 'http://localhost').searchParams
       const path = query.get('path')
       const sessionId = query.get('session_id')
-      const cwd = await sessionCwd(sessionId)
-      if (action === 'media' && path && !cwd && /^\d+$/.test(sessionId ?? '') && attachmentMime(path)) {
+      const native = typeof backend?.call === 'function' && /^\d+$/.test(sessionId ?? '')
+      const cwd = native ? null : await sessionCwd(sessionId)
+      if (action === 'media' && path && native && attachmentMime(path)) {
         try {
           return await pipeMedia(req, res, backend, `/api/v1/sessions/${sessionId}/media?${new URLSearchParams({ path })}`)
         } catch { return res.writeHead(502).end() }
       }
-      if (path && !cwd && /^\d+$/.test(sessionId ?? '') && (action === 'download' || action === 'archive')) {
+      if (path && native && (action === 'download' || action === 'archive')) {
         try {
           return await pipeMedia(req, res, backend, `/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`, true)
         } catch { return res.writeHead(502).end() }
       }
-      if (path && !cwd && /^\d+$/.test(sessionId ?? '') && (action === 'stat' || action === 'list')) {
+      if (path && native && (action === 'stat' || action === 'list')) {
         try {
           const value = await backend.call(`/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`)
           return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(req.method === 'HEAD' ? undefined : JSON.stringify(value))
         } catch { return res.writeHead(404).end() }
       }
+      if (path && native && action === 'media') return res.writeHead(415).end()
       if (!path || !cwd || !isAbsolute(cwd)) return res.writeHead(404).end()
       const workspace = await realpath(cwd).catch(() => null)
       if (!workspace) return res.writeHead(404).end()
+      const relative = !isAbsolute(path) && !/^~[\\/]/.test(path)
       const target = resolve(workspace, /^~[\\/]/.test(path) ? join(homedir(), path.slice(2)) : path)
       const uploads = await realpath(join(tmpdir(), ROOT_NAME)).catch(() => null)
-      const roots = [workspace, uploads]
-      // Session-relative reads need no catalog lookup. Check other roots only when needed.
-      const canonical = await realpath(target).catch(() => null)
-      const contains = root => root && canonical && (canonical === root || canonical.startsWith(root + (root.endsWith(sep) ? '' : sep)))
-      if (canonical && !roots.some(contains)) {
+      const roots = [workspace, uploads].filter(Boolean)
+      const contains = (root, candidate) => candidate === root || candidate.startsWith(root + (root.endsWith(sep) ? '' : sep))
+      let canonical = await realpath(target).catch(() => null)
+      if (canonical ? !roots.some(root => contains(root, canonical)) : relative) {
         const registered = await registeredRoots(sessionId, cwd).catch(() => [])
-        roots.push(...await Promise.all(registered.filter(isAbsolute).map(root => realpath(root).catch(() => null))))
+        roots.push(...(await Promise.all(registered.filter(isAbsolute).map(root => realpath(root).catch(() => null)))).filter(Boolean))
       }
-      if (canonical && !roots.some(contains)) return res.writeHead(403).end()
+      if (!canonical && relative) {
+        for (const root of new Set(roots)) {
+          canonical = await realpath(resolve(root, path)).catch(() => null)
+          if (canonical) break
+        }
+      }
+      if (!canonical) return res.writeHead(404).end()
+      if (!roots.some(root => contains(root, canonical))) return res.writeHead(403).end()
       if (action !== 'media') {
         try {
-          if (!canonical) return res.writeHead(404).end()
-          if (!roots.some(contains)) {
-            return res.writeHead(403).end()
-          }
           const info = await stat(canonical)
           if (!info.isDirectory() && !info.isFile()) return res.writeHead(404).end()
           if (action === 'archive') {
@@ -172,10 +210,10 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
           return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(req.method === 'HEAD' ? undefined : JSON.stringify(result))
         } catch { return res.writeHead(404).end() }
       }
-      const media = attachmentMime(target)
-      const mime = media ?? (/\.(?:html?|md|markdown|txt)$/i.test(target) ? 'text/plain; charset=utf-8' : null)
+      const media = attachmentMime(canonical)
+      const mime = media ?? (/\.(?:html?|md|markdown|txt)$/i.test(canonical) ? 'text/plain; charset=utf-8' : null)
       if (!mime) return res.writeHead(415).end()
-      return serve(req, res, target, mime, roots, media ? Infinity : 4 * 1024 * 1024)
+      return serve(req, res, canonical, mime, roots, media ? Infinity : 4 * 1024 * 1024)
     },
   }))
   return () => { for (const dispose of routes.reverse()) dispose() }

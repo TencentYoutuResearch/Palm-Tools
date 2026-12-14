@@ -601,6 +601,11 @@ pub fn effective_root_dir(settings: &integrations::Settings) -> PathBuf {
     home.join(".local").join("share").join("kode").join("worktrees")
 }
 
+pub(crate) fn preview_worktree_roots(hub: &Hub) -> [PathBuf; 2] {
+    let settings = integrations::settings(hub).unwrap_or_default();
+    [effective_root_dir(&settings), effective_root_dir(&Default::default())]
+}
+
 fn temp_roots() -> Vec<PathBuf> {
     let temp = std::env::temp_dir();
     vec![PathBuf::from("/tmp"), PathBuf::from("/private/tmp"), normal(&temp), temp]

@@ -374,14 +374,23 @@ fn extend_session_roots(
     if matched_bot {
         let catalog = hub.store.document("workspaces").unwrap_or_default();
         let value = &catalog["value"];
+        let managed = crate::messaging::worktrees::preview_worktree_roots(hub).into_iter()
+            .chain([roster.root(), bots::default_root()])
+            .map(|root| root.canonicalize().unwrap_or(root))
+            .collect::<Vec<_>>();
+        let home = dirs::home_dir().and_then(|home| home.canonicalize().ok());
         for key in value["global"]["workspaceIds"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
-            if let Some(path) = value["tables"]["workspaces"][key]["path"].as_str() {
-                roots.add(Path::new(path));
+            if let Some(path) = value["tables"]["workspaces"][key]["path"].as_str()
+                .and_then(|path| Path::new(path).canonicalize().ok())
+                .filter(|path| path.parent().is_some() && home.as_ref() != Some(path)
+                    && !managed.iter().any(|root| path.starts_with(root)))
+            {
+                roots.add(&path);
             }
         }
     }

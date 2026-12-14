@@ -95,6 +95,9 @@ const runtime = join(data, 'runtime')
 const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 // CI keeps pnpm (driven by `dsh plugin`) from waiting on interactive prompts.
 const env = { ...process.env, DSH_HOME: dshHome, CI: '1' }
+const noProxy = [...new Set([env.NO_PROXY, env.no_proxy, '127.0.0.1,localhost,::1,[::1]']
+  .flatMap(value => (value ?? '').split(',').map(entry => entry.trim()).filter(Boolean)))].join(',')
+env.NO_PROXY = env.no_proxy = noProxy
 // @kode/dsh only auto-joins the Kode workbench when it owns no private home.
 delete env.KODE_DSH_HOME
 delete env.KODE_BRIDGE_TOKEN

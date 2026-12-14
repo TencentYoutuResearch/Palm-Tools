@@ -169,6 +169,14 @@ impl Backends {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Respect both spellings used by proxy-aware tools and retain user exclusions.
+        let bypass = loopback_no_proxy(["NO_PROXY", "no_proxy"].map(|name| {
+            command.get_envs().find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+                .or_else(|| std::env::var_os(name))
+                .unwrap_or_default().to_string_lossy().into_owned()
+        }));
+        command.env("NO_PROXY", &bypass).env("no_proxy", &bypass);
         if let Some(bin_dir) = prepend_bin {
             if let Some(joined) = prepend_path_dir(&bin_dir) {
                 command.env("PATH", joined);
@@ -319,6 +327,16 @@ fn probe_node_version(program: &Path) -> Option<(u32, u32, u32)> {
         return None;
     }
     parse_node_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn loopback_no_proxy(values: [String; 2]) -> String {
+    let mut entries = Vec::new();
+    for value in values.iter().map(String::as_str).chain(["127.0.0.1,localhost,::1,[::1]"]) {
+        for entry in value.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+            if !entries.contains(&entry) { entries.push(entry); }
+        }
+    }
+    entries.join(",")
 }
 
 fn prepend_path_dir(dir: &Path) -> Option<std::ffi::OsString> {
@@ -795,6 +813,14 @@ fn with_tail(error: String, log: &Mutex<VecDeque<String>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_proxy_exclusions_keep_both_spellings_and_add_loopback() {
+        assert_eq!(
+            loopback_no_proxy(["example.com,localhost".into(), "internal, example.com".into()]),
+            "example.com,localhost,internal,127.0.0.1,::1,[::1]"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

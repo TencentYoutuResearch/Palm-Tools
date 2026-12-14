@@ -1,4 +1,4 @@
-import { WebContentsView, shell } from 'electron'
+import { WebContentsView, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -47,8 +47,16 @@ export class Views {
       const contribution = resolved.contribution
       const platform = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
       const config = { platform, localDsh: extension === 'kode.new-ui' && view === 'dsh', drag: contribution.drag_region, attributes: { ...contribution.html_attributes?.['*'], ...contribution.html_attributes?.[platform] } }
+      // Extension entry points and all carrier requests use loopback origins.
+      // A system proxy or PAC must never intercept this dedicated partition.
+      const extensionSession = session.fromPartition('persist:kode-extensions')
+      await (this.extensionProxy ??= extensionSession.setProxy({ mode: 'direct' }).catch(error => {
+        this.extensionProxy = undefined
+        throw error
+      }))
+      if (this.pending.get(id) !== generation) return
       const native = new WebContentsView({
-        webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'persist:kode-extensions', additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
+        webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
       })
       current = { extension, name: view, view: native, origin: url.origin, url: resolved.url, visible: true, parent }
       this.items.set(id, current)

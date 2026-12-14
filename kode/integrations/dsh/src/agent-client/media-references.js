@@ -155,7 +155,7 @@
           const file = { host, node: device, sessionId, path: value === rootName ? cwd : registeredMediaPath(authoredPath, workspaces) ?? (/^~[\\/]/.test(authoredPath) ? authoredPath : resolveFilePath?.(authoredPath) ?? workspaceReferencePath(cwd, authoredPath)) }
           const paths = [file.path]
           if (restricted && !/^(?:[~/]|[A-Za-z]:)/.test(authoredPath) && !registeredMediaPath(authoredPath, workspaces)) {
-            paths.push(...workspaces.map(row => workspaceReferencePath(row.path, authoredPath)))
+            paths.push(...workspaces.map(row => workspaceReferencePath(row.path, authoredPath)), authoredPath)
           }
           for (const path of new Set(paths)) {
             const info = await probeMediaReference({ ...file, path })
@@ -256,12 +256,17 @@
       : undefined, [isTail, turn, finalNode, openFile, fileMentions])
     const probed = useMediaReferences({ texts, host, sessionId, cwd, resolveFilePath, produced,
       streaming: node.data.status !== 'settled' || turn?.status !== 'closed' })
+    const previewFile = path => {
+      const normalized = normalizeMediaReference(path)
+      const file = probed?.get(normalized) ?? [...(probed?.values() ?? [])].find(row => row.path === normalized)
+      return file && { ...file, host, sessionId }
+    }
     const trigger = file => remoteMediaTrigger(file, () => openConversationPreview(file))
     const mentions = (owner, triggers) => {
       const existingMentions = isTail ? fileMentions?.(owner, triggers) : undefined
       return { resolve(value) {
         const existing = existingMentions?.resolve(value)
-        const file = probed?.get(normalizeMediaReference(value))
+        const file = previewFile(value)
         if (existing && !file && !probed?.restricted) {
           const contextMenuProps = existing.contextMenuProps
           const fallback = contextMenuProps?.onContextMenu ? contextMenuProps : {
@@ -292,12 +297,12 @@
     return h(MarkdownDelegateProvider, {
       ...delegate,
       openFile: (path, options) => {
-        const file = probed?.get(normalizeMediaReference(path))
+        const file = previewFile(path)
         if (file) return openConversationPreview(file)
         return (delegate.openFile ?? openFile)?.(path, options)
       },
       getTriggerProps: target => {
-        const file = target.path && probed?.get(normalizeMediaReference(target.path))
+        const file = target.path && previewFile(target.path)
         if (file) return trigger(file)
         const existing = delegate.getTriggerProps?.(target)
         if (existing) return existing
@@ -409,14 +414,33 @@
   async function readWorkspaceText(file, signal, limit = 4 * 1024 * 1024) {
     const response = await fetchHost(workspaceFileUrl(file, 'download'), { signal }, file.host)
     const header = response.headers.get('content-length')
-    const length = Number(header)
-    if (!response.ok || header == null || !Number.isSafeInteger(length) || length < 0 || length > limit) {
-      await response.body?.cancel()
-      throw new Error(kodeT('无法加载此文件，请检查文件路径和格式。'))
+    const unavailable = () => new Error(kodeT('无法加载此文件，请检查文件路径和格式。'))
+    if (!response.ok || (/^\d+$/.test(header ?? '') && Number(header) > limit)) {
+      await response.body?.cancel().catch(() => {})
+      throw unavailable()
     }
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(await response.arrayBuffer())
-    if (text.includes('\0')) throw new Error(kodeT('无法加载此文件，请检查文件路径和格式。'))
-    return text
+    const reader = response.body?.getReader()
+    if (!reader) return ''
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    let text = '', bytes = 0
+    try {
+      for (;;) {
+        signal?.throwIfAborted()
+        const { value, done } = await reader.read()
+        if (done) break
+        bytes += value.byteLength
+        if (bytes > limit) throw unavailable()
+        text += decoder.decode(value, { stream: true })
+      }
+      text += decoder.decode()
+      if (text.includes('\0')) throw unavailable()
+      return text
+    } catch (error) {
+      await reader.cancel().catch(() => {})
+      throw error
+    } finally {
+      reader.releaseLock()
+    }
   }
 
   function mediaMention(file) {

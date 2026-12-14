@@ -1,3 +1,4 @@
+import { botWorkspaceCandidates } from './bots-api.js'
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
 import { startupTrace } from './startup-trace.js'
 import { armStartupPriority } from './startup-priority.js'
@@ -42,7 +43,7 @@ import { linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
-import { registerAttachmentPreviewApi, registerWorkspacePreviewApi } from './attachment-preview-api.js'
+import { previewSessionLineage, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from './attachment-preview-api.js'
 import { registerBotDispatchApi } from './bot-dispatch-api.js'
 import { announceDesktopHost } from './desktop-host.mjs'
 
@@ -161,37 +162,43 @@ export async function apply(ctx, config = {}) {
     const previewRuntimeSession = id => /^\d+$/.test(id)
       ? admin.call('/api/v1/sessions/' + id).catch(() => null)
       : null
-    webCtx.effect(() => registerWorkspacePreviewApi(webCtx, async id => {
-      if (!id) return null
-      return ctx.sessions?.get?.(id)?.header?.cwd
-        ?? ctx.get?.('agents')?.get?.(id)?.session?.header?.cwd
-        ?? (await readNativeSessionSummary(ctx, id).catch(() => null))?.cwd
-        ?? (await previewRuntimeSession(id))?.cwd
-    }, admin, async (sessionId, cwd) => {
-      const links = (await admin.call(PREFIX + 'workbench/documents/session-tree')).value?.links ?? {}
-      const seen = new Set()
-      let id = sessionId
-      while (id && !seen.has(id)) {
-        seen.add(id)
-        const session = ctx.sessions?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
-        const row = session ? null : await readNativeSessionSummary(ctx, id).catch(() => null)
-        const runtime = session || row ? null : await previewRuntimeSession(id)
-        const aliases = [
-          ctx.get?.('kodeAgents')?.bindings?.get?.(id)?.threadId,
-          row?.nativeThreadId, runtime?.session_uuid, runtime?.runtime_session_id, runtime?.native_thread_id,
-          /^\d+$/.test(id) ? 'kode:runtime:gui:' + id : null,
-        ]
-        const link = links[id] ?? aliases.filter(Boolean).map(key => links[key]).find(Boolean)
-          ?? Object.values(links).find(link => String(link.child_id ?? '') === id)
-        const directory = session?.header?.cwd ?? row?.cwd ?? runtime?.cwd ?? (id === sessionId ? cwd : null)
-        const { bot } = await ownerOf(admin, id, directory, undefined, aliases)
-        if (bot) return [bot.default_cwd, ...(bot.workspaces ?? [])].filter(Boolean)
-        id = String(session?.header?.parentSession ?? row?.parentSessionId ?? link?.parent ?? runtime?.parent_session_id ?? '')
+    const previewSession = async id => {
+      if (!id) return {}
+      const session = ctx.sessions?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
+      const row = session ? null : await readNativeSessionSummary(ctx, id).catch(() => null)
+      const runtime = session || row ? null : await previewRuntimeSession(id)
+      return {
+        cwd: session?.header?.cwd ?? row?.cwd ?? runtime?.cwd,
+        parent: session?.header?.parentSession ?? row?.parentSessionId ?? runtime?.parent_session_id,
+        aliases: [ctx.get?.('kodeAgents')?.bindings?.get?.(id)?.threadId, row?.nativeThreadId,
+          runtime?.session_uuid, runtime?.runtime_session_id, runtime?.native_thread_id,
+          /^\d+$/.test(id) ? 'kode:runtime:gui:' + id : null].filter(Boolean),
       }
-      const local = ctx.get?.('workspaceRegistry')?.list?.().map(workspace => workspace.path) ?? []
-      const hosts = await ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.().catch(() => [])
-      return [...new Set([...local, ...(hosts?.find(host => host.kind === 'local')?.workspaces.map(workspace => workspace.path) ?? [])])]
-    }), 'kode.workspace-preview-api')
+    }
+    webCtx.effect(() => registerWorkspacePreviewApi(webCtx,
+      async id => (await previewSession(id)).cwd, admin, async (sessionId, cwd) => {
+        const local = ctx.get?.('workspaceRegistry')?.list?.() ?? []
+        const [catalog, settings, tree] = await Promise.all([
+          admin.call(PREFIX + 'workbench/workspaces').catch(() => null),
+          admin.call(PREFIX + 'integrations').catch(() => null),
+          admin.call(PREFIX + 'workbench/documents/session-tree').catch(() => null),
+        ])
+        const links = tree?.value?.links ?? {}
+        const { related, ancestry } = await previewSessionLineage(sessionId, links, previewSession,
+          catalog?.node_id ?? ctx.get?.('kodeBackend')?.nodeId)
+        const roots = related.map(row => row.cwd).filter(Boolean)
+        let roster = {}
+        for (const row of ancestry) {
+          const owner = await ownerOf(admin, row.id, row.cwd ?? (row.id === sessionId ? cwd : null), undefined, row.aliases)
+          roster = owner.roster
+          if (owner.bot) {
+            roots.push(...[owner.bot.default_cwd, ...(owner.bot.workspaces ?? [])].filter(Boolean))
+            break
+          }
+        }
+        const registered = botWorkspaceCandidates(roster, [...local, ...(catalog?.workspaces ?? [])], settings?.worktree_root_dir)
+        return [...new Set([...roots, ...registered.map(row => row.path)])]
+      }), 'kode.workspace-preview-api')
     const { registerNodesApi } = await import('./nodes-api.js')
     webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
