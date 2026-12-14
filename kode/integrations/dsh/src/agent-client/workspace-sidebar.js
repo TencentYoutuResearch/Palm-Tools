@@ -599,7 +599,14 @@
             if (live) {
               if (listed) ids.add(row.id)
               // A newly retained live row may arrive before its history metadata.
-              byId[row.id] = { ...live, blank: listed ? false : live.blank, displayTitle: live.displayTitle || row.title, ...(row.agent ? { agent: row.agent } : {}) }
+              const realRowTitle = row.title && row.title !== '未命名会话' ? row.title : undefined
+              byId[row.id] = {
+                ...live,
+                blank: listed ? false : live.blank,
+                ...(!live.title && realRowTitle ? { title: realRowTitle } : {}),
+                displayTitle: live.displayTitle || row.title,
+                ...(row.agent ? { agent: row.agent } : {}),
+              }
             } else if (listed) {
               // The saved alias can be retired before the live session feed
               // publishes its replacement, including during a history reload.

@@ -1258,11 +1258,20 @@ test('a local native session stays grouped as the saved row is replaced and the 
   const retained = render()
   assert.deepEqual(Array.from(retained.useSessions(state => state.ids)), [imported.id])
   assert.equal(retained.useSessions(state => state.byId[imported.id].blank), false)
+  assert.equal(retained.useSessions(state => state.byId[imported.id].title), saved.title, 'cold-start merge backfills session.title for native sidebar rendering')
   assert.equal(retained.useSessions(state => state.byId[imported.id].displayTitle), saved.title)
 
-  live = { ids: [imported.id], byId: { [imported.id]: { id: imported.id, displayTitle: 'Live title', retainedBy: { mainView: 1 } } } }
+  // Placeholder title '未命名会话' from hostDirectory must never pollute live.title when live.title is absent.
+  host.sessions = [{ ...imported, title: '未命名会话' }]
+  const placeholder = render()
+  assert.equal(placeholder.useSessions(state => state.byId[imported.id].title), undefined, 'placeholder 未命名会话 does not pollute session.title')
+
+  // An existing live.title is always preserved over hostDirectory's row.title.
+  host.sessions = [imported]
+  live = { ids: [imported.id], byId: { [imported.id]: { id: imported.id, title: 'Live real title', displayTitle: 'Live title', retainedBy: { mainView: 1 } } } }
   const after = render()
   assert.deepEqual(Array.from(after.useSessions(state => state.ids)), [imported.id])
+  assert.equal(after.useSessions(state => state.byId[imported.id].title), 'Live real title')
   assert.equal(after.useSessions(state => state.byId[imported.id].displayTitle), 'Live title')
   assert.equal(after.useSessions(state => state.byId[imported.id].retainedBy.mainView), 1)
 })
