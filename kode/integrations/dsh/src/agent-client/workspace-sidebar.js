@@ -321,24 +321,29 @@
     }
     return states
   }
-  function workspaceStatusSummary(sessionIds, statuses, foldedChildParents) {
-    const summary = { delegating: 0, ongoing: 0, done: 0, awaiting: 0 }
-    const isMap = typeof foldedChildParents?.get === 'function'
-    const members = isMap ? new Set(sessionIds) : null
+  function collectChildSessionIds(rows, links, foldedChildParents) {
+    const childIds = new Set()
+    for (const [id, row] of Object.entries(rows ?? {})) {
+      if (row?.origin === 'subagent' || (row?.parent_session_id && row.parent_session_id !== id)) childIds.add(id)
+    }
+    for (const link of links ?? []) {
+      const { parent, child } = link ?? {}
+      if (!parent || !child || parent === child || link?.archived) continue
+      childIds.add(child)
+    }
+    if (foldedChildParents) {
+      const entries = typeof foldedChildParents.keys === 'function' ? foldedChildParents.keys() : foldedChildParents
+      for (const child of entries) if (child) childIds.add(child)
+    }
+    return childIds
+  }
+  function workspaceStatusSummary(sessionIds, statuses, excludedSessionIds) {
+    const summary = { ongoing: 0, done: 0, awaiting: 0 }
+    const excluded = excludedSessionIds && typeof excludedSessionIds.has !== 'function' ? new Set(excludedSessionIds) : excludedSessionIds
     for (const id of sessionIds) {
+      if (excluded?.has(id)) continue
       const state = statuses.get(id)
-      if (!state) continue
-      // Same-workspace folded children have their ongoing activity represented by their
-      // visible parent's delegating (or active) state; awaiting always bubbles up.
-      if (state === 'ongoing' && foldedChildParents) {
-        if (isMap) {
-          const parentId = foldedChildParents.get(id)
-          if (parentId && members.has(parentId) && statuses.has(parentId)) continue
-        } else if (foldedChildParents.has?.(id)) {
-          continue
-        }
-      }
-      if (state === 'delegating' || state === 'ongoing' || state === 'done' || state === 'awaiting') summary[state]++
+      if (state === 'ongoing' || state === 'done' || state === 'awaiting') summary[state]++
     }
     return summary
   }
@@ -487,11 +492,12 @@
     const archived = new Set(archivedSessionIds)
     const trackedRows = Object.fromEntries(Object.entries(rows).filter(([id, row]) => !archived.has(id) && !row.blank && row.origin !== 'subagent'))
     const sessionStates = sessionStateMap(trackedRows, statuses, delegatingParentIds(rows, statuses, links))
+    const workspaceSessionStates = sessionStateMap(trackedRows, statuses)
     const foldedParents = foldedChildParents ?? resolveFoldedChildParents(links, new Set(Object.keys(trackedRows)))
-    const foldedKey = typeof foldedParents?.get === 'function'
-      ? [...foldedParents].map(([child, parent]) => `${child}>${parent}`).sort().join('|')
-      : [...(foldedParents ?? [])].sort().join('|')
+    const childSessionIds = collectChildSessionIds(rows, links, foldedParents)
+    const childKey = [...childSessionIds].sort().join('|')
     const statusKey = JSON.stringify([...sessionStates].sort())
+    const workspaceStatusKey = JSON.stringify([...workspaceSessionStates].sort())
     useEffect(() => {
       const scope = root.current
       if (!scope || typeof MutationObserver === 'undefined') return
@@ -512,15 +518,15 @@
         const nextWorkspaces = []
         for (const row of scope.querySelectorAll('[data-row-key^="workspace:"]')) {
           const id = row.getAttribute('data-row-key').slice(10), workspace = workspaces.find(item => item.workspaceId === id), seat = row.firstElementChild
-          const sessionIds = id ? workspace?.sessionIds : [...sessionStates.keys()].filter(sessionId => !workspaces.some(item => item.sessionIds.includes(sessionId)))
+          const sessionIds = id ? workspace?.sessionIds : [...workspaceSessionStates.keys()].filter(sessionId => !workspaces.some(item => item.sessionIds.includes(sessionId)))
           if (!sessionIds || !seat) continue
-          const summary = workspaceStatusSummary(sessionIds, sessionStates, foldedParents)
-          if (summary.delegating + summary.ongoing + summary.done + summary.awaiting) nextWorkspaces.push({ id, seat, ...summary })
+          const summary = workspaceStatusSummary(sessionIds, workspaceSessionStates, childSessionIds)
+          if (summary.ongoing + summary.done + summary.awaiting) nextWorkspaces.push({ id, seat, ...summary })
         }
         for (const seat of decoratedWorkspaces) if (!nextWorkspaces.some(item => item.seat === seat)) seat.removeAttribute('data-kode-workspace-status')
         decoratedWorkspaces = nextWorkspaces.map(item => item.seat)
         for (const seat of decoratedWorkspaces) seat.setAttribute('data-kode-workspace-status', '')
-        setWorkspaceTargets(previous => previous.length === nextWorkspaces.length && previous.every((item, index) => item.seat === nextWorkspaces[index].seat && item.delegating === nextWorkspaces[index].delegating && item.ongoing === nextWorkspaces[index].ongoing && item.done === nextWorkspaces[index].done && item.awaiting === nextWorkspaces[index].awaiting) ? previous : nextWorkspaces)
+        setWorkspaceTargets(previous => previous.length === nextWorkspaces.length && previous.every((item, index) => item.seat === nextWorkspaces[index].seat && item.ongoing === nextWorkspaces[index].ongoing && item.done === nextWorkspaces[index].done && item.awaiting === nextWorkspaces[index].awaiting) ? previous : nextWorkspaces)
       }
       const observer = new MutationObserver(records => {
         if (records.every(record => record.target.closest?.('.kode-status-avatar-overlay,.kode-workspace-status'))) return
@@ -528,7 +534,7 @@
       })
       observer.observe(scope, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-row-key'] }); scan()
       return () => { disposed = true; observer.disconnect(); if (frame !== undefined) cancelAnimationFrame(frame); for (const seat of decorated) seat.removeAttribute('data-kode-status-avatar'); for (const seat of decoratedWorkspaces) seat.removeAttribute('data-kode-workspace-status') }
-    }, [root, profileKey, workspaceKey, statusKey, foldedKey])
+    }, [root, profileKey, workspaceKey, statusKey, workspaceStatusKey, childKey])
     return h(React.Fragment, null,
       ...targets.filter(item => rows[item.id]?.agent).map((item, index) => createPortal(
         h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : item.state === 'delegating' ? 'delegating' : 'done' }))), item.seat, `${item.id}:${index}`)),
@@ -537,9 +543,8 @@
           item.awaiting ? kodeT('{n} 个会话等待审核', { n: item.awaiting }) : '',
           item.done ? kodeT('{n} 个会话已完成', { n: item.done }) : '',
           item.ongoing ? kodeT('{n} 个会话进行中', { n: item.ongoing }) : '',
-          item.delegating ? kodeT('{n} 个会话委派中', { n: item.delegating }) : '',
         ].filter(Boolean).join(' · ')
-        return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.delegating ? 'delegating' : undefined, item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
+        return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
       }))
   }
   // Alpha.3 publishes a new session list when a command catalog (or another
