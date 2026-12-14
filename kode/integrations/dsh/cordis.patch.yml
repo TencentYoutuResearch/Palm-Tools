@@ -32,6 +32,12 @@
       name: '@kode/dsh/dsh-conversation'
 - id: workspace
   disabled: true
+# Bound exact-session replay retention in both Desktop and the Kode Host.
+- id: session-query-sqlite
+  config:
+    path: ':memory:'
+    openAt: never
+    preparedSessionCacheSize: 1
 - id: storage-domain
   config:
     backend: json

@@ -34,21 +34,48 @@ test('service recovery navigation selects the failing Host without switching the
   nodes(scope.ServiceRecoveryLink({ host: 'worker', slots })).find(node => node.type === 'button').props.onClick()
   assert.deepEqual(opened, ['agent-presets'])
   const page = scope.KodeSettings({ slots })
-  const service = nodes(page).find(node => node.type === scope.SshSettings)
-  assert.equal(service.props.host, 'worker')
-  assert.equal(nodes(scope.SshSettings(service.props)).find(node => node.type === scope.HostServiceStatus).props.host, 'worker')
-  for (const [section, type, expectedHost] of [['agents', 'agents', undefined], ['integrations', scope.IntegrationSettingsBody, 'local'], ['mobile', scope.MobileSettingsBody, 'local']]) {
+  const hostStatus = nodes(page).find(node => node.type === scope.HostServiceStatus)
+  const power = nodes(page).find(node => node.type === 'power')
+  const ssh = nodes(page).find(node => node.type === scope.SshSettings)
+  assert.equal(hostStatus.props.host, 'worker')
+  assert.equal(hostStatus.props.bare, true)
+  assert.equal(power.props.host, 'worker')
+  assert.equal(power.props.bare, true)
+  assert.equal(ssh.props.host, 'worker')
+  for (const [section, type, expectedHost] of [
+    ['agents', 'agents', undefined],
+    ['interface', 'agents', undefined],
+    ['integrations', scope.IntegrationSettingsBody, 'local'],
+    ['delegation', 'delegation', undefined],
+    ['worktrees', scope.WorktreeSettings, 'local'],
+    ['mobile', scope.MobileSettingsBody, 'local'],
+    ['behavior', scope.SessionBehaviorSettings, 'local'],
+    ['notifications', 'notifications', undefined],
+    ['personalization', 'personalization', undefined],
+    ['appearance', 'personalization', undefined],
+  ]) {
     scope.requestedServiceHost = 'worker'; scope.requestedSettingsSection = section
     const scoped = scope.KodeSettings({ slots })
     const body = nodes(scoped).find(node => node.type === type)
+    assert.ok(body, `${section} mounts ${String(type)}`)
     assert.equal(body.props.host ?? body.props.settingsHost, expectedHost)
     const hostSelector = nodes(scoped).filter(node => node.type === 'select' && node.props.label === '配置主机')
     assert.equal(hostSelector.length, 0, 'configuration has no Host selector')
-    if (section === 'agents') assert.equal(body.props.executionHosts[1].id, 'worker', 'SSH hosts are available for CLI checks')
-    assert.equal(nodes(scoped).filter(node => node.type === 'section').length, 1, 'only the active settings panel mounts')
+    if (section === 'agents' || section === 'interface') assert.equal(body.props.executionHosts[1].id, 'worker', 'SSH hosts are available for CLI checks')
+    assert.equal(nodes(scoped).filter(node => node.type === 'section' && String(node.props?.id ?? '').startsWith('kode-settings-')).length, 1, 'only the active settings panel mounts')
     const content = typeof body.type === 'function' ? nodes(body.type(body.props)) : nodes(scoped)
-    const groupHeading = { integrations: '内置能力', mobile: '手机配对' }[section]
+    const groupHeading = { integrations: '会话协作与记忆', mobile: '手机配对' }[section]
     if (groupHeading) assert.ok(content.some(node => node.type === 'SettingsTitle' && node.children.includes(groupHeading)))
+  }
+  // Verify resolveSettingsSection backward-compatible mapping table
+  for (const [input, expected] of [
+    [undefined, 'account'], ['account', 'account'], ['devices', 'account'], ['mobile', 'account'], ['ssh', 'account'],
+    ['agents', 'agents'], ['interface', 'agents'],
+    ['collab', 'collab'], ['delegation', 'collab'], ['integrations', 'collab'], ['worktrees', 'collab'],
+    ['sessions', 'sessions'], ['behavior', 'sessions'], ['notifications', 'sessions'],
+    ['personalization', 'personalization'], ['appearance', 'personalization'],
+  ]) {
+    assert.equal(scope.resolveSettingsSection(input), expected, `resolveSettingsSection(${String(input)}) -> ${expected}`)
   }
   assert.equal(scope.transport.current, 'local')
   assert.equal(scope.requestedServiceHost, undefined, 'consume the navigation target once')

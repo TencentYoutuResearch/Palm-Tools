@@ -252,6 +252,13 @@ ${mark}:focus-visible:after{content:"";position:absolute;inset:1px 0;border:1px 
 @media (prefers-reduced-motion:reduce){.eGxaPq_frame,.eGxaPq_scroller,${mark}:before,.eGxaPq_markBusy:before,.eGxaPq_preview{scroll-behavior:auto;transition:none;animation:none}}`.trim().replace(/\n/g, '')
   source = source.slice(0, start) + 'const css$17 = ' + JSON.stringify(turnRailCss) + source.slice(end + 1)
 }
+// Wide Markdown tables stay inside the transcript column. The upstream rule
+// broke them out on both sides, so a ≥4-column table neither filled the body
+// column nor scrolled within it.
+replace('.hWmORq_body .md-table-wide{--dsh-table-spare:max(0px, calc((100cqw - var(--dsh-chat-content-width)) / 2));--dsh-table-lead:calc(var(--dsh-table-spare) + min(var(--dsh-chat-content-width), 100cqw) - 100%);box-sizing:border-box;width:calc(100% + var(--dsh-table-lead) + var(--dsh-table-spare));max-width:none;margin-left:calc(-1 * var(--dsh-table-lead));padding-left:var(--dsh-table-lead)}',
+  '.hWmORq_body .md-table-wide{box-sizing:border-box;width:100%;max-width:100%;overflow-x:auto}')
+replace('.hWmORq_body .md-table-wide>table{z-index:1;position:relative}',
+  '.hWmORq_body .md-table-wide>table{z-index:1;position:relative;min-width:100%}')
 // Keep adapter styles independent of the upstream plugin's style lifecycle.
 source = source.replace(/(const tagId(?:\$\d+)? = "|tag\.dataset\.plugin = ")@deepseek-ai\/dsh-client-ui-chat(?=[/"])/g, '$1@kode/dsh-chat')
 const layoutStyle = /(?<=const css\$16 = )"[^\n]+(?=;\n)/.exec(source)
@@ -260,6 +267,10 @@ const layoutStyles = JSON.parse(layoutStyle[0])
   .replace('padding:16px calc(var(--dsh-composer-side-clearance) + 16px)', 'padding:12px calc(var(--dsh-composer-side-clearance,16px) + 16px)')
   .replace('max-width:var(--dsh-chat-content-width);', 'max-width:var(--dsh-chat-content-width,880px);')
   .replaceAll('--dsh-chat-flow-gap:16px', '--dsh-chat-flow-gap:10px')
+  // No transcript child may open a horizontal scrollbar on the transcript itself.
+  .replace('overflow-y:auto;container-type:inline-size}', 'overflow-y:auto;overflow-x:clip;container-type:inline-size}')
+  .replace('[data-conversation-scroll] .EvIC1a_scroll{flex:none;min-height:auto;overflow:visible}',
+    '[data-conversation-scroll] .EvIC1a_scroll{flex:none;min-height:auto;overflow:visible;overflow-x:clip}')
 const layoutOverrides = `
 [data-message-attachments] img {
   max-inline-size: 100%;

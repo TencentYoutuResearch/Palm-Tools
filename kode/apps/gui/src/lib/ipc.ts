@@ -73,13 +73,17 @@ export interface BotRecord {
   permission_ceiling?: string
   default_cwd?: string | null
   main_session?: BotMainSession | null
+  /** Sidebar pin state; `pinned_at` orders the pinned bots (newest first). */
+  pinned?: boolean
+  pinned_at?: number | null
+  /** Unread partner notifications, as an absolute count from the backend. */
+  notification_unread?: number
   created_at?: number
   updated_at?: number
 }
 
 export interface BotRoster {
   bots: BotRecord[]
-  default_bot?: string | null
   root?: string | null
   adopted?: Record<string, string>
   homes?: Record<string, string>
@@ -88,6 +92,20 @@ export interface BotRoster {
   effective_prompts?: Record<string, string>
   main_aliases?: Record<string, string[]>
   adopted_aliases?: Record<string, string>
+}
+
+/// `kode-bridge`'s `bots::Change`; unknown fields are rejected there.
+export type BotChange =
+  | { action: 'prepare_home'; id: string }
+  | { action: 'set_main_session'; id: string; session: BotMainSession | null }
+  | { action: 'set_pinned'; id: string; pinned: boolean }
+  | { action: 'mark_notifications_read'; id: string }
+
+/// `bot_notifications::ClickRoute` — a native notification click to route.
+export interface BotNotificationClick {
+  bot: string
+  session_id: string | null
+  notification_id: string
 }
 
 export interface AvatarLibrary {
@@ -237,9 +255,15 @@ export interface QuotaWindow { id: string; label: string; group?: string | null;
 export interface QuotaCredits { unlimited: boolean; balance?: string | null; used?: number | null; limit?: number | null }
 export interface BackendQuota { backend: string; source: string; plan?: string | null; status: string; method: string; windows: QuotaWindow[]; credits?: QuotaCredits | null; message?: string | null; updated_at_ms: number }
 export interface BackendQuotaSnapshot { fetched_at_ms: number; backends: BackendQuota[] }
+export interface ModelUsageDevice {
+  id: string
+  name: string
+}
+
 export interface ModelUsageSnapshot {
   period: ModelUsagePeriod
   scanned_files: number
+  devices?: ModelUsageDevice[]
   rows: ModelUsageRow[]
   totals: ModelUsageTotals
   daily: ModelUsageDay[]
@@ -250,6 +274,7 @@ export interface ModelUsageSnapshot {
 
 export const modelUsageIpc = {
   quota: (force = false) => invoke<BackendQuotaSnapshot>("model_quota_snapshot", { force }),
+  agentAvatars: () => invoke<Record<string, string>>('model_usage_agent_avatars'),
   snapshot: (period: ModelUsagePeriod, sinceMs?: number, untilMs?: number) =>
     invoke<ModelUsageSnapshot>('model_usage_snapshot', { period, sinceMs, untilMs }),
 }
@@ -259,16 +284,33 @@ export interface ModelMonitorLayout {
   notchWidth: number
   notchHeight: number
   menuBarHeight: number
+  cameraCenter: number
+  wingWidth: number
+}
+
+export interface ModelMonitorPreferences {
+  tokenIsland: boolean
+  tokenPeriod: 'today' | 'month' | 'all' | 'follow'
 }
 
 export const modelMonitorIpc = {
   setHitSize: (width: number, height: number) =>
     invoke<void>('model_monitor_set_hit_size', { width, height }),
+  setMetrics: (collapsedWidth: number, wingWidth: number) =>
+    invoke<ModelMonitorLayout>('model_monitor_set_metrics', { collapsedWidth, wingWidth }),
   setExpanded: (expanded: boolean) =>
-    invoke<void>('model_monitor_set_expanded', { expanded }),
+    invoke<ModelMonitorLayout>('model_monitor_set_expanded', { expanded }),
   fitHeight: (height: number) =>
     invoke<void>('model_monitor_fit_height', { height }),
   reposition: () => invoke<ModelMonitorLayout>('model_monitor_reposition'),
+  getPreferences: () => invoke<ModelMonitorPreferences>('model_monitor_get_preferences'),
+  setPreferences: (patch: Partial<ModelMonitorPreferences>) =>
+    invoke<ModelMonitorPreferences>('model_monitor_set_preferences', {
+      tokenIsland: patch.tokenIsland,
+      tokenPeriod: patch.tokenPeriod,
+    }),
+  onPreferencesChanged: (handler: (prefs: ModelMonitorPreferences) => void) =>
+    listen<ModelMonitorPreferences>('model-monitor-preferences-changed', (event) => handler(event.payload)),
   onLayoutChanged: (cb: (layout: ModelMonitorLayout) => void) =>
     getCurrentWebviewWindow().listen<ModelMonitorLayout>(
       'model-monitor-layout-changed',
@@ -333,7 +375,12 @@ export const ipc = {
   listAllBackends: () => invoke<BackendListItem[]>('list_all_backends'),
   listAvatarLibrary: () => invoke<AvatarLibrary>('list_avatar_library'),
   listBots: () => invoke<BotRoster>('list_bots'),
-  mutateBots: (change: Record<string, unknown>) => invoke<BotRoster>('mutate_bots', { change }),
+  mutateBots: (change: BotChange) => invoke<BotRoster>('mutate_bots', { change }),
+  /** Clicks queued by the native notification centre, including ones from before this webview loaded. */
+  takeBotNotificationClicks: () => invoke<BotNotificationClick[]>('take_bot_notification_clicks'),
+  /** Wake-up only: the payload's `session_id` may be stale, so drain the queue instead of routing it. */
+  onBotNotificationClicked: (cb: (click: BotNotificationClick) => void) =>
+    listen<BotNotificationClick>('bot-notification-clicked', (e) => cb(e.payload)),
   getAvatarGenerationPrompt: (locale?: 'en' | 'zh-CN') =>
     invoke<AvatarGenerationPrompt>('get_avatar_generation_prompt', { locale: locale ?? null }),
   spawnSession: (
@@ -1769,7 +1816,9 @@ export type ExtensionRect = { x: number; y: number; width: number; height: numbe
 export type ExtensionProgress = { id: string; message: string; step: number | null; total: number | null; percent?: number | null }
 export type ExtensionUiMessage =
   | { type: 'badge'; extension: string; panel: string; count: number }
-  | { type: 'notify'; extension: string; bot_id?: string; bot_name?: string; bot_agent_type?: string | null; avatar?: string | null; session_id?: number | null; desktop_only?: boolean; title: string; body: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }
+  | { type: 'notify'; extension: string; bot_id?: string; bot_name?: string; bot_agent_type?: string | null; avatar?: string | null; session_id?: string | number | null; notification_id?: string; desktop_only?: boolean; title: string; body: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }
+  | { type: 'bot-notifications-updated'; extension: 'kode'; bot: string; notification_unread: number }
+  | { type: 'bot-notifications-snapshot'; extension: 'kode'; unread_by_bot: Record<string, number> }
 export type ExtensionViewAction = { extension: string; view: string; action: string; params: Record<string, unknown> }
 export const extensionIpc = {
   list: () => invoke<ExtensionInfo[]>('extension_list'),

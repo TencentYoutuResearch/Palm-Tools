@@ -15,7 +15,7 @@ const runtime = {
 function coldHarness() {
   let handler, release
   const gate = new Promise(resolve => { release = resolve })
-  const roster = { default_bot: 'b1', bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'main' } }] }
+  const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'main' } }] }
   const backend = { call: async path => {
     if (path === '/api/v1/messaging/workbench/bots') return roster
     await gate
@@ -32,7 +32,8 @@ function coldHarness() {
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: { register: route => { handler = route.handler; return () => {} } },
   }
-  registerBotsApi(ctx, backend)
+  // Keep the roster timing assertion independent of GitHub authentication.
+  registerBotsApi(ctx, backend, { execFile: async () => ({ stdout: '', stderr: '' }) })
   const get = async () => {
     const req = { method: 'GET', url: '/api/kode/bots', headers: {} }
     const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }

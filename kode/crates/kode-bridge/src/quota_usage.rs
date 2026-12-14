@@ -1,4 +1,6 @@
 //! Read-only subscription quota probes. Never expose raw provider responses.
+use crate::cursor_auth;
+use kode_core::config::Config;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -56,7 +58,7 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 fn reset(v: &Value) -> Option<i64> {
-    if let Some(n) = v.as_i64() {
+    if let Some(n) = v.as_i64().or_else(|| v.as_str()?.parse::<i64>().ok()) {
         return Some(if n < 100_000_000_000 {
             n.saturating_mul(1000)
         } else {
@@ -169,14 +171,9 @@ fn codex_parse(backend: &str, v: &Value) -> Option<BackendQuota> {
 fn agy_parse(v: &Value) -> Option<BackendQuota> {
     let mut q = quota("antigravity", "cli");
     let data = v.pointer("/command/data").unwrap_or(v);
-    q.plan = string(&data["plan"]).or_else(|| string(&data["tier"]));
-    if q.plan.is_none() {
-        let description = data["description"].as_str().unwrap_or("").to_lowercase();
-        q.plan = ["AI Ultra", "AI Pro", "Pro", "Free"]
-            .into_iter()
-            .find(|p| description.contains(&p.to_lowercase()))
-            .map(str::to_owned);
-    }
+    q.plan = ["plan", "tier", "plan_name", "subscription_tier"]
+        .into_iter()
+        .find_map(|field| string(&data[field]));
     let credit = &data["credits"];
     if credit.is_object() {
         q.credits = Some(QuotaCredits {
@@ -231,6 +228,27 @@ fn executable(name: &str) -> Option<PathBuf> {
         .chain(dirs::home_dir().map(|h| h.join(".local/bin")))
         .map(|p| p.join(name))
         .find(|p| p.is_file())
+}
+fn backend_executable(
+    config: &Config,
+    backend: &str,
+    default: &str,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    config
+        .backends
+        .get(backend)
+        .map(|b| b.command.as_str())
+        .filter(|cmd| !cmd.is_empty() && *cmd != default)
+        .and_then(|cmd| {
+            let path = Path::new(cmd);
+            if path.is_absolute() {
+                path.is_file().then(|| path.to_path_buf())
+            } else {
+                lookup(cmd)
+            }
+        })
+        .or_else(|| lookup(default))
 }
 fn command(path: PathBuf) -> Command {
     let mut c = Command::new(path);
@@ -392,10 +410,33 @@ async fn agy_probe(path: PathBuf) -> Option<BackendQuota> {
     }
     agy_parse(&serde_json::from_slice(&out.stdout).ok()?)
 }
+fn copilot_probe_path(
+    config: &Config,
+    home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    // gh can report account quotas even without a local Copilot installation.
+    let gh = lookup("gh")?;
+    if backend_executable(config, "copilot", "copilot", lookup).is_some() {
+        return Some(gh);
+    }
+    let data = xdg_data_home
+        .filter(|p| p.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|h| h.join(".local/share")))?;
+    data.join("gh/extensions/gh-copilot").is_dir().then_some(gh)
+}
 fn copilot_parse(v: &Value) -> Option<BackendQuota> {
     let mut q = quota("copilot", "cli");
     q.plan = string(&v["copilot_plan"]);
     for (id, data) in v["quota_snapshots"].as_object().into_iter().flatten() {
+        let limit = data["entitlement"].as_u64();
+        if data["has_quota"].as_bool() == Some(false)
+            || (limit == Some(0) && data["unlimited"].as_bool() != Some(true))
+        {
+            continue;
+        }
         let Some(remaining) = data["percent_remaining"].as_f64() else {
             continue;
         };
@@ -407,7 +448,7 @@ fn copilot_parse(v: &Value) -> Option<BackendQuota> {
             None,
             reset(data.get("reset_date").unwrap_or(&v["quota_reset_date"])),
         );
-        w.limit = data["entitlement"].as_u64();
+        w.limit = limit;
         w.used = data["used"].as_u64().or_else(|| {
             w.limit
                 .zip(data["remaining"].as_u64())
@@ -612,6 +653,133 @@ async fn oauth_probe(backend: &str, home: PathBuf) -> Option<BackendQuota> {
         _ => None,
     }
 }
+fn cursor_present(
+    home: Option<&Path>,
+    config_path: Option<&Path>,
+    installed: bool,
+    has_env: bool,
+) -> bool {
+    if installed || has_env || home.is_some_and(|dir| dir.join(".cursor").is_dir()) {
+        return true;
+    }
+    // Config::load() merges the built-in cursor preset even on uninstalled hosts.
+    // Only count an explicit entry; GUI auto-detection persists misses as disabled.
+    config_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .is_some_and(|doc| {
+            doc.get("backends")
+                .and_then(|b| b.get("cursor"))
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some_and(|c| c.get("enabled").and_then(toml_edit::Item::as_bool) != Some(false))
+        })
+}
+
+fn cursor_parse(usage: &Value, plan: &Value) -> Option<BackendQuota> {
+    let mut q = quota("cursor", "oauth_api");
+    let info = &plan["planInfo"];
+    q.plan = string(&info["planName"]);
+    let end = reset(&usage["billingCycleEnd"]).or_else(|| reset(&info["billingCycleEnd"]));
+    let start = reset(&usage["billingCycleStart"]).or_else(|| reset(&info["billingCycleStart"]));
+    let minutes = end
+        .zip(start)
+        .map(|(end, start)| end.saturating_sub(start) / 60_000)
+        .filter(|&minutes| minutes > 0)
+        .unwrap_or(43_200) as u64;
+
+    // Protobuf JSON may encode integer amounts (cents) as strings.
+    let number = |v: &Value| {
+        v.as_f64()
+            .or_else(|| v.as_str()?.parse::<f64>().ok())
+            .filter(|n| n.is_finite())
+    };
+    let p = &usage["planUsage"];
+    let included = number(&p["totalPercentUsed"]).or_else(|| {
+        let limit = number(&p["limit"]).filter(|&n| n > 0.)?;
+        Some(number(&p["includedSpend"])? / limit * 100.)
+    });
+    for (id, label, percent) in [
+        ("included", "Included", included),
+        ("auto", "Auto", number(&p["autoPercentUsed"])),
+        ("api", "API", number(&p["apiPercentUsed"])),
+    ] {
+        if let Some(used) = percent.filter(|n| n.is_finite()) {
+            q.windows.push(window(
+                id.into(),
+                label.into(),
+                None,
+                used,
+                Some(minutes),
+                end,
+            ));
+        }
+    }
+    let spend = &usage["spendLimitUsage"];
+    if number(&spend["individualLimit"]).is_some_and(|n| n > 0.) {
+        q.credits = number(&spend["individualRemaining"]).map(|remaining| QuotaCredits {
+            unlimited: false,
+            balance: Some(format!("${:.0}", remaining / 100.)),
+            used: None,
+            limit: None,
+        });
+    }
+    (!q.windows.is_empty() || q.credits.is_some()).then_some(q)
+}
+
+async fn cursor_dashboard(request: reqwest::RequestBuilder) -> reqwest::Result<Value> {
+    let response = request.send().await?.error_for_status()?;
+    if !response.status().is_success() {
+        return Ok(Value::Null);
+    }
+    response.json().await
+}
+
+async fn cursor_fetch(
+    client: &reqwest::Client,
+    origin: &str,
+    credential: &cursor_auth::Credential,
+) -> reqwest::Result<Option<BackendQuota>> {
+    let Some(token) = cursor_auth::resolve_cursor_access_token(client, origin, credential).await?
+    else {
+        return Ok(None);
+    };
+    let request = |method: &str| {
+        client
+            .post(format!("{origin}/aiserver.v1.DashboardService/{method}"))
+            .bearer_auth(&token)
+            .header("Connect-Protocol-Version", "1")
+            .json(&json!({}))
+    };
+    let usage = cursor_dashboard(request("GetCurrentPeriodUsage"));
+    let plan = async {
+        // Keep optional plan metadata from blocking usage; still honor server backoff.
+        cursor_dashboard(request("GetPlanInfo").timeout(Duration::from_secs(2)))
+            .await
+            .or_else(|err| match err.status() {
+                Some(reqwest::StatusCode::TOO_MANY_REQUESTS) => Err(err),
+                _ => Ok(Value::Null),
+            })
+    };
+    let (usage, plan) = tokio::try_join!(usage, plan)?;
+    Ok(cursor_parse(&usage, &plan))
+}
+
+async fn cursor_probe(origin: &str, credential: cursor_auth::Credential) -> Option<BackendQuota> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    match cursor_fetch(&client, origin, &credential).await {
+        Ok(q) => q,
+        Err(err) if err.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) => {
+            let mut q = quota("cursor", "oauth_api");
+            q.status = "rate_limited".into();
+            Some(q)
+        }
+        Err(_) => None,
+    }
+}
+
 struct Cache {
     at: Instant,
     snapshot: BackendQuotaSnapshot,
@@ -689,20 +857,32 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
             });
         }
     }
+    if !backoff.contains_key("cursor")
+        && cursor_present(
+            dirs::home_dir().as_deref(),
+             Config::path().as_deref(),
+            executable("cursor-agent").is_some()
+                || executable("cursor").is_some()
+                || (cfg!(target_os = "macos") && Path::new("/Applications/Cursor.app").exists()),
+            cursor_auth::env_credential().is_some(),
+        )
+    {
+        jobs.spawn(async {
+            let result = tokio::time::timeout(Duration::from_secs(6), async {
+                let credential = cursor_auth::load_credentials().await?;
+                cursor_probe(cursor_auth::ORIGIN, credential).await
+            })
+            .await
+            .ok()
+            .flatten();
+            ("cursor", result)
+        });
+    }
+    let config = Config::load();
     if let Some(path) = std::env::var_os("ANTIGRAVITY_CLI_PATH")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
-        .or_else(|| {
-            let config = kode_core::config::Config::load();
-            let path = &config.backends.get("antigravity")?.command;
-            let p = PathBuf::from(path);
-            if p.is_absolute() && p.is_file() {
-                Some(p)
-            } else {
-                executable(path)
-            }
-        })
-        .or_else(|| executable("agy"))
+        .or_else(|| backend_executable(&config, "antigravity", "agy", executable))
     {
         jobs.spawn(async move {
             (
@@ -714,7 +894,21 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
             )
         });
     }
-    if let Some(path) = executable("gh").filter(|_| !backoff.contains_key("copilot")) {
+    let copilot_gh = copilot_probe_path(
+        &config,
+        dirs::home_dir().as_deref(),
+        std::env::var_os("XDG_DATA_HOME").as_deref().map(Path::new),
+        executable,
+    );
+    let mut backends: Vec<BackendQuota> = cache
+        .as_ref()
+        .into_iter()
+        .flat_map(|c| c.snapshot.backends.iter())
+        .filter(|q| backoff.contains_key(&q.backend))
+        .filter(|q| q.backend != "copilot" || copilot_gh.is_some())
+        .cloned()
+        .collect();
+    if let Some(path) = copilot_gh.filter(|_| !backoff.contains_key("copilot")) {
         jobs.spawn(async move {
             (
                 "copilot",
@@ -725,13 +919,6 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
             )
         });
     }
-    let mut backends: Vec<BackendQuota> = cache
-        .as_ref()
-        .into_iter()
-        .flat_map(|c| c.snapshot.backends.iter())
-        .filter(|q| backoff.contains_key(&q.backend))
-        .cloned()
-        .collect();
     while let Some(Ok((key, result))) = jobs.join_next().await {
         if let Some(mut q) = result {
             if q.status == "rate_limited" {
@@ -771,6 +958,146 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_skips_hosts_with_only_the_builtin_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let present = || cursor_present(Some(dir.path()), Some(&path), false, false);
+        assert!(!present());
+        std::fs::write(&path, "[backends.other]\ncommand = 'other'").unwrap();
+        assert!(!present());
+        std::fs::write(
+            &path,
+            "[backends.cursor]\ncommand = 'cursor-agent'\nenabled = false",
+        )
+        .unwrap();
+        assert!(!present());
+        std::fs::write(&path, "[backends.cursor]\ncommand = 'custom'").unwrap();
+        assert!(present());
+        assert!(cursor_present(None, None, true, false));
+        assert!(cursor_present(None, None, false, true));
+        std::fs::create_dir(dir.path().join(".cursor")).unwrap();
+        assert!(cursor_present(Some(dir.path()), None, false, false));
+    }
+
+    #[test]
+    fn cursor_team_buckets_share_the_billing_cycle() {
+        assert_eq!(reset(&json!("1798646795")), Some(1_798_646_795_000));
+        let usage = json!({
+            "billingCycleStart": "1795968395000",
+            "billingCycleEnd": "1798646795000",
+            "planUsage": {
+                "totalPercentUsed": 42.5, "includedSpend": 1, "limit": 10,
+                "autoPercentUsed": 0, "apiPercentUsed": 115
+            },
+            "spendLimitUsage": {"individualLimit": "8000", "individualRemaining": "4280"}
+        });
+        let plan = json!({"planInfo":{"planName":"Team","billingCycleEnd":"1800000000000"}});
+        let q = cursor_parse(&usage, &plan).unwrap();
+        assert_eq!(q.backend, "cursor");
+        assert_eq!(q.source, "local");
+        assert_eq!(q.method, "oauth_api");
+        assert_eq!(q.plan.as_deref(), Some("Team"));
+        assert_eq!(q.windows.len(), 3);
+        for (w, expected) in q.windows.iter().zip([
+            ("included", "Included", 42.5, 57.5),
+            ("auto", "Auto", 0., 100.),
+            ("api", "API", 115., 0.),
+        ]) {
+            assert_eq!((w.id.as_str(), w.label.as_str()), (expected.0, expected.1));
+            assert_eq!(w.used_percent, expected.2);
+            assert_eq!(w.remaining_percent, expected.3);
+            assert_eq!(w.resets_at_ms, Some(1_798_646_795_000));
+            assert_eq!(w.window_minutes, Some(44_640));
+        }
+        let credits = q.credits.unwrap();
+        assert_eq!(credits.balance.as_deref(), Some("$43"));
+        assert_eq!((credits.used, credits.limit), (None, None));
+    }
+
+    #[test]
+    fn cursor_falls_back_to_spend_and_plan_end_without_fabricating_usage() {
+        let usage = json!({"planUsage":{"includedSpend":"250","limit":"1000"}});
+        let plan = json!({"planInfo":{"billingCycleEnd":"1798646795000"}});
+        let q = cursor_parse(&usage, &plan).unwrap();
+        assert_eq!(q.windows.len(), 1);
+        assert_eq!(q.windows[0].remaining_percent, 75.);
+        assert_eq!(q.windows[0].resets_at_ms, Some(1_798_646_795_000));
+        assert_eq!(q.windows[0].window_minutes, Some(43_200));
+        let zero = json!({"planUsage":{"includedSpend":1,"limit":0}});
+        assert!(cursor_parse(&zero, &plan).is_none());
+        let mut empty = json!({"planUsage":null,"spendLimitUsage":{"individualLimit":0,"individualRemaining":0}});
+        assert!(cursor_parse(&empty, &plan).is_none());
+        empty["spendLimitUsage"]["individualLimit"] = json!(100);
+        let q = cursor_parse(&empty, &plan).unwrap();
+        assert!(q.windows.is_empty());
+        assert_eq!(q.credits.unwrap().balance.as_deref(), Some("$0"));
+    }
+
+    #[tokio::test]
+    async fn cursor_probe_exchanges_key_and_handles_optional_plan_and_429() {
+        use axum::{http::HeaderMap, http::StatusCode, routing::post, Json, Router};
+        use cursor_auth::Credential;
+
+        let app = Router::new()
+            .route(
+                "/auth/exchange_user_api_key",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body, json!({}));
+                    if headers["authorization"] == "Bearer limited-key" {
+                        return Err(StatusCode::TOO_MANY_REQUESTS);
+                    }
+                    assert_eq!(headers["authorization"], "Bearer fixture-key");
+                    Ok(Json(json!({"accessToken":"fixture-token"})))
+                }),
+            )
+            .route(
+                "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(headers["connect-protocol-version"], "1");
+                    assert_eq!(body, json!({}));
+                    if headers["authorization"] == "Bearer limited" {
+                        return Err(StatusCode::TOO_MANY_REQUESTS);
+                    }
+                    Ok(Json(json!({"planUsage":{"totalPercentUsed":42}})))
+                }),
+            )
+            .route(
+                "/aiserver.v1.DashboardService/GetPlanInfo",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(headers["connect-protocol-version"], "1");
+                    assert_eq!(body, json!({}));
+                    match headers["authorization"].to_str().unwrap() {
+                        "Bearer fixture-token" => Ok(Json(json!({"planInfo":{"planName":"Pro"}}))),
+                        "Bearer limited-plan" => Err(StatusCode::TOO_MANY_REQUESTS),
+                        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let key = Credential::ApiKey("fixture-key".into());
+        let q = cursor_probe(&origin, key).await.unwrap();
+        assert_eq!(q.plan.as_deref(), Some("Pro"));
+        assert_eq!(q.windows[0].remaining_percent, 58.);
+        let token = Credential::AccessToken("no-plan".into());
+        let q = cursor_probe(&origin, token).await.unwrap();
+        assert!(q.plan.is_none());
+        assert_eq!(q.windows[0].remaining_percent, 58.);
+        for credential in [
+            Credential::AccessToken("limited".into()),
+            Credential::AccessToken("limited-plan".into()),
+            Credential::ApiKey("limited-key".into()),
+        ] {
+            let limited = cursor_probe(&origin, credential).await.unwrap();
+            assert_eq!(limited.status, "rate_limited");
+            assert!(limited.windows.is_empty());
+        }
+        server.abort();
+    }
+
     #[test]
     fn codex_quota_does_not_inherit_the_tcodex_account() {
         let home = tempfile::tempdir().unwrap();
@@ -821,6 +1148,115 @@ mod tests {
         assert_eq!(q.windows.len(), 2);
         assert_eq!(q.windows[0].used_percent, 50.);
         assert_eq!(q.windows[1].used_percent, 100.);
+    }
+    #[test]
+    fn agy_leaves_plan_unknown_for_usage_description() {
+        // Trimmed from agy 1.5.28 usage output with a normalized quota value.
+        let q = agy_parse(&json!({
+            "command": {"data": {
+                "description": concat!(
+                    "Within each group, models share a weekly limit and a 5-hour limit. ",
+                    "Quota is consumed proportionally to the cost of the tokens. Thus, limits ",
+                    "will last longer with shorter tasks or using more cost-effective models. ",
+                    "The 5-hour limit smooths out aggregate demand to fairly distribute global ",
+                    "capacity across all users, while your weekly limit is tied directly to ",
+                    "your individual tier."
+                ),
+                "groups": [{
+                    "name": "Gemini Models",
+                    "buckets": [{
+                        "id": "gemini-weekly",
+                        "name": "Weekly Limit Remaining",
+                        "remaining_fraction": 0.75
+                    }]
+                }]
+            }}
+        }))
+        .unwrap();
+        assert_eq!(q.plan, None);
+        assert_eq!(q.windows[0].remaining_percent, 75.);
+    }
+    #[test]
+    fn agy_reads_explicit_plan_fields() {
+        for field in ["plan", "tier", "plan_name", "subscription_tier"] {
+            let q = agy_parse(&json!({
+                "command": {"data": {
+                    (field): "AI Ultra",
+                    "buckets": [{"remaining_fraction": 1.0}]
+                }}
+            }))
+            .unwrap();
+            assert_eq!(q.plan.as_deref(), Some("AI Ultra"), "{field}");
+        }
+    }
+    #[test]
+    fn copilot_probe_requires_more_than_gh_and_leftover_config() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        std::fs::create_dir(home.join(".copilot")).unwrap();
+        std::fs::write(home.join(".copilot/config.json"), "{}").unwrap();
+        let gh_only = |name: &str| (name == "gh").then(|| home.join("gh"));
+        let config = Config::default();
+        assert_eq!(copilot_probe_path(&config, Some(home), None, gh_only), None);
+
+        let xdg = home.join("xdg");
+        for root in [xdg.clone(), home.join(".local/share")] {
+            std::fs::create_dir_all(root.join("gh/extensions/gh-copilot")).unwrap();
+            let data = (root == xdg).then_some(xdg.as_path());
+            assert_eq!(
+                copilot_probe_path(&config, Some(home), data, gh_only),
+                Some(home.join("gh"))
+            );
+            assert_eq!(
+                copilot_probe_path(&config, Some(home), data, |_| None),
+                None
+            );
+        }
+    }
+    #[test]
+    fn copilot_probe_uses_gh_for_default_and_custom_cli() {
+        let mut config = Config::default();
+        let probe = |config: &Config, installed: &[&str]| {
+            copilot_probe_path(config, None, None, |name| {
+                installed.contains(&name).then(|| PathBuf::from(name))
+            })
+        };
+        let gh = Some(PathBuf::from("gh"));
+        assert_eq!(probe(&config, &["gh", "copilot"]), gh);
+        assert_eq!(probe(&config, &["copilot"]), None);
+        config.backends.get_mut("copilot").unwrap().command = "my-copilot".into();
+        assert_eq!(probe(&config, &["gh", "my-copilot"]), gh);
+        assert_eq!(probe(&config, &["gh", "copilot"]), gh);
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        config.backends.get_mut("copilot").unwrap().command = file.path().to_str().unwrap().into();
+        assert_eq!(probe(&config, &["gh"]), gh);
+        file.close().unwrap();
+        assert_eq!(probe(&config, &["gh"]), None);
+    }
+    #[test]
+    fn copilot_skips_unavailable_quota_but_keeps_exhausted_and_unlimited_windows() {
+        let mut response = json!({
+            "copilot_plan": "free_limited_copilot",
+            "quota_snapshots": {
+                "premium_interactions": {
+                    "has_quota": false, "entitlement": 0, "used": 0, "percent_remaining": 0
+                },
+                "disabled": {"has_quota": false, "entitlement": 10, "percent_remaining": 0},
+                "empty": {"entitlement": 0, "percent_remaining": 0}
+            }
+        });
+        assert!(copilot_parse(&response).is_none());
+        response["quota_snapshots"]["chat"] =
+            json!({"entitlement": 50, "remaining": 0, "percent_remaining": 0});
+        response["quota_snapshots"]["completions"] =
+            json!({"unlimited": true, "entitlement": 0, "percent_remaining": 100});
+        let q = copilot_parse(&response).unwrap();
+        assert_eq!(q.windows.len(), 2);
+        let chat = q.windows.iter().find(|w| w.id == "chat").unwrap();
+        assert_eq!(chat.remaining_percent, 0.);
+        assert_eq!(chat.used, Some(50));
+        assert!(q.windows.iter().any(|w| w.id == "completions"));
     }
     #[test]
     fn other_provider_shapes() {

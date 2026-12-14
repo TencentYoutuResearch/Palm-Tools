@@ -6,10 +6,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as asar from '@electron/asar'
 import { patchDesktopArchive } from '../src/desktop-archive.js'
-import { marker, patchDesktopSources, patchWelcomeAuthentication } from '../src/desktop-patch.js'
+import { deadlineMarker, marker, patchDesktopSources, patchWelcomeAuthentication } from '../src/desktop-patch.js'
 
 const main = 'import { app } from "electron";\nwindow.webContents.setWindowOpenHandler(({ url }) => { return {action:"deny"}; });\napp.relaunch();'
 const preload = 'const electron = require("electron"); const { ipcRenderer } = electron; electron.contextBridge.exposeInMainWorld("desktop", {});'
+const hostPath = 'dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'
+const host = `const stop = () => stopping ??= (async () => {
+\t\tfor (const abort of dragReads.values()) abort.abort();
+\t\tconst running = await application;
+\t\tif (running !== void 0) process.exit();
+\t})();`
 test('packaged patch keeps runtime, executable native files and symlinks intact, and supports reinstall', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-desktop-archive-'))
   try {
@@ -36,6 +42,28 @@ test('packaged patch keeps runtime, executable native files and symlinks intact,
     await patchDesktopArchive(second, third)
     assert.equal(asar.extractFile(third, 'lib/main.js').toString(), patched)
     assert.equal(asar.extractFile(third, 'lib/preload-app.cjs').toString().split(marker).length, 2)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('the packaged Desktop startup and child shutdown both get bounded waits on reinstall', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-desktop-lifecycle-'))
+  try {
+    const source = join(root, 'source'), first = join(root, 'first.asar'), second = join(root, 'second.asar'), third = join(root, 'third.asar')
+    await mkdir(join(source, 'lib'), { recursive: true })
+    await mkdir(join(source, hostPath, '..'), { recursive: true })
+    await writeFile(join(source, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-desktop', version: '0.2.3-alpha.3', main: 'lib/main.js' }))
+    await writeFile(join(source, 'lib/main.js'), main + '\nvar DesktopHostProcess = class {\n async start() {\n\t\treturn this.readyPromise;\n\t}\n};')
+    await writeFile(join(source, 'lib/preload-app.cjs'), preload)
+    await writeFile(join(source, hostPath), host)
+    await asar.createPackage(source, first)
+    await patchDesktopArchive(first, second)
+    await patchDesktopArchive(second, third)
+    for (const [path, expected] of [['lib/main.js', /startup timed out after 30 seconds/], [hostPath, /shutdown timed out after 8 seconds/]]) {
+      const patched = asar.extractFile(second, path).toString()
+      assert.match(patched, expected)
+      assert.equal(patched.split(deadlineMarker).length, 2)
+      assert.equal(asar.extractFile(third, path).toString(), patched)
+    }
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 test('unknown upstream window contracts fail before touching an archive', () => {

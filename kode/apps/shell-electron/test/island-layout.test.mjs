@@ -25,3 +25,12 @@ test('plain and offset displays constrain the panel to their screen and preserve
   assert.equal(expanded.camera, false)
   assert.equal(expanded.menuHeight, 24)
 })
+
+test('a compact HUD can extend below the menu rail without stretching it', () => {
+  const collapsed = { width: 250, height: 28, wing: 116 }
+  const hud = islandLayout(notched, cutout, { ...collapsed, hudHeight: 90 })
+  assert.equal(hud.rect.height, 90)
+  assert.equal(hud.rect.width, 417)
+  assert.equal(hud.menuHeight, 32)
+  assert.equal(islandLayout(notched, cutout, collapsed).rect.height, 32)
+})

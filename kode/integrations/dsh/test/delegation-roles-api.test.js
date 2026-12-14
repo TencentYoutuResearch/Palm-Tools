@@ -65,3 +65,36 @@ test('model-facing role catalog publishes enabled records with known profiles an
   const data = catalogDelegationRoles([role, { ...role, id: 'off', enabled: false }, { ...role, profileId: 'removed' }], [profile])
   assert.deepEqual(data, [{ ...rest, agent: profile.name }])
 })
+
+test('Cursor roles preserve legacy IDs and revalidate changes to Fast or model options alone', async () => {
+  const { profile, runtime, request } = fixture()
+  profile.type = 'cursor'
+  const model = { id: 'grok-4.7', reasoningEfforts: [{ id: 'high' }], fastCapability: { transport: 'config-option' },
+    modelConfigOptions: [{ id: 'context', options: [{ value: '256k' }, { value: '500k' }] }] }
+  let scans = 0
+  runtime.adapter.listModels = async () => { scans++; return [model] }
+  const legacy = { ...role, model: 'grok-4.7[context=256k,reasoning_effort=high,fast=true]' }
+  const save = (expectedRevision, row) => request('POST', { expectedRevision, roles: [row] })
+  assert.deepEqual((await save(0, legacy)).data.roles, [legacy])
+  const configured = { ...role, model: model.id, fast: false, modelConfig: { context: '500k' } }
+  assert.deepEqual((await save(1, configured)).data.roles, [configured])
+  const [published] = catalogDelegationRoles((await request()).data.roles, [profile])
+  assert.equal(published.fast, false)
+  assert.deepEqual(published.modelConfig, configured.modelConfig)
+  assert.equal((await save(2, { ...configured, name: 'new' })).status, 200)
+  assert.equal(scans, 2)
+  assert.equal((await save(3, { ...configured, modelConfig: { context: 'unknown' } })).status, 400)
+  delete model.fastCapability
+  assert.equal((await save(3, { ...configured, fast: true })).status, 400)
+  assert.equal(scans, 4)
+})
+
+test('role option schemas reject invalid maps and require a model even for Fast off', async () => {
+  const { request, scans } = fixture()
+  for (const patch of [{ fast: 'true' }, { modelConfig: { _bad: 'x' } }, { modelConfig: { id: '\n' } },
+    { modelConfig: { id: 'x'.repeat(257) } }, { modelConfig: null }, { model: undefined, fast: false }, { model: undefined, modelConfig: {} }]) {
+    const result = await request('POST', { expectedRevision: 0, roles: [{ ...role, reasoningEffort: undefined, ...patch }] })
+    assert.equal(result.status, 400)
+  }
+  assert.equal(scans.length, 0)
+})

@@ -2845,6 +2845,7 @@ dependencies = [
 name = "kode-gui"
 version = "0.2.2-dev"
 dependencies = [
+ "anyhow",
  "arboard",
  "axum",
  "base64 0.22.1",

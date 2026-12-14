@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import { AgentProfiles } from '../src/agent-profiles.js'
 import { registerAgentApi } from '../src/agent-api.js'
+import { modelConfigProjection } from '../src/model-config.js'
 import { createTestSession } from './session-fixture.js'
 
 test('Agent configuration API admits only the dsh owner and preserves identity when selecting models', async () => {
@@ -228,6 +229,63 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.deepEqual(switchedBinding.seenInputs, ['already-sent'])
     assert.deepEqual(switchedBinding.supersededThreads, ['previous-native-thread'])
   } finally { await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }) }
+})
+
+test('Cursor selection migrates legacy parameters and persists model configuration per session and profile', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-cursor-agent-api-')), path = join(root, 'profiles.json')
+  const profile = { id: 'cursor', name: 'Cursor', type: 'cursor', executable: process.execPath }
+  const profiles = await new AgentProfiles(path).open([profile])
+  const session = createTestSession('cursor-config')
+  const provider = 'kode-agent-cursor'
+  let selection = { provider, model: 'grok[context=500k,reasoning_effort=high,fast=false]' }, handler
+  const models = [
+    { id: 'grok', reasoningEfforts: [{ id: 'medium' }, { id: 'high' }], defaultReasoningEffort: 'medium',
+      fastCapability: { transport: 'config-option', defaultEnabled: true }, modelConfigOptions: [{
+        id: 'context', name: 'Context', defaultValue: '256k', options: [{ value: '256k', name: '256K' }, { value: '500k', name: '500K' }],
+      }] },
+    { id: 'auto-smart', modelConfigOptions: [{
+      id: 'optimize_for', name: 'Optimize For', defaultValue: 'balanced', options: [{ value: 'balanced', name: 'Balanced' }, { value: 'cost', name: 'Cost' }],
+    }] },
+  ]
+  const agent = { id: session.id, session, status: 'idle', selectModel(route) { selection = route; return { selected: route } } }
+  const configState = () => session.snapshotEvents().reduce(modelConfigProjection.apply, modelConfigProjection.init())
+  const ctx = {
+    webServer: { register(route) { if (route.path === '/api/kode/agents') handler = route.handler; return () => {} } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    agents: { get: id => id === agent.id ? agent : undefined },
+    agentDefaultModel: { currentSelection: () => selection },
+    sessionController: { resolveAgent: async () => ({ agent }) },
+    sessionProjections: { stateOf: (_session, key) => key === 'modelSelection' ? { next: selection } : key === 'kodeModelConfig' ? configState() : undefined },
+  }
+  await profiles.bind(agent.id, profile.id)
+  registerAgentApi(ctx, { profiles, adapter: { warmModels: async () => models, listModels: async () => models } })
+  const server = http.createServer((req, res) => { void handler(req, res) })
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  const endpoint = `http://127.0.0.1:${server.address().port}/api/kode/agents`
+  const get = query => fetch(endpoint + query).then(res => res.json())
+  const post = input => fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ profileId: profile.id, sessionId: agent.id, ...input }) })
+  try {
+    const view = await get(`?session_id=${agent.id}`)
+    assert.deepEqual(view.selection, { provider, model: 'grok', reasoningEffort: 'high' })
+    assert.deepEqual(view.modelConfig, { context: '500k' })
+    assert.deepEqual(view.models[0].modelConfigOptions, models[0].modelConfigOptions)
+    assert.equal(view.fast, false)
+    const selected = await (await post({ action: 'select', model: 'grok', modelConfig: { context: '256k' } })).json()
+    assert.deepEqual(selected, { selected: { provider, model: 'grok', reasoningEffort: 'high' }, fast: false, modelConfig: { context: '256k' } })
+    const events = session.snapshotEvents()
+    assert.equal((await post({ action: 'select', model: 'grok', modelConfig: { context: 'wrong' } })).status, 400)
+    assert.deepEqual(session.snapshotEvents(), events)
+    await post({ action: 'select', model: 'auto-smart', modelConfig: { optimize_for: 'cost' } })
+    assert.deepEqual((await get(`?session_id=${agent.id}`)).modelConfig, { optimize_for: 'cost' })
+    assert.deepEqual((await (await post({ action: 'select', model: 'grok' })).json()).modelConfig, { context: '256k' })
+    assert.equal((await post({ action: 'set-default-model', model: 'grok', modelConfig: { context: '500k' } })).status, 200)
+    assert.equal((await post({ action: 'set-default-model', model: 'grok', fast: false })).status, 200)
+    const defaults = (await get('?configuration=1&profile_id=cursor')).defaultModelSelection
+    assert.deepEqual(defaults, { model: 'grok', reasoningEffort: 'medium', fast: false, modelConfig: { context: '500k' } })
+    assert.deepEqual((await new AgentProfiles(path).open()).defaultModelFor(profile.id), defaults)
+    assert.deepEqual(modelConfigProjection.wire.viewSchema.parse(configState()), configState())
+    assert.doesNotThrow(() => createTestSession(session.id, session.snapshotEvents(), session.header, 0))
+  } finally { server.close(); await once(server, 'close'); await rm(root, { recursive: true, force: true }) }
 })
 
 test('AgentRuntimeAdapter serves persisted model catalog immediately on restart and clears disk cache on invalidateModels', async () => {

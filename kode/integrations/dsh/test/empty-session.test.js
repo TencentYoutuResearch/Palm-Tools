@@ -2,6 +2,31 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { classifyEmptySessions, setupOnlySession, sessionInspector } from '../src/empty-session.js'
 
+test('cold classification shares the last real title and asynchronously seeds only missing durable checkpoints', async () => {
+  const events = ['First', '  Latest ', ' ', '未命名会话'].map((title, seq) => ({ seq, type: 'session/title', data: { title } }))
+  const writes = [], disposed = []
+  const query = { observeSession: async id => ({
+    header: { id }, source: id === 'live' ? 'live' : 'prepared', inheritedEventCount: 1,
+    persistedEventCount: id === 'recovery' ? 2 : events.length, events,
+    [Symbol.dispose]() { disposed.push(id) },
+  }) }
+  const projectionCache = {
+    cachedSnapshot: header => header.id === 'cached' ? { values: { title: 'Prior' } } : undefined,
+    coldSnapshot(header, inherited, log) { writes.push([header.id, inherited, log, disposed.includes(header.id)]) },
+  }
+  const items = ['cold', 'live', 'recovery', 'cached'].map(sessionId => ({ sessionId, blank: false, updatedAt: 1, title: '未命名会话' }))
+  const result = await classifyEmptySessions({}, items, query, { projectionCache })
+  assert.ok(result.every(row => row.title === 'Latest'))
+  assert.ok(items.every(row => row.title === '未命名会话'))
+  assert.deepEqual(writes, [])
+  const next = await classifyEmptySessions({}, items, query, { deferCold: true, projectionCache })
+  assert.deepEqual(next, result)
+  assert.equal(disposed.length, 4, 'the next directory read uses the inspection cache')
+  await sessionInspector({}, query, undefined, projectionCache)('cold')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(writes, [['cold', 1, events, true]])
+})
+
 test('cold empty setup is hidden, while unknown, forked and queued histories remain visible',async()=>{
  const items=['empty','message','queued','fork','unreadable'].map(sessionId=>({sessionId,blank:false,running:false}))
  const controller={inspect:async id=>{
@@ -30,18 +55,50 @@ test('restored desktop placeholders remain empty after seed sealing without hidi
 
 test('0.2.2 cold query observations hide sealed placeholders and release every retained observation', async () => {
  let disposed=0
+ const started=Promise.withResolvers(), resume=Promise.withResolvers()
  const query={async observeSession(id, options){
   assert.equal(options.projectionMode,'none')
   if(id==='unreadable')throw new Error('corrupt')
+  if(id==='in-flight') { started.resolve(); await resume.promise }
   return {inheritedEventCount:id==='branch'?1:0,events:id==='message'?[{type:'user/message'}]:[{type:'permission/preset'},{type:'session/end-seed',data:{}}],[Symbol.dispose](){disposed++}}
  }}
  const rows=await classifyEmptySessions({},['empty','branch','message','unreadable'].map(sessionId=>({sessionId,blank:false,running:false})),query)
  assert.deepEqual(rows.map(row=>row.blank),[true,false,false,false]);assert.equal(disposed,3)
- const controller=new AbortController()
  const inspect=sessionInspector({},query)
+ await assert.rejects(inspect('empty',AbortSignal.abort(new Error('cancelled'))),/cancelled/)
+ assert.equal(disposed,3,'a pre-aborted read never acquires an observation')
+ const controller=new AbortController()
+ const pending=inspect('in-flight',controller.signal)
+ await started.promise
  controller.abort(new Error('cancelled'))
- await assert.rejects(inspect('empty',controller.signal),/cancelled/)
+ await assert.rejects(pending,/cancelled/)
+ resume.resolve()
+ await new Promise(resolve=>setImmediate(resolve))
  assert.equal(disposed,4,'aborted reads release the retained observation too')
+})
+
+test('sidebar shows an oversized metadata miss without opening its persisted log', async () => {
+ const { hostDirectory } = await import('../src/workspace-directory.js')
+ let inspections = 0, stats = 0
+ const row = { sessionId: 'large', blank: false, running: false, updatedAt: 100, cwd: '/srv/fixture' }
+ const services = {
+  workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+  sessionController: { list: async () => ({ items: [row] }) },
+  sessionPersistence: { stat: async () => { stats++; return { sizeBytes: 11 * 1024 * 1024 } } },
+  sessionQuery: { observeSession: async () => { inspections++; throw new Error('must not decode the oversized log') } },
+ }
+ const ctx = { get: key => services[key] }
+ await hostDirectory(ctx, { deferCold: true })
+ let sidebar
+ for (let attempt = 0; attempt < 20; attempt++) {
+  await new Promise(resolve => setImmediate(resolve))
+  sidebar = await hostDirectory(ctx, { deferCold: true })
+  if (!sidebar.pendingSessionChecks) break
+ }
+ assert.deepEqual(sidebar.sessions.map(session => session.id), ['large'])
+ assert.deepEqual(sidebar.hiddenSessionIds, [])
+ assert.equal(stats, 1)
+ assert.equal(inspections, 0)
 })
 
 test('host directory hides setup-only sessions with default model selections on a cold metadata miss', async () => {

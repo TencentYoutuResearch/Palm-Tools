@@ -174,12 +174,12 @@ test('owner HTTP requests complete a CLI login on the originating Host only', { 
   const { createServer } = await import('node:http')
   const { once } = await import('node:events')
   const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
+  const { dirname, join } = await import('node:path')
   const { registerAgentHubApi } = await import('../src/agent-hub-api.js')
   const root = await mkdtemp(join(tmpdir(), 'kode-host-login-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const executable = join(root, 'agy')
-  await writeFile(executable, '#!' + process.execPath + '\n' + [
+  await writeFile(executable, '#!/usr/bin/env node\n' + [
     'if (process.argv.slice(2).join(" ") !== "acp --login") process.exit(2)',
     'console.log("https://accounts.google.com/o/oauth2/auth?state=test")',
     'process.stdin.once("data", input => process.exit(input.toString().trim() === "one-time-example" ? 0 : 1))',
@@ -189,7 +189,7 @@ test('owner HTTP requests complete a CLI login on the originating Host only', { 
     const close = registerAgentHubApi({
       webServer: { register(route) { handler = route.handler } },
       connection: { admit: req => ({ peer: { principal: { kind: req.headers['x-role'] } } }) },
-    }, { service: { profiles: { list: () => [{ id: 'profile', executable }] } } })
+    }, { service: { profiles: { list: () => [{ id: 'profile', executable, env: { PATH: dirname(process.execPath) } }] } } })
     const server = createServer((req, res) => void handler(req, res))
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')

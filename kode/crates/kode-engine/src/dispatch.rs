@@ -28,7 +28,7 @@ pub async fn invoke(
         | "shared_session_handoff" => {
             backend_runtime_rpc::invoke(host, connection, command, args).await
         }
-        "model_usage_snapshot" | "model_quota_snapshot" => {
+        "model_usage_snapshot" | "model_quota_snapshot" | "model_usage_agent_avatars" => {
             model_usage_rpc::invoke(host, connection, command, args).await
         }
         "diag_log" | "export_diagnostics" => {
@@ -300,14 +300,15 @@ mod model_usage_rpc {
         match command {
             "model_usage_snapshot" => value(
                 model_usage_snapshot(
+                    host,
                     arg(&args, "period")?,
                     arg(&args, "sinceMs")?,
                     arg(&args, "untilMs")?,
-                    host.require::<AppState>()?,
                 )
                 .await?,
             ),
-            "model_quota_snapshot" => value(model_quota_snapshot(arg(&args, "force")?).await?),
+            "model_quota_snapshot" => value(model_quota_snapshot(host, arg(&args, "force")?).await?),
+            "model_usage_agent_avatars" => value(model_usage_agent_avatars().await),
             _ => unreachable!(),
         }
     }

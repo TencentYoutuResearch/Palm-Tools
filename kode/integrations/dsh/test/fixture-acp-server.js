@@ -27,9 +27,38 @@ const app = agent({ name: 'kode-acp-fixture' })
 let sessionId = 'same-native-session'
 const clients = new Map(), pending = new Map()
 const modes = { currentModeId: 'agent', availableModes: [{ id: 'agent', name: 'Agent' }, { id: 'plan', name: 'Plan' }] }
-const configOptions = [{ id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'fixture-fast', options: [{ value: 'fixture-fast', name: 'Fast fixture' }, { value: 'fixture-large', name: 'Large fixture' }] }, { id: 'effort', category: 'thought_level', name: 'Effort', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }, { id: 'fast', category: 'model_config', name: 'Fast', type: 'select', currentValue: 'off', options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] }]
+let configOptions = [{ id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'fixture-fast', options: [{ value: 'fixture-fast', name: 'Fast fixture' }, { value: 'fixture-large', name: 'Large fixture' }] }, { id: 'effort', category: 'thought_level', name: 'Effort', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }, { id: 'fast', category: 'model_config', name: 'Fast', type: 'select', currentValue: 'off', options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] }]
+const cursorFixture = process.env.KODE_ACP_FIXTURE_CURSOR
+const selectOption = (id, name, currentValue, values, category = 'model_config') => ({
+  id, name, category, type: 'select', currentValue, options: values.map(value => ({ value, name: value })),
+})
+const cursorModels = [
+  { value: 'auto-smart', name: 'Auto', configOptions: [selectOption('optimize_for', 'Optimize For', 'balanced', ['balanced', 'cost'])] },
+  { value: 'grok', name: 'Grok', configOptions: [
+    selectOption('context', 'Context', '256k', ['256k', '500k']),
+    selectOption('reasoning_effort', 'Effort', 'medium', ['medium', 'high'], 'thought_level'),
+    selectOption('fast', 'Fast', 'true', ['false', 'true']),
+  ] },
+]
+const variantModels = [
+  { value: 'grok[context=256k,reasoning_effort=medium,fast=true]', name: 'Grok Fast', configOptions: [] },
+  { value: 'grok[context=256k,reasoning_effort=medium,fast=false]', name: 'Grok', configOptions: [] },
+]
+function selectCursorModel(value) {
+  const models = cursorFixture === 'variants' ? variantModels : cursorModels
+  const model = models.find(row => row.value === value) ?? models[0]
+  configOptions = [{
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model.value,
+    options: models.map(({ value, name }) => ({ value, name })),
+  }, ...structuredClone(model.configOptions)]
+}
+if (cursorFixture) selectCursorModel()
 const record = async (method, params) => { if (process.env.KODE_ACP_FIXTURE_LOG) await appendFile(process.env.KODE_ACP_FIXTURE_LOG, JSON.stringify({ method, params, label: process.env.KODE_ACP_FIXTURE_LABEL }) + '\n') }
 app.onRequest('initialize', async ({ params }) => { await record('initialize', params); return { protocolVersion: 1, _meta: { steering: { supported: process.env.KODE_ACP_STEERING === '1' } }, agentCapabilities: { ...(process.env.KODE_ACP_FORK_AT === '1' ? { sessionCapabilities: { fork: {} } } : process.env.KODE_ACP_LIST === '1' ? { sessionCapabilities: { list: {} } } : {}), loadSession: process.env.KODE_ACP_NO_RESUME !== '1', promptCapabilities: { image: process.env.KODE_ACP_IMAGES === '1' } }, agentInfo: { name: 'Fixture', version: '1' }, authMethods: [] } })
+if (cursorFixture === 'extension') app.onRequest('cursor/list_available_models', { parse: value => value }, async ({ params }) => {
+  await record('cursor/list_available_models', params)
+  return { models: cursorModels }
+})
 app.onRequest('session/list', async ({ params }) => {
   await record('session/list', params)
   return params.cursor ? { sessions: [{ sessionId: 'older-thread', cwd: '/srv/older', title: 'Older work' }] }
@@ -76,7 +105,12 @@ app.onRequest('session/fork', { parse: value => value }, async ({ params, client
 })
 app.onRequest('_session/rename', { parse: value => value }, async ({ params }) => { await record('_session/rename', params); return {} })
 app.onRequest('session/set_mode', async ({ params }) => { await record('session/set_mode', params); modes.currentModeId = params.modeId; return {} })
-app.onRequest('session/set_config_option', async ({ params }) => { await record('session/set_config_option', params); configOptions.find(option => option.id === params.configId).currentValue = params.value; return { configOptions } })
+app.onRequest('session/set_config_option', async ({ params }) => {
+  await record('session/set_config_option', params)
+  if (cursorFixture && params.configId === 'model') selectCursorModel(params.value)
+  else configOptions.find(option => option.id === params.configId).currentValue = params.value
+  return { configOptions }
+})
 app.onNotification('session/cancel', async ({ params }) => { await record('session/cancel', params); pending.get(params.sessionId)?.() })
 app.onRequest('_session/steering', { parse: value => value }, async ({ params, client }) => {
   await record('_session/steering', params)

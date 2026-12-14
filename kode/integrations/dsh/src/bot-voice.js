@@ -118,14 +118,13 @@ export class BotVoiceStore {
   }
 
   async readAll() {
+    return this.serial(() => this.#readVoices())
+  }
+
+  async #readVoices() {
     if (!this.doc) return Object.fromEntries(this.memory)
-    try {
-      const raw = await this.doc.read()
-      const voices = raw && typeof raw.voices === 'object' && !Array.isArray(raw.voices) ? raw.voices : {}
-      return { ...Object.fromEntries(this.memory), ...voices }
-    } catch {
-      return Object.fromEntries(this.memory)
-    }
+    const raw = await this.doc.read()
+    return raw?.voices && typeof raw.voices === 'object' && !Array.isArray(raw.voices) ? raw.voices : {}
   }
 
   async get(botId) {
@@ -135,39 +134,40 @@ export class BotVoiceStore {
     return entry ? normalizeTone(entry.tone, entry.tone_note) : normalizeTone(DEFAULT_TONE, '')
   }
 
-  async writeAll(voices) {
-    this.memory = new Map(Object.entries(voices))
-    if (!this.doc) return voices
-    try {
-      await this.doc.write({ version: 1, voices })
-    } catch (error) {
-      if (isDocumentConflictError(error)) {
-        await this.doc.read().catch(() => null)
-        await this.doc.write({ version: 1, voices })
+  #update(botId, change) {
+    return this.serial(async () => {
+      for (let attempt = 0; ; attempt++) {
+        const voices = await this.#readVoices()
+        const current = Object.hasOwn(voices, botId) ? voices[botId] : undefined
+        const next = change(current)
+        if (current === next && (next === undefined || !this.doc || this.doc.revision > 0 || this.doc.usingFallback)) return next
+        if (!this.doc) {
+          if (next === undefined) this.memory.delete(botId)
+          else this.memory.set(botId, next)
+          return next
+        }
+        const merged = { ...voices, [botId]: next }
+        if (next === undefined) delete merged[botId]
+        try {
+          await this.doc.write({ version: 1, voices: merged })
+          return next
+        } catch (error) {
+          if (attempt >= 3 || !isDocumentConflictError(error)) throw error
+        }
       }
-      // Older or minimal mock backends without document routes fall back to memory silently.
-    }
-    return voices
+    })
   }
 
   async set(botId, { tone, tone_note } = {}) {
     if (!botId) return normalizeTone(tone, tone_note)
-    return this.serial(async () => {
-      const all = await this.readAll()
-      const next = normalizeTone(tone, tone_note)
-      all[botId] = next
-      await this.writeAll(all)
-      return next
+    return this.#update(botId, current => {
+      const next = normalizeTone(tone ?? current?.tone, tone_note ?? current?.tone_note)
+      return current?.tone === next.tone && current.tone_note === next.tone_note ? current : next
     })
   }
 
   async remove(botId) {
     if (!botId) return
-    return this.serial(async () => {
-      const all = await this.readAll()
-      if (!(botId in all)) return
-      delete all[botId]
-      await this.writeAll(all)
-    })
+    await this.#update(botId, () => undefined)
   }
 }

@@ -19,6 +19,10 @@ use std::{
 
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
 
+pub(crate) fn usable_session_title(title: &str) -> bool {
+    !matches!(title.trim(), "" | "未命名会话")
+}
+
 /// Native identity for a GUI tab that survives a GUI restart: the backend plus
 /// the CLI thread uuid used by `--resume`. Returns `None` for tabs whose CLI
 /// has not reported a thread yet (they keep their process-local reservation).
@@ -120,6 +124,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// dominant startup cost (a 1.1GB DB on one Host). Keep live delivery intact,
 /// but bound what is persisted for replay.
 const RUNTIME_OUTPUT_LIMIT: usize = 64 * 1024;
+const ACTIVITY_TURNS_SQL: &str = "SELECT DISTINCT ts FROM runtime_events
+    WHERE session_id=?1 AND kind='message' AND json_extract(payload,'$.role')='user'
+    AND COALESCE(json_extract(payload,'$.source_kind'),'user')='user'
+    ORDER BY ts DESC LIMIT 2";
+const RECENT_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
+    WHERE session_id=?1 AND ts>=?2 ORDER BY ts DESC LIMIT ?3";
+const INCREMENTAL_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
+    WHERE session_id=?1 AND ts>=?2 ORDER BY ts LIMIT ?3";
+
 fn bounded_runtime_payload(payload: &mut Value) {
     let Some(output) = payload.get("output").and_then(Value::as_str) else { return };
     if output.len() <= RUNTIME_OUTPUT_LIMIT { return }
@@ -202,7 +215,9 @@ impl Registry {
             CREATE TABLE IF NOT EXISTS runtime_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL, UNIQUE(runtime,native_id));
             CREATE TABLE IF NOT EXISTS runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
             CREATE INDEX IF NOT EXISTS runtime_events_ts ON runtime_events(ts);
-            CREATE INDEX IF NOT EXISTS runtime_event_turns ON runtime_events(session_id, ts DESC) WHERE kind='message';
+            CREATE INDEX IF NOT EXISTS runtime_events_session_ts ON runtime_events(session_id,ts);
+            DROP INDEX IF EXISTS runtime_events_session_cursor;
+            CREATE INDEX IF NOT EXISTS runtime_events_session_kind_ts ON runtime_events(session_id,kind,ts);
             CREATE TABLE IF NOT EXISTS runtime_dsh_replay_clock(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), ts INTEGER NOT NULL
             );
@@ -416,12 +431,14 @@ impl Registry {
         .unwrap_or(false)
     }
 
+    /// Load the most recent page at `from == 0`, or page forward from an inclusive `ts`.
     pub fn history(&self, id: u64, from: u64, limit: usize) -> Result<Vec<EventEnvelope>> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return Ok(vec![]);
         };
-        let mut stmt=db.prepare("SELECT ts,kind,payload FROM (SELECT cursor,ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2 ORDER BY cursor DESC LIMIT ?3) ORDER BY cursor")?;
+        let sql = if from == 0 { RECENT_HISTORY_SQL } else { INCREMENTAL_HISTORY_SQL };
+        let mut stmt = db.prepare_cached(sql)?;
         let rows = stmt.query_map(params![id, from, limit.min(10000)], |r| {
             Ok((
                 r.get::<_, u64>(0)?,
@@ -429,18 +446,22 @@ impl Registry {
                 r.get::<_, String>(2)?,
             ))
         })?;
-        rows.map(|row| {
-            let (cursor, kind, payload) = row?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (ts, kind, payload) = row?;
             let mut event = EventEnvelope::new(id, kind, serde_json::from_str(&payload)?);
-            event.ts = cursor;
+            event.ts = ts;
             // Events stored before annotations existed get them on read.
             if event.payload["relay"].is_null() {
                 crate::session_relay::annotate(&mut event);
             }
             crate::session_subagents::annotate_report(&mut event);
-            Ok(event)
-        })
-        .collect()
+            events.push(event);
+        }
+        if from == 0 {
+            events.reverse();
+        }
+        Ok(events)
     }
 
     /// Durable events of every session after `after` (the `ts` cursor), oldest
@@ -482,26 +503,24 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
     let Some(db) = guard.as_ref() else { return out };
     let Ok(mut session) = db.prepare("SELECT runtime, dto FROM runtime_sessions WHERE id=?1") else { return out };
     let Ok(mut bounds) = db.prepare("SELECT MIN(ts), MAX(ts) FROM runtime_events WHERE session_id=?1") else { return out };
-    let Ok(mut turns) = db.prepare(
-        "SELECT DISTINCT ts FROM runtime_events WHERE session_id=?1 AND kind='message'
-         AND json_extract(payload,'$.role')='user'
-         AND COALESCE(json_extract(payload,'$.source_kind'),'user')='user'
-         ORDER BY ts DESC LIMIT 2",
-    ) else { return out };
-    for &id in ids {
-        let Ok((runtime, dto)) = session.query_row([id], |r| {
+    let Ok(mut turns) = db.prepare_cached(ACTIVITY_TURNS_SQL) else { return out };
+    let mut seen = std::collections::HashSet::new();
+    for &id in ids.iter().filter(|&&id| seen.insert(id)) {
+        let projected = session.query_row([id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        }) else { continue };
-        if runtime == "dsh" {
-            let Ok(dto) = serde_json::from_str::<Value>(&dto) else { continue };
-            let source = &dto["dsh_activity"];
-            let positive = |key: &str| source[key].as_u64().filter(|&value| value > 0);
-            if let (Some(started_at), Some(last_active_at)) =
-                (positive("started_at"), positive("last_active_at"))
-            {
-                out.insert(id, Activity { started_at, last_active_at, recent_turn_floor: positive("recent_turn_floor") });
+        }).optional();
+        if let Ok(Some((runtime, dto))) = projected {
+            if runtime == "dsh" {
+                let Ok(dto) = serde_json::from_str::<Value>(&dto) else { continue };
+                let source = &dto["dsh_activity"];
+                let positive = |key: &str| source[key].as_u64().filter(|&value| value > 0);
+                if let (Some(started_at), Some(last_active_at)) =
+                    (positive("started_at"), positive("last_active_at"))
+                {
+                    out.insert(id, Activity { started_at, last_active_at, recent_turn_floor: positive("recent_turn_floor") });
+                }
+                continue;
             }
-            continue;
         }
         let Ok((Some(started_at), Some(last_active_at))) = bounds.query_row([id], |r| {
             Ok((r.get::<_, Option<u64>>(0)?, r.get::<_, Option<u64>>(1)?))
@@ -735,11 +754,30 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 dto["runtime"] = json!(input.runtime);
                 dto["runtime_session_id"] = json!(session.session_id);
                 dto["transport_kind"] = json!("runtime");
-                if dto["status"] == "exited" {
-                    let prev_exited = prior
+                let missing_title = !dto["title"].as_str().is_some_and(usable_session_title);
+                let previous = if missing_title || dto["status"] == "exited" {
+                    prior.as_ref().and_then(|(_, _, raw)| serde_json::from_str::<Value>(raw).ok())
+                } else {
+                    None
+                };
+                if missing_title {
+                    // A cold directory miss is not a rename. Never certify a
+                    // placeholder as a complete history, even on older Hosts.
+                    if input.runtime == "dsh" {
+                        if let Some(fields) = dto.as_object_mut() {
+                            fields.remove("cold_stamp");
+                        }
+                    }
+                    if let Some(title) = previous
                         .as_ref()
-                        .and_then(|(_, _, raw)| serde_json::from_str::<Value>(raw).ok())
-                        .and_then(|prev| prev["exited_at"].as_u64());
+                        .and_then(|prev| prev["title"].as_str())
+                        .filter(|title| usable_session_title(title))
+                    {
+                        dto["title"] = json!(title);
+                    }
+                }
+                if dto["status"] == "exited" {
+                    let prev_exited = previous.as_ref().and_then(|prev| prev["exited_at"].as_u64());
                     dto["exited_at"] = json!(prev_exited.unwrap_or_else(crate::now_ms));
                 } else if let Some(obj) = dto.as_object_mut() {
                     obj.remove("exited_at");
@@ -1395,6 +1433,33 @@ pub async fn command(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cold_publication_preserves_real_title_but_accepts_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |dto: Value| {
+            let batch = serde_json::from_value(json!({
+                "runtime":"dsh","boot_id":"boot","sessions":[{"session_id":"cold","dto":dto,"events":[]}]
+            })).unwrap();
+            let result = ctx.runtimes.publish(&ctx, batch).unwrap();
+            ctx.runtimes.snapshot(result["sessions"][0]["id"].as_u64().unwrap()).unwrap()
+        };
+        publish(json!({"title":"Original","status":"idle"}));
+        for title in [Value::Null, json!(""), json!("  "), json!(" 未命名会话 ")] {
+            let dto = publish(json!({"title":title,"status":"busy","cold_stamp":"bad"}));
+            assert_eq!(dto["title"], "Original");
+            assert_eq!(dto["status"], "busy");
+            assert!(dto.get("cold_stamp").is_none());
+        }
+        let dto = publish(json!({"title":"New","cold_stamp":"good","status":"idle"}));
+        assert_eq!(dto["title"], "New");
+        assert_eq!(dto["cold_stamp"], "good");
+        let exited = publish(json!({"status":"exited"}));
+        assert_eq!(exited["title"], "New");
+        assert_eq!(publish(json!({"status":"exited"}))["exited_at"], exited["exited_at"]);
+    }
+
     #[test]
     fn process_liveness_uses_a_real_pid_on_every_platform() {
         let me = std::process::id() as u64;
@@ -1637,6 +1702,113 @@ mod tests {
         assert_eq!(activity.started_at, 900);
         assert_eq!(activity.last_active_at, 3500);
         assert_eq!(activity.recent_turn_floor, Some(2000));
+    }
+
+    #[test]
+    fn runtime_event_indexes_upgrade_existing_db_and_avoid_sql_sorts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.sqlite");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL,
+                payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
+                CREATE INDEX runtime_events_ts ON runtime_events(ts);").unwrap();
+            for (session, key, kind, ts) in [
+                (1, "one", "message", 101), (2, "other", "message", 102),
+                (1, "two", "message", 103), (1, "three", "tool_use", 104),
+            ] {
+                db.execute("INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,'{}',?4)",
+                    params![session, key, kind, ts]).unwrap();
+            }
+        }
+        let registry = Registry::default();
+        registry.open(&path).unwrap();
+        let events = registry.history(1, 102, 2).unwrap();
+        assert_eq!(events.iter().map(|event| event.ts).collect::<Vec<_>>(), vec![103, 104]);
+        assert_eq!(registry.history(1, 0, 1).unwrap()[0].ts, 104);
+        let guard = registry.db.lock();
+        let db = guard.as_ref().unwrap();
+        for (sql, index, args) in [
+            (RECENT_HISTORY_SQL, "runtime_events_session_ts", vec![1, 0, 3]),
+            (INCREMENTAL_HISTORY_SQL, "runtime_events_session_ts", vec![1, 2, 3]),
+            (ACTIVITY_TURNS_SQL, "runtime_events_session_kind_ts", vec![1]),
+        ] {
+            let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = stmt.query_map(rusqlite::params_from_iter(args), |row| row.get(3)).unwrap()
+                .map(|row| row.unwrap()).collect();
+            assert!(plan.iter().any(|line| line.contains(index)), "{plan:?}");
+            assert!(plan.iter().all(|line| !line.contains("TEMP B-TREE") && !line.contains("SCAN runtime_events")), "{plan:?}");
+        }
+    }
+
+    #[test]
+    fn upgraded_runtime_history_pages_using_persisted_millisecond_cursors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.sqlite");
+        let start = 1_765_000_000_000_u64;
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL,
+                payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
+                CREATE INDEX runtime_events_ts ON runtime_events(ts);").unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            for (offset, session, text) in [
+                (0, 1, "before"), (1, 2, "other one"), (2, 1, "first"),
+                (3, 1, "second"), (4, 2, "other two"), (5, 1, "third"), (6, 1, "fourth"),
+            ] {
+                tx.execute("INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,'message',?3,?4)",
+                    params![session, text, json!({"role":"assistant","text":text}).to_string(), start + offset]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+
+        let registry = Registry::default();
+        registry.open(&path).unwrap();
+        let timestamps = |events: &[EventEnvelope]| events.iter().map(|event| event.ts).collect::<Vec<_>>();
+        let first = registry.history(1, start + 2, 2).unwrap();
+        assert_eq!(timestamps(&first), [start + 2, start + 3]);
+        assert_eq!(first[0].payload["text"], "first");
+        let next = registry.history(1, first.last().unwrap().ts + 1, 2).unwrap();
+        assert_eq!(timestamps(&next), [start + 5, start + 6]);
+        assert_eq!(next[0].payload["text"], "third");
+        assert!(registry.history(1, next.last().unwrap().ts + 1, 2).unwrap().is_empty());
+        assert_eq!(timestamps(&registry.history(1, 0, 2).unwrap()), timestamps(&next));
+
+        let global = registry.events_after(first.last().unwrap().ts, 2).unwrap();
+        assert_eq!(timestamps(&global), [start + 4, next[0].ts]);
+        assert_eq!(global[0].session_id, 2);
+        assert_eq!(global[1].session_id, 1);
+        let remainder = registry.events_after(global.last().unwrap().ts, 2).unwrap();
+        assert_eq!(timestamps(&remainder), [next[1].ts]);
+        assert_eq!(remainder[0].session_id, 1);
+        assert!(registry.events_after(remainder[0].ts, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn activity_finds_each_sessions_turns_and_deduplicates_session_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let at = crate::now_ms().saturating_sub(5_000);
+        {
+            let mut guard = registry.db.lock();
+            let tx = guard.as_mut().unwrap().transaction().unwrap();
+            tx.execute("INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES
+                (1,'old','message','{\"role\":\"user\"}',?1),
+                (1,'new','message','{\"role\":\"user\"}',?2)", params![at, at + 4_001]).unwrap();
+            tx.execute("WITH RECURSIVE sequence(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM sequence WHERE n<4001)
+                INSERT INTO runtime_events(session_id,event_key,kind,payload,ts)
+                SELECT 2,n,'message','{\"role\":\"assistant\"}',?1+n FROM sequence", [at]).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(registry.activity(&[1, 1])[&1].recent_turn_floor, Some(at));
+        let activity = registry.activity(&[1, 2, 1]);
+        assert_eq!(activity[&1].started_at, at);
+        assert_eq!(activity[&1].last_active_at, at + 4_001);
+        assert_eq!(activity[&1].recent_turn_floor, Some(at));
+        assert_eq!(activity[&2].recent_turn_floor, None);
     }
 
     fn projection(runtime: &str, boot: &str, session: &str, dto: Value, events: Vec<Value>) -> Publication {

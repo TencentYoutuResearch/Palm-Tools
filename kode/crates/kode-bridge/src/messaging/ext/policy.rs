@@ -164,7 +164,7 @@ mod tests {
             .save_document(
                 "bots",
                 0,
-                json!({"bots":[{"id":"kit","name":"Kit","backend_key":"claude","permission_ceiling":"default"}],"default_bot":"kit"}),
+                json!({"bots":[{"id":"kit","name":"Kit","backend_key":"claude","permission_ceiling":"default"}]}),
             )
             .unwrap();
         (root, hub, ctx)

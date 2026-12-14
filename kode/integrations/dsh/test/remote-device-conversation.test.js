@@ -45,6 +45,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
       }
     },
     useRef: value => ({ current: value }),
+    useId: () => `${activeKey}#id${hookCursor++}`,
     useMemo: fn => fn(),
     useCallback: fn => fn,
     useSyncExternalStore: (subscribe, get) => { subscribe(() => {}); return get() },

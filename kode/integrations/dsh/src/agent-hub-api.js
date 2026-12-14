@@ -141,6 +141,8 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
           target_runtime: 'dsh', request_id: input.requestId,
           ...(input.model !== undefined ? { model: input.model } : {}),
           ...(input.reasoningEffort !== undefined ? { reasoning_effort: input.reasoningEffort } : {}),
+          ...(input.fast !== undefined ? { fast: input.fast } : {}),
+          ...(input.modelConfig !== undefined ? { model_config: input.modelConfig } : {}),
         }
         let endpoint = HANDOFF_PATH
         if (input.action === 'handoff-skill') {

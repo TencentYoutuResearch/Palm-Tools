@@ -76,7 +76,7 @@
   }
   function SubagentDetails({ entry, onClose }) {
     return h(Modal, { open: true, title: entry.title, closeLabel: '关闭', onClose, className: 'kode-subagent-dialog' },
-      h('div', { className: 'kode-subagent-status' }, h(StateDot, { state: { working: 'ongoing', waiting: 'awaiting', completed: 'done', failed: 'error' }[entry.status], size: 14 }),
+      h('div', { className: 'kode-subagent-status' }, h(StateDot, { state: { working: 'ongoing', waiting: 'warning', completed: 'done', failed: 'error' }[entry.status] }),
         subagentStatusLabels[entry.status], entry.model && h('span', { className: 'kode-secondary' }, entry.model)),
       entry.prompt?.trim() && h('section', { className: 'kode-subagent-section' }, h('h4', null, '任务'), h(PanelMarkdown, { text: entry.prompt })),
       h('section', { className: 'kode-subagent-section' }, h('h4', null, '输出'),
@@ -151,6 +151,27 @@
     })()
     return sessionTreeStore.pending
   }
+  /** Direct children of `sessionId` in the session tree, without self links. */
+  function sessionTreeChildLinks(links, sessionId) {
+    const id = String(sessionId)
+    return (links ?? []).filter(link => link?.child != null && String(link.parent) === id && String(link.child) !== id)
+  }
+  /** Every descendant of `sessionId`, nearest first, deduplicated by child id and cycle-safe. */
+  function sessionTreeDescendantLinks(links, sessionId) {
+    const rows = [], seen = new Set([String(sessionId)])
+    let frontier = sessionTreeChildLinks(links, sessionId)
+    while (frontier.length) {
+      const next = []
+      for (const link of frontier) {
+        const id = String(link.child)
+        if (seen.has(id)) continue
+        seen.add(id); rows.push(link)
+        next.push(...sessionTreeChildLinks(links, link.child))
+      }
+      frontier = next
+    }
+    return rows
+  }
   function useLinkedSessions() {
     const [links, setLinks] = useState(sessionTreeStore.links)
     useEffect(() => {
@@ -172,7 +193,7 @@
     const statuses = useSessionStatuses()
     const catalogSize = Object.keys(listed?.byId ?? {}).length
     useEffect(() => { if (catalogSize > 0) void refreshSessionTree() }, [catalogSize])
-    const childSessions = (links ?? []).filter(link => String(link.parent) === String(sessionId) && String(link.child) !== String(sessionId)).map(link => {
+    const childSessions = sessionTreeChildLinks(links, sessionId).map(link => {
       const row = listed?.byId?.[link.child]
       const statusState = statuses?.get?.(link.child)
       const liveSession = live[link.child]

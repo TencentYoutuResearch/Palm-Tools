@@ -4,7 +4,7 @@ use super::{workspaces::Command, Hub, Peer};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 fn key(row: &Value) -> String {
     let endpoint=if is_local(row){Value::Null}else{row["endpoint_id"]["id"].clone()};
@@ -36,7 +36,12 @@ pub(super) fn local_all(hub: &Hub) -> Result<Vec<Value>> {
     let _gate = hub.gate.lock();
     let mut stored = hub.store.document("session-index")?;
     let agents = hub.store.document("agents")?;
-    let bindings = agents.pointer("/value/bindings").and_then(Value::as_object);
+    let mut bindings = HashMap::new();
+    for (id, binding) in agents.pointer("/value/bindings").and_then(Value::as_object).into_iter().flatten() {
+        if let Some(thread) = binding["threadId"].as_str().filter(|_| binding["runtime"] != "pty") {
+            bindings.entry(thread).or_insert(id);
+        }
+    }
     // Adopt saved native identities before GUI's next opened-tabs save. A CLI
     // exit or a frontend closing a tab does not delete the saved conversation.
     let mut value = stored["value"].as_object().cloned().unwrap_or_default();
@@ -45,9 +50,10 @@ pub(super) fn local_all(hub: &Hub) -> Result<Vec<Value>> {
     for tab in value.get("gui").and_then(|gui| gui["tabs"].as_array()).into_iter().flatten().filter(|row| is_local(row)) {
         if !native_keys.contains(&key(tab)) {
             if let Some(mut row) = sanitized(tab) {
-                let binding = bindings.and_then(|rows| rows.iter().find(|(_,b)| b["runtime"] != "pty" && b["threadId"] == tab["session_id"] && !b["threadId"].is_null()));
                 native_keys.insert(key(&row));
-                if let Some((id,_))=binding { row["dsh_session_id"] = json!(id); }
+                if let Some(id) = row["session_id"].as_str().and_then(|id| bindings.get(id)) {
+                    row["dsh_session_id"] = json!(id);
+                }
                 native.push(row);
             }
         }
@@ -57,9 +63,16 @@ pub(super) fn local_all(hub: &Hub) -> Result<Vec<Value>> {
         stored = hub.store.save_document("session-index",stored["revision"].as_u64().unwrap(),Value::Object(value))?;
     }
     let workspaces = super::workspaces::ensure(hub)?;
-    let projects = workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object);
-    let directory = hub.store.sessions()?;
-    let archived = workspaces.pointer("/value/global/archivedSessionIds").and_then(Value::as_array);
+    let mut projects = HashMap::new();
+    for project in workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flat_map(|rows| rows.values()) {
+        if let Some(path) = project["path"].as_str() {
+            projects.entry(path).or_insert(&project["title"]);
+        }
+    }
+    let directory: HashMap<_, _> = hub.store.sessions()?.into_iter()
+        .filter(|info| !info.title.is_empty())
+        .map(|info| (info.address.session_id, info.title)).collect();
+    let mut archived = ArchiveLookup::new(&workspaces);
     let retired: HashSet<String> = hub.ctx.upgrade().map(|ctx| ctx.runtimes.snapshots())
         .unwrap_or_default().into_iter()
         .filter(|snapshot| snapshot["dto"]["runtime"] == "dsh" && snapshot["dto"]["status"] == "exited")
@@ -72,13 +85,13 @@ pub(super) fn local_all(hub: &Hub) -> Result<Vec<Value>> {
         let Some(mut row) = sanitized(tab) else { continue };
         if !seen.insert(key(&row)) { continue }
         let dsh_id = row["dsh_session_id"].as_str();
-        if is_archived_local(&row, archived) { continue }
+        if archived.contains_tab(&row) { continue }
         if retired_runtime_tab(&row, &retired) { continue }
-        if let Some(info) = directory.iter().find(|info| Some(info.address.session_id.as_str()) == dsh_id) {
-            if !info.title.is_empty() { row["title"] = json!(info.title); }
+        if let Some(title) = dsh_id.and_then(|id| directory.get(id)) {
+            row["title"] = json!(title);
         }
-        row["workspace_title"] = projects.and_then(|projects| projects.values().find(|project| project["path"] == row["cwd"]))
-            .map(|project| project["title"].clone()).unwrap_or(json!("未分组"));
+        row["workspace_title"] = row["cwd"].as_str().and_then(|path| projects.get(path)).map(|title| (*title).clone())
+            .unwrap_or_else(|| json!("未分组"));
         tabs.push(row);
     }
     if tabs.len() > 4096 { bail!("invalid session catalog page") }
@@ -103,31 +116,44 @@ pub(super) fn local(hub: &Hub, offset: usize) -> Result<Value> {
 /// been imported. Keep in sync with saved-session-state.js.
 pub(super) fn native_archive_id(backend: &str, session: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(format!("{backend}:{session}").as_bytes()));
-    format!("session-kode-{}", &digest[..32])
+    format!("{NATIVE_ARCHIVE_PREFIX}{}", &digest[..32])
 }
 
-pub(super) fn is_archived_local(row: &Value, archived: Option<&Vec<Value>>) -> bool {
-    let Some(archived) = archived.filter(|rows| !rows.is_empty() && is_local(row)) else {
-        return false;
-    };
-    let Some(session) = row["session_id"].as_str() else {
-        return false;
-    };
-    if archived.iter().any(|value| value == session) {
-        return true;
+const NATIVE_ARCHIVE_PREFIX: &str = "session-kode-";
+
+pub(super) struct ArchiveLookup<'a> {
+    ids: HashSet<&'a str>,
+    has_native_aliases: bool,
+    native_matches: HashMap<(String, String), bool>,
+}
+
+impl<'a> ArchiveLookup<'a> {
+    pub(super) fn new(workspaces: &'a Value) -> Self {
+        let ids: HashSet<_> = workspaces.pointer("/value/global/archivedSessionIds")
+            .and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        let has_native_aliases = ids.iter().any(|id| id.starts_with(NATIVE_ARCHIVE_PREFIX) && id.len() == NATIVE_ARCHIVE_PREFIX.len() + 32);
+        Self { ids, has_native_aliases, native_matches: HashMap::new() }
     }
-    let generated;
-    let id = match row["dsh_session_id"].as_str() {
-        Some(id) => id,
-        None => {
-            let Some(backend) = row["backend_key"].as_str() else {
-                return false;
-            };
-            generated = native_archive_id(backend, session);
-            &generated
+
+    pub(super) fn contains_id(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    pub(super) fn contains_tab(&mut self, row: &Value) -> bool {
+        if self.ids.is_empty() || !is_local(row) {
+            return false;
         }
-    };
-    archived.iter().any(|value| value == id)
+        let Some(session) = row["session_id"].as_str() else { return false };
+        if self.contains_id(session) {
+            return true;
+        }
+        if let Some(id) = row["dsh_session_id"].as_str() {
+            return self.contains_id(id);
+        }
+        let Some(backend) = row["backend_key"].as_str().filter(|_| self.has_native_aliases) else { return false };
+        *self.native_matches.entry((backend.into(), session.into()))
+            .or_insert_with(|| self.ids.contains(native_archive_id(backend, session).as_str()))
+    }
 }
 
 fn retired_runtime_tab(row: &Value, retired: &HashSet<String>) -> bool {
@@ -200,17 +226,22 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_archive_ids_hide_local_tabs_without_hiding_remote_history() {
-        let archived = vec![json!("legacy"), json!("shared")];
-        assert!(is_archived_local(&json!({"session_id":"legacy"}), Some(&archived)));
-        assert!(is_archived_local(&json!({"session_id":"native","dsh_session_id":"shared"}), Some(&archived)));
-        assert!(!is_archived_local(&json!({"session_id":"active"}), Some(&archived)));
-        assert!(!is_archived_local(&json!({"session_id":"legacy","endpoint_id":{"kind":"remote","id":"ssh"}}), Some(&archived)));
-        assert!(!is_archived_local(&json!({"session_id":"legacy"}), None));
+        let workspaces = json!({"value":{"global":{"archivedSessionIds":["legacy", "shared"]}}});
+        let mut archived = ArchiveLookup::new(&workspaces);
+        assert!(archived.contains_tab(&json!({"session_id":"legacy"})));
+        assert!(archived.contains_tab(&json!({"session_id":"native","dsh_session_id":"shared"})));
+        assert!(!archived.contains_tab(&json!({"session_id":"active"})));
+        assert!(!archived.contains_tab(&json!({"session_id":"legacy","endpoint_id":{"kind":"remote","id":"ssh"}})));
+        assert!(archived.native_matches.is_empty());
         let saved = json!({"backend_key":"codex","session_id":"terminal"});
-        let derived = vec![json!(native_archive_id("codex", "terminal"))];
-        assert!(is_archived_local(&saved, Some(&derived)));
-        assert!(!is_archived_local(&json!({"backend_key":"other","session_id":"terminal"}), Some(&derived)));
-        assert!(!is_archived_local(&saved, None));
+        let workspaces = json!({"value":{"global":{"archivedSessionIds":[native_archive_id("codex", "terminal")]}}});
+        let mut derived = ArchiveLookup::new(&workspaces);
+        assert!(derived.contains_tab(&saved));
+        assert!(derived.contains_tab(&saved));
+        assert_eq!(derived.native_matches.len(), 1);
+        assert!(!derived.contains_tab(&json!({"backend_key":"codex","session_id":"terminal","dsh_session_id":"explicit"})));
+        assert!(!derived.contains_tab(&json!({"backend_key":"other","session_id":"terminal"})));
+        assert!(!ArchiveLookup::new(&Value::Null).contains_tab(&saved));
         let retired = HashSet::from(["draft".to_owned()]);
         assert!(retired_runtime_tab(&json!({"session_id":"draft","transport_kind":"runtime"}), &retired));
         assert!(!retired_runtime_tab(&json!({"session_id":"draft","transport_kind":"pty"}), &retired));

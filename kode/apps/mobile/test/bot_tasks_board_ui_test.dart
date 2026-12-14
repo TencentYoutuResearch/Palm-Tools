@@ -107,7 +107,6 @@ BotTask _task({
 
 final _roster = BotRoster(
   revision: 3,
-  defaultBot: _botId,
   bots: [
     const BotRosterEntry(
       id: _botId,

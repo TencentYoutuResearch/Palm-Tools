@@ -290,7 +290,10 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
 pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     let store = &hub.ext.store;
     let now = crate::now_ms();
-        let mut task = match &input.id {
+    if let Some(bot) = input.bot.as_deref() {
+        crate::messaging::bots::require_explicit_id(bot)?;
+    }
+    let mut task = match &input.id {
         Some(id) => store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?,
         None => {
             let bot = input.bot.clone().ok_or_else(|| bad("新任务要指定伙伴"))?;
@@ -321,7 +324,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     if task.payload["workspace_access"].is_object() {
         return Err(bad("工作区权限申请只能通过审批处理"));
     }
-    if input.id.is_some() && input.bot.as_deref().is_some_and(|bot| bot != task.bot && bot != "default") {
+    if input.id.is_some() && input.bot.as_deref().is_some_and(|bot| bot != task.bot) {
         return Err(bad("任务不能换给别的伙伴"));
     }
     if let Some(kind) = input.kind.filter(|k| *k != task.kind) {
@@ -413,7 +416,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         if let Some(main) = crate::messaging::bots::roster(hub).ok().and_then(|(_, roster)| roster.bots.into_iter().find(|b| b.id == task.bot)).and_then(|bot| bot.main_session) {
             crate::messaging::session_tree::link(
                 &hub.store,
-                crate::messaging::session_tree::Link { child: &session.session_id, child_id: task.session_id, child_node_id: None, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title },
+                crate::messaging::session_tree::Link { child: &session.session_id, child_id: task.session_id, child_node_id: None, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title, agent: None, model: None },
             );
         }
         task.session_uuid = Some(session.session_id);
@@ -447,7 +450,8 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         let body = report.as_ref().and_then(|msg| msg["text"].as_str()).filter(|text| !text.trim().is_empty())
             .or_else(|| (!task.reason.trim().is_empty()).then_some(task.reason.as_str()))
             .unwrap_or(&task.title);
-        attention::notify(hub, &task.bot, format!("{} · {}", attention::bot_name(hub, &task.bot), task.title), body, "success", task.session_id);
+        let key = format!("task.{}.done.{now}", task.id);
+        attention::notify(hub, &task.bot, &key, format!("{} · {}", attention::bot_name(hub, &task.bot), task.title), body, "success", task.session_id);
     }
     if task.status == BotTaskStatus::NeedsUser.as_str()
         && (was != BotTaskStatus::NeedsUser.as_str() || input.id.is_none())
@@ -457,7 +461,13 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             "outbound" => "有条消息等你确认发送",
             _ => "需要你处理",
         };
-        attention::notify(hub, &task.bot, format!("{} {what}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
+        let key = format!("task.{}.needs_user.{now}", task.id);
+        let (title, body) = if let Some(access) = task.payload["workspace_access"].as_object() {
+            (task.title.clone(), access.get("reason").and_then(Value::as_str).unwrap_or(&task.title))
+        } else {
+            (format!("{} {what}", attention::bot_name(hub, &task.bot)), task.title.as_str())
+        };
+        attention::notify(hub, &task.bot, &key, title, body, "warning", task.session_id);
     }
     hub.ext.watches.changed(hub);
     Ok(task)
@@ -659,8 +669,10 @@ pub(super) fn check(hub: &Hub, now: u64) {
         };
         task.nudged = now;
         let _ = store.save_task(&task);
-        attention::post_to_main(hub, &task.bot, message, format!("task.{}.nudge.{now}", task.id), None);
-        attention::notify(hub, &task.bot, format!("{}：{headline}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
+        let key = if overdue { format!("task.{}.due.{}", task.id, task.due.unwrap_or(now)) }
+            else { format!("task.{}.stall.{now}", task.id) };
+        attention::post_to_main(hub, &task.bot, message, key.clone(), None);
+        attention::notify(hub, &task.bot, &key, format!("{}：{headline}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
         hub.ext.watches.changed(hub);
     }
 }
@@ -676,6 +688,9 @@ pub(super) struct ListQuery {
 
 pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Query<ListQuery>) -> Result<Json<Value>> {
     super::admin(&hub, &h)?;
+    if let Some(bot) = q.bot.as_deref() {
+        crate::messaging::bots::require_explicit_id(bot)?;
+    }
     Ok(Json(json!({"tasks": view(&hub, q.bot.as_deref())?})))
 }
 
@@ -732,7 +747,7 @@ mod tests {
     fn trace_identity_is_stable_and_inherited() {
         let mut task = TaskRecord {
             id: "task-x".into(),
-            bot: "default".into(),
+            bot: "kit".into(),
             kind: "task".into(),
             title: "t".into(),
             detail: String::new(),

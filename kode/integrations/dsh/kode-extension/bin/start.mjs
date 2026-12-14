@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * kode-new-ui backend: runs `dsh web` with the @kode/dsh integration and
- * reports its private URL to Kode.
+ * kode-new-ui backend: attaches to Desktop when possible; otherwise runs
+ * `dsh web` with the @kode/dsh integration using the shared session store.
  *
  * Kode extension backend contract (kode.extension/v1):
  * - print exactly one `{"type":"kode.extension.ready",...}` line on stdout;
@@ -55,7 +55,7 @@ if (!connection) fail('Kode did not pass KODE_WORKBENCH_CONNECTION')
 const desktopHostUrl = existsSync(join(here, 'bin', 'desktop-host.mjs'))
   ? new URL('./desktop-host.mjs', import.meta.url)
   : new URL('../../src/desktop-host.mjs', import.meta.url)
-const { existingDesktopHost, activeDshRuntime } = await import(desktopHostUrl)
+const { activeDshRuntime, waitForDesktopHost } = await import(desktopHostUrl)
 
 // Kode holds stdin open from spawn, including while another launcher owns the
 // install lock or while attached to an externally owned DSH Host.
@@ -66,17 +66,7 @@ process.stdin.on('close', stop)
 process.stdin.resume()
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop)
 
-let attached = await existingDesktopHost(connection)
-if (!attached && await activeDshRuntime(connection)) {
-  for (let attempt = 0; attempt < 6 && !attached && !lifetime.signal.aborted; attempt++) {
-    await new Promise(resolve => {
-      const timer = setTimeout(resolve, 500)
-      lifetime.signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
-    })
-    if (!lifetime.signal.aborted) attached = await existingDesktopHost(connection)
-  }
-}
-if (attached) {
+async function attach(attached) {
   try { await probeLocalStyles(attached.url, { signal: lifetime.signal }) }
   catch { if (!lifetime.signal.aborted) log('existing DSH Host did not pass the stylesheet health probe') }
   if (lifetime.signal.aborted) process.exit(0)
@@ -92,12 +82,9 @@ if (attached) {
   clearInterval(watch)
   process.exit(0)
 }
-if (await activeDshRuntime(connection)) {
-  fail('DSH 后台已在运行，但尚未广播本机视图地址。请更新并重启 DeepSeek Harness 以与 Kode 共享同一后台。')
-}
 
 const runtime = join(data, 'runtime')
-const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
 // CI keeps pnpm (driven by `dsh plugin`) from waiting on interactive prompts.
 const env = startupEnvironment(process.env, dshHome)
 const profileDirectory = join(dshHome, 'profiles', PROFILE)
@@ -119,7 +106,7 @@ async function recoverPluginOperation() {
     throw error
   })
   if (manager?.isSymbolicLink()) throw new Error('Cannot repair linked DSH plugin-manager state')
-  const recovered = await recoverStalePluginOperation({ data, dshHome, profile: PROFILE })
+  const recovered = await recoverStalePluginOperation({ data, dshHome, profile: PROFILE, sharedHome: true })
   if (recovered.recovered) log('recovered stale Kode profile installer', recovered.reason)
 }
 
@@ -144,8 +131,14 @@ async function installPlugin(bin) {
   }
 }
 
+let dsh
+const sharedHost = () => waitForDesktopHost(connection, {
+  signal: lifetime.signal, onWait: () => progress(1, '正在等待共享 DSH 后台'),
+})
 try {
-  const dsh = await withInstallLock(data, async () => {
+  const existing = await sharedHost()
+  if (existing) await attach(existing)
+  dsh = await withInstallLock(data, async () => {
     const nodeHome = join(data, 'node-24')
     for (const home of [runtime, nodeHome]) await clearStaleLock(join(home, 'package.json.lock'), log)
     await ensureNode()
@@ -156,6 +149,9 @@ try {
     await installPlugin(bin)
     return bin
   }, lockOptions)
+  // Desktop may have finished booting while the runtime was being installed.
+  const startedDuringInstall = await sharedHost()
+  if (startedDuringInstall) await attach(startedDuringInstall)
   lifetime.signal.throwIfAborted()
   let result = await serve(dsh)
   if (!lifetime.signal.aborted && !result.ready && damagedPlugin(result.output)) {

@@ -53,7 +53,8 @@
     const before = new Set((botsSnapshot.data?.bots ?? (await botsCall()).bots).map(row => row.id))
     const view = await botsCall({ action: 'upsert', bot })
     publishBots({ data: view, error: '' })
-    const created = view.bots.find(row => !before.has(row.id))
+    // `saved_id` names the stored bot exactly; fall back to the roster diff on older services.
+    const created = (view.saved_id && view.bots.find(row => row.id === view.saved_id)) ?? view.bots.find(row => !before.has(row.id))
     if (!created) throw new Error('伙伴已保存，但没能确认它的编号，请到伙伴页查看。')
     const failed = []
     for (const [index, skill] of skills.entries()) {
@@ -151,12 +152,11 @@
         children))
   }
   // The roster as a row of avatars; the selected one shows its profile card.
-  function BotsRail({ bots, selected, defaultBot, unseen, onSelect, onHover, onHoverEnd, onCreate }) {
+  function BotsRail({ bots, selected, unseen, onSelect, onHover, onHoverEnd, onCreate }) {
     return h('div', { className: 'kode-bot-rail', role: 'toolbar', 'aria-label': '我的伙伴' },
       ...bots.map(bot => h('button', { key: bot.id, type: 'button', className: 'kode-bot-rail-item', 'aria-pressed': selected === bot.id, title: bot.tagline ? `${bot.name} · ${bot.tagline}` : bot.name, onMouseEnter: event => onHover?.(bot.id, event.currentTarget), onMouseLeave: () => onHoverEnd?.(), onClick: event => onSelect(selected === bot.id ? null : bot.id, event.currentTarget) },
         h('span', { className: 'kode-bot-rail-pill', 'aria-hidden': true }),
         h('span', { className: 'kode-bot-rail-avatar' }, h(BotAvatar, { bot, size: 56 }),
-          defaultBot === bot.id && h('span', { className: 'kode-bot-rail-star', title: '默认伙伴' }, '★'),
           unseen?.[bot.id] > 0 && h('span', { className: 'kode-bot-badge' }, unseen[bot.id] > 99 ? '99+' : unseen[bot.id])),
         h('span', { className: 'kode-bot-rail-name' }, bot.name))),
       h('button', { type: 'button', className: 'kode-bot-rail-item kode-bot-rail-add', title: '新建伙伴', onClick: onCreate },
@@ -185,21 +185,24 @@
       onMouseEnter,
       onMouseLeave,
     },
-      h('div', { role: 'button', tabIndex: 0, className: 'kode-bot-popover-edit', title: '点击编辑资料', onClick: onEdit, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onEdit() } } },
+      h('button', { type: 'button', className: 'kode-bot-pop-top-gear', disabled: busy, onClick: event => { event.stopPropagation(); onEdit?.() } },
+        h(IconSettingsOutlineRegular, { size: 13, 'aria-hidden': true }), '伙伴设置'),
+      h('div', { role: 'button', tabIndex: 0, className: 'kode-bot-popover-edit', title: '点击打开伙伴设置', onClick: onEdit, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onEdit() } } },
         h(BotNameplate, { bot, library, live: true },
-          h('p', { className: 'kode-secondary' }, `${data.default_bot === bot.id ? kodeT('默认伙伴 · ') : ''}${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })}`))),
+          h('p', { className: 'kode-secondary' }, `${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })}`))),
       onWatches && (waiting > 0 || fresh > 0) && h('button', { type: 'button', className: 'kode-bot-popover-notice', onClick: () => onWatches(waiting) },
         [waiting ? kodeT('{n} 件事等你处理', { n: waiting }) : '', fresh ? kodeT('{n} 条新的关注动态', { n: fresh }) : ''].filter(Boolean).join(' · ')),
+      // An empty board or connector list hides its block here; 伙伴设置 always keeps the explicit entry.
       h('div', { className: 'kode-bot-popover-actions' },
         h(Button, { variant: 'primary', disabled: busy || !bot.agent, onClick: onMessage }, bot.main_session_id ? '继续对话' : '开始对话'),
-        h(Button, { variant: 'outline', disabled: busy, onClick: onBoard }, '看板'),
-        h(Button, { variant: 'outline', disabled: busy, onClick: onConnectors }, '连接器'),
-        h(Button, { variant: 'ghost', disabled: busy, onClick: onEdit }, h(IconEditOutlineRegular, { size: 14 }), '设置')))
+        open > 0 && h(Button, { variant: 'outline', disabled: busy, onClick: onBoard }, '看板'),
+        conns > 0 && h(Button, { variant: 'outline', disabled: busy, onClick: onConnectors }, '连接器'),
+        h(Button, { variant: 'outline', disabled: busy, onClick: onEdit }, h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }), '伙伴设置')))
   }
   // Orca-style quick scratch creator (mirrors NewBotDialog + BotTemplatesDialog prefill):
   // top soft color band, name, one-sentence purpose, agent + model + permissions,
   // connectors & popular MCP apps → instant proactive greeting!
-  function BotQuickCreateForm({ data, busy, initialTemplate = null, onSubmit, onCancel }) {
+  function BotQuickCreateForm({ data, busy, initialTemplate = null, slots, renderFactorySlot, onSubmit, onCancel }) {
     const [name, setName] = useState(() => initialTemplate?.name ?? '')
     const [tagline, setTagline] = useState(() => initialTemplate?.tagline ?? '')
     const [persona, setPersona] = useState(() => initialTemplate?.persona ?? '')
@@ -295,7 +298,7 @@
         disabled: busy,
         onChange: setWorkspace,
       }),
-      h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, onChange: setWorkspaces }),
+      h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, slots, renderFactorySlot, onChange: setWorkspaces }),
       h('div', { className: 'kode-field' },
         h('span', null, '横幅风格'),
         h('div', { className: 'kode-bot-banner-picker' }, ...BOT_BANNER_PRESETS.slice(0, 6).map(preset =>
@@ -326,7 +329,7 @@
           }, h(ConnectorIcon, { type: 'mcp', appId: app.id, size: 17, compact: true }), app.name)))),
       data.routines?.length > 0 && h('div', { className: 'kode-field' },
         h('span', null, '日常节奏（可选）'),
-        h('div', { className: 'kode-bot-banner-picker' }, ...data.routines.map(routine =>
+        h('div', { className: 'kode-bot-routine-picks' }, ...data.routines.map(routine =>
           h('button', {
             key: routine.id,
             type: 'button',
@@ -366,9 +369,9 @@
   function KodeBotsPage({ ui, leave, slots, renderFactorySlot }) {
     const { data, error: loadError } = useBots(), watchState = useWatches()
     const openSession = async id => { leave?.(); await ui()?.openSession(id) }
-    const [selected, setSelected] = useState(null), [hovered, setHovered] = useState(null), [anchor, setAnchor] = useState(null), [settings, setSettings] = useState(null)
+    const [selected, setSelected] = useState(null), [hovered, setHovered] = useState(null), [anchor, setAnchor] = useState(null)
     const [quickCreate, setQuickCreate] = useState(false), [quickTemplate, setQuickTemplate] = useState(null)
-    const [starting, setStarting] = useState(null), [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('')
+    const [starting, setStarting] = useState(null), [fallbackSettings, setFallbackSettings] = useState(null), [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('')
     const rosterRef = React.useRef(null)
     const railHoverOpen = React.useRef(null), railHoverClose = React.useRef(null)
     const clearRailTimers = () => {
@@ -377,15 +380,14 @@
     }
     useEffect(() => () => clearRailTimers(), [])
     const bot = id => data?.bots.find(row => row.id === id)
-    // Requests from elsewhere: a session header opens a bot's settings, the
-    // sidebar badge its 关注, a created proposal its profile card.
+    // Legacy requests route into the single in-conversation 设置 tab; profile requests highlight the roster card.
     useEffect(() => {
       if (!data) return
       const take = () => {
-        if (requestedBotEdit && bot(requestedBotEdit)) setSettings({ id: requestedBotEdit, tab: 'profile' })
-        if (requestedBotWatches && bot(requestedBotWatches)) setSettings({ id: requestedBotWatches, tab: 'watches' })
-        if (requestedBotConnectors && bot(requestedBotConnectors)) setSettings({ id: requestedBotConnectors, tab: 'connectors' })
-        if (requestedBotTasks && bot(requestedBotTasks)) setSettings({ id: requestedBotTasks, tab: 'tasks' })
+        if (requestedBotEdit && bot(requestedBotEdit)) void openBotSettings(bot(requestedBotEdit), 'identity')
+        if (requestedBotWatches && bot(requestedBotWatches)) void openBotSettings(bot(requestedBotWatches), 'automation')
+        if (requestedBotConnectors && bot(requestedBotConnectors)) void openBotSettings(bot(requestedBotConnectors), 'connectors')
+        if (requestedBotTasks && bot(requestedBotTasks)) void openBotSettings(bot(requestedBotTasks), 'automation')
         if (requestedBotProfile && bot(requestedBotProfile)) { setSelected(requestedBotProfile); setAnchor(null) }
         requestedBotEdit = requestedBotWatches = requestedBotProfile = requestedBotConnectors = requestedBotTasks = undefined
       }
@@ -404,6 +406,7 @@
       // First chat with a newly configured bot without an active session: let it greet proactively!
       const greeted = await task('greet', async () => {
         const result = await botsCall({ action: 'greet', id: target.id, idempotency_key: `bot-greet-${target.id}-${Date.now()}` })
+        if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(target.id, result.sessionId)
         void refreshBots()
         return result
       })
@@ -412,7 +415,9 @@
     }
     const start = () => task('start', async () => {
       const result = await botsCall({ action: 'start', id: starting.bot.id, message: starting.message, workspace: starting.workspace, idempotency_key: starting.key })
-      setStarting(null); void refreshBots()
+      setStarting(null); setFallbackSettings(null)
+      if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(starting.bot.id, result.sessionId)
+      void refreshBots()
       await openSession(result.sessionId)
     })
     const build = template => task('builder', async () => {
@@ -430,6 +435,7 @@
       setQuickCreate(true)
       setSelected(null)
       setStarting(null)
+      setFallbackSettings(null)
       requestAnimationFrame(() => rosterRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }))
     }
     // The sidebar can request a conversation or the creation form while this page is already open.
@@ -437,12 +443,19 @@
       if (!data) return
       const take = () => {
         if (busy || requestedBotStart === undefined) return
-        const id = requestedBotStart
+        const request = requestedBotStart
         requestedBotStart = undefined
-        setSettings(null)
-        if (id === null) openQuickForm()
-        else {
-          const wanted = bot(id)
+        if (request === null) openQuickForm()
+        else if (request && typeof request === 'object') {
+          const wanted = bot(request.id)
+          if (!wanted) return
+          setSelected(wanted.id); setAnchor(null); setQuickCreate(false); setQuickTemplate(null)
+          if (request.error) setError(request.error)
+          setStarting({ bot: wanted, message: '', workspace: wanted.workspace ?? '', key: `bot-${wanted.id}-${Date.now()}` })
+          setFallbackSettings({ botId: wanted.id, tab: normalizeBotSettingsTab(request.tab), seq: Date.now() })
+        } else {
+          setFallbackSettings(null)
+          const wanted = bot(request)
           if (wanted) void message(wanted)
         }
       }
@@ -462,7 +475,8 @@
       if (result.sessionId) await openSession(result.sessionId)
     })
     const activeBotId = selected ?? hovered
-    const selectedBot = bot(activeBotId), settingsBot = settings && bot(settings.id)
+    const selectedBot = bot(activeBotId)
+    const fallbackBot = fallbackSettings ? bot(fallbackSettings.botId) : undefined
     const scheduleRailHover = (id, element) => {
       if (selected || starting || quickCreate) return
       if (railHoverClose.current) { clearTimeout(railHoverClose.current); railHoverClose.current = null }
@@ -484,7 +498,6 @@
         setHovered(null)
       }, 220)
     }
-    if (settingsBot) return h(BotSettingsPage, { key: settingsBot.id, bot: settingsBot, data, slots, renderFactorySlot, initialTab: settings.tab, ui: () => ({ openSession: id => { setSettings(null); return openSession(id) } }), onClose: () => setSettings(null), onDeleted: () => { setSelected(null); setHovered(null) } })
     return h('div', { className: 'kode-agent-settings kode-bots-page' },
       h('header', { className: 'kode-bots-hero' },
         h('div', { className: 'kode-bots-hero-row' },
@@ -496,10 +509,10 @@
             h(Button, { variant: 'primary', disabled: Boolean(busy) || !data.agents.length, onClick: () => void build(null) }, busy === 'builder' ? '正在打开…' : '对话定制')))),
       h('section', { ref: rosterRef, className: 'kode-bots-section kode-bots-roster' },
         h('h3', { className: 'kode-bots-section-title' }, data.bots.length ? kodeT('我的伙伴 · {n}', { n: data.bots.length }) : '我的伙伴'),
-        h(BotsRail, { bots: data.bots, selected: activeBotId, defaultBot: data.default_bot, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
+        h(BotsRail, { bots: data.bots, selected: activeBotId, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setFallbackSettings(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
         !data.bots.length && !quickCreate && h('p', { className: 'kode-secondary' }, '还没有伙伴。可以点右上角「快速创建」直接上手，或从下面的模板与「对话定制」开始。'),
-        quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
-        selectedBot && h(BotProfilePopover, {
+        quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, slots, renderFactorySlot, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
+        selectedBot && !fallbackBot && h(BotProfilePopover, {
           bot: selectedBot,
           data,
           anchor,
@@ -508,10 +521,23 @@
           onMouseLeave: scheduleRailLeave,
           onClose: () => { clearRailTimers(); setSelected(null); setHovered(null) },
           onMessage: () => void message(selectedBot),
-          onBoard: () => { clearRailTimers(); setHovered(null); setSettings({ id: selectedBot.id, tab: 'tasks' }) },
-          onConnectors: () => { clearRailTimers(); setHovered(null); setSettings({ id: selectedBot.id, tab: 'connectors' }) },
-          onEdit: () => { clearRailTimers(); setHovered(null); setSettings({ id: selectedBot.id, tab: 'profile' }) },
+          onBoard: () => { clearRailTimers(); setSelected(null); setHovered(null); void openBotSettings(selectedBot, 'automation') },
+          onConnectors: () => { clearRailTimers(); setSelected(null); setHovered(null); void openBotSettings(selectedBot, 'connectors') },
+          onEdit: () => { clearRailTimers(); setSelected(null); setHovered(null); void openBotSettings(selectedBot, 'identity') },
         }),
+        fallbackBot && h('div', { className: 'kode-bot-settings-fallback' },
+          h(BotSettingsPage, {
+            key: fallbackBot.id,
+            bot: fallbackBot,
+            data,
+            initialTab: fallbackSettings.tab,
+            requestSeq: fallbackSettings.seq,
+            ui: () => ({ openSession }),
+            slots,
+            renderFactorySlot,
+            onClose: () => setFallbackSettings(null),
+            onDeleted: () => { setFallbackSettings(null); setStarting(null); setSelected(null) },
+          })),
         starting && h('form', { className: 'kode-agent-editor kode-bot-start', onSubmit: event => { event.preventDefault(); void start() } },
           h(SelectField, { label: '工作区', value: starting.workspace, options: [{ value: starting.bot.workspace, label: starting.bot.default_cwd ? data.workspaces.find(row => row.path === starting.bot.workspace)?.title ?? starting.bot.workspace : kodeT('伙伴自己的空间（{name}）', { name: starting.bot.workspace }) }, ...data.workspaces.filter(row => row.path !== starting.bot.workspace).map(row => ({ value: row.path, label: row.title }))], disabled: Boolean(busy), onChange: value => setStarting({ ...starting, workspace: value }) }),
           h('label', { className: 'kode-field' }, h('span', null, kodeT('对 {name} 说', { name: starting.bot.name })), h('textarea', { rows: 3, required: true, autoFocus: true, value: starting.message, disabled: Boolean(busy), onChange: event => setStarting({ ...starting, message: event.target.value }) })),
@@ -527,6 +553,5 @@
       !data.agents.length && h('p', { className: 'kode-config-note' }, '这台电脑的 dsh 里还没有可用的 Agent。'),
       busy && !['builder', 'start'].includes(busy) && h('p', { className: 'kode-config-note', role: 'status' }, busy === 'template' ? '正在创建伙伴…' : busy === 'greet' ? '正在唤醒伙伴向你打招呼…' : busy === 'quick' ? '正在创建伙伴…' : busy),
       notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
-      h(Failure, { text: error }),
-      h(AdvancedSection, { title: '伙伴设置' }, h(BotQuietHours, { data }), h(WeComBridgeCard), typeof TapdBridgeCard === 'function' && h(TapdBridgeCard), h(BotsRoot, { data, busy: Boolean(busy), act: async body => { const value = await task('root', () => botsCall(body)); if (value) publishBots({ data: value, error: '' }); return value } })))
+      h(Failure, { text: error }))
   }

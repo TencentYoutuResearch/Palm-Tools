@@ -11,7 +11,8 @@ const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf
 if (manifest.name !== '@deepseek-ai/dsh-desktop') throw new Error('Expected the DSH Desktop development shell')
 const mainPath = join(directory, 'lib/main.js'), preloadPath = join(directory, 'lib/preload-app.cjs')
 let main = await readFile(mainPath, 'utf8'), preload = await readFile(preloadPath, 'utf8')
-const { main: patchedMain, preload: patchedPreload } = patchDesktopSources(main, preload, pathToFileURL(join(root, 'src/desktop-shell.js')).href)
+const { main: patchedMain, preload: patchedPreload } = patchDesktopSources(main, preload,
+  pathToFileURL(join(root, 'src/desktop-shell.js')).href, pathToFileURL(join(root, 'src/desktop-runtime.js')).href)
 main = patchedMain; preload = patchedPreload
 for (const [path, content] of [[mainPath, main], [preloadPath, preload]]) {
   if (!(await readFile(path, 'utf8')).includes(marker)) await copyFile(path, path + '.before-kode-shell')

@@ -4,13 +4,14 @@ import { z } from 'zod'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { ToolCallRecovery } from '@deepseek-ai/dsh-session'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord } from './session-store-compat.js'
 import { AssistantStreamAccumulator, BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { captureNativeTools } from './native-tools.js'
 import { questionHeaderTools } from './codex-async-question.js'
 import { humanInput } from './native-commands.js'
 import { runHumanShell } from './native-shell.js'
 import { fastPreference, fastServiceTier } from './model-fast.js'
+import { modelConfigPreference } from './model-config.js'
 import { AcpTurnCancelledError } from './acp-session.js'
 import { historyEditSurface, historyEditTarget } from './history-edit.js'
 
@@ -231,6 +232,7 @@ export class NativeAgentDriver {
         const selection = state?.pending ?? state?.next ?? state?.lastUsed ?? this.options
         const fastState = this.ctx.sessionProjections.stateOf(this.session, 'kodeFast')
         const fast = fastPreference(fastState, selection), fastTier = fastServiceTier(fastState, selection)
+        const modelConfig = modelConfigPreference(this.ctx.sessionProjections.stateOf(this.session, 'kodeModelConfig'), selection)
         if (!selection.provider?.startsWith('kode-agent-')) throw new Error('Select an installed Agent before sending a message')
         const human = messages.length === 1 ? humanInput(messages[0]) : undefined
         if (human?.startsWith('!')) {
@@ -264,7 +266,7 @@ export class NativeAgentDriver {
           stream = new AssistantStreamAccumulator(); assembler = new BlockAssembler(); chunkCount = 0; started = false; attemptId = `kode-native:${randomUUID()}`
         }
         try {
-          for await (const chunk of this.runtime.adapter.stream({ ...selection, ...(fast === undefined ? {} : { fast }), ...(fastTier ? { fastTier } : {}), sessionId: this.id, messages, tools, signal, nativeContinuation, prepareStep, onNativeTurnReady: () => this.scheduleSteering(), onAssistantMessageBoundary: () => commitSegment() })) {
+          for await (const chunk of this.runtime.adapter.stream({ ...selection, ...(fast === undefined ? {} : { fast }), ...(fastTier ? { fastTier } : {}), ...(modelConfig ? { modelConfig } : {}), sessionId: this.id, messages, tools, signal, nativeContinuation, prepareStep, onNativeTurnReady: () => this.scheduleSteering(), onAssistantMessageBoundary: () => commitSegment() })) {
             if (chunk.type === 'finish' && !started) continue
             if (!started) { prepareStep(); this.events.emit('agent/assistant-stream', { frame: { type: 'start', attemptId, revision: ++this.revision, turn, step } }); started = true }
             const time = Date.now(), index = chunkCount++

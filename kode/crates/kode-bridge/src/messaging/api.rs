@@ -85,6 +85,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/model-quota", get(model_quota))
         .route("/api/v1/messaging/integrations", get(integration_status).post(integration_configure))
         .route("/api/v1/messaging/session-lifecycle", get(session_lifecycle_status).post(session_lifecycle_change))
+        .route("/api/v1/messaging/session-lifecycle/tree", get(session_lifecycle_tree))
         .route("/api/v1/messaging/worktrees", get(worktrees_scan))
         .route("/api/v1/messaging/worktrees/create", post(worktrees_create))
         .route("/api/v1/messaging/worktrees/set", post(worktrees_set))
@@ -409,7 +410,12 @@ async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<se
     // Front ends that run a bot outside the GUI runtime (dsh) send this text
     // themselves; one formatter keeps every runtime's persona identical.
     let personas: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.persona_prompt()))).collect();
-    let effective_prompts: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(super::bot_prompt::effective_prompt(&hub, bot)))).collect();
+    let voices = hub.store.document("bot-voice").unwrap_or_default();
+    let connectors = hub.store.document("bot-connectors").unwrap_or_default();
+    let prompt_documents = json!({"voice":voices["value"].is_object(),"connectors":connectors["value"].is_object()});
+    let effective_prompts: serde_json::Map<String, serde_json::Value> = roster.bots.iter()
+        .map(|bot| (bot.id.clone(), json!(super::bot_prompt::effective_prompt_from_docs(bot, &voices, &connectors))))
+        .collect();
     let index_doc = hub.store.document("session-index").unwrap_or_default();
     let runtime_snaps = hub.ctx.upgrade().map(|ctx| ctx.runtimes.snapshots()).unwrap_or_default();
     let alias_graph = super::bot_prompt::build_session_aliases(&index_doc, &runtime_snaps);
@@ -417,7 +423,16 @@ async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<se
     let root = roster.root();
     let workspaces: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.workspace(&root)))).collect();
     let homes: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.home(&root)))).collect();
-    Ok(Json(json!({"revision":revision,"bots":roster.bots,"default_bot":roster.default_bot,"persona_prompts":personas,"effective_prompts":effective_prompts,"main_aliases":main_aliases,"adopted_aliases":adopted_aliases,"workspaces":workspaces,"homes":homes,"adopted":roster.adopted,"quiet_hours":roster.quiet_hours,"root":root,"default_root":super::bots::default_root()})))
+    let bots = bots_with_unread(&hub, &roster)?;
+    Ok(Json(json!({"revision":revision,"bots":bots,"persona_prompts":personas,"effective_prompts":effective_prompts,"orchestration_prompt":super::bot_prompt::orchestration_prompt(),"prompt_documents":prompt_documents,"main_aliases":main_aliases,"adopted_aliases":adopted_aliases,"workspaces":workspaces,"homes":homes,"adopted":roster.adopted,"quiet_hours":roster.quiet_hours,"root":root,"default_root":super::bots::default_root()})))
+}
+fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde_json::Value>> {
+    let unread = super::ext::attention::unread(hub)?;
+    Ok(roster.bots.iter().map(|bot| {
+        let mut value = json!(bot);
+        value["notification_unread"] = json!(unread.get(&bot.id).copied().unwrap_or(0));
+        value
+    }).collect())
 }
 async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
@@ -426,8 +441,12 @@ async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json
         super::bots::Change::Upsert { bot } if preserve => super::bots::Change::UpsertPreservingWorkspaces { bot },
         other => other,
     };
-    let roster = super::bots::change(&hub, change)?;
-    Ok(Json(json!({"bots":roster.bots,"default_bot":roster.default_bot})))
+    let (roster, saved_id) = super::bots::change_with_saved_id(&hub, change)?;
+    let mut result = json!({"bots":bots_with_unread(&hub, &roster)?});
+    if let Some(id) = saved_id {
+        result["saved_id"] = json!(id);
+    }
+    Ok(Json(result))
 }
 async fn change_agent(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(command): Json<super::agents::Change>) -> Result<Json<super::agents::Catalog>> {
     admin(&hub,&h)?;
@@ -491,19 +510,31 @@ async fn workbench_catalog(
     // peer page repeatedly read the same database and held the global gate.
     let catalog_hub = hub.clone();
     let native_tabs = tokio::task::spawn_blocking(move || super::session_catalog::local_all(&catalog_hub)).await.map_err(anyhow::Error::from)??;
+    fn identity(row: &serde_json::Value) -> (&serde_json::Value, &serde_json::Value) {
+        (&row["backend_key"], &row["session_id"])
+    }
+    let mut local_tabs = std::collections::HashMap::new();
+    for (index, row) in tabs.iter().enumerate().filter(|(_, row)| row["endpoint_id"].is_null() || row["endpoint_id"]["kind"] == "local") {
+        let (backend, session) = identity(row);
+        local_tabs.entry((backend.clone(), session.clone())).or_insert(index);
+    }
     for tab in native_tabs {
-        if let Some(index)=tabs.iter().position(|row|(row["endpoint_id"].is_null() || row["endpoint_id"]["kind"]=="local") && row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]) {
+        let (backend, session) = identity(&tab);
+        if let Some(&index) = local_tabs.get(&(backend.clone(), session.clone())) {
             if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
         } else {tabs.push(tab);}
     }
     let workspace_document=hub.store.document("workspaces")?;
-    let archived=workspace_document.pointer("/value/global/archivedSessionIds").and_then(serde_json::Value::as_array);
+    let mut archived = super::session_catalog::ArchiveLookup::new(&workspace_document);
+    let mut native_sessions = std::collections::HashMap::new();
+    for row in document.pointer("/value/native_sessions").and_then(serde_json::Value::as_array).into_iter().flatten() {
+        native_sessions.entry(identity(row)).or_insert(row);
+    }
     tabs.retain(|tab| {
         if !tab["endpoint_id"].is_null() && tab["endpoint_id"]["kind"]!="local" {return true}
-        let native=document.pointer("/value/native_sessions").and_then(serde_json::Value::as_array).and_then(|rows|rows.iter().find(|row|row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]));
+        let native = native_sessions.get(&identity(tab));
         let id=tab["dsh_session_id"].as_str().or_else(||native.and_then(|row|row["dsh_session_id"].as_str()));
-        !super::session_catalog::is_archived_local(tab, archived)
-            && !id.is_some_and(|id|archived.is_some_and(|rows|rows.iter().any(|row|row.as_str()==Some(id))))
+        !archived.contains_tab(tab) && !id.is_some_and(|id| archived.contains_id(id))
     });
     // This catalog is for saved tabs and their historic backend keys. Agent
     // selection has its own endpoint and requires the controlling node online.
@@ -985,7 +1016,15 @@ async fn runtime_settle(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): 
 struct RuntimeCommand { session_id:u64, kind:String, payload:serde_json::Value, request_id:String }
 async fn runtime_command(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeCommand>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    Ok(Json(ctx.runtimes.command(input.session_id,&input.kind,input.payload,&input.request_id).await?))
+    let reactivate_input = input.kind == "input" && input.payload["only_if_blank"] != true;
+    let result = ctx.runtimes.command(input.session_id,&input.kind,input.payload,&input.request_id).await?;
+    if reactivate_input {
+        let sid = format!("kode:runtime:gui:{}", input.session_id);
+        if let Err(error) = super::session_lifecycle::reactivate(&hub, &sid) {
+            tracing::debug!(%error, session_id = %sid, "session lifecycle reactivate after runtime input skipped");
+        }
+    }
+    Ok(Json(result))
 }
 /// Runtime-level operations not addressed to an existing session.
 const RUNTIME_REQUESTS: &[&str] = &["import_session"];
@@ -1319,6 +1358,12 @@ async fn lifecycle_preview(hub: &Arc<Hub>, node: Option<&str>) -> Result<Json<se
 async fn session_lifecycle_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<LifecycleRequest>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
     lifecycle_preview(&hub, query.node.as_deref()).await
+}
+async fn session_lifecycle_tree(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    let tree = tokio::task::spawn_blocking(move || super::session_lifecycle::inventory_tree(&hub, crate::now_ms()))
+        .await.map_err(anyhow::Error::from)??;
+    Ok(Json(json!({"tree":tree})))
 }
 async fn session_lifecycle_change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<LifecycleRequest>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;

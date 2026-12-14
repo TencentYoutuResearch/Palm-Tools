@@ -6,7 +6,9 @@ import { requireProfileExecutable } from './agent-defaults.js'
 import { profileRoute } from './agent-profiles.js'
 import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
-import { readDelegationRoles, catalogDelegationRoles } from './delegation-roles.js'
+import { appendModelConfigPreference } from './model-config.js'
+import { recordBotMainPrompt } from './bot-main-prompt.js'
+import { readDelegationRoles, catalogDelegationRoles, roleSelection } from './delegation-roles.js'
 
 function parseWorktreeInput(raw) {
   if (raw === undefined || raw === false || raw === null) return null
@@ -51,8 +53,8 @@ function validateAgentTitle(title) {
 const required = (value, name, max = 4096) => { if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`); return value.trim() }
 export function roleCatalogSummary(roles) {
   const entries = []
-  for (const { id, name, description, agent, model, reasoningEffort } of roles) {
-    const entry = { id, name, description: description.slice(0, 160), agent, model, reasoningEffort }
+  for (const { id, name, description, agent, model, reasoningEffort, fast, modelConfig } of roles) {
+    const entry = { id, name, description: description.slice(0, 160), agent, model, reasoningEffort, fast, modelConfig }
     if (JSON.stringify([...entries, entry]).length > 2048) break
     entries.push(entry)
   }
@@ -62,7 +64,7 @@ export function roleCatalogSummary(roles) {
 export function requestedRoleId(input) {
   if (input.reasoning_effort !== undefined && input.model === undefined && input.role_id === undefined) throw new Error('reasoning_effort requires an explicit model')
   if (input.role_id === undefined) return
-  if (['agent', 'model', 'reasoning_effort'].some(key => input[key] !== undefined)) throw new Error('Use role_id alone or specify agent, model and reasoning_effort explicitly.')
+  if (['agent', 'model', 'reasoning_effort', 'fast', 'model_config', 'modelConfig'].some(key => input[key] !== undefined)) throw new Error('Use role_id alone or specify agent, model and reasoning_effort explicitly.')
   return required(input.role_id, 'role_id', 160)
 }
 
@@ -70,9 +72,9 @@ export function requestedRoleId(input) {
 // Only these routing fields cross the owner-authenticated SSH endpoint.
 function roleRoute(role, roleId) {
   if (!role || role.id !== roleId) throw new Error('Delegation role unavailable; read delegationRoles from kode_sessions_list.')
-  return { id: roleId, profileId: required(role.profileId, 'profileId', 160),
-    ...(role.model === undefined ? {} : { model: required(role.model, 'model', 256) }),
-    ...(role.reasoningEffort === undefined ? {} : { reasoningEffort: required(role.reasoningEffort, 'reasoning_effort', 64) }) }
+  const model = role.model === undefined ? undefined : required(role.model, 'model', 256)
+  const reasoningEffort = role.reasoningEffort === undefined ? undefined : required(role.reasoningEffort, 'reasoning_effort', 64)
+  return { id: roleId, profileId: required(role.profileId, 'profileId', 160), ...roleSelection({ ...role, model, reasoningEffort }) }
 }
 
 export function installSessionCreator(ctx, backend, nodeId) {
@@ -128,7 +130,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
     const worktreeRequest = parseWorktreeInput(input.worktree)
     const identity = { title, task, cwd: input.cwd, workspace: input.workspace, workspace_id: input.workspace_id, agent: input.agent, permission: input.permission, initial_message_source: input.initial_message_source }
     const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-    const fingerprint = digest({ ...identity, model: modelRequest, ...(roleId ? { roleId } : {}), ...(effortRequest ? { reasoningEffort: effortRequest } : {}), ...(worktreeRequest ? { worktree: worktreeRequest } : {}) })
+    const fingerprint = digest({ ...identity, model: modelRequest, ...(roleId ? { roleId } : {}), ...(effortRequest ? { reasoningEffort: effortRequest } : {}), ...(worktreeRequest ? { worktree: worktreeRequest } : {}), ...(input.bot_main_prompt ? { botMainPrompt: input.bot_main_prompt } : {}) })
     const running = jobs.get(key)
     if (running) {
       if (running.fingerprint !== fingerprint) return Promise.reject(new Error('Creation key already belongs to a different task'))
@@ -205,11 +207,11 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const provider = profileRoute(profile.id)
       if (record.role || effortRequest || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, workspace.path)
       const requestedModel = record.role?.model ?? modelRequest
-      const preference = record.selection ?? creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), requestedModel ?? record.model, record.role?.reasoningEffort ?? effortRequest)
+      const preference = record.selection ?? creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id),
+        requestedModel ?? record.model, record.role?.reasoningEffort ?? effortRequest, record.role)
       const modelHint = preference?.model ?? record.model ?? profile.defaultModel
-      const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default' || row.fastCapability)
-      if (record.role?.model && !models.some(row => row.id === record.role.model)) throw new Error('The delegation role model is no longer advertised by this Agent on this Host')
-      const selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel), model = selection.model
+      const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default' || row.fastCapability || row.modelConfigOptions?.length)
+      const selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel, { cursor: profile.type === 'cursor', exact: Boolean(record.role?.model) }), model = selection.model
       const selectedModel = models.find(row => row.id === model), route = { provider, model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
       await update(state => { state.creations[key].model = model; state.creations[key].selection = selection })
       let launchWorkspace = workspace
@@ -271,11 +273,16 @@ export function installSessionCreator(ctx, backend, nodeId) {
       }
       agent.selectModel(route)
       if (selection.fast !== undefined && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
-      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
+      if (selection.modelConfig) appendModelConfigPreference(agent.session, route, selection.modelConfig)
+      const binding = await runtime.profiles.bind(agent.id, profile.id)
+      runtime.recordBinding(agent, binding?.profile ?? profile)
       await ctx.get('sessionController').rename({ sessionId: agent.id, title })
       const delegated = Boolean(source || input.requester)
       await update(state => { state.creations[key].stage = delegated ? 'ready' : 'submitting' })
-      if (!delegated) agent.followup({ id: record.inputId, role: 'user', source: { kind: input.initial_message_source ?? 'user' }, content: [{ type: 'text', text: task }] })
+      if (!delegated) {
+        agent.followup({ id: record.inputId, role: 'user', source: { kind: input.initial_message_source ?? 'user' }, content: [{ type: 'text', text: task }] })
+        if (input.bot_main_prompt) recordBotMainPrompt(agent.session, input.bot_main_prompt)
+      }
       await agent.ctx.sessions.flush(agent.session)
       const created = {
         address: { node_id: nodeId, session_id: agent.id },
@@ -283,6 +290,8 @@ export function installSessionCreator(ctx, backend, nodeId) {
         agent: profile.name,
         model,
         ...(selection.reasoningEffort ? { reasoning_effort: selection.reasoningEffort } : {}),
+        ...(selection.fast !== undefined ? { fast: selection.fast } : {}),
+        ...(selection.modelConfig ? { model_config: selection.modelConfig } : {}),
         ...(record.role ? { role_id: record.role.id, profile_id: profile.id } : {}),
         workspace: { id: launchWorkspace.id, name: launchWorkspace.title, path: launchWorkspace.path },
         cwd: agent.session.header.cwd,

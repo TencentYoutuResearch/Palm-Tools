@@ -776,6 +776,8 @@ mod tests {
                     parent_id: Some(id(0)),
                     kind: "helper",
                     title: "Helper",
+                    agent: None,
+                    model: None,
                 },
             );
         }

@@ -5,6 +5,7 @@ mod codex_runtime;
 mod codex_status;
 mod codex_title;
 pub mod cursor_tail;
+pub mod cursor_usage;
 pub mod heuristic;
 mod invocation;
 pub mod jsonl_tail;
@@ -61,6 +62,9 @@ pub struct Session {
     /// delayed completion from an older turn from clearing a newer one.
     active_turn_id: Option<String>,
     last_text_submission: Option<std::time::Instant>,
+    /// A terminal interrupt is safe once per turn. Repeated ETX after the TUI
+    /// leaves generation can be interpreted as the CLI's own exit shortcut.
+    interrupt_sent_for_turn: bool,
     /// Session UUID whose semantic lifecycle tail has already been started.
     /// This is separate from `session_id`: restored sessions know their UUID
     /// before any tail has been attached.
@@ -299,6 +303,7 @@ impl Session {
             ),
             active_turn_id: None,
             last_text_submission: None,
+            interrupt_sent_for_turn: false,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
@@ -349,6 +354,7 @@ impl Session {
             busy: BusyHeuristic::new(Duration::from_secs(60)),
             active_turn_id: None,
             last_text_submission: None,
+            interrupt_sent_for_turn: false,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
@@ -466,6 +472,7 @@ impl Session {
             self.state.status = Status::Busy;
         } else if matches!(self.state.status, Status::Starting | Status::Busy) {
             self.state.status = Status::Idle;
+            self.interrupt_sent_for_turn = false;
         }
     }
 
@@ -514,6 +521,17 @@ impl Session {
         self.last_text_submission.is_some_and(|sent| sent.elapsed() < Duration::from_secs(2))
     }
 
+    /// Claim the single terminal interrupt allowed for the current busy turn.
+    pub fn claim_turn_interrupt(&mut self) -> bool {
+        if matches!(self.state.status, Status::Idle | Status::Exited(_))
+            || self.interrupt_sent_for_turn
+        {
+            return false;
+        }
+        self.interrupt_sent_for_turn = true;
+        true
+    }
+
     pub fn mark_turn_start_with_id(&mut self, turn_id: Option<&str>) {
         if matches!(self.state.status, Status::Exited(_)) {
             return;
@@ -550,6 +568,7 @@ impl Session {
             }
         }
         self.active_turn_id = None;
+        self.interrupt_sent_for_turn = false;
         self.busy.release_turn();
         self.tick_status();
         true
@@ -558,6 +577,7 @@ impl Session {
     pub fn mark_exited(&mut self, code: Option<i32>) {
         self.busy.release_turn();
         self.active_turn_id = None;
+        self.interrupt_sent_for_turn = false;
         self.state.status = Status::Exited(code);
         // 释放 PTY,reader/reaper 线程会因 EOF 自行退出
         self.pty = None;
@@ -2021,6 +2041,7 @@ mod tests {
                 .with_pty_activity_as_work(!profile.has_idle_animation()),
             active_turn_id: None,
             last_text_submission: None,
+            interrupt_sent_for_turn: false,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
@@ -2105,6 +2126,7 @@ mod tests {
                 .with_pty_activity_as_work(!profile.has_idle_animation()),
             active_turn_id: None,
             last_text_submission: None,
+            interrupt_sent_for_turn: false,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
@@ -2115,10 +2137,19 @@ mod tests {
         };
 
         s.mark_turn_start_with_id(Some("turn-1"));
+        assert!(s.claim_turn_interrupt());
+        assert!(!s.claim_turn_interrupt());
         s.write_input(b"\x1b");
         s.tick_status();
         assert_eq!(s.state.status, Status::Idle);
+        assert!(!s.claim_turn_interrupt());
 
+        s.mark_turn_start_with_id(Some("turn-2"));
+        assert!(s.claim_turn_interrupt());
+        assert!(s.mark_turn_end_with_id(Some("turn-2")));
+        assert!(!s.claim_turn_interrupt());
+
+        s.mark_turn_start_with_id(Some("turn-3"));
         s.busy_recovery.lock().unwrap().allow_check_for_test();
         s.feed(
             b"\r\n\xe2\x80\xa2 Working (12s \xe2\x80\xa2 esc to interrupt)\r\n\xe2\x80\xba Ask Codex to do anything",

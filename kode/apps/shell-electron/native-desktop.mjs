@@ -130,7 +130,7 @@ export class Desktop {
   childCreated(owner, child, details) {
     if (details.frameName !== 'kode-token-island') { child.close(); return }
     this.islands.get(owner)?.child.close()
-    const record = { child, width: 250, height: 28, wing: 116 }
+    const record = { child, width: 250, height: 28, wing: 116, hudHeight: 0 }
     this.islands.set(owner, record)
     child.setAlwaysOnTop(true, 'pop-up-menu')
     child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
@@ -150,6 +150,7 @@ export class Desktop {
     island.width = Math.max(250, Math.min(760, Math.round(size.width)))
     island.height = Math.max(28, Math.min(900, Math.round(size.height)))
     if (Number.isFinite(size.wing)) island.wing = Math.max(116, Math.min(280, Math.round(size.wing)))
+    island.hudHeight = Number.isFinite(size.hudHeight) ? Math.max(0, Math.min(900, Math.ceil(size.hudHeight))) : 0
     this.refresh()
   }
   refresh() {

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { IslandHistory, islandDailyValues, islandDetailGroups, islandHistoryStart } from '../packages/chat/usage-island-history.js'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import { IslandHistory, IslandRawDetails, islandDailyValues, islandDetailGroups, islandHistoryStart } from '../packages/chat/usage-island-history.js'
 
 const end = new Date(2026, 0, 2, 12).getTime()
 const start = islandHistoryStart(end)
@@ -77,4 +79,56 @@ test('month and all render one selected-range dot matrix without a second rollin
     assert.match(dots[0].props['aria-label'], /2026-11 · 40 tokens/)
     assert.equal(findAll(tree, node => node.props.className === 'kode-token-history-charts').length, 0)
   }
+})
+
+test('islandDetailGroups and IslandRawDetails accumulate and display cost_usd alongside tokens', () => {
+  const pricedRows = [
+    { backend: 'codex', model: 'gpt-5', source: 'local', total_tokens: 1000, requests: 2, cost_usd: 1.25 },
+    { backend: 'codex', model: 'gpt-5', source: 'ssh', total_tokens: 3000, requests: 3, cost_usd: 3.75 },
+    { backend: 'claude', model: 'opus', source: 'local', total_tokens: 2000, requests: 1, cost_usd: 0.004 },
+  ]
+  const result = islandDetailGroups(pricedRows, 'backend', null)
+  assert.equal(result.totalCost, 5.004)
+  assert.equal(result.groups[0].backend, 'codex')
+  assert.equal(result.groups[0].cost_usd, 5)
+  assert.equal(result.groups[1].cost_usd, 0.004)
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    Fragment: 'fragment',
+    useState: () => [true, () => {}],
+    useMemo: fn => fn(),
+  }
+  const tree = IslandRawDetails({ react, snapshot: { rows: pricedRows }, dimension: 'backend', selected: null, format: String, backendNames: { codex: 'Codex', claude: 'Claude' } })
+  const text = JSON.stringify(tree)
+  assert.match(text, /费用/)
+  assert.match(text, /\$5\.00/)
+  assert.match(text, /<\$0\.01/)
+})
+
+test('usage-island quota CLI filter, agy/antigravity normalization, cost formatting and notch readout modes work end-to-end', () => {
+  const islandSource = readFileSync(new URL('../packages/chat/usage-island.js', import.meta.url), 'utf8')
+  const slice = islandSource.slice(islandSource.indexOf('const USAGE_USD ='), islandSource.indexOf('const usagePalette ='))
+  const scope = {}
+  vm.runInNewContext(slice + '\nObject.assign(globalThis, { formatUsageCost, formatUsageCostExact, canonicalQuotaKey, isQuotaBackendVisible, toggleQuotaBackendPatch })', scope)
+  assert.equal(scope.formatUsageCost(0), '$0.00')
+  assert.equal(scope.formatUsageCost(0.003), '<$0.01')
+  assert.equal(scope.formatUsageCost(12.345), '$12.35')
+  assert.equal(scope.formatUsageCost(1500), '$1.5K')
+  assert.equal(scope.formatUsageCostExact(0.0034), '$0.0034')
+  assert.equal(scope.canonicalQuotaKey('agy'), 'antigravity')
+  assert.equal(scope.isQuotaBackendVisible('agy', { quotaMode: 'auto' }), true)
+  assert.equal(scope.isQuotaBackendVisible('agy', { quotaMode: 'custom', autoIncludeNew: true, excluded: ['antigravity'] }), false)
+  assert.equal(scope.isQuotaBackendVisible('codex', { quotaMode: 'custom', autoIncludeNew: false, included: ['claude'] }), false)
+  assert.equal(scope.isQuotaBackendVisible('claude', { quotaMode: 'custom', autoIncludeNew: false, included: ['claude'] }), true)
+  // Clicking an item in auto mode switches into custom + autoIncludeNew:true with that item excluded
+  assert.deepEqual(JSON.parse(JSON.stringify(scope.toggleQuotaBackendPatch({ quotaMode: 'auto' }, 'cursor', ['claude', 'cursor', 'codex']))), {
+    quotaMode: 'custom',
+    autoIncludeNew: true,
+    excluded: ['cursor'],
+    included: ['claude', 'codex'],
+  })
+  assert.match(islandSource, /⚙ 显示项/, 'expanded quota section provides quick CLI visibility filter')
+  assert.match(islandSource, /tokenMetric === 'cost'/, 'notch supports cost-only wing readout')
+  assert.match(islandSource, /tokenMetric === 'tokens_cost'/, 'notch supports tokens + cost wing readout')
+  assert.match(islandSource, /tokenMetric === 'none'/, 'notch supports halo-only mode')
 })

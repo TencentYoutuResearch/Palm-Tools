@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { recoverStalePluginOperation } from '../kode-extension/bin/plugin-recovery.mjs'
 
-async function fixture(text) {
+async function fixture(text, { sharedHome = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'kode-plugin-recovery-'))
   const data = join(root, 'data')
-  const dshHome = join(data, 'dsh-home')
+  const dshHome = sharedHome ? join(root, '.dsh') : join(data, 'dsh-home')
   const profile = join(dshHome, 'profiles', 'kode')
   const record = join(profile, '.plugin-manager', 'run.json')
   await mkdir(join(profile, '.plugin-manager'), { recursive: true })
@@ -61,6 +61,18 @@ test('an unrelated reused PID only loses the stale record', async () => {
     assert.equal(result.reason, 'unrelated-process')
     assert.deepEqual(stopped, [])
     await assert.rejects(readFile(h.record), { code: 'ENOENT' })
+  } finally { await rm(h.root, { recursive: true, force: true }) }
+})
+
+test('a live installer outside extension data keeps its process and record in a shared home', async () => {
+  const text = JSON.stringify({ pid: 3003, grouped: false })
+  const h = await fixture(text, { sharedHome: true })
+  try {
+    await assert.rejects(recoverStalePluginOperation({
+      data: h.data, dshHome: h.dshHome, sharedHome: true,
+      io: { alive: () => true, commandLine: () => `node pnpm add ${h.dshHome}/manual.tgz`, stop: () => assert.fail('not a Kode installer') },
+    }), /Cannot verify ownership/)
+    assert.equal(await readFile(h.record, 'utf8'), text)
   } finally { await rm(h.root, { recursive: true, force: true }) }
 })
 

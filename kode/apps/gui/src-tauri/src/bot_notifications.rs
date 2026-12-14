@@ -22,61 +22,11 @@ pub fn bot_notification(
 #[cfg(target_os = "macos")]
 mod macos {
     use base64::Engine as _;
-    use block2::{DynBlock, RcBlock};
-    use objc2::{
-        AnyThread, DefinedClass, define_class,
-        rc::Retained,
-        runtime::{Bool, NSObject, NSObjectProtocol},
-    };
+    use block2::RcBlock;
+    use objc2::{rc::Retained, runtime::Bool};
     use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSURL};
     use objc2_user_notifications::*;
-    use std::cell::OnceCell;
-    use tauri::{Emitter, Manager};
-
-    define_class!(
-        #[unsafe(super(NSObject))]
-        #[ivars = tauri::AppHandle]
-        struct NotificationDelegate;
-
-        unsafe impl NSObjectProtocol for NotificationDelegate {}
-        unsafe impl UNUserNotificationCenterDelegate for NotificationDelegate {
-            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
-            fn did_receive(
-                &self,
-                _center: &UNUserNotificationCenter,
-                response: &UNNotificationResponse,
-                done: &DynBlock<dyn Fn()>,
-            ) {
-                if &*response.actionIdentifier() == unsafe { UNNotificationDefaultActionIdentifier }
-                {
-                    let id = response.notification().request().identifier().to_string();
-                    if let Some((_, session)) = id
-                        .strip_prefix("kode.bot.")
-                        .and_then(|id| id.rsplit_once('.'))
-                    {
-                        let session = session.parse::<u64>().ok().filter(|id| *id != 0);
-                        let app = self.ivars().clone();
-                        let handle = app.clone();
-                        let _ = app.run_on_main_thread(move || {
-                            if let Some(window) = handle.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.unminimize();
-                                let _ = window.set_focus();
-                                if let Some(session) = session {
-                                    let _ = window.emit("bot-notification-click", session);
-                                }
-                            }
-                        });
-                    }
-                }
-                done.call(());
-            }
-        }
-    );
-
-    thread_local! {
-        static DELEGATE: OnceCell<Retained<NotificationDelegate>> = const { OnceCell::new() };
-    }
+    use tauri::Manager;
 
     fn center() -> Option<Retained<UNUserNotificationCenter>> {
         let bundle = NSBundle::mainBundle();
@@ -85,17 +35,6 @@ mod macos {
             return None;
         }
         Some(UNUserNotificationCenter::currentNotificationCenter())
-    }
-
-    pub fn install(app: &tauri::AppHandle) {
-        let Some(center) = center() else { return };
-        DELEGATE.with(|slot| {
-            let delegate = slot.get_or_init(|| unsafe {
-                let this = NotificationDelegate::alloc().set_ivars(app.clone());
-                objc2::msg_send![super(this), init]
-            });
-            center.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&**delegate)));
-        });
     }
 
     pub fn show(
@@ -251,9 +190,4 @@ mod macos {
             assert!(attachment_file("data:image/png;base64,invalid").is_none());
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-pub fn install(app: &tauri::AppHandle) {
-    macos::install(app);
 }

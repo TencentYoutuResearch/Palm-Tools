@@ -2,7 +2,7 @@
 import { isSessionClear } from './session-clear.js'
 import { createHash } from 'node:crypto'
 import { deriveEventMessage } from '@deepseek-ai/dsh-session'
-import { foldSurface } from '@deepseek-ai/dsh-session-store'
+import { foldSurface } from './session-store-compat.js'
 import { z } from 'zod'
 
 export const HISTORY_EDIT = 'plugin:kode/history-edit' // Sessions made by the former branch editor.

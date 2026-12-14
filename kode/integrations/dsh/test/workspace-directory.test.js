@@ -17,6 +17,46 @@ test('directory hides dsh history and blanks, preserves archive metadata, withou
   assert.deepEqual((await hostDirectory(context(true))).sessions.map(s=>s.id),['native','codex','archived'])
 })
 
+test('cold directory resolves projected, observed, indexed and registered local titles in order', async () => {
+  const ctx = context()
+  const items = ['projected', 'observed', 'indexed', 'pinned', 'registered', 'remote'].map(sessionId =>
+    row(sessionId, 'deepseek', { projections: { values: { title: sessionId === 'projected' ? 'Projection' : '未命名会话' } } }))
+  ctx.sessionController.list = async () => ({ items })
+  const reads = []
+  ctx.sessionController.inspect = async id => {
+    reads.push(id)
+    return { inheritedEventCount: 0, events: id === 'observed' ? [{ type: 'session/title', data: { title: 'From log' } }] : [{ type: 'user/message' }] }
+  }
+  const tab = (dsh_session_id, title) => ({ session_id: `native-${dsh_session_id}`, dsh_session_id, title, cwd: '/work/project', backend_key: 'dsh' })
+  const index = {
+    native_sessions: [tab('observed', 'Older'), tab('indexed', 'Index'), tab('registered', '未命名会话'),
+      { ...tab('remote', 'Other host'), endpoint_id: { kind: 'ssh', id: 'other' } }],
+    gui: { session_titles: { pinned: 'Pinned' } },
+  }
+  let requests = 0
+  const backendClient = { call: async (path, body, signal) => {
+    if (path.endsWith('/node')) return { node_id: 'local' }
+    if (path.endsWith('/sessions')) {
+      requests++
+      assert.equal(body, undefined)
+      assert.ok(signal instanceof AbortSignal)
+      const entry = (node_id, session_id, title) => ({ address: { node_id, session_id }, title })
+      return { sessions: [entry('local', 'indexed', 'Older'), entry('local', 'registered', 'Registered'),
+        entry('other', 'registered', 'Wrong node'), entry('other', 'remote', 'Wrong node')] }
+    }
+    return { revision: 1, value: path.endsWith('/session-index') ? index : {} }
+  } }
+  const first = await hostDirectory(ctx, { backendClient })
+  assert.deepEqual(first.sessions.map(row => row.title), ['Projection', 'From log', 'Index', 'Pinned', 'Registered', '未命名会话'])
+  assert.equal(requests, 1)
+  assert.deepEqual(reads, items.slice(1).map(row => row.sessionId))
+  items.splice(4)
+  const cached = await hostDirectory(ctx, { backendClient, deferCold: true })
+  assert.equal(cached.sessions[1].title, 'From log')
+  assert.equal(reads.length, 5)
+  assert.equal(requests, 1, 'no registration lookup when all titles are known')
+})
+
 test('recorded Agent identity and pending model selection keep a native session visible', async () => {
   const ctx = context(false)
   const original = await ctx.sessionController.list({})

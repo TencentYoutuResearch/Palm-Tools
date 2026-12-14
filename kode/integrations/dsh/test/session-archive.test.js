@@ -67,6 +67,20 @@ test('a cold conversation with durable queued input is never resumed or archived
   await assert.rejects(archiveDshSession(ctx, 'cold'), /queued input/)
 })
 
+test('automatic archive does not decode an oversized cold history', async () => {
+  const ctx = new Context(), archived = []
+  let reads = 0
+  ctx.provide('sessionPersistence', { stat: async () => ({ sizeBytes: 11 * 1024 * 1024 }) })
+  ctx.provide('sessionController', { inspect: async () => { reads++; return { events: [input('assignment'), end(3)] } } })
+  ctx.provide('workspaceRegistry', { archiveSession: async id => { archived.push(id) } })
+  const proof = { automatic: true, assignment_id: 'assignment', reply_at: 20 }
+  assert.deepEqual(await archiveDshSession(ctx, 'cold', proof), { archived: false, skipped: 'pending' })
+  assert.equal(reads, 0)
+  assert.deepEqual(await archiveDshSession(ctx, 'cold'), { archived: true })
+  assert.deepEqual(archived, ['cold'])
+  assert.equal(reads, 1)
+})
+
 test('sweeps after a successful parent turn and only for reports delivered before its end', async t => {
   const ctx = new Context()
   const events = [input('delivered'), input('after-turn', 8)]

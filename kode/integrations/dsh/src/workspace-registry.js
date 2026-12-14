@@ -45,21 +45,32 @@ export default class KodeWorkspaceRegistry extends WorkspaceRegistry {
   }
 
   async [Service.init]() {
-    await super[Service.init]()
-    // Re-account known session paths, without creating projects from dsh history.
-    const headers = (await this.ctx.sessionPersistence.list()).map(row => row.header)
-    for (const header of headers) {
-      if (!header.cwd) continue
-      let workspace
-      try { workspace = await this.resolveByPath(header.cwd) } catch { continue }
-      if (workspace && !workspace.sessionIds.includes(header.id)) await workspace.attachSession(header.id)
+    const headers = await super.listStoredHeaders()
+    // Reuse the DSH header index for both durable membership recovery and the
+    // parent registry's startup. Its live and later reads stay authoritative.
+    await super.replaceHeaderIndex(headers)
+    const groups = new Map()
+    for (const { id } of headers) {
+      const path = this.sessionPaths.get(id)
+      if (!path) continue
+      if (!groups.has(path)) groups.set(path, [])
+      groups.get(path).push(id)
     }
+    // One revision restores all memberships before the registry snapshots the catalog.
+    await this.ctx.get(backendKey).restoreSessionMembership(groups)
+    this.startupHeaders = headers
+    try { await super[Service.init]() }
+    finally { this.startupHeaders = undefined }
     const refresh = () => this.refreshCatalog().catch(error => this.ctx.logger('kode-workspaces').warn(error))
     this.ctx.effect(() => {
       const timer = setInterval(refresh, 2000)
       timer.unref?.()
       return () => clearInterval(timer)
     }, 'kode.workspace-catalog-refresh')
+  }
+  async listStoredHeaders() { return this.startupHeaders ?? super.listStoredHeaders() }
+  async replaceHeaderIndex(headers) {
+    if (headers !== this.startupHeaders) await super.replaceHeaderIndex(headers)
   }
   async initializeDefault() { return undefined }
 }

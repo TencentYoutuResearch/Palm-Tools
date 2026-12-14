@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1973 / 1973 | 100.0% |
-| en | English | 1973 / 1973 | 100.0% |
-| ja | 日本語 | 1922 / 1973 | 97.4% |
-| es | Español | 1914 / 1973 | 97.0% |
-| fr | Français | 1914 / 1973 | 97.0% |
-| de | Deutsch | 1914 / 1973 | 97.0% |
-| ru | Русский | 1914 / 1973 | 97.0% |
-| pt | Português (Brasil) | 1914 / 1973 | 97.0% |
+| zh | 中文 | 1991 / 1991 | 100.0% |
+| en | English | 1991 / 1991 | 100.0% |
+| ja | 日本語 | 1922 / 1991 | 96.5% |
+| es | Español | 1914 / 1991 | 96.1% |
+| fr | Français | 1914 / 1991 | 96.1% |
+| de | Deutsch | 1914 / 1991 | 96.1% |
+| ru | Русский | 1914 / 1991 | 96.1% |
+| pt | Português (Brasil) | 1914 / 1991 | 96.1% |
 
-源文案 1973 条；Client 源码中尚未收录的中文文案 92 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1991 条；Client 源码中尚未收录的中文文案 222 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -856,7 +856,6 @@
 | 模型读取失败 | Failed to load models | モデルの読み込み失敗 | Error al cargar los modelos | Échec du chargement des modèles | Modelle konnten nicht geladen werden | Не удалось загрузить модели | Falha ao ler os modelos |
 | 模型设置 | Model settings | モデル設定 | Ajustes del modelo | Paramètres du modèle | Modelleinstellungen | Настройки модели | Configurações do modelo |
 | 模型与参数 | Model and parameters | モデルとパラメーター | Modelo y parámetros | Modèle et paramètres | Modell und Parameter | Модель и параметры | Modelo e parâmetros |
-| 默认伙伴 | Default partner | デフォルトのパートナー | Compañero predeterminado | Partenaire par défaut | Standardpartner | Партнёр по умолчанию | Parceiro padrão |
 | 默认机器人长连接（可选） | Default bot long connection (optional) | デフォルトのボット長接続（任意） | Conexión larga del bot predeterminada (opcional) | Connexion longue du bot par défaut (facultatif) | Standardmäßige dauerhafte Bot-Verbindung (optional) | Долгое соединение бота по умолчанию (необязательно) | Conexão persistente padrão do bot (opcional) |
 | 默认项目 ID（workspace_id，可选） | Default project ID (workspace_id, optional) | デフォルトプロジェクト ID（workspace_id、任意） | ID de proyecto predeterminado (workspace_id, opcional) | ID de projet par défaut (workspace_id, facultatif) | Standard-Projekt-ID (workspace_id, optional) | ID проекта по умолчанию (workspace_id, необязательно) | ID do projeto padrão (workspace_id, opcional) |
 | 目标 | Goal | 目標 | Goal | Goal | Goal | Goal | Goal |
@@ -986,7 +985,6 @@
 | 尚未允许通知 | Notifications not allowed yet | 通知がまだ許可されていません | Notificaciones aún no permitidas | Notifications pas encore autorisées | Benachrichtigungen noch nicht erlaubt | Уведомления пока не разрешены | Notificações ainda não permitidas |
 | 少废话、结论先行、直击重点，适合审代码和排障 | No fluff, conclusions first, straight to the point; good for code reviews and troubleshooting | 無駄を省き、結論から先に要点を伝える。コードレビューやトラブルシューティングに最適 | Sin rodeos, conclusiones primero y directo al grano; ideal para revisar código y resolver incidencias | Pas de blabla, la conclusion d’abord, droit au but : idéal pour les revues de code et le dépannage | Kein Blabla, erst das Ergebnis, direkt auf den Punkt – gut für Code-Reviews und Fehlersuche | Без лишних слов, сначала вывод, сразу к сути: подходит для проверки кода и разбора инцидентов | Sem rodeios, conclusão primeiro e direto ao ponto; ideal para revisar código e resolver problemas |
 | 设备码 | Device code | デバイスコード | Código de dispositivo | Code de l’appareil | Gerätecode | Код устройства | Código do dispositivo |
-| 设为默认伙伴 | Set as default partner | デフォルトのパートナーに設定 | Establecer como compañero predeterminado | Définir comme partenaire par défaut | Als Standardpartner festlegen | Сделать партнёром по умолчанию | Definir como parceiro padrão |
 | 设置 DeepSeek Harness 默认头像 | Set DeepSeek Harness default avatar | DeepSeek Harness のデフォルトアバターを設定 | Establecer el avatar predeterminado de DeepSeek Harness | Définir l’avatar par défaut de DeepSeek Harness | Standard-Avatar von DeepSeek Harness festlegen | Установить аватар DeepSeek Harness по умолчанию | Definir avatar padrão do DeepSeek Harness |
 | 设置分类 | Settings categories | 設定のカテゴリ | Categorías de ajustes | Catégories de paramètres | Einstellungskategorien | Разделы настроек | Categorias de configurações |
 | 设置会话头像 | Set session avatar | セッションのアバターを設定 | Establecer avatar de la sesión | Définir l’avatar de la session | Session-Avatar festlegen | Задать аватар сессии | Definir avatar da sessão |
@@ -1719,7 +1717,6 @@
 | 语气 · {label} | Tone · {label} | 口調 · {label} | Tono · {label} | Ton · {label} | Tonfall · {label} | Тон · {label} | Tom · {label} |
 |  · 同步到企微 {name} |  · synced to WeCom {name} |  · WeCom {name} に同期 |  · sincronizado con WeCom {name} |  · synchronisé avec WeCom {name} |  · mit WeCom {name} synchronisiert |  · синхронизация с WeCom {name} |  · sincronizado com WeCom {name} |
 | {name} 的资料 | {name} profile | {name} のプロフィール | Perfil de {name} | Profil de {name} | Profil von {name} | Профиль {name} | Perfil de {name} |
-| 默认伙伴 ·  | Default partner ·  | デフォルトのパートナー ·  | Compañero predeterminado ·  | Partenaire par défaut ·  | Standardpartner ·  | Партнёр по умолчанию ·  | Parceiro padrão ·  |
 | 已接 {n} 个连接器 ·  | Connected {n} connectors ·  | コネクタ {n} 個接続済み ·  | {n} conectores conectados ·  | {n} connecteurs connectés ·  | {n} Konnektoren verbunden ·  | Подключено коннекторов: {n} ·  | {n} conectores conectados ·  |
 | 跟踪 {n} 个任务 ·  | Tracking {n} tasks ·  | タスク {n} 件を追跡中 ·  | {n} tareas seguidas ·  | {n} tâches suivies ·  | {n} Aufgaben verfolgt ·  | Отслеживается задач: {n} ·  | {n} tarefas acompanhadas ·  |
 | 关注与定时 {n} 项 ·  | Watches and schedules: {n} ·  | ウォッチとスケジュール {n} 件 ·  | Seguimiento y programación: {n} ·  | Suivis et planifications : {n} ·  | Überwachungen und Zeitpläne: {n} ·  | Отслеживание и расписания: {n} ·  | Acompanhamentos e agendamentos: {n} ·  |
@@ -1750,6 +1747,9 @@
 | {n} 个会话等待审核 | {n} sessions awaiting review | 審査待ちのセッション {n} 件 | {n} sesiones pendientes de revisión | {n} sessions en attente de validation | {n} Sitzungen warten auf Prüfung | {n} сеансов ожидают проверки | {n} sessões aguardando revisão |
 | {n} 个会话已完成 | {n} sessions completed | 完了したセッション {n} 件 | {n} sesiones completadas | {n} sessions terminées | {n} Sitzungen abgeschlossen | {n} сеансов завершено | {n} sessões concluídas |
 | {n} 个会话进行中 | {n} sessions in progress | 進行中のセッション {n} 件 | {n} sesiones en curso | {n} sessions en cours | {n} Sitzungen in Bearbeitung | {n} сеансов в процессе | {n} sessões em andamento |
+| {n} 个会话委派中 | {n} sessions delegating | 委任中のセッション {n} 件 | {n} sesiones delegando | {n} sessions en délégation | {n} Sitzungen delegieren | {n} сеансов делегируются | {n} sessões delegando |
+| {n} 位伙伴进行中 | {n} partners active | 稼働中のパートナー {n} 名 | {n} socios activos | {n} partenaires actifs | {n} Partner aktiv | {n} партнёров активны | {n} parceiros ativos |
+| {n} 位伙伴委派中 | {n} partners delegating | 委任中のパートナー {n} 名 | {n} socios delegando | {n} partenaires en délégation | {n} Partner delegieren | {n} партнёров делегируют | {n} parceiros delegando |
 | 已加载最近 {n} 条消息 | Loaded the latest {n} messages | 最近の {n} 件のメッセージを読み込みました | Se cargaron los últimos {n} mensajes | Les {n} derniers messages ont été chargés | Die letzten {n} Nachrichten geladen | Загружено последних {n} сообщений | Últimas {n} mensagens carregadas |
 | 在 {name} 上添加文件夹 | Add folder on {name} | {name} にフォルダーを追加 | Añadir carpeta en {name} | Ajouter un dossier sur {name} | Ordner auf {name} hinzufügen | Добавить папку на {name} | Adicionar pasta em {name} |
 | 执行位置：{label} | Execution location: {label} | 実行場所：{label} | Ubicación de ejecución: {label} | Lieu d'exécution : {label} | Ausführungsort: {label} | Место выполнения: {label} | Local de execução: {label} |
@@ -1993,7 +1993,25 @@
 | 更多远程会话 | More remote sessions | — | — | — | — | — | — |
 | 全部会话 | All sessions | — | — | — | — | — | — |
 | 远程会话 | Remote sessions | — | — | — | — | — | — |
-| · {n} 个子会话 | · {n} child sessions | — | — | — | — | — | — |
+| 昨天 | Yesterday | — | — | — | — | — | — |
+| 你：{text} | You: {text} | — | — | — | — | — | — |
+| {n} 条伙伴通知 | Partner notifications: {n} | — | — | — | — | — | — |
+| 取消置顶 {name} | Unpin {name} | — | — | — | — | — | — |
+| 置顶 {name} | Pin {name} | — | — | — | — | — | — |
+| 已置顶 | Pinned | — | — | — | — | — | — |
+| 其他伙伴 | Other partners | — | — | — | — | — | — |
+| {name} 的对话背景预览 | Conversation background preview for {name} | — | — | — | — | — | — |
+| 跳转对端会话：{name} | Open peer conversation: {name} | — | — | — | — | — | — |
+| 待处理 | Needs attention | — | — | — | — | — | — |
+| 计划 | Planned | — | — | — | — | — | — |
+| 在完整看板中打开「{name}」 | Open {name} in the full board | — | — | — | — | — | — |
+| 移出 {name} | Remove {name} | — | — | — | — | — | — |
+| 回到父会话「{name}」 | Return to parent conversation: {name} | — | — | — | — | — | — |
+| {n} 生效 | {n} active | — | — | — | — | — | — |
+| {n} 待审 | {n} pending review | — | — | — | — | — | — |
+| 所属父会话 | Parent conversation | — | — | — | — | — | — |
+| 权限与归档 | Permissions and archiving | — | — | — | — | — | — |
+| 工作区技能 | Workspace skills | — | — | — | — | — | — |
 | 远端服务无响应，无法确认是否有运行中会话，未覆盖原有服务；请查看 ~/.local/share/kode/dsh-host/state/web.log 与远端进程状态，或结束远端会话后重试部署。 | The remote service did not respond, so active sessions could not be checked and the existing installation was left untouched; inspect ~/.local/share/kode/dsh-host/state/web.log and the remote process, or finish remote sessions, then retry the deployment. | リモートサービスが応答しないため、実行中のセッションを確認できず、既存のインストールは上書きしていません。~/.local/share/kode/dsh-host/state/web.log とリモートのプロセスを確認するか、リモートのセッションを終了してからデプロイを再試行してください。 | El servicio remoto no respondió, por lo que no se pudieron comprobar las sesiones activas y la instalación existente no se sobrescribió; revisa ~/.local/share/kode/dsh-host/state/web.log y el proceso remoto, o finaliza las sesiones remotas y vuelve a intentar el despliegue. | Le service distant n'a pas répondu : impossible de vérifier les sessions actives et l'installation existante n'a pas été écrasée ; consultez ~/.local/share/kode/dsh-host/state/web.log et le processus distant, ou terminez les sessions distantes puis relancez le déploiement. | Der entfernte Dienst hat nicht geantwortet, daher konnten laufende Sitzungen nicht geprüft werden und die vorhandene Installation wurde nicht überschrieben; prüfe ~/.local/share/kode/dsh-host/state/web.log und den entfernten Prozess oder beende die entfernten Sitzungen und versuche die Bereitstellung erneut. | Удалённый сервис не ответил, поэтому не удалось проверить активные сессии и существующая установка не была перезаписана; проверьте ~/.local/share/kode/dsh-host/state/web.log и удалённый процесс либо завершите удалённые сессии и повторите развёртывание. | O serviço remoto não respondeu, portanto não foi possível verificar as sessões ativas e a instalação existente não foi sobrescrita; verifique ~/.local/share/kode/dsh-host/state/web.log e o processo remoto, ou encerre as sessões remotas e tente o deploy novamente. |
 | 部署已取消；点击「重试部署」可重新开始。 | Deployment cancelled; choose Retry deployment to start over. | デプロイをキャンセルしました。「デプロイを再試行」で最初からやり直せます。 | Despliegue cancelado; elige «Reintentar despliegue» para empezar de nuevo. | Déploiement annulé ; choisissez « Relancer le déploiement » pour recommencer. | Bereitstellung abgebrochen; wähle „Bereitstellung erneut versuchen“, um neu zu starten. | Развёртывание отменено; выберите «Повторить развёртывание», чтобы начать заново. | Deploy cancelado; escolha «Tentar o deploy novamente» para recomeçar. |
 | 部署未完成；请按上方错误提示处理后点击「重试部署」，无需修改连接信息。 | Deployment did not finish; follow the error above, then choose Retry deployment — the connection details do not need changing. | デプロイが完了していません。上のエラーに従って処理し、「デプロイを再試行」を選択してください。接続情報の変更は不要です。 | El despliegue no terminó; sigue el error anterior y elige «Reintentar despliegue»; no hace falta cambiar los datos de conexión. | Le déploiement n'est pas terminé ; suivez l'erreur ci-dessus, puis choisissez « Relancer le déploiement » : inutile de modifier les informations de connexion. | Bereitstellung nicht abgeschlossen; behebe den oben angezeigten Fehler und wähle „Bereitstellung erneut versuchen“ – die Verbindungsdaten müssen nicht geändert werden. | Развёртывание не завершено; устраните ошибку, указанную выше, затем выберите «Повторить развёртывание» — менять данные подключения не нужно. | O deploy não terminou; siga o erro acima e escolha «Tentar o deploy novamente» — não é necessário alterar os dados de conexão. |
