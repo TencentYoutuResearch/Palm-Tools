@@ -139,10 +139,10 @@
       h('span', { className: 'kode-bots-heart' }, companionIcon(size)),
       h('span', { className: 'kode-bots-chevron' }, h(IconChevronDownOutlineRegular, { size })))
   }
-  function openBotStart(id) {
-    requestedBotStart = id
+  function openBotStart(id, fallback = null) {
+    requestedBotStart = fallback && id ? { id, ...fallback } : id
     openBotsPage?.()
-    window.dispatchEvent(new CustomEvent('kode-bot-start'))
+    window.dispatchEvent?.(new CustomEvent('kode-bot-start'))
   }
   // Sidebar nameplate & card banner presets.
   const BOT_BANNER_PRESETS = [
@@ -456,6 +456,20 @@
     const mapped = BOT_SETTINGS_TAB_IDS[tab] ?? tab
     return BOT_SETTINGS_TABS.some(([id]) => id === mapped) ? mapped : 'identity'
   }
+  function bindBotMainSession(botId, sessionId) {
+    const data = botsSnapshot.data
+    if (!botId || !sessionId || !Array.isArray(data?.bots)) return
+    let changed = false
+    const bots = data.bots.map(row => {
+      if (row.id !== botId) return row
+      const hasSession = Array.isArray(row.sessions) && row.sessions.some(item => item?.id === sessionId)
+      if (row.main_session_id === sessionId && hasSession) return row
+      changed = true
+      const sessions = hasSession ? row.sessions : [{ id: sessionId }, ...(row.sessions ?? [])]
+      return { ...row, main_session_id: sessionId, sessions }
+    })
+    if (changed) publishBots({ ...botsSnapshot, data: { ...data, bots } })
+  }
   /** Unified entry: every partner settings button opens that partner's conversation and switches to its 设置 tab. */
   async function openBotSettings(target, tab = 'identity') {
     const resolvedTab = normalizeBotSettingsTab(tab)
@@ -468,51 +482,63 @@
     const active = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0)
     const activeOwner = active ? botOfSession(botsSnapshot.data, active.id, byId, typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined) : undefined
     let sessionId = activeOwner?.id === bot.id ? active.id : (bot.main_session_id || bot.sessions?.[0]?.id || null)
+    let greetError = ''
     if (!sessionId) {
       try {
         const greeted = await botsCall({ action: 'greet', id: bot.id, idempotency_key: `bot-greet-${bot.id}-${Date.now()}` })
         sessionId = greeted?.sessionId ?? null
-        void refreshBots()
-      } catch { /* fall back below */ }
+        if (sessionId) {
+          bindBotMainSession(bot.id, sessionId)
+          await refreshBots()
+          if (!botOfSession(botsSnapshot.data, sessionId)) bindBotMainSession(bot.id, sessionId)
+        }
+      } catch (failure) {
+        greetError = failure?.message || '无法开启伙伴主对话'
+      }
     }
-    if (!sessionId) { openBotStart(bot.id); return false }
+    if (!sessionId) {
+      openBotStart(bot.id, { tab: resolvedTab, error: greetError || '伙伴尚未创建主对话，请先编辑设置或发送首条消息' })
+      return false
+    }
     pendingBotSettings = { botId: bot.id, sessionId, tab: resolvedTab, seq: ++pendingBotSettingsSeq }
     notifyBotSettingsSync()
     const opener = sessionViewOpeners.get(sessionId)
     if (active?.id === sessionId && typeof opener === 'function') {
-      opener('kode-bot-settings', { tab: resolvedTab, seq: pendingBotSettings.seq })
+      opener()
       return true
     }
     if (typeof openBotChat === 'function') await openBotChat(sessionId)
     else await avatarContext?.get?.('uiWorkspace')?.openSession?.(sessionId)
     notifyBotSettingsSync()
     const readyOpener = sessionViewOpeners.get(sessionId)
-    if (typeof readyOpener === 'function') readyOpener('kode-bot-settings', { tab: resolvedTab, seq: pendingBotSettings.seq })
+    if (typeof readyOpener === 'function') readyOpener()
     return true
   }
   function BotSettingsViewBridge({ native, ...props }) {
-    const sessionId = props.useSession?.(state => state?.id)
+    const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)
+    const sessionId = props.sessionId ?? hookSessionId
     const tabs = props.useConversationViews?.(value => value) ?? []
-    const openView = props.openView
+    const setView = props.actions?.setView
     const hasSettingsTab = tabs.some(item => item?.id === 'kode-bot-settings')
     const [tick, setTick] = useState(0)
     useEffect(() => {
-      if (!sessionId || typeof openView !== 'function') return
-      sessionViewOpeners.set(sessionId, openView)
-      return () => { if (sessionViewOpeners.get(sessionId) === openView) sessionViewOpeners.delete(sessionId) }
-    }, [sessionId, openView])
+      if (!sessionId || typeof setView !== 'function') return
+      const opener = () => setView('kode-bot-settings')
+      sessionViewOpeners.set(sessionId, opener)
+      return () => { if (sessionViewOpeners.get(sessionId) === opener) sessionViewOpeners.delete(sessionId) }
+    }, [sessionId, setView])
     useEffect(() => {
       const onRequest = () => setTick(value => value + 1)
       window.addEventListener?.('kode-bot-settings-tab', onRequest)
       return () => window.removeEventListener?.('kode-bot-settings-tab', onRequest)
     }, [])
     useEffect(() => {
-      if (!sessionId || !hasSettingsTab || typeof openView !== 'function' || !pendingBotSettings) return
+      if (!sessionId || !hasSettingsTab || typeof setView !== 'function' || !pendingBotSettings) return
       const target = pendingBotSettings
       const owner = botOfSession(botsSnapshot.data, sessionId)
       if (target.sessionId !== sessionId && owner?.id !== target.botId) return
-      openView('kode-bot-settings', { tab: target.tab, seq: target.seq })
-    }, [sessionId, hasSettingsTab, openView, tick])
+      setView('kode-bot-settings')
+    }, [sessionId, hasSettingsTab, setView, tick])
     return h(native, props)
   }
   function botProfile(bot) {
@@ -660,8 +686,13 @@
       setHoverBusy(true)
       try {
         const greeted = await botsCall({ action: 'greet', id: target.id, idempotency_key: `bot-greet-${target.id}-${Date.now()}` })
+        if (greeted?.sessionId) {
+          bindBotMainSession(target.id, greeted.sessionId)
+          void refreshBots()
+          await openSession(greeted.sessionId)
+          return
+        }
         void refreshBots()
-        if (greeted?.sessionId) { await openSession(greeted.sessionId); return }
       } catch { /* Fall back to opening the bot page if greet is unavailable. */ }
       finally { setHoverBusy(false) }
       start(target)
@@ -699,28 +730,32 @@
       'aria-label': `打开 ${row.bot.name} 设置`,
       onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); void openBotSettings(row.bot, 'identity') },
     }, h(IconSettingsOutlineRegular, { size: 13, 'aria-hidden': true }))
-    const card = row => h('div', { key: row.bot.id, className: 'kode-bot-line' }, h('button', {
-      type: 'button',
-      className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
-      style: row.bannerStyle,
-      'aria-label': row.bot.name,
-      'aria-current': row.selected ? 'page' : undefined,
+    const card = row => h('div', {
+      key: row.bot.id,
+      className: 'kode-bot-line',
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
-      onClick: () => openBot(row.bot),
     },
-      h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
-      h('span', { className: 'kode-bot-meta' },
-        h('span', { className: 'kode-bot-meta-top' },
-          h('span', { className: 'kode-bot-name' }, row.bot.name),
-          row.time && h('span', { className: 'kode-bot-time' }, row.time),
-          gearButton(row)),
-        h('span', { className: 'kode-bot-meta-bottom' },
-          h('span', { className: 'kode-bot-sub' }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
-          // Waiting on you outranks unread: click goes straight to the session holding the prompt.
-          row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
-          row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
-          row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))))
+      h('button', {
+        type: 'button',
+        className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
+        style: row.bannerStyle,
+        'aria-label': row.bot.name,
+        'aria-current': row.selected ? 'page' : undefined,
+        onClick: () => openBot(row.bot),
+      },
+        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
+        h('span', { className: 'kode-bot-meta' },
+          h('span', { className: 'kode-bot-meta-top' },
+            h('span', { className: 'kode-bot-name' }, row.bot.name),
+            row.time && h('span', { className: 'kode-bot-time' }, row.time)),
+          h('span', { className: 'kode-bot-meta-bottom' },
+            h('span', { className: 'kode-bot-sub' }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
+            // Waiting on you outranks unread: click goes straight to the session holding the prompt.
+            row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
+            row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
+            row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))),
+      gearButton(row))
     const railItem = row => h('div', {
       key: row.bot.id,
       className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
@@ -1268,7 +1303,7 @@
     }
     const reopenFresh = async () => {
       const result = await run({ action: 'greet', id: bot.id, fresh: true, force: true, idempotency_key: `bot-greet-fresh-${bot.id}-${Date.now()}` })
-      if (result?.sessionId) { void refreshBots(); await ui?.()?.openSession(result.sessionId) }
+      if (result?.sessionId) { if (typeof bindBotMainSession === 'function') bindBotMainSession(bot.id, result.sessionId); void refreshBots(); await ui?.()?.openSession(result.sessionId) }
     }
     const set = patch => setDraft(previous => ({ ...previous, ...patch }))
     const agents = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
@@ -1423,7 +1458,7 @@
                   disabled: busy || !bot.agent,
                   onClick: async () => {
                     const result = await run({ action: 'greet', id: bot.id, force: true, idempotency_key: `bot-greet-retry-${bot.id}-${Date.now()}` })
-                    if (result?.sessionId) { void refreshBots(); await ui?.()?.openSession(result.sessionId) }
+                    if (result?.sessionId) { if (typeof bindBotMainSession === 'function') bindBotMainSession(bot.id, result.sessionId); void refreshBots(); await ui?.()?.openSession(result.sessionId) }
                   },
                 }, '重新打招呼'),
                 bot.main_session_id && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void run({ action: 'forget', id: bot.id }) }, '下次开始新对话'))))),
@@ -1472,22 +1507,26 @@
     const { data, error } = useBots()
     const byId = useSessionCatalog()
     const links = useSessionTreeLinks()
-    const bot = botOfSession(data, sessionId, byId, links)
-    const [route, setRoute] = useState(() => (pendingBotSettings && (pendingBotSettings.sessionId === sessionId || pendingBotSettings.botId === bot?.id))
+    const matchedBot = botOfSession(data, sessionId, byId, links)
+    const fallbackBot = !matchedBot && pendingBotSettings?.sessionId === sessionId && pendingBotSettings?.botId
+      ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
+      : undefined
+    const bot = matchedBot ?? fallbackBot
+    const [route, setRoute] = useState(() => (pendingBotSettings && (pendingBotSettings.sessionId === sessionId || (bot?.id && pendingBotSettings.botId === bot.id)))
       ? { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq } : { tab: 'identity', seq: 0 })
     useEffect(() => {
       const sync = () => {
-        if (!pendingBotSettings) return
-        if (pendingBotSettings.sessionId === sessionId || (bot?.id && pendingBotSettings.botId === bot.id)) {
+        if (!pendingBotSettings || !bot?.id) return
+        if (pendingBotSettings.sessionId === sessionId || pendingBotSettings.botId === bot.id) {
           const next = { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq }
-          pendingBotSettings = null
-          setRoute(next)
+          if (matchedBot?.id) pendingBotSettings = null
+          setRoute(prev => (prev.tab === next.tab && prev.seq === next.seq) ? prev : next)
         }
       }
       sync()
       window.addEventListener?.('kode-bot-settings-tab', sync)
       return () => window.removeEventListener?.('kode-bot-settings-tab', sync)
-    }, [sessionId, bot?.id])
+    }, [sessionId, matchedBot?.id, bot?.id])
     useEffect(() => {
       const requested = viewRequest?.focus?.tab
       if (!requested) return
