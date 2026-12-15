@@ -412,10 +412,27 @@
     return h('section', {
       className: `kode-bots-section${workspacesHidden ? ' is-solo' : ''}${collapsed ? ' is-collapsed' : ''}`,
       'data-kode-bots-section': '',
+      'data-kode-section-key': 'bots',
       'aria-label': kodeT('伙伴'),
     },
-      h('div', { className: 'kode-bots-section-header', 'data-sidebar-bots-header': '' },
+      h('div', {
+        className: 'kode-bots-section-header',
+        'data-sidebar-bots-header': '',
+        onClick: event => {
+          if (event?.target?.closest?.('button, a, input, [data-kode-bots-header-actions]')) return
+          if (typeof shouldSuppressSidebarSectionClick === 'function' && shouldSuppressSidebarSectionClick(event?.currentTarget)) return
+          setBotsCollapsed(!botsCollapseStore.getSnapshot())
+        },
+      },
         h('span', { className: 'kode-bots-section-label' }, kodeT('伙伴')),
+        h('button', {
+          type: 'button',
+          className: 'kode-bots-header-button kode-bots-collapse-btn',
+          title: collapseLabel,
+          'aria-label': collapseLabel,
+          'aria-expanded': !collapsed,
+          onClick: event => { event.stopPropagation(); setBotsCollapsed(!botsCollapseStore.getSnapshot()) },
+        }, h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))),
         collapsed && h('span', { className: 'kode-bots-section-status' },
           pendingBadge,
           totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
@@ -437,11 +454,7 @@
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: kodeT('新建伙伴'), 'aria-label': kodeT('新建伙伴'),
             onClick: event => { event.stopPropagation(); openBotStart(null) },
-          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
-          h('button', {
-            type: 'button', className: 'kode-bots-header-button kode-bots-collapse-btn', title: collapseLabel, 'aria-label': collapseLabel, 'aria-expanded': !collapsed,
-            onClick: event => { event.stopPropagation(); setBotsCollapsed(!botsCollapseStore.getSnapshot()) },
-          }, h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))))),
+          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
         h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession })))
   }
@@ -635,7 +648,8 @@
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {
     const catalog = avatarContext?.sessions?.list
-    return useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, () => {
+    const subscribe = listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener))
+    return useSyncExternalStore(subscribe, () => {
       const byId = catalog?.getSnapshot?.()?.byId ?? {}
       for (const [id, row] of Object.entries(byId)) if ((row?.retainedBy?.mainView ?? 0) > 0) return id
       return undefined

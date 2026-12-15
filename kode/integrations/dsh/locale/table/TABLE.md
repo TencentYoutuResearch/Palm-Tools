@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2036 / 2036 | 100.0% |
-| en | English | 2036 / 2036 | 100.0% |
-| ja | 日本語 | 1955 / 2036 | 96.0% |
-| es | Español | 1947 / 2036 | 95.6% |
-| fr | Français | 1947 / 2036 | 95.6% |
-| de | Deutsch | 1947 / 2036 | 95.6% |
-| ru | Русский | 1947 / 2036 | 95.6% |
-| pt | Português (Brasil) | 1947 / 2036 | 95.6% |
+| zh | 中文 | 2048 / 2048 | 100.0% |
+| en | English | 2048 / 2048 | 100.0% |
+| ja | 日本語 | 1955 / 2048 | 95.5% |
+| es | Español | 1947 / 2048 | 95.1% |
+| fr | Français | 1947 / 2048 | 95.1% |
+| de | Deutsch | 1947 / 2048 | 95.1% |
+| ru | Русский | 1947 / 2048 | 95.1% |
+| pt | Português (Brasil) | 1947 / 2048 | 95.1% |
 
-源文案 2036 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2048 条；Client 源码中尚未收录的中文文案 228 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2064,3 +2064,15 @@
 | 处理 › | Handle › | 対応 › | Gestionar › | Traiter › | Bearbeiten › | Обработать › | Tratar › |
 | 存在待处理的 Worktree | Has Worktrees needing attention | 対応が必要な Worktree があります | Hay Worktrees que requieren atención | Des Worktrees nécessitent votre attention | Es gibt Worktrees, die Aufmerksamkeit erfordern | Есть Worktree, требующие внимания | Há Worktrees que precisam de atenção |
 | 有运行中会话 | Has running session | 実行中のセッションがあります | Hay una sesión en ejecución | Une session est en cours | Aktive Session läuft | Есть активная сессия | Há uma sessão em execução |
+| 操作失败 | Action failed | — | — | — | — | — | — |
+| 同步 {name} 主目录 | Sync {name} primary branch | — | — | — | — | — | — |
+| 清理 {n} 项已合入 Worktree | Clean up {n} merged Worktrees | — | — | — | — | — | — |
+| 清理 {name} 已合入 Worktree | Clean up merged Worktrees in {name} | — | — | — | — | — | — |
+| 管理 {name} Worktree | Manage {name} Worktrees | — | — | — | — | — | — |
+| 进入会话 {name} | Open session {name} | — | — | — | — | — | — |
+| 安全清理 {name} | Clean up {name} | — | — | — | — | — | — |
+| 查看 {name} 详情 | Inspect {name} | — | — | — | — | — | — |
+| 展开 Worktree | Expand Worktree | — | — | — | — | — | — |
+| 折叠 Worktree | Collapse Worktree | — | — | — | — | — | — |
+| 一键安全清理 {n} 个已同步 Worktree | Safely clean up {n} synced Worktrees | — | — | — | — | — | — |
+| 一键清理 {n} 个 Worktree | Clean up {n} Worktrees | — | — | — | — | — | — |

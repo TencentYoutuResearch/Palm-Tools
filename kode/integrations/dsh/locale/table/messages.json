@@ -17819,6 +17819,42 @@
       "de": "Aktive Session läuft",
       "ru": "Есть активная сессия",
       "pt": "Há uma sessão em execução"
+    },
+    "操作失败": {
+      "en": "Action failed"
+    },
+    "同步 {name} 主目录": {
+      "en": "Sync {name} primary branch"
+    },
+    "清理 {n} 项已合入 Worktree": {
+      "en": "Clean up {n} merged Worktrees"
+    },
+    "清理 {name} 已合入 Worktree": {
+      "en": "Clean up merged Worktrees in {name}"
+    },
+    "管理 {name} Worktree": {
+      "en": "Manage {name} Worktrees"
+    },
+    "进入会话 {name}": {
+      "en": "Open session {name}"
+    },
+    "安全清理 {name}": {
+      "en": "Clean up {name}"
+    },
+    "查看 {name} 详情": {
+      "en": "Inspect {name}"
+    },
+    "展开 Worktree": {
+      "en": "Expand Worktree"
+    },
+    "折叠 Worktree": {
+      "en": "Collapse Worktree"
+    },
+    "一键安全清理 {n} 个已同步 Worktree": {
+      "en": "Safely clean up {n} synced Worktrees"
+    },
+    "一键清理 {n} 个 Worktree": {
+      "en": "Clean up {n} Worktrees"
     }
   }
 }

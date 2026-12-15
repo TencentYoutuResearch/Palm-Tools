@@ -251,11 +251,6 @@
   const EMPTY_SESSIONS_SNAPSHOT = Object.freeze({ byId: Object.freeze({}) })
   const NOOP_STORE_SUBSCRIBE = () => () => {}
 
-  function WorktreesNavGlyph({ size = sidebarIconSize } = {}) {
-    return h('span', { className: 'kode-worktrees-glyph', 'aria-hidden': true },
-      h('span', { className: 'kode-worktrees-branch' }, h(IconBranchOutlineRegular, { size })),
-      h('span', { className: 'kode-worktrees-chevron' }, h(IconChevronDownOutlineRegular, { size })))
-  }
   function useCatalogWorkspacesForHost(host, hostsData, workspacesProp) {
     const wsStore = (workspacesProp ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined))?.list
     const subscribe = useCallback(fn => (wsStore ? wsStore.subscribe(fn) : NOOP_STORE_SUBSCRIBE()), [wsStore])
@@ -275,8 +270,9 @@
     const getSnapshot = useCallback(() => (catalog ? catalog.getSnapshot() : EMPTY_SESSIONS_SNAPSHOT), [catalog])
     return useSyncExternalStore(subscribe, getSnapshot)?.byId ?? EMPTY_SESSIONS_SNAPSHOT.byId
   }
-  function WorktreesNest({ collapsed, loaded, ledger, models, host, sessionsById, openSession }) {
+  function WorktreesNest({ collapsed, loaded, ledger, models, host, sessionsById, openSession, onMutated }) {
     const [expandedRepos, setExpandedRepos] = useState(() => new Map())
+    const [busyRowKey, setBusyRowKey] = useState('')
     if (collapsed) return null
     if (!loaded && !ledger?.repositories?.length) {
       return h('div', { className: 'kode-worktrees-nest-body' },
@@ -300,164 +296,322 @@
         return next
       })
     }
-    return h('div', { className: 'kode-worktrees-nest-body', role: 'region', 'aria-label': 'Worktree 项目树' },
+    const runQuickAction = async (key, body) => {
+      if (busyRowKey) return
+      setBusyRowKey(key)
+      try {
+        await runWorktreeAction(body, host)
+        await refreshWorktreesLedger(host)
+        onMutated?.('')
+      } catch (err) {
+        onMutated?.(err?.message || kodeT('操作失败'))
+      } finally {
+        setBusyRowKey('')
+      }
+    }
+    const repoStatusAttr = item => {
+      if (item.drifted || item.unsyncedCount > 0 || item.cleanableCount > 0 || item.hasAttention) return 'awaiting'
+      if (item.hasRunning) return 'ongoing'
+      return item.nonPrimary.length > 0 ? 'done' : ''
+    }
+    return h('div', { className: 'kode-worktrees-nest-body kode-wt-tree', role: 'tree', 'aria-label': 'Worktree 项目树' },
       !withWorktrees.length && h('button', {
         type: 'button',
         className: 'kode-wt-nest-footer',
         onClick: event => { event.stopPropagation(); openWorktreesManagement() },
       },
         h('span', { className: 'kode-wt-nest-footer-label' }, driftedOnlyCount > 0 ? kodeT('{n} 个主目录待同步', { n: driftedOnlyCount }) : '暂无独立 Worktree'),
-        h('span', { className: 'kode-wt-nest-footer-link' }, '管理')),
+        h('span', { className: 'kode-wt-nest-footer-link' }, driftedOnlyCount > 0 ? '处理 ›' : '管理')),
       ...withWorktrees.map(item => {
         const open = isRepoExpanded(item)
         const previewRows = item.nonPrimary.slice(0, 6)
         const hiddenCount = item.nonPrimary.length - previewRows.length
         const statusDot = describeRepoNestDot(item)
-        return h('div', { key: item.repo.primary_path, className: 'kode-wt-nest-group' },
-          h('div', { className: 'kode-wt-nest-project-wrap' },
-            h('button', {
-              type: 'button',
-              className: 'kode-wt-nest-project',
-              'aria-expanded': open,
-              title: shortenWorktreePath(item.repo.primary_path),
-              onClick: event => { event.stopPropagation(); toggleRepo(item.repo.primary_path) },
+        const wsStatus = repoStatusAttr(item)
+        const repoPath = item.repo.primary_path
+        const syncKey = `sync:${repoPath}`
+        const cleanKey = `clean:${repoPath}`
+        return h('div', { key: repoPath, className: 'kode-wt-tree-group' },
+          h('div', {
+            role: 'treeitem',
+            tabIndex: 0,
+            'aria-level': 1,
+            'aria-expanded': open,
+            className: 'kode-wt-tree-parent',
+            title: `${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree）`,
+            onClick: event => {
+              if (event?.target?.closest?.('.kode-wt-row-trailing-actions, button')) return
+              event?.stopPropagation?.()
+              toggleRepo(repoPath)
             },
-              h('span', { className: 'kode-wt-nest-caret', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 12 })),
-              h('span', { className: 'kode-wt-nest-title' }, item.title),
-              h('span', { className: 'kode-wt-nest-count' }, String(item.nonPrimary.length)),
-              h('span', { className: 'kode-wt-nest-dot-slot', 'aria-hidden': statusDot ? undefined : true },
-                statusDot && h('span', {
-                  className: 'kode-wt-dot',
-                  'data-tone': statusDot.tone,
-                  title: statusDot.title,
-                })))),
-          open && h('ul', { className: 'kode-wt-nest-children', role: 'list' },
+            onKeyDown: event => {
+              if (event?.key !== 'Enter' && event?.key !== ' ') return
+              event.preventDefault?.()
+              event.stopPropagation?.()
+              toggleRepo(repoPath)
+            },
+          },
+            h('span', { className: 'kode-wt-folder-seat', 'aria-hidden': true },
+              h('span', { className: 'glyph-folder' },
+                open ? h(IconFolderOpenRegular, { size: 16 }) : h(IconFolderCloseRegular, { size: 16 })),
+              h('span', { className: 'glyph-caret' }, h(IconChevronDownOutlineRegular, { size: 13 })),
+              wsStatus && h('span', {
+                className: 'kode-workspace-status',
+                'data-status': wsStatus,
+                title: statusDot?.title || undefined,
+              })),
+            h('span', { className: 'kode-wt-tree-title-wrap' },
+              h('span', { className: 'kode-wt-tree-title' }, item.title),
+              item.drifted && h('span', { className: 'kode-wt-tree-subtag is-warn' }, '偏离')),
+            h('span', { className: 'kode-wt-row-trailing-rest' }, String(item.nonPrimary.length)),
+            h('span', { className: 'kode-wt-row-trailing-actions', onMouseDown: event => event.stopPropagation() },
+              item.drifted && h('button', {
+                type: 'button',
+                className: 'kode-wt-row-icon-btn',
+                title: '同步主目录分支',
+                'aria-label': kodeT('同步 {name} 主目录', { name: item.title }),
+                disabled: busyRowKey === syncKey,
+                onClick: event => {
+                  event.stopPropagation()
+                  void runQuickAction(syncKey, { action: 'sync-primary', repo_path: repoPath })
+                },
+              }, h(IconRefreshOutlineRegular, { size: 13 })),
+              item.cleanableCount > 0 && h('button', {
+                type: 'button',
+                className: 'kode-wt-row-icon-btn is-danger',
+                title: kodeT('清理 {n} 项已合入 Worktree', { n: item.cleanableCount }),
+                'aria-label': kodeT('清理 {name} 已合入 Worktree', { name: item.title }),
+                disabled: busyRowKey === cleanKey,
+                onClick: event => {
+                  event.stopPropagation()
+                  void runQuickAction(cleanKey, { action: 'cleanup', repo_path: repoPath })
+                },
+              }, h(IconTrashOutlineRegular, { size: 13 })),
+              h('button', {
+                type: 'button',
+                className: 'kode-wt-row-icon-btn',
+                title: '在 Worktree 管理页查看',
+                'aria-label': kodeT('管理 {name} Worktree', { name: item.title }),
+                onClick: event => { event.stopPropagation(); openWorktreesManagement(repoPath) },
+              }, h(IconChecklistOutlineRegular, { size: 13 })))),
+          open && h('div', { className: 'kode-wt-tree-children', role: 'group' },
             ...previewRows.map(wt => {
               const branch = worktreeBranchLabel(wt)
               const overview = describeWorktreeOverview(wt)
               const targetSessionId = resolveWorktreeSessionTarget(wt.owner_session_id, host, sessionsById)
               const tooltip = `${branch}${wt.base_branch && wt.base_branch !== branch ? ` → ${wt.base_branch}` : ''}\n${shortenWorktreePath(wt.path)}${overview.detail ? `\n${overview.detail}` : ''}`
-              return h('li', { key: wt.path, className: 'kode-wt-nest-child' },
-                h('button', {
-                  type: 'button',
-                  className: 'kode-wt-nest-item',
-                  title: tooltip,
-                  'aria-label': targetSessionId ? kodeT('打开会话 {name}', { name: branch }) : kodeT('查看 Worktree {name}', { name: branch }),
-                  onClick: event => {
-                    event.stopPropagation()
-                    if (targetSessionId) void openSession?.(targetSessionId)
-                    else openWorktreesManagement(item.repo.primary_path)
-                  },
+              const singleKey = `single:${wt.path}`
+              return h('div', {
+                key: wt.path,
+                role: 'treeitem',
+                tabIndex: 0,
+                'aria-level': 2,
+                className: 'kode-wt-tree-child',
+                title: tooltip,
+                'aria-label': targetSessionId ? kodeT('打开会话 {name}', { name: branch }) : kodeT('查看 Worktree {name}', { name: branch }),
+                onClick: event => {
+                  if (event?.target?.closest?.('.kode-wt-row-trailing-actions, button')) return
+                  event?.stopPropagation?.()
+                  if (targetSessionId) void openSession?.(targetSessionId)
+                  else openWorktreesManagement(repoPath)
                 },
-                  h('span', { className: 'kode-wt-dot', 'data-tone': overview.dot, 'aria-hidden': true }),
-                  h('span', { className: 'kode-wt-nest-branch' }, branch),
-                  overview.sidebarHint && h('span', { className: 'kode-wt-nest-hint', 'data-tone': overview.tone }, overview.sidebarHint)))
+                onKeyDown: event => {
+                  if (event?.key !== 'Enter' && event?.key !== ' ') return
+                  event.preventDefault?.()
+                  event.stopPropagation?.()
+                  if (targetSessionId) void openSession?.(targetSessionId)
+                  else openWorktreesManagement(repoPath)
+                },
+              },
+                h('span', { className: 'kode-wt-child-seat', 'aria-hidden': true },
+                  h(IconBranchOutlineRegular, { size: 14 }),
+                  overview.dot && overview.key !== 'clean' && h('span', { className: 'kode-wt-child-dot', 'data-tone': overview.dot })),
+                h('span', { className: 'kode-wt-tree-child-body' },
+                  h('span', { className: 'kode-wt-tree-branch' }, branch)),
+                overview.sidebarHint && overview.key !== 'clean' && h('span', { className: 'kode-wt-row-trailing-rest' },
+                  h('span', { className: 'kode-wt-tree-hint', 'data-tone': overview.tone }, overview.sidebarHint)),
+                h('span', { className: 'kode-wt-row-trailing-actions', onMouseDown: event => event.stopPropagation() },
+                  targetSessionId && h('button', {
+                    type: 'button',
+                    className: 'kode-wt-row-icon-btn',
+                    title: '进入关联会话',
+                    'aria-label': kodeT('进入会话 {name}', { name: branch }),
+                    onClick: event => { event.stopPropagation(); void openSession?.(targetSessionId) },
+                  }, h(IconPlayOutlineRegular, { size: 12 })),
+                  (wt.cleanable || wt.prunable) && h('button', {
+                    type: 'button',
+                    className: 'kode-wt-row-icon-btn is-danger',
+                    title: '安全清理该 Worktree',
+                    'aria-label': kodeT('安全清理 {name}', { name: branch }),
+                    disabled: busyRowKey === singleKey,
+                    onClick: event => {
+                      event.stopPropagation()
+                      void runQuickAction(singleKey, { action: 'cleanup', repo_path: repoPath, worktree_path: wt.path })
+                    },
+                  }, h(IconTrashOutlineRegular, { size: 12 })),
+                  h('button', {
+                    type: 'button',
+                    className: 'kode-wt-row-icon-btn',
+                    title: '打开 Worktree 管理页',
+                    'aria-label': kodeT('查看 {name} 详情', { name: branch }),
+                    onClick: event => { event.stopPropagation(); openWorktreesManagement(repoPath) },
+                  }, h(IconChecklistOutlineRegular, { size: 12 }))))
             }),
-            hiddenCount > 0 && h('li', { className: 'kode-wt-nest-child' },
-              h('button', {
-                type: 'button',
-                className: 'kode-wt-nest-more',
-                onClick: event => { event.stopPropagation(); openWorktreesManagement(item.repo.primary_path) },
-              }, kodeT('查看全部 {n} 个分支…', { n: item.nonPrimary.length })))))
+            hiddenCount > 0 && h('button', {
+              type: 'button',
+              role: 'treeitem',
+              className: 'kode-wt-tree-more',
+              onClick: event => { event.stopPropagation(); openWorktreesManagement(repoPath) },
+            }, kodeT('查看全部 {n} 个分支…', { n: item.nonPrimary.length }))))
       }),
-      withWorktrees.length > 0 && h('button', {
+      withWorktrees.length > 0 && (totalCleanable > 0 || driftedOnlyCount > 0) && h('button', {
         type: 'button',
         className: 'kode-wt-nest-footer',
         onClick: event => { event.stopPropagation(); openWorktreesManagement() },
       },
         h('span', { className: 'kode-wt-nest-footer-label' },
-          (totalCleanable > 0 || driftedOnlyCount > 0)
-            ? [
-                totalCleanable > 0 ? kodeT('{n} 项可清理', { n: totalCleanable }) : '',
-                driftedOnlyCount > 0 ? kodeT('{n} 个主目录偏离', { n: driftedOnlyCount }) : '',
-              ].filter(Boolean).join(' · ')
-            : '管理全部 Worktree'),
-        h('span', { className: 'kode-wt-nest-footer-link' }, (totalCleanable > 0 || driftedOnlyCount > 0) ? '处理 ›' : '打开')))
+          [
+            totalCleanable > 0 ? kodeT('{n} 项可清理', { n: totalCleanable }) : '',
+            driftedOnlyCount > 0 ? kodeT('{n} 个主目录偏离', { n: driftedOnlyCount }) : '',
+          ].filter(Boolean).join(' · ')),
+        h('span', { className: 'kode-wt-nest-footer-link' }, '处理 ›')))
   }
-  function WorktreesNavTrailing({ wide = true, active = false, openSession } = {}) {
+  function WorktreesSidebarSection({ wide = true, expandSidebar, isSolo = false, bindScrollerRef, openSession, sessions, workspaces } = {}) {
     const collapsed = useWorktreesCollapsed()
-    const activeRef = useRef(Boolean(active))
-    activeRef.current = Boolean(active)
+    const [cleaningAll, setCleaningAll] = useState(false)
     const { data: hostsData } = useProjectHosts()
     const host = hostsData?.current ?? currentHost()
     const { data: ledger, loaded } = useWorktreeLedgerState(host)
-    const workspaces = useCatalogWorkspacesForHost(host, hostsData)
-    const sessionsById = useSessionCatalogById()
-    const models = useMemo(() => resolveRepositoryModels(ledger, workspaces), [ledger, workspaces])
+    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspaces)
+    const sessionsById = useSessionCatalogById(sessions)
+    const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
     const sidebarModels = useMemo(() => models.filter(item => !isInternalBareStoreModel(item)), [models])
     const totalWorktrees = sidebarModels.reduce((sum, item) => sum + item.nonPrimary.length, 0)
+    const cleanableCount = sidebarModels.reduce((sum, item) => sum + item.cleanableCount, 0)
     const attentionCount = sidebarModels.reduce((sum, item) => sum + item.cleanableCount + (item.drifted || item.unsyncedCount > 0 ? 1 : 0), 0)
-    const anchor = useRef(null), [portalHost, setPortalHost] = useState(null)
-    useEffect(() => {
-      if (!wide) return
-      const entry = anchor.current?.closest?.('[class*="panelEntry"]')
-      const row = anchor.current?.closest?.('button')
-      if (!entry || !row) return
-      const box = entry.ownerDocument.createElement('div')
-      box.className = 'kode-worktrees-nest'
-      entry.after(box)
-      const onRowClick = event => {
-        const clickedGlyph = Boolean(event.target?.closest?.('.kode-worktrees-glyph'))
-        if (clickedGlyph || activeRef.current) {
-          event.stopPropagation()
-          event.preventDefault?.()
-          setWorktreesCollapsed(!worktreesCollapseStore.getSnapshot())
-          return
-        }
-        requestedWorktreeRepo = null
-        if (worktreesCollapseStore.getSnapshot()) setWorktreesCollapsed(false)
-      }
-      row.addEventListener('click', onRowClick, true)
-      const sync = () => row.setAttribute('aria-expanded', String(!worktreesCollapseStore.getSnapshot()))
-      sync()
-      const unsubscribe = worktreesCollapseStore.subscribe(sync)
-      setPortalHost({ box, entry })
-      return () => {
-        unsubscribe()
-        row.removeEventListener('click', onRowClick, true)
-        row.removeAttribute('aria-expanded')
-        box.remove()
-        setPortalHost(null)
-      }
-    }, [wide])
+    const hasRunning = sidebarModels.some(item => item.hasRunning)
     const attentionTitle = totalWorktrees > 0
       ? kodeT('{n} 个 Worktree，其中 {m} 项待同步或可清理', { n: totalWorktrees, m: attentionCount })
       : kodeT('{n} 个项目主目录待同步', { n: attentionCount })
-    const attentionDot = attentionCount > 0
-      ? h('span', {
-          className: 'kode-wt-dot',
-          'data-tone': 'warning',
-          title: attentionTitle,
-        })
-      : null
-    const badge = totalWorktrees > 0
-      ? h('span', {
-          className: 'kode-wt-nav-badge',
-          title: attentionCount > 0 ? attentionTitle : kodeT('共 {n} 个独立 Worktree', { n: totalWorktrees }),
-        }, totalWorktrees > 99 ? '99+' : String(totalWorktrees))
-      : (attentionCount > 0
-        ? h('span', { className: 'kode-wt-nav-badge', title: attentionTitle }, String(attentionCount))
-        : null)
-    if (!wide) return badge
-    return h('span', { ref: anchor, className: 'kode-worktrees-trailing' },
-      attentionDot,
-      badge,
-      portalHost && createPortal(h('button', {
-        type: 'button',
-        className: 'kode-bots-settings kode-worktrees-settings',
-        title: '打开 Worktree 管理页',
-        'aria-label': '打开 Worktree 管理页',
-        onClick: event => { event.stopPropagation(); openWorktreesManagement() },
-      }, '⋯'), portalHost.entry),
-      portalHost && createPortal(h(WorktreesNest, {
-        collapsed,
-        loaded,
-        ledger,
-        models: sidebarModels,
-        host,
-        sessionsById,
-        openSession,
-      }), portalHost.box))
+    const collapsedActivityTone = attentionCount > 0 ? 'awaiting' : (hasRunning ? 'ongoing' : null)
+    const collapseLabel = collapsed ? kodeT('展开 Worktree') : kodeT('折叠 Worktree')
+
+    if (!wide) {
+      const railTitle = attentionCount > 0 ? attentionTitle : (totalWorktrees > 0 ? kodeT('共 {n} 个独立 Worktree', { n: totalWorktrees }) : 'Worktree')
+      return h('section', {
+        className: 'kode-worktrees-section is-rail-compact',
+        'data-kode-worktrees-section': '',
+        'data-kode-section-key': 'worktrees',
+        'aria-label': 'Worktree',
+      },
+        h('div', { className: 'kode-bots-rail-compact' },
+          h('span', { className: 'kode-bots-rail-divider', 'aria-hidden': true }),
+          h('button', {
+            type: 'button',
+            className: 'kode-bots-rail-hub kode-worktrees-rail-hub',
+            title: railTitle,
+            'aria-label': railTitle,
+            onClick: () => {
+              setWorktreesCollapsed(false)
+              if (typeof expandSidebar === 'function') expandSidebar()
+              else openWorktreesManagement()
+            },
+          },
+            h(IconBranchOutlineRegular, { size: 17, 'aria-hidden': true }),
+            totalWorktrees > 0 && h('span', { className: 'kode-bots-rail-hub-badge' },
+              h('span', { className: 'kode-wt-nav-badge' }, totalWorktrees > 99 ? '99+' : String(totalWorktrees))),
+            totalWorktrees === 0 && attentionCount > 0 && h('span', { className: 'kode-bots-rail-pending-dot', 'aria-hidden': true }))))
+    }
+
+    const handleCleanAll = async event => {
+      event.stopPropagation()
+      if (cleaningAll) return
+      setCleaningAll(true)
+      try {
+        await runWorktreeAction({ action: 'cleanup' }, host)
+        await refreshWorktreesLedger(host)
+      } catch {
+        openWorktreesManagement()
+      } finally {
+        setCleaningAll(false)
+      }
+    }
+
+    return h('section', {
+      className: `kode-worktrees-section${isSolo ? ' is-solo' : ''}${collapsed ? ' is-collapsed' : ''}`,
+      'data-kode-worktrees-section': '',
+      'data-kode-section-key': 'worktrees',
+      'aria-label': 'Worktree',
+    },
+      h('div', {
+        className: 'kode-worktrees-section-header',
+        'data-sidebar-worktrees-header': '',
+        onClick: event => {
+          if (event?.target?.closest?.('button, a, input, [data-kode-worktrees-header-actions]')) return
+          if (typeof shouldSuppressSidebarSectionClick === 'function' && shouldSuppressSidebarSectionClick(event?.currentTarget)) return
+          setWorktreesCollapsed(!worktreesCollapseStore.getSnapshot())
+        },
+      },
+        h('span', { className: 'kode-worktrees-section-label' }, 'Worktree'),
+        h('button', {
+          type: 'button',
+          className: 'kode-bots-header-button kode-worktrees-collapse-btn',
+          title: collapseLabel,
+          'aria-label': collapseLabel,
+          'aria-expanded': !collapsed,
+          onClick: event => { event.stopPropagation(); setWorktreesCollapsed(!worktreesCollapseStore.getSnapshot()) },
+        }, h('span', { className: 'kode-worktrees-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))),
+        collapsed && (totalWorktrees > 0 || collapsedActivityTone) && h('span', { className: 'kode-worktrees-section-status' },
+          totalWorktrees > 0 && h('span', {
+            className: 'kode-wt-nav-badge',
+            title: attentionCount > 0 ? attentionTitle : kodeT('共 {n} 个独立 Worktree', { n: totalWorktrees }),
+          }, totalWorktrees > 99 ? '99+' : String(totalWorktrees)),
+          collapsedActivityTone && h('span', {
+            className: 'kode-wt-section-activity-dot',
+            'data-status': collapsedActivityTone,
+            title: attentionCount > 0 ? attentionTitle : '运行中的 Worktree',
+          })),
+        h('div', { className: 'kode-bots-header-actions kode-worktrees-header-actions', 'data-kode-worktrees-header-actions': '', onMouseDown: event => event.stopPropagation() },
+          cleanableCount > 0 && h('button', {
+            type: 'button',
+            className: 'kode-bots-header-button kode-worktrees-clean-btn',
+            title: kodeT('一键安全清理 {n} 个已同步 Worktree', { n: cleanableCount }),
+            'aria-label': kodeT('一键清理 {n} 个 Worktree', { n: cleanableCount }),
+            disabled: cleaningAll,
+            onClick: handleCleanAll,
+          },
+            h(IconTrashOutlineRegular, { size: 14, 'aria-hidden': true }),
+            h('span', { className: 'kode-wt-header-btn-dot', 'aria-hidden': true })),
+          h('button', {
+            type: 'button',
+            className: 'kode-bots-header-button',
+            title: '全部 Worktree',
+            'aria-label': '全部 Worktree',
+            onClick: event => { event.stopPropagation(); openWorktreesManagement() },
+          }, h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+            h('rect', { x: 2.25, y: 2.5, width: 11.5, height: 4.5, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }),
+            h('rect', { x: 2.25, y: 9, width: 11.5, height: 4.5, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }))),
+          h('button', {
+            type: 'button',
+            className: 'kode-bots-header-button',
+            title: '管理与新建 Worktree',
+            'aria-label': '管理与新建 Worktree',
+            onClick: event => { event.stopPropagation(); openWorktreesManagement() },
+          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
+      !collapsed && h('div', {
+        ref: bindScrollerRef,
+        className: 'kode-worktrees-section-body',
+        'data-kode-worktrees-list-area': '',
+      },
+        h(WorktreesNest, {
+          collapsed,
+          loaded,
+          ledger,
+          models: sidebarModels,
+          host,
+          sessionsById,
+          openSession,
+        })))
   }
   // Asks before settled worktrees go together with their ignored files.
   function ForceCleanupBar({ count, busy, onCancel, onConfirm }) {

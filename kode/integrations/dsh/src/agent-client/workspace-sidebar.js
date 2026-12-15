@@ -984,6 +984,19 @@
     ]
     const wide = props.wide !== false
     const workspacesHidden = useSidebarWorkspacesHidden()
+    const botsCollapsed = typeof botsCollapseStore?.subscribe === 'function'
+      ? useSyncExternalStore(botsCollapseStore.subscribe, botsCollapseStore.getSnapshot)
+      : false
+    const worktreesCollapsed = typeof worktreesCollapseStore?.subscribe === 'function'
+      ? useSyncExternalStore(worktreesCollapseStore.subscribe, worktreesCollapseStore.getSnapshot)
+      : false
+    const sectionOrder = useSidebarSectionOrder()
+    const sectionOrderRef = React.useRef(sectionOrder)
+    sectionOrderRef.current = sectionOrder
+    const orderIndex = key => {
+      const idx = sectionOrder.indexOf(key)
+      return idx >= 0 ? idx : DEFAULT_SIDEBAR_SECTION_ORDER.indexOf(key)
+    }
     const sectionScroller = typeof props.useSectionScroller === 'function' ? props.useSectionScroller() : null
     const noopSectionScroller = React.useMemo(() => ({ bindScrollerRef() {} }), [])
     const noopUseSectionScroller = React.useCallback(() => noopSectionScroller, [noopSectionScroller])
@@ -992,12 +1005,30 @@
       : props.useSectionScroller
     const openPartnerSession = id => (typeof openBotChat === 'function' ? openBotChat(id) : open(id))
     const waitingForTree = !workspacesHidden && !firstPaint && wide
+    useEffect(() => {
+      if (!wide) return undefined
+      return attachSidebarSectionDrag({
+        root: treeRoot,
+        getOrder: () => sectionOrderRef.current,
+        onReorder: setSidebarSectionOrder,
+      })
+    }, [wide])
+    const botsOwnsScroller = wide && workspacesHidden && !botsCollapsed
+      && (worktreesCollapsed || orderIndex('bots') < orderIndex('worktrees'))
+    const worktreesOwnsScroller = wide && workspacesHidden && !worktreesCollapsed && !botsOwnsScroller
+    const botsBindScrollerRef = botsOwnsScroller ? sectionScroller?.bindScrollerRef : undefined
+    const worktreesBindScrollerRef = worktreesOwnsScroller ? sectionScroller?.bindScrollerRef : undefined
     return h('div', {
       className: 'kode-unified-workspaces',
       'aria-busy': busy || waitingForTree,
       'data-kode-tree-pending': waitingForTree || undefined,
       'data-workspaces-hidden': workspacesHidden ? 'true' : undefined,
       'data-sidebar-rail': wide ? undefined : 'true',
+      style: wide ? {
+        '--kode-bots-section-order': String(orderIndex('bots')),
+        '--kode-worktrees-section-order': String(orderIndex('worktrees')),
+        '--kode-ws-section-order': String(orderIndex('workspaces')),
+      } : undefined,
       ref: treeRoot,
     },
       typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
@@ -1005,7 +1036,14 @@
         openSession: openPartnerSession,
         expandSidebar: props.expandSidebar,
         workspacesHidden: wide && workspacesHidden,
-        bindScrollerRef: wide && workspacesHidden ? sectionScroller?.bindScrollerRef : undefined,
+        bindScrollerRef: botsBindScrollerRef,
+      }),
+      typeof WorktreesSidebarSection === 'function' && h(WorktreesSidebarSection, {
+        wide,
+        expandSidebar: props.expandSidebar,
+        isSolo: wide && workspacesHidden,
+        bindScrollerRef: worktreesBindScrollerRef,
+        openSession: openPartnerSession,
       }),
       !workspacesHidden && waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       !workspacesHidden && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
@@ -1062,32 +1100,254 @@
         h(Failure, { text: error })),
     )
   }
+  const SIDEBAR_SECTION_ORDER_KEY = 'kode.dsh.sidebarSectionOrder'
+  const DEFAULT_SIDEBAR_SECTION_ORDER = ['bots', 'worktrees', 'workspaces']
+  function normalizeSidebarSectionOrder(raw) {
+    const allowed = new Set(DEFAULT_SIDEBAR_SECTION_ORDER)
+    const out = []
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (allowed.has(item) && !out.includes(item)) out.push(item)
+      }
+    }
+    for (const fallback of DEFAULT_SIDEBAR_SECTION_ORDER) {
+      if (!out.includes(fallback)) out.push(fallback)
+    }
+    return out
+  }
+  function reorderSidebarSectionOrder(order, sourceKey, targetKey, edge = 'before') {
+    const base = normalizeSidebarSectionOrder(order)
+    if (!base.includes(sourceKey) || !base.includes(targetKey) || sourceKey === targetKey) return base
+    const remaining = base.filter(key => key !== sourceKey)
+    const targetIdx = remaining.indexOf(targetKey)
+    const insertAt = edge === 'after' ? targetIdx + 1 : targetIdx
+    remaining.splice(insertAt, 0, sourceKey)
+    return remaining
+  }
+  let sidebarSectionOrder = (() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SIDEBAR_SECTION_ORDER_KEY) : null
+      return normalizeSidebarSectionOrder(raw ? JSON.parse(raw) : null)
+    } catch {
+      return [...DEFAULT_SIDEBAR_SECTION_ORDER]
+    }
+  })()
+  const sidebarSectionOrderListeners = new Set()
+  const sidebarSectionOrderStore = {
+    subscribe: fn => { sidebarSectionOrderListeners.add(fn); return () => sidebarSectionOrderListeners.delete(fn) },
+    getSnapshot: () => sidebarSectionOrder,
+  }
+  function setSidebarSectionOrder(next) {
+    const normalized = normalizeSidebarSectionOrder(next)
+    if (normalized.every((key, idx) => sidebarSectionOrder[idx] === key)) return
+    sidebarSectionOrder = normalized
+    try { localStorage?.setItem(SIDEBAR_SECTION_ORDER_KEY, JSON.stringify(sidebarSectionOrder)) } catch { /* ignore */ }
+    for (const listener of sidebarSectionOrderListeners) listener()
+  }
+  function useSidebarSectionOrder() {
+    return useSyncExternalStore(sidebarSectionOrderStore.subscribe, sidebarSectionOrderStore.getSnapshot)
+  }
+  let suppressSidebarSectionClickUntil = 0
+  function markSuppressSidebarSectionClick(durationMs = 260) {
+    suppressSidebarSectionClickUntil = Math.max(suppressSidebarSectionClickUntil, Date.now() + durationMs)
+  }
+  function shouldSuppressSidebarSectionClick(el) {
+    if (Date.now() < suppressSidebarSectionClickUntil) return true
+    return Boolean(el?.closest?.('[data-kode-drag-suppress="true"]'))
+  }
+  const SIDEBAR_HEADER_SELECTOR = '[data-sidebar-bots-header],[data-sidebar-worktrees-header],[data-sidebar-workspace-header]'
+  const SIDEBAR_NON_DRAG_SELECTOR = 'button,input,textarea,select,a,[role="button"],[data-kode-bots-header-actions],[data-kode-worktrees-header-actions],[class*="headerActions"],[class*="searchSlot"],[class*="searchExpanded"]'
+  function attachSidebarSectionDrag({ root, getOrder, onReorder, holdMs = 220 } = {}) {
+    const scope = root?.current ?? root
+    if (!scope || typeof scope.addEventListener !== 'function') return () => {}
+    const doc = scope.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+    const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+    const listenersTarget = win ?? doc ?? scope
+    let state = null
+
+    const clearMarkers = () => {
+      scope.removeAttribute?.('data-kode-dragging-section')
+      for (const node of scope.querySelectorAll?.('[data-kode-section-key]') ?? []) {
+        node.removeAttribute?.('data-kode-section-dragging')
+        node.removeAttribute?.('data-kode-drop-edge')
+      }
+    }
+    const resolveSectionForHeader = header => {
+      let cur = header
+      while (cur && cur.parentElement && cur.parentElement !== scope) cur = cur.parentElement
+      if (cur?.hasAttribute?.('data-kode-section-key')) return cur
+      return header?.closest?.('[data-kode-section-key]') ?? cur ?? null
+    }
+    const orderedSections = () => {
+      const order = normalizeSidebarSectionOrder(getOrder?.())
+      const map = new Map()
+      for (const node of scope.querySelectorAll?.('[data-kode-section-key]') ?? []) {
+        const key = node.getAttribute?.('data-kode-section-key')
+        if (key && !map.has(key)) map.set(key, node)
+      }
+      return order.map(key => ({ key, el: map.get(key) })).filter(entry => Boolean(entry.el))
+    }
+    const updateDropTarget = clientY => {
+      if (!state?.active) return
+      const entries = orderedSections()
+      for (const entry of entries) entry.el.removeAttribute?.('data-kode-drop-edge')
+      const others = entries.filter(entry => entry.key !== state.sourceKey && typeof entry.el.getBoundingClientRect === 'function')
+      if (!others.length) { state.targetKey = null; return }
+      others.sort((a, b) => a.el.getBoundingClientRect().top - b.el.getBoundingClientRect().top)
+      let chosen = others[others.length - 1]
+      let edge = 'after'
+      for (const entry of others) {
+        const rect = entry.el.getBoundingClientRect()
+        const mid = rect.top + rect.height / 2
+        if (clientY < mid) {
+          chosen = entry
+          edge = 'before'
+          break
+        }
+      }
+      state.targetKey = chosen.key
+      state.edge = edge
+      chosen.el.setAttribute?.('data-kode-drop-edge', edge)
+    }
+    const detachWindowListeners = () => {
+      listenersTarget?.removeEventListener?.('pointermove', onPointerMove, true)
+      listenersTarget?.removeEventListener?.('pointerup', onPointerUp, true)
+      listenersTarget?.removeEventListener?.('pointercancel', onPointerCancel, true)
+      listenersTarget?.removeEventListener?.('keydown', onKeyDown, true)
+    }
+    const cleanup = (suppressClick = false) => {
+      if (state?.timer) clearTimeout(state.timer)
+      detachWindowListeners()
+      clearMarkers()
+      if (suppressClick) {
+        markSuppressSidebarSectionClick()
+        scope.setAttribute?.('data-kode-drag-suppress', 'true')
+        const swallowClick = ev => {
+          ev.stopPropagation?.()
+          ev.preventDefault?.()
+        }
+        scope.addEventListener?.('click', swallowClick, true)
+        setTimeout(() => {
+          scope.removeEventListener?.('click', swallowClick, true)
+          scope.removeAttribute?.('data-kode-drag-suppress')
+        }, 120)
+      }
+      state = null
+    }
+    const onPointerMove = event => {
+      if (!state) return
+      const clientX = event.clientX ?? state.startX
+      const clientY = event.clientY ?? state.startY
+      if (!state.active) {
+        if (Math.hypot(clientX - state.startX, clientY - state.startY) >= 6) cleanup(false)
+        return
+      }
+      event.preventDefault?.()
+      updateDropTarget(clientY)
+    }
+    const onPointerUp = event => {
+      if (!state) return
+      const wasActive = state.active
+      const sourceKey = state.sourceKey
+      let targetKey = state.targetKey
+      let edge = state.edge
+      if (wasActive && typeof event?.clientY === 'number') {
+        updateDropTarget(event.clientY)
+        targetKey = state.targetKey
+        edge = state.edge
+      }
+      cleanup(wasActive)
+      if (wasActive && targetKey && targetKey !== sourceKey) {
+        onReorder?.(reorderSidebarSectionOrder(getOrder?.(), sourceKey, targetKey, edge))
+      }
+    }
+    const onPointerCancel = () => cleanup(Boolean(state?.active))
+    const onKeyDown = event => {
+      if (event?.key === 'Escape' && state) cleanup(Boolean(state.active))
+    }
+    const onPointerDown = event => {
+      if (scope.getAttribute?.('data-sidebar-rail') === 'true') return
+      if (event.button !== undefined && event.button !== 0) return
+      const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement
+      const header = target?.closest?.(SIDEBAR_HEADER_SELECTOR)
+      if (!header) return
+      if (target?.closest?.(SIDEBAR_NON_DRAG_SELECTOR)) return
+      const sectionEl = resolveSectionForHeader(header)
+      const sourceKey = sectionEl?.getAttribute?.('data-kode-section-key')
+        ?? (header.hasAttribute?.('data-sidebar-bots-header') ? 'bots'
+          : header.hasAttribute?.('data-sidebar-worktrees-header') ? 'worktrees'
+            : 'workspaces')
+      if (!sectionEl) return
+      cleanup(false)
+      const startX = event.clientX ?? 0
+      const startY = event.clientY ?? 0
+      state = {
+        sourceKey,
+        sectionEl,
+        startX,
+        startY,
+        active: false,
+        targetKey: null,
+        edge: 'before',
+        timer: setTimeout(() => {
+          if (!state) return
+          state.active = true
+          scope.setAttribute?.('data-kode-dragging-section', state.sourceKey)
+          state.sectionEl.setAttribute?.('data-kode-section-dragging', 'true')
+          updateDropTarget(state.startY)
+        }, holdMs),
+      }
+      listenersTarget?.addEventListener?.('pointermove', onPointerMove, true)
+      listenersTarget?.addEventListener?.('pointerup', onPointerUp, true)
+      listenersTarget?.addEventListener?.('pointercancel', onPointerCancel, true)
+      listenersTarget?.addEventListener?.('keydown', onKeyDown, true)
+    }
+    scope.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      scope.removeEventListener?.('pointerdown', onPointerDown)
+      cleanup(false)
+    }
+  }
   function WorkspaceHeaderCollapseControl({ root, wide, collapsed, onToggle, onExpand }) {
     const [mount, setMount] = useState(null)
     const collapsedRef = React.useRef(collapsed)
     collapsedRef.current = collapsed
+    const onToggleRef = React.useRef(onToggle)
+    onToggleRef.current = onToggle
     const onExpandRef = React.useRef(onExpand)
     onExpandRef.current = onExpand
     useEffect(() => {
       if (!wide) { setMount(null); return }
       const scope = root?.current
       if (!scope || typeof scope.querySelector !== 'function') { setMount(null); return }
-      let frame, scheduled = false, disposed = false, boundHeader = null, wasSearchExpanded = false
+      let frame, scheduled = false, disposed = false, boundHeader = null, wasSearchExpanded = false, collapseSlot = null
       const readSearchExpanded = header => Boolean(
         header?.querySelector?.('[class*="searchExpanded"],[class*="sectionLabelHidden"],[class*="searchButton"][aria-expanded="true"]'),
       )
       const elementOf = node => (node?.nodeType === 1 ? node : node?.parentElement)
-      const onHeaderClick = event => {
+      const onHeaderCaptureClick = event => {
         if (!collapsedRef.current) return
         if (elementOf(event.target)?.closest?.('[class*="searchSlot"]')) onExpandRef.current?.()
+      }
+      const onHeaderBubbleClick = event => {
+        if (!boundHeader) return
+        if (elementOf(event.target)?.closest?.('.kode-ws-collapse-btn,.kode-ws-collapse-slot,button,input,textarea,select,a,[role="button"],[class*="headerActions"],[class*="searchSlot"],[class*="searchExpanded"]')) return
+        if (readSearchExpanded(boundHeader)) return
+        if (shouldSuppressSidebarSectionClick(boundHeader)) return
+        onToggleRef.current?.()
       }
       const onHeaderFocusIn = event => {
         if (!collapsedRef.current) return
         if (elementOf(event.target)?.closest?.('[class*="searchInput"],[class*="searchExpanded"]')) onExpandRef.current?.()
       }
       const detachHeader = () => {
+        if (collapseSlot) {
+          collapseSlot.remove?.()
+          collapseSlot = null
+        }
         if (!boundHeader) return
-        boundHeader.removeEventListener?.('click', onHeaderClick, true)
+        boundHeader.removeEventListener?.('click', onHeaderCaptureClick, true)
+        boundHeader.removeEventListener?.('click', onHeaderBubbleClick)
         boundHeader.removeEventListener?.('focusin', onHeaderFocusIn)
         boundHeader = null
       }
@@ -1102,17 +1362,32 @@
           setMount(null)
           return
         }
+        let sectionEl = header.parentElement
+        while (sectionEl && sectionEl.parentElement !== scope) sectionEl = sectionEl.parentElement
+        if (sectionEl && sectionEl !== scope) sectionEl.setAttribute?.('data-kode-section-key', 'workspaces')
         if (header !== boundHeader) {
           detachHeader()
           boundHeader = header
           wasSearchExpanded = readSearchExpanded(header)
-          header.addEventListener?.('click', onHeaderClick, true)
+          header.addEventListener?.('click', onHeaderCaptureClick, true)
+          header.addEventListener?.('click', onHeaderBubbleClick)
           header.addEventListener?.('focusin', onHeaderFocusIn)
         }
         const searchExpanded = readSearchExpanded(header)
         if (searchExpanded && !wasSearchExpanded && collapsedRef.current) onExpandRef.current?.()
         wasSearchExpanded = searchExpanded
-        const next = header.querySelector?.('[class*="headerActions"]') ?? header
+        const labelEl = header.querySelector?.('[class*="sectionLabel"]')
+        let next = null
+        if (labelEl && typeof labelEl.after === 'function' && header.ownerDocument?.createElement) {
+          if (!collapseSlot || !collapseSlot.isConnected) {
+            collapseSlot = header.querySelector?.('.kode-ws-collapse-slot') ?? header.ownerDocument.createElement('span')
+            collapseSlot.className = 'kode-ws-collapse-slot'
+            labelEl.after(collapseSlot)
+          }
+          next = collapseSlot
+        } else {
+          next = header.querySelector?.('[class*="headerActions"]') ?? header
+        }
         setMount(previous => previous === next ? previous : next)
       }
       locate()
@@ -1120,7 +1395,7 @@
         return () => { disposed = true; detachHeader() }
       }
       const observer = new MutationObserver(records => {
-        if (records.every(record => Boolean(elementOf(record.target)?.closest?.('.kode-ws-collapse-btn')))) return
+        if (records.every(record => Boolean(elementOf(record.target)?.closest?.('.kode-ws-collapse-btn,.kode-ws-collapse-slot')))) return
         if (!scheduled) {
           scheduled = true
           frame = requestAnimationFrame(locate)
