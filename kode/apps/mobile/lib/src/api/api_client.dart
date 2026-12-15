@@ -28,6 +28,9 @@ import 'gateway_session.dart';
 /// Names the target desktop on account-relay requests.
 const relayDeviceHeader = 'X-Kode-Device';
 
+/// Names the target worker on self-hosted kode-sync-server requests.
+const workerIdHeader = 'X-Kode-Worker-Id';
+
 class ApiException implements Exception {
   final int status;
   final String error;
@@ -58,7 +61,7 @@ class ApiClient {
         baseUrl: endpoint.baseUrl,
         headers: {
           'Authorization': 'Bearer ${endpoint.token}',
-          'X-Kode-Worker-Id': endpoint.activeWorkerId,
+          workerIdHeader: endpoint.activeWorkerId,
           'Content-Type': 'application/json',
           if (endpoint.isRelay) relayDeviceHeader: endpoint.deviceId,
         },
@@ -415,23 +418,223 @@ class ApiClient {
     '${endpoint.baseUrl}/api/v1/sessions/$sessionId/media',
   ).replace(queryParameters: {'path': path});
 
+  Uri fsDownloadUri(int sessionId, String path) => Uri.parse(
+    '${endpoint.baseUrl}/api/v1/sessions/$sessionId/fs-download',
+  ).replace(queryParameters: {'path': path});
+
   Future<Map<String, String>> mediaHeaders() async => {
     ...await _gateway.websocketHeaders(endpoint.token, endpoint.activeWorkerId),
     if (endpoint.isRelay) relayDeviceHeader: endpoint.deviceId,
   };
 
-  Future<void> downloadPreview(int sessionId, String path, IOSink sink) async {
+  Future<SessionFsEntry> statSessionFile(int sessionId, String path) async {
+    final response = await _get(
+      '/api/v1/sessions/$sessionId/fs-stat',
+      queryParameters: {'path': path},
+    );
+    _checkFsResponse(response, fallbackError: 'fs_stat');
+    final body = response.data;
+    if (body is! Map) {
+      throw ApiException(502, 'fs_stat', 'Invalid file metadata response.');
+    }
+    return SessionFsEntry.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<SessionFsListing> listSessionFiles(int sessionId, String path) async {
+    final response = await _get(
+      '/api/v1/sessions/$sessionId/fs-list',
+      queryParameters: {'path': path},
+    );
+    _checkFsResponse(response, fallbackError: 'fs_list');
+    final body = response.data;
+    if (body is! Map) {
+      throw ApiException(502, 'fs_list', 'Invalid directory listing response.');
+    }
+    return SessionFsListing.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<int> downloadSessionFile(
+    int sessionId,
+    String path,
+    IOSink sink, {
+    void Function(int received, int? total)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final route = '/api/v1/sessions/$sessionId/fs-download';
+    Future<Response<ResponseBody>> request() => _dio.get<ResponseBody>(
+      route,
+      queryParameters: {'path': path},
+      cancelToken: cancelToken,
+      options: Options(
+        responseType: ResponseType.stream,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
+    );
+    var response = await request();
+    if (_gateway.isAioForbidden(response)) {
+      await response.data?.stream.drain<void>().catchError((_) {});
+      await _gateway.ensureReady(refresh: true);
+      response = await request();
+    }
+    final status = response.statusCode ?? 0;
+    final body = response.data;
+    if (status < 200 || status >= 300) {
+      final errorBody = await _readBoundedStreamText(body);
+      _throwFsStreamError(status, errorBody);
+    }
+    if (body == null) {
+      throw ApiException(502, 'fs_download', 'Empty download stream.');
+    }
+    final total = int.tryParse(
+      response.headers.value(HttpHeaders.contentLengthHeader) ?? '',
+    );
+    var received = 0;
+    await for (final chunk in body.stream) {
+      if (chunk.isEmpty) continue;
+      sink.add(chunk);
+      received += chunk.length;
+      onProgress?.call(received, total);
+    }
+    return received;
+  }
+
+  void _checkFsResponse(
+    Response<dynamic> response, {
+    required String fallbackError,
+  }) {
+    final status = response.statusCode ?? 0;
+    if (status >= 200 && status < 300) return;
+    final body = response.data;
+    final bodyDetail = body is Map
+        ? (body['detail'] as String? ?? '')
+        : _plainErrorDetail(body, empty: '');
+    if (status == 405 ||
+        (status == 404 && bodyDetail.isEmpty) ||
+        (status == 400 && bodyDetail.contains('Unsupported mobile setup'))) {
+      throw ApiException(
+        status,
+        'unsupported',
+        'Update Kode on the desktop and server to access workspace files.',
+      );
+    }
+    final friendly = switch (status) {
+      403 =>
+        bodyDetail.isNotEmpty
+            ? bodyDetail
+            : 'This file is outside the allowed workspace or access was denied.',
+      404 =>
+        bodyDetail.isNotEmpty
+            ? bodyDetail
+            : 'This file or directory could not be found on the desktop.',
+      413 =>
+        bodyDetail.isNotEmpty
+            ? bodyDetail
+            : 'This file or directory exceeds the transfer limit.',
+      415 =>
+        bodyDetail.isNotEmpty
+            ? bodyDetail
+            : 'This file format cannot be previewed directly.',
+      _ => null,
+    };
+    if (friendly != null) {
+      final errorCode = body is Map && body['error'] is String
+          ? body['error'] as String
+          : fallbackError;
+      throw ApiException(status, errorCode, friendly);
+    }
+    _check(response);
+  }
+
+  Future<String> _readBoundedStreamText(ResponseBody? body) async {
+    if (body == null) return '';
+    final bytes = <int>[];
+    try {
+      await for (final chunk in body.stream) {
+        if (bytes.length < 4096) {
+          final remaining = 4096 - bytes.length;
+          bytes.addAll(
+            chunk.length <= remaining ? chunk : chunk.sublist(0, remaining),
+          );
+        }
+        if (bytes.length >= 4096) break;
+      }
+    } catch (_) {}
+    if (bytes.isEmpty) return '';
+    return utf8.decode(bytes, allowMalformed: true).trim();
+  }
+
+  Never _throwFsStreamError(int status, String rawBody) {
+    String? errorCode;
+    var detail = rawBody;
+    if (rawBody.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(rawBody);
+        if (decoded is Map) {
+          if (decoded['error'] is String) {
+            errorCode = decoded['error'] as String;
+          }
+          if (decoded['detail'] is String) {
+            detail = decoded['detail'] as String;
+          }
+        }
+      } catch (_) {}
+    }
+    if (status == 405 ||
+        (status == 404 && detail.isEmpty) ||
+        (status == 400 && detail.contains('Unsupported mobile setup'))) {
+      throw ApiException(
+        status,
+        'unsupported',
+        'Update Kode on the desktop and server to download this file.',
+      );
+    }
+    final friendly = switch (status) {
+      403 =>
+        detail.isNotEmpty
+            ? detail
+            : 'This file is outside the allowed workspace or access was denied.',
+      404 =>
+        detail.isNotEmpty
+            ? detail
+            : 'This file or session could not be found on the desktop.',
+      413 =>
+        detail.isNotEmpty
+            ? detail
+            : 'This file exceeds the download size limit.',
+      415 =>
+        detail.isNotEmpty
+            ? detail
+            : 'This file format cannot be downloaded.',
+      _ =>
+        detail.isNotEmpty
+            ? detail
+            : 'Could not download this file (HTTP $status).',
+    };
+    throw ApiException(status, errorCode ?? 'fs_download', friendly);
+  }
+
+  Future<void> downloadPreview(
+    int sessionId,
+    String path,
+    IOSink sink, {
+    bool media = false,
+  }) async {
     var offset = 0;
     int? expectedSize;
     while (true) {
       final response = await _get(
         '/api/v1/sessions/$sessionId/file-preview',
-        queryParameters: {'path': path, 'offset': offset},
+        queryParameters: {
+          'path': path,
+          'offset': offset,
+          if (media) 'media': '1',
+        },
       );
       final failure = switch (response.statusCode) {
         403 =>
           'This file is outside the allowed workspace or access was denied.',
         404 => 'This file or session could not be found on the desktop.',
+        413 => 'Document exceeds the 4 MB preview limit.',
         415 => 'This file format or encoding cannot be previewed.',
         _ => null,
       };
@@ -472,7 +675,14 @@ class ApiClient {
     String? deviceId,
   }) async {
     var offset = 0;
-    var sourceDevice = deviceId;
+    final trimmedDevice = deviceId?.trim();
+    String? sourceDevice =
+        (trimmedDevice != null && trimmedDevice.isNotEmpty)
+        ? trimmedDevice
+        : null;
+    final defaultTarget = endpoint.isRelay
+        ? endpoint.deviceId
+        : endpoint.activeWorkerId;
     while (true) {
       final resp = await _get(
         '/api/v1/images/$id',
@@ -480,14 +690,17 @@ class ApiClient {
         options: Options(
           receiveTimeout: const Duration(seconds: 60),
           headers: {
-            if (endpoint.isRelay && sourceDevice != null)
-              relayDeviceHeader: sourceDevice,
+            if (sourceDevice != null)
+              if (endpoint.isRelay)
+                relayDeviceHeader: sourceDevice
+              else
+                workerIdHeader: sourceDevice,
           },
         ),
       );
       if (offset == 0 &&
           sourceDevice != null &&
-          sourceDevice != endpoint.deviceId &&
+          sourceDevice != defaultTarget &&
           ((resp.statusCode ?? 500) >= 400)) {
         sourceDevice = null;
         continue;
