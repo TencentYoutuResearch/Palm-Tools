@@ -505,6 +505,10 @@ pub const SETUP_KIND_MEMORY_SEARCH: &str = "memory_search";
 
 pub const SETUP_KIND_MEMORY_RECENT: &str = "memory_recent";
 
+/// Read-only mobile roster: `{}` → `{revision, bots: [{..., avatar_image}]}`.
+pub const BOT_ROSTER_PATH: &str = "/api/v1/messaging/workbench/bots";
+pub const SETUP_KIND_BOT_ROSTER: &str = "bot_roster";
+
 pub const SETUP_KIND_BOT_WATCHES: &str = "bot_watches";
 
 pub const SETUP_KIND_BOT_TASKS_LIST: &str = "bot_tasks_list";

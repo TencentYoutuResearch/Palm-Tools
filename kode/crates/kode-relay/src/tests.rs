@@ -373,6 +373,7 @@ async fn every_device_route_hides_foreign_devices() {
         ),
         (Method::GET, "/api/v1/backends", None),
         (Method::GET, "/api/v1/backends/claude/models", None),
+        (Method::GET, "/api/v1/messaging/workbench/bots", None),
         (Method::GET, "/api/v1/fs/list", None),
         (Method::GET, "/api/v1/images/0123456789abcdef0123456789abcdef", None),
         (
@@ -1525,6 +1526,27 @@ async fn memory_review_tunnels_to_the_selected_device_and_updates_its_viewer() {
     assert_eq!(event["type"], "memory.pending");
     assert_eq!(event["session_id"], 0);
     assert_eq!(event["payload"]["count"], 0);
+}
+
+#[tokio::test]
+async fn bot_roster_tunnels_avatar_refs_to_the_selected_device() {
+    let relay = harness().await;
+    let mut desktop = relay.agent(ALICE, "desk").await;
+    let _phone = relay.phone(ALICE_PHONE, "desk").await;
+    desktop.expect_gate(true, json!([])).await;
+    let call = tokio::spawn(async move {
+        relay.get("/api/v1/messaging/workbench/bots", ALICE_PHONE, "desk").await
+    });
+    let req = desktop.frame().await;
+    assert_eq!(req["type"], "setup.request");
+    assert_eq!(req["kind"], "bot_roster");
+    assert_eq!(req["payload"], json!({}));
+    let body = json!({"revision":2,"bots":[{"id":"fox","avatar_image":{
+        "id":"0123456789abcdef0123456789abcdef","mime":"image/png","size":68
+    }}]});
+    desktop.send(json!({"type":"setup.result","request_id":req["request_id"],
+        "boot_id":"boot-1","status":200,"body":body})).await;
+    assert_eq!(call.await.unwrap(), (200, body));
 }
 
 #[tokio::test]

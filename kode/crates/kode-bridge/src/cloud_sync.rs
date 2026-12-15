@@ -2013,7 +2013,7 @@ impl CloudSyncManager {
             return Ok(());
         }
         if matches!(event.r#type.as_str(), "session.created" | "session.updated") {
-            let mut snapshots = [json!({"dto": event.payload})];
+            let mut snapshots = [json!({"local_id": event.session_id, "dto": event.payload})];
             project_mobile_workspaces(&self.inner.ctx, &mut snapshots);
             event.payload = snapshots[0]["dto"].take();
         }
@@ -3300,6 +3300,40 @@ mod tests {
         let config = manager.inner.config.lock().clone();
         manager.save_config(&config).unwrap();
         tokio::time::timeout(Duration::from_secs(1), changes.changed()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn incremental_gui_events_project_bot_by_local_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(kode_core::config::Config::default(), "gui-bot".into());
+        let hub = crate::messaging::Hub::open(
+            crate::messaging::Config {
+                node_id: "test-node".into(),
+                database: dir.path().join("bots.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+        hub.store.save_document("bots", 0, json!({"bots":[{
+            "id":"fox","name":"Fox","backend_key":"claude",
+            "avatar":"data:image/png;base64,iVBORw0KGgo=",
+            "main_session":{"runtime":"gui","session_id":"kode:runtime:gui:7"}
+        }]})).unwrap();
+        let manager = CloudSyncManager::with_config_path(ctx, dir.path().join("cloud-sync.json"));
+        for kind in ["session.created", "session.updated"] {
+            let event = crate::EventEnvelope::new(7, kind, json!({"runtime":"gui"}));
+            let mut frames = Vec::new();
+            let mut sink = futures_util::sink::unfold(&mut frames, |frames, message: Message| {
+                frames.push(message);
+                std::future::ready(Ok::<_, std::convert::Infallible>(frames))
+            });
+            manager.send_event(&mut sink, event).await.unwrap();
+            let frame: Value = serde_json::from_str(frames[0].to_text().unwrap()).unwrap();
+            let dto = &frame["event"]["payload"];
+            assert_eq!(dto["bot_id"], "fox", "{frame}");
+            assert_eq!(dto["avatar_image"]["mime"], "image/png");
+            assert!(dto.get("local_id").is_none());
+        }
     }
 
     /// The desktop `BridgeBus` semantic seq must survive the agent wire hop so

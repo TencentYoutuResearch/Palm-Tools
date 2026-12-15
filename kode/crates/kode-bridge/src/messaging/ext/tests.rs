@@ -436,6 +436,27 @@ async fn bots(s: &Server, change: Value) -> Value {
 }
 
 #[tokio::test]
+async fn bot_roster_projects_a_local_portrait_without_a_live_session() {
+    let s = server().await;
+    let path = s._root.path().join("portrait.jpeg");
+    std::fs::write(&path, b"\xff\xd8\xffportrait").unwrap();
+    bots(&s, json!({"action":"upsert","bot":{
+        "name":"Kit","backend_key":"claude","avatar":path
+    }})).await;
+    let roster: Value = reqwest::Client::new()
+        .get(format!("{}/api/v1/messaging/workbench/bots", s.url))
+        .bearer_auth(ADMIN)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let bot = &roster["bots"][0];
+    assert_eq!(bot["avatar"], json!(path));
+    assert_eq!(bot["avatar_image"]["mime"], "image/jpeg");
+    assert!(roster["persona_prompts"].is_object());
+    let mobile = crate::messaging::mobile_bot_roster(&s.hub).unwrap();
+    assert_eq!(mobile["bots"][0]["avatar_image"], bot["avatar_image"]);
+    assert!(mobile["bots"][0]["avatar"].is_null());
+}
+
+#[tokio::test]
 async fn bot_upsert_identifies_the_saved_bot_and_gui_wake_uses_its_workspace() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));

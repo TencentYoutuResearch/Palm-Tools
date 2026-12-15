@@ -96,6 +96,7 @@ fn valid_gallery_id(id: &str) -> bool {
         return false;
     };
     !rest.is_empty()
+        && rest != "."
         && !rest.contains('/')
         && !rest.contains('\\')
         && !rest.contains('\0')
@@ -122,6 +123,9 @@ fn load_gallery_renames(avatar_root: &Path) -> HashMap<String, String> {
 }
 
 fn resolve_gallery_id(id: &str, renamed: &HashMap<String, String>) -> Option<String> {
+    if !valid_gallery_id(id) {
+        return None;
+    }
     let mut current = id.to_string();
     let mut seen = HashSet::new();
     while let Some(next) = renamed.get(&current) {
@@ -133,65 +137,136 @@ fn resolve_gallery_id(id: &str, renamed: &HashMap<String, String>) -> Option<Str
     valid_gallery_id(&current).then_some(current)
 }
 
-fn first_frame_in_dir(dir: &Path) -> Option<PathBuf> {
-    if !dir.is_dir() {
-        return None;
-    }
+// SyncedImage uses Flutter's raster decoder. Skip SVG-only portraits until
+// there is a rasterizer; never publish SVG bytes under an image/png label.
+const STILL_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+fn first_frame_in_dir(dir: &Path, depth: usize) -> Option<(u8, PathBuf)> {
     let direct = dir.join("frame-01.png");
     if direct.is_file() {
-        return Some(direct);
+        return Some((0, direct));
     }
-    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                && !e.file_name().to_string_lossy().starts_with('.')
-        })
-        .map(|e| e.path())
-        .collect();
-    subdirs.sort();
-    for sub in subdirs {
-        let candidate = sub.join("frame-01.png");
-        if candidate.is_file() {
-            return Some(candidate);
+    let mut stills = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else { continue };
+        let path = entry.path();
+        if kind.is_dir() && depth > 0 {
+            if let Some(candidate) = first_frame_in_dir(&path, depth - 1) {
+                stills.push(candidate);
+            }
+        } else if kind.is_file() {
+            let Some(ext) = path.extension().and_then(|s| s.to_str()) else { continue };
+            if !STILL_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+                continue;
+            }
+            let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+            let rank = match stem.as_str() {
+                "banner" | "background" => continue,
+                "frame-01" => 1,
+                "avatar" | "portrait" | "still" => 2,
+                _ => 3,
+            };
+            stills.push((rank, path));
         }
     }
-    None
+    stills.into_iter().min()
 }
 
 fn gallery_avatar_still_path(avatar_root: &Path, gallery_id: &str) -> Option<PathBuf> {
     let base = avatar_root.join(gallery_id);
+    if base.is_file() {
+        return Some(base);
+    }
     if !base.is_dir() {
+        return STILL_EXTENSIONS.iter()
+            .map(|ext| avatar_root.join(format!("{gallery_id}.{ext}")))
+            .find(|path| path.is_file());
+    }
+    let base = base.canonicalize().ok()?;
+    if !base.starts_with(avatar_root.join("gallery")) {
         return None;
     }
-    first_frame_in_dir(&base.join("idle")).or_else(|| first_frame_in_dir(&base))
+    let idle = base.join("idle");
+    let preferred = (!idle.is_symlink()).then(|| first_frame_in_dir(&idle, 1)).flatten();
+    if let Some((0, frame)) = preferred {
+        return Some(frame);
+    }
+    preferred.into_iter().chain(first_frame_in_dir(&base, 1)).min_by_key(|(rank, _)| *rank)
+        .map(|(_, path)| path)
 }
 
-fn gallery_named_image(
-    avatar_root: &Path,
-    gallery_id: &str,
-    stem: &str,
-) -> Option<(PathBuf, &'static str)> {
-    let base = avatar_root.join(gallery_id);
-    if !base.is_dir() {
-        return None;
+/// One rename lookup per roster or session batch. Only gallery IDs are sent
+/// as identifiers; absolute paths and inline bytes stay on the host.
+pub(super) struct AvatarImages {
+    root: Option<PathBuf>,
+    renamed: HashMap<String, String>,
+}
+
+impl AvatarImages {
+    pub(super) fn configured() -> Self {
+        Self::new(avatar_root_dir().as_deref())
     }
-    for (ext, mime) in [
-        ("png", "image/png"),
-        ("jpg", "image/jpeg"),
-        ("jpeg", "image/jpeg"),
-        ("webp", "image/webp"),
-    ] {
-        let candidate = base.join(format!("{stem}.{ext}"));
-        if candidate.is_file() {
-            return Some((candidate, mime));
+
+    pub(super) fn new(root: Option<&Path>) -> Self {
+        Self {
+            root: root.and_then(|path| path.canonicalize().ok()),
+            renamed: root.map(load_gallery_renames).unwrap_or_default(),
         }
     }
-    None
+
+    fn gallery_image(&self, path: &Path) -> Option<Value> {
+        let path = path.canonicalize().ok()?;
+        if !path.starts_with(self.root.as_ref()?.join("gallery")) {
+            return None;
+        }
+        cached_image_ref(&path)
+    }
+
+    fn named_image(&self, id: &str, stem: &str) -> Option<Value> {
+        let base = self.root.as_ref()?.join(id);
+        STILL_EXTENSIONS.iter().find_map(|ext| {
+            self.gallery_image(&base.join(format!("{stem}.{ext}")))
+        })
+    }
+
+    pub(super) fn resolve(&self, avatar: &str) -> (Option<String>, Option<Value>) {
+        let avatar = avatar.trim();
+        if let Some(id) = resolve_gallery_id(avatar, &self.renamed) {
+            let image = self.root.as_deref()
+                .and_then(|root| gallery_avatar_still_path(root, &id))
+                .and_then(|path| self.gallery_image(&path));
+            (Some(id), image)
+        } else if avatar.starts_with("data:image/") {
+            (None, crate::session_images::from_data_url(avatar))
+        } else {
+            (None, local_avatar_path(avatar).and_then(|path| cached_image_ref(&path)))
+        }
+    }
 }
 
-fn cached_image_ref(path: &Path, mime: &str) -> Option<Value> {
+fn local_avatar_path(avatar: &str) -> Option<PathBuf> {
+    if avatar.contains('\0') || avatar.starts_with("//") || avatar.starts_with("\\\\") {
+        return None;
+    }
+    let path = Path::new(avatar);
+    if path.components().any(|part| part == std::path::Component::ParentDir) {
+        return None;
+    }
+    if let Some(rest) = avatar.strip_prefix("~/") {
+        let home = dirs::home_dir()?.canonicalize().ok()?;
+        let path = home.join(rest).canonicalize().ok()?;
+        return path.starts_with(home).then_some(path);
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    path.canonicalize().ok()
+}
+
+fn cached_image_ref(path: &Path) -> Option<Value> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64, Value)>>> = OnceLock::new();
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() == 0 {
@@ -205,14 +280,14 @@ fn cached_image_ref(path: &Path, mime: &str) -> Option<Value> {
         .unwrap_or(0);
     let size = meta.len();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some((cached_mtime, cached_size, ref_val)) = guard.get(path) {
-            if *cached_mtime == mtime_nanos && *cached_size == size {
-                return Some(ref_val.clone());
-            }
+    let cached = cache.lock().ok().and_then(|guard| guard.get(path).cloned());
+    if let Some((cached_mtime, cached_size, image)) = cached {
+        if cached_mtime == mtime_nanos && cached_size == size && crate::session_images::is_cached(&image) {
+            return Some(image);
         }
     }
-    let stored = crate::session_images::from_file(path.to_str()?, Some(mime))?;
+    // Validate the actual raster signature as well as the canonical file extension.
+    let stored = crate::session_images::from_reference(path.to_str()?, None, None)?;
     if let Ok(mut guard) = cache.lock() {
         if guard.len() > 512 {
             guard.clear();
@@ -485,7 +560,7 @@ pub(crate) fn project_session_identity(
         .iter()
         .map(|b| (b.id.as_str(), b))
         .collect();
-    let renamed = avatar_root.map(load_gallery_renames).unwrap_or_default();
+    let avatars = AvatarImages::new(avatar_root);
     let alias_graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
     let main_owners = main_conversation_owners(snapshots, &roster, main_aliases, &alias_graph);
 
@@ -543,45 +618,29 @@ pub(crate) fn project_session_identity(
             }
         }
 
-        // 2. Resolve gallery avatar id: bot avatar -> existing dto avatar_id -> session-index.
+        // 2. Only local configuration may name a host file. A runtime-supplied
+        // avatar_id can select gallery artwork, never a path on this host.
         let raw_avatar = matched_bot
             .and_then(|(bot, _)| bot.avatar.as_deref().filter(|a| !a.trim().is_empty()))
             .map(str::to_string)
             .or_else(|| {
                 dto.get("avatar_id")
                     .and_then(Value::as_str)
-                    .filter(|a| !a.trim().is_empty())
+                    .filter(|a| valid_gallery_id(a))
                     .map(str::to_string)
             })
             .or_else(|| resolve_session_avatar_from_index(dto, index_doc, desktop_ids, &session_keys));
 
-        let Some(avatar_id) = raw_avatar
-            .as_deref()
-            .and_then(|id| resolve_gallery_id(id, &renamed))
-        else {
-            continue;
-        };
-
-        dto["avatar_id"] = json!(avatar_id);
-
-        // 3. Cache local gallery still / background / banner images into session_images
-        // so phones can download them via existing `/api/v1/images/:id`.
-        let Some(root) = avatar_root else {
-            continue;
-        };
-        if let Some(still) = gallery_avatar_still_path(root, &avatar_id) {
-            if let Some(image_ref) = cached_image_ref(&still, "image/png") {
-                dto["avatar_image"] = image_ref;
-            }
+        let Some(raw_avatar) = raw_avatar else { continue };
+        let (gallery_id, image) = avatars.resolve(&raw_avatar);
+        if let Some(image) = image {
+            dto["avatar_image"] = image;
         }
-        if let Some((bg_path, mime)) = gallery_named_image(root, &avatar_id, "background") {
-            if let Some(image_ref) = cached_image_ref(&bg_path, mime) {
-                dto["background_image"] = image_ref;
-            }
-        }
-        if let Some((banner_path, mime)) = gallery_named_image(root, &avatar_id, "banner") {
-            if let Some(image_ref) = cached_image_ref(&banner_path, mime) {
-                dto["banner_image"] = image_ref;
+        let Some(id) = gallery_id else { continue };
+        dto["avatar_id"] = json!(id);
+        for (stem, field) in [("background", "background_image"), ("banner", "banner_image")] {
+            if let Some(image) = avatars.named_image(&id, stem) {
+                dto[field] = image;
             }
         }
     }
@@ -849,6 +908,74 @@ mod tests {
             &json!({"value":{"global":{"archivedSessionIds":[]}}}),
         );
         assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn gallery_prefers_frames_then_raster_stills_and_skips_svg_only_art() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("gallery/fox");
+        std::fs::create_dir_all(base.join("idle/01")).unwrap();
+        std::fs::write(base.join("avatar.svg"), b"<svg/>").unwrap();
+        std::fs::write(base.join("banner.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let avatars = AvatarImages::new(Some(dir.path()));
+        let resolve = || avatars.resolve("gallery/fox").1;
+        assert!(resolve().is_none());
+        for (ext, mime, bytes) in [
+            ("png", "image/png", b"\x89PNG\r\n\x1a\n".as_slice()),
+            ("jpg", "image/jpeg", b"\xff\xd8\xff"),
+            ("JPEG", "image/jpeg", b"\xff\xd8\xff"),
+            ("webp", "image/webp", b"RIFF....WEBP"),
+        ] {
+            let path = base.join(format!("avatar.{ext}"));
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(resolve().unwrap()["mime"], mime);
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::write(base.join("portrait.webp"), b"RIFF....WEBP").unwrap();
+        std::fs::write(base.join("idle/01/frame-01.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(resolve().unwrap()["mime"], "image/png");
+        std::fs::write(dir.path().join("gallery/kit.jpg"), b"\xff\xd8\xff").unwrap();
+        assert_eq!(avatars.resolve("gallery/kit").1.unwrap()["mime"], "image/jpeg");
+    }
+
+    #[test]
+    fn avatar_sources_reject_traversal_and_non_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("gallery/fox");
+        std::fs::create_dir_all(&base).unwrap();
+        let outside = dir.path().join("outside.png");
+        std::fs::write(&outside, b"\x89PNG\r\n\x1a\n").unwrap();
+        let avatars = AvatarImages::new(Some(dir.path()));
+        for invalid in [
+            "gallery/../outside.png", "gallery/.", "relative.png", "~/../outside.png",
+            "https://example.com/a.jpg", "data:image/svg+xml;base64,PHN2Zy8+",
+            "data:image/png;base64,!", dir.path().join("gallery/../outside.png").to_str().unwrap(),
+        ] {
+            assert!(avatars.resolve(invalid).1.is_none(), "{invalid}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, base.join("frame-01.png")).unwrap();
+            assert!(avatars.resolve("gallery/fox").1.is_none());
+        }
+        std::fs::write(&outside, b"not an image").unwrap();
+        assert!(avatars.resolve(outside.to_str().unwrap()).1.is_none());
+    }
+
+    #[test]
+    fn local_avatar_cache_repairs_a_swept_file_with_unchanged_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("avatar.jpeg");
+        let bytes = [b"\xff\xd8\xff".as_slice(), uuid::Uuid::new_v4().as_bytes()].concat();
+        std::fs::write(&source, &bytes).unwrap();
+        let avatars = AvatarImages::new(None);
+        let resolve = || avatars.resolve(source.to_str().unwrap()).1.unwrap();
+        let first = resolve();
+        let id = first["id"].as_str().unwrap();
+        let cached = crate::session_images::root().join(format!("{id}.jpg"));
+        std::fs::remove_file(&cached).unwrap();
+        assert_eq!(resolve(), first);
+        assert_eq!(std::fs::read(cached).unwrap(), bytes);
     }
 
     #[test]

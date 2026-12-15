@@ -70,6 +70,15 @@ fn image_ref(id: &str, mime: &str, size: u64) -> Value {
     json!({ "id": id, "mime": mime, "size": size })
 }
 
+/// In-memory projections can outlive a sweep of the on-disk image cache.
+pub(crate) fn is_cached(image: &Value) -> bool {
+    let Some(id) = image["id"].as_str() else { return false };
+    let Some(ext) = image["mime"].as_str().and_then(extension) else { return false };
+    id.len() == ID_LEN
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && root().join(format!("{id}.{ext}")).is_file()
+}
+
 /// `{ id, mime, size }` for a base64 image, storing it on first sight.
 pub fn from_base64(mime: &str, data: &str) -> Option<Value> {
     store_base64(&root(), mime, data, SystemTime::now())

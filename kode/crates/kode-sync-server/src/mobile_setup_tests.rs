@@ -56,6 +56,14 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
 
     for (path, kind, payload, result) in [
         (
+            "/api/v1/messaging/workbench/bots",
+            "bot_roster",
+            json!({}),
+            json!({"revision":2,"bots":[{"id":"fox","avatar_image":{
+                "id":"0123456789abcdef0123456789abcdef","mime":"image/webp","size":68
+            }}]}),
+        ),
+        (
             "/api/v1/backends",
             "backends",
             json!({}),

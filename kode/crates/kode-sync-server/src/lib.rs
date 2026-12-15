@@ -535,6 +535,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/memory/pending/:id/review", post(mobile_setup::memory_review))
         .route("/api/v1/memory/search", get(mobile_setup::memory_search))
         .route("/api/v1/memory/recent", get(mobile_setup::memory_recent))
+        .route(kode_relay_protocol::BOT_ROSTER_PATH, get(mobile_setup::bot_roster))
         .route(
             "/api/v1/messaging/workbench/watches",
             get(mobile_setup::bot_watches),

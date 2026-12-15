@@ -395,6 +395,13 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             let query = serde_json::from_value(payload).map_err(decode)?;
             memory_recent(Extension(ctx), Query(query)).await.map(|Json(value)| value)
         }
+        kode_relay_protocol::SETUP_KIND_BOT_ROSTER => {
+            let hub = require_messaging_hub(&ctx)?;
+            tokio::task::spawn_blocking(move || crate::messaging::mobile_bot_roster(&hub))
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .map_err(|e| ApiError::Internal(e.to_string()))
+        }
         kode_relay_protocol::SETUP_KIND_BOT_WATCHES => {
             let hub = require_messaging_hub(&ctx)?;
             let bot = explicit_bot_filter(&payload)?;
@@ -895,6 +902,40 @@ fi
             Some("bypassPermissions")
         );
         kill_session(Extension(ctx), Path(id)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bot_roster_serves_avatar_without_a_session_or_desktop_private_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = build_test_ctx(Config::default(), "test-bot-roster".into());
+        let kind = kode_relay_protocol::SETUP_KIND_BOT_ROSTER;
+        assert_eq!(execute(ctx.clone(), kind, json!({})).await.0, 503);
+        let hub = crate::messaging::Hub::open(
+            crate::messaging::Config {
+                node_id: "test-node".into(),
+                database: dir.path().join("roster.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+        hub.store.save_document("bots", 0, json!({"bots":[
+            {"id":"fox","name":"Fox","backend_key":"claude","persona":"private",
+             "avatar":"data:image/png;base64,iVBORw0KGgo="},
+            {"id":"kit","name":"Kit","backend_key":"claude"}
+        ]})).unwrap();
+        let (status, body) = execute(ctx, kind, json!({})).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["revision"], 1);
+        let bot = &body["bots"][0];
+        assert_eq!(bot["id"], "fox");
+        assert!(bot.get("persona").is_none());
+        assert!(bot["avatar"].is_null());
+        assert_eq!(body["bots"][1].get("avatar_image"), Some(&Value::Null));
+        let image = &bot["avatar_image"];
+        assert_eq!(image["mime"], "image/png");
+        let (status, chunk) = crate::session_images::read(json!({"id": image["id"]})).await;
+        assert_eq!(status, 200);
+        assert_eq!(chunk["data"], "iVBORw0KGgo=");
     }
 
     #[tokio::test]

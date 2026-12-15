@@ -526,6 +526,23 @@ pub(crate) struct BotFilterQuery {
     bot: Option<String>,
 }
 
+pub(crate) async fn bot_roster(
+    State(state): State<RelayState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (caller, device) = open(&state, &headers).await?;
+    Ok(response(
+        request(
+            &state,
+            &caller,
+            &device,
+            kode_relay_protocol::SETUP_KIND_BOT_ROSTER,
+            json!({}),
+        )
+        .await?,
+    ))
+}
+
 pub(crate) async fn bot_watches(
     axum::extract::State(state): axum::extract::State<RelayState>,
     Query(query): Query<BotFilterQuery>,
