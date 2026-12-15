@@ -309,14 +309,14 @@
 
 ### src/agent-client/worktrees-page.js
 
-- `365` 偏离
-- `371` 同步主目录分支
-- `393` 在 Worktree 管理页查看
-- `437` 进入关联会话
-- `444` 安全清理该 Worktree
-- `572` 运行中的 Worktree
-- `589` 全部 Worktree
-- `598` 管理与新建 Worktree
+- `359` 偏离
+- `365` 同步主目录分支
+- `387` 在 Worktree 管理页查看
+- `431` 进入关联会话
+- `438` 安全清理该 Worktree
+- `555` 运行中的 Worktree
+- `572` 全部 Worktree
+- `581` 管理与新建 Worktree
 
 
 ## 模板串（需占位字典行）
@@ -413,7 +413,7 @@
 | src/agent-client/workspace-sidebar.js | 963 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 147 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 148 | ${sessionEntries.length} 子会话 |
-| src/agent-client/worktrees-page.js | 341 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
+| src/agent-client/worktrees-page.js | 335 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
 | src/agent-client/agent-appearance-and-model.js | 100 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 437 | ${title} · ${items.length} 次调用 |
 | src/agent-client/session-panel.js | 472 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |

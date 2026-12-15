@@ -993,7 +993,8 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
     const nestText = visibleText(wtSection)
     assert.match(nestText, /palm-tools/)
     assert.doesNotMatch(nestText, /palm_link/, 'zero-worktree repo does not pretend to be a worktree folder in sidebar nest')
-    assert.match(nestText, /1 个主目录偏离/)
+    assert.equal(collectNodes(wtSection, n => n.props?.className === 'kode-wt-nest-footer').length, 0, 'sidebar nest removes bottom summary footer')
+    assert.doesNotMatch(nestText, /1 个主目录偏离|处理 ›/)
     // Expand palm-tools (4 worktrees > 3 starts collapsed in sidebar nest)
     const nestRepoToggle = collectNodes(wtSection, n => n.props?.className === 'kode-wt-tree-parent')[0]
     assert.ok(nestRepoToggle)
@@ -1751,8 +1752,7 @@ test('Worktree peer sidebar section uses workspace-aligned tree rows, neutral co
   assert.match(clientSource, /\.kode-wt-folder-seat\{position:relative;width:18px;height:18px;/)
   assert.match(clientSource, /\.kode-wt-tree-parent\[aria-expanded=false\] \.kode-wt-folder-seat \.glyph-caret\{transform:rotate\(-90deg\)\}/)
   assert.match(clientSource, /\.kode-wt-tree-child\{position:relative;display:flex;align-items:center;gap:8px;width:100%;min-height:29px;/)
-  assert.match(clientSource, /\.kode-wt-nest-footer\{[^}]*border-top:1px solid var\(--dsw-alias-border-l3\)/)
-  assert.match(clientSource, /\.kode-wt-nest-footer-link\{[^}]*color:var\(--dsw-alias-label-secondary\)/)
+  assert.doesNotMatch(clientSource, /\.kode-wt-nest-footer\b/, 'removed unused sidebar nest footer styles')
 
   const states = new Map()
   const effects = []
@@ -2006,11 +2006,19 @@ test('Worktree peer sidebar section uses workspace-aligned tree rows, neutral co
   assert.equal(visibleText(kodeRow.children[2]).trim(), '2')
   assert.equal(visibleText(palmRow.children[2]).trim(), '1')
 
-  // 3. Footer shows concise summary and restrained 处理 › action
-  const footer = collectNodes(nestRegion, n => n.type === 'button' && n.props?.className === 'kode-wt-nest-footer')[0]
-  assert.ok(footer)
-  assert.equal(visibleText(footer.children[0]).trim(), '2 项可清理 · 1 个主目录偏离')
-  assert.equal(visibleText(footer.children[1]).trim(), '处理 ›')
+  // 3. Bottom summary footer is removed; header cleanup & manage buttons and expandable repo rows carry actions
+  const footers = collectNodes(nestRegion, n => n.props?.className === 'kode-wt-nest-footer')
+  assert.equal(footers.length, 0, 'bottom summary footer must not render in sidebar nest')
+  assert.doesNotMatch(visibleText(nestRegion), /项可清理|个主目录偏离|处理 ›/)
+  const cleanAllBtn = collectNodes(wtSection, n => n.type === 'button' && n.props?.className?.includes?.('kode-worktrees-clean-btn'))[0]
+  assert.ok(cleanAllBtn, 'header cleanup button remains available')
+  assert.equal(cleanAllBtn.props['aria-label'], '一键清理 2 个 Worktree')
+  const manageAllBtn = collectNodes(wtSection, n => n.type === 'button' && n.props?.['aria-label'] === '全部 Worktree')[0]
+  assert.ok(manageAllBtn, 'header manage button remains available')
+  kodeRow.props.onClick({ stopPropagation() {} })
+  const expandedTree = expand(h(browserComp, browserProps))
+  const expandedNest = collectNodes(expandedTree, n => n.props?.className?.includes?.('kode-worktrees-nest-body'))[0]
+  assert.ok(collectNodes(expandedNest, n => n.props?.className === 'kode-wt-tree-child').length >= 2, 'expanding repo row still reveals branch rows')
 
   // 4. Narrow rail renders compact Worktree hub icon without throwing
   const railTree = expand(h(browserComp, { ...browserProps, wide: false }))

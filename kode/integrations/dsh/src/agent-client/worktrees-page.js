@@ -281,7 +281,6 @@
     const visibleModels = models.filter(item => !isInternalBareStoreModel(item))
     const withWorktrees = visibleModels.filter(item => item.nonPrimary.length > 0)
     const driftedOnlyCount = visibleModels.filter(item => item.nonPrimary.length === 0 && (item.drifted || item.unsyncedCount > 0)).length
-    const totalCleanable = visibleModels.reduce((sum, item) => sum + item.cleanableCount, 0)
     const defaultRepoExpanded = item => withWorktrees.length === 1 && item.nonPrimary.length <= 3
     const isRepoExpanded = item => {
       if (expandedRepos.has(item.repo.primary_path)) return expandedRepos.get(item.repo.primary_path)
@@ -315,13 +314,8 @@
       return item.nonPrimary.length > 0 ? 'done' : ''
     }
     return h('div', { className: 'kode-worktrees-nest-body kode-wt-tree', role: 'tree', 'aria-label': 'Worktree 项目树' },
-      !withWorktrees.length && h('button', {
-        type: 'button',
-        className: 'kode-wt-nest-footer',
-        onClick: event => { event.stopPropagation(); openWorktreesManagement() },
-      },
-        h('span', { className: 'kode-wt-nest-footer-label' }, driftedOnlyCount > 0 ? kodeT('{n} 个主目录待同步', { n: driftedOnlyCount }) : '暂无独立 Worktree'),
-        h('span', { className: 'kode-wt-nest-footer-link' }, driftedOnlyCount > 0 ? '处理 ›' : '管理')),
+      !withWorktrees.length && h('div', { className: 'kode-wt-nest-empty' },
+        driftedOnlyCount > 0 ? kodeT('{n} 个主目录待同步', { n: driftedOnlyCount }) : '暂无独立 Worktree'),
       ...withWorktrees.map(item => {
         const open = isRepoExpanded(item)
         const previewRows = item.nonPrimary.slice(0, 6)
@@ -463,18 +457,7 @@
               className: 'kode-wt-tree-more',
               onClick: event => { event.stopPropagation(); openWorktreesManagement(repoPath) },
             }, kodeT('查看全部 {n} 个分支…', { n: item.nonPrimary.length }))))
-      }),
-      withWorktrees.length > 0 && (totalCleanable > 0 || driftedOnlyCount > 0) && h('button', {
-        type: 'button',
-        className: 'kode-wt-nest-footer',
-        onClick: event => { event.stopPropagation(); openWorktreesManagement() },
-      },
-        h('span', { className: 'kode-wt-nest-footer-label' },
-          [
-            totalCleanable > 0 ? kodeT('{n} 项可清理', { n: totalCleanable }) : '',
-            driftedOnlyCount > 0 ? kodeT('{n} 个主目录偏离', { n: driftedOnlyCount }) : '',
-          ].filter(Boolean).join(' · ')),
-        h('span', { className: 'kode-wt-nest-footer-link' }, '处理 ›')))
+      }))
   }
   function WorktreesSidebarSection({ wide = true, expandSidebar, isSolo = false, bindScrollerRef, openSession, sessions, workspaces } = {}) {
     const collapsed = useWorktreesCollapsed()
