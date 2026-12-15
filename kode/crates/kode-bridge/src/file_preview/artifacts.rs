@@ -130,8 +130,12 @@ mod tests {
     async fn external_outputs_are_absolute_file_only_and_never_credential_directories() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().join("workspace");
+        // Windows canonicalize() yields verbatim `\\?\` paths. ArtifactRoots
+        // keeps that canonical home (as production does), while clients only
+        // ever see and send back the simplified display form.
         let home = tmp.path().canonicalize().unwrap().join("home");
-        let brain = home.join(".gemini/antigravity-cli/brain/thread");
+        let display_home = kode_core::pty::simplify_windows_path(&home);
+        let brain = display_home.join(".gemini/antigravity-cli/brain/thread");
         fs::create_dir(&cwd).unwrap();
         fs::create_dir_all(&brain).unwrap();
         let mut roots = SessionRoots::new(cwd.clone());
@@ -148,9 +152,24 @@ mod tests {
         }
         assert!(roots.resolve("report.html").is_err());
         assert_eq!(roots.resolve(brain.to_str().unwrap()).unwrap_err().0, 403);
-        let auth = home.join(".gemini/oauth_creds.json");
+        let auth = display_home.join(".gemini/oauth_creds.json");
         fs::write(&auth, "private").unwrap();
         assert_eq!(roots.resolve(auth.to_str().unwrap()).unwrap_err().0, 403);
+        // A `\\?\` prefix is a UNC-style input and is rejected up front, so a
+        // client cannot smuggle a verbatim path past the guard.
+        if home != display_home {
+            assert_eq!(
+                roots
+                    .resolve(
+                        home.join(".gemini/antigravity-cli/brain/thread/report.html")
+                            .to_str()
+                            .unwrap()
+                    )
+                    .unwrap_err()
+                    .0,
+                403
+            );
+        }
         #[cfg(unix)]
         {
             let outside = home.join("elsewhere");
