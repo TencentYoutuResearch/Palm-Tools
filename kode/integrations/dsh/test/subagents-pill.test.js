@@ -24,6 +24,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
   const requests = []
 
   const react = {
+    Component: class { constructor(props) { this.props = props } },
     Fragment: 'Fragment',
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
     useState(initial) {
@@ -64,7 +65,9 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
       const prevKey = activeKey, prevCursor = hookCursor
       activeKey = compKey; hookCursor = 0
       try {
-        return expandWithPath(node.type(node.props), compKey)
+        return expandWithPath(node.type.prototype?.render
+          ? new node.type({ ...node.props, children: node.children }).render()
+          : node.type(node.props), compKey)
       } finally {
         activeKey = prevKey; hookCursor = prevCursor
       }

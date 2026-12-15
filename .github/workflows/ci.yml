@@ -103,7 +103,7 @@ jobs:
         working-directory: kode/apps/gui
       - name: Test and build bundled dsh extension
         run: |
-          npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+          npm ci --ignore-scripts --include=optional --no-audit --no-fund
           npm test
           npm run build:kode-extension
         working-directory: kode/integrations/dsh

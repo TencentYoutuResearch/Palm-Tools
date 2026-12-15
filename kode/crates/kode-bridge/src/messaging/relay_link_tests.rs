@@ -82,7 +82,7 @@ struct Node {
 
 /// One bridge: a messaging hub with a registered `worker` session and a cloud
 /// agent signed in to the relay under `device_id`.
-async fn node(node_id: &str, device_id: &str, relay: &str) -> Node {
+async fn node(node_id: &str, device_id: &str, relay: &str, extra_sessions: usize) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let ctx = crate::build_test_ctx(
         kode_core::config::Config::default(),
@@ -105,6 +105,14 @@ async fn node(node_id: &str, device_id: &str, relay: &str) -> Node {
             owner_token: None,
         })
         .unwrap();
+    for id in 0..extra_sessions {
+        hub.store.register(RegisterRequest {
+            session_id: format!("history-{id}"),
+            title: "Previous conversation ".repeat(12),
+            runtime: "dsh".into(),
+            owner_token: None,
+        }).unwrap();
+    }
     super::relay_link::spawn_supervisor(&hub, ctx.peer_relay.clone());
     let config = dir.path().join("cloud-sync.json");
     std::fs::write(
@@ -209,8 +217,8 @@ fn peer_hello(channel: &str, node_id: &str) -> Value {
 async fn cloud_peers_exchange_requests_and_replies_across_a_relay_drop() {
     let relay = relay().await;
     let proxy = Proxy::start(&relay).await;
-    let a = node("node-a", "dev-a", &relay).await;
-    let b = node("node-b", "dev-b", &proxy.url).await;
+    let a = node("node-a", "dev-a", &relay, 0).await;
+    let b = node("node-b", "dev-b", &proxy.url, 900).await;
     eventually("both cloud routes", || async {
         a.hub
             .cloud_routes()
@@ -424,7 +432,7 @@ async fn cloud_peers_exchange_requests_and_replies_across_a_relay_drop() {
 #[tokio::test]
 async fn cloud_session_events_stream_through_the_relay_viewer_socket() {
     let relay = relay().await;
-    let a = node("node-a", "dev-a", &relay).await;
+    let a = node("node-a", "dev-a", &relay, 0).await;
     let mut remote = RawAgent::connect(
         &relay,
         "dev-r",

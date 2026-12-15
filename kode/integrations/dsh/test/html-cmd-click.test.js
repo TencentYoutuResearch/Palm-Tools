@@ -504,6 +504,9 @@ test('RemoteMediaMarkdown reuses localMarkdownFileLinks for file:// normalizatio
     file,
     preview: item => previews.push(item),
   })
+  // DSH invokes this delegate for web links with a URL and no file path.
+  assert.equal(tree.props.getTriggerProps({ url: 'https://example.com/report' }), undefined)
+  assert.equal(tree.props.getTriggerProps(), undefined)
   const markdownNode = tree.children[0]
   assert.equal(markdownNode.type, 'MarkdownText')
   assert.match(markdownNode.props.text, /\[Report\]\(\/workspace\/app\/report\.html\)/)

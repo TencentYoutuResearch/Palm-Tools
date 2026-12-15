@@ -143,7 +143,9 @@ export function registerNodesApi(ctx, backend) {
         if (!rest) {
           if (req.method !== 'GET') return send(res, 405, { error: 'GET required' })
           // Forward the full directory response, including optional source_errors.
-          return send(res, 200, await backend.call('/api/v1/nodes'))
+          const directory = await backend.call('/api/v1/nodes')
+          const bridge = ctx.get?.('kodeRuntimeBridge')
+          return send(res, 200, bridge?.ownsRuntime ? { ...directory, host_boot_id: bridge.bootId } : directory)
         }
         const slash = rest.indexOf('/')
         const node = segment(slash < 0 ? rest : rest.slice(0, slash))

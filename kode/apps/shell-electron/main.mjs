@@ -263,6 +263,11 @@ async function smoke(contents, browser, desktop) {
     await engine.invoke('extension_install', { path: fixture, link: true })
     await views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 700 } })
     const dsh = views.get('kode.new-ui', 'dsh')
+    await views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 700 }, restack: true })
+    if (views.get('kode.new-ui', 'dsh') !== dsh) throw new Error('Restack replaced the DSH renderer')
+    await dsh.view.webContents.executeJavaScript(`window.kodeHost.request('view-diag', {
+      event: 'js-error', message: 'TypeError: fixture-secret\\n at render (fixture.js:48:10)',
+    })`)
     const data = await dsh.view.webContents.executeJavaScript(`({ host: !!window.kodeHost?.request, desktop: !!window.kodeDesktop?.browser, embedded: document.documentElement.dataset.kodeEmbed, privileged: !!window.kodeShell })`)
     if (!data.host || !data.desktop || data.embedded !== '1' || data.privileged) throw new Error('Extension preload boundary failed: ' + JSON.stringify(data))
     await dsh.view.webContents.executeJavaScript("window.kodeHost.request('interface-preferences-changed', {tokenIsland:true,tokenPeriod:'today'})")

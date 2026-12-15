@@ -6,6 +6,9 @@
     conversationRequests.cancel()
     remoteSessionMemory.set(deviceId, sessionId)
     showShared({ kind: 'remote-device', deviceId, sessionId })
+    void window.kodeHost?.request?.('view-diag', {
+      event: 'remote-session', nodeId: deviceId, sessionId, bootId: devicesSnapshot.hostBootId,
+    })?.catch?.(() => {})
   }
   function closeRemoteDeviceSession(deviceId) {
     conversationRequests.cancel()

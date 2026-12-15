@@ -85,6 +85,13 @@ try {
   clearTimeout(hardTimeout)
   assert.equal(exitCode, 0, 'Electron smoke process failed')
   assert.match(output, /KODE_ELECTRON_SMOKE_OK/)
+  if (!actualDsh) {
+    const diagnostics = await readFile(join(env.KODE_ELECTRON_USER_DATA, 'view-diagnostics.jsonl'), 'utf8')
+    const events = diagnostics.trim().split('\n').map(JSON.parse)
+    assert.doesNotMatch(diagnostics, /fixture-secret/)
+    assert.ok(events.some(event => event.event === 'restack'))
+    assert.ok(events.some(event => event.event === 'js-error' && event.frames[0]?.line === 48))
+  }
   if (daemon) {
     assert.equal(daemon.exitCode, null, 'An attached shell must leave its engine alive')
     const client = new EngineClient(() => {}, () => {}, () => {})

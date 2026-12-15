@@ -148,7 +148,7 @@ async function recoverHostService(host, { request, readSettings, delay, signal, 
   throw new Error('等待服务恢复超时，请检查服务状态后重新连接。')
 }
 function changedFileSummary({ path, paths, changes, patch }) {
-  const files = [...new Set([...(typeof path === 'string' ? [path] : []), ...(Array.isArray(paths) ? paths : []), ...(Array.isArray(changes) ? changes.map(change => change.path) : [])].filter(value => typeof value === 'string' && value && value !== '/dev/null'))]
+  const files = [...new Set([...(typeof path === 'string' ? [path] : []), ...(Array.isArray(paths) ? paths : []), ...(Array.isArray(changes) ? changes.map(change => change?.path) : [])].filter(value => typeof value === 'string' && value && value !== '/dev/null'))]
   if (!files.length && typeof patch === 'string') {
     for (const line of patch.split('\n')) {
       const match = /^(?:\*\*\* (?:Update File|Add File|Delete File|Move to): |\+\+\+ (?:b\/)?)(.+)$/.exec(line)
