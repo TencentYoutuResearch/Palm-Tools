@@ -436,11 +436,28 @@ impl Registry {
 
     /// Load the most recent page at `from == 0`, or page forward from an inclusive `ts`.
     pub fn history(&self, id: u64, from: u64, limit: usize) -> Result<Vec<EventEnvelope>> {
+        let sql = if from == 0 { RECENT_HISTORY_SQL } else { INCREMENTAL_HISTORY_SQL };
+        self.history_page(id, from, limit, sql)
+    }
+
+    /// Filter before LIMIT so status churn cannot crowd messages out of a
+    /// phone's page, or force us to materialize 10,000 rows for a short read.
+    pub(crate) fn mobile_history(&self, id: u64, from: u64, limit: usize) -> Result<Vec<EventEnvelope>> {
+        let sql = if from == 0 {
+            "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
+             AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY ts DESC LIMIT ?3"
+        } else {
+            "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
+             AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY ts LIMIT ?3"
+        };
+        self.history_page(id, from, limit, sql)
+    }
+
+    fn history_page(&self, id: u64, from: u64, limit: usize, sql: &str) -> Result<Vec<EventEnvelope>> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return Ok(vec![]);
         };
-        let sql = if from == 0 { RECENT_HISTORY_SQL } else { INCREMENTAL_HISTORY_SQL };
         let mut stmt = db.prepare_cached(sql)?;
         let rows = stmt.query_map(params![id, from, limit.min(10000)], |r| {
             Ok((

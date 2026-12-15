@@ -20,6 +20,9 @@ pub const SHARED_RUNTIME_ID_FLOOR: u64 = 1 << 40;
 /// Setup request kind that asks the desktop for one session's history window.
 pub const SETUP_KIND_HISTORY: &str = "history";
 
+/// The desktop serves bounded history pages instead of replaying on connect.
+pub const FEATURE_SETUP_HISTORY: &str = "setup.history.v1";
+
 /// Setup request kind that appends one chunk of a phone attachment to a file
 /// in the desktop's temp directory. The final chunk's reply carries the path.
 pub const SETUP_KIND_ATTACHMENT: &str = "attachment";

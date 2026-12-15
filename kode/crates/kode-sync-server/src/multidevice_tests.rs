@@ -1393,6 +1393,86 @@ fn live_session(local_id: u64, title: &str) -> AgentSession {
     }
 }
 
+#[tokio::test]
+async fn history_pulls_one_page_without_republishing_or_rewinding_the_live_session() {
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let harness = MobileHarness::new(None).await;
+    let mut req = format!(
+        "{}/api/v1/agent/ws?device_id=office",
+        harness.origin.replace("http://", "ws://")
+    ).into_client_request().unwrap();
+    req.headers_mut().insert("Authorization", HeaderValue::from_static("Bearer office-token"));
+    let (mut agent, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    assert_eq!(next_frame(&mut agent).await["sync_enabled"], true);
+    let mut bus = harness.state.mobile_bus("office").subscribe();
+    agent.send(WsMessage::Text(json!({
+        "type":"hello","boot_id":"boot","capabilities":[kode_relay_protocol::FEATURE_SETUP_HISTORY],
+        "sessions":[{"local_id":77,"dto":{"id":77,"status":"idle","title":"current"}}]
+    }).to_string())).await.unwrap();
+    let created = tokio::time::timeout(Duration::from_secs(2), bus.recv()).await.unwrap().unwrap();
+    let cloud = created.session_id;
+    assert_ne!(cloud, 77);
+    let client = reqwest::Client::new();
+    let get = || {
+        let request = client.get(format!("{}/api/v1/sessions/{cloud}/history?from=0&limit=9999", harness.origin))
+            .bearer_auth("phone-token").timeout(Duration::from_secs(3));
+        tokio::spawn(async move {
+            request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+        })
+    };
+    let pending = get();
+    let request = next_frame(&mut agent).await;
+    assert_eq!(request["kind"], kode_relay_protocol::SETUP_KIND_HISTORY);
+    assert_eq!(request["payload"], json!({"local_session_id":77,"from":0,"limit":2000}));
+    // Live traffic must continue while the page is outstanding.
+    let live = json!({"session_id":77,"ts":20,"type":"message","seq":42,"payload":{"text":"new"}});
+    let queued = json!({"session_id":77,"ts":21,"type":"message","seq":43,"payload":{"text":"queued"}});
+    agent.send(WsMessage::Text(json!({
+        "type":"event","boot_id":"boot","local_session_id":77,"event":live
+    }).to_string())).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), bus.recv()).await.unwrap().unwrap().upstream_seq, Some(42));
+    agent.send(WsMessage::Text(json!({
+        "type":"setup.result","request_id":request["request_id"],"boot_id":"boot","status":200,
+        "body":{"events":[
+            {"session_id":77,"ts":10,"type":"session.updated","seq":40,"payload":{"id":77,"title":"old"}},
+            {"session_id":77,"ts":11,"type":"session.status","payload":{"status":"exited"}},
+            {"session_id":77,"ts":12,"type":"pty_bytes","payload":{}},
+            {"session_id":78,"ts":13,"type":"message","payload":{"text":"wrong session"}},
+            live, queued
+        ]}
+    }).to_string())).await.unwrap();
+    let result = pending.await.unwrap();
+    let events = result["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["session_id"], cloud);
+    assert_eq!(events[0]["payload"]["id"], cloud);
+    assert_eq!(events[0]["upstream_seq"], 40);
+    assert!(events[0]["seq"].is_null());
+    assert_eq!(events[1]["payload"]["text"], "new");
+    assert_eq!(live_session_dtos(&harness.state, "office").unwrap()[0]["title"], "current");
+    assert!(bus.try_recv().is_err());
+
+    // A history read that outruns the live socket must not swallow that
+    // delivery for other viewers, nor turn duplicate frames into new events.
+    for _ in 0..2 {
+        agent.send(WsMessage::Text(json!({
+            "type":"event","boot_id":"boot","local_session_id":77,"event":queued
+        }).to_string())).await.unwrap();
+    }
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), bus.recv()).await.unwrap().unwrap().upstream_seq, Some(43));
+    let pending = get();
+    let request = next_frame(&mut agent).await;
+    agent.send(WsMessage::Text(json!({
+        "type":"setup.result","request_id":request["request_id"],"boot_id":"other-boot","status":200,
+        "body":{"events":[{"session_id":77,"ts":30,"type":"message","payload":{"text":"reused id"}}]}
+    }).to_string())).await.unwrap();
+    assert_eq!(pending.await.unwrap(), result);
+    assert!(bus.try_recv().is_err());
+    harness.state.inner.agents.lock().remove("office");
+    assert_eq!(get().await.unwrap(), result, "offline reads retain the merged window");
+}
+
 #[test]
 fn mobile_seq_cursors_are_per_device_and_publish_all_stays_monotonic() {
     let dir = tempfile::tempdir().unwrap();

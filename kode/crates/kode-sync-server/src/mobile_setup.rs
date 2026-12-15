@@ -4,7 +4,7 @@ use super::*;
 use tokio::sync::oneshot;
 
 type Reply = (u16, Value);
-pub(super) type Pending = HashMap<(String, String), oneshot::Sender<Reply>>;
+pub(super) type Pending = HashMap<(String, String), oneshot::Sender<(String, Reply)>>;
 
 pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS session_creates(
     id TEXT PRIMARY KEY,
@@ -236,6 +236,16 @@ async fn dispatch_reply(
     kind: &str,
     payload: Value,
 ) -> Result<Reply, ApiError> {
+    dispatch_for_boot(state, headers, kind, payload, None).await
+}
+
+pub(super) async fn dispatch_for_boot(
+    state: &ServerState,
+    headers: &HeaderMap,
+    kind: &str,
+    payload: Value,
+    expected_boot: Option<&str>,
+) -> Result<Reply, ApiError> {
     let creating = kind == "create_session";
     let scope = if creating || kind == ATTACHMENT_KIND || kind == kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW {
         "sessions.send"
@@ -252,6 +262,13 @@ async fn dispatch_reply(
     }
     // Keep the desktop connection stable through insertion and dispatch.
     let agent = state.inner.agents.lock().get(&auth.worker_id).cloned();
+    let history = kind == kode_relay_protocol::SETUP_KIND_HISTORY;
+    if history && !agent.as_ref().is_some_and(|agent| {
+        agent.capabilities.iter().any(|c| c == kode_relay_protocol::FEATURE_SETUP_HISTORY)
+    }) {
+        // Offline and legacy desktops serve history from the SQLite mirror.
+        return Ok((204, Value::Null));
+    }
     if creating {
         let key = headers
             .get("Idempotency-Key")
@@ -316,12 +333,17 @@ async fn dispatch_reply(
         }
         return Ok(reply);
     }
-    let result = tokio::time::timeout(Duration::from_secs(50), rx).await;
+    let timeout = Duration::from_secs(if history { 5 } else { 50 });
+    let result = tokio::time::timeout(timeout, rx).await;
     drop(guard);
     // Recheck revocation after the desktop read has completed.
     worker_auth_from_headers(state, headers, scope)?;
     Ok(match result {
-        Ok(Ok(reply)) => reply,
+        // A restarted desktop may have reused the same local session number.
+        Ok(Ok((boot, _))) if expected_boot.is_some_and(|expected| expected != boot) => {
+            (409, json!({"error":"desktop_restarted"}))
+        }
+        Ok(Ok((_, reply))) => reply,
         _ => (
             504,
             json!({"error": if creating {"creation_unconfirmed"} else {"desktop_timeout"},
@@ -371,7 +393,7 @@ pub(super) async fn dispatch_worker_inventory(
     let result = tokio::time::timeout(Duration::from_secs(20), rx).await;
     drop(guard);
     Ok(response(match result {
-        Ok(Ok(reply)) => reply,
+        Ok(Ok((_, reply))) => reply,
         _ => (
             504,
             json!({
@@ -458,7 +480,7 @@ pub(super) fn complete(
         .lock()
         .remove(&(device_id.into(), id.into()))
     {
-        let _ = tx.send(reply);
+        let _ = tx.send((boot_id.to_owned(), reply));
     }
     Ok(())
 }

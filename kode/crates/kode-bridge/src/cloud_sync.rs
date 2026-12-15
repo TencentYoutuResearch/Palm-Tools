@@ -37,6 +37,8 @@ use crate::account::{
 };
 
 const MAX_COMMAND_RECEIPTS: usize = 512;
+// A phone fetches the roster, avatars and backgrounds in parallel on first paint.
+const MAX_SETUP_TASKS: usize = 32;
 const WORKER_HEADER: &str = "X-Kode-Worker-Id";
 /// A connection that stayed up this long resets the reconnect backoff, so a
 /// relay closing an expiring token's socket is followed by a quick reconnect.
@@ -1661,9 +1663,22 @@ impl CloudSyncManager {
             status.state = "connecting".into();
             status.last_error = None;
         }
-        let (mut socket, _) = connect_async(request)
+        let (socket, _) = connect_async(request)
             .await
             .map_err(|error| format!("WebSocket connect failed: {error}"))?;
+        self.run_agent_socket(socket, generation, device_id, kind).await
+    }
+
+    async fn run_agent_socket<S>(
+        &self,
+        mut socket: tokio_tungstenite::WebSocketStream<S>,
+        generation: u64,
+        device_id: String,
+        kind: BackendKind,
+    ) -> Result<(), String>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
         {
             let mut status = self.status_mut();
             status.connected = true;
@@ -1684,12 +1699,12 @@ impl CloudSyncManager {
         let mut declarations = relay.subscribe();
         self.send_metadata_hello(&mut socket).await?;
         let mut setup_tasks = futures_util::stream::FuturesUnordered::<
-            tokio::task::JoinHandle<(String, u16, Value)>,
+            tokio::task::JoinHandle<serde_json::Result<String>>,
         >::new();
         let mut sync_enabled = false;
         let mut snapshotted_session_ids = HashSet::new();
-        // Track the local bus' semantic cursor so a delayed event queued before
-        // a snapshot/history resync cannot be replayed out of order afterwards.
+        // Both centers request conversation pages via setup.request. Never
+        // drain retained history into the same socket that carries commands.
         let mut tracker = kode_protocol::StreamTracker::new(self.inner.ctx.bus.latest_seq());
         let mut events = self.inner.ctx.bus.subscribe();
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
@@ -1702,12 +1717,11 @@ impl CloudSyncManager {
             }
             tokio::select! {
                 Some(result) = setup_tasks.next(), if !setup_tasks.is_empty() => {
-                    let (request_id, status, body) = result
-                        .map_err(|error| format!("Desktop setup task failed: {error}"))?;
-                    send_json(&mut socket, &json!({
-                        "type": "setup.result", "request_id": request_id,
-                        "boot_id": self.inner.boot_id, "status": status, "body": body,
-                    })).await?;
+                    let raw = result
+                        .map_err(|error| format!("Desktop setup task failed: {error}"))?
+                        .map_err(|error| format!("Invalid setup response: {error}"))?;
+                    socket.send(Message::Text(raw)).await
+                        .map_err(|error| format!("WebSocket send failed: {error}"))?;
                 }
                 inbound = socket.next() => {
                     let Some(inbound) = inbound else { return Err("server closed the WebSocket".into()); };
@@ -1717,12 +1731,12 @@ impl CloudSyncManager {
                             let frame: ServerFrame = serde_json::from_str(&raw)
                                 .map_err(|error| format!("invalid server frame: {error}"))?;
                             match frame {
-                                ServerFrame::Hello { sync_enabled: enabled, binding_count } => {
+                                ServerFrame::Hello { sync_enabled: enabled, binding_count }
+                                | ServerFrame::BindingChanged { sync_enabled: enabled, binding_count } => {
                                     sync_enabled = enabled;
                                     self.set_binding_status(kind, enabled, binding_count);
                                     if enabled {
-                                        snapshotted_session_ids =
-                                            self.send_snapshot_and_history(&mut socket, kind).await?;
+                                        snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
                                     } else {
                                         snapshotted_session_ids.clear();
                                     }
@@ -1730,18 +1744,7 @@ impl CloudSyncManager {
                                 ServerFrame::PairingBound { binding_count } => {
                                     sync_enabled = true;
                                     self.set_binding_status(kind, true, binding_count);
-                                    snapshotted_session_ids =
-                                        self.send_snapshot_and_history(&mut socket, kind).await?;
-                                }
-                                ServerFrame::BindingChanged { sync_enabled: enabled, binding_count } => {
-                                    sync_enabled = enabled;
-                                    self.set_binding_status(kind, enabled, binding_count);
-                                    if enabled {
-                                        snapshotted_session_ids =
-                                            self.send_snapshot_and_history(&mut socket, kind).await?;
-                                    } else {
-                                        snapshotted_session_ids.clear();
-                                    }
+                                    snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
                                 }
                                 ServerFrame::Command { command_id, local_session_id, kind, payload, expires_at } => {
                                     self.handle_command(
@@ -1756,7 +1759,7 @@ impl CloudSyncManager {
                                 ServerFrame::SetupRequest { request_id, kind, payload, expires_at } => {
                                     if (!sync_enabled && kind != "worker_inventory")
                                         || expires_at <= now_ms()
-                                        || setup_tasks.len() >= 8
+                                        || setup_tasks.len() >= MAX_SETUP_TASKS
                                     {
                                         send_json(&mut socket, &json!({
                                             "type":"setup.result", "request_id": request_id,
@@ -1781,6 +1784,7 @@ impl CloudSyncManager {
                                         self.record_command(&request_id, "accepted")?;
                                     }
                                     let ctx = Arc::clone(&self.inner.ctx);
+                                    let boot_id = self.inner.boot_id.clone();
                                     let headless = self.inner.headless.load(Ordering::Relaxed);
                                     setup_tasks.push(tokio::spawn(async move {
                                         let explicit_headless = payload["runtime"]
@@ -1791,17 +1795,20 @@ impl CloudSyncManager {
                                                     "headless" | "local"
                                                 )
                                             });
-                                        let has_attached_runtime = ctx.runtimes.available("dsh")
-                                            || ctx.runtimes.available("gui");
                                         let (status, body) = if headless
-                                            && (!has_attached_runtime || explicit_headless)
                                             && kind != kode_relay_protocol::SETUP_KIND_HISTORY
+                                            && (explicit_headless || !(ctx.runtimes.available("dsh")
+                                                || ctx.runtimes.available("gui")))
                                         {
                                             crate::mobile_setup::execute(ctx, &kind, payload).await
                                         } else {
                                             crate::mobile_setup::execute_hosted(ctx, &kind, payload).await
                                         };
-                                        (request_id, status, body)
+                                        // Encode potentially large history/image bodies in the
+                                        // setup task, without cloning them in the socket loop.
+                                        serde_json::to_string(&kode_relay_protocol::AgentFrame::SetupResult {
+                                            request_id, boot_id, status, body,
+                                        })
                                     }));
                                 }
                                 ServerFrame::Pong => {}
@@ -1838,7 +1845,7 @@ impl CloudSyncManager {
                             self.send_event(&mut socket, event).await?;
                         }
                         Ok(event) => {
-                            // Events queued before a snapshot/history resync
+                            // Events queued before a snapshot resync
                             // carry a stale semantic seq and must not replay
                             // over the fresh state.
                             if let Some(seq) = event.seq {
@@ -1863,8 +1870,7 @@ impl CloudSyncManager {
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             tracker.on_snapshot(self.inner.ctx.bus.latest_seq());
-                            snapshotted_session_ids =
-                                self.send_snapshot_and_history(&mut socket, kind).await?;
+                            snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                             return Err("local event bus closed".into());
@@ -1938,6 +1944,7 @@ impl CloudSyncManager {
     /// is never offered forwarded frames it cannot route.
     fn agent_capabilities(&self) -> Vec<String> {
         let mut capabilities = crate::worker_inventory::worker_capabilities();
+        capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
         if self.inner.ctx.peer_relay.declaration().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
         }
@@ -1963,42 +1970,6 @@ impl CloudSyncManager {
             }),
         )
         .await
-    }
-
-    async fn send_snapshot_and_history<S>(
-        &self,
-        socket: &mut S,
-        kind: BackendKind,
-    ) -> Result<HashSet<u64>, String>
-    where
-        S: SinkExt<Message> + Unpin,
-        S::Error: std::fmt::Display,
-    {
-        // Derive replay ids from the exact snapshot sent above. Reading the live
-        // session map a second time races with session creation and can replay an
-        // event for an id the center has never seen.
-        let session_ids = self.send_snapshot(socket).await?;
-        // The account relay keeps no timeline to dedupe against: it forwards
-        // every uploaded event to open phones as live, so a replay would mark
-        // old replies unread each time a phone opens. Phones read history
-        // from the desktop on demand instead.
-        if kind == BackendKind::AccountRelay {
-            return Ok(session_ids);
-        }
-        for id in &session_ids {
-            for event in if self.inner.ctx.runtimes.contains(*id) {
-                self.inner
-                    .ctx
-                    .runtimes
-                    .history(*id, 0, 10000)
-                    .map_err(|e| e.to_string())?
-            } else {
-                self.inner.ctx.bus.history_for(*id, 0, 1000, None)
-            } {
-                self.send_event(socket, event).await?;
-            }
-        }
-        Ok(session_ids)
     }
 
     async fn send_event<S>(&self, socket: &mut S, mut event: crate::EventEnvelope) -> Result<(), String>
@@ -3140,81 +3111,108 @@ mod tests {
         wait_for("standby").await;
     }
 
-    /// The relay republishes every uploaded event to phones as live, so an
-    /// account relay must get the snapshot alone; self-hosted servers dedupe
-    /// the replay against their mirror and still receive it.
-    #[cfg(unix)]
     #[tokio::test]
-    async fn only_self_hosted_servers_receive_a_history_replay() {
+    async fn binding_snapshots_never_queue_history_ahead_of_setup_or_commands() {
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+
         let dir = tempfile::tempdir().unwrap();
-        let ctx = crate::build_test_ctx(kode_core::config::Config::default(), "replay".into());
-        let mut session = kode_core::session::Session::structured(
-            5,
-            "codex",
-            "fixture",
-            std::path::Path::new("/tmp"),
-            "thread".into(),
-            "gpt-test".into(),
-        );
-        // Snapshots only list sessions whose PTY is alive.
-        session.pty = Some(
-            kode_core::pty::PtyHost::spawn(
-                5,
-                "/bin/sh",
-                &["-c".into(), "sleep 30".into()],
-                portable_pty::PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 },
-                std::path::Path::new("/tmp"),
-                ctx.core_tx.clone(),
-                &[],
-            )
-            .unwrap(),
-        );
-        ctx.sessions.lock().insert(5, session);
-        ctx.bus.emit(crate::EventEnvelope::new(
-            5,
-            "message",
-            json!({"role": "assistant", "text": "old reply"}),
-        ));
-        let manager = CloudSyncManager::with_config_path(ctx, dir.path().join("cloud-sync.json"));
-        struct Frames(Vec<Message>);
-        impl futures_util::Sink<Message> for Frames {
-            type Error = std::convert::Infallible;
-            fn poll_ready(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-                std::task::Poll::Ready(Ok(()))
+        let ctx = crate::build_test_ctx(Default::default(), "replay".into());
+        let path = dir.path().join("runtime.sqlite");
+        ctx.runtimes.open(&path).unwrap();
+        let publication = serde_json::from_value(json!({
+            "runtime":"dsh", "boot_id":"fixture",
+            "sessions":[{"session_id":"history","dto":{"status":"idle"},"events":[]}]
+        })).unwrap();
+        let id = ctx.runtimes.publish(&ctx, publication).unwrap()["sessions"][0]["id"]
+            .as_u64().unwrap();
+        rusqlite::Connection::open(path).unwrap().execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
+             INSERT INTO runtime_events(session_id,event_key,kind,payload,ts)
+             SELECT ?1,i,CASE WHEN i%2=0 THEN 'session.status' ELSE 'message' END,'{}',i FROM n",
+            [id],
+        ).unwrap();
+        let image = crate::session_images::from_base64("image/png", "YWJj").unwrap();
+        let manager = CloudSyncManager::with_config_path(ctx.clone(), dir.path().join("cloud-sync.json"));
+        for kind in [BackendKind::SelfHosted, BackendKind::AccountRelay] {
+            // Preload the burst before polling the agent. On the current-thread
+            // runtime the setup tasks cannot finish between these ready reads.
+            let (client, server) = tokio::io::duplex(32 * 1024);
+            let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+            let mut center = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+            let expires = now_ms() + 30_000;
+            let mut frames = vec![
+                json!({"type":"server.hello","sync_enabled":true,"binding_count":1}),
+                json!({"type":"pairing.bound","binding_count":2}),
+                json!({"type":"binding.changed","sync_enabled":true,"binding_count":1}),
+                json!({"type":"command","command_id":"old","local_session_id":id,
+                    "kind":"input","payload":{},"expires_at":0}),
+                json!({"type":"setup.request","request_id":"expired","kind":"image",
+                    "payload":{},"expires_at":0}),
+                json!({"type":"setup.request","request_id":"page","kind":"history",
+                    "payload":{"local_session_id":id,"limit":2},"expires_at":expires}),
+            ];
+            frames.extend((0..15).map(|i| json!({
+                "type":"setup.request","request_id":i.to_string(),"kind":"image",
+                "payload":{"id":image["id"],"offset":0},"expires_at":expires
+            })));
+            for frame in frames {
+                center.send(Message::Text(frame.to_string())).await.unwrap();
             }
-            fn start_send(mut self: std::pin::Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
-                self.0.push(item);
-                Ok(())
-            }
-            fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-                std::task::Poll::Ready(Ok(()))
-            }
-            fn poll_close(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-                std::task::Poll::Ready(Ok(()))
-            }
+            let agent = manager.clone();
+            let task = tokio::spawn(async move {
+                agent.run_agent_socket(socket, 0, "fixture".into(), kind).await
+            });
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let mut snapshots = 0;
+                let mut replies = HashSet::new();
+                let mut command = false;
+                loop {
+                    let message = center.next().await.unwrap().unwrap();
+                    let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    match frame["type"].as_str().unwrap() {
+                        "ping" => {}
+                        "hello" if frame["sessions"].as_array().unwrap().is_empty() => {}
+                        "hello" => {
+                            assert_eq!(frame["sessions"][0]["local_id"], id);
+                            assert!(frame["capabilities"].as_array().unwrap().iter()
+                                .any(|c| c == kode_relay_protocol::FEATURE_SETUP_HISTORY));
+                            snapshots += 1;
+                        }
+                        "command.result" => {
+                            assert_eq!(frame["status"], "expired");
+                            command = true;
+                        }
+                        "setup.result" => {
+                            let request = frame["request_id"].as_str().unwrap();
+                            assert!(replies.insert(request.to_owned()));
+                            if request == "expired" {
+                                assert_eq!(frame["status"], 409);
+                            } else {
+                                assert_eq!(frame["status"], 200, "{frame}");
+                                if request == "page" {
+                                    let events = frame["body"]["events"].as_array().unwrap();
+                                    assert_eq!(events.len(), 2);
+                                    assert_eq!(events[0]["ts"], 11997);
+                                    assert_eq!(events[1]["ts"], 11999);
+                                } else {
+                                    assert_eq!(frame["body"]["data"], "YWJj");
+                                }
+                            }
+                        }
+                        "event" => {
+                            assert_eq!(frame["event"]["payload"]["text"], "live", "unexpected replay");
+                            break;
+                        }
+                        _ => panic!("unexpected frame: {frame}"),
+                    }
+                    if replies.len() == 17 && command && snapshots >= 3 {
+                        ctx.bus.emit(crate::EventEnvelope::new(id, "message", json!({"text":"live"})));
+                    }
+                }
+            }).await.expect("setup and commands stalled behind retained history");
+            task.abort();
+            let _ = task.await;
         }
-        let replayed = |frames: &Frames| {
-            frames
-                .0
-                .iter()
-                .filter(|frame| matches!(frame, Message::Text(raw) if raw.contains("\"type\":\"event\"")))
-                .count()
-        };
-
-        let mut relay = Frames(Vec::new());
-        let ids = manager
-            .send_snapshot_and_history(&mut relay, BackendKind::AccountRelay)
-            .await
-            .unwrap();
-        assert!(ids.contains(&5));
-        assert_eq!(replayed(&relay), 0, "the relay must not see old events as new");
-
-        let mut self_hosted = Frames(Vec::new());
-        manager
-            .send_snapshot_and_history(&mut self_hosted, BackendKind::SelfHosted)
-            .await
-            .unwrap();
-        assert_eq!(replayed(&self_hosted), 1);
     }
 
     #[test]

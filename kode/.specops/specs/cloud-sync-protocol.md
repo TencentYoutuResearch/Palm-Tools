@@ -89,9 +89,17 @@ Center to desktop frames:
 - `command { command_id, local_session_id, kind, payload, expires_at }`
 - `pong`
 
-The desktop sends its current snapshot and up to 1,000 retained semantic bus
-events per active session after binding/reconnect. The center deduplicates all
-replays. If a session is created after that snapshot, the desktop refreshes the
+The desktop sends only its current session snapshot after binding, reconnect
+or bus lag. It declares `setup.history.v1` in `hello.capabilities`. On a live
+session's `/history` read the center requests one `setup.request` of kind
+`history` with `{local_session_id, from, limit}` (default 1,000, maximum 2,000).
+It checks the responding boot and session, then merges the page into the
+SQLite mirror without publishing old events or patching current session state.
+The bounded result includes live rows and command receipts. Offline, exited
+or legacy sessions use the retained mirror, as do unavailable desktop reads.
+Upgrade the center first: older centers only read their existing mirror.
+
+If a session is created after the snapshot, the desktop refreshes the
 snapshot before sending the session's first event; events must never arrive at
 the center before their session mapping exists. The desktop keeps the most
 recent 512 command receipts. It records

@@ -293,6 +293,7 @@ impl ServerState {
                event_key TEXT NOT NULL UNIQUE,
                ts INTEGER NOT NULL,
                kind TEXT NOT NULL,
+               history_only INTEGER NOT NULL DEFAULT 0,
                envelope_json TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS events_session_ts
@@ -315,6 +316,13 @@ impl ServerState {
              );",
         )?;
         ensure_worker_profile_columns(&db)?;
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('events') WHERE name='history_only')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            db.execute_batch("ALTER TABLE events ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0")?;
+        }
         db.execute_batch(mobile_setup::SCHEMA)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -1908,6 +1916,67 @@ fn upsert_session_tx(
     Ok((cloud_id, true, dto))
 }
 
+fn translate_agent_event(cloud_id: i64, event: AgentEnvelope) -> Result<CloudEnvelope, ApiError> {
+    let mut envelope = CloudEnvelope {
+        protocol_version: event.protocol_version,
+        schema_version: event.schema_version,
+        seq: None,
+        // Only live publication assigns a center seq. Preserve the desktop cursor.
+        upstream_seq: event.seq,
+        session_id: cloud_id,
+        ts: event.ts,
+        kind: event.kind,
+        payload: event.payload,
+    };
+    if matches!(envelope.kind.as_str(), "session.created" | "session.updated") {
+        if !envelope.payload.is_object() {
+            return Err(ApiError::BadRequest("session snapshot event must be an object".into()));
+        }
+        envelope.payload["id"] = json!(cloud_id);
+    }
+    Ok(envelope)
+}
+
+/// Live events and history pages share identity and ACP revision handling.
+/// Only the live path may patch current session state or publish notifications.
+fn store_event(
+    db: &Connection,
+    device_id: &str,
+    boot_id: &str,
+    local_session_id: u64,
+    envelope: &CloudEnvelope,
+    history_only: bool,
+) -> Result<bool, ApiError> {
+    let event_key = event_key(device_id, boot_id, local_session_id, envelope);
+    let acp = envelope.kind == "message"
+        && envelope.payload["source"] == "acp"
+        && envelope.payload["id"].is_string();
+    // A page can overtake an event still queued on the desktop bus. Promote
+    // that row exactly once when its live frame arrives, never an older revision.
+    let statement =
+        "INSERT INTO events(device_id, cloud_session_id, event_key, ts, kind, envelope_json, history_only)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(event_key) DO UPDATE SET ts=excluded.ts, envelope_json=excluded.envelope_json,
+             history_only=excluded.history_only
+         WHERE (events.history_only AND NOT excluded.history_only AND
+                (NOT ?8 OR COALESCE(json_extract(excluded.envelope_json, '$.payload.revision'), 0)
+                         = COALESCE(json_extract(events.envelope_json, '$.payload.revision'), 0)))
+            OR (?8 AND COALESCE(json_extract(excluded.envelope_json, '$.payload.revision'), 0)
+                      > COALESCE(json_extract(events.envelope_json, '$.payload.revision'), 0))";
+    let inserted = db.prepare_cached(statement)?.execute(params![
+        device_id,
+        envelope.session_id,
+        event_key,
+        envelope.ts as i64,
+        envelope.kind,
+        serde_json::to_string(envelope)
+            .map_err(|_| ApiError::Internal("event serialization failed".into()))?,
+        history_only,
+        acp,
+    ])?;
+    Ok(inserted > 0)
+}
+
 fn persist_agent_event(
     state: &ServerState,
     device_id: &str,
@@ -1939,59 +2008,18 @@ fn persist_agent_event(
                 "legacy desktop event without seq; upstream_seq omitted"
             );
         }
-        let mut envelope = CloudEnvelope {
-            protocol_version: event.protocol_version,
-            schema_version: event.schema_version,
-            seq: None,
-            // The desktop's semantic BridgeBus cursor survives the relay hop.
-            // `publish` assigns this center's own mobile `seq` below.
-            upstream_seq: event.seq,
-            session_id: cloud_id,
-            ts: event.ts,
-            kind: event.kind,
-            payload: event.payload,
-        };
-        if matches!(envelope.kind.as_str(), "session.created" | "session.updated") {
-            if !envelope.payload.is_object() { return Err(ApiError::BadRequest("session snapshot event must be an object".into())); }
-            envelope.payload["id"] = json!(cloud_id);
-        }
+        let envelope = translate_agent_event(cloud_id, event)?;
         // Runtime status is projection state, not conversation history. It can
         // flip thousands of times while a session remains open, so persisting
         // every transition eventually crowds messages out of bounded history
         // windows. Keep the current value in the session DTO and publish it to
         // live clients, but do not append it to the timeline table.
-        if envelope.kind == "session.status" {
+        let publish = envelope.kind == "session.status"
+            || store_event(&db, device_id, boot_id, local_session_id, &envelope, false)?;
+        if publish {
             patch_session_from_event(&db, cloud_id, &envelope)?;
-            (envelope, true)
-        } else {
-            let event_key = event_key(device_id, boot_id, local_session_id, &envelope);
-            let statement = if envelope.kind == "message"
-                && envelope.payload["source"] == "acp"
-                && envelope.payload["id"].is_string()
-            {
-                "INSERT INTO events(device_id, cloud_session_id, event_key, ts, kind, envelope_json) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(event_key) DO UPDATE SET ts=excluded.ts, envelope_json=excluded.envelope_json
-                 WHERE COALESCE(json_extract(excluded.envelope_json, '$.payload.revision'), 0) > COALESCE(json_extract(events.envelope_json, '$.payload.revision'), 0)"
-            } else {
-                "INSERT OR IGNORE INTO events(device_id, cloud_session_id, event_key, ts, kind, envelope_json) VALUES(?1, ?2, ?3, ?4, ?5, ?6)"
-            };
-            let inserted = db.execute(
-                statement,
-                params![
-                    device_id,
-                    cloud_id,
-                    event_key,
-                    envelope.ts as i64,
-                    envelope.kind,
-                    serde_json::to_string(&envelope)
-                        .map_err(|_| ApiError::Internal("event serialization failed".into()))?
-                ],
-            )?;
-            if inserted > 0 {
-                patch_session_from_event(&db, cloud_id, &envelope)?;
-            }
-            (envelope, inserted > 0)
         }
+        (envelope, publish)
     };
     if publish {
         // Older phones remove directory rows only on session.exited. A runtime
@@ -2202,20 +2230,47 @@ async fn get_history(
 ) -> Result<Json<Value>, ApiError> {
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
     let limit = query.limit.unwrap_or(1000).clamp(1, 2000) as i64;
-    let db = state.inner.db.lock();
-    let owns = db
+    let from = query.from.unwrap_or(0);
+    let (local_id, boot_id, live) = state.inner.db.lock()
         .query_row(
-            "SELECT 1 FROM sessions WHERE id=?1 AND device_id=?2",
+            "SELECT local_id, boot_id, COALESCE(json_extract(dto_json, '$.status'), 'starting')<>'exited'
+             FROM sessions WHERE id=?1 AND device_id=?2",
             params![session_id, auth.worker_id],
-            |_| Ok(()),
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)),
         )
         .optional()?
-        .is_some();
-    if !owns {
-        return Err(ApiError::NotFound(format!("session {session_id}")));
+        .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?;
+
+    // Never hold SQLite while waiting for the agent: setup completion and
+    // concurrent live events also need it. Legacy/offline agents use the mirror.
+    if live {
+        let (status, mut body) = mobile_setup::dispatch_for_boot(
+            &state,
+            &headers,
+            kode_relay_protocol::SETUP_KIND_HISTORY,
+            json!({"local_session_id": local_id, "from": from, "limit": limit}),
+            Some(&boot_id),
+        ).await?;
+        if status == 200 {
+            if let Some(Value::Array(page)) = body.get_mut("events").map(Value::take) {
+                let mut db = state.inner.db.lock();
+                let tx = db.transaction()?;
+                for raw in page.into_iter().take(limit as usize) {
+                    let Ok(event) = serde_json::from_value::<AgentEnvelope>(raw) else { continue };
+                    if event.session_id != local_id || event.ts < from || matches!(
+                        event.kind.as_str(), "pty_bytes" | "shell.pty_bytes" | "session.status"
+                    ) {
+                        continue;
+                    }
+                    let envelope = translate_agent_event(session_id, event)?;
+                    store_event(&tx, &auth.worker_id, &boot_id, local_id, &envelope, true)?;
+                }
+                tx.commit()?;
+            }
+        }
     }
-    let from = query.from.unwrap_or(0) as i64;
-    let events = query_history(&db, session_id, from, limit)?;
+    // Apply the window once across backfill, live rows and command receipts.
+    let events = query_history(&state.inner.db.lock(), session_id, from as i64, limit)?;
     Ok(Json(json!({ "events": events })))
 }
 

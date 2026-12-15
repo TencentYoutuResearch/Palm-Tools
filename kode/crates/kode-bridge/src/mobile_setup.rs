@@ -254,8 +254,10 @@ pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) 
 /// Cloud creation must go to an attached frontend runtime. A standalone Kode
 /// service must not silently spawn a second CLI that neither frontend owns.
 pub async fn execute_hosted(ctx:Arc<Ctx>,kind:&str,mut payload:Value)->(u16,Value){
-    if kind==kode_relay_protocol::SETUP_KIND_HISTORY{
-        return history(&ctx,&payload);
+    if kind == kode_relay_protocol::SETUP_KIND_HISTORY {
+        return tokio::task::spawn_blocking(move || history(&ctx, &payload))
+            .await
+            .unwrap_or_else(|_| (500, json!({"error":"history_unavailable"})));
     }
     if kind=="backends"{
         let routes=match backend_routes(&ctx).await{
@@ -289,7 +291,7 @@ pub async fn execute_hosted(ctx:Arc<Ctx>,kind:&str,mut payload:Value)->(u16,Valu
     execute(ctx,kind,payload).await
 }
 
-/// One history page for the account relay, which keeps no timeline of its own.
+/// One history page for the account relay or self-hosted sync server.
 /// `from == 0` asks for the newest window, as the sync server's history does.
 /// Terminal frames and status projections never enter the mobile timeline.
 fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
@@ -316,14 +318,14 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
                 ctx.runtimes.resolve_live("", primary, &aliases)
             })
             .unwrap_or(id);
-        match ctx.runtimes.history(target_id, from, 10000) {
+        match ctx.runtimes.mobile_history(target_id, from, limit) {
             Ok(events) => events,
             Err(error) => {
                 return (503, json!({"error":"runtime_unavailable","detail":error.to_string()}))
             }
         }
     } else {
-        ctx.bus.history_for(id, from, usize::MAX, None)
+        ctx.bus.history_for(id, from, usize::MAX, payload["after_seq"].as_u64())
     };
     let mut events: Vec<EventEnvelope> = events
         .into_iter()
@@ -338,6 +340,10 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
         events.drain(..events.len() - limit);
     } else {
         events.truncate(limit);
+    }
+    // A retired runtime alias still belongs to the requested conversation.
+    for event in &mut events {
+        event.session_id = id;
     }
     (200, json!({ "events": events }))
 }
