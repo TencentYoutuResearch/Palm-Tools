@@ -28,8 +28,116 @@ const interfaceFields = {
 }
 const MAX_INTERFACE_PREFERENCES_BYTES = 4096
 const icons = { brand: 'kode-logo.png', 'brand-ink': 'kode-wordmark-ink.png', 'brand-red': 'kode-wordmark-red.png', dsh: 'kode.png', kode: 'kode.png', codex: 'codex.png', claude: 'claudecode.png', codebuddy: 'codebuddy.png', cursor: 'cursor.png', antigravity: 'antigravity.png' }
-const validAvatarId = id => typeof id === 'string' && /^gallery\/[^/\\\x00]+$/.test(id) && !id.includes('..')
+const validAvatarId = id => typeof id === 'string' && /^gallery\/[^/\\\x00]+$/.test(id) && !id.includes('..') && id !== 'gallery/.'
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// Keep the same vocabulary and normalization as kode-bridge/session_visibility.rs.
+const modelArtwork = {
+  claude: 'Claude娘', gpt: 'GPT娘', deepseek: 'DeepSeek娘', gemini: 'Gemini娘',
+  glm: 'GLM娘', grok: 'Grok娘', kimi: 'Kimi娘', minimax: 'MiniMax娘',
+  qwen: 'Qwen娘', hunyuan: '混元娘', doubao: '豆包娘',
+}
+const subfamilies = {
+  claude: ['opus', 'sonnet', 'haiku'], gpt: ['astra', 'sol', 'codex'],
+  deepseek: ['flash'], gemini: ['neon', 'hydrogen'],
+}
+const families = new Set(['all', ...Object.keys(modelArtwork),
+  ...Object.entries(subfamilies).flatMap(([name, variants]) => variants.map(variant => `${name}-${variant}`))])
+const text = value => typeof value === 'string' && value.trim().length > 0
+const initialized = presentation => Array.isArray(presentation?.avatarRules) || Boolean(presentation?.avatarRulesVersion)
+const canonicalAgent = name => {
+  switch (name) {
+    case 'tclaude': return 'claude'
+    case 'tcodex': return 'codex'
+    case 'agy': return 'antigravity'
+    default: return name
+  }
+}
+
+export function normalizeAvatarModel(model) {
+  let value = model.trim().toLowerCase()
+  const route = /^(?:(?:us|eu|ap|global|anthropic)\.|(?:anthropic|openai|google|deepseek|azure|bedrock|vertex|tencent|claude-code)\/|t(?:claude|codex)[/-])/
+  while (route.test(value)) value = value.replace(route, '').trimStart()
+  const suffix = /(?:\[[^\[\]]*\]|\([^()]*\)|-v\d+:\d+|:\d+|@\d{8}|-\d{8}|-thinking|-preview|-latest)$/
+  while (suffix.test(value)) value = value.replace(suffix, '').trimEnd()
+  return value.replace(/[._\s/-]+/g, '-').replace(/^-|-$/g, '')
+}
+
+function modelFamilies(model) {
+  const matches = new Set(['all'])
+  const tokens = model.split('-')
+  const first = tokens[0]
+  for (const family of Object.keys(modelArtwork)) {
+    const variants = subfamilies[family] ?? []
+    const named = first === family || first.startsWith(family) && /^\d/.test(first.slice(family.length))
+    const alias = variants.includes(first) && family !== 'deepseek'
+      || family === 'gpt' && ['o1', 'o3', 'o4', 'chatgpt'].includes(first)
+      || family === 'hunyuan' && /^hy\d/.test(first)
+    if (!named && !alias) continue
+    matches.add(family)
+    for (const variant of variants) if (tokens.includes(variant)) matches.add(`${family}-${variant}`)
+  }
+  return matches
+}
+
+function customMatches(entry, raw, normalized) {
+  const value = typeof entry === 'string' ? entry : entry?.value
+  if (!raw || !text(value)) return false
+  const matches = (haystack, needle) => {
+    if (!needle) return false
+    switch (entry.mode ?? 'contains') {
+      case 'contains': return haystack.includes(needle)
+      case 'prefix': return haystack.startsWith(needle)
+      case 'exact': return haystack === needle
+      default: return false
+    }
+  }
+  return matches(raw, value.trim().toLowerCase()) || matches(normalized, normalizeAvatarModel(value))
+}
+
+function ruleAvatar(rules, profileId, type, model, backend) {
+  const raw = text(model) ? model.trim().toLowerCase() : ''
+  const normalized = normalizeAvatarModel(raw), matches = modelFamilies(normalized)
+  const agents = new Set(['all', canonicalAgent(profileId), canonicalAgent(type), canonicalAgent(backend)])
+  for (const rule of rules) {
+    if (!rule?.enabled || !Array.isArray(rule.agents) || !rule.agents.some(agent => text(agent) && agents.has(canonicalAgent(agent)))) continue
+    const { families, custom } = rule.models ?? {}
+    if (Array.isArray(families) && families.some(family => matches.has(family))
+      || Array.isArray(custom) && custom.some(entry => customMatches(entry, raw, normalized))) {
+      return validAvatarId(rule.avatarId) ? rule.avatarId : null
+    }
+  }
+  return null
+}
+
+function validateRules(rules) {
+  if (!Array.isArray(rules)) throw new Error('头像规则必须是数组。')
+  const ids = new Set()
+  return rules.map(rule => {
+    const { id, enabled, agents, models, avatarId } = rule ?? {}
+    if (!text(id) || ids.has(id.trim()) || typeof enabled !== 'boolean') throw new Error('头像规则标识或启用状态无效。')
+    ids.add(id.trim())
+    if (avatarId !== null && !validAvatarId(avatarId)) throw new Error('无效头像标识。')
+    if (!Array.isArray(agents) || !agents.length || !agents.every(text)) throw new Error('请选择有效的 Agent。')
+    if (!Array.isArray(models?.families) || !models.families.every(name => families.has(name))
+      || !Array.isArray(models.custom) || !(models.families.length || models.custom.length)) throw new Error('请选择有效的模型家族或自定义模型。')
+    const custom = models.custom.map(entry => {
+      if (text(entry)) return entry.trim()
+      if (!isObject(entry) || !['contains', 'prefix', 'exact'].includes(entry.mode) || !text(entry.value)) throw new Error('无效的自定义模型匹配条件。')
+      return { mode: entry.mode, value: entry.value.trim() }
+    })
+    return { id: id.trim(), enabled, agents: agents.map(agent => agent.trim()), models: { families: models.families, custom }, avatarId }
+  })
+}
+
+function agentFallback(id, avatarId) {
+  return { id: `rule-agent-${id}`, enabled: true, agents: [id], models: { families: ['all'], custom: [] }, avatarId }
+}
+
+function agentFallbacks(presentation) {
+  return Object.entries(presentation?.agentAvatars ?? {}).filter(([id, avatar]) => text(id) && validAvatarId(avatar))
+    .map(([id, avatarId]) => agentFallback(id, avatarId))
+}
 
 function interfacePreferences(value) {
   const preferences = value?.presentation?.interface
@@ -51,8 +159,60 @@ export class SessionAppearance {
     if (this.root.startsWith('~/')) this.root = join(homedir(), this.root.slice(2))
     this.galleryWrites = Promise.resolve()
   }
-  profilesView() { return profilePresentations(this.profiles.list(), this.profiles.sharedState).map(profile => ({ ...profile, avatar: this.avatarForSession(undefined, profile.type, this.index, profile.id) })) }
-  async load() { return this.index = await new BackendDocument(this.client, 'session-index').read() ?? { version: 1 } }
+  profilesView() {
+    return profilePresentations(this.profiles.list(), this.profiles.sharedState).map(profile => ({
+      ...profile, avatar: this.avatarForSession(undefined, profile.type, this.index, profile.id, this.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel),
+    }))
+  }
+  async modelSeed() {
+    // Only inspect the eleven candidate idle sets, not every animation/video in the picker.
+    const catalog = await this.galleryCatalog()
+    const rules = await Promise.all(Object.entries(modelArtwork).map(async ([family, name]) => {
+      const avatarId = resolveGalleryId(`gallery/${name}`, catalog)
+      if (!avatarId || catalog.hidden?.includes(avatarId)) return
+      const info = await lstat(join(this.root, avatarId)).catch(error => { if (error.code !== 'ENOENT') throw error })
+      if (!info?.isDirectory() || !(await this.animationPaths(avatarId, 'idle', catalog)).length) return
+      return { id: `rule-default-${family}`, enabled: true, agents: ['all'], models: { families: [family], custom: [] }, avatarId }
+    }))
+    return rules.filter(Boolean)
+  }
+  async projectionIndex(index) {
+    // A directory read may precede load(). Never write from this read-only path.
+    if (initialized(index?.presentation)) return index
+    const seed = await this.modelSeed()
+    return { ...index, presentation: { ...index?.presentation, avatarRules: [...seed, ...agentFallbacks(index?.presentation)] } }
+  }
+  load() { return this.updateRules('initialize') }
+  saveRules(rules) { return this.updateRules('save', validateRules(rules)) }
+  resetRules(preserveAgentFallback = true) {
+    if (typeof preserveAgentFallback !== 'boolean') throw new Error('无效的 Agent 头像保留选项。')
+    return this.updateRules('reset', undefined, preserveAgentFallback)
+  }
+  updateRules(action, rules, preserveAgentFallback = true) {
+    // Serialize with gallery renames. Other hosts can still win the CAS, so
+    // recheck initialization and rebuild legacy fallbacks on every retry.
+    const task = this.galleryWrites.then(async () => {
+      const document = new BackendDocument(this.client, 'session-index')
+      let seed, previousRules
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const value = await document.read() ?? { version: 1 }
+        if (action === 'initialize' && initialized(value.presentation)) return this.index = value
+        if (!isObject(value.presentation)) value.presentation = {}
+        if (attempt && !isDeepStrictEqual(previousRules, value.presentation.avatarRules)) {
+          throw new Error('头像规则已被其他客户端修改，请刷新后重试。')
+        }
+        previousRules = value.presentation.avatarRules
+        if (!rules) seed ??= await this.modelSeed()
+        value.presentation.avatarRules = rules ?? [...seed, ...(preserveAgentFallback ? agentFallbacks(value.presentation) : [])]
+        value.presentation.avatarRulesVersion = 1
+        if (!this.client?.call && action === 'initialize') return this.index = value
+        try { return this.index = await document.write(value) }
+        catch (error) { if (attempt === 5 || !isDocumentConflictError(error)) throw error }
+      }
+    })
+    this.galleryWrites = task.catch(() => {})
+    return task
+  }
   async getInterfacePreferences() {
     return interfacePreferences(await new BackendDocument(this.client, 'session-index').read())
   }
@@ -74,19 +234,29 @@ export class SessionAppearance {
       }
     }
   }
-  avatarForSession(sessionId, type, index = this.index, profileId) {
+  avatarForSession(sessionId, type, index = this.index, profileId, model, defaultModel) {
     const local = row => !row.endpoint_id || row.endpoint_id.kind === 'local'
     const native = sessionId && index?.native_sessions?.find(row => local(row) && (row.dsh_session_id === sessionId || importedSessionId(row) === sessionId))
     const gui = sessionId && index?.gui?.tabs?.find(row => local(row) && (row.dsh_session_id === sessionId || importedSessionId(row) === sessionId || native && row.backend_key === native.backend_key && row.session_id === native.session_id))
-    const pending = index?.presentation?.sessionAvatars
-    const fallback = index?.presentation?.agentAvatars?.[profileId] ?? null
+    const presentation = index?.presentation, pending = presentation?.sessionAvatars
     // GUI snapshots serialize an unset optional avatar as null. It is not an
     // explicit reset of the Agent default; only the per-session choice map
     // records that intent. Non-null native/GUI artwork remains authoritative.
-    const id = gui?.avatar_id ?? native?.avatar_id ?? (Object.hasOwn(pending ?? {}, sessionId) ? pending[sessionId] : fallback)
+    const fallback = () => {
+      if (sessionId && Object.hasOwn(pending ?? {}, sessionId)) return pending[sessionId]
+      const source = initialized(presentation) ? presentation : this.index?.presentation
+      if (!initialized(source)) return presentation?.agentAvatars?.[profileId] ?? null
+      const selected = [model, gui?.model, native?.model, defaultModel].find(text)
+      const backend = gui?.backend_key ?? native?.backend_key ?? this.profiles.sharedState?.desktop_ids?.[profileId]
+      return ruleAvatar(Array.isArray(source.avatarRules) ? source.avatarRules : [], profileId, type, selected, backend)
+    }
+    const id = gui?.avatar_id ?? native?.avatar_id ?? fallback()
     return { id, url: `/api/kode/avatars/media?${id ? `avatar=${encodeURIComponent(id)}` : `type=${encodeURIComponent(type)}`}&state=idle` }
   }
-  profileView(profile, sessionId, index) { return { ...(profilePresentations([profile], this.profiles.sharedState)[0] ?? profile), avatar: this.avatarForSession(sessionId, profile.type, index, profile.id) } }
+  profileView(profile, sessionId, index, model) {
+    const defaultModel = this.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel
+    return { ...(profilePresentations([profile], this.profiles.sharedState)[0] ?? profile), avatar: this.avatarForSession(sessionId, profile.type, index, profile.id, model, defaultModel) }
+  }
   async gallery() {
     // Picker visibility is entry-frontend metadata. Keep media IDs stable so
     // existing conversations can retain artwork removed from the picker.
@@ -154,8 +324,11 @@ export class SessionAppearance {
           const value = await document.read() ?? { version: 1 }
           for (const row of [...(value.native_sessions ?? []), ...(value.gui?.tabs ?? [])]) if (row.avatar_id === oldId) row.avatar_id = newId
           for (const key of ['agentAvatars', 'sessionAvatars']) for (const id of Object.keys(value.presentation?.[key] ?? {})) if (value.presentation[key][id] === oldId) value.presentation[key][id] = newId
+          if (Array.isArray(value.presentation?.avatarRules)) {
+            for (const rule of value.presentation.avatarRules) if (resolveGalleryId(rule?.avatarId, before) === oldId) rule.avatarId = newId
+          }
           try { this.index = await document.write(value); return { id: newId, name } }
-          catch (error) { if (attempt === 5 || !/configuration changed/.test(error.message)) throw error }
+          catch (error) { if (attempt === 5 || !isDocumentConflictError(error)) throw error }
         }
       } catch (error) {
         await rename(destination, source)
@@ -182,7 +355,7 @@ export class SessionAppearance {
     for (const directory of directories) {
       let entries
       try { entries = await readdir(directory, { withFileTypes: true }) } catch { continue }
-      const folders = [directory, ...entries.filter(row => row.isDirectory() && !row.name.startsWith('.')).map(row => join(directory, row.name)).sort()]
+      const folders = [directory, ...entries.filter(row => row.isDirectory() && !row.name.startsWith('.') && (directory !== root || !states.has(row.name))).map(row => join(directory, row.name)).sort()]
       const frames = []
       for (const folder of folders) {
         for (let frame = 1; frame <= 4; frame++) {
@@ -236,13 +409,27 @@ export class SessionAppearance {
   }
   async setAgent(profileId, avatarId) {
     if (!this.profiles.list().some(profile => profile.id === profileId)) throw new Error('Agent 不存在，请刷新列表。')
-    if (avatarId !== null && (!/^gallery\/[^/\\\x00]+$/.test(avatarId) || avatarId.includes('..'))) throw new Error('无效头像标识。')
+    if (avatarId !== null && !validAvatarId(avatarId)) throw new Error('无效头像标识。')
     const document = new BackendDocument(this.client, 'session-index')
     for (let attempt = 0; attempt < 6; attempt++) {
       const value = await document.read() ?? { version: 1 }
       value.presentation ??= {}; value.presentation.agentAvatars ??= {}
       value.presentation.agentAvatars[profileId] = avatarId
-      try { this.index = await document.write(value); return } catch (error) { if (attempt === 5 || !/configuration changed/.test(error.message)) throw error }
+      // Older pickers still edit an Agent default. Only maintain its generated
+      // fallback; never replace a model rule or a user-edited selector.
+      if (initialized(value.presentation)) {
+        const rules = value.presentation.avatarRules ??= []
+        const fallback = agentFallback(profileId, avatarId)
+        const pos = rules.findIndex(rule => rule.id === fallback.id)
+        if (pos < 0) {
+          if (avatarId) rules.push(fallback)
+        } else if (isDeepStrictEqual(rules[pos].agents, fallback.agents) && isDeepStrictEqual(rules[pos].models, fallback.models)) {
+          if (avatarId) rules[pos].avatarId = avatarId
+          else rules.splice(pos, 1)
+        } else throw new Error('此 Agent 的头像规则已自定义，请在头像规则中修改。')
+        value.presentation.avatarRulesVersion = 1
+      }
+      try { this.index = await document.write(value); return } catch (error) { if (attempt === 5 || !isDocumentConflictError(error)) throw error }
     }
   }
   async setSession(sessionId, avatarId) {

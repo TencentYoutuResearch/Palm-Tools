@@ -94,21 +94,28 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
     })),
     client ? Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')]) : null,
   ])
-  const runtime = ctx.get('kodeAgents'), profiles = runtime?.profiles
-  const presentation = profile => { const view = runtime?.appearance?.profileView(profile) ?? profile; return { id: view.id, name: view.name, type: view.type, ...(view.avatar ? { avatar: view.avatar } : {}) } }
+  const runtime = ctx.get('kodeAgents'), profiles = runtime?.profiles, appearance = runtime?.appearance
+  const appearanceIndex = metadata ? await appearance?.projectionIndex?.(metadata[0]) ?? metadata[0] : undefined
+  const configured = appearance ? profiles?.list?.() ?? [] : []
+  const presentation = (profile, sessionId, model) => {
+    const view = appearance?.profileView(profile, sessionId, appearanceIndex, model) ?? profile
+    return { id: view.id, name: view.name, type: view.type, ...(view.avatar ? { avatar: view.avatar } : {}) }
+  }
   const hiddenSessionIds = []
   const sessions = items.flatMap(item => {
     const values = item.projections?.values ?? {}, model = values.modelSelection
     const binding = profiles?.binding(item.sessionId)
     const recorded = values.kodeAgent
-    const profile = binding?.profile ?? (recorded ? { id: recorded.profileId, name: recorded.name, type: recorded.type } : undefined)
-    const provider = model?.next?.provider ?? model?.lastUsed?.provider ?? model?.pending?.provider
+    const provider = model?.pending?.provider ?? model?.next?.provider ?? model?.lastUsed?.provider
+    const profile = binding?.profile ?? (recorded ? { id: recorded.profileId, name: recorded.name, type: recorded.type }
+      : configured.find(row => provider === `kode-agent-${row.id}` || !provider?.startsWith('kode-agent-') && row.type === 'dsh'))
     const type = profile?.type ?? (provider?.startsWith('kode-agent-') ? undefined : 'dsh')
     if (type && runtime?.hasRuntime && !runtime.hasRuntime(type) && !item.blank) { hiddenSessionIds.push(item.sessionId); return [] }
     if (item.blank) { hiddenSessionIds.push(item.sessionId); return [] }
+    const selected = model?.pending?.model ?? model?.next?.model ?? model?.lastUsed?.model ?? binding?.model ?? item.model
     return [{ id: item.sessionId, title: sessionTitle(values.title) ?? sessionTitle(item.title), cwd: item.cwd, updatedAt: item.updatedAt, running: item.running,
       ...(item.origin ? { origin: item.origin, parentSessionId: item.parentSessionId } : {}),
-      ...(profile ? { agent: presentation(profile) } : {}), ...(binding?.threadId ? { nativeThreadId: binding.threadId } : {}) }]
+      ...(profile ? { agent: presentation(profile, item.sessionId, selected) } : {}), ...(binding?.threadId ? { nativeThreadId: binding.threadId } : {}) }]
   })
   if (metadata) await fillMissingTitles(sessions, metadata[0], client, metadata[2]?.node_id)
   for (const row of sessions) row.title ||= '未命名会话'
@@ -117,7 +124,6 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
     workspaces: registry.list().map(w => ({ id: w.id, title: w.title, path: w.path, sessionIds: [...w.sessionIds], createdAt: w.createdAt, updatedAt: w.updatedAt })) }
   if (config.backendClient) {
     const [index, workspaces, node] = metadata
-    for (const row of sessions) if (row.agent && runtime?.appearance) row.agent.avatar = runtime.appearance.avatarForSession(row.id, row.agent.type, index, row.agent.id)
     if (workspaces?.global) { result.archivedSessionIds = [...workspaces.global.archivedSessionIds]; result.pinnedSessionIds = [...(workspaces.global.pinnedSessionIds ?? [])] }
     const blankIds = new Set()
     for (const item of items) if (item.blank) {
@@ -147,9 +153,8 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
       if (!present[i] || represented(tab, adopted)) continue
       const id = savedDirectoryId(node.node_id, tab)
       const profile = savedSessionProfile(profiles, tab)
-      const agent = profile ? presentation(profile) : { id: tab.agent_id ?? tab.backend_key, name: tab.backend_key, type: 'custom' }
-      if (runtime?.appearance) agent.avatar = runtime.appearance.avatarForSession(adopted, agent.type, index, agent.id)
-      else if (tab.avatar_id) agent.avatar = { id: tab.avatar_id, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(tab.avatar_id)}&state=idle` }
+      const agent = presentation(profile ?? { id: tab.agent_id ?? tab.backend_key, name: tab.backend_key, type: 'custom' }, adopted, tab.model)
+      if (!appearance && tab.avatar_id) agent.avatar = { id: tab.avatar_id, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(tab.avatar_id)}&state=idle` }
       sessions.push({ id, title: tab.title || '已保存的会话', cwd: tab.cwd, updatedAt: savedSessionTime(tab), running: false, nativeThreadId: tab.session_id, savedTab: tab, agent })
       let workspace = result.workspaces.find(workspace => workspace.path === tab.cwd)
       if (!workspace && tab.cwd) {
