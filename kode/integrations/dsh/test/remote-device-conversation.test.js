@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
-function createHarness({ layout, historyEvents = [], devices = [], sessions = [], nodes, accountStatus, fetchNode } = {}) {
+function createHarness({ layout, historyEvents = [], devices = [], sessions = [], nodes, accountStatus, fetchNode, documentHidden = false } = {}) {
   // The Client reads the unified node directory. The first node is local; the
   // rest are relay-cloud devices so image previews keep their old endpoint.
   const nodeDirectory = () => nodes ?? [
@@ -89,7 +89,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
           },
         },
         document: {
-          hidden: false,
+          hidden: documentHidden,
           addEventListener() {},
           removeEventListener() {},
           documentElement: { classList: { toggle() {}, remove() {} } },
@@ -450,6 +450,7 @@ test('source errors and incomplete device or session directories retain the sele
   }
   const harness = createHarness({
     layout,
+    documentHidden: true,
     historyEvents: [null, { type: 'tool_use', payload: [] }],
     fetchNode: url => url === '/api/kode/nodes' ? deviceResponse(directory)
       : String(url).endsWith('/sessions') ? deviceResponse({ sessions }) : undefined,

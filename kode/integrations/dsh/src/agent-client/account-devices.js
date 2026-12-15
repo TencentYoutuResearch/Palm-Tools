@@ -271,7 +271,11 @@
     const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     useEffect(() => {
       void refreshAccountDevices()
-      const timer = setInterval(() => { if (!document.hidden) void refreshAccountDevices() }, 20000)
+      // Electron can report its visible WebContentsView as hidden. Keep
+      // the selected remote device recoverable while its pane is mounted.
+      const timer = setInterval(() => {
+        if (devicesSnapshot.activeDeviceId || !document.hidden) void refreshAccountDevices()
+      }, 20000)
       return () => clearInterval(timer)
     }, [])
     return snap
@@ -852,7 +856,7 @@
       if (!available) return
       let stopped = false, timer
       const load = async () => {
-        if (!document.hidden) await loadRemoteSessions(device)
+        await loadRemoteSessions(device)
         if (!stopped) timer = setTimeout(load, 5000)
       }
       void load()

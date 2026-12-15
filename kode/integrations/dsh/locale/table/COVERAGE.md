@@ -42,7 +42,7 @@
 
 ### src/agent-client/account-devices.js
 
-- `692` 关联设备
+- `696` 关联设备
 
 ### src/agent-client/agy-mcp-terminal.js
 
@@ -374,7 +374,7 @@
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
 | src/agent-client/workspace-sidebar.js | 1256 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
-| src/agent-client/account-devices.js | 762 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
+| src/agent-client/account-devices.js | 766 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
 | src/agent-client/remote-device-conversation.js | 435 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/session-panel.js | 61 | ${minutes} 分钟前 |
 | src/agent-client/integration-hub.js | 454 | ${name} 在各 Agent 的授权状态 |
