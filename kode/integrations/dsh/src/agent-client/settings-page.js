@@ -327,6 +327,7 @@
         h(SshSettings, { host: serviceHost, onBusyChange: setServiceBusy })),
       agents: () => h(AgentSettingsBody, {
         sessions, slots, executionHosts: hosts.hosts,
+        onOpenPersonalization: () => selectSection('personalization'),
         afterDefault: h('div', { className: 'kode-settings-group', 'aria-label': '状态栏与刘海' }, h(InterfaceSettingsBody)),
       }),
       collab: () => h(React.Fragment, null,
@@ -338,8 +339,9 @@
         h('div', { className: 'kode-settings-group', 'aria-label': '系统通知' }, h(NotificationSettingsBody))),
       personalization: () => h(React.Fragment, null,
         typeof SidebarLayoutSettingsBody === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '侧边栏布局' }, h(SidebarLayoutSettingsBody)),
+        typeof AvatarRulesSettings === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '会话头像规则' }, h(AvatarRulesSettings, { host: 'local' })),
         h('div', { className: 'kode-settings-group', 'aria-label': '头像与会话背景' },
-          h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '为当前会话或全局偏好设置头像、动态背景与 AI 生成形象。' }, '头像与会话背景'),
+          h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '设置全局会话背景展示偏好，或为当前会话单独覆盖头像与背景。' }, '头像与会话背景'),
           h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
     }
     const title = settingsSections.find(([id]) => id === active)?.[1]
@@ -472,7 +474,7 @@
   function SettingsAddButton({ children, disabled, onClick }) {
     return h(Button, { variant: 'outline', className: 'kode-agent-add', disabled, onClick }, h(IconPlusOutlineRegular, { size: 16 }), children)
   }
-  function AgentSettingsBody({ sessions, slots, executionHosts, afterDefault }) {
+  function AgentSettingsBody({ sessions, slots, executionHosts, afterDefault, onOpenPersonalization }) {
     const settingsHost = 'local'
     const [cliHost, setCliHost] = useState(() => transport?.current ?? 'local')
     const store = directory(undefined, settingsHost, true)
@@ -487,6 +489,15 @@
     const accessProfile = accessTarget?.host === cliHost && data?.profiles.find(profile => profile.id === accessTarget.profileId)
     const harness = data?.profiles?.find(profile => profile.type === 'dsh')
     const customProfiles = (data?.profiles ?? []).filter(p => p.origin !== 'builtin' && p.type !== 'dsh')
+    const openPersonalization = () => {
+      if (typeof onOpenPersonalization === 'function') onOpenPersonalization()
+      else openSettings(slots, 'kode-personalization')
+    }
+    const readonlyAvatar = profile => h('span', {
+      className: 'kode-agent-readonly-avatar',
+      title: profile.name,
+      'data-readonly-avatar': 'true',
+    }, h(AgentAvatar, { profile: { ...profile, avatar: null }, host: settingsHost, size: 24 }))
     const identity = (profile, type) => h(AgentVersionIdentity, { profile, state: versionState, type, access: profile.type === 'dsh' ? null : cliAccess.states[profile.id] })
     const updateButton = profile => h(AgentUpdateButton, { profile, state: versionState })
     const updateStatus = profile => h(AgentUpdateStatus, { profile, state: versionState })
@@ -570,22 +581,25 @@
       error && h(Button, { variant: 'outline', onClick: () => store.load(), disabled: busy }, '重试连接'),
       saved && h('p', { className: 'kode-config-note', role: 'status' }, '已保存'),
       h(Failure, { text: !editing ? formError || error || versionState.error : '' }),
+      h('div', { className: 'kode-avatar-redirect-banner' },
+        h('span', { className: 'kode-config-note' }, '会话自定义头像已统一迁至「个性化 · 会话头像规则」，此处保留只读原生图标。'),
+        h(Button, { size: 'sm', variant: 'outline', onClick: openPersonalization }, '去个性化配置头像 ↗')),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '内置 Agent'),
         !data && !error && h('div', { className: 'kode-settings-card kode-agent-list-card kode-skeleton', 'aria-busy': true },
           h(LoadingStatus, { label: '正在连接并读取 Agent 配置' }),
           h('ul', { className: 'kode-agent-rows', 'aria-hidden': true }, ...[0, 1, 2].map(index => h('li', { className: 'kode-agent-row', key: index },
             h('div', { className: 'kode-agent-row-head' },
-              h('span', { className: 'kode-session-avatar-button' }, h('span', { className: 'kode-editable-avatar' }, h('span', { className: 'kode-skeleton-avatar' }))),
+              h('span', { className: 'kode-agent-readonly-avatar' }, h('span', { className: 'kode-skeleton-avatar' })),
               h('span', { className: 'kode-agent-version-identity' }, h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: ['5em', '7em', '6em'][index] })), h('span', { className: 'kode-agent-version-line' }, h(SkeletonBar, { width: '4em' }))),
               h('div', { className: 'kode-agent-row-actions' }, h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '默认模型'), h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '更新'))))))),
         data && h('div', { className: 'kode-settings-card kode-agent-list-card' }, h('ul', { className: 'kode-agent-rows' },
         ...(data?.profiles ?? []).filter(profile => profile.origin === 'builtin' && profile.type !== 'dsh').map(profile => h('li', { className: 'kode-agent-row', key: profile.id },
           h('div', { className: 'kode-agent-row-head' },
-            h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': `设置 ${profile.name} 默认头像`, onClick: () => openAvatarDialog({ profile, host: settingsHost }) }, h(EditableAgentAvatar, { profile, host: settingsHost })),
+            readonlyAvatar(profile),
             identity(profile), h('div', { className: 'kode-agent-row-actions' }, modelButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), sessionIsolationControl(profile), modelEditor(profile))),
         harness && h('li', { className: 'kode-agent-row' },
           h('div', { className: 'kode-agent-row-head' },
-            h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置 DeepSeek Harness 默认头像', onClick: () => openAvatarDialog({ profile: harness, host: settingsHost }) }, h(EditableAgentAvatar, { profile: harness, host: settingsHost })),
+            readonlyAvatar(harness),
             identity(harness), h('div', { className: 'kode-agent-row-actions' },
               modelButton(harness), settingsHost === (transport?.current ?? 'local') && h(Button, { size: 'sm', variant: 'outline', 'aria-label': '编辑 DeepSeek Harness', onClick: () => openSettings(slots, 'models') }, '模型设置'), updateButton(harness))), modelEditor(harness)),
       ))),
@@ -593,7 +607,7 @@
         customProfiles.length > 0 && h('div', { className: 'kode-settings-card kode-agent-list-card' }, h('ul', { className: 'kode-agent-rows' },
         ...customProfiles.map(p => h('li', { className: 'kode-agent-row', key: p.id },
           h('div', { className: 'kode-agent-row-head' },
-            h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': `设置 ${p.name} 默认头像`, onClick: () => openAvatarDialog({ profile: p, host: settingsHost }) }, h(EditableAgentAvatar, { profile: p, host: settingsHost })),
+            readonlyAvatar(p),
             identity(p, '自定义'), h('div', { className: 'kode-agent-row-actions' }, modelButton(p),
               h(Button, { size: 'sm', variant: 'outline', disabled: busy, 'aria-label': `编辑 ${p.name}`, 'aria-expanded': editing && draft.id === p.id, onClick: () => editing && draft.id === p.id ? setEditing(false) : edit(p) }, editing && draft.id === p.id ? '收起' : '编辑'), updateButton(p), accessButton(p))),
           updateStatus(p), sessionIsolationControl(p), modelEditor(p), editing && draft.id === p.id && h('div', { className: 'kode-agent-editor' }, editor))),

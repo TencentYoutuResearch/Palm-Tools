@@ -4,10 +4,10 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2050** 条（其中带占位符的模板 key 237 条）
-- 尚未收录的 UI 文案：**228** 条（出现 249 次）
-- 需人工判断的中文字符串：**137** 条（出现 139 次）
-- 其中仍是模板串（`${…}`）：**133** 条（出现 135 次）
+- 字典收录源文案：**2118** 条（其中带占位符的模板 key 241 条）
+- 尚未收录的 UI 文案：**227** 条（出现 250 次）
+- 需人工判断的中文字符串：**136** 条（出现 138 次）
+- 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
 - SSH 部署进度/错误文案：**73** 条（未入字典 0 条）
 
@@ -23,8 +23,8 @@
 | 文件 | 未收录（独立 / 出现） |
 | --- | --- |
 | src/agent-client/bot-profile.js | 65 / 66 |
-| src/agent-client/settings-page.js | 47 / 51 |
-| src/agent-client/delegation-settings.js | 26 / 32 |
+| src/agent-client/settings-page.js | 46 / 50 |
+| src/agent-client/delegation-settings.js | 26 / 34 |
 | src/agent-client/host-settings.js | 18 / 22 |
 | src/agent-client/session-panel.js | 16 / 16 |
 | src/agent-client/desktop-panels.js | 10 / 10 |
@@ -148,32 +148,32 @@
 
 ### src/agent-client/delegation-settings.js
 
-- `70` 跟随 Agent 默认
-- `93` 绑定的 Agent 已移除，请重新选择。
-- `94` 此 Agent 已不提供所选模型。
-- `95` 当前推理强度不可用。
-- `96` 当前模型参数不可用。
-- `101` 职责名称
-- `104` 职责描述
-- `111` （不可用）
-- `127` 确认删除
-- `128` 取消删除
-- `131` 保存职责
-- `173` 职责配置读取失败，请重试。
-- `188` 读取职责失败，请重试。
-- `221` 保存职责失败，请重试。
-- `250` 未指定 CLI
-- `284` 需修复
-- `296` 会话委派
-- `298` 委派触发与职责
-- `298` 定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。
-- `300` 正在读取职责
-- `302` 职责配置已更新，请重新加载后编辑。
-- `303` 重新加载
-- `306` 暂无委派职责
-- `310` 添加职责
-- `312` 新职责
-- `313` 启用新职责
+- `114` 绑定的 Agent 已移除，请重新选择。
+- `115` 此 Agent 已不提供所选模型。
+- `116` 当前推理强度不可用。
+- `117` 当前模型参数不可用。
+- `127` 跟随 Agent 默认
+- `130` 职责名称
+- `133` 职责描述
+- `140` （不可用）
+- `156` 确认删除
+- `157` 取消删除
+- `160` 保存职责
+- `205` 职责配置读取失败，请重试。
+- `220` 读取职责失败，请重试。
+- `253` 保存职责失败，请重试。
+- `282` 未指定 CLI
+- `319` 需修复
+- `331` 会话委派
+- `333` 委派触发与职责
+- `333` 定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。
+- `335` 正在读取职责
+- `337` 职责配置已更新，请重新加载后编辑。
+- `338` 重新加载
+- `341` 暂无委派职责
+- `345` 添加职责
+- `347` 新职责
+- `348` 启用新职责
 
 ### src/agent-client/desktop-panels.js
 
@@ -242,14 +242,14 @@
 - `16` 执行报错
 - `60` 刚刚
 - `68` 报错
-- `464` 按看板状态筛选
-- `482` 当前筛选状态下没有条目。
-- `482` 看板暂无待办。
-- `589` 回跳
-- `600` 会话权限
-- `602` 会话归档
-- `603` 已归档
-- `638` 打开共享记忆
+- `483` 按看板状态筛选
+- `501` 当前筛选状态下没有条目。
+- `501` 看板暂无待办。
+- `608` 回跳
+- `619` 会话权限
+- `621` 会话归档
+- `622` 已归档
+- `657` 打开共享记忆
 
 ### src/agent-client/settings-page.js
 
@@ -286,20 +286,19 @@
 - `285` 会话与通知
 - `324` 服务与电源
 - `324` 查看主机服务版本、重启恢复与息屏保持唤醒。
-- `330` 状态栏与刘海
-- `337` 会话生命周期
-- `342` 头像与会话背景
-- `342` 为当前会话或全局偏好设置头像、动态背景与 AI 生成形象。
-- `503` 新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。
-- `504` 新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。
-- `505` 新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。
-- `506` 新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。
-- `507` 新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。
-- `527` 独立会话存储
-- `563` Agent 配置由连接此主机的 Kode 管理。
-- `563` 本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。
-- `565` 检查 CLI 的主机
-- `566` 默认执行器
+- `331` 状态栏与刘海
+- `338` 会话生命周期
+- `344` 头像与会话背景
+- `514` 新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。
+- `515` 新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。
+- `516` 新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。
+- `517` 新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。
+- `518` 新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。
+- `538` 独立会话存储
+- `574` Agent 配置由连接此主机的 Kode 管理。
+- `574` 本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。
+- `576` 检查 CLI 的主机
+- `577` 默认执行器
 
 ### src/agent-client/workspace-sidebar.js
 
@@ -330,11 +329,11 @@
 | src/agent-client/integration-hub.js | 25 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 / ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/mentions.js | 19 | 更多匹配会话 (+${hiddenCount}) / 展开更多会话 (+${hiddenCount}) |
 | src/agent-client/remote-device-conversation.js | 16 | 命令第 ${n} 行 / 信号 ${value} |
-| src/agent-client/settings-page.js | 15 | 自动 · 全部就绪 (${detectedRows.length}) / 自定义 · ${visibleDetected.length} / ${detectedRows.length \|\| p |
+| src/agent-client/settings-page.js | 13 | 自动 · 全部就绪 (${detectedRows.length}) / 自定义 · ${visibleDetected.length} / ${detectedRows.length \|\| p |
 | src/agent-client/cli-access-ui.js | 7 | 重试检查 ${profile.name} 登录状态 / ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/wecom-settings.js | 7 | 已获取 ${(res.sessions ?? []).length} 个企微会话 / 检查完成：扫描 ${res.checked_chats ?? 0} 个会话，发现 ${res.published ??  |
+| src/agent-client/agent-appearance-and-model.js | 6 | ${selected?.name ?? '默认图标'}的背景预览 / ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/subagents-pill.js | 6 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 / ${sessionEntries.length} 个子会话 |
-| src/agent-client/agent-appearance-and-model.js | 5 | ${selected?.name ?? '默认图标'}的背景预览 / ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/composer.js | 5 | 派发给 ${who} / 正在派发给 ${who}… |
 | src/agent-client/session-panel.js | 4 | ${minutes} 分钟前 / ${hours} 小时前 |
 | src/agent-client/bot-profile.js | 3 | 打开 ${row.bot.name} 设置 / 删除伙伴「${bot.name}」 |
@@ -367,12 +366,12 @@
 | src/agent-client/worktrees-page.js | 127 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
 | src/agent-client/session-panel.js | 63 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
-| src/agent-client/remote-device-conversation.js | 786 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
+| src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
 | src/agent-client/session-appearance.js | 211 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
-| src/agent-client/agent-appearance-and-model.js | 183 | ${bot.name} · 伙伴（${base.name}） |
+| src/agent-client/agent-appearance-and-model.js | 213 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 1532 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
-| src/agent-client/subagents-pill.js | 149 | ${cliSubagentEntries.length} 个 Subagent |
+| src/agent-client/subagents-pill.js | 187 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 180 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 失败 |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 运行中 |
@@ -403,33 +402,34 @@
 | src/agent-client/integration-hub.js | 313 | ${packages.length} 个插件 |
 | src/agent-client/integration-hub.js | 457 | ${pair.profile.name} 状态读取失败：${pair.state.error} |
 | src/agent-client/integration-hub.js | 456 | ${pair.profile.name} 登录失败：${pair.failure} |
-| src/agent-client/settings-page.js | 532 | ${profile.name} 独立会话存储 |
+| src/agent-client/settings-page.js | 543 | ${profile.name} 独立会话存储 |
 | src/agent-client/wecom-settings.js | 121 | ${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ?  |
 | src/agent-client/integration-hub.js | 414 | ${row.profile} 状态读取 |
-| src/agent-client/subagents-pill.js | 147 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
-| src/agent-client/subagents-pill.js | 148 | ${runningSessions}/${sessionEntries.length} 子会话 |
-| src/agent-client/subagents-pill.js | 149 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
+| src/agent-client/subagents-pill.js | 185 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
+| src/agent-client/subagents-pill.js | 186 | ${runningSessions}/${sessionEntries.length} 子会话 |
+| src/agent-client/subagents-pill.js | 187 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
+| src/agent-client/agent-appearance-and-model.js | 1051 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 65 | ${selected?.name ?? '默认图标'}的背景预览 |
 | src/agent-client/workspace-sidebar.js | 963 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
-| src/agent-client/subagents-pill.js | 147 | ${sessionEntries.length} 个子会话 |
-| src/agent-client/subagents-pill.js | 148 | ${sessionEntries.length} 子会话 |
+| src/agent-client/subagents-pill.js | 185 | ${sessionEntries.length} 个子会话 |
+| src/agent-client/subagents-pill.js | 186 | ${sessionEntries.length} 子会话 |
 | src/agent-client/worktrees-page.js | 335 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
-| src/agent-client/agent-appearance-and-model.js | 100 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
+| src/agent-client/agent-appearance-and-model.js | 103 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |
-| src/agent-client/session-panel.js | 472 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
+| src/agent-client/session-panel.js | 491 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
 | src/agent-client/integration-hub.js | 283 | ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/integration-hub.js | 403 | ${where} 报告了未识别的 ${row.name} 状态，点击刷新状态 |
 | src/agent-client/mentions.js | 319 | ${wsCount} 工作区 |
 | src/agent-client/cli-access-ui.js | 231 | ) ? `安装 ${profile.name} CLI` : `登录 ${profile.name}`, className:  |
 | src/agent-client/bot-connectors.js | 719 | , { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy ===  |
 | src/agent-client/agent-controls.js | 44 | : `dsh 模式：${label(roster.find(p => p.id === current))}`,  |
-| src/agent-client/settings-page.js | 443 | : `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h( |
-| src/agent-client/settings-page.js | 442 | : `已安装 ${current}` }, `v${current}`) : h( |
+| src/agent-client/settings-page.js | 445 | : `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h( |
+| src/agent-client/settings-page.js | 444 | : `已安装 ${current}` }, `v${current}`) : h( |
 | src/agent-client/integration-hub.js | 327 | : `更新并同步 ${source.id}`, onClick: () => void operate({ action:  |
 | src/agent-client/integration-hub.js | 324 | : `查看 ${source.id} 详情`, onClick: () => openPreview(source.id) },  |
-| src/agent-client/settings-page.js | 598 | : `编辑 ${p.name}`,  |
+| src/agent-client/settings-page.js | 612 | : `编辑 ${p.name}`,  |
 | src/agent-client/integration-hub.js | 325 | : `编辑 ${source.id}`,  |
-| src/agent-client/settings-page.js | 497 | : `设置 ${profile.name} 默认模型`,  |
+| src/agent-client/settings-page.js | 508 | : `设置 ${profile.name} 默认模型`,  |
 | src/agent-client/agent-controls.js | 15 | : agent ? `Agent：${label}` : `模型：${label}`,  |
 | src/agent-client/integration-hub.js | 441 | 一键授权 ${loginable.length} 项 |
 | src/agent-client/integration-hub.js | 416 | 一键授权完成：成功 ${ok.length} 项 |
@@ -441,11 +441,11 @@
 | src/agent-client/remote-device-conversation.js | 11 | 信号 ${value} |
 | src/agent-client/mentions.js | 471 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
 | src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
-| src/agent-client/settings-page.js | 604 | 删除 ${draft.name}？ |
+| src/agent-client/settings-page.js | 618 | 删除 ${draft.name}？ |
 | src/agent-client/bot-profile.js | 1587 | 删除伙伴「${bot.name}」 |
-| src/agent-client/settings-page.js | 454 | 到 ${outcome.to} |
-| src/agent-client/remote-device-conversation.js | 927 | 发送到 ${device.name \|\| device.device_id} |
-| src/agent-client/settings-page.js | 455 | 可更新到 ${outcome.latest} |
+| src/agent-client/settings-page.js | 456 | 到 ${outcome.to} |
+| src/agent-client/remote-device-conversation.js | 946 | 发送到 ${device.name \|\| device.device_id} |
+| src/agent-client/settings-page.js | 457 | 可更新到 ${outcome.latest} |
 | src/agent-client/remote-device-conversation.js | 10 | 命令第 ${n} 行 |
 | src/agent-client/cli-access-ui.js | 259 | 在 ${hostName} 上操作；完成后返回此处验证。 |
 | src/agent-client/integration-hub.js | 393 | 在 ${name} 中登录 ${row.name} |
@@ -458,17 +458,17 @@
 | src/agent-client/mentions.js | 470 | 展开更多远程会话 (+${hidden}) |
 | src/agent-client/mentions.js | 578 | 工作区: ${data.workspaces} |
 | src/agent-client/tapd-settings.js | 76 | 已保存并通过 ${res.verified.channel === 'mcp' ? 'TAPD MCP' : 'TAPD OpenAPI'} 验证（可访问 ${res.verified.workspace_count ?? 0} 个项目） |
-| src/agent-client/settings-page.js | 517 | 已在启动参数中自定义 ${spec.argFlag}，此开关不生效。 |
-| src/agent-client/settings-page.js | 517 | 已在环境变量中自定义 ${spec.envVar}，此开关不生效。 |
+| src/agent-client/settings-page.js | 528 | 已在启动参数中自定义 ${spec.argFlag}，此开关不生效。 |
+| src/agent-client/settings-page.js | 528 | 已在环境变量中自定义 ${spec.envVar}，此开关不生效。 |
 | src/agent-client/remote-device-conversation.js | 418 | 已完成，用时 ${formatRemoteDuration(entry.durationMs)} |
-| src/agent-client/settings-page.js | 454 | 已更新${outcome.from ?  |
+| src/agent-client/settings-page.js | 456 | 已更新${outcome.from ?  |
 | src/agent-client/wecom-settings.js | 48 | 已获取 ${(res.sessions ?? []).length} 个企微会话 |
 | src/agent-client/bot-profile.js | 795 | 打开 ${row.bot.name} 设置 |
 | src/agent-client/bot-profile.js | 796 | 打开 ${row.bot.name} 设置 |
-| src/agent-client/agent-appearance-and-model.js | 167 | 打开伙伴 ${bot.name} 设置 |
+| src/agent-client/agent-appearance-and-model.js | 197 | 打开伙伴 ${bot.name} 设置 |
 | src/agent-client/cli-access-ui.js | 232 | 授权目标：${targetDescription}。${host === 'local' ? '只会在此计算机执行。' : '不会改用此计算机执行。'}${target.sessionId ? '当前会话与输入草稿会保留。' : ''} |
 | src/agent-client/mentions.js | 154 | 更多匹配会话 (+${hiddenCount}) |
-| src/agent-client/session-messaging.js | 87 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
+| src/agent-client/session-messaging.js | 192 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
 | src/agent-client/attachment-previews.js | 80 | 查看 ${item.name} |
 | src/agent-client/wecom-settings.js | 58 | 检查完成：扫描 ${res.checked_chats ?? 0} 个会话，发现 ${res.published ?? 0} 条新消息 |
 | src/agent-client/composer.js | 259 | 正在派发给 ${who}… |
@@ -482,13 +482,11 @@
 | src/agent-client/settings-page.js | 124 | 自动 · 全部就绪 (${detectedRows.length}) |
 | src/agent-client/settings-page.js | 127 | 自定义 · ${visibleDetected.length} / ${detectedRows.length \|\| providerRows.length} 项 |
 | src/agent-client/agy-mcp-terminal.js | 89 | 若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。 |
-| src/agent-client/settings-page.js | 596 | 设置 ${p.name} 默认头像 |
-| src/agent-client/agent-appearance-and-model.js | 167 | 设置 ${profile.name} 的头像与背景 |
-| src/agent-client/settings-page.js | 584 | 设置 ${profile.name} 默认头像 |
+| src/agent-client/agent-appearance-and-model.js | 197 | 设置 ${profile.name} 的头像与背景 |
 | src/agent-client/integration-hub.js | 403 | 请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态 |
 | src/agent-client/integration-hub.js | 154 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 |
 | src/agent-client/integration-hub.js | 417 | 跳过 ${skipped.length} 项（正在登录） |
-| src/agent-client/remote-device-conversation.js | 931 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
+| src/agent-client/remote-device-conversation.js | 950 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
 | src/agent-client/mentions.js | 326 | 远程 · ${bot.node_name} |
 | src/agent-client/mentions.js | 572 | 远程会话 · ${data.node} |
 | src/agent-client/mentions.js | 571 | 远程工作区 · ${data.node} |

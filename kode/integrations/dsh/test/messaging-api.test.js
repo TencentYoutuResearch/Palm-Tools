@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
-import { registerMessagingApi, syncSessionTitles } from '../src/messaging-api.js'
+import { registerMessagingApi, registerSessionTreeApi, syncSessionTitles } from '../src/messaging-api.js'
+import { SessionAppearance } from '../src/session-appearance.js'
 
 test('visual name directory is owner-only and contains no backend credentials', async () => {
   let handler, calls = 0
@@ -25,6 +26,115 @@ test('visual name directory is owner-only and contains no backend credentials', 
   } finally { await new Promise(resolve => server.close(resolve)) }
 })
 
+
+function directoryFixture() {
+  const routes = new Map(), calls = []
+  const profile = { id: 'team', type: 'claude', name: 'Team Claude', env: { secret: 'private' } }
+  const profiles = {
+    list: () => [profile],
+    sharedState: { desktop_ids: { team: 'team-backend' } },
+    binding: id => id === 'child' ? { threadId: 'native-child', profile, model: 'old-model' } : undefined,
+  }
+  const basic = (session_id, node_id = 'local') => ({ address: { session_id, node_id }, title: session_id, online: true })
+  const rows = [basic('child'), basic('child', 'remote'), basic('kode:runtime:gui:4'), basic('partner'), basic('unknown'), basic('kode:runtime:gui:5')]
+  const services = {
+    kodeAgents: { profiles },
+    sessionController: { list: async () => ({ items: [{
+      sessionId: 'child', projections: { values: { modelSelection: { pending: { model: 'tcodex/GPT-6.3-Astra-latest[fast]' } } } },
+    }] }) },
+  }
+  const ctx = {
+    get: key => services[key],
+    webServer: { register: route => routes.set(route.path, route.handler) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }
+  const index = {
+    presentation: { avatarRulesVersion: 1, avatarRules: [
+      { id: 'team-astra', agents: ['tclaude'], enabled: true, models: { families: ['gpt-astra'], custom: [] }, avatarId: 'gallery/Astra' },
+      { id: 'all', agents: ['all'], enabled: true, models: { families: ['all'], custom: [] }, avatarId: 'gallery/default' },
+    ] },
+    gui: { tabs: [{ backend_key: 'codex', session_id: 'gui-thread', avatar_id: 'gallery/manual' }] },
+  }
+  const client = {
+    async call(path, body) {
+      calls.push(path)
+      assert.equal(body, undefined)
+      if (path === '/api/v1/messaging/sessions') return { sessions: rows.map(row => ({ ...row, token: 'private' })) }
+      if (path.endsWith('/runtime/sessions')) {
+        if (this.offline) throw new Error('runtime unavailable')
+        return { sessions: [
+          { runtime: 'dsh', runtime_session_id: 'child', native_thread_id: 'native-child', model: 'old-model' },
+          { runtime: 'gui', id: 4, session_uuid: 'gui-thread', backend_key: 'codex', agent_id: 'work', model: 'gpt-6' },
+          { runtime: 'gui', id: 5, session_uuid: 'other-thread', backend_key: 'gui:team-backend', model: 'gpt-6-astra' },
+          { runtime: 'dsh', runtime_session_id: 'partner', runtime_backend_key: 'dsh:team', bot_id: 'bot', avatar_id: 'gallery/Kit', model: 'claude' },
+        ] }
+      }
+      if (path.endsWith('/session-index')) {
+        if (this.missingIndex) throw new Error('appearance unavailable')
+        return { value: index }
+      }
+      if (path.endsWith('/session-tree')) return { value: { links: {
+        'native-child': { kind: 'subtask', parent: 'main' },
+        'kode:runtime:gui:4': { kind: 'helper', parent: 'main' },
+        watch: { kind: 'watch', parent: 'main', agent: 'Watcher', agent_type: 'cursor', agent_id: 'watcher', model: 'grok' },
+      } } }
+      if (path.endsWith('/workspaces')) return {}
+      assert.fail(path)
+    },
+  }
+  services.kodeAgents.appearance = new SessionAppearance(client, profiles)
+  registerMessagingApi(ctx, client, 'local')
+  registerSessionTreeApi(ctx, client)
+  const read = async (path = 'sessions') => {
+    let result
+    const res = { setHeader() {}, end: body => { result = JSON.parse(body) } }
+    await routes.get(`/api/kode/${path}`)({ method: 'GET' }, res)
+    assert.equal(res.statusCode, 200)
+    assert.doesNotMatch(JSON.stringify(result), /private/)
+    return result
+  }
+  return { client, services, read, rows, calls }
+}
+
+test('messaging directory and delegation tree share rule, saved GUI and partner avatar precedence', async () => {
+  const { read, rows, calls } = directoryFixture()
+  const { sessions } = await read()
+  assert.deepEqual(sessions[0], {
+    ...rows[0], agent: 'Team Claude', agent_type: 'claude', agent_id: 'team', model: 'tcodex/GPT-6.3-Astra-latest[fast]',
+    avatar: { id: 'gallery/Astra', url: '/api/kode/avatars/media?avatar=gallery%2FAstra&state=idle' },
+  })
+  assert.deepEqual(sessions[1], rows[1], 'the remote participant shares an id, not a local identity')
+  assert.equal(sessions[2].avatar.id, 'gallery/manual')
+  assert.equal(sessions[3].avatar.id, 'gallery/Kit')
+  assert.deepEqual(sessions[4], rows[4])
+  assert.equal(sessions[5].agent_id, 'team')
+  assert.equal(sessions[5].avatar.id, 'gallery/Astra')
+  assert.equal(calls.filter(path => path.endsWith('/session-index')).length, 1)
+  assert.equal(calls.filter(path => path.endsWith('/runtime/sessions')).length, 1)
+  const { links } = await read('session-tree')
+  assert.equal(links[0].child, 'child')
+  for (const [link, session] of [[links[0], sessions[0]], [links[1], sessions[2]]]) {
+    for (const key of ['agent', 'agent_type', 'agent_id', 'model', 'avatar']) assert.deepEqual(link[key], session[key])
+  }
+  assert.equal(links[2].agent_id, 'watcher')
+  assert.equal(links[2].avatar.id, 'gallery/default')
+})
+
+test('optional runtime and artwork failures never break the name directory or hide child links', async () => {
+  const { read, client, rows, services } = directoryFixture()
+  client.offline = true
+  assert.deepEqual((await read()).sessions, rows)
+  assert.equal((await read('session-tree')).links[0].avatar.id, 'gallery/Astra')
+  client.offline = false
+  client.missingIndex = true
+  assert.deepEqual((await read()).sessions, rows)
+  assert.equal((await read('session-tree')).links[0].agent_id, 'team')
+  client.missingIndex = false
+  services.kodeAgents.appearance.avatarForSession = () => { throw new Error('warming up') }
+  assert.deepEqual((await read()).sessions, rows)
+  delete services.kodeAgents.appearance
+  assert.deepEqual((await read()).sessions, rows)
+})
 
 test('name backfill reads persisted titles without resuming or touching unowned sessions', async () => {
   const calls = []

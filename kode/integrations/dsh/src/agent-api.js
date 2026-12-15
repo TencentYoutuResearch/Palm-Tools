@@ -203,12 +203,12 @@ export function registerAgentApi(ctx, service) {
     res.on('close', () => { streams.delete(res); clearInterval(heartbeat); dispose?.() })
     publish()
   } })
-  const disposeApi = ctx.webServer.register({ kind: 'exact', path: PATH, handler: async (req, res, peer) => {
+  const handler = async (req, res, peer, rulesOnly = false) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted) { json(res, admitted.rejection, { error: 'authentication required' }); return }
     if (admitted.peer.principal.kind !== 'owner') { json(res, 403, { error: 'only the Host owner may configure executable Agents' }); return }
     try {
-      if (req.method === 'GET') {
+      if (req.method === 'GET' && !rulesOnly) {
         const started = performance.now()
         const query = new URL(req.url, 'http://localhost').searchParams
         const sessionId = query.get('session_id')
@@ -311,7 +311,6 @@ export function registerAgentApi(ctx, service) {
           catch (error) { modelError = error.message }
         }
         const policy = agent?.ctx?.get('sandboxPolicy')?.resolve({ session: agent.session })
-        const visibleProfile = profile && (service.appearance?.profileView(profile, sessionId, appearanceIndex) ?? profile)
         const skills = !profilesOnly && query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd) : undefined
         const fastState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeFast') : storedRow?.projections?.values?.kodeFast
         const configState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeModelConfig') : storedRow?.projections?.values?.kodeModelConfig
@@ -319,6 +318,8 @@ export function registerAgentApi(ctx, service) {
         const selection = draftDefault
           ? { provider: profileRoute(profile.id), model: draftDefault.model, reasoningEffort: draftDefault.reasoningEffort }
           : current
+        const avatarModel = draftDefault?.model ?? remembered?.model ?? binding?.model
+        const visibleProfile = profile && (service.appearance?.profileView(profile, sessionId, appearanceIndex, avatarModel) ?? profile)
         const variant = profile?.type === 'cursor' ? cursorModelVariant(selection?.model) : undefined
         const selectedModel = models.find(row => row.id === selection?.model) ?? models.find(row => row.id === variant?.model || row.aliases?.includes(selection?.model))
         const legacy = selectedModel?.id === variant?.model ? variant : undefined
@@ -339,6 +340,23 @@ export function registerAgentApi(ctx, service) {
       let body = ''
       for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) throw new Error('Agent configuration exceeds 128 KiB') }
       const input = JSON.parse(body)
+      if (['avatar-rules-get', 'avatar-rules-save', 'avatar-rules-reset'].includes(input.action)) {
+        const appearance = service.appearance
+        if (!appearance) throw new Error('头像配置服务尚未就绪。')
+        if (input.action === 'avatar-rules-get') {
+          const { presentation } = await appearance.load()
+          json(res, 200, { rules: Array.isArray(presentation.avatarRules) ? presentation.avatarRules : [], avatarRulesVersion: 1 })
+          return
+        }
+        const { presentation } = input.action === 'avatar-rules-save'
+          ? await appearance.saveRules(input.rules)
+          : await appearance.resetRules(input.preserveAgentFallback)
+        // Both notification and SSE clients refresh their workspace directory on this event.
+        ctx.emit?.('kode/runtimes-changed')
+        json(res, 200, { ok: true, rules: presentation.avatarRules })
+        return
+      }
+      if (rulesOnly) throw new Error('unknown avatar rule operation')
       if (['save', 'remove', 'set-default', 'set-default-model', 'set-session-isolation'].includes(input.action)) {
         profiles.assertConfigurationOwner?.()
         await profiles.reload?.()
@@ -384,6 +402,8 @@ export function registerAgentApi(ctx, service) {
       if (input.action !== 'select') throw new Error('unknown Agent operation')
       json(res, 200, await selectConversation(input))
     } catch (error) { json(res, 400, { error: error.message }) }
-  } })
-  return () => { for (const res of streams) res.end(); disposeApi(); disposeUpdates(); disposeClear() }
+  }
+  const disposeRules = ctx.webServer.register({ kind: 'exact', path: '/api/kode/agent-profiles', handler: (req, res, peer) => handler(req, res, peer, true) })
+  const disposeApi = ctx.webServer.register({ kind: 'exact', path: PATH, handler: (req, res, peer) => handler(req, res, peer) })
+  return () => { for (const res of streams) res.end(); disposeApi(); disposeRules(); disposeUpdates(); disposeClear() }
 }

@@ -103,23 +103,11 @@ fn valid_gallery_id(id: &str) -> bool {
         && !id.contains("..")
 }
 
-fn load_gallery_renames(avatar_root: &Path) -> HashMap<String, String> {
-    let path = avatar_root.join(".dsh-gallery.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-        return HashMap::new();
-    };
-    parsed
-        .get("renamed")
-        .and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default()
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct GalleryCatalog {
+    renamed: HashMap<String, String>,
+    hidden: HashSet<String>,
 }
 
 fn resolve_gallery_id(id: &str, renamed: &HashMap<String, String>) -> Option<String> {
@@ -202,7 +190,7 @@ fn gallery_avatar_still_path(avatar_root: &Path, gallery_id: &str) -> Option<Pat
 /// as identifiers; absolute paths and inline bytes stay on the host.
 pub(super) struct AvatarImages {
     root: Option<PathBuf>,
-    renamed: HashMap<String, String>,
+    catalog: GalleryCatalog,
 }
 
 impl AvatarImages {
@@ -213,8 +201,30 @@ impl AvatarImages {
     pub(super) fn new(root: Option<&Path>) -> Self {
         Self {
             root: root.and_then(|path| path.canonicalize().ok()),
-            renamed: root.map(load_gallery_renames).unwrap_or_default(),
+            catalog: root.and_then(|dir| std::fs::read(dir.join(".dsh-gallery.json")).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default(),
         }
+    }
+
+    // Read-only equivalent of DSH initialization, once per uninitialized batch.
+    fn model_seed(&self) -> Vec<(&'static str, String)> {
+        let Some(root) = &self.root else { return Vec::new() };
+        MODEL_ARTWORK.iter().filter_map(|&(family, name)| {
+            let id = resolve_gallery_id(&format!("gallery/{name}"), &self.catalog.renamed)?;
+            let base = root.join(&id);
+            if self.catalog.hidden.contains(&id) || base.is_symlink() || !base.is_dir() {
+                return None;
+            }
+            let frame = gallery_avatar_still_path(root, &id)?;
+            let folder = frame.strip_prefix(&base).ok()?.parent()?;
+            if matches!(folder.to_str(), Some("running" | "awaiting" | "error")) {
+                return None;
+            }
+            let metadata = frame.metadata().ok()?;
+            (matches!(frame.file_name()?.to_str()?, "frame-01.png" | "frame-02.png" | "frame-03.png" | "frame-04.png")
+                && (1..=4 * 1024 * 1024).contains(&metadata.len()))
+                .then_some((family, id))
+        }).collect()
     }
 
     fn gallery_image(&self, path: &Path) -> Option<Value> {
@@ -234,7 +244,7 @@ impl AvatarImages {
 
     pub(super) fn resolve(&self, avatar: &str) -> (Option<String>, Option<Value>) {
         let avatar = avatar.trim();
-        if let Some(id) = resolve_gallery_id(avatar, &self.renamed) {
+        if let Some(id) = resolve_gallery_id(avatar, &self.catalog.renamed) {
             let image = self.root.as_deref()
                 .and_then(|root| gallery_avatar_still_path(root, &id))
                 .and_then(|path| self.gallery_image(&path));
@@ -313,11 +323,108 @@ fn imported_session_id(row: &Value) -> Option<String> {
     Some(format!("{backend}:{session}"))
 }
 
+// Keep in sync with DSH's session-appearance.js. Match custom selectors against
+// both the original identifier and the same normalized form on either side.
+const MODEL_ARTWORK: [(&str, &str); 11] = [
+    ("claude", "Claude娘"), ("gpt", "GPT娘"), ("deepseek", "DeepSeek娘"),
+    ("gemini", "Gemini娘"), ("glm", "GLM娘"), ("grok", "Grok娘"),
+    ("kimi", "Kimi娘"), ("minimax", "MiniMax娘"), ("qwen", "Qwen娘"),
+    ("hunyuan", "混元娘"), ("doubao", "豆包娘"),
+];
+
+fn strip_model_suffix(value: &str) -> Option<&str> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for (left, right) in [('[', ']'), ('(', ')')] {
+        if let Some(inner) = value.strip_suffix(right) {
+            let (base, tail) = inner.rsplit_once(left)?;
+            return (!tail.contains(right)).then_some(base);
+        }
+    }
+    if let Some((base, _)) = value.rsplit_once(':').filter(|(_, s)| digits(s)) {
+        return Some(base.rsplit_once("-v").filter(|(_, s)| digits(s)).map_or(base, |(v, _)| v));
+    }
+    if let Some((base, date)) = value.rsplit_once(['@', '-']) {
+        if date.len() == 8 && digits(date) {
+            return Some(base);
+        }
+    }
+    ["-thinking", "-preview", "-latest"].iter().find_map(|suffix| value.strip_suffix(suffix))
+}
+
+fn normalize_avatar_model(model: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "us.", "eu.", "ap.", "global.", "anthropic/", "anthropic.", "openai/",
+        "google/", "deepseek/", "azure/", "bedrock/", "vertex/", "tencent/",
+        "tclaude/", "tclaude-", "tcodex/", "tcodex-", "claude-code/",
+    ];
+    let lower = model.trim().to_lowercase();
+    let mut name = lower.as_str();
+    while let Some(rest) = PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)) {
+        name = rest.trim_start();
+    }
+    while let Some(rest) = strip_model_suffix(name) {
+        name = rest.trim_end();
+    }
+    name.split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '/' | '-'))
+        .filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+fn avatar_family_matches(family: &str, model: &str) -> bool {
+    if family == "all" {
+        return true;
+    }
+    let (base, variant) = family.split_once('-').unwrap_or((family, ""));
+    let first = model.split('-').next().unwrap_or_default();
+    let variants: &[&str] = match base {
+        "claude" => &["opus", "sonnet", "haiku"],
+        "gpt" => &["astra", "sol", "codex"],
+        "gemini" => &["neon", "hydrogen"],
+        "deepseek" => &["flash"],
+        "glm" | "grok" | "kimi" | "minimax" | "qwen" | "hunyuan" | "doubao" => &[],
+        _ => return false,
+    };
+    let matches = first == base
+        || first.strip_prefix(base).is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+        || (base != "deepseek" && variants.contains(&first))
+        || (base == "gpt" && matches!(first, "o1" | "o3" | "o4" | "chatgpt"))
+        || (base == "hunyuan" && first.strip_prefix("hy").is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit())));
+    matches && (family == base || variants.contains(&variant) && model.split('-').any(|s| s == variant))
+}
+
+fn avatar_custom_matches(entry: &Value, raw: &str, model: &str) -> bool {
+    let Some(value) = entry.as_str().or_else(|| entry["value"].as_str()) else {
+        return false;
+    };
+    let matches = |haystack: &str, needle: &str| {
+        !needle.is_empty() && match entry["mode"].as_str().unwrap_or("contains") {
+            "contains" => haystack.contains(needle),
+            "prefix" => haystack.starts_with(needle),
+            "exact" => haystack == needle,
+            _ => false,
+        }
+    };
+    matches(raw, &value.trim().to_lowercase()) || matches(model, &normalize_avatar_model(value))
+}
+
+fn canonical_agent(name: &str) -> &str {
+    match name {
+        "tclaude" => "claude",
+        "tcodex" => "codex",
+        "agy" => "antigravity",
+        _ => name,
+    }
+}
+
+fn avatar_rules_initialized(presentation: &Value) -> bool {
+    presentation["avatarRules"].is_array() || presentation["avatarRulesVersion"].as_u64().unwrap_or(0) != 0
+}
+
 fn resolve_session_avatar_from_index(
     dto: &Value,
     index: &Value,
     desktop_ids: &Value,
     session_keys: &[String],
+    seed: &[(&str, String)],
 ) -> Option<String> {
     let value = index.get("value").unwrap_or(index);
     let backend = dto.get("backend_key").and_then(Value::as_str).unwrap_or("");
@@ -344,43 +451,72 @@ fn resolve_session_avatar_from_index(
         false
     };
 
-    if let Some(tabs) = value.pointer("/gui/tabs").and_then(Value::as_array) {
-        for row in tabs {
-            if matches_row(row) {
-                if let Some(avatar) = row.get("avatar_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    return Some(avatar.to_string());
-                }
-            }
-        }
-    }
-    if let Some(native) = value.get("native_sessions").and_then(Value::as_array) {
-        for row in native {
-            if matches_row(row) {
-                if let Some(avatar) = row.get("avatar_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    return Some(avatar.to_string());
-                }
-            }
-        }
-    }
-    if let Some(pending) = value
-        .pointer("/presentation/sessionAvatars")
-        .and_then(Value::as_object)
+    let pending = value.pointer("/presentation/sessionAvatars").and_then(Value::as_object);
+    let mut saved_override = None;
+    let mut model = dto["model"].as_str().filter(|s| !s.trim().is_empty());
+    let mut profile = dto["agent_id"].as_str().filter(|s| !s.is_empty())
+        .or_else(|| dto["runtime_backend_key"].as_str()?.strip_prefix("dsh:"));
+    let mut agent_type = dto["agent_type"].as_str();
+    for row in [&value["gui"]["tabs"], &value["native_sessions"]].into_iter()
+        .filter_map(Value::as_array).flatten().filter(|row| matches_row(row))
     {
-        for key in session_keys {
-            if let Some(entry) = pending.get(key) {
-                return entry
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-            }
+        if let Some(avatar) = row["avatar_id"].as_str().filter(|s| !s.is_empty()) {
+            return Some(avatar.to_string());
+        }
+        // DSH keys a manual icon reset on a never-imported tab by its stable
+        // native alias, not by the runtime UUID.
+        saved_override = saved_override.or_else(|| {
+            let choices = pending.filter(|map| !map.is_empty())?;
+            let key = super::session_catalog::native_archive_id(
+                row["backend_key"].as_str()?, row["session_id"].as_str()?,
+            );
+            choices.get(&key)
+        });
+        model = model.or_else(|| row["model"].as_str().filter(|s| !s.trim().is_empty()));
+        profile = profile.or_else(|| row["agent_id"].as_str());
+        agent_type = agent_type.or_else(|| row["agent_type"].as_str());
+    }
+    if let Some(entry) = session_keys.iter().find_map(|key| pending?.get(key)).or(saved_override) {
+        return entry.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    }
+    let presentation = &value["presentation"];
+    if avatar_rules_initialized(presentation) {
+        let rules = presentation["avatarRules"].as_array()?;
+        let raw = model.unwrap_or_default().trim().to_lowercase();
+        let normalized = normalize_avatar_model(&raw);
+        let matches_agent = |name: &str| {
+            name == "all" || !name.is_empty() && (
+                [profile, agent_type, Some(backend)].into_iter().flatten()
+                    .any(|id| canonical_agent(id) == canonical_agent(name))
+                || profile.is_none() && !backend.is_empty() && (
+                    desktop_ids[name] == backend || name.strip_prefix("kode-") == Some(backend)
+                        || name.strip_prefix("builtin-") == Some(backend)))
+        };
+        let rule = rules.iter().find(|rule| {
+            rule["enabled"] == true
+                && rule["agents"].as_array().is_some_and(|agents| agents.iter().filter_map(Value::as_str).any(matches_agent))
+                && (rule["models"]["families"].as_array().is_some_and(|families| {
+                    families.iter().filter_map(Value::as_str).any(|f| avatar_family_matches(f, &normalized))
+                }) || rule["models"]["custom"].as_array().is_some_and(|custom| {
+                    custom.iter().any(|entry| avatar_custom_matches(entry, &raw, &normalized))
+                }))
+        })?;
+        // null explicitly selects the built-in icon and terminates matching.
+        return rule["avatarId"].as_str().filter(|s| valid_gallery_id(s)).map(str::to_owned);
+    }
+    if let Some(model) = model.filter(|_| !seed.is_empty()) {
+        let normalized = normalize_avatar_model(model);
+        if let Some((_, id)) = seed.iter().find(|(f, _)| avatar_family_matches(f, &normalized)) {
+            return Some(id.clone());
         }
     }
-    if backend.is_empty() {
+    if backend.is_empty() && profile.is_none() {
         return None;
     }
     let avatars = value.pointer("/presentation/agentAvatars")?.as_object()?;
     let avatar = |key: &str| avatars.get(key)?.as_str().filter(|s| !s.trim().is_empty());
-    avatar(backend)
+    profile.and_then(avatar)
+        .or_else(|| avatar(backend))
         .or_else(|| avatar(&format!("kode-{backend}")))
         .or_else(|| avatar(&format!("builtin-{backend}")))
         .or_else(|| {
@@ -561,6 +697,11 @@ pub(crate) fn project_session_identity(
         .map(|b| (b.id.as_str(), b))
         .collect();
     let avatars = AvatarImages::new(avatar_root);
+    let seed = if avatar_rules_initialized(&index_doc.get("value").unwrap_or(index_doc)["presentation"]) {
+        Vec::new()
+    } else {
+        avatars.model_seed()
+    };
     let alias_graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
     let main_owners = main_conversation_owners(snapshots, &roster, main_aliases, &alias_graph);
 
@@ -629,7 +770,7 @@ pub(crate) fn project_session_identity(
                     .filter(|a| valid_gallery_id(a))
                     .map(str::to_string)
             })
-            .or_else(|| resolve_session_avatar_from_index(dto, index_doc, desktop_ids, &session_keys));
+            .or_else(|| resolve_session_avatar_from_index(dto, index_doc, desktop_ids, &session_keys, &seed));
 
         let Some(raw_avatar) = raw_avatar else { continue };
         let (gallery_id, image) = avatars.resolve(&raw_avatar);
@@ -687,6 +828,40 @@ fn project_registered_titles(store: &super::Store, snapshots: &mut [Value]) {
     }
 }
 
+// DSH publishes `runtime_backend_key: dsh:<profile>` and normally a model.
+// Older cold snapshots may only have a session identity and a saved binding.
+fn fill_avatar_bindings(snapshots: &mut [Value], agents: &Value) {
+    let profiles: HashMap<_, _> = agents["profiles"].as_array().into_iter().flatten()
+        .filter_map(|p| Some((p["id"].as_str()?, p))).collect();
+    for snapshot in snapshots {
+        let dto = &mut snapshot["dto"];
+        if !dto.is_object() {
+            continue;
+        }
+        let published = dto["agent_id"].as_str()
+            .or_else(|| dto["runtime_backend_key"].as_str()?.strip_prefix("dsh:"));
+        let binding = ["runtime_session_id", "session_uuid"].iter()
+            .filter_map(|key| dto[*key].as_str())
+            .find_map(|id| agents["bindings"].get(id))
+            .filter(|b| published.is_none_or(|id| b["profile"]["id"] == id))
+            .unwrap_or(&Value::Null);
+        let profile = if binding["profile"].is_object() {
+            &binding["profile"]
+        } else {
+            published.and_then(|id| profiles.get(id).copied()).unwrap_or(&Value::Null)
+        };
+        if dto["agent_id"].is_null() && binding["profile"]["id"].is_string() {
+            dto["agent_id"] = binding["profile"]["id"].clone();
+        }
+        if dto["agent_type"].is_null() && profile["type"].is_string() {
+            dto["agent_type"] = profile["type"].clone();
+        }
+        if dto["model"].as_str().is_none_or(|s| s.trim().is_empty()) && binding["model"].is_string() {
+            dto["model"] = binding["model"].clone();
+        }
+    }
+}
+
 /// Run workspace + bot + gallery artwork projection against a live `Ctx`
 /// for both Cloud Sync snapshots and direct `/api/v1/sessions` / `/ws` callers.
 pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
@@ -711,13 +886,25 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
         let main_aliases = main_aliases_for(ctx, &bots, &index);
         // The registry also holds all bindings. Avoid loading it on the
         // directory hot path when there is no per-Agent artwork to resolve.
-        let agents = if index["value"]["presentation"]["agentAvatars"]
-            .as_object().is_some_and(|map| !map.is_empty())
-        {
+        let presentation = &index["value"]["presentation"];
+        let needs_profiles = if avatar_rules_initialized(presentation) {
+            presentation["avatarRules"].as_array().is_some_and(|rules| {
+                rules.iter().any(|rule| rule["enabled"] == true
+                    && rule["agents"].as_array().is_some_and(|ids| !ids.iter().any(|id| id == "all")))
+                || !rules.is_empty() && snapshots.iter().any(|s| s["dto"]["runtime"] == "dsh"
+                    && s["dto"]["model"].as_str().is_none_or(|model| model.trim().is_empty()))
+            })
+        } else {
+            presentation["agentAvatars"].as_object().is_some_and(|map| !map.is_empty())
+        };
+        let agents = if needs_profiles {
             store.document("agents").unwrap_or_default()
         } else {
             Value::Null
         };
+        if agents["value"].is_object() {
+            fill_avatar_bindings(snapshots, &agents["value"]);
+        }
         project_session_identity(
             snapshots,
             &bots,
@@ -810,6 +997,91 @@ mod tests {
     }
 
     #[test]
+    fn avatar_model_contract_matches_dsh_fixtures() {
+        let cases: Vec<[String; 3]> = serde_json::from_str(include_str!(
+            "../../../../integrations/dsh/test/avatar-model-cases.json"
+        )).unwrap();
+        for [input, normalized, family] in cases {
+            assert_eq!(normalize_avatar_model(&input), normalized, "{input}");
+            assert!(avatar_family_matches(&family, &normalized), "{input}");
+            for (base, _) in MODEL_ARTWORK {
+                assert_eq!(avatar_family_matches(base, &normalized), family.starts_with(base), "{input}");
+            }
+        }
+        let raw = "tcodex/gpt-6.3-astra-latest[fast]";
+        let normalized = normalize_avatar_model(raw);
+        for selector in [
+            json!("6-3"), json!({"mode":"prefix","value":"TCODEX/"}),
+            json!({"mode":"contains","value":"[FAST]"}),
+            json!({"mode":"exact","value":"OpenAI/GPT-6-3-Astra"}),
+        ] {
+            assert!(avatar_custom_matches(&selector, raw, &normalized), "{selector}");
+        }
+        assert!(!avatar_custom_matches(&json!({"mode":"exact","value":"GPT"}), raw, &normalized));
+        assert!(!avatar_family_matches("gpt-sol", "gpt-6-3-astra"));
+        assert!(!avatar_family_matches("deepseek-flash", "gemini-flash"));
+    }
+
+    #[test]
+    fn ordered_avatar_rules_respect_session_null_aliases_and_saved_model() {
+        let dto = json!({"backend_key":"agy","runtime_backend_key":"dsh:work","session_uuid":"s"});
+        let ids = json!({"team":"agy"});
+        let mut index = json!({
+            "gui":{"tabs":[{"backend_key":"agy","session_id":"s","model":"tclaude-claude-opus-4.6"}]},
+            "presentation":{"agentAvatars":{"agy":"gallery/legacy"},"avatarRules":[
+                {"enabled":false,"agents":["all"],"models":{"families":["all"]},"avatarId":"gallery/off"},
+                {"enabled":true,"agents":["work"],"models":{"custom":[{"mode":"exact","value":"Claude-Opus-4-6"}]},"avatarId":"gallery/work"},
+                {"enabled":true,"agents":["antigravity"],"models":{"families":["claude"]},"avatarId":null},
+                {"enabled":true,"agents":["all"],"models":{"families":["all"]},"avatarId":"gallery/default"}
+            ]}
+        });
+        let resolve = |index: &Value, dto: &Value| {
+            resolve_session_avatar_from_index(dto, index, &ids, &["s".into()], &[])
+        };
+        assert_eq!(resolve(&index, &dto).as_deref(), Some("gallery/work"));
+        assert_eq!(resolve(&index, &json!({"backend_key":"agy","session_uuid":"s"})), None);
+        assert_eq!(resolve(&index, &json!({})).as_deref(), Some("gallery/default"));
+        let alias = super::super::session_catalog::native_archive_id("agy", "s");
+        index["presentation"]["sessionAvatars"] = json!({(alias):null});
+        assert_eq!(resolve(&index, &dto), None);
+        index["presentation"]["sessionAvatars"] = json!({"s":null});
+        assert_eq!(resolve(&index, &dto), None);
+        index["gui"]["tabs"][0]["avatar_id"] = json!("gallery/manual");
+        assert_eq!(resolve(&index, &dto).as_deref(), Some("gallery/manual"));
+        for presentation in [json!({"avatarRules":[]}), json!({"avatarRulesVersion":1})] {
+            let mut migrated = json!({"presentation":presentation});
+            migrated["presentation"]["agentAvatars"] = json!({"agy":"gallery/legacy"});
+            assert_eq!(resolve(&migrated, &dto), None);
+        }
+    }
+
+    #[test]
+    fn projects_model_artwork_before_and_after_migration_without_overriding_partners() {
+        let dir = tempfile::tempdir().unwrap();
+        let idle = dir.path().join("gallery/desk/idle");
+        std::fs::create_dir_all(&idle).unwrap();
+        std::fs::write(idle.join("frame-01.png"), b"\x89PNG\r\n\x1a\nimage").unwrap();
+        std::fs::write(dir.path().join(".dsh-gallery.json"),
+            r#"{"renamed":{"gallery/GPT娘":"gallery/desk"}}"#).unwrap();
+        let agents = json!({"bindings":{"s":{"profile":{"id":"worker","type":"tclaude"},"model":"tcodex-gpt-6-astra"}}});
+        let mut batch = vec![json!({"dto":{"runtime":"dsh","runtime_session_id":"s","backend_key":"worker"}})];
+        fill_avatar_bindings(&mut batch, &agents);
+        let rules = json!({"value":{"presentation":{"avatarRules":[
+            {"enabled":true,"agents":["claude"],"models":{"families":["gpt-astra"]},"avatarId":"gallery/GPT娘"}
+        ]}}});
+        for index in [json!({"value":{}}), rules.clone()] {
+            let mut snapshots = batch.clone();
+            project_session_identity(&mut snapshots, &Value::Null, &index, &Value::Null, Some(dir.path()), &HashMap::new());
+            assert_eq!(snapshots[0]["dto"]["avatar_id"], "gallery/desk");
+            assert!(snapshots[0]["dto"]["avatar_image"]["id"].is_string());
+        }
+        let bots = json!({"value":{"bots":[{"id":"bot","name":"Bot","backend_key":"worker","avatar":"gallery/partner"}],"adopted":{"s":"bot"}}});
+        batch[0]["dto"]["avatar_id"] = json!("gallery/manual");
+        project_session_identity(&mut batch, &bots, &rules, &Value::Null, Some(dir.path()), &HashMap::new());
+        assert_eq!(batch[0]["dto"]["avatar_id"], "gallery/partner");
+    }
+
+    #[test]
     fn codebuddy_avatar_prefers_session_then_backend_and_profile_aliases() {
         let dto = json!({"backend_key":"codebuddy"});
         let ids = json!({"team-buddy":"codebuddy","other":"codex"});
@@ -817,7 +1089,7 @@ mod tests {
             "codebuddy":"gallery/native", "kode-codebuddy":"gallery/kode",
             "builtin-codebuddy":"gallery/builtin", "team-buddy":"gallery/team","other":"gallery/other"
         }}});
-        let resolve = |index: &Value| resolve_session_avatar_from_index(&dto, index, &ids, &["s".into()]);
+        let resolve = |index: &Value| resolve_session_avatar_from_index(&dto, index, &ids, &["s".into()], &[]);
         for (key, expected) in [
             ("codebuddy", "gallery/native"), ("kode-codebuddy", "gallery/kode"),
             ("builtin-codebuddy", "gallery/builtin"), ("team-buddy", "gallery/team"),

@@ -7,15 +7,9 @@
   // Rendered as separate pills above the composer so child sessions and CLI
   // subagents never conflate concepts or counts.
   const subagentStatusLabels = { working: '运行中', waiting: '等待中', completed: '已完成', failed: '失败' }
-  const sessionKindLabels = { helper: '子会话', subtask: '子会话 · 任务', watch: '子会话 · 关注' }
   const nativeStandardStatus = { running: 'working', unknown: 'working', awaiting: 'waiting', idle: 'waiting', completed: 'completed', failed: 'failed', cancelled: 'failed', disconnected: 'failed' }
   const isActiveEntry = entry => entry.status === 'working' || entry.status === 'waiting'
   const emptyLiveSessions = { byId: {} }, noopLiveSubscribe = () => () => {}
-
-  function entryKindLabel(entry) {
-    if (entry.type === 'session') return sessionKindLabels[entry.kind] ?? '子会话'
-    return entry.kind && entry.kind !== 'agent' ? `Subagent · ${entry.kind}` : 'Subagent'
-  }
 
   /** `kodeNativeSubagents` projection children in the standard record shape. */
   function standardNativeSubagents(children) {
@@ -93,19 +87,53 @@
     if (typeof panelAvatarState === 'function') return panelAvatarState(entry.status, { unread: entry.unread })
     return { working: 'running', waiting: 'awaiting', failed: 'failed', completed: 'done' }[entry.status] ?? 'idle'
   }
-  function subagentRowLeading(entry, { directorySessions, rosterAgents }) {
+  function subagentRowAgentLabel(entry, { directoryRow, rosterAgents, agentInfo }) {
+    const rosterAgent = (entry.agent_id && rosterAgents?.find(item => item?.profile_id === entry.agent_id))
+      || (entry.agent && rosterAgents?.find(item => item?.backend_key === entry.agent || item?.name === entry.agent))
+    const rawName = String(entry.agent || directoryRow?.agent?.name || rosterAgent?.name || '').trim()
+    const resolvedType = agentInfo?.type || entry.agent_type || directoryRow?.agent?.type || rosterAgent?.type || ''
+    if (rawName) {
+      if (resolvedType && rawName.toLowerCase() === String(resolvedType).toLowerCase() && agentInfo?.name && agentInfo.name !== 'Agent') {
+        return agentInfo.name
+      }
+      return rawName
+    }
+    if (agentInfo?.type && agentInfo?.name && agentInfo.name !== 'Agent') return agentInfo.name
+    return String(resolvedType || '').trim()
+  }
+  function subagentRowLeading(entry, { directorySessions, rosterAgents, rosterBots, avatarRules, avatars }) {
     const directoryRow = entry.childSessionId != null
       ? directorySessions?.find(item => String(item.id) === String(entry.childSessionId))
       : undefined
     const agentInfo = typeof panelAgentProfile === 'function'
       ? panelAgentProfile(entry, { directoryRow, agents: rosterAgents })
       : { type: entry.agent_type ?? null, name: entry.agent ?? 'Agent', profile: entry.agent_type ? { type: entry.agent_type } : { type: 'custom' } }
-    const hasAgentIdentity = Boolean(agentInfo.type || agentInfo.profile?.monogram || directoryRow?.agent?.avatar?.id)
+    const agentLabel = subagentRowAgentLabel(entry, { directoryRow, rosterAgents, agentInfo })
+    const ownerBot = entry.childSessionId != null && rosterBots && typeof botOfSession === 'function'
+      ? botOfSession({ bots: rosterBots }, entry.childSessionId)
+      : undefined
+    const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(entry.childSessionId) && ownerBot.avatar
+      ? { id: ownerBot.avatar }
+      : null
+    const explicitAvatar = partnerMainAvatar ?? (directoryRow?.agent?.avatar?.id ? directoryRow.agent.avatar : null)
+    const resolvedProfile = typeof resolveProfileWithAvatarRules === 'function'
+      ? resolveProfileWithAvatarRules({
+        profile: agentInfo.profile,
+        agentId: entry.agent_id || directoryRow?.agent?.id || entry.agent || agentInfo.type,
+        agentType: agentInfo.type || entry.agent_type || directoryRow?.agent?.type,
+        model: entry.model || directoryRow?.model,
+        rules: avatarRules,
+        avatars,
+        explicitAvatar,
+      })
+      : (explicitAvatar ? { ...agentInfo.profile, avatar: explicitAvatar } : agentInfo.profile)
+    const hasAgentIdentity = Boolean(agentInfo.type || agentInfo.profile?.monogram || resolvedProfile?.avatar?.id)
     if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar === 'function') {
       return {
         isAvatar: true,
+        agentLabel,
         node: h(AgentAvatar, {
-          profile: agentInfo.profile,
+          profile: resolvedProfile,
           size: 32,
           status: subagentRowAvatarState(entry),
         }),
@@ -113,8 +141,15 @@
     }
     return {
       isAvatar: false,
+      agentLabel,
       node: h(IconUsersOutlineRegular, { size: 16 }),
     }
+  }
+  function subagentMetaTag(label, className, tone, title) {
+    const props = { className: `kode-settings-tag ${className}` }
+    if (title) props.title = title
+    if (typeof SettingsTag === 'function') return h(SettingsTag, { tone, ...props }, label)
+    return h('span', { ...props, 'data-tone': tone }, label)
   }
   /** Single pill and panel that clearly distinguishes child sessions (`子会话`) from CLI subagents (`Subagent`). */
   function SubagentsPill({ entries, onOpenSession }) {
@@ -123,8 +158,11 @@
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const isRemoteHost = Boolean(typeof devicesSnapshot === 'object' && devicesSnapshot?.activeDeviceId)
     const host = directory?.current ?? 'local'
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host, !isRemoteHost) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(!isRemoteHost && Boolean(avatarRules?.rules?.length)) : null
     const directorySessions = isRemoteHost ? [] : (directory?.hosts?.find(item => item.id === host)?.sessions ?? [])
     const rosterAgents = isRemoteHost ? undefined : roster?.agents
+    const rosterBots = isRemoteHost ? undefined : roster?.bots
     const sessionEntries = entries.filter(entry => entry.type === 'session')
     const cliSubagentEntries = entries.filter(entry => entry.type === 'subagent')
     const runningSessions = sessionEntries.filter(isActiveEntry).length
@@ -157,17 +195,22 @@
         ...groups.map(([title, rows]) => h('section', { key: title, className: 'kode-subagents-group' },
           h('h4', null, title),
           ...rows.map(entry => {
-            const leading = subagentRowLeading(entry, { directorySessions, rosterAgents })
+            const leading = subagentRowLeading(entry, {
+              directorySessions,
+              rosterAgents,
+              rosterBots,
+              avatarRules: isRemoteHost ? undefined : avatarRules?.rules,
+              avatars: avatarLibrary?.avatars,
+            })
+            const agentLabel = leading.agentLabel
             const modelLabel = entry.model ? (typeof shortModelLabel === 'function' ? shortModelLabel(entry.model) : entry.model) : ''
             return h('button', { key: entry.key, type: 'button', role: 'listitem', className: 'kode-subagents-row', 'data-status': entry.status, onClick: () => choose(entry) },
               h('span', { className: 'kode-subagents-icon', 'data-avatar': leading.isAvatar ? '' : undefined, 'aria-hidden': true }, leading.node),
               h('span', { className: 'kode-subagents-text' },
                 h('strong', { title: entry.title }, entry.title),
-                h('span', { className: 'kode-subagents-meta' },
-                  h('small', null, `${kodeT(entryKindLabel(entry))} · ${kodeT(subagentStatusLabels[entry.status])}`),
-                  modelLabel && (typeof SettingsTag === 'function'
-                    ? h(SettingsTag, { tone: 'version', className: 'kode-settings-tag kode-subagents-model', title: entry.model }, modelLabel)
-                    : h('span', { className: 'kode-settings-tag kode-subagents-model', 'data-tone': 'version', title: entry.model }, modelLabel)))),
+                (agentLabel || modelLabel) && h('span', { className: 'kode-subagents-meta' },
+                  agentLabel && subagentMetaTag(agentLabel, 'kode-subagents-agent', 'kind'),
+                  modelLabel && subagentMetaTag(modelLabel, 'kode-subagents-model', 'version', entry.model))),
               h('span', { className: 'kode-subagents-time' }, entryElapsed(entry, now)),
               isActiveEntry(entry) ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-subagents-spinner', 'aria-hidden': true })
                 : entry.status === 'failed' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }),
@@ -272,10 +315,10 @@
         child_kind: link.kind,
         status,
         unread: Boolean(statusState?.completionUnread),
-        agent: link.agent ?? rowAgent ?? directoryRow?.agent?.name ?? botRow?.agent ?? botOwner?.backend_key ?? undefined,
-        agent_id: link.agent_id ?? rowAgentId ?? directoryRow?.agent?.id ?? botRow?.agent_id ?? botOwner?.agent_id ?? undefined,
-        agent_type: link.agent_type ?? rowAgentType ?? directoryRow?.agent?.type ?? botRow?.agent_type ?? botOwner?.agent_type ?? undefined,
-        model: link.model ?? rowModel ?? botRow?.model ?? undefined,
+        agent: link.agent || rowAgent || directoryRow?.agent?.name || botRow?.agent || botOwner?.backend_key || undefined,
+        agent_id: link.agent_id || rowAgentId || directoryRow?.agent?.id || botRow?.agent_id || botOwner?.agent_id || undefined,
+        agent_type: link.agent_type || rowAgentType || directoryRow?.agent?.type || botRow?.agent_type || botOwner?.agent_type || undefined,
+        model: link.model || rowModel || directoryRow?.model || botRow?.model || undefined,
         // `created`/`updatedAt` are link and directory times, not activity.
         started_at: link.started_at,
         updated_at: link.updated_at ?? row?.updatedAt ?? botRow?.updated_at,
