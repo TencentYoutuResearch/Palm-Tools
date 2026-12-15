@@ -1333,7 +1333,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
 async fn workspace_access_waits_for_human_review() {
     let s = server().await;
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = kode_core::pty::simplify_windows_path(&directory.path().canonicalize().unwrap());
     crate::messaging::workspaces::local(&s.hub, crate::messaging::workspaces::Command::Create {
         path: path.clone(), title: Some("Review project".into()),
     }).unwrap();
@@ -1388,7 +1388,7 @@ async fn approved_workspace_clone_registers_and_associates_idempotently() {
     let home = dirs::home_dir().unwrap();
     let home_request = propose(json!({"action":"add","workspaces":["~/"],"register_workspace":false}))
         .unwrap_or_else(|error| panic!("{}", error.1));
-    assert_eq!(home_request["task"]["payload"]["workspace_access"]["requested"][0], json!(home.canonicalize().unwrap()));
+    assert_eq!(home_request["task"]["payload"]["workspace_access"]["requested"][0], json!(kode_core::pty::simplify_windows_path(&home.canonicalize().unwrap())));
     let mut registered_id = None;
     for _ in 0..2 {
         let request = propose(args.clone()).unwrap_or_else(|error| panic!("{}", error.1));
@@ -1396,7 +1396,7 @@ async fn approved_workspace_clone_registers_and_associates_idempotently() {
         assert!(status.is_success(), "{approved}");
         assert_eq!(approved["task"]["status"], "done");
         assert!(target.join(".git").is_dir());
-        let path = target.canonicalize().unwrap().to_string_lossy().into_owned();
+        let path = kode_core::pty::simplify_windows_path(&target.canonicalize().unwrap());
         assert_eq!(read().workspaces, vec![path.clone()]);
         let list = crate::messaging::workspaces::local(&s.hub, crate::messaging::workspaces::Command::List).unwrap();
         let matches: Vec<_> = list["workspaces"].as_array().unwrap().iter().filter(|row| row["path"] == path).collect();
