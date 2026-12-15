@@ -1721,3 +1721,283 @@ test('Worktree sidebar trailing and main page bind class-based workspace/session
   assert.match(visibleText(mainRendered), /beta/)
   void selectedPanels
 })
+
+test('Worktree sidebar Variant A uses aligned tree without folder icons, neutral top badge with warning dot, and hides internal bare stores from sidebar only', async () => {
+  const clientSource = await readAgentClientSource()
+
+  // Style regressions for Variant A (restrained aligned tree)
+  assert.match(clientSource, /\.kode-worktrees-trailing\{[^}]*display:inline-flex;align-items:center;gap:6px;flex:none;white-space:nowrap/)
+  assert.doesNotMatch(clientSource, /\.kode-wt-nav-badge\.is-attention\{/, 'top Worktree count pill must never be tinted orange')
+  assert.match(clientSource, /\.kode-worktrees-nest-body\{[^}]*border-left:1px solid var\(--dsw-alias-border-l3\)/)
+  assert.match(clientSource, /\.kode-wt-nest-project\{display:grid;grid-template-columns:14px minmax\(0,1fr\) 26px 10px;/)
+  assert.match(clientSource, /\.kode-wt-nest-caret\{display:inline-grid;/)
+  assert.match(clientSource, /\.kode-wt-nest-project\[aria-expanded=false\] \.kode-wt-nest-caret\{transform:rotate\(-90deg\)\}/)
+  assert.doesNotMatch(clientSource, /\.kode-wt-nest-folder\{/, 'sidebar project rows must not render folder icons')
+  assert.match(clientSource, /\.kode-wt-nest-count\{[^}]*text-align:right;[^}]*font-variant-numeric:tabular-nums/)
+  assert.match(clientSource, /\.kode-wt-nest-dot-slot\{display:grid;place-items:center;width:10px;height:10px\}/)
+  assert.match(clientSource, /\.kode-wt-nest-children\{[^}]*border-left:1px solid var\(--dsw-alias-border-l3\)/)
+  assert.match(clientSource, /\.kode-wt-nest-footer\{[^}]*border-top:1px solid var\(--dsw-alias-border-l3\)/)
+  assert.match(clientSource, /\.kode-wt-nest-footer-link\{[^}]*color:var\(--dsw-alias-label-secondary\)/)
+
+  const states = new Map()
+  const effects = []
+  let activeKey = 'root'
+  let hookIdx = 0
+  const slot = () => `${activeKey}:${hookIdx++}`
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) })
+  const react = {
+    createElement: h,
+    useState(init) {
+      const k = slot()
+      if (!states.has(k)) states.set(k, typeof init === 'function' ? init() : init)
+      return [states.get(k), next => { states.set(k, typeof next === 'function' ? next(states.get(k)) : next) }]
+    },
+    useRef(init) { const k = slot(); if (!states.has(k)) states.set(k, { current: init }); return states.get(k) },
+    useMemo(fn, deps) {
+      const k = slot()
+      const prev = states.get(k)
+      if (!prev || !deps || deps.some((v, i) => !Object.is(v, prev.deps?.[i]))) {
+        const value = fn()
+        states.set(k, { deps, value })
+        return value
+      }
+      return prev.value
+    },
+    useCallback: fn => fn,
+    useEffect(fn, deps) {
+      const k = slot()
+      const prev = states.get(k)
+      if (!prev || !deps || deps.some((v, i) => !Object.is(v, prev.deps?.[i]))) {
+        effects.push(() => { prev?.cleanup?.(); states.set(k, { deps, cleanup: fn() }) })
+      }
+    },
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const expand = (node, path = 'root') => {
+    if (Array.isArray(node)) return node.map((c, i) => expand(c, `${path}.${i}`))
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const prevKey = activeKey, prevIdx = hookIdx
+      activeKey = `${path}:${node.type.name || 'fn'}`
+      hookIdx = 0
+      const rendered = node.type({ ...node.props, children: node.children })
+      activeKey = prevKey
+      hookIdx = prevIdx
+      return expand(rendered, `${path}>`)
+    }
+    return { ...node, children: (node.children ?? []).map((c, i) => expand(c, `${path}.${i}`)) }
+  }
+  const collectNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const c of node) collectNodes(c, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) collectNodes(c, pred, out)
+    return out
+  }
+  const visibleText = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(visibleText).join(' ')
+    if (!node || typeof node !== 'object') return ''
+    return (node.children ?? []).map(visibleText).join(' ')
+  }
+
+  const wsList = {
+    subscribe: () => () => {},
+    getSnapshot: () => ({
+      items: [
+        { workspaceId: 'ws-a', title: 'kode', path: '/repos/kode' },
+        { workspaceId: 'ws-b', title: 'palm-device', path: '/repos/palm-device' },
+        { workspaceId: 'ws-c', title: 'clean-repo', path: '/repos/clean-repo' },
+      ],
+    }),
+  }
+  const sessList = { subscribe: () => () => {}, getSnapshot: () => ({ byId: { 'sess-run': { id: 'sess-run', title: 'Run' } } }) }
+  const ledgerPayload = {
+    effective_root_dir: '/wt',
+    settings: {},
+    repositories: [
+      {
+        common_dir: '/repos/kode/.git',
+        primary_path: '/repos/kode',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/kode', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 2, cleanable: 1, prunable: 0 },
+        worktrees: [
+          { path: '/repos/kode', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/kode-run', is_primary: false, branch: 'feat/run', base_branch: 'main', lifecycle: 'running', session_online: true, owner_session_id: 'sess-run' },
+          { path: '/wt/kode-clean', is_primary: false, branch: 'feat/old', base_branch: 'main', lifecycle: 'synced', primary_synced: true, cleanable: true },
+        ],
+      },
+      {
+        common_dir: '/repos/palm-device/.git',
+        primary_path: '/repos/palm-device',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/palm-device', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 1, prunable: 0 },
+        worktrees: [
+          { path: '/repos/palm-device', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/palm-clean', is_primary: false, branch: 'fix/ota', base_branch: 'main', lifecycle: 'synced', primary_synced: true, cleanable: true },
+        ],
+      },
+      {
+        common_dir: '/repos/clean-repo/.git',
+        primary_path: '/repos/clean-repo',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/clean-repo', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/repos/clean-repo', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/clean-idle', is_primary: false, branch: 'chore/idle', base_branch: 'main', lifecycle: 'active', ahead_of_base: 1, cleanable: false },
+        ],
+      },
+      {
+        common_dir: '/repos/drifted-only/.git',
+        primary_path: '/repos/drifted-only',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/drifted-only', branch: 'hotfix/x', branch_drifted: true, unsynced_merged_count: 0 },
+        counts: { total: 0, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/repos/drifted-only', is_primary: true, branch: 'hotfix/x', lifecycle: 'clean' },
+        ],
+      },
+      {
+        // Internal bare git store with no workspace: must be hidden from sidebar tree, kept in management page
+        common_dir: '/Users/dev/.local/share/kode/git-store.git',
+        primary_path: '/Users/dev/.local/share/kode/git-store.git',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/Users/dev/.local/share/kode/git-store.git', branch: null, branch_drifted: true, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/Users/dev/.local/share/kode/git-store.git', is_primary: true, branch: null, lifecycle: 'clean' },
+          { path: '/Users/dev/.local/share/kode/internal-wt', is_primary: false, branch: 'internal/sync', base_branch: 'main', lifecycle: 'active' },
+        ],
+      },
+    ],
+  }
+  const hostsPayload = { current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [], sessions: [] }] }
+  const mockDoc = {
+    hidden: false,
+    visibilityState: 'visible',
+    documentElement: { classList: { toggle() {}, remove() {} } },
+    head: { append() {} },
+    body: { append() {} },
+    createElement: tag => ({ tag, className: '', setAttribute() {}, remove() {}, style: {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const fakeEntry = { ownerDocument: mockDoc, after() {} }
+  const fakeRow = { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {} }
+
+  let mod
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: mockDoc,
+    CustomEvent: class CustomEvent { constructor(t) { this.type = t } },
+    globalThis: { requestAnimationFrame: fn => fn() },
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => '0', setItem() {}, removeItem() {} },
+    fetch: async url => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      if (target.startsWith('/api/kode/project-hosts')) return { ok: true, status: 200, text: async () => JSON.stringify(hostsPayload), json: async () => hostsPayload }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+    URL, URLSearchParams, AbortController, AbortSignal,
+    setTimeout: () => ({ unref() {} }), clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
+  })
+
+  const slotsMap = new Map()
+  const slotsApi = {
+    inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
+    register: (options, component) => {
+      const list = slotsMap.get(options.name) ?? []
+      list.push({ options, component })
+      slotsMap.set(options.name, list)
+      return () => {}
+    },
+    entries: name => slotsMap.get(name) ?? [],
+    subscribe: () => () => {},
+  }
+  const getSvc = key => key === 'workspaces' ? { list: wsList } : undefined
+  mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) })).apply({
+    slots: slotsApi,
+    sessions: { list: sessList },
+    provide() {},
+    effect() {},
+    get: getSvc,
+    inject: (deps, fn) => {
+      if (deps.includes('layout')) {
+        fn({ slots: slotsApi, sessions: { list: sessList }, layout: { selectPanel() {} }, get: getSvc, effect() {} })
+      }
+    },
+  })
+
+  const flush = async () => {
+    while (effects.length) {
+      for (const fn of effects.splice(0)) fn()
+      await new Promise(r => setImmediate(r))
+    }
+    await new Promise(r => setImmediate(r))
+  }
+
+  const trailingComp = slotsMap.get('sidebar.panellist.trailing').find(e => e.options.id === 'kode-worktrees').component
+  const mainPageComp = slotsMap.get('main').find(e => e.options.key === 'kode-worktrees').component
+
+  let tree = expand(h(trailingComp, { wide: true, active: false }))
+  const anchorSpan = collectNodes(tree, n => n.type === 'span' && n.props?.className === 'kode-worktrees-trailing')[0]
+  anchorSpan.props.ref.current = { closest: sel => sel.includes('panelEntry') ? fakeEntry : fakeRow }
+  await flush()
+  tree = expand(h(trailingComp, { wide: true, active: false }))
+
+  // 1. Top row: warning dot sits left of a neutral badge whose count excludes git-store.git (2 + 1 + 1 = 4, not 5)
+  const trailingRoot = collectNodes(tree, n => n.type === 'span' && n.props?.className === 'kode-worktrees-trailing')[0]
+  const topDot = trailingRoot.children[0]
+  const topBadge = trailingRoot.children[1]
+  assert.equal(topDot?.props?.className, 'kode-wt-dot')
+  assert.equal(topDot?.props?.['data-tone'], 'warning')
+  assert.match(topDot?.props?.title ?? '', /4 个 Worktree，其中 3 项待同步或可清理/)
+  assert.equal(topBadge?.props?.className, 'kode-wt-nav-badge', 'top badge stays neutral without is-attention')
+  assert.equal(visibleText(topBadge).trim(), '4')
+
+  // 2. Sidebar tree hides git-store.git and renders aligned rows without folder icons
+  const nestRegion = collectNodes(tree, n => n.props?.className === 'kode-worktrees-nest-body')[0]
+  assert.ok(nestRegion)
+  assert.doesNotMatch(visibleText(nestRegion), /git-store\.git/, 'internal bare store is filtered from sidebar tree')
+  const projectBtns = collectNodes(nestRegion, n => n.type === 'button' && n.props?.className === 'kode-wt-nest-project')
+  assert.equal(projectBtns.length, 3)
+
+  for (const btn of projectBtns) {
+    assert.equal(collectNodes(btn, n => n.type === 'IconFolderCloseRegular' || n.type === 'IconFolderOpenRegular').length, 0, 'no folder icon in project row')
+    assert.equal(btn.children[0]?.props?.className, 'kode-wt-nest-caret')
+    assert.equal(btn.children[1]?.props?.className, 'kode-wt-nest-title')
+    assert.equal(btn.children[2]?.props?.className, 'kode-wt-nest-count')
+    assert.equal(btn.children[3]?.props?.className, 'kode-wt-nest-dot-slot')
+  }
+
+  // 3. Status dot priority & fixed empty slot
+  const kodeRow = projectBtns.find(btn => visibleText(btn.children[1]).trim() === 'kode')
+  const palmRow = projectBtns.find(btn => visibleText(btn.children[1]).trim() === 'palm-device')
+  const cleanRow = projectBtns.find(btn => visibleText(btn.children[1]).trim() === 'clean-repo')
+  assert.equal(kodeRow.children[3].children[0]?.props?.['data-tone'], 'running', 'running session takes green dot priority over cleanable warning')
+  assert.equal(kodeRow.children[3].children[0]?.props?.title, '有运行中会话')
+  assert.equal(palmRow.children[3].children[0]?.props?.['data-tone'], 'warning', 'attention-only repo shows warning dot in fixed right slot')
+  assert.equal(cleanRow.children[3].children.length, 0, 'clean repo preserves empty dot slot to keep count column aligned')
+
+  // 4. Footer shows concise summary and restrained 处理 › action
+  const footer = collectNodes(nestRegion, n => n.type === 'button' && n.props?.className === 'kode-wt-nest-footer')[0]
+  assert.ok(footer)
+  assert.equal(visibleText(footer.children[0]).trim(), '2 项可清理 · 1 个主目录偏离')
+  assert.equal(visibleText(footer.children[1]).trim(), '处理 ›')
+
+  // 5. Management page still exposes git-store.git (total 5) so users can inspect/clean it
+  expand(h(mainPageComp, {}))
+  await flush()
+  const mainRendered = expand(h(mainPageComp, {}))
+  assert.match(visibleText(mainRendered), /全部 \(5\)/)
+  assert.match(visibleText(mainRendered), /git-store\.git/)
+})

@@ -17792,6 +17792,33 @@
       "de": "Wähle je nach Vorliebe die geführte Einrichtung im Chat oder das Schnellformular.",
       "ru": "Выберите пошаговый диалог или быструю форму в зависимости от того, как удобнее.",
       "pt": "Escolha entre criação guiada por conversa ou formulário rápido como preferir."
+    },
+    "处理 ›": {
+      "en": "Handle ›",
+      "ja": "対応 ›",
+      "es": "Gestionar ›",
+      "fr": "Traiter ›",
+      "de": "Bearbeiten ›",
+      "ru": "Обработать ›",
+      "pt": "Tratar ›"
+    },
+    "存在待处理的 Worktree": {
+      "en": "Has Worktrees needing attention",
+      "ja": "対応が必要な Worktree があります",
+      "es": "Hay Worktrees que requieren atención",
+      "fr": "Des Worktrees nécessitent votre attention",
+      "de": "Es gibt Worktrees, die Aufmerksamkeit erfordern",
+      "ru": "Есть Worktree, требующие внимания",
+      "pt": "Há Worktrees que precisam de atenção"
+    },
+    "有运行中会话": {
+      "en": "Has running session",
+      "ja": "実行中のセッションがあります",
+      "es": "Hay una sesión en ejecución",
+      "fr": "Une session est en cours",
+      "de": "Aktive Session läuft",
+      "ru": "Есть активная сессия",
+      "pt": "Há uma sessão em execução"
     }
   }
 }

@@ -210,6 +210,7 @@
         const key = describeWorktreeOverview(wt).key
         return key === 'running' || key === 'ahead' || key === 'dirty' || key === 'unsynced' || Boolean(wt.session_online)
       }).length
+      const hasRunning = nonPrimary.some(wt => Boolean(wt.session_online || wt.lifecycle === 'running'))
       const hasAttention = drifted
         || unsyncedCount > 0
         || cleanableCount > 0
@@ -223,9 +224,28 @@
         unsyncedCount,
         cleanableCount,
         activeCount,
+        hasRunning,
         hasAttention,
       }
     })
+  }
+  // Hide internal bare git stores (e.g. ~/.local/share/kode/git-store.git) that
+  // have no registered workspace from the sidebar tree while keeping them visible
+  // in the management page for inspection and cleanup.
+  function isInternalBareStoreModel(item) {
+    if (!item || item.workspace) return false
+    const primaryPath = normWorktreePath(item.repo?.primary_path || item.repo?.primary?.path)
+    if (!primaryPath) return false
+    const commonDir = normWorktreePath(item.repo?.common_dir)
+    return /\.git$/i.test(primaryPath) || Boolean(commonDir && commonDir === primaryPath)
+  }
+  function describeRepoNestDot(item) {
+    if (item.hasRunning) return { tone: 'running', title: '有运行中会话' }
+    if (item.drifted) return { tone: 'warning', title: '主目录偏离默认分支' }
+    if (item.unsyncedCount > 0) return { tone: 'warning', title: '有已合入分支待同步回主目录' }
+    if (item.cleanableCount > 0) return { tone: 'warning', title: kodeT('{n} 项可清理', { n: item.cleanableCount }) }
+    if (item.hasAttention) return { tone: 'warning', title: '存在待处理的 Worktree' }
+    return null
   }
   const EMPTY_WORKSPACES_SNAPSHOT = Object.freeze({ items: Object.freeze([]) })
   const EMPTY_SESSIONS_SNAPSHOT = Object.freeze({ byId: Object.freeze({}) })
@@ -262,9 +282,10 @@
       return h('div', { className: 'kode-worktrees-nest-body' },
         h('div', { className: 'kode-wt-nest-empty' }, '正在读取 Worktree…'))
     }
-    const withWorktrees = models.filter(item => item.nonPrimary.length > 0)
-    const driftedOnlyCount = models.filter(item => item.nonPrimary.length === 0 && (item.drifted || item.unsyncedCount > 0)).length
-    const totalCleanable = models.reduce((sum, item) => sum + item.cleanableCount, 0)
+    const visibleModels = models.filter(item => !isInternalBareStoreModel(item))
+    const withWorktrees = visibleModels.filter(item => item.nonPrimary.length > 0)
+    const driftedOnlyCount = visibleModels.filter(item => item.nonPrimary.length === 0 && (item.drifted || item.unsyncedCount > 0)).length
+    const totalCleanable = visibleModels.reduce((sum, item) => sum + item.cleanableCount, 0)
     const defaultRepoExpanded = item => withWorktrees.length === 1 && item.nonPrimary.length <= 3
     const isRepoExpanded = item => {
       if (expandedRepos.has(item.repo.primary_path)) return expandedRepos.get(item.repo.primary_path)
@@ -291,7 +312,7 @@
         const open = isRepoExpanded(item)
         const previewRows = item.nonPrimary.slice(0, 6)
         const hiddenCount = item.nonPrimary.length - previewRows.length
-        const FolderIcon = open && typeof IconFolderOpenRegular !== 'undefined' ? IconFolderOpenRegular : IconFolderCloseRegular
+        const statusDot = describeRepoNestDot(item)
         return h('div', { key: item.repo.primary_path, className: 'kode-wt-nest-group' },
           h('div', { className: 'kode-wt-nest-project-wrap' },
             h('button', {
@@ -301,16 +322,15 @@
               title: shortenWorktreePath(item.repo.primary_path),
               onClick: event => { event.stopPropagation(); toggleRepo(item.repo.primary_path) },
             },
-              h('span', { className: 'kode-wt-nest-lead', 'aria-hidden': true },
-                h('span', { className: 'kode-wt-nest-folder' }, h(FolderIcon, { size: 15 })),
-                h('span', { className: 'kode-wt-nest-caret' }, h(IconChevronDownOutlineRegular, { size: 13 }))),
+              h('span', { className: 'kode-wt-nest-caret', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 12 })),
               h('span', { className: 'kode-wt-nest-title' }, item.title),
-              (item.drifted || item.unsyncedCount > 0) && h('span', {
-                className: 'kode-wt-dot',
-                'data-tone': 'warning',
-                title: item.drifted ? '主目录偏离默认分支' : '有已合入分支待同步回主目录',
-              }),
-              h('span', { className: 'kode-wt-nest-count' }, String(item.nonPrimary.length)))),
+              h('span', { className: 'kode-wt-nest-count' }, String(item.nonPrimary.length)),
+              h('span', { className: 'kode-wt-nest-dot-slot', 'aria-hidden': statusDot ? undefined : true },
+                statusDot && h('span', {
+                  className: 'kode-wt-dot',
+                  'data-tone': statusDot.tone,
+                  title: statusDot.title,
+                })))),
           open && h('ul', { className: 'kode-wt-nest-children', role: 'list' },
             ...previewRows.map(wt => {
               const branch = worktreeBranchLabel(wt)
@@ -352,7 +372,7 @@
                 driftedOnlyCount > 0 ? kodeT('{n} 个主目录偏离', { n: driftedOnlyCount }) : '',
               ].filter(Boolean).join(' · ')
             : '管理全部 Worktree'),
-        h('span', { className: 'kode-wt-nest-footer-link' }, (totalCleanable > 0 || driftedOnlyCount > 0) ? '去处理' : '打开')))
+        h('span', { className: 'kode-wt-nest-footer-link' }, (totalCleanable > 0 || driftedOnlyCount > 0) ? '处理 ›' : '打开')))
   }
   function WorktreesNavTrailing({ wide = true, active = false, openSession } = {}) {
     const collapsed = useWorktreesCollapsed()
@@ -364,8 +384,9 @@
     const workspaces = useCatalogWorkspacesForHost(host, hostsData)
     const sessionsById = useSessionCatalogById()
     const models = useMemo(() => resolveRepositoryModels(ledger, workspaces), [ledger, workspaces])
-    const totalWorktrees = models.reduce((sum, item) => sum + item.nonPrimary.length, 0)
-    const attentionCount = models.reduce((sum, item) => sum + item.cleanableCount + (item.drifted || item.unsyncedCount > 0 ? 1 : 0), 0)
+    const sidebarModels = useMemo(() => models.filter(item => !isInternalBareStoreModel(item)), [models])
+    const totalWorktrees = sidebarModels.reduce((sum, item) => sum + item.nonPrimary.length, 0)
+    const attentionCount = sidebarModels.reduce((sum, item) => sum + item.cleanableCount + (item.drifted || item.unsyncedCount > 0 ? 1 : 0), 0)
     const anchor = useRef(null), [portalHost, setPortalHost] = useState(null)
     useEffect(() => {
       if (!wide) return
@@ -399,16 +420,27 @@
         setPortalHost(null)
       }
     }, [wide])
+    const attentionTitle = totalWorktrees > 0
+      ? kodeT('{n} 个 Worktree，其中 {m} 项待同步或可清理', { n: totalWorktrees, m: attentionCount })
+      : kodeT('{n} 个项目主目录待同步', { n: attentionCount })
+    const attentionDot = attentionCount > 0
+      ? h('span', {
+          className: 'kode-wt-dot',
+          'data-tone': 'warning',
+          title: attentionTitle,
+        })
+      : null
     const badge = totalWorktrees > 0
       ? h('span', {
-          className: `kode-wt-nav-badge${attentionCount > 0 ? ' is-attention' : ''}`,
-          title: attentionCount > 0 ? kodeT('{n} 个 Worktree，其中 {m} 项待同步或可清理', { n: totalWorktrees, m: attentionCount }) : kodeT('共 {n} 个独立 Worktree', { n: totalWorktrees }),
+          className: 'kode-wt-nav-badge',
+          title: attentionCount > 0 ? attentionTitle : kodeT('共 {n} 个独立 Worktree', { n: totalWorktrees }),
         }, totalWorktrees > 99 ? '99+' : String(totalWorktrees))
       : (attentionCount > 0
-        ? h('span', { className: 'kode-wt-nav-badge is-attention', title: kodeT('{n} 个项目主目录待同步', { n: attentionCount }) }, String(attentionCount))
+        ? h('span', { className: 'kode-wt-nav-badge', title: attentionTitle }, String(attentionCount))
         : null)
     if (!wide) return badge
     return h('span', { ref: anchor, className: 'kode-worktrees-trailing' },
+      attentionDot,
       badge,
       portalHost && createPortal(h('button', {
         type: 'button',
@@ -421,7 +453,7 @@
         collapsed,
         loaded,
         ledger,
-        models,
+        models: sidebarModels,
         host,
         sessionsById,
         openSession,
