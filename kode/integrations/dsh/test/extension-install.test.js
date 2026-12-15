@@ -4,24 +4,31 @@ import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
-import { join, posix } from 'node:path'
+import { posix } from 'node:path'
+import { damagedPlugin } from '../kode-extension/bin/startup-health.mjs'
 const source = await readFile(new URL('../kode-extension/bin/start.mjs', import.meta.url), 'utf8')
 const body = source.slice(source.indexOf('async function ensurePlugin('), source.indexOf('async function serve('))
 function fixture(saved, installed = true, fail = () => false) {
   const files = new Map([['/extension/vendor/kode-dsh.tgz', 'archive'], ['/data/plugin.stamp', saved]])
   if (installed) files.set('/home/profiles/kode/node_modules/@kode/dsh/package.json', '{}')
   const calls = []
-  const fn = compileFunction(`${body}; return ensurePlugin`, ['join', 'here', 'data', 'dshHome', 'PROFILE', 'dshVersion', 'existsSync', 'readFile', 'createHash', 'progress', 'log', 'mkdir', 'copyFile', 'run', 'writeFile', 'rename', 'rm', 'fail', 'recoverStalePluginOperation', 'integrationReady'])(
-    join, '/extension', '/data', '/home', 'kode', 'new', p => files.has(p), async p => files.get(p),
-    () => ({ update: () => ({ digest: () => 'hash' }) }), () => {}, () => {}, async () => {}, async () => {},
-    (_command, args) => {
+  const mocks = {
+    join: posix.join, resolve: posix.resolve, here: '/extension', data: '/data', dshHome: '/home', PROFILE: 'kode', dshVersion: 'new',
+    existsSync: p => files.has(p), readFile: async p => files.get(p), integrationReady: async p => files.has(p),
+    createHash: () => ({ update: () => ({ digest: () => 'hash' }) }),
+    progress() {}, log() {}, async mkdir() {}, async copyFile() {},
+    withProfileLock: fn => fn(), async recoverPluginOperation() {}, async prepareProfile() {}, damagedPlugin,
+    run(_command, args) {
+      assert.deepEqual(args.slice(0, 5), ['plugin', '--profile', 'kode', 'add', '@kode/dsh@file:/data/packages/kode-dsh-hash.tgz'])
       const mode = args.includes('--offline') ? 'offline' : 'online'
       calls.push(mode)
       if (fail(mode)) throw new Error('install failed')
     },
-    async (p, v) => files.set(p, v), async (a, b) => { files.set(b, files.get(a)); files.delete(a) },
-    async p => files.delete(p), message => { throw new Error(message) }, async () => ({ recovered: false }), async p => files.has(p),
-  )
+    writeFile: async (p, v) => files.set(p, v),
+    async rename(a, b) { files.set(b, files.get(a)); files.delete(a) },
+    rm: async p => files.delete(p),
+  }
+  const fn = compileFunction(`${body}; return ensurePlugin`, Object.keys(mocks))(...Object.values(mocks))
   return { fn, calls, files }
 }
 test('runtime upgrade and legacy stamps reinstall the integration', async () => {
@@ -50,6 +57,34 @@ test('failed install leaves no success stamp and can retry', async () => {
   await assert.rejects(f.fn('dsh'), /install failed/)
   assert.deepEqual(f.calls, ['offline', 'online'])
   assert.equal(f.files.has('/data/plugin.stamp'), false)
+})
+
+test('an offline linked package failure reaches recovery before any online retry', async () => {
+  const failure = Object.assign(new Error('install failed'), { output: 'ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND' })
+  const f = fixture('old:hash', true, () => { throw failure })
+  await assert.rejects(f.fn('dsh'), failure)
+  assert.deepEqual(f.calls, ['offline'])
+})
+
+test('the DSH operations parser treats named local archives as tarballs, not registry ranges', () => {
+  const preload = new URL('../kode-extension/bin/install-spec.mjs', import.meta.url)
+  const script = `
+    import assert from 'node:assert/strict'
+    import { resolve } from 'node:path'
+    import '@deepseek-ai/dsh-plugin-manager/operations'
+    import { parseInstallSpec } from '${preload.href}'
+    const path = resolve('cache @home', 'kode-dsh.tgz')
+    for (const name of ['@kode/dsh', '@scope/pkg', 'unscoped']) {
+      const spec = name + '@file:' + path
+      assert.deepEqual(parseInstallSpec(spec), { kind: 'tarball', name, spec, path })
+    }
+    assert.equal(parseInstallSpec('@scope/pkg@1.2.3').kind, 'registry')
+    assert.equal(parseInstallSpec(path).kind, 'tarball')
+    assert.throws(() => parseInstallSpec('@scope/pkg@file:relative.tgz'), /absolute/)
+  `
+  const result = spawnSync(process.execPath, ['--import', preload.href, '--input-type=module', '-e', script],
+    { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
 })
 
 test('start.mjs allows fallbackNode bootstrap on Node 18..24.8 instead of hard-failing', () => {

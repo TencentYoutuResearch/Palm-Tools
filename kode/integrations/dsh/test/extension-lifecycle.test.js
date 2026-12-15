@@ -84,7 +84,12 @@ test('host EOF stops a lock waiter and the installer tree, then releases the ins
   assert.equal(existsSync(join(data, 'plugin.stamp')), false)
 })
 
-test('a missing plugin dependency repairs the Kode profile once before publishing a healthy URL', { skip: process.platform === 'win32' }, async t => {
+for (const scenario of ['missing plugin dependency', 'polluted upgrade', 'failed offline add']) {
+  test(`${scenario} repairs the Kode profile once before publishing a healthy URL`,
+    { skip: process.platform === 'win32' }, t => checkProfileRepair(t, scenario))
+}
+
+async function checkProfileRepair(t, scenario) {
   const home = await mkdtemp(join(tmpdir(), 'kode-extension-repair-'))
   t.after(() => rm(home, { recursive: true, force: true }))
   const extension = join(home, 'extension'), data = join(home, 'data')
@@ -98,7 +103,15 @@ test('a missing plugin dependency repairs the Kode profile once before publishin
   const archive = 'vendored fixture'
   const digest = createHash('sha256').update(archive).digest('hex')
   await file(join(extension, 'vendor', 'kode-dsh.tgz'), archive)
-  await file(join(data, 'plugin.stamp'), `${kodeNewUi.dsh}:${digest}\n`)
+  await cp(new URL('../node_modules/js-yaml/dist/js-yaml.mjs', import.meta.url), join(extension, 'vendor/js-yaml.mjs'))
+  if (scenario === 'missing plugin dependency') await file(join(data, 'plugin.stamp'), `${kodeNewUi.dsh}:${digest}\n`)
+  const clean = { dependencies: { 'dsh-charts': '^1' }, dsh: { profile: { bundles: ['dsh-charts', '@kode/dsh'] } } }
+  const polluted = JSON.stringify({ ...clean, dependencies: { ...clean.dependencies, '@kode/dsh': 'file:missing.tgz' } })
+  const lock = "lockfileVersion: '9.0'\nsnapshots:\n  plugin:\n    dependencies:\n      chat: link:<root>/packages/chat\n"
+  if (scenario !== 'failed offline add') {
+    await file(join(profile, 'package.json'), polluted)
+    await file(join(profile, 'pnpm-lock.yaml'), lock)
+  }
   await file(join(data, 'node-24/node_modules/node/package.json'), JSON.stringify({ version: kodeNewUi.fallbackNode }))
   await mkdir(join(data, 'node-24/node_modules/node/bin'))
   await symlink(process.execPath, join(data, 'node-24/node_modules/node/bin/node'))
@@ -110,6 +123,19 @@ test('a missing plugin dependency repairs the Kode profile once before publishin
     const profile = path.join(process.env.DSH_HOME, 'profiles', 'kode')
     const installed = path.join(profile, 'node_modules/@kode/dsh/src')
     if (process.argv[2] === 'plugin') {
+      const assert = require('node:assert/strict')
+      assert.equal(process.argv[6], '@kode/dsh@file:' + path.join(process.env.KODE_EXTENSION_DATA, 'packages/kode-dsh-${digest.slice(0, 12)}.tgz'))
+      assert.equal(fs.existsSync(path.join(profile, 'package.json.lock')), false)
+      if (process.argv.includes('--offline')) {
+        assert.equal(${JSON.stringify(scenario)}, 'failed offline add')
+        fs.writeFileSync(path.join(profile, 'package.json'), ${JSON.stringify(polluted)})
+        fs.writeFileSync(path.join(profile, 'pnpm-lock.yaml'), ${JSON.stringify(lock)})
+        console.error('ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND')
+        process.exit(1)
+      }
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, 'package.json'))), ${JSON.stringify(clean)})
+      assert.equal(fs.existsSync(path.join(profile, 'pnpm-lock.yaml')), false)
+      assert.equal(fs.existsSync(installed), false)
       fs.appendFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'mounts'), 'mount\\n')
       fs.mkdirSync(installed, { recursive: true })
       fs.writeFileSync(path.join(installed, '../package.json'), '{"name":"@kode/dsh"}')
@@ -121,12 +147,13 @@ test('a missing plugin dependency repairs the Kode profile once before publishin
       const server = http.createServer((req, res) => {
         if (req.url === '/bundle.css') {
           fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'css-checked'), req.method)
+          res.on('finish', () => server.close())
           return res.writeHead(200, { 'content-type': 'text/css' }).end()
         }
         res.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/bundle.css">')
       })
       server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=test'))
-      process.on('SIGINT', () => server.close())
+      setTimeout(() => server.close(), 8000).unref()
     }
   `, 0o755)
   await file(join(profile, 'cordis.yml'), 'business configuration')
@@ -137,19 +164,22 @@ test('a missing plugin dependency repairs the Kode profile once before publishin
     env: { ...process.env, DSH_HOME: dshHome, KODE_EXTENSION_DATA: data, KODE_WORKBENCH_CONNECTION: join(home, 'offline.json') },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
   let stdout = '', stderr = ''
   child.stdout.on('data', chunk => { stdout += chunk })
   child.stderr.on('data', chunk => { stderr += chunk })
-  await waitFor(() => stdout.includes('kode.extension.ready') || child.exitCode !== null)
+  assert.deepEqual(await once(child, 'close'), [0, null], stderr)
   assert.ok(stdout.includes('kode.extension.ready'), stderr)
   assert.equal(await readFile(join(data, 'mounts'), 'utf8'), 'mount\n')
   assert.equal(await readFile(join(data, 'css-checked'), 'utf8'), 'HEAD')
   assert.equal(await readFile(join(profile, 'cordis.yml'), 'utf8'), 'business configuration')
   assert.equal(await readFile(join(profile, 'sessions.sqlite'), 'utf8'), 'session database')
-  const quarantine = (await readdir(profile)).find(name => name.startsWith('.kode-dependencies-'))
+  const backups = (await readdir(profile)).filter(name => name.startsWith('.kode-dependencies-'))
+  assert.equal(backups.length, 1)
+  const [quarantine] = backups
+  assert.equal(await readFile(join(profile, quarantine, 'package.json'), 'utf8'), polluted)
+  assert.equal(await readFile(join(profile, quarantine, 'pnpm-lock.yaml'), 'utf8'), lock)
   assert.equal(await readFile(join(profile, quarantine, 'node_modules/@kode/dsh/src/host.js'), 'utf8'), 'broken')
-})
+}
 
 test('cold launch uses the shared DSH home and does not create a private session store', { skip: process.platform === 'win32' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-extension-shared-'))
