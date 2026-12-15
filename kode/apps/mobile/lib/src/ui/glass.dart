@@ -178,14 +178,20 @@ class GlassNavigationBackground extends StatelessWidget {
 
 /// Quiet shared navigation: unboxed title and a single action capsule.
 class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
-  const GlassAppBar({super.key, required this.title, this.actions = const []});
+  const GlassAppBar({
+    super.key,
+    required this.title,
+    this.actions = const [],
+    this.showBackButton = true,
+  });
   final Widget title;
   final List<Widget> actions;
+  final bool showBackButton;
   @override
   Size get preferredSize => const Size.fromHeight(64);
   @override
   Widget build(BuildContext context) {
-    final canPop = ModalRoute.of(context)?.canPop ?? false;
+    final canPop = showBackButton && (ModalRoute.of(context)?.canPop ?? false);
     return AppBar(
       toolbarHeight: 64,
       backgroundColor: Colors.transparent,
