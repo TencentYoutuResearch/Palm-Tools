@@ -119,8 +119,10 @@ publish Tauri installers.
 
 The same version stamp updates Cargo, the GUI, Tauri configuration, Electron
 package manifest and both Electron lockfile root versions. Release macOS
-artifacts are `.dmg` and `.app.zip`; Windows ships a portable `.zip`
-containing the complete Electron app and Rust/Bun sidecars. Bundled DSH
+artifacts are `.dmg` and `.app.zip`; Windows ships a per-user NSIS installer
+(`kode_<version>_x64-setup.exe`), its `electron-win-x64.yml` update feed and
+`.blockmap`, plus the existing portable `.zip` containing the complete Electron
+app and Rust/Bun sidecars. Bundled DSH
 resources are included; actual Windows DSH runtime behavior remains subject
 to Windows validation. The release also embeds the separately built Linux
 musl remote bridge.
@@ -129,10 +131,14 @@ When configured, the macOS release imports the Developer ID certificate,
 uses Electron's nested signing support, checks every native sidecar and
 helper, and notarizes/staples the app and DMG using the complete Apple
 notarization credentials. Without the certificate it produces an ad-hoc
-signed local-use build. Windows portable bundles are not Authenticode-signed
-by this workflow. Electron has no automatic updater yet: these releases
-intentionally do not publish Tauri updater signatures or `latest.json`; existing
-Tauri installation upgrades are manual, not a cross-shell auto-update.
+signed local-use build. Windows binaries and the installer are
+Authenticode-signed (SHA-256 + RFC 3161) only when the certificate Secrets
+are configured; otherwise the release explicitly marks itself unsigned.
+macOS in-app updates use Squirrel.Mac with `electron-mac-<arch>.json`, and
+Windows NSIS installs use `electron-updater`'s generic provider with
+`electron-win-x64.yml`. These releases intentionally do not publish Tauri
+updater signatures or `latest.json`; existing Tauri installation upgrades are
+manual, not a cross-shell auto-update. See [Windows installer & updates](windows-installer-updates.md).
 Explicit Tauri local packaging still supports its original signing options.
 
 ### Troubleshooting a slow browser after an app upgrade

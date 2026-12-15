@@ -122,10 +122,16 @@ async function start() {
   const desktop = new Desktop(window, paths.screenLayout)
   const browser = new SidebarBrowser(window)
   views = new Views(window, engine, paths, desktop, browser)
+  // macOS keeps Squirrel.Mac + electron-mac-*.json; the Windows NSIS installer
+  // uses electron-updater's generic provider for the electron-win-x64.yml feed.
+  const nsisUpdater = process.platform === 'win32' ? (await import('electron-updater')).default.autoUpdater : null
+  if (nsisUpdater) nsisUpdater.disableWebInstaller = true
   const updater = createUpdater({
     platform: process.platform, arch: process.arch, version: app.getVersion(),
-    packaged: app.isPackaged, signed: existsSync(join(process.resourcesPath, 'signed-updates')),
-    native: autoUpdater, openExternal: url => shell.openExternal(url), fetchRelease: (url, options) => net.fetch(url, options),
+    packaged: app.isPackaged,
+    signed: existsSync(join(process.resourcesPath, 'signed-updates')) ||
+      Boolean(nsisUpdater && existsSync(join(process.resourcesPath, 'nsis-updates'))),
+    native: nsisUpdater ?? autoUpdater, openExternal: url => shell.openExternal(url), fetchRelease: (url, options) => net.fetch(url, options),
   })
   const native = nativeCommands(window, send, updater, () => shutdown(() => updater.install()))
   const contents = window.webContents

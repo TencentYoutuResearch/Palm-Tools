@@ -211,12 +211,23 @@ jobs:
         env:
           KODE_ELECTRON_PACKAGE_PROFILE: dev
         run: bash apps/shell-electron/build.sh --package
-      - name: Build Windows Electron debug package
+      - name: Build Windows Electron debug package and NSIS installer
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           KODE_ELECTRON_PACKAGE_PROFILE: dev
-        run: ./run-windows.ps1 -Command electron-package
+        run: |
+          $assets = Join-Path $env:RUNNER_TEMP 'kode-windows-assets'
+          ./run-windows.ps1 -Command electron-package -ElectronAssetsDir $assets
+      - name: Verify Windows installer, update feed and unsigned downgrade
+        if: runner.os == 'Windows'
+        working-directory: kode
+        shell: pwsh
+        run: |
+          $assets = Join-Path $env:RUNNER_TEMP 'kode-windows-assets'
+          $version = (Get-Content -Raw 'apps/shell-electron/package.json' | ConvertFrom-Json).version
+          node deploy/verify-electron-windows-assets.mjs $assets $version
+          Get-ChildItem -LiteralPath $assets | Select-Object Name, Length
       - name: Smoke packaged macOS Electron
         timeout-minutes: 5
         if: runner.os == 'macOS'
