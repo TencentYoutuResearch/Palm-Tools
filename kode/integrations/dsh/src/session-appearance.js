@@ -234,10 +234,13 @@ export class SessionAppearance {
       }
     }
   }
-  avatarForSession(sessionId, type, index = this.index, profileId, model, defaultModel) {
+  avatarForSession(sessionId, type, index = this.index, profileId, model, { defaultModel, partnerAvatarId } = {}) {
     const local = row => !row.endpoint_id || row.endpoint_id.kind === 'local'
-    const native = sessionId && index?.native_sessions?.find(row => local(row) && (row.dsh_session_id === sessionId || importedSessionId(row) === sessionId))
-    const gui = sessionId && index?.gui?.tabs?.find(row => local(row) && (row.dsh_session_id === sessionId || importedSessionId(row) === sessionId || native && row.backend_key === native.backend_key && row.session_id === native.session_id))
+    // Ordinary directory ids never need a hash for every saved tab.
+    const imported = sessionId?.startsWith('session-kode-')
+    const matches = row => row.dsh_session_id === sessionId || imported && importedSessionId(row) === sessionId
+    const native = sessionId && index?.native_sessions?.find(row => local(row) && matches(row))
+    const gui = sessionId && index?.gui?.tabs?.find(row => local(row) && (matches(row) || native && row.backend_key === native.backend_key && row.session_id === native.session_id))
     const presentation = index?.presentation, pending = presentation?.sessionAvatars
     // GUI snapshots serialize an unset optional avatar as null. It is not an
     // explicit reset of the Agent default; only the per-session choice map
@@ -250,12 +253,12 @@ export class SessionAppearance {
       const backend = gui?.backend_key ?? native?.backend_key ?? this.profiles.sharedState?.desktop_ids?.[profileId]
       return ruleAvatar(Array.isArray(source.avatarRules) ? source.avatarRules : [], profileId, type, selected, backend)
     }
-    const id = gui?.avatar_id ?? native?.avatar_id ?? fallback()
+    const id = validAvatarId(partnerAvatarId) ? partnerAvatarId : gui?.avatar_id ?? native?.avatar_id ?? fallback()
     return { id, url: `/api/kode/avatars/media?${id ? `avatar=${encodeURIComponent(id)}` : `type=${encodeURIComponent(type)}`}&state=idle` }
   }
   profileView(profile, sessionId, index, model) {
     const defaultModel = this.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel
-    return { ...(profilePresentations([profile], this.profiles.sharedState)[0] ?? profile), avatar: this.avatarForSession(sessionId, profile.type, index, profile.id, model, defaultModel) }
+    return { ...(profilePresentations([profile], this.profiles.sharedState)[0] ?? profile), avatar: this.avatarForSession(sessionId, profile.type, index, profile.id, model, { defaultModel }) }
   }
   async gallery() {
     // Picker visibility is entry-frontend metadata. Keep media IDs stable so

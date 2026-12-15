@@ -1,6 +1,8 @@
 import { readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 import { profileRoute } from './agent-profiles.js'
+import { importedSessionId } from './saved-session-state.js'
+
 /** Read-only, owner-authenticated name directory; backend credentials stay on the Host. */
 export function registerMessagingApi(ctx, client, nodeId) {
   return ctx.webServer.register({ kind: 'exact', path: '/api/kode/sessions', handler: async (req, res, peer) => {
@@ -11,9 +13,76 @@ export function registerMessagingApi(ctx, client, nodeId) {
     if (req.method !== 'GET') return json(405, { error: 'GET required' })
     try {
       const directory = await client.call('/api/v1/messaging/sessions')
-      json(200, { nodeId, sessions: directory.sessions.map(({ address, title, online }) => ({ address, title, online })) })
+      const sessions = directory.sessions.map(({ address, title, online }) => ({ address, title, online }))
+      if (sessions.some(row => row.address?.node_id === nodeId)) {
+        await enrichDirectory(ctx, client, nodeId, sessions).catch(() => {})
+      }
+      json(200, { nodeId, sessions })
     } catch { json(502, { error: '暂时无法读取会话名称' }) }
   } })
+}
+
+async function readAppearance(appearance, client, signal) {
+  if (!appearance?.avatarForSession) return {}
+  // Keep directory and tree reads side-effect free, even before the first
+  // Agent settings request has initialized the shared document.
+  const index = appearance.projectionIndex
+    ? await appearance.projectionIndex((await client.call('/api/v1/messaging/workbench/documents/session-index', undefined, signal)).value)
+    : await appearance.load?.() ?? appearance.index
+  return { appearance, index }
+}
+
+// AgentProfiles clones on every list()/binding(). Reuse a request-local view
+// for alias resolution and presentation, never a snapshot across requests.
+function directoryProfiles(profiles) {
+  if (!profiles) return
+  const bindings = new Map(), configured = profiles.list?.() ?? []
+  const desktopIds = profiles.sharedState?.desktop_ids
+  const byBackend = new Map()
+  for (const profile of configured) {
+    const key = desktopIds?.[profile.id]
+    if (key) byBackend.set(key, byBackend.has(key) ? null : profile)
+  }
+  return {
+    binding(id) {
+      if (!bindings.has(id)) bindings.set(id, profiles.binding?.(id))
+      return bindings.get(id)
+    },
+    list: () => configured,
+    forBackend: key => byBackend.get(key),
+  }
+}
+
+async function readContext(ctx, client, directoryRead, signal) {
+  const controller = ctx.get?.('sessionController'), service = ctx.get?.('kodeAgents')
+  const [directory, runtime, artwork] = await Promise.all([
+    directoryRead ?? (controller?.list ? readSessionList(controller, signal).catch(() => null) : null),
+    client.call('/api/v1/messaging/runtime/sessions', undefined, signal).catch(() => null),
+    readAppearance(service?.appearance, client, signal).catch(() => ({})),
+  ])
+  return {
+    controllerItems: directory?.items ?? [], agents: ctx.get?.('agents'), profiles: directoryProfiles(service?.profiles),
+    runtimeSessions: runtime?.sessions, ...artwork,
+  }
+}
+
+async function enrichDirectory(ctx, client, nodeId, sessions) {
+  if (!ctx.get?.('kodeAgents')?.appearance?.avatarForSession) return
+  const context = await readContext(ctx, client, undefined, AbortSignal.timeout(1000))
+  if (!context.appearance || !Array.isArray(context.runtimeSessions)) return
+  const { itemsById, dshIdByAlias, runtimeByKey, runtimeById } = sessionLookup(context)
+  for (const row of sessions) {
+    // A remote Host can reuse the same session id; never attach local artwork to it.
+    if (row.address?.node_id !== nodeId) continue
+    const key = row.address.session_id
+    const runtime = runtimeByKey.get(key) ?? runtimeById.get(String(key))
+    const id = dshIdByAlias.get(key) ?? (runtime?.runtime === 'dsh' ? runtime.runtime_session_id : null) ?? key
+    const item = itemsById.get(id), agent = context.agents?.get?.(id)
+    const rt = runtimeByKey.get(id) ?? runtime
+    if (!item && !agent && !rt && !context.profiles?.binding?.(id)) continue
+    const fields = sessionPresentation(context, id, item, agent, rt)
+    if (fields.avatar) Object.assign(row, fields)
+  }
 }
 
 /** Parent/child links between conversations, for the child-session pill. */
@@ -35,18 +104,13 @@ const isChildLink = row => typeof row?.parent === 'string' && ['helper', 'subtas
 export async function readSessionTree(ctx, client, directoryRead) {
   const document = await client.call('/api/v1/messaging/workbench/documents/session-tree')
   if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return []
-  const controller = ctx.get?.('sessionController')
-  const [directory, runtimeSnapshot, workspaces] = await Promise.all([
-    directoryRead ?? (controller?.list ? readSessionList(controller).catch(() => null) : null),
-    client.call('/api/v1/messaging/runtime/sessions').catch(() => null),
+  const [context, workspaces] = await Promise.all([
+    readContext(ctx, client, directoryRead),
     // The runtime snapshot omits archived children; the archive index still has their aliases.
     client.call('/api/v1/messaging/workbench/documents/workspaces').catch(() => null),
   ])
   return sessionTreeLinks(document.value, {
-    controllerItems: directory?.items ?? [],
-    agents: ctx.get?.('agents'),
-    profiles: ctx.get?.('kodeAgents')?.profiles,
-    runtimeSessions: runtimeSnapshot?.sessions ?? [],
+    ...context, runtimeSessions: context.runtimeSessions ?? [],
     archivedIds: workspaces?.value?.global?.archivedSessionIds ?? [],
   })
 }
@@ -55,19 +119,48 @@ function nonempty(...values) {
   return values.find(value => typeof value === 'string' && value.trim()) ?? null
 }
 
-export function sessionExecution(item, profiles, liveAgent, runtimeSession) {
+export function sessionExecution(item, profiles, liveAgent, runtimeSession, fallbackId) {
   const state = item?.projections?.values?.modelSelection
   const selection = liveAgent?.model?.current?.() ?? state?.pending ?? state?.next ?? state?.lastUsed
-  const sessionId = item?.sessionId ?? liveAgent?.id ?? (runtimeSession?.runtime === 'dsh' ? runtimeSession.runtime_session_id : undefined)
-  const profile = (sessionId && profiles?.binding?.(sessionId)?.profile)
+  const sessionId = item?.sessionId ?? liveAgent?.id ?? (runtimeSession?.runtime === 'dsh' ? runtimeSession.runtime_session_id : fallbackId)
+  const binding = sessionId && profiles?.binding?.(sessionId)
+  const recorded = item?.projections?.values?.kodeAgent
+  const agentId = nonempty(recorded?.profileId, item?.agent?.id, runtimeSession?.agent_id,
+    nonempty(runtimeSession?.runtime_backend_key)?.match(/^dsh:(.+)$/)?.[1])
+  const profile = binding?.profile
+    ?? (agentId && profiles?.list?.().find(row => row.id === agentId))
     ?? (selection?.provider && profiles?.list?.().find(row => profileRoute(row.id) === selection.provider))
+    ?? (!agentId ? profiles?.forBackend?.(nonempty(runtimeSession?.backend_key)?.replace(/^gui:/, '')) : undefined)
   return {
     profile,
-    agent: nonempty(profile?.name, profile?.type, item?.agent?.name, item?.agent?.type, item?.agent,
+    agentId: nonempty(profile?.id, agentId),
+    agent: nonempty(profile?.name, profile?.type, recorded?.name, item?.agent?.name, item?.agent?.type, item?.agent,
       runtimeSession?.agent, runtimeSession?.backend_key),
-    agentType: nonempty(profile?.type, item?.agent?.type, runtimeSession?.agent_type),
-    model: nonempty(selection?.model, item?.model, runtimeSession?.model),
+    agentType: nonempty(profile?.type, recorded?.type, item?.agent?.type, runtimeSession?.agent_type),
+    model: nonempty(selection?.model, item?.model, runtimeSession?.model, binding?.model),
   }
+}
+
+function sessionPresentation({ profiles, appearance, index }, id, item, liveAgent, rt, link) {
+  const execution = sessionExecution(item, profiles, liveAgent, rt, rt ? undefined : id)
+  const agent = execution.agent ?? nonempty(link?.agent)
+  const model = execution.model ?? nonempty(link?.model, execution.profile?.defaultModel)
+  const agentId = execution.agentId ?? nonempty(link?.agent_id)
+  const agentType = execution.agentType ?? nonempty(link?.agent_type)
+  const fields = { agent, model, ...(agentType && { agent_type: agentType }), ...(agentId && { agent_id: agentId }) }
+  if (!appearance?.avatarForSession) return fields
+  const backend = nonempty(rt?.backend_key)?.replace(/^gui:/, '')
+  const type = agentType ?? backend ?? 'custom'
+  const profileId = agentId ?? backend ?? agentType
+  // A GUI principal is not the key DSH uses for a saved tab's manual override.
+  const sessionId = !item && rt?.runtime === 'gui' && backend && rt.session_uuid
+    ? importedSessionId({ backend_key: backend, session_id: rt.session_uuid }) : id
+  try {
+    const avatar = appearance.avatarForSession(sessionId, type, index, profileId, model, {
+      partnerAvatarId: rt?.bot_id ? rt.avatar_id : undefined,
+    })
+    return { ...fields, agent_type: type, agent_id: profileId, avatar }
+  } catch { return fields } // Optional artwork must not hide a child or break the directory.
 }
 
 function hasQueuedMessages(agent, item) {
@@ -81,7 +174,7 @@ function hasActiveQuestion(item) {
   return Array.isArray(active) && active.some(question => question?.state && question.state !== 'answered' && question.state !== 'cancelled')
 }
 
-export function sessionTreeLinks(value, { controllerItems = [], agents, profiles, runtimeSessions = [], archivedIds = [] } = {}) {
+function sessionLookup({ controllerItems = [], profiles, runtimeSessions = [], archivedIds = [] }) {
   const archived = new Set(archivedIds)
   const itemsById = new Map()
   const dshIdByAlias = new Map()
@@ -119,6 +212,11 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
     const dsh = [session.native_thread_id, session.session_uuid].map(key => dshIdByAlias.get(key)).find(id => id && !archived.has(id))
     if (dsh) for (const key of keys) addDshAlias(key, dsh)
   }
+  return { archived, itemsById, dshIdByAlias, runtimeByKey, runtimeById }
+}
+
+export function sessionTreeLinks(value, context = {}) {
+  const { archived, itemsById, dshIdByAlias, runtimeByKey, runtimeById } = sessionLookup(context)
   const links = Object.entries(value?.links ?? {}).filter(([, row]) => isChildLink(row))
   // Follow references to the same GUI child even when a grandchild uses a
   // different alias. Keep the child key already recorded in the tree.
@@ -139,8 +237,7 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
       const parent = projectedParent && projectedParent !== child ? projectedParent : resolveKey(row.parent, parentRuntime)
       const recentFloor = rt?.child_recent_floor ?? (runtimeByKey.get(parent) ?? parentRuntime)?.recent_turn_floor
       const item = itemsById.get(child)
-      const agent = agents?.get?.(child)
-      const execution = sessionExecution(item, profiles, agent, rt)
+      const agent = context.agents?.get?.(child)
       const hasContext = Boolean(item || agent || rt)
       let status
       if (hasContext) {
@@ -155,15 +252,12 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
         status = waiting ? 'waiting' : running ? 'busy' : (rt?.status === 'failed' || rt?.status === 'error') ? 'failed' : 'idle'
       }
       const liveTitle = item?.projections?.values?.title || rt?.title
-      const agentType = execution.agentType ?? nonempty(row.agent_type)
       return {
         child,
         parent,
         kind: row.kind,
         title: (typeof liveTitle === 'string' && liveTitle.trim()) ? liveTitle : row.title,
-        agent: execution.agent ?? nonempty(row.agent),
-        ...(agentType && { agent_type: agentType }),
-        model: execution.model ?? nonempty(row.model),
+        ...sessionPresentation(context, child, item, agent, rt, row),
         created: row.created,
         ...(status ? { status } : {}),
         ...(Number.isFinite(item?.updatedAt) ? { updated_at: item.updatedAt } : {}),

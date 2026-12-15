@@ -759,6 +759,10 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
   const services = {
     kodeAgents: {
       ...runtime, profiles: { ...runtime.profiles, binding: id => id === 'local-helper' ? { profile: runtime.profiles.list()[1], threadId: 'native-helper' } : undefined },
+      appearance: {
+        profilesView: runtime.profiles.list, gallery: async () => [],
+        avatarForSession: (id, type, index, profileId, model) => ({ id: `gallery/${model}`, url: `/image/${id}` }),
+      },
     },
     sessionController: { list: async () => ({ items: [
       { sessionId: 'main' },
@@ -784,11 +788,14 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
   const { body } = await botsRequest(services, backend)({ action: 'adopt', session: 'other-agent', id: 'b2' })
   const data = body.bots
   assert.deepEqual(data[0].sessions.map(row => [row.id, row.kind, row.agent, row.agent_type, row.model, row.status]), [
-    ['cold-helper', 'helper', 'Cold Worker', null, 'cold-model', undefined],
-    ['kode:runtime:gui:91', 'helper', 'codex', null, 'remote-model', 'failed'],
+    ['cold-helper', 'helper', 'Cold Worker', 'custom', 'cold-model', undefined],
+    ['kode:runtime:gui:91', 'helper', 'codex', 'codex', 'remote-model', 'failed'],
     ['local-helper', 'subtask', 'TClaude', 'claude', 'local-model', 'idle'],
     ['main', 'main', null, null, null, undefined],
   ])
+  const local = data[0].sessions.find(row => row.id === 'local-helper')
+  assert.equal(local.agent_id, 'p-tclaude')
+  assert.deepEqual(local.avatar, { id: 'gallery/local-model', url: '/image/local-helper' })
   assert.deepEqual(data[1].sessions.map(row => row.id), ['other-agent'])
 })
 

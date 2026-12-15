@@ -277,6 +277,8 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, work
           updated_at: activityTime(row?.updatedAt, row?.updated_at, link?.updated_at, link?.last_active_at, link?.created) ?? 0,
           agent: link?.agent ?? execution.agent,
           agent_type: link?.agent_type ?? execution.agentType,
+          ...(link?.agent_id && { agent_id: link.agent_id }),
+          ...(link?.avatar && { avatar: link.avatar }),
           model: link?.model ?? execution.model,
           ...(link?.status && { status: link.status }),
         })
