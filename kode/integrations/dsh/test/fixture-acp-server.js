@@ -153,6 +153,16 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   }
   if (text.includes('WAIT_TOOL')) await client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'waiting-operation', title: 'Pending operation', kind: 'execute', status: 'in_progress', rawInput: { command: 'waiting' } } })
   if (waiting) { const reason = await waiting; pending.delete(params.sessionId); return { stopReason: reason ?? 'cancelled' } }
+  if (text === 'CURSOR_INTERACTIONS') {
+    const toolCallId = 'plan\nwith\r\nlines'
+    await client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call', toolCallId, title: 'Plan', kind: 'edit', status: 'pending' } })
+    const decision = await client.request('cursor/create_plan', { sessionId, toolCallId, plan: 'Review this plan' })
+    await record('cursor-plan', decision)
+    await client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' } })
+    await record('cursor-question', await client.request('cursor/ask_question', {
+      sessionId, questions: [{ id: 'q', prompt: 'Choose', allowMultiple: true, options: [{ id: 'a', label: 'First' }] }],
+    }))
+  }
   if (text.includes('APPROVAL')) {
     const toolCall = { toolCallId: 'operation', title: 'Fixture command', kind: 'execute', rawInput: { command: 'fixture operation' }, status: 'pending' }
     await client.notify('session/update', { sessionId, update: { ...toolCall, sessionUpdate: 'tool_call' } })

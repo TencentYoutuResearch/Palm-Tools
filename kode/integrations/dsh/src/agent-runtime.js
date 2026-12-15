@@ -9,7 +9,7 @@ import { nativeSubagentRecord } from './native-subagents.js'
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir, rename, readdir, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { AgentProfiles, profileRevision, profileRoute } from './agent-profiles.js'
+import { AgentProfiles, DEFAULT_ACP_STARTUP_TIMEOUT_MS, profileRevision, profileRoute } from './agent-profiles.js'
 import { refreshIsolatedAgentHomeIfActive } from './agent-session-isolation.js'
 import { createNativeSession } from './native-session.js'
 import { agentDefaults, builtinProfiles } from './agent-defaults.js'
@@ -21,7 +21,7 @@ import { mountNativeCommands } from './native-commands.js'
 import { humanInput, terminalOnlyCommands } from './native-commands.js'
 import { pendingShellContext } from './native-shell.js'
 import { classifyCommands } from './command-skills.js'
-import { branchHistoryInput, claudeHistoryBoundary, editedHistoryInput, latestHistoryEdit, nativeHistoryBoundary, rejectedLegacyHistory, switchedAgentHistoryInput } from './history-edit.js'
+import { branchHistoryInput, claudeHistoryBoundary, editedHistoryInput, latestHistoryEdit, nativeHistoryBoundary, pendingInitialInputs, rejectedLegacyHistory, switchedAgentHistoryInput } from './history-edit.js'
 import { forkHistoryInput, isParentStillAtBoundary } from './session-fork.js'
 import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
@@ -46,6 +46,11 @@ function codexFastCapability(model) {
 }
 const MODEL_CATALOG_DISK_TTL_MS = 24 * 60 * 60_000
 const MAX_DISK_MODEL_CATALOGS = 32
+const callIdPart = id => String(id).replace(/[%:\r\n]/g, encodeURIComponent)
+// ACP bounds each RPC separately. An outer probe deadline must leave room
+// for both initialize and session setup, plus ordinary discovery requests.
+const probeTimeout = (profile, ordinaryMs) => profile.type === 'codex' || profile.protocol === 'codex'
+  ? ordinaryMs : Math.min(2_147_483_647, 2 * (profile.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS) + ordinaryMs)
 
 export class AgentRuntimeAdapter {
   constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined, modelCatalogCacheFile, modelCatalogDiskTtlMs = MODEL_CATALOG_DISK_TTL_MS, modelCatalogRefreshDelayMs = 3000 } = {}) {
@@ -98,10 +103,9 @@ export class AgentRuntimeAdapter {
   imageRequestPricing() {}
   imageRequestTarget(_provider, _model, image) { return { width: image.width, height: image.height, maxBytes: image.bytes } }
   async resolveModel(provider, model) {
-    // ACP capabilities are scoped to the selected model. A generic catalog
-    // advertises effort choices only for its default model; resolve the exact
-    // requested model before the harness validates request controls.
-    const profile = this.profile(provider), models = await this.listModels(provider, profile, model)
+    // The harness validates controls before stream(), so it needs the selected
+    // model's actual choices, not another model's defaults.
+    const profile = this.profile(provider), models = await this.listModels(provider, profile, model, true)
     const listed = models.find(row => row.id === model)
     // Native harnesses own model routing (including aliases and image tools).
     // Missing/stale outer model metadata must not block a supported input type.
@@ -129,6 +133,9 @@ export class AgentRuntimeAdapter {
    *  only selects which reasoning efforts ACP reports. Treat every key with
    *  the same provider/profile/revision prefix as one catalog family. */
   catalogFamily(key) { return key.slice(0, key.lastIndexOf(':') + 1) }
+  familyCatalog(prefix) {
+    return this.catalogs.get(prefix) ?? [...this.catalogs].find(([key]) => key.startsWith(prefix))?.[1]
+  }
   isRetired(key) { return [...this.retiredProviders].some(provider => key === provider || key.startsWith(`${provider}:`)) }
   familyEntry(map, prefix) {
     let best = null
@@ -214,12 +221,12 @@ export class AgentRuntimeAdapter {
     while (this.diskCatalog.size > MAX_DISK_MODEL_CATALOGS) this.diskCatalog.delete(this.diskCatalog.keys().next().value)
     void this.persistDiskCatalog()
   }
-  /** One probe per Agent configuration and model hint, whatever directory asked.
-   *  The directory only shapes the skill scan, which runs per caller below. */
+  /** Discovery shares a family key. Reserve hint-specific entries for ACP
+   * controls that the shared catalog could not describe. */
   catalogKey(provider, profile, extensionRevision, modelHint) {
+    const revision = profile.type === 'cursor' ? `${extensionRevision}.parameterized-v2` : extensionRevision
     const hint = profile.type === 'codex' || profile.protocol === 'codex' ? '' : modelHint ?? ''
-    const revision = profile.type === 'cursor' ? `${extensionRevision}.parameterized` : extensionRevision
-    return `${provider}:${profileRevision(profile)}:${revision}:${hint}`
+    return `${provider}:${profileRevision(profile)}:${revision}:${encodeURIComponent(hint)}`
   }
   /** Advertised models already probed in this process (or persisted from a
    *  recent run), or null. Never starts a native CLI: the creation path takes a
@@ -228,14 +235,14 @@ export class AgentRuntimeAdapter {
     const profile = profileOverride ?? this.profile(provider)
     const revision = await this.extensionRevision?.() ?? 0
     const key = this.catalogKey(provider, profile, revision, modelHint)
-    const prefix = this.catalogFamily(key)
+    const family = this.catalogFamily(key)
     const entry = this.catalogs.get(key)
     if (entry?.readyModels?.length) return entry.readyModels
-    const family = [...this.catalogs].find(([candidate, value]) => candidate.startsWith(prefix) && value.readyModels?.length)?.[1]
-    if (family) return family.readyModels
+    const shared = this.familyCatalog(family)
+    if (shared?.readyModels?.length) return shared.readyModels
     if (this.modelCatalogCacheFile) {
       await this.loadDiskCatalog()
-      const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, prefix)
+      const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, family)
       if (diskEntry?.models.length) return diskEntry.models
     }
     return null
@@ -265,7 +272,7 @@ export class AgentRuntimeAdapter {
           ? session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)]))
             .catch(error => { this.ctx.logger?.warn('Codex skill discovery failed: %s', error.message); return { skills: [] } })
           : undefined
-        const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(45000)]), { model: modelHint })
+        const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(probeTimeout(profile, 45_000))]), { model: modelHint })
         // `waitForCommands` inside listModels is what fills the command table.
         entry.nativeCommands = session.commands ?? []
         const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability || m.modelConfigOptions?.length).map(m => ({
@@ -279,9 +286,12 @@ export class AgentRuntimeAdapter {
           ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}),
         }))
         const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, modes: session.state?.modes?.availableModes ?? [] }
+        // Session-based ACP advertises controls only for the selected model.
+        // Codex and the Cursor extension already describe every model.
+        entry.selectedModelOnly = Boolean(session.threadId && profile.type !== 'codex' && profile.protocol !== 'codex')
         entry.readyModels = modelCatalog.models
         ready.resolve(modelCatalog)
-        this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands })
+        this.saveDiskCatalogEntry(key, { ...modelCatalog, nativeCommands: entry.nativeCommands, selectedModelOnly: entry.selectedModelOnly })
         // Skills ride the same handshake; keep the probe session alive until
         // they settle so a later caller reading commands does not find them gone.
         if (entry.skills) {
@@ -316,38 +326,50 @@ export class AgentRuntimeAdapter {
     timer.unref?.()
     this.refreshTimers.add(timer)
   }
-  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true) {
+  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true, exact = false) {
     this.stop.signal.throwIfAborted()
     const profile = profileOverride ?? this.profile(provider)
     const extensionRevision = await this.extensionRevision?.() ?? 0
-    const key = this.catalogKey(provider, profile, extensionRevision, modelHint)
-    if (!this.catalogs.has(key)) {
+    const detailKey = this.catalogKey(provider, profile, extensionRevision, modelHint)
+    const key = this.catalogFamily(detailKey)
+    let entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
+    if (!entry) {
       if (this.modelCatalogCacheFile) {
         await this.loadDiskCatalog()
-        const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, this.catalogFamily(key))
-        if (!this.catalogs.has(key) && diskEntry?.models.length) {
-          const seeded = {
+        entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
+        const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, key)
+        if (!entry && diskEntry?.models.length) {
+          entry = {
             models: Promise.resolve({ models: diskEntry.models, modes: diskEntry.modes ?? [] }),
             readyModels: diskEntry.models,
+            selectedModelOnly: diskEntry.selectedModelOnly ?? (profile.type !== 'codex' && profile.protocol !== 'codex'),
             probe: null,
             commands: new Map(),
             nativeCommands: diskEntry.nativeCommands ?? [],
             skills: diskEntry.skills ? Promise.resolve(diskEntry.skills) : undefined,
           }
-          this.catalogs.set(key, seeded)
-          this.scheduleDiskRefresh(key, provider, profile, cwd, modelHint, seeded)
+          this.catalogs.set(key, entry)
+          this.scheduleDiskRefresh(key, provider, profile, cwd, modelHint, entry)
         }
       }
-      if (!this.catalogs.has(key)) {
-        this.catalogs.set(key, this.probeCatalog(key, provider, profile, cwd, modelHint))
+      if (!entry) {
+        entry = this.probeCatalog(key, provider, profile, cwd, modelHint)
+        this.catalogs.set(key, entry)
       }
     }
-    const entry = this.catalogs.get(key)
-    const models = await entry.models
+    let models = await entry.models
+    if (exact && entry.selectedModelOnly && modelHint && modelHint !== 'default') {
+      const selected = models.models.find(row => row.id === modelHint || row.aliases?.includes(modelHint))
+      if (selected && !selected.isDefault && !selected.reasoningEfforts?.length) {
+        if (!this.catalogs.has(detailKey)) this.catalogs.set(detailKey, this.probeCatalog(detailKey, provider, profile, cwd, modelHint))
+        entry = this.catalogs.get(detailKey)
+        models = await entry.models
+      }
+    }
     return includeCommands ? { ...models, commands: await this.commandsFor(entry, profile, cwd) } : models
   }
   async probeNativeHistory(profile, cwd, signal, read) {
-    const request = AbortSignal.any([this.stop.signal, AbortSignal.timeout(30000), ...(signal ? [signal] : [])])
+    const request = AbortSignal.any([this.stop.signal, AbortSignal.timeout(probeTimeout(profile, 30_000)), ...(signal ? [signal] : [])])
     request.throwIfAborted()
     const session = await createNativeSession(await this.resolveProfile(profile), cwd)
     this.probes.add(session)
@@ -360,8 +382,8 @@ export class AgentRuntimeAdapter {
   readSessionHistory(profile, threadId, cwd) {
     return this.probeNativeHistory(profile, cwd, undefined, (session, request) => session.readHistory?.(threadId, request))
   }
-  async listModels(provider, profile, modelHint) {
-    const discover = () => this.capabilities(provider, profile, process.cwd(), modelHint, false)
+  async listModels(provider, profile, modelHint, exact = false) {
+    const discover = () => this.capabilities(provider, profile, process.cwd(), modelHint, false, exact)
     // DSH's global selector enumerates all installed routes at once. A selected
     // Agent always bypasses the broad discovery queue and shares its probe.
     // Already cached providers need no slot and cannot be delayed by cold ones.
@@ -377,11 +399,15 @@ export class AgentRuntimeAdapter {
   }
   async compatibleEffort(profile, options) {
     if (!options.reasoningEffort) return options
-    const models = await this.listModels(options.provider, profile, options.model)
+    const models = await this.warmModels(options.provider, profile, options.model)
+    if (!models) return options
     const variant = profile.type === 'cursor' ? cursorModelVariant(options.model) : undefined
     const selected = models.find(row => row.id === options.model) ?? models.find(row => row.id === variant?.model)
     if (!selected) return options
     const efforts = selected.reasoningEfforts ?? []
+    // A family catalog may only advertise effort for its original model.
+    // ACP validates the requested effort after the real model switch.
+    if (!efforts.length && profile.type !== 'codex' && profile.protocol !== 'codex') return options
     if (efforts.some(row => row.id === options.reasoningEffort)) return options
     const fallback = selected.defaultReasoningEffort
     const legacyEffort = variant?.reasoningEffort
@@ -419,7 +445,7 @@ export class AgentRuntimeAdapter {
   async createRuntime(agent, binding, tools, signal, edit) {
     const nativeCalls = new Set()
     const epoch = randomUUID()
-    const callIdentity = (turnId, itemId) => `kode:${epoch}:${turnId}:${itemId}`
+    const callIdentity = (turnId, itemId) => `kode:${epoch}:${callIdPart(turnId)}:${callIdPart(itemId)}`
     const autoCompact = binding.profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact') : undefined
     const resolved = await this.resolveProfile(binding.profile, agent)
     try { refreshIsolatedAgentHomeIfActive(resolved) }
@@ -447,7 +473,7 @@ export class AgentRuntimeAdapter {
         if (!known) {
           knownChildren.add(data.id)
           if (this.busy.has(agent.id) && !update.replay) {
-            const callId = `kode:${epoch}:subagent:${update.id}`
+            const callId = callIdentity('subagent', update.id)
             this.logCall(agent, callId, 'subagent_native', { id: data.id, title: data.name || data.task?.slice(0, 120) || 'Subagent', task: data.task, model: data.model })
             this.logResult(agent, callId, [{ type: 'text', text: '原生 Subagent 已登记。' }])
           }
@@ -498,8 +524,10 @@ export class AgentRuntimeAdapter {
         // full access without prompts. Grant only this operation in that mode;
         // `never` under a confined mode continues to mean deny escalation.
         const policy = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })
-        if (policy?.mode === 'danger-full-access' && approval.effectivePolicy?.(agent.session) === 'never') return true
-        const decision = await approval.request({ agent, callId, toolName: method.includes('fileChange') ? 'kode_native_file_change' : 'kode_native_command', reason: request.reason ?? request.command ?? 'Native Agent requests permission', signal })
+        const plan = method === 'cursor/create_plan'
+        if (!plan && policy?.mode === 'danger-full-access' && approval.effectivePolicy?.(agent.session) === 'never') return true
+        const toolName = plan ? 'kode_native_plan' : method.includes('fileChange') ? 'kode_native_file_change' : 'kode_native_command'
+        const decision = await approval.request({ agent, callId, toolName, reason: request.reason ?? request.command ?? 'Native Agent requests permission', signal })
         return decision === 'allowed-once'
       },
       question: async (request, signal) => {
@@ -565,15 +593,17 @@ export class AgentRuntimeAdapter {
       const priorThreads = binding.supersededThreads ?? []
       const supersededThreads = binding.threadId && threadId !== binding.threadId
         ? [...new Set([...priorThreads, binding.threadId])] : priorThreads
-      await this.profiles.patchBinding(agent.id, {
+      const threadPatch = {
         threadId, ...(!resumeId ? {
           nativeToolNames: tools.map(tool => tool.name),
           ...(runtime.nativeToolSchema ? { nativeToolSchema: runtime.nativeToolSchema } : {}),
         } : {}),
         ...(edit ? { historyEditId: edit.data.id, historyEditBootstrap: bootstrap, supersededThreads } : {}),
         ...(forkInit ? { forkPending: false, forkBootstrap } : {}),
-      })
-      await this.onThread(agent)
+      }
+      // Rewinds/forks can already have changed native history. Persist their
+      // checkpoint immediately; ordinary opens commit with input admission.
+      if (edit || forkInit) await this.profiles.patchBinding(agent.id, threadPatch)
       const closeNative = runtime.close.bind(runtime)
       runtime.close = async () => {
         try { await closeNative() }
@@ -589,7 +619,7 @@ export class AgentRuntimeAdapter {
       runtime.tools = tools
       runtime.autoCompactRevision = autoCompact?.seq ?? -1
       runtime.callIdentity = callIdentity
-      return runtime
+      return { runtime, threadPatch: edit || forkInit ? {} : threadPatch }
     } catch (error) {
       await runtime.close()
       if (childFlush) { clearTimeout(childFlush); await persistChildren() }
@@ -635,16 +665,17 @@ export class AgentRuntimeAdapter {
         binding = await this.profiles.resetContext(agent.id,boundaryId)
       }
       const seen = new Set(binding.seenInputs)
-      const messages = options.messages.filter(m => m.role === 'user' && m.id && !seen.has(m.id))
-      if (!messages.length && !options.nativeContinuation) throw new Error('No new user input; refusing to replay a native Agent turn')
+      const incoming = options.messages.filter(m => m.role === 'user' && m.id && !seen.has(m.id))
+      if (!incoming.length && !options.nativeContinuation) throw new Error('No new user input; refusing to replay a native Agent turn')
+      const editState = agent.ctx.sessionProjections?.stateOf(agent.session, 'kodeHistoryEdits')
+      const edit = editState ? editState.lastEditSeq === null ? undefined : agent.session.eventAt(editState.lastEditSeq)
+        : latestHistoryEdit(agent.session.snapshotEvents?.() ?? [])
+      const messages = edit || options.nativeContinuation ? incoming : [...pendingInitialInputs(agent.session, binding, incoming), ...incoming]
       const human = messages.length === 1 ? humanInput(messages[0]) : undefined
       const match = human && /^\/([a-z][a-z0-9_:-]*)(?:\s|$)/.exec(human)
       let command = match ? { name: match[1], input: human.slice(match[0].length).trim() } : undefined
       if (command?.name === 'resume') throw new Error('请在 dsh 的 /resume 菜单中选择要恢复的原生会话。')
       if (command && terminalOnlyCommands.has(command.name)) throw new Error('/' + command.name + ' 需要原生 CLI 窗口或切换会话，请使用侧栏的新建会话和 Agent 设置。')
-      const editState = agent.ctx.sessionProjections?.stateOf(agent.session, 'kodeHistoryEdits')
-      const edit = editState ? editState.lastEditSeq === null ? undefined : agent.session.eventAt(editState.lastEditSeq)
-        : latestHistoryEdit(agent.session.snapshotEvents?.() ?? [])
       const rewind = !binding.agentSwitchBootstrap && edit && binding.historyEditId !== edit.data.id ? edit : undefined
       if (rewind) {
         // The visible edit must survive a restart before the CLI is rewound.
@@ -680,10 +711,13 @@ export class AgentRuntimeAdapter {
       if (runtime && runtime.autoCompactRevision !== autoCompactRevision) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
       if (runtime?.rpc.closed) { this.live.delete(agent.id); runtime = undefined }
       if (!runtime && options.nativeContinuation) throw new Error('原生目标连接已关闭，不能重放继续事件。')
+      let threadPatch
       if (!runtime) {
-        runtime = await this.createRuntime(agent, binding, tools, signal, rewind)
+        const opened = await this.createRuntime(agent, binding, tools, signal, rewind)
+        runtime = opened.runtime
+        threadPatch = opened.threadPatch
         this.live.set(agent.id, runtime)
-        binding = this.profiles.binding(agent.id) ?? binding
+        binding = { ...(this.profiles.binding(agent.id) ?? binding), ...threadPatch }
       }
       if (firstTitle) runtime.firstTaskTitle = firstTitle
       const history = binding.agentSwitchBootstrap
@@ -727,7 +761,20 @@ export class AgentRuntimeAdapter {
       const skillNames = messages.flatMap(message => [...(['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '').matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1]))
       // Commit admission before sending. A crash cannot automatically repeat a
       // native turn with potentially irreversible tools; the user may follow up.
-      await this.profiles.patchBinding(agent.id, { ...(binding.agentSwitchBootstrap ? { agentSwitchBootstrap: false, ...(edit ? { historyEditId: edit.data.id } : {}) } : {}), ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}), ...(binding.forkBootstrap ? { forkBootstrap: false } : {}), ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}), ...(memoryPrompt ? { memoryPromptThreadId: binding.threadId } : {}), seenInputs: [...seen, ...messages.map(m => m.id)], inFlight: { inputIds: messages.map(m => m.id), startedAt: Date.now() } })
+      const inputIds = messages.map(m => m.id)
+      await this.profiles.patchBinding(agent.id, {
+        ...threadPatch,
+        ...(binding.agentSwitchBootstrap ? { agentSwitchBootstrap: false, ...(edit ? { historyEditId: edit.data.id } : {}) } : {}),
+        ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}),
+        ...(binding.forkBootstrap ? { forkBootstrap: false } : {}),
+        ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}),
+        ...(memoryPrompt ? { memoryPromptThreadId: binding.threadId } : {}),
+        seenInputs: [...seen, ...inputIds], inFlight: { inputIds, startedAt: Date.now() },
+      })
+      if (threadPatch) {
+        try { await this.onThread(agent) }
+        catch (error) { this.ctx.logger?.warn('Native tab synchronization failed: %s', error.message) }
+      }
       if (context.length) appendPluginRecord(agent.session, 'plugin:kode/shell-context-consumed', { ids: context.map(row => row.id) })
       await agent.ctx.parallel('session/flush', agent.session)
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0

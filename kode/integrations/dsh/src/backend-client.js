@@ -54,6 +54,7 @@ export class BackendClient {
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
       : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'approve' ? 330000
       : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
+      : ['/api/v1/messaging/workbench/documents/agents', '/api/v1/messaging/workbench/agent-bindings'].includes(path) ? 45_000
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
       : path.startsWith('/api/v1/messaging/workbench/watches?after=') ? 40000

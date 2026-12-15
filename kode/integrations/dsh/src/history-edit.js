@@ -24,6 +24,33 @@ function isEdit(event) {
 
 export const latestHistoryEdit = events => events.slice(events.findLastIndex(isSessionClear) + 1).findLast(isEdit)
 
+/** The driver claims only the current inbox batch. Before the first native
+ * admission, recover earlier failed batches from the durable turn log. */
+export function pendingInitialInputs(session, binding, incoming) {
+  if (binding.threadId || binding.agentSwitchBootstrap || binding.forkPending || binding.historyBranch) return []
+  const events = session.snapshotEvents?.() ?? []
+  const excluded = new Set([...(binding.seenInputs ?? []), ...incoming.map(message => message.id)])
+  const pending = new Map()
+  let batch = []
+  const settle = reason => {
+    for (const message of batch) {
+      if (reason === 'error' || (!reason && message.source?.kind === 'kode-bootstrap')) pending.set(message.id, message)
+    }
+    batch = []
+  }
+  for (const event of events.slice(events.findLastIndex(isSessionClear) + 1)) {
+    if (event.type === 'turn/start') settle()
+    if (event.type === 'user/message') {
+      const message = event.data
+      if (!message.id || excluded.has(message.id) || session.isOwnSeq?.(event.seq) === false) continue
+      if (message.role === 'user') batch.push(message)
+    }
+    if (event.type === 'turn/end') settle(event.data.reason?.kind)
+  }
+  settle()
+  return [...pending.values()]
+}
+
 export function editedMessage(events, seq, text) {
   if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('无效的历史消息位置。')
   const event = events[seq], message = event?.data

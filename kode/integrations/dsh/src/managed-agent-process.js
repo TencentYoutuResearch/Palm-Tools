@@ -93,17 +93,18 @@ export function spawnAgent(command, args, cwd, extraEnv = {}) {
   child.on('error', error => { state.error = error; state.closed = true })
   child.on('exit', (code, signal) => { state.closed = true; state.error ??= new Error(`Agent process exited (${signal ?? code})`) })
   const kill = signal => signalAgentProcess(child, signal)
-  state.close = async () => {
+  let closing
+  state.close = (graceMs = 2000) => closing ??= (async () => {
     state.closed = true
     if (!child.pid) return
     const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, 'exit').catch(() => {})
     kill('SIGTERM')
     let timer
-    const forced = new Promise((resolve, reject) => { timer = setTimeout(() => { try { kill('SIGKILL'); resolve() } catch (error) { reject(error) } }, 2000) })
+    const forced = new Promise(resolve => { timer = setTimeout(resolve, graceMs) })
     try { await Promise.race([exited, forced]) } finally {
       clearTimeout(timer); kill('SIGKILL')
       try { unregisterGroup(child.pid) } catch {}
     }
-  }
+  })()
   return state
 }

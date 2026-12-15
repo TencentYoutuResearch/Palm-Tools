@@ -63,9 +63,10 @@ function loginCode(value, agy) {
 async function readLogin(profile, executable, launch) {
   const name = basename(profile.executable).replace(/\.exe$/i, '')
   if (name === 'codebuddy') return readCodeBuddyLogin(profile, executable, launch)
+  const isCursor = ['agent', 'cursor-agent'].includes(name)
   let args
   if (['claude', 'tclaude', 'tcodex'].includes(name)) args = ['auth', 'status']
-  else if (['agent', 'cursor-agent'].includes(name)) args = ['status', '--format', 'json']
+  else if (isCursor) args = ['status', '--format', 'json']
   else if (name === 'codex') args = ['login', 'status']
   else if (name === 'agy') args = ['usage', '--json']
   else return 'unknown'
@@ -73,7 +74,7 @@ async function readLogin(profile, executable, launch) {
   let stdout = '', stderr = ''
   proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-16384) })
   proc.child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192) })
-  const timer = setTimeout(() => { void proc.close().catch(() => {}) }, name === 'agy' ? 10000 : 6000)
+  const timer = setTimeout(() => { void proc.close(250).catch(() => {}) }, isCursor ? 20_000 : name === 'agy' ? 10000 : 6000)
   try {
     const exitCode = await new Promise(resolve => proc.child.once('close', resolve))
     if (name === 'agy') {

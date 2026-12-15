@@ -84,7 +84,7 @@ pub(crate) const KNOWN_CANDIDATES: &[KnownBackend] = &[
     },
     KnownBackend {
         key: "cursor",
-        command: "cursor-agent",
+        command: kode_core::config::CURSOR_COMMANDS[0],
         suggested_setup_style: "json-merge",
         suggested_setup_cli: "",
         suggested_json_path: Some("~/.cursor/mcp.json"),
@@ -148,6 +148,25 @@ pub struct KnownBackend {
     suggested_json_path: Option<&'static str>,
 }
 
+impl KnownBackend {
+    pub(crate) fn commands(&self) -> &[&'static str] {
+        if self.key == "cursor" {
+            &kode_core::config::CURSOR_COMMANDS
+        } else {
+            std::slice::from_ref(&self.command)
+        }
+    }
+
+    pub(crate) fn detect(
+        &self,
+        locate: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Option<(&'static str, PathBuf)> {
+        self.commands()
+            .iter()
+            .find_map(|&name| locate(name).map(|path| (name, path)))
+    }
+}
+
 /// 给前端的「检测到」DTO。`already_in_config` 让前端能区分「装了但未加」/「已加过」。
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectedBackend {
@@ -175,11 +194,11 @@ pub fn detect_known_backends(state: State<AppState>) -> Vec<DetectedBackend> {
     KNOWN_CANDIDATES
         .iter()
         .filter_map(|c| {
-            let path = which(c.command)?;
+            let (command, path) = c.detect(which)?;
             Some(DetectedBackend {
                 suggested_key: c.key.into(),
                 command_path: path.display().to_string(),
-                command: c.command.into(),
+                command: command.into(),
                 suggested_setup_style: c.suggested_setup_style.into(),
                 suggested_setup_cli: c.suggested_setup_cli.into(),
                 suggested_json_path: c.suggested_json_path.map(|s| s.into()),
@@ -592,7 +611,10 @@ mod tests {
             .iter()
             .find(|candidate| candidate.key == "cursor")
             .expect("cursor candidate");
-        assert_eq!(cursor.command, "cursor-agent");
+        assert_eq!(cursor.command, "agent");
+        assert_eq!(cursor.detect(|name| Some(name.into())).unwrap().0, "agent");
+        let legacy = cursor.detect(|name| (name == "cursor-agent").then(|| name.into()));
+        assert_eq!(legacy.unwrap().0, "cursor-agent");
         assert_eq!(cursor.suggested_setup_style, "json-merge");
         assert_eq!(cursor.suggested_setup_cli, "");
         assert_eq!(cursor.suggested_json_path, Some("~/.cursor/mcp.json"));

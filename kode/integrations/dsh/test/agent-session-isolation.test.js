@@ -19,7 +19,7 @@ test('ensureIsolatedAgentHome symlinks shared config/auth and excludes session/s
     { kind: 'codex', sharedFiles: ['auth.json', 'config.toml'], sharedDirs: ['skills'], excluded: ['sessions', 'state_5.sqlite', 'thread_history_1.sqlite', 'session_index.jsonl'] },
     { kind: 'codebuddy', sharedFiles: ['.credentials.json', 'settings.json', 'mcp.json'], sharedDirs: ['skills', 'plugins'], excluded: ['sessions', 'projects', 'codebuddy.db', 'ide-acp'] },
     { kind: 'claude', sharedFiles: ['settings.json', 'CLAUDE.md'], sharedDirs: ['plugins', 'skills'], excluded: ['projects', 'history.jsonl', 'todos'] },
-    { kind: 'cursor', sharedFiles: ['cli-config.json', 'hooks.json'], sharedDirs: ['skills-cursor', 'plugins'], excluded: ['chats', 'acp-sessions', 'projects'] },
+    { kind: 'cursor', sharedFiles: ['cli-config.json', 'hooks.json', 'auth.json', 'statsig-cache.json', 'agent-cli-state.json'], sharedDirs: ['skills', 'skills-cursor', 'plugins'], excluded: ['chats', 'acp-sessions', 'projects'] },
     { kind: 'antigravity', sharedFiles: ['antigravity-oauth-token', 'settings.json'], sharedDirs: ['mcp', 'builtin'], excluded: ['conversations', 'brain', 'conversation_summaries.db'] },
   ]
   const root = await mkdtemp(join(tmpdir(), 'kode-multi-agent-iso-'))

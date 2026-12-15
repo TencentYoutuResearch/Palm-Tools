@@ -4,19 +4,21 @@ import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from
 import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
-import { writeFile, mkdtemp, rm } from 'node:fs/promises'
+import { writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnAgent } from './managed-agent-process.js'
+import { DEFAULT_ACP_STARTUP_TIMEOUT_MS } from './agent-profiles.js'
 import { createToolProxy } from './tool-proxy.js'
 import { askAcpForm } from './acp-questions.js'
 import { acpToolItem } from './native-tools.js'
 import { cursorModelVariant, resolveAdvertisedModel, resolveModelIntent } from './model-alias.js'
 import { modeAllowed } from './native-commands.js'
-import { ensureCursorAcpSession, ensureCursorCliChat } from './cursor-storage.js'
+import { cursorConfigDir, ensureCursorAcpSession, ensureCursorCliChat } from './cursor-storage.js'
 import { findExecutable } from './agent-defaults.js'
 
+const startupMethods = new Set(['initialize', 'session/new', 'session/resume', 'session/load', 'session/fork'])
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
 const isEffortOption = option => option.type === 'select' && (option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id))
 const isFastOption = option => /^(?:fast|fast[_-]mode)$/i.test(option.id)
@@ -120,16 +122,26 @@ export class AcpSession {
     agentProcess.child.on('error', error => connection.close(error))
     agentProcess.child.on('exit', () => connection.close(agentProcess.error))
   }
-  request(method, params, signal = this.lifetime.signal, timeoutMs = 15000) {
+  async request(method, params, signal = this.lifetime.signal, timeoutMs) {
+    timeoutMs ??= startupMethods.has(method) ? this.profile.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS : 30_000
     const fused = AbortSignal.any([this.lifetime.signal, signal, ...(timeoutMs ? [AbortSignal.timeout(timeoutMs)] : [])])
-    fused.throwIfAborted()
-    return abortable(this.connection.agent.request(method, params, { cancellationSignal: fused }), fused).catch(error => {
+    try {
+      fused.throwIfAborted()
+      return await abortable(this.connection.agent.request(method, params, { cancellationSignal: fused }), fused)
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || fused.reason?.name === 'TimeoutError') {
+        this.timedOut = true
+        const stderr = this.process?.stderr?.trim().slice(-1024) ?? ''
+        const detail = stderr ? `; stderr: ${stderr}` : ''
+        throw Object.assign(new Error(`ACP ${method} timed out (timeoutMs=${timeoutMs})${detail}`, { cause: error }),
+          { name: 'TimeoutError', method, timeoutMs, stderr })
+      }
       const detail = typeof error?.data?.message === 'string' ? error.data.message.trim() : ''
       if (detail && typeof error.message === 'string' && !error.message.includes(detail)) {
         error.message = `${error.message}: ${detail}`
       }
       throw error
-    })
+    }
   }
   initialize(signal) {
     return this.initialized ??= (async () => {
@@ -138,7 +150,7 @@ export class AcpSession {
       const clientCapabilities = { elicitation: { form: {} } }
       if (this.profile.type === 'claude') clientCapabilities._meta = { jetbrains: { air: { version: 1, capabilities: ['sessionIndex', 'nativeSubagentSessions'] } } }
       if (this.profile.type === 'cursor') clientCapabilities._meta = { parameterizedModelPicker: true }
-      this.info = await this.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientInfo: { name: 'kode-dsh', version: '0.1.0' }, clientCapabilities }, signal, this.profile.startupTimeoutMs ?? 15000)
+      this.info = await this.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientInfo: { name: 'kode-dsh', version: '0.1.0' }, clientCapabilities }, signal)
       if (this.info.protocolVersion !== 1) throw new Error('Agent did not negotiate ACP v1')
     })()
   }
@@ -227,6 +239,7 @@ export class AcpSession {
         _meta: { jetbrains: { air: { fork: { version: 1, messageId: found } } } } }, signal)
       if (typeof sessionId === 'string' && sessionId && sessionId !== threadId) return sessionId
     } catch (error) {
+      if (error.name === 'TimeoutError') throw error
       signal?.throwIfAborted()
       if (this.rpc.closed) throw error
     } finally { this.replay = undefined }
@@ -264,6 +277,7 @@ export class AcpSession {
         await this.request('session/load', { sessionId: sourceThreadId, cwd: this.cwd, mcpServers: [] }, signal)
         settle()
       } catch (error) {
+        if (error.name === 'TimeoutError') throw error
         signal?.throwIfAborted()
         if (this.rpc.closed) throw error
         return undefined
@@ -335,6 +349,7 @@ export class AcpSession {
     } catch (error) {
       this.setupUpdates.length = 0
       await this.proxy?.close(); this.proxy = undefined
+      if (error.name === 'TimeoutError') throw error
       signal?.throwIfAborted()
       if (this.rpc.closed) throw error
       return undefined
@@ -379,19 +394,34 @@ export class AcpSession {
       await this.initialize(signal)
       try {
         const result = await this.request('cursor/list_available_models', {}, signal)
-        if (Array.isArray(result?.models)) cursorModels = result.models.filter(row => typeof row?.value === 'string' && row.value && Array.isArray(row.configOptions))
+        cursorModels = result?.models
+        if (!Array.isArray(cursorModels) || !cursorModels.length || !cursorModels.every(row => typeof row?.value === 'string' && row.value && Array.isArray(row.configOptions))) {
+          throw new Error('Invalid cursor/list_available_models response')
+        }
       } catch (error) {
+        if (error.code !== -32601 || this.rpc.closed) throw error
         signal?.throwIfAborted()
         this.lifetime.signal.throwIfAborted()
-        if (this.rpc.closed) throw error
       }
     }
-    if (!this.threadId) await this.open({}, [], signal)
-    await this.waitForCommands(signal)
+    if (!cursorModels) {
+      if (!this.threadId) {
+        // Legacy Cursor needs a temporary session. Only retire the returned ID
+        // if it wasn't already present; never sweep concurrent conversations.
+        const root = cursor && join(cursorConfigDir({ ...process.env, ...this.profile.env }), 'acp-sessions')
+        const existing = root && await readdir(root).catch(error => error.code === 'ENOENT' ? [] : null)
+        await this.open({}, [], signal)
+        if (existing && /^[\w-]+$/.test(this.threadId) && !existing.includes(this.threadId)) {
+          this.probeDirectory = join(root, this.threadId)
+        }
+      }
+      await this.waitForCommands(signal)
+    }
     const inputModalities = this.info.agentCapabilities?.promptCapabilities?.image || this.profile.type === 'claude' ? ['text', 'image'] : ['text']
-    const currentModel = () => modelOption(this.state)?.currentValue ?? this.state.models?.currentModelId
+    const currentModel = () => modelOption(this.state)?.currentValue ?? this.state?.models?.currentModelId
     if (cursorModels?.length) {
-      const current = currentModel(), currentId = cursorModelVariant(current)?.model ?? current
+      const current = currentModel() ?? this.profile.defaultModel
+      const currentId = cursorModelVariant(current)?.model ?? current ?? cursorModels.find(row => row.isDefault)?.value ?? cursorModels[0].value
       return cursorModels.map(row => ({ id: row.value, model: row.value, displayName: row.name ?? row.value, isDefault: row.value === currentId, inputModalities, ...modelCapabilities(row, true) }))
     }
     const sessionModels = () => {
@@ -452,9 +482,12 @@ export class AcpSession {
     }
     const thought = effortOption(this.state)
     const legacyEffort = legacy?.parameters[thought?.id] ?? legacy?.reasoningEffort
-    effort ??= optionAllows(thought, legacyEffort) ? legacyEffort : undefined
+    // Selecting the model can replace the entire config. Trust the live
+    // options over a stale catalog, retaining the advertised default on miss.
+    if (!optionAllows(thought, effort)) {
+      effort = optionAllows(thought, legacyEffort) ? legacyEffort : undefined
+    }
     if (effort) {
-      if (!optionAllows(thought, effort)) throw new Error('当前 Agent 未公布此推理强度，请刷新模型列表。')
       if (this.profile.type !== 'cursor' || thought.currentValue !== effort) await setConfig(thought, effort)
     }
     if (fast === undefined && legacy && fastOption(this.state)) fast = legacy.fast
@@ -537,13 +570,22 @@ export class AcpSession {
     const turnSignal = this.active.promptSignal ?? this.active.signal
     const signal = requestSignal ? AbortSignal.any([requestSignal, turnSignal]) : turnSignal
     if (method === 'cursor/create_plan') {
-      const allowed = await this.handlers.approve?.('item/fileChange/requestApproval', { threadId: this.threadId, turnId: this.active.turnId, itemId: params.toolCallId, reason: params.plan }, signal)
+      const allowed = await this.handlers.approve?.(method, { threadId: this.threadId, turnId: this.active.turnId, itemId: params.toolCallId, reason: params.plan }, signal)
       return { outcome: { outcome: allowed ? 'accepted' : 'rejected' } }
     }
     if (method === 'cursor/ask_question') {
-      const result = await this.handlers.question?.({ questions: params.questions.map(q => ({ id: q.id, question: q.prompt, ...(q.allowMultiple ? { multiSelect: true } : {}), options: q.options.map(o => ({ label: o.label })) })) }, signal)
+      const result = await this.handlers.question?.({ structured: true, questions: params.questions.map(q => ({ id: q.id, question: q.prompt, ...(q.allowMultiple ? { multiSelect: true } : {}), options: q.options.map(o => ({ label: o.label })) })) }, signal)
       if (!result) return { outcome: { outcome: 'cancelled' } }
-      return { outcome: { outcome: 'answered', answers: params.questions.map(q => ({ questionId: q.id, selectedOptionIds: q.options.filter(o => result.answers[q.id]?.answers.includes(o.label)).map(o => o.id) })) } }
+      const answers = params.questions.map(q => {
+        const answer = result.answers[q.id]
+        const selected = answer?.selected ?? answer?.answers ?? []
+        const selectedOptionIds = q.options.filter(o => selected.includes(o.label)).map(o => o.id)
+        const freeformText = answer?.custom ?? selected.filter(text => !q.options.some(o => o.label === text)).join('\n')
+        // Older Cursor ACP adapters forward only selectedOptionIds.
+        if (freeformText) selectedOptionIds.push(freeformText)
+        return { questionId: q.id, selectedOptionIds, ...(freeformText ? { freeformText } : {}) }
+      })
+      return { outcome: { outcome: 'answered', answers } }
     }
     throw new Error(`Unsupported ACP interaction: ${method}`)
   }
@@ -620,7 +662,7 @@ export class AcpSession {
     try {
       active.promptAbort.abort(new Error('ACP prompt interrupted by new input'))
       await this.connection.agent.notify('session/cancel', { sessionId: this.threadId })
-      await abortable(active.promptTask, AbortSignal.any([active.signal, signal, AbortSignal.timeout(15000)]))
+      await abortable(active.promptTask, AbortSignal.any([active.signal, signal, AbortSignal.timeout(30_000)]))
       active.signal.throwIfAborted(); signal.throwIfAborted()
       // CodeBuddy reuses the cancelled prompt's terminal response for the next
       // prompt in the same process, so reconnect and resume the native thread.
@@ -634,11 +676,16 @@ export class AcpSession {
       this.startPrompt(active, input)
       active.push({ method: 'turn/started', params: { threadId: this.threadId, turn: { id: active.turnId } } })
       return { turnId: active.turnId }
-    } catch (error) { active.end(error); throw error }
+    } catch (error) {
+      if (error.name === 'TimeoutError') this.timedOut = true
+      active.end(error)
+      throw error
+    }
     finally { active.restarting = false }
   }
   async *turn(input, { model, signal = this.lifetime.signal, command, effort, fast, modelConfig } = {}) {
     if (this.active) throw new Error('ACP conversation already has an active turn')
+    this.probeDirectory = undefined
     const fused = AbortSignal.any([signal, this.lifetime.signal]), queue = []
     const active = { turnId: randomUUID(), turnSignal: signal, signal: fused, tools: new Map(), done: false, error: undefined,
       push: event => { if (queue.length >= 4096) { active.end(new Error('ACP update queue overflow')); return } queue.push(event); active.wake?.(); active.wake = undefined },
@@ -687,7 +734,12 @@ export class AcpSession {
     this.lifetime.abort(new Error('ACP session closed')); this.rpc.closed = true
     await this.initialized?.catch(() => {})
     this.connection?.close()
-    await this.process?.close()
+    await this.process?.close(this.timedOut ? 250 : undefined)
+    if (this.probeDirectory) {
+      const directory = this.probeDirectory
+      this.probeDirectory = undefined
+      await rm(directory, { recursive: true, force: true })
+    }
     await Promise.allSettled([...this.requests])
     await this.proxy?.close(); this.proxy = undefined
     if (this.launchRoot) await rm(this.launchRoot, { recursive: true, force: true })

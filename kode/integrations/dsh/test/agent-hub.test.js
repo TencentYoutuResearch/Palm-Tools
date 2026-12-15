@@ -193,6 +193,10 @@ test('native launch uses only the synced destination and skips a changed CLI hom
   assert.deepEqual(withNativePlugins({ id: 'other', type: 'claude' }, sources, profileTargets, destinations), { id: 'other', type: 'claude' })
   assert.deepEqual(withNativePlugins({ id: 'tclaude', type: 'claude' }, [{ ...sources[0], syncedTargets: ['tclaude'] }], profileTargets, destinations).args,
     ['--plugin-dir', '/example/plugin'])
+  const cursor = { id: 'fixture', type: 'cursor', env: { CURSOR_CONFIG_DIR: '/example/config' } }
+  const synced = [{ ...sources[0], plugins: { cursor: [{ path: '/example/cursor-plugin' }] } }]
+  assert.deepEqual(withNativePlugins(cursor, synced, profileTargets, destinations).args, ['--plugin-dir', '/example/cursor-plugin'])
+  assert.equal(withNativePlugins(cursor, synced, profileTargets, {}), cursor)
 })
 
 test('real backend owns native plugin snapshots, installer updates, and removal without a running dsh Host', { skip: !process.env.KODE_TEST_BACKEND_URL || process.env.KODE_TEST_NATIVE_PLUGIN_CLI !== '1' }, async t => {

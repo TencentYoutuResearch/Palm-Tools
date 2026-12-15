@@ -1,6 +1,7 @@
 /** Shared Kode backend documents. Browser storage and frontend lifetimes own no configuration. */
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { AgentProfiles, normalizeModelDefaults, normalizeSessionIsolation } from './agent-profiles.js'
 
 export function isDocumentUnsupportedError(error) {
@@ -140,10 +141,16 @@ export class BackendAgentProfiles extends AgentProfiles {
     for (let attempt = 0; ; attempt++) {
       const local = await this.readBindings()
       this.authorityNodeId = local.authority_node_id ?? this.authorityNodeId
-      const state = { profiles: this.list(), bindings: Object.assign(Object.create(null), local.value) }
+      const previous = Object.assign(Object.create(null), local.value)
+      const state = { profiles: this.list(), bindings: structuredClone(previous) }
       const result = operation(state)
       for (const binding of Object.values(state.bindings)) {
-        binding.backendKey ??= this.sharedState?.desktop_ids?.[binding.profile.id]
+        const key = this.sharedState?.desktop_ids?.[binding.profile.id]
+        if (key) binding.backendKey ??= key
+      }
+      if (isDeepStrictEqual(state.bindings, previous, true)) {
+        this.bindings = previous
+        return structuredClone(result)
       }
       let saved
       try {
@@ -171,6 +178,9 @@ export class BackendAgentProfiles extends AgentProfiles {
       // instead of twice.
       const state = { ...this.sharedState, version: 1, modelDefaults: structuredClone(this.modelDefaults), sessionIsolation: structuredClone(this.sessionIsolation), profiles: this.list(), bindings: structuredClone(this.bindings) }
       const result = operation(state)
+      // bind() still checks the latest registry, but an existing binding
+      // should not rewrite the entire agents document on every turn.
+      if (bindingOnly && isDeepStrictEqual(state.bindings, this.bindings, true)) return structuredClone(result)
       this.adopt(await this.document.write(state))
       return structuredClone(result)
     })
