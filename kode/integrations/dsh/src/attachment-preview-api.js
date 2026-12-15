@@ -10,6 +10,8 @@ import { admitHostRequest } from './host-admission.js'
 import { openHtmlInBrowser } from './html-opener.js'
 
 const ROOT_NAME = 'kode-attachments'
+const HTML = /\.html?$/i
+const SENSITIVE_DIR = /(?:^|[\\/])\.(?:ssh|gnupg|aws|azure|kube)(?:[\\/]|$)/i
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
 const NAME = /^[A-Za-z0-9._-]{1,180}$/
 const IMAGE_MIMES = {
@@ -146,17 +148,47 @@ async function projectSearchRoots(home) {
   return [projects, ...directories.map(name => join(projects, name))]
 }
 
-export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => [], { home = homedir(), openBrowser, openExternal } = {}) {
+function contains(root, candidate) {
+  return candidate === root || candidate.startsWith(root + (root.endsWith(sep) ? '' : sep))
+}
+
+// Check the resolved file against fixed paths under the real home. A symlink
+// replacing an artifact directory must not make its destination a trusted root.
+async function isHtmlArtifact(path, home, worktreeRoot) {
+  const base = await realpath(home).catch(() => null)
+  if (!base) return false
+  const dirs = ['.gemini', '.kode', '.claude', '.codex', '.dsh', '.local/share/kode/worktrees']
+  if (dirs.some(dir => contains(join(base, dir), path))) return true
+  if (!worktreeRoot || !isAbsolute(worktreeRoot)) return false
+  const [root, temp] = await Promise.all([worktreeRoot, tmpdir()].map(dir => realpath(dir).catch(() => null)))
+  // A broad worktree setting must not grant the entire home or temp directory.
+  return !!root && !!temp && !contains(root, base) && !contains(root, temp) && contains(root, path)
+}
+
+function sameOrigin(req) {
+  const site = req.headers['sec-fetch-site']
+  if (site && site !== 'same-origin') return false
+  // Older authenticated carriers may not supply browser fetch metadata.
+  const { origin, host } = req.headers
+  return !origin || origin === `${req.socket?.encrypted ? 'https' : 'http'}://${host}`
+}
+
+export function registerWorkspacePreviewApi(ctx, readSession, backend, registeredRoots = async () => [], { home = homedir(), openBrowser, openExternal } = {}) {
   const open = openBrowser ?? openExternal ?? openHtmlInBrowser
   const routes = ['media', 'stat', 'list', 'download', 'archive', 'open-external'].map(action => ctx.webServer.register({
     kind: 'exact',
     path: '/api/kode/fs/' + action,
     handler: async (req, res, peer) => {
+      const external = action === 'open-external'
+      const fail = (status, error) => external ? send(res, status, { error }) : res.writeHead(status).end()
       const admitted = admitHostRequest(ctx, req, peer)
-      if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return res.writeHead(403).end()
+      if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return fail(403, '仅主机所有者可以打开本地文件')
+      const query = new URL(req.url, 'http://localhost').searchParams
+      if (query.has('node_id') || query.has('device_id')) return fail(404, '仅支持打开本机文件')
       let path, sessionId
-      if (action === 'open-external') {
+      if (external) {
         if (req.method !== 'POST') return res.writeHead(405).end()
+        if (!sameOrigin(req)) return fail(403, '仅允许同源请求打开本地文件')
         let body
         try {
           body = await readOpenBody(req)
@@ -169,31 +201,36 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
           return res.writeHead(400).end()
         }
         path = body?.path
-        if (typeof path !== 'string' || !path.trim() || /[\u0000-\u001f]/.test(path)) return res.writeHead(404).end()
-        if ('node_id' in body || 'device_id' in body) return res.writeHead(404).end()
+        if (typeof path !== 'string' || !path.trim() || /[\u0000-\u001f]/.test(path)) return fail(404, '本地文件路径无效')
+        if ('node_id' in body || 'device_id' in body) return fail(404, '仅支持打开本机文件')
         const id = body.session_id ?? body.sessionId
-        if (typeof id !== 'string' && typeof id !== 'number') return res.writeHead(404).end()
+        if (typeof id !== 'string' && typeof id !== 'number') return fail(404, '缺少有效的会话 ID')
         sessionId = String(id)
       } else {
         if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
-        const query = new URL(req.url, 'http://localhost').searchParams
-        if (query.has('node_id') || query.has('device_id')) return res.writeHead(404).end()
         path = query.get('path')
         sessionId = query.get('session_id')
       }
-      const native = typeof backend?.call === 'function' && /^\d+$/.test(sessionId ?? '')
-      const cwd = native && action !== 'open-external' ? null : await sessionCwd(sessionId)
-      if (action === 'media' && path && native) {
+      if (!path || !sessionId?.trim()) return fail(404, '缺少文件路径或会话 ID')
+      const homeRelative = /^~[\\/]/.test(path)
+      const relative = !isAbsolute(path) && !homeRelative
+      const htmlPath = HTML.test(path)
+      const htmlRequest = external || (action === 'stat' && htmlPath)
+      const absoluteHtml = htmlRequest && !relative && htmlPath
+      if (htmlRequest && /^[\\/]{2}/.test(path)) return fail(404, '仅支持打开本机文件')
+      // Absolute HTML probes use the same Host policy as open-external, even for numeric sessions.
+      const native = !absoluteHtml && typeof backend?.call === 'function' && /^\d+$/.test(sessionId)
+      if (native && action === 'media') {
         try {
           return await pipeMedia(req, res, backend, `/api/v1/sessions/${sessionId}/media?${new URLSearchParams({ path })}`)
         } catch { return res.writeHead(502).end() }
       }
-      if (path && native && (action === 'download' || action === 'archive')) {
+      if (native && (action === 'download' || action === 'archive')) {
         try {
           return await pipeMedia(req, res, backend, `/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`, true)
         } catch { return res.writeHead(502).end() }
       }
-      if (path && native && (action === 'stat' || action === 'list')) {
+      if (native && (action === 'stat' || action === 'list')) {
         try {
           const value = await backend.call(`/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`)
           return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(req.method === 'HEAD' ? undefined : JSON.stringify(value))
@@ -201,27 +238,35 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
           return res.writeHead([400, 401, 403, 404, 413, 415].includes(error.status) ? error.status : 502).end()
         }
       }
-      if (path && native && action === 'media') return res.writeHead(415).end()
-      if (!path || !cwd || !isAbsolute(cwd)) return res.writeHead(404).end()
-      const workspace = await realpath(cwd).catch(() => null)
-      const homeRelative = /^~[\\/]/.test(path)
-      const relative = !isAbsolute(path) && !homeRelative
+      const session = await readSession(sessionId)
+      if (session?.remote) return fail(404, '仅支持打开本机会话的文件')
+      const cwd = typeof session === 'string' ? session : session?.cwd
+      const hasCwd = typeof cwd === 'string' && isAbsolute(cwd)
+      if (!hasCwd && !absoluteHtml) return fail(404, '找不到会话工作目录，请使用本机 HTML 文件的绝对路径')
+      const workspace = hasCwd ? await realpath(cwd).catch(() => null) : null
       const scope = await registeredRoots(sessionId, cwd).catch(() => [])
-      const unrestricted = action !== 'open-external' && scope.localPartner === true
+      const unrestricted = scope.localPartner === true
       const registered = Array.isArray(scope) ? scope : scope.roots ?? []
       const uploads = await realpath(join(tmpdir(), ROOT_NAME)).catch(() => null)
       const roots = [workspace, ...(unrestricted ? [] : [uploads]),
         ...(await Promise.all(registered.filter(isAbsolute).map(root => realpath(root).catch(() => null))))].filter(Boolean)
       const candidates = relative ? [...new Set(roots)].map(root => resolve(root, path))
-        : [resolve(workspace ?? cwd, homeRelative ? join(home, path.slice(2)) : path)]
-      const contains = (root, candidate) => candidate === root || candidate.startsWith(root + (root.endsWith(sep) ? '' : sep))
+        : [homeRelative ? join(home, path.slice(2)) : resolve(path)]
       let canonical, info
       async function tryPaths(paths) {
         for (const target of paths) {
           const resolved = await realpath(target).catch(() => null)
           if (!resolved) continue
-          if (!unrestricted && !roots.some(root => contains(root, resolved))) return 403
+          if (htmlRequest && (SENSITIVE_DIR.test(target) || SENSITIVE_DIR.test(resolved))) return 403
+          const inScope = unrestricted || roots.some(root => contains(root, resolved))
+          if (!inScope && (!absoluteHtml || !await isHtmlArtifact(resolved, home, scope.worktreeRoot))) {
+            return hasCwd ? 403 : 404
+          }
           const metadata = await stat(resolved).catch(() => null)
+          if (external || !inScope || !hasCwd) {
+            if (!metadata?.isFile()) return 404
+            if (!htmlPath || !HTML.test(resolved)) return 415
+          }
           if (metadata?.isDirectory() || metadata?.isFile()) {
             canonical = resolved
             info = metadata
@@ -234,17 +279,17 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
       if (result === 404 && relative && unrestricted) {
         result = await tryPaths((await projectSearchRoots(home)).map(root => resolve(root, path)))
       }
-      if (result !== 200) return res.writeHead(result).end()
+      if (result === 403) return fail(403, '文件不在允许访问的本机目录内')
+      if (result === 415) return fail(415, '仅支持打开本地 .html 或 .htm 文件')
+      if (result !== 200) return fail(404, '找不到可访问的本地 HTML 文件')
+      if (external) {
+        try {
+          await open(canonical)
+        } catch { return send(res, 500, { error: '在外部浏览器打开 HTML 文件失败' }) }
+        return send(res, 200, { ok: true, path: canonical })
+      }
       if (action !== 'media') {
         try {
-          if (action === 'open-external') {
-            if (!info.isFile()) return res.writeHead(404).end()
-            if (!/\.html?$/i.test(canonical)) return res.writeHead(415).end()
-            try {
-              await open(canonical)
-            } catch { return send(res, 500, { error: '在外部浏览器打开 HTML 文件失败' }) }
-            return send(res, 200, { ok: true, path: canonical })
-          }
           if (action === 'archive') {
             if (!info.isDirectory()) return res.writeHead(404).end()
             if (dirname(canonical) === canonical) return res.writeHead(403).end()

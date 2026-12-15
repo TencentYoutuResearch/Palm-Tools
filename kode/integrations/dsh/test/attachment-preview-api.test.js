@@ -15,7 +15,7 @@ function serve(root, workspace = false, roots = [], options) {
     connection: { admit: () => ({ peer: { principal: { kind: principalKind } } }) },
     webServer: { register: route => { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
-  if (workspace) registerWorkspacePreviewApi(context, id => id === 'test-session' ? root : null, undefined, typeof roots === 'function' ? roots : async () => roots, options)
+  if (workspace) registerWorkspacePreviewApi(context, id => id === 'test-session' ? root : null, options?.backend, typeof roots === 'function' ? roots : async () => roots, options)
   else registerAttachmentPreviewApi(context, { root })
   const request = async (method, url, headers = {}, body = '') => {
     const res = new PassThrough()
@@ -152,13 +152,22 @@ test('non-partner sessions remain confined to their authorized workspace roots',
 })
 
 const openUrl = '/api/kode/fs/open-external'
+const statUrl = (path, session_id = 'test-session') => '/api/kode/fs/stat?' + new URLSearchParams({ path, session_id })
+
+function assertOpenError(response, status) {
+  assert.equal(response.status, status)
+  assert.equal(response.headers['content-type'], 'application/json')
+  assert.ok(JSON.parse(response.body).error.trim())
+}
 
 test('external HTML requires an owner, POST and bounded JSON', async t => {
   const openBrowser = t.mock.fn()
   const { request, setPrincipal } = serve(tmpdir(), true, [], { openBrowser })
   setPrincipal('guest')
-  assert.equal((await request('POST', openUrl, {}, '{')).status, 403)
+  assertOpenError(await request('POST', openUrl, {}, '{'), 403)
   setPrincipal('owner')
+  assertOpenError(await request('POST', openUrl, { 'sec-fetch-site': 'cross-site' }, '{'), 403)
+  assertOpenError(await request('POST', openUrl, { origin: 'https://other.example', host: 'localhost' }, '{'), 403)
   for (const method of ['GET', 'HEAD', 'PUT']) assert.equal((await request(method, openUrl)).status, 405)
   assert.equal((await request('POST', openUrl, {}, '{')).status, 400)
   const tooBig = await request('POST', openUrl, {}, JSON.stringify({ path: '文'.repeat(6000) }))
@@ -181,16 +190,21 @@ test('external HTML rejects non-local, out-of-root and non-HTML targets before o
   const openBrowser = t.mock.fn()
   const { request } = serve(workspace, true, [], { openBrowser })
   const post = (path, session_id = 'test-session') => request('POST', openUrl, {}, JSON.stringify({ path, session_id }))
+  for (const key of ['node_id', 'device_id']) {
+    const body = { path: html, session_id: 'test-session' }
+    assertOpenError(await request('POST', openUrl, {}, JSON.stringify({ ...body, [key]: 'remote' })), 404)
+    assertOpenError(await request('POST', `${openUrl}?${key}=remote`, {}, JSON.stringify(body)), 404)
+  }
   for (const path of [undefined, 42, '', '   ', 'missing-rel.html', join(workspace, 'missing.htm'), join(workspace, 'folder.html')]) {
-    assert.equal((await post(path)).status, 404)
+    assertOpenError(await post(path), 404)
   }
   assert.equal((await post(html, '123')).status, 404)
-  assert.equal((await post(outside)).status, 403)
+  assertOpenError(await post(outside), 403)
   assert.equal((await post('../outside.html')).status, 403)
   assert.equal((await post(`${workspace}/../outside.html`)).status, 403)
   for (const path of [script, join(workspace, 'page.html.txt'), join(workspace, 'page.sh')]) {
     await writeFile(path, '')
-    assert.equal((await post(path)).status, 415)
+    assertOpenError(await post(path), 415)
   }
   if (process.platform !== 'win32') {
     await symlink(outside, join(workspace, 'escape.htm'))
@@ -199,6 +213,95 @@ test('external HTML rejects non-local, out-of-root and non-HTML targets before o
     assert.equal((await post(join(workspace, 'fake.html'))).status, 415)
   }
   assert.equal(openBrowser.mock.callCount(), 0)
+})
+
+test('owner can probe and open local HTML artifacts without granting general file access', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-artifacts-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const cwd = join(home, 'workspace'), registered = join(home, 'registered'), worktreeRoot = join(home, 'custom')
+  await mkdir(cwd)
+  const openBrowser = t.mock.fn()
+  const { request } = serve(cwd, true, { roots: [registered], worktreeRoot }, { home, openBrowser })
+  const post = (path, session_id) => request('POST', openUrl, { 'sec-fetch-site': 'same-origin' }, JSON.stringify({ path, session_id }))
+  const roots = ['.gemini', '.kode', '.claude', '.codex', '.dsh', '.local/share/kode/worktrees', 'custom', 'registered']
+  for (const root of roots) {
+    const dir = join(home, root, 'brain')
+    await mkdir(dir, { recursive: true })
+    const file = join(dir, '设计稿.HTM')
+    await writeFile(file, '')
+    const canonical = await realpath(file)
+    for (const [path, id] of [[`~/${root}/brain/设计稿.HTM`, 'test-session'], [file, 'archived']]) {
+      const probe = await request('GET', statUrl(path, id))
+      assert.equal(probe.status, 200, path)
+      assert.equal(JSON.parse(probe.body).absolutePath, canonical)
+      assert.equal((await post(path, id)).status, 200, path)
+      assert.deepEqual(openBrowser.mock.calls.at(-1).arguments, [canonical])
+    }
+  }
+  const file = join(home, '.gemini', 'brain', 'design.html')
+  await writeFile(file, '')
+  assert.equal((await post('~/.gemini/brain/design.html', 'archived')).status, 200)
+  const backend = { call: t.mock.fn(async () => { throw Object.assign(new Error(), { status: 404 }) }) }
+  const native = serve(cwd, true, [], { home, backend, openBrowser })
+  assert.equal((await native.request('GET', statUrl('~/.gemini/brain/design.html', '123'))).status, 200)
+  assert.equal((await native.request('GET', statUrl('other.txt', '123'))).status, 404)
+  assert.equal(backend.call.mock.callCount(), 1)
+  for (const action of ['media', 'download', 'list', 'archive']) {
+    assert.equal((await request('GET', statUrl(file).replace('/stat?', `/${action}?`))).status, 403)
+  }
+  const privateFile = join(home, '.gemini', 'settings.json')
+  await writeFile(privateFile, '{}')
+  assert.equal((await request('GET', statUrl(privateFile))).status, 403)
+  await mkdir(join(home, '.gemini', 'folder.html'))
+  assert.equal((await request('GET', statUrl('~/.gemini/folder.html'))).status, 404)
+  assertOpenError(await post('brain/设计稿.HTM', 'archived'), 404)
+  assert.equal((await request('GET', statUrl('brain/设计稿.HTM', 'archived'))).status, 404)
+  const outside = join(home, 'outside.html')
+  await writeFile(outside, '')
+  assertOpenError(await post(outside, 'test-session'), 403)
+  assert.equal((await request('GET', statUrl(outside))).status, 403)
+  const broad = serve(cwd, true, { worktreeRoot: tmpdir() }, { home, openBrowser })
+  assert.equal((await broad.request('GET', statUrl(outside))).status, 403)
+  if (process.platform !== 'win32') {
+    for (const [name, target, status] of [['escape.html', outside, 403], ['fake.html', privateFile, 415]]) {
+      const link = join(home, '.gemini', name)
+      await symlink(target, link)
+      assert.equal((await request('GET', statUrl(link))).status, status)
+      assertOpenError(await post(link, 'test-session'), status)
+    }
+  }
+  assert.equal(openBrowser.mock.callCount(), roots.length * 2 + 1)
+})
+
+test('local partners can open unregistered HTML but sensitive and remote targets stay blocked', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-partner-html-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const cwd = join(home, 'workspace'), secret = join(home, '.ssh', 'page.html')
+  await Promise.all([mkdir(cwd), mkdir(join(home, '.ssh'))])
+  const page = join(home, 'page.html')
+  await Promise.all([writeFile(secret, ''), writeFile(page, '')])
+  const openBrowser = t.mock.fn()
+  const { request } = serve(cwd, true, { localPartner: true }, { home, openBrowser })
+  const post = path => request('POST', openUrl, {}, JSON.stringify({ path, session_id: 'test-session' }))
+  assert.equal((await post(page)).status, 200)
+  assert.deepEqual(openBrowser.mock.calls[0].arguments, [await realpath(page)])
+  const paths = [secret, '~/.ssh/page.html']
+  if (process.platform !== 'win32') {
+    const link = join(cwd, 'alias.html')
+    await symlink(secret, link)
+    paths.push(link)
+  }
+  for (const path of paths) {
+    assertOpenError(await post(path), 403)
+    assert.equal((await request('GET', statUrl(path))).status, 403)
+  }
+  const archived = serve(null, true, [home], { home, openBrowser })
+  assertOpenError(await archived.request('POST', openUrl, {}, JSON.stringify({ path: secret, session_id: 'archived' })), 403)
+  assert.equal((await archived.request('GET', statUrl(secret, 'archived'))).status, 403)
+  const remote = serve({ remote: true }, true, [home], { home, openBrowser })
+  assertOpenError(await remote.request('POST', openUrl, {}, JSON.stringify({ path: page, session_id: 'test-session' })), 404)
+  assert.equal((await remote.request('GET', statUrl(page))).status, 404)
+  assert.equal(openBrowser.mock.callCount(), 1)
 })
 
 test('external HTML opens canonical workspace, upload and registered paths and reports launch failures', async t => {
