@@ -199,7 +199,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
         ref.read(sessionsProvider.notifier).refresh(showLoading: false),
       );
       setState(() => _allowPop = true);
-      if (mounted) context.replace('/sessions/${session.id}');
+      if (mounted) context.go('/sessions/${session.id}');
     } catch (error) {
       if (!_current) return;
       // Transport failure does not prove the desktop failed to create it.
