@@ -795,3 +795,60 @@ test('SubagentsPill metadata renders full Agent and model tags without status co
     }
   }
 })
+
+test('SubagentsPill resolves avatarRules for child sessions and CLI subagents while keeping partner and explicit session avatars prioritized', async () => {
+  const source = await readAgentClientSource()
+  const baseFetch = createHarness({
+    localSessions: { 'session-main': { retainedBy: { mainView: 1 } } },
+    links: [
+      { child: 's-rule', parent: 'session-main', kind: 'helper', title: 'Opus Worker', status: 'busy', started_at: Date.now() - 5000, agent: 'Claude Code', agent_id: 'claude', agent_type: 'claude', model: 'tclaude-opus-4.6[1m]' },
+      { child: 's-explicit', parent: 'session-main', kind: 'helper', title: 'Manual Override', status: 'idle', started_at: 1000, last_active_at: 2000, agent: 'Claude Code', agent_id: 'claude', agent_type: 'claude', model: 'tclaude-opus-4.6[1m]' },
+      { child: 's-partner-main', parent: 'session-main', kind: 'helper', title: 'Partner Main', status: 'idle', started_at: 1000, last_active_at: 2000, agent: 'Claude Code', agent_id: 'claude', agent_type: 'claude', model: 'tclaude-opus-4.6[1m]' },
+    ],
+    workspaceDirectory: {
+      current: 'local',
+      hosts: [{
+        id: 'local',
+        sessions: [
+          { id: 's-explicit', agent: { id: 'claude', type: 'claude', avatar: { id: 'gallery/manual-override' } }, model: 'tclaude-opus-4.6[1m]' },
+        ],
+      }],
+    },
+    botsData: {
+      bots: [{ id: 'b-partner', name: '星环守卫', main_session_id: 's-partner-main', avatar: 'gallery/partner-bot', sessions: [{ id: 's-partner-main' }] }],
+      agents: [],
+    },
+  })
+  // Inject avatarRules via fetch stub before mounting by patching the harness source call response
+  const patchedSource = source.replace(
+    "const value = await call({ action: 'avatar-rules-get' }, undefined, false, host)",
+    "const value = { avatarRules: [{ id: 'r1', enabled: true, agents: ['*'], models: { families: ['claude-opus'], custom: [] }, avatarId: 'gallery/opus-rule' }] }",
+  )
+  await baseFetch.mount(patchedSource)
+  const dock = baseFetch.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const nativeSubagents = {
+    sub1: { id: 'sub1', name: 'CLI Opus Subagent', status: 'running', kind: 'agent', agent: 'claude', agent_type: 'claude', model: 'tclaude-opus-4.6[1m]', startedAt: Date.now() - 2000 },
+  }
+  const props = {
+    sessionId: 'session-main',
+    sessions: baseFetch.ctx.sessions,
+    useProjection: key => (key === 'kodeNativeSubagents' ? nativeSubagents : undefined),
+  }
+  baseFetch.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = baseFetch.render(() => expand(dock.component(props)))
+  findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0].props.onClick()
+  tree = baseFetch.render(() => expand(dock.component(props)))
+  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  const avatarIdOf = title => {
+    const row = rows.find(r => collectText(r).includes(title))
+    assert.ok(row, `missing row: ${title}`)
+    const av = findAll(row, n => className(n) === 'kode-agent-avatar')[0]
+    assert.ok(av, `missing avatar in row: ${title}`)
+    return av.props['data-avatar-artwork'] === 'gallery' ? findAll(av, n => n.type === 'img')[0]?.props?.src : null
+  }
+  assert.match(avatarIdOf('Opus Worker') ?? '', /gallery%2Fopus-rule/, 'child session without directory avatar resolves avatarRules')
+  assert.match(avatarIdOf('CLI Opus Subagent') ?? '', /gallery%2Fopus-rule/, 'in-process CLI subagent resolves avatarRules')
+  assert.match(avatarIdOf('Manual Override') ?? '', /gallery%2Fmanual-override/, 'explicit session override outranks avatarRules')
+  assert.match(avatarIdOf('Partner Main') ?? '', /gallery%2Fpartner-bot/, 'partner main session avatar outranks avatarRules')
+})

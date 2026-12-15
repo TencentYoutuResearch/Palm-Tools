@@ -28,6 +28,25 @@
     }
     return { model, reasoningEffort, fast, modelConfig }
   }
+  function delegationRoleAvatarProfile(profileId, modelId, profiles, avatarRules, avatars) {
+    const matched = (profiles || []).find(item => item.id === profileId)
+    const effectiveModel = modelId || matched?.defaultModel || ''
+    const inferredType = matched?.type || (typeof panelAgentTypeFromName === 'function' ? panelAgentTypeFromName(profileId) : null) || 'custom'
+    const base = matched
+      ? { ...matched }
+      : { id: profileId || undefined, name: profileId || 'Agent', type: inferredType, ...(inferredType === 'custom' && profileId ? { monogram: String(profileId).replace(/[\s._\-/]+/g, '').slice(0, 2).toUpperCase() } : {}) }
+    if (typeof resolveProfileWithAvatarRules === 'function') {
+      return resolveProfileWithAvatarRules({
+        profile: base,
+        agentId: profileId || base.id || inferredType,
+        agentType: inferredType,
+        model: effectiveModel,
+        rules: avatarRules,
+        avatars,
+      })
+    }
+    return { ...base, avatar: null }
+  }
   function DelegationRoleEditor({ role, profiles, busy, isNew, onSave, onRemove, onCancel }) {
     const [draft, setDraft] = useState(() => {
       const normalized = normalizeDelegationSelection(role)
@@ -45,6 +64,8 @@
     const [confirm, setConfirm] = useState(false)
     useEffect(() => { if (draft.profileId) void store.load() }, [store, draft.profileId])
     const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     const data = snap.data || {}
     const list = profiles || []
     const models = (data.models || []).filter((m) => m && m.id !== 'default')
@@ -94,8 +115,16 @@
     if (missingModel) warn.push('此 Agent 已不提供所选模型。')
     if (missingEffort) warn.push('当前推理强度不可用。')
     if (missingConfig) warn.push('当前模型参数不可用。')
+    const previewProfile = delegationRoleAvatarProfile(draft.profileId, draft.model, list, avatarRules?.rules, avatarLibrary?.avatars)
+    const selectedProfileName = list.find(p => p.id === draft.profileId)?.name || draft.profileId || '未指定 CLI'
     return h('div', { className: 'kode-agent-editor' },
       h('form', { className: 'kode-config-form', onSubmit: submit },
+        typeof AgentAvatar !== 'undefined' && AgentAvatar && h('div', { className: 'kode-delegation-editor-preview' },
+          h('span', { className: 'kode-delegation-avatar', 'aria-hidden': true },
+            h(AgentAvatar, { profile: previewProfile, host: 'local', size: 32 })),
+          h('div', { className: 'kode-delegation-editor-preview-copy' },
+            h('strong', null, draft.name.trim() || '职责头像预览'),
+            h('span', { className: 'kode-config-note' }, [selectedProfileName, draft.model || '跟随 Agent 默认'].filter(Boolean).join(' · ')))),
         h('label', { className: 'kode-field' },
           h('span', null, '职责名称'),
           h('input', { type: 'text', autoFocus: true, value: draft.name, maxLength: 80, required: true, disabled: busy, 'aria-label': '职责名称', onChange: (e) => set({ name: e.target.value }) })),
@@ -161,6 +190,9 @@
   function DelegationSettingsBody({ slots } = {}) {
     const reg = directory(undefined, 'local', true)
     const snap = useSyncExternalStore(reg.subscribe, reg.getSnapshot)
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    if (typeof useBotsData === 'function') useBotsData()
     const profiles = (snap.data && snap.data.profiles) || []
     const [st, setSt] = useState({ roles: [], loading: true, error: '', stale: false, busy: false })
     const [editing, setEditing] = useState(null)
@@ -266,8 +298,11 @@
       const modelMissing = scanned && !scanned.modelError && (!model
         || (normalized.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === normalized.reasoningEffort))
         || configMissing)
+      const avatarProfile = delegationRoleAvatarProfile(role.profileId, normalized.model, profiles, avatarRules?.rules, avatarLibrary?.avatars)
       return h('li', { key: role.id, className: 'kode-agent-row' },
         h('div', { className: 'kode-agent-row-head' },
+          typeof AgentAvatar !== 'undefined' && AgentAvatar && h('span', { className: 'kode-delegation-avatar', 'aria-hidden': true },
+            h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 32 })),
           h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
             h('strong', { className: 'kode-agent-name' }, role.name),
             h('span', { className: 'kode-config-note' }, role.description),

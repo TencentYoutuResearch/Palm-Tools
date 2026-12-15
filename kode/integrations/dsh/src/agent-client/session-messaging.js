@@ -33,8 +33,12 @@
   function useNames(sessions) {
     const directory = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
     const local = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
+    const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     useEffect(() => { void refreshNames() }, [])
-    return (nodeId, sessionId) => {
+    const nameOf = (nodeId, sessionId) => {
       const row = directory.sessions.find(s => s.address.node_id === (nodeId ?? directory.nodeId) && s.address.session_id === sessionId)
       const localTitle = nodeId == null || nodeId === directory.nodeId ? local.byId[sessionId]?.title : undefined
       const title = localTitle || row?.title
@@ -44,6 +48,107 @@
       if (sessionId?.startsWith('kode:notice:')) return 'Kode 通知'
       return directory.error || !row ? '会话名称暂不可用' : '未命名会话'
     }
+    nameOf.avatar = (nodeId, sessionId) => resolveRelayPeerAvatar({
+      nodeId,
+      sessionId,
+      names: directory,
+      local,
+      workspaceDirectory,
+      roster,
+      avatarRules: avatarRules?.rules,
+      avatars: avatarLibrary?.avatars,
+    })
+    return nameOf
+  }
+  function normalizeRelayAvatarRef(raw) {
+    if (!raw) return null
+    if (typeof raw === 'string') {
+      const id = raw.trim()
+      return id ? { id } : null
+    }
+    if (typeof raw === 'object' && (raw.id || raw.url)) return raw
+    return null
+  }
+  function resolveRelayPeerAvatar({ nodeId, sessionId, names, local, workspaceDirectory, roster, avatarRules, avatars }) {
+    if (!sessionId || String(sessionId).startsWith('kode:notice:')) return null
+    const targetNode = nodeId ?? names?.nodeId
+    const row = (names?.sessions ?? []).find(s => s?.address?.node_id === targetNode && String(s?.address?.session_id) === String(sessionId))
+    const isLocal = nodeId == null || (names?.nodeId != null && nodeId === names.nodeId)
+    const wsHost = workspaceDirectory?.current ?? 'local'
+    const directoryRow = isLocal
+      ? workspaceDirectory?.hosts?.find(item => item.id === wsHost)?.sessions?.find(item => String(item.id) === String(sessionId))
+      : undefined
+    const localRow = isLocal ? local?.byId?.[sessionId] : undefined
+    const bot = isLocal && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
+    if (bot) return { kind: 'bot', bot }
+
+    const explicitAvatar = normalizeRelayAvatarRef(row?.avatar ?? row?.avatar_id)
+      ?? normalizeRelayAvatarRef(directoryRow?.agent?.avatar)
+      ?? normalizeRelayAvatarRef(typeof localRow?.agent === 'object' ? localRow.agent?.avatar : null)
+    const agentName = (typeof row?.agent === 'string' ? row.agent : row?.agent?.name)
+      ?? directoryRow?.agent?.name
+      ?? (typeof localRow?.agent === 'string' ? localRow.agent : localRow?.agent?.name)
+      ?? undefined
+    const agentId = row?.agent_id
+      ?? (typeof row?.agent === 'object' ? row.agent?.id : undefined)
+      ?? directoryRow?.agent?.id
+      ?? localRow?.agent_id
+      ?? (typeof localRow?.agent === 'object' ? localRow.agent?.id : undefined)
+      ?? undefined
+    const agentType = row?.agent_type
+      ?? (typeof row?.agent === 'object' ? row.agent?.type : undefined)
+      ?? directoryRow?.agent?.type
+      ?? localRow?.agent_type
+      ?? (typeof localRow?.agent === 'object' ? localRow.agent?.type : undefined)
+      ?? undefined
+    const selection = localRow?.projectionValues?.modelSelection ?? localRow?.projections?.values?.modelSelection
+    const model = row?.model
+      ?? directoryRow?.model
+      ?? selection?.pending?.model ?? selection?.next?.model ?? selection?.lastUsed?.model
+      ?? localRow?.model
+      ?? undefined
+
+    if (!explicitAvatar && !agentId && !agentType && !agentName && !model) return null
+
+    const agentInfo = typeof panelAgentProfile === 'function'
+      ? panelAgentProfile({ agent: agentName, agent_id: agentId, agent_type: agentType }, { directoryRow, agents: roster?.agents })
+      : { type: agentType ?? null, name: agentName ?? 'Agent', profile: agentType ? { type: agentType } : { type: 'custom' } }
+    const resolvedProfile = typeof resolveProfileWithAvatarRules === 'function'
+      ? resolveProfileWithAvatarRules({
+        profile: agentInfo.profile,
+        agentId: agentId || agentName || agentInfo.type,
+        agentType: agentType || agentInfo.type,
+        model,
+        rules: avatarRules,
+        avatars,
+        explicitAvatar,
+      })
+      : (explicitAvatar ? { ...agentInfo.profile, avatar: explicitAvatar } : agentInfo.profile)
+    const hasVisual = Boolean(resolvedProfile?.avatar?.id || resolvedProfile?.avatar?.url || agentInfo.type || resolvedProfile?.monogram)
+    if (!hasVisual) return null
+    return { kind: 'agent', profile: resolvedProfile, host: isLocal ? 'local' : wsHost }
+  }
+  function renderRelayPeerAvatar(peerAvatar, size = 16) {
+    if (!peerAvatar) return null
+    if (peerAvatar.kind === 'bot' && peerAvatar.bot) {
+      if (typeof BotAvatar !== 'undefined' && BotAvatar) {
+        return h('span', { className: 'kode-relay-peer-avatar', 'aria-hidden': true },
+          h(BotAvatar, { bot: peerAvatar.bot, size }))
+      }
+      if (typeof AgentAvatar !== 'undefined' && AgentAvatar) {
+        const profile = typeof botProfile === 'function'
+          ? botProfile(peerAvatar.bot)
+          : { type: 'custom', name: peerAvatar.bot.name, avatar: peerAvatar.bot.avatar ? { id: peerAvatar.bot.avatar } : null }
+        return h('span', { className: 'kode-relay-peer-avatar', 'aria-hidden': true },
+          h(AgentAvatar, { profile, host: 'local', size }))
+      }
+      return null
+    }
+    if (peerAvatar.kind === 'agent' && peerAvatar.profile && typeof AgentAvatar !== 'undefined' && AgentAvatar) {
+      return h('span', { className: 'kode-relay-peer-avatar', 'aria-hidden': true },
+        h(AgentAvatar, { profile: peerAvatar.profile, host: peerAvatar.host, size }))
+    }
+    return null
   }
   // Presentation only: match the complete authenticated incoming envelope, never
   // strip protocol-looking fragments from a substantive assistant answer.
@@ -167,8 +272,10 @@
   // outbound; this session is never named. The time sits at the title line end, one stable right column; a card
   // narrower than 481px moves it to the peer line end so the title keeps the width (both copies exist, CSS shows one).
   // The badge tells a failed relay once, by the red corner, and is named for screen readers here.
-  function RelayToggle({ peer, title, time, open, onToggle, kind, badge, state }) {
+  function RelayToggle({ peer, peerAvatar, title, time, open, onToggle, kind, badge, state }) {
     const label = peer.direction === 'to' ? ['To', '接收方'] : ['From', '发送方']
+    const resolvedAvatar = peer?.avatar ?? peerAvatar
+    const avatarNode = resolvedAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(resolvedAvatar, 16) : null
     return h('button', { type: 'button', className: 'kode-relay-toggle', 'aria-expanded': open, onClick: onToggle, title: state || undefined },
       relayIcon(kind, badge),
       h('span', { className: 'kode-relay-title' }, title),
@@ -176,6 +283,7 @@
       h(IconChevronDownOutlineRegular, { size: 12 }),
       h('span', { className: 'kode-relay-peer-line' },
         h('span', { className: 'kode-relay-peer-label', 'aria-label': label[1] }, label[0]),
+        ...(avatarNode ? [avatarNode] : []),
         h('strong', { title: peer.name }, peer.name),
         time && relayTimeNode(time, 'peer')),
       state && h('span', { className: 'kode-sr-only' }, `，${state}`))
@@ -184,11 +292,13 @@
   function RelayCard({ relay, time, nameOf, sessionId, node, useChat, useProjection }) {
     const [open, setOpen] = useState(false)
     const relays = useProjection?.('kodeSessionPanel', state => state?.relays)
-    const slash = relay.address.indexOf('/'), sender = nameOf(relay.address.slice(0, slash), relay.address.slice(slash + 1))
-    const kind = relay.replyTo ? 'reply' : answeredBy(relays, relay.id, relay.address.slice(0, slash), relay.address.slice(slash + 1)) ? 'responded' : 'incoming'
+    const slash = relay.address.indexOf('/'), senderNode = relay.address.slice(0, slash), senderSession = relay.address.slice(slash + 1)
+    const sender = nameOf(senderNode, senderSession)
+    const senderAvatar = typeof nameOf?.avatar === 'function' ? nameOf.avatar(senderNode, senderSession) : null
+    const kind = relay.replyTo ? 'reply' : answeredBy(relays, relay.id, senderNode, senderSession) ? 'responded' : 'incoming'
     return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-open': open ? '' : undefined },
       useChat && h(RelayEchoVisibility, { node, sessionId, useChat }),
-      h(RelayToggle, { peer: { direction: 'from', name: sender }, title: relayTitle(relay), time: relayTime(time, '收到于'), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
+      h(RelayToggle, { peer: { direction: 'from', name: sender, avatar: senderAvatar }, title: relayTitle(relay), time: relayTime(time, '收到于'), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
       open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relay.content.replace(/^\[Kode image attachments: .+\]$/m, ''), className: 'kode-relay-body' }), relay.images?.length ? h(SessionImages, { images: relay.images }) : null),
     )
   }

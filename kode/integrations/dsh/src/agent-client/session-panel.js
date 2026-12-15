@@ -73,13 +73,29 @@
   function PanelAgentRow({ row, title, kind, onOpen, remove }) {
     const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
     const host = directory.current ?? 'local'
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     const directoryRow = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === row.id)
     const status = statuses.get(row.id)
     const state = panelAvatarState(row.status, { pending: status?.pendingInteraction, running: status?.running ?? directoryRow?.running, unread: status?.completionUnread })
     const agent = panelAgentProfile(row, { directoryRow, agents: roster?.agents })
+    const ownerBot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, row.id) : undefined
+    const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(row.id) && ownerBot.avatar ? { id: ownerBot.avatar } : null
+    const explicitAvatar = partnerMainAvatar ?? (directoryRow?.agent?.avatar?.id ? directoryRow.agent.avatar : null)
+    const resolvedProfile = typeof resolveProfileWithAvatarRules === 'function'
+      ? resolveProfileWithAvatarRules({
+        profile: agent.profile,
+        agentId: row.agent_id || directoryRow?.agent?.id || row.agent || agent.type,
+        agentType: agent.type || row.agent_type || directoryRow?.agent?.type,
+        model: row.model || directoryRow?.model,
+        rules: avatarRules?.rules,
+        avatars: avatarLibrary?.avatars,
+        explicitAvatar,
+      })
+      : (explicitAvatar ? { ...agent.profile, avatar: explicitAvatar } : agent.profile)
     const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at)
     return h(SessionPanelRow, { compact: true, onClick: onOpen, remove,
-      icon: h(AgentAvatar, { profile: agent.profile, size: 18, status: state, compact: true }),
+      icon: h(AgentAvatar, { profile: resolvedProfile, size: 18, status: state, compact: true }),
       hint: kind, label: title, detail: panelDetailTag(state, model, kind), detailTitle: '',
       preview: [title, [agent.name, model].filter(Boolean).join(' · '), [kind, panelStateLabels[state], relative].filter(Boolean).join(' · ')],
       actionLabel: kodeT('打开{kind}「{name}」', { kind, name: title }) })
@@ -302,12 +318,15 @@
       rowProps: row => {
         const key = relayKind(row, messages), kind = relayKinds[key], peer = relayPeer(row, nameOf), title = relayTitle(row)
         const { badge, label: delivery } = relayBadge(row, key), state = [kind.label, delivery].filter(Boolean).join('，')
+        const peerAvatar = row.sessionId && typeof nameOf?.avatar === 'function' ? nameOf.avatar(row.nodeId, row.sessionId) : null
+        const avatarNode = peerAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(peerAvatar, 16) : null
         return { icon: relayIcon(key, badge),
           label: title, hint: state,
           preview: [title, peer.direction + ' ' + peer.name + ' · ' + state],
           // B: a quiet From / To label states the direction beside the peer's name; the glyph and accessible name agree.
           detail: h('span', { className: 'kode-relay-peer' },
             h('span', { className: 'kode-relay-dir', 'aria-hidden': true }, row.direction === 'sent' ? 'To' : 'From'),
+            ...(avatarNode ? [avatarNode] : []),
             h('span', { className: 'kode-relay-peer-name' }, peer.name)),
           detailTitle: `${peer.direction} ${peer.name}`, actionLabel: `${title}，${state}，${peer.direction} ${peer.name}`,
           trailing: h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true }) }
@@ -797,14 +816,16 @@
     const title = { kode_sessions_list: '查找会话', kode_sessions_create: '创建协作会话', kode_sessions_send: args?.text('in_reply_to') ? '回复会话' : '发送会话消息', kode_sessions_read: '读取会话消息', kode_sessions_wait: '等待会话回复' }[toolName]
     const status = block.isError ? '调用失败' : phase !== 'result' ? '进行中' : result?.message ? (deliveryStatusLabels[result.message.status] ?? result.message.status) : result?.timed_out ? '暂未收到新消息' : '已返回'
     if (toolName === 'kode_sessions_send' && target) {
-      const peer = nameOf(args?.text('node_id'), args?.text('session_id'))
+      const targetNode = args?.text('node_id'), targetSession = args?.text('session_id')
+      const peer = nameOf(targetNode, targetSession)
+      const peerAvatar = typeof nameOf?.avatar === 'function' ? nameOf.avatar(targetNode, targetSession) : null
       // Prefer the projected row (it carries later receipts and the answered flag); the call's own result is the fallback.
-      const sent = result?.message?.id && relays?.find(row => row.direction === 'sent' && row.id === result.message.id && row.nodeId === args?.text('node_id') && row.sessionId === args?.text('session_id'))
+      const sent = result?.message?.id && relays?.find(row => row.direction === 'sent' && row.id === result.message.id && row.nodeId === targetNode && row.sessionId === targetSession)
       const kind = sent ? relayKind(sent, relays) : args?.text('in_reply_to') ? 'replied' : 'sent'
       const outcome = block.isError ? { badge: 'fail', label: '未送达：通信未成功' } : phase !== 'result' ? {} : relayBadge(sent || { direction: 'sent', status: result?.message?.status }, kind)
       return h('section', { className: 'kode-relay', 'aria-label': title, 'data-open': open ? '' : undefined },
         // The send time is the bridge's created_at; a failed call has no result, so no time rather than the call's.
-        h(RelayToggle, { peer: { direction: 'to', name: peer }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
+        h(RelayToggle, { peer: { direction: 'to', name: peer, avatar: peerAvatar }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
         open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), block.isError && h(Failure, { text: '通信未成功。' })),
       )
     }

@@ -377,3 +377,158 @@ test('switching from run settings to skills clears a save error', async () => {
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), '')
 })
+
+test('Agent settings renders read-only native avatars without openAvatarDialog or edit buttons and links to Personalization', () => {
+  const openedDialogs = []
+  const navigated = []
+  const profiles = [
+    { id: 'claude', name: 'Claude Code', type: 'claude', origin: 'builtin', defaultModel: 'tclaude-opus-4.6[1m]', avatar: { id: 'gallery/opus' } },
+    { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh', origin: 'builtin', defaultModel: 'deepseek-v4.2-flash', avatar: { id: 'gallery/whale' } },
+    { id: 'tclaude', name: 'TClaude', type: 'custom', origin: 'custom', defaultModel: 'tclaude-opus-4.6[1m]', avatar: { id: 'gallery/custom' } },
+  ]
+  const data = { profiles, configuredDefaultProfileId: 'claude', types: { claude: { name: 'Claude' }, custom: { name: 'Custom' } }, sessionIsolation: {} }
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT,
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect() {},
+    useSyncExternalStore: (_sub, read) => read(),
+    directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data, busy: false, error: '' }), load: async () => {}, operate: async () => ({}) }),
+    useAgentVersions: () => ({ versions: {}, outcomes: {} }),
+    useCliAccessStates: () => ({ states: {}, refresh: () => {} }),
+    AgentAvatar: 'AgentAvatar',
+    AgentVersionIdentity: 'AgentVersionIdentity',
+    AgentUpdateButton: 'AgentUpdateButton',
+    AgentUpdateStatus: 'AgentUpdateStatus',
+    CliAccessRowAction: 'CliAccessRowAction',
+    CliAuthorizationDialog: 'CliAuthorizationDialog',
+    AgentModelDefaults: 'AgentModelDefaults',
+    SettingsTitle: 'SettingsTitle',
+    SettingsAddButton: 'SettingsAddButton',
+    SelectField: 'SelectField',
+    AdvancedSection: 'AdvancedSection',
+    FastSwitch: 'FastSwitch',
+    Button: 'Button',
+    Modal: 'Modal',
+    Failure: 'Failure',
+    LoadingStatus: 'LoadingStatus',
+    SkeletonBar: 'SkeletonBar',
+    IconSlidersTwoOutlineRegular: 'sliders',
+    IconAgentPresetOutlineRegular: 'preset',
+    IconPersonalizationOutlineRegular: 'personalization',
+    newDraft: () => ({ name: '', type: 'codex', executable: 'codex', argsText: '[]', envText: '{}' }),
+    openAvatarDialog: target => openedDialogs.push(target),
+    openSettings: (_slots, section) => navigated.push(section),
+    saveDefaultAgent: async () => {},
+    transport: { current: 'local' },
+    requestedProfile: undefined,
+  }
+  vm.runInNewContext(between('  function AgentSettingsBody(', '\n  function AvatarChoices('), scope)
+  const tree = scope.AgentSettingsBody({
+    sessions: {},
+    slots: {},
+    executionHosts: [],
+    onOpenPersonalization: () => navigated.push('personalization'),
+  })
+  const all = nodes(tree)
+  assert.equal(all.some(n => n.props?.className === 'kode-session-avatar-button'), false, 'no editable avatar buttons remain in Agent settings')
+  assert.equal(all.some(n => n.props?.className === 'kode-editable-avatar'), false, 'no editable avatar overlay remains')
+  assert.equal(all.some(n => String(n.props?.['aria-label'] ?? '').includes('默认头像')), false, 'no default-avatar edit labels remain')
+  assert.doesNotMatch(between('  function AgentSettingsBody(', '\n  function AvatarChoices('), /openAvatarDialog|EditableAgentAvatar/, 'AgentSettingsBody source has zero openAvatarDialog or EditableAgentAvatar calls')
+  const readonlyAvatars = all.filter(n => n.props?.['data-readonly-avatar'] === 'true')
+  assert.equal(readonlyAvatars.length, 3, 'builtin, DSH, and custom Agent rows render read-only native avatars')
+  for (const wrapper of readonlyAvatars) {
+    assert.equal(wrapper.type, 'span', 'avatar wrapper is a non-interactive span, never a button')
+    assert.equal(wrapper.props.onClick, undefined, 'avatar wrapper has no click handler')
+    assert.equal(wrapper.children[0].type, 'AgentAvatar')
+    assert.equal(wrapper.children[0].props.profile.avatar, null, 'AgentAvatar receives avatar: null to force native built-in icon')
+  }
+  const jumpBtn = all.find(n => n.type === 'Button' && text(n) === '去个性化配置头像 ↗')
+  assert.ok(jumpBtn, 'Agent settings offers a jump button to Personalization')
+  jumpBtn.props.onClick()
+  assert.deepEqual(navigated, ['personalization'])
+  assert.deepEqual(openedDialogs, [])
+})
+
+test('communication rows and RelayToggle render compact 16px peer avatars from partner roster, directory, or avatarRules', () => {
+  const directory = {
+    nodeId: 'local',
+    sessions: [
+      { address: { node_id: 'local', session_id: 'partner-sess' }, title: 'MR 审查伙伴' },
+      { address: { node_id: 'local', session_id: 'rule-sess' }, title: 'Opus 协助', agent: 'Claude Code', agent_id: 'claude', agent_type: 'claude', model: 'tclaude-opus-4.6[1m]' },
+      { address: { node_id: 'n3', session_id: 'remote-plain' }, title: '无元数据对端' },
+    ],
+    error: '',
+  }
+  const local = { byId: { here: { title: '当前主会话' } } }
+  const rules = [{ id: 'r1', enabled: true, agents: ['*'], models: { families: ['claude-opus'], custom: [] }, avatarId: 'gallery/opus-rule' }]
+  const scope = {
+    kodeT, h, React: { Fragment: 'fragment' }, ...icons,
+    IconClockOutlineRegular: 'clock', IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'read', IconMailUnreadOutlineRegular: 'unread',
+    useSyncExternalStore: (_sub, get) => get(), useEffect() {}, useState: v => [v, () => {}], refreshNames() {},
+    namesStore: { subscribe() {}, getSnapshot: () => directory },
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    useBotsData: () => ({ bots: [{ id: 'b1', name: 'MR 审查伙伴', main_session_id: 'partner-sess', avatar: 'gallery/partner-bot', sessions: [{ id: 'partner-sess' }] }], agents: [] }),
+    botOfSession: (roster, sid) => roster?.bots?.find(b => b.main_session_id === sid || b.sessions?.some(s => s.id === sid)),
+    useAvatarRules: () => ({ rules, loaded: true }),
+    useAvatarLibrary: () => ({ loaded: true, avatars: [{ id: 'gallery/opus-rule', name: 'Opus Rule' }] }),
+    resolveProfileWithAvatarRules: ({ profile, model, rules: list, explicitAvatar }) => {
+      if (explicitAvatar?.id) return { ...profile, avatar: explicitAvatar }
+      const hit = list?.find(r => r.enabled && String(model || '').includes('opus'))
+      return { ...profile, avatar: hit ? { id: hit.avatarId } : null }
+    },
+    AgentAvatar: 'AgentAvatar',
+    BotAvatar: 'BotAvatar',
+    relayTime: () => undefined,
+    DisclosurePanelRows: 'disclosure', PanelMarkdown: 'markdown', cardKey: id => id,
+  }
+  vm.runInNewContext([
+    between('  function useNames(', '  // Presentation only'),
+    between('  const relayKinds = {', '  // Agent prose reads'),
+    between('  function RelayToggle(', '  function HistoricalRelay('),
+    between('  const deliveryStatusLabels =', '\n') + '\n',
+    between('  function relayKind(', '  function KodeCommunication('),
+  ].join('\n'), scope)
+
+  const messages = [
+    { id: 'm1', direction: 'sent', nodeId: 'local', sessionId: 'partner-sess', title: '请审查', content: 'body' },
+    { id: 'm2', direction: 'received', nodeId: 'local', sessionId: 'rule-sess', title: '回复结果', content: 'body' },
+    { id: 'm3', direction: 'received', nodeId: 'n3', sessionId: 'remote-plain', title: '纯文本消息', content: 'body' },
+  ]
+  const captured = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages }).props
+  const [partnerRow, ruleRow, plainRow] = messages.map(captured.rowProps)
+
+  // CommunicationRows: To/From -> 16px peer avatar -> peer.name when available; clean without placeholder when absent
+  assert.equal(partnerRow.detail.children.length, 3)
+  assert.equal(partnerRow.detail.children[1].props.className, 'kode-relay-peer-avatar')
+  assert.equal(partnerRow.detail.children[1].children[0].type, 'BotAvatar')
+  assert.equal(partnerRow.detail.children[1].children[0].props.size, 16)
+  assert.equal(partnerRow.detail.children[1].children[0].props.bot.id, 'b1')
+
+  assert.equal(ruleRow.detail.children.length, 3)
+  assert.equal(ruleRow.detail.children[1].props.className, 'kode-relay-peer-avatar')
+  assert.equal(ruleRow.detail.children[1].children[0].type, 'AgentAvatar')
+  assert.equal(ruleRow.detail.children[1].children[0].props.size, 16)
+  assert.equal(ruleRow.detail.children[1].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+
+  assert.equal(plainRow.detail.children.length, 2, 'no empty avatar placeholder when peer metadata is absent')
+  assert.equal(plainRow.detail.children[1].props.className, 'kode-relay-peer-name')
+
+  // RelayCard / RelayToggle renders 16px peer avatar left of <strong>peer.name</strong> inside .kode-relay-peer-line
+  const nameOf = scope.useNames({ list: { subscribe() {}, getSnapshot: () => local } })
+  const card = scope.RelayCard({
+    relay: { id: 'r-in', address: 'local/rule-sess', title: '进展同步', content: 'done' },
+    nameOf,
+    sessionId: 'here',
+  })
+  const toggleProps = nodes(card).find(n => n.type === scope.RelayToggle).props
+  const toggleTree = scope.RelayToggle(toggleProps)
+  const peerLine = nodes(toggleTree).find(n => n.props?.className === 'kode-relay-peer-line')
+  assert.equal(peerLine.children[0].props.className, 'kode-relay-peer-label')
+  assert.equal(peerLine.children[1].props.className, 'kode-relay-peer-avatar')
+  assert.equal(peerLine.children[1].children[0].type, 'AgentAvatar')
+  assert.equal(peerLine.children[1].children[0].props.size, 16)
+  assert.equal(peerLine.children[1].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+  assert.equal(peerLine.children[2].type, 'strong')
+  assert.equal(text(peerLine.children[2]), 'Opus 协助')
+})
