@@ -162,8 +162,8 @@ export class WorktreeCreator {
         if (!parsed.length) continue
         const primaryEntry = parsed[0]
         const primaryPath = primaryEntry.path
-        const originHead = await git(primaryPath, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')
-        const defaultBranch = originHead ? originHead.replace(/^origin\//, '') : (primaryEntry.branch || 'main')
+        const remoteHead = await remoteHeadBranch(primaryPath)
+        const defaultBranch = remoteHead || primaryEntry.branch || 'main'
         const primaryDirtyLines = (await git(primaryPath, ['status', '--porcelain']).catch(() => '')).split('\n').filter(Boolean)
         const dirtyFiles = primaryDirtyLines.map(line => line.slice(3).trim()).filter(Boolean)
         const worktrees = parsed.map(entry => ({
@@ -233,6 +233,15 @@ export class WorktreeCreator {
     }
     return { effective_root_dir: effectiveRootDir, settings, repositories, fallback: true }
   }
+}
+
+/** Default branch advertised by a remote HEAD: `origin` when present, otherwise the first remote with a HEAD. */
+async function remoteHeadBranch(cwd) {
+  const originHead = await git(cwd, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')
+  if (originHead) return originHead.replace(/^origin\//, '')
+  const heads = await git(cwd, ['for-each-ref', '--format=%(refname:short) %(symref:short)', 'refs/remotes/*/HEAD']).catch(() => '')
+  const branch = heads.split('\n').map(line => line.trim().split(/\s+/)[1]).find(Boolean)
+  return branch ? branch.replace(/^[^/]+\//, '') : ''
 }
 export function registerWorktreeApi(ctx, config = {}) {
   const creator = new WorktreeCreator(config.worktreeDirectory, { backendClient: config.backendClient })

@@ -102,8 +102,13 @@ jobs:
         run: pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
         working-directory: kode/apps/gui
       - name: Test and build bundled dsh extension
+        # compact-dsh-logs and migrate-dsh-sessions lock session files through
+        # @deepseek-ai/node-addon-system, whose platform binary is an optionalDependency.
+        # --omit=optional drops it silently (main was red until #171), so keep
+        # --include=optional and let check-native-deps fail fast before the tests.
         run: |
           npm ci --ignore-scripts --include=optional --no-audit --no-fund
+          node scripts/check-native-deps.mjs
           npm test
           npm run build:kode-extension
         working-directory: kode/integrations/dsh
