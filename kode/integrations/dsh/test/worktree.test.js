@@ -34,6 +34,28 @@ test('new worktree starts at HEAD, preserves original dirty files, and retries w
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('base branch follows a remote HEAD named github, falling back to the primary branch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-worktree-remote-')), repository = join(root, 'project')
+  await mkdir(repository)
+  const git = async args => (await execute('git', ['-C', repository, ...args])).stdout.trim()
+  try {
+    await git(['init', '-q']); await git(['config', 'core.hooksPath', join(root, 'no-hooks')])
+    await writeFile(join(repository, 'tracked.txt'), 'base\n'); await git(['add', '.'])
+    await git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base'])
+    const commit = await git(['rev-parse', 'HEAD'])
+    await git(['remote', 'add', 'github', join(root, 'remote.git')])
+    await git(['update-ref', 'refs/remotes/github/trunk', commit])
+    await git(['symbolic-ref', 'refs/remotes/github/HEAD', 'refs/remotes/github/trunk'])
+    await git(['checkout', '-q', '-b', 'feature'])
+    const creator = new WorktreeCreator(join(root, 'managed'))
+    const led = await creator.inspectLedgerFallback({ workspaces: [], repo: repository })
+    assert.equal(led.repositories[0].default_branch, 'trunk')
+    assert.equal(led.repositories[0].worktrees[0].base_branch, 'trunk')
+    await git(['symbolic-ref', '--delete', 'refs/remotes/github/HEAD'])
+    assert.equal((await creator.inspectLedgerFallback({ workspaces: [], repo: repository })).repositories[0].default_branch, 'feature')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('worktree creation is owner-only and accepts registered workspace identity, never an arbitrary path', async () => {
   let handler, owner = false
   registerWorktreeApi({ webServer: { register: route => { handler = route.handler; return () => {} } }, connection: { admit: () => ({ peer: { principal: { kind: owner ? 'owner' : 'session' } } }) }, get: () => ({ list: () => [] }) })
