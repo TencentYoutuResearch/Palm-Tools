@@ -736,3 +736,38 @@ test('pump unarchives an in-memory archived session before steer/followup and ke
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('memory MCP tools really call the backend memory/tool endpoint', { skip: !url || !tokenFile }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-memory-tools-'))
+  const disposers = [], listeners = new Map(), tools = new Map()
+  const id = `dsh-memory-${randomUUID()}`
+  const agent = { id, session: { header: {}, snapshotEvents: () => [] }, followup() {}, ctx: {
+    tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+    parallel: async () => {},
+  } }
+  const ctx = {
+    agents: { list: () => [agent], get: target => target === id ? agent : undefined },
+    logger: { warn() {} },
+    on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
+    effect: callback => { disposers.push(callback()) },
+    get: () => undefined,
+    inject() {},
+  }
+  try {
+    await apply(ctx, { url, tokenFile, stateFile: join(root, 'state.json'), pollMs: 20, resumeInactive: false })
+    for (const name of ['memory_search', 'memory_read', 'memory_list_recent', 'memory_propose', 'memory_budget_status']) {
+      assert.ok(tools.has(name), `${name} must be registered`)
+    }
+    // PR #162 把 memoryClient/session/seen 留在 linkNativeLineage 里,工具回调
+    // 会抛 "ReferenceError: session is not defined" 而不是到达 backend。
+    const searched = await tools.get('memory_search').execute({ query: 'kode-memory-host-regression', top_k: 3 }, { agent })
+    assert.ok(Array.isArray(searched?.hits), 'memory_search must reach /memory/tool')
+    const budget = await tools.get('memory_budget_status').execute({}, { agent })
+    assert.equal(typeof budget.energy, 'number')
+    const recent = await tools.get('memory_list_recent').execute({ limit: 3 }, { agent })
+    assert.ok(Array.isArray(recent?.hits))
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})

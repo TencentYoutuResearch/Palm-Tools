@@ -75,7 +75,7 @@ export function registerIntegrationApi(ctx, backend) {
 }
 
 export const memoryTools = [
-  { name: 'memory_search', description: 'Search reviewed shared Kode memory on this execution Host.', parameters: { query: { type: 'string', required: true }, scope: { type: 'string' }, top_k: { type: 'integer' } } },
+  { name: 'memory_search', description: 'Search reviewed shared Kode memory on this execution Host.', parameters: { query: { type: 'string', required: true }, scope: { type: 'string' }, top_k: { type: 'integer' }, preload: { type: 'boolean', description: 'True for the mandatory session-startup preload; excluded from recall hit counts.' } } },
   { name: 'memory_read', description: 'Read a reviewed Kode memory fact and its backlinks.', parameters: { id: { type: 'string', required: true } } },
   { name: 'memory_list_recent', description: 'Read recently reviewed Kode memories on this Host.', parameters: { scope: { type: 'string' }, since_hours: { type: 'integer' }, limit: { type: 'integer' } } },
   { name: 'memory_propose', description: 'Propose a reusable fact to Kode memory. It remains pending until the owner reviews it; never include credentials.', parameters: { scope: { type: 'string', required: true }, body: { type: 'string', required: true }, title: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, kind: { type: 'string', enum: ['gotcha', 'invariant', 'recipe', 'dead_end', 'preference'] }, supersedes: { type: 'string' }, rationale: { type: 'string' }, confidence: { type: 'number' }, force: { type: 'boolean' } } },
