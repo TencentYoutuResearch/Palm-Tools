@@ -43,6 +43,10 @@ pub enum EventKind {
     Blacklist,
     /// agent 调 search(top_k 不为空)
     Search,
+    /// agent 真实召回命中(带 `hit_ids` + `session_id`),用于近 30 天计数重算。
+    /// 与 `Search` 的区别:`Search` 是任何检索埋点(含 owner 设置页自搜),
+    /// `Recall` 只在命中确实计入 `facts.recall_count_30d` 时写。
+    Recall,
     /// 用户在 GUI Browse 点击了某条结果(召回反馈)
     RecallClicked,
     RelationSuggested,
@@ -61,6 +65,7 @@ impl EventKind {
             Self::Reject => "reject",
             Self::Blacklist => "blacklist",
             Self::Search => "search",
+            Self::Recall => "recall",
             Self::RecallClicked => "recall_clicked",
             Self::RelationSuggested => "relation_suggested",
             Self::RelationAccepted => "relation_accepted",
@@ -100,6 +105,12 @@ pub struct MetricsEvent {
     pub top_k: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hit_id: Option<String>,
+    /// 一次 agent 召回实际计入的 fact ids(见 `EventKind::Recall`)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_ids: Option<Vec<String>>,
+    /// 去重维度:同一 session × 同一 fact 只计一次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -116,6 +127,8 @@ impl MetricsEvent {
             query: None,
             top_k: None,
             hit_id: None,
+            hit_ids: None,
+            session_id: None,
             reason: None,
         }
     }
@@ -142,6 +155,14 @@ impl MetricsEvent {
     }
     pub fn hit_id(mut self, v: impl Into<String>) -> Self {
         self.hit_id = Some(v.into());
+        self
+    }
+    pub fn hit_ids(mut self, v: Vec<String>) -> Self {
+        self.hit_ids = Some(v);
+        self
+    }
+    pub fn session_id(mut self, v: impl Into<String>) -> Self {
+        self.session_id = Some(v.into());
         self
     }
     pub fn reason(mut self, v: impl Into<String>) -> Self {
@@ -304,6 +325,42 @@ impl MetricsLog {
         }
 
         Ok(agg)
+    }
+
+    /// 按 fact_id 聚合最近 30 天 `recall` 事件里的 `hit_ids`。
+    /// `store.aggregate_recall_30d()` 用它重算 `facts.recall_count_30d`;
+    /// 去重(同一 session × 同一 fact)已由写入端的 `recall_seen` 表保证,
+    /// 这里只按窗口累加,并忽略单条事件内重复的 id。
+    pub fn count_recall_30d(&self) -> std::io::Result<std::collections::HashMap<String, u32>> {
+        let cutoff = now_secs() - 30 * 24 * 3600;
+        let mut out: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+        let f = match File::open(&self.path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e),
+        };
+        let reader = BufReader::new(f);
+        for line in reader.lines() {
+            let Ok(line) = line else { continue };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let event: MetricsEvent = match serde_json::from_str(&line) {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            if event.ts < cutoff || event.kind != EventKind::Recall {
+                continue;
+            }
+            let Some(ids) = event.hit_ids else { continue };
+            let mut seen = std::collections::HashSet::new();
+            for id in ids {
+                if seen.insert(id.clone()) {
+                    *out.entry(id).or_insert(0) += 1;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// 按 fact_id 取该 fact 在最近 30 天的 recall_clicked 次数。
@@ -498,6 +555,47 @@ mod tests {
         let counts = log.count_recall_clicked_30d().unwrap();
         assert_eq!(counts.get("A").copied(), Some(3));
         assert_eq!(counts.get("B").copied(), Some(1));
+    }
+
+    #[test]
+    fn recall_30d_counts_hit_ids_within_window() {
+        let tmp = TempDir::new().unwrap();
+        let log = make_log(&tmp);
+        log.append(
+            &MetricsEvent::new(EventKind::Recall)
+                .session_id("session-a")
+                .hit_ids(vec!["A".into(), "B".into(), "A".into()])
+                .query("pty"),
+        );
+        log.append(
+            &MetricsEvent::new(EventKind::Recall)
+                .session_id("session-b")
+                .hit_ids(vec!["A".into()]),
+        );
+        // 搜索埋点没有 hit_ids,不能污染召回计数
+        log.append(&MetricsEvent::new(EventKind::Search).query("pty").top_k(2));
+        let mut old = MetricsEvent::new(EventKind::Recall).hit_ids(vec!["A".into(), "B".into()]);
+        old.ts = now_secs() - 31 * 86400;
+        log.append(&old);
+        let counts = log.count_recall_30d().unwrap();
+        assert_eq!(counts.get("A").copied(), Some(2));
+        assert_eq!(counts.get("B").copied(), Some(1));
+    }
+
+    #[test]
+    fn recall_event_roundtrips_hit_ids_and_session() {
+        let tmp = TempDir::new().unwrap();
+        let log = make_log(&tmp);
+        log.append(
+            &MetricsEvent::new(EventKind::Recall)
+                .session_id("session-a")
+                .hit_ids(vec!["A".into()]),
+        );
+        let line = std::fs::read_to_string(log.path()).unwrap();
+        let ev: MetricsEvent = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+        assert_eq!(ev.kind, EventKind::Recall);
+        assert_eq!(ev.session_id.as_deref(), Some("session-a"));
+        assert_eq!(ev.hit_ids, Some(vec!["A".into()]));
     }
 
     #[test]

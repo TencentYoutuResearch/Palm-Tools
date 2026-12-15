@@ -40,6 +40,10 @@ pub struct SearchHit {
     /// 2026-07+:人类可读标题
     #[serde(default)]
     pub title: Option<String>,
+    /// 近 30 天被 agent 真实召回的次数(见 `record_recall`)。
+    /// 可选字段:老 bridge / 老 MCP 输出没有它时反序列化成 0。
+    #[serde(default)]
+    pub recall_count: i64,
     /// One-hop relation context, capped by the search path to keep MCP output bounded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<RelationSummary>,
@@ -287,6 +291,16 @@ impl MemoryStore {
             );
             CREATE INDEX IF NOT EXISTS idx_facts_scope ON facts(scope, deprecated);
             CREATE INDEX IF NOT EXISTS idx_facts_created ON facts(created_ts DESC);
+
+            -- 近 30 天召回去重:同一 session × 同一 fact 只计一次。
+            -- 私有索引(可重建),`aggregate_recall_30d` 负责清掉窗口外的行。
+            CREATE TABLE IF NOT EXISTS recall_seen (
+                session_id TEXT NOT NULL,
+                fact_id    TEXT NOT NULL,
+                ts         INTEGER NOT NULL,
+                PRIMARY KEY(session_id, fact_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_recall_seen_ts ON recall_seen(ts);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
                 id UNINDEXED, body, tags,
@@ -969,9 +983,22 @@ impl MemoryStore {
         let applies_to_json = serde_json::to_string(&fact.meta.applies_to)?;
         let links_json = serde_json::to_string(&fact.meta.links)?;
         let created_ts = parse_rfc3339_secs(&fact.meta.created).unwrap_or_else(now_secs) as i64;
+        // 不能再用 INSERT OR REPLACE:它会把未列出的 recall_count_30d /
+        // recall_clicked_count_30d / last_recalled_at 重置成默认值,同 id 重写
+        // (reconcile / review 改 title 等)会把召回计数清零。UPSERT 只改
+        // 文件里真正存在的字段,索引里的召回反馈列保持原值。
         tx.execute(
-            "INSERT OR REPLACE INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(id) DO UPDATE SET
+               author = excluded.author, session = excluded.session, scope = excluded.scope,
+               created = excluded.created, created_ts = excluded.created_ts,
+               confidence = excluded.confidence, tags = excluded.tags,
+               supersedes = excluded.supersedes, ttl_days = excluded.ttl_days,
+               deprecated = excluded.deprecated, body = excluded.body,
+               kind = excluded.kind, subsystem = excluded.subsystem,
+               applies_to = excluded.applies_to, links = excluded.links,
+               title = excluded.title",
             params![
                 fact.meta.id,
                 fact.meta.author,
@@ -1184,6 +1211,70 @@ impl MemoryStore {
         })
     }
 
+    /// 记录一次 agent 真实召回:同一 session × 同一 fact 只计一次,批量累加
+    /// `recall_count_30d` + `last_recalled_at`,写一条带 `hit_ids` 的 `recall`
+    /// metrics 事件供 30 天窗口重算。返回实际计入的 fact 数。
+    ///
+    /// 由 bridge 的 MCP 工具入口(`memory_search` 命中 / `memory_read`)调用;
+    /// `search*` / `list_recent` / `read*` 本身仍是纯读,owner 设置页自搜不计。
+    pub fn record_recall(
+        &mut self,
+        session_id: &str,
+        ids: &[String],
+        query: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<usize> {
+        if ids.is_empty() || session_id.is_empty() {
+            return Ok(0);
+        }
+        let now = now_secs() as i64;
+        let counted: Vec<String> = {
+            let tx = self.conn.transaction()?;
+            let mut counted = Vec::new();
+            for id in ids {
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO recall_seen(session_id, fact_id, ts) VALUES (?1, ?2, ?3)",
+                    params![session_id, id, now],
+                )?;
+                if inserted > 0 {
+                    counted.push(id.clone());
+                }
+            }
+            if !counted.is_empty() {
+                let placeholders = (1..=counted.len())
+                    .map(|i| format!("?{}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut bindings: Vec<&dyn rusqlite::ToSql> = vec![&now];
+                bindings.extend(counted.iter().map(|id| id as &dyn rusqlite::ToSql));
+                tx.execute(
+                    &format!(
+                        "UPDATE facts SET recall_count_30d = recall_count_30d + 1,
+                                          last_recalled_at = ?1
+                         WHERE id IN ({placeholders})"
+                    ),
+                    bindings.as_slice(),
+                )?;
+            }
+            tx.commit()?;
+            counted
+        };
+        let counted_n = counted.len();
+        if !counted.is_empty() {
+            let mut ev = MetricsEvent::new(EventKind::Recall)
+                .session_id(session_id)
+                .hit_ids(counted);
+            if let Some(q) = query {
+                ev = ev.query(q);
+            }
+            if let Some(sc) = scope {
+                ev = ev.scope(sc);
+            }
+            self.metrics.append(&ev);
+        }
+        Ok(counted_n)
+    }
+
     /// Phase 10.13:用户在 GUI 点击了某条搜索结果 = 反馈"这条有用"。
     /// 1. SQLite 累加 `recall_clicked_count_30d` + 设 `last_recalled_at`(下次启动同步会重算)
     /// 2. 写 metrics(`recall_clicked`)— 后台聚合 task 也会用同一份数据
@@ -1205,24 +1296,40 @@ impl MemoryStore {
         Ok(())
     }
 
-    /// **Phase 10.13** 后台聚合:从 metrics.jsonl 读最近 30 天 `recall_clicked` 事件,
-    /// UPSERT 进 facts 表的 `recall_clicked_count_30d` 列。GUI 启动 + 每小时跑一次。
-    /// 返回更新的 fact 数。
+    /// **Phase 10.13** 后台聚合:从 metrics.jsonl 读最近 30 天 `recall_clicked`
+    /// 与 `recall`(hit_ids)事件,UPSERT 进 facts 表两个 30 天计数列。
+    /// GUI 启动 + 每小时跑一次。返回更新的 fact 数(两列分别计)。
     pub fn aggregate_recall_30d(&mut self) -> Result<usize> {
-        let counts = self
+        let clicks = self
             .metrics
             .count_recall_clicked_30d()
             .context("read recall_clicked from metrics")?;
-        // 先把全表 recall_clicked_count_30d 清 0(确保 31 天前的点击不再算),再 UPSERT
-        self.conn
-            .execute("UPDATE facts SET recall_clicked_count_30d = 0", [])?;
+        let recalls = self
+            .metrics
+            .count_recall_30d()
+            .context("read recall hits from metrics")?;
+        // 先把全表清 0(确保 31 天前的事件不再算),再 UPSERT
+        self.conn.execute(
+            "UPDATE facts SET recall_clicked_count_30d = 0, recall_count_30d = 0",
+            [],
+        )?;
+        // 去重表与聚合窗口保持同水位,避免它无限增长。
+        self.conn.execute(
+            "DELETE FROM recall_seen WHERE ts < ?1",
+            params![now_secs() - 30 * 24 * 3600],
+        )?;
         let mut updated = 0usize;
-        for (id, n) in counts {
-            let r = self.conn.execute(
+        for (id, n) in clicks {
+            updated += self.conn.execute(
                 "UPDATE facts SET recall_clicked_count_30d = ?2 WHERE id = ?1",
                 params![id, n as i64],
             )?;
-            updated += r;
+        }
+        for (id, n) in recalls {
+            updated += self.conn.execute(
+                "UPDATE facts SET recall_count_30d = ?2 WHERE id = ?1",
+                params![id, n as i64],
+            )?;
         }
         Ok(updated)
     }
@@ -1289,7 +1396,7 @@ impl MemoryStore {
         let mut sql = String::from(
             "SELECT f.id, f.author, f.scope, f.created, f.created_ts, f.confidence, f.tags, f.body,
 	                    f.kind, f.subsystem, f.applies_to, f.recall_clicked_count_30d,
-	                    f.title, bm25(facts_fts) AS score
+	                    f.title, bm25(facts_fts) AS score, f.recall_count_30d
 	             FROM facts_fts JOIN facts f ON f.id = facts_fts.id
 	             WHERE facts_fts MATCH ?1",
         );
@@ -1341,6 +1448,7 @@ impl MemoryStore {
             let recall_clicked: i64 = row.get(11)?;
             let title: Option<String> = row.get(12)?;
             let bm25_score: f64 = row.get(13)?;
+            let recall_count: i64 = row.get(14)?;
             let confidence: f32 = row.get(5)?;
             let created_ts: i64 = row.get(4)?;
 
@@ -1375,6 +1483,7 @@ impl MemoryStore {
                 kind,
                 subsystem,
                 title,
+                recall_count,
                 relations: vec![],
             })
         };
@@ -1425,7 +1534,8 @@ impl MemoryStore {
 
         let mut sql = String::from(
             "SELECT f.id, f.author, f.scope, f.created, f.created_ts, f.confidence, f.tags, f.body,
-	                    f.kind, f.subsystem, f.applies_to, f.recall_clicked_count_30d, f.title
+	                    f.kind, f.subsystem, f.applies_to, f.recall_clicked_count_30d, f.title,
+	                    f.recall_count_30d
 	             FROM facts f
 	             WHERE (f.body LIKE ?1 ESCAPE '\\' OR f.tags LIKE ?1 ESCAPE '\\')",
         );
@@ -1476,6 +1586,7 @@ impl MemoryStore {
                     serde_json::from_str(&applies_to_json).unwrap_or_default();
                 let recall_clicked: i64 = row.get(11)?;
                 let title: Option<String> = row.get(12)?;
+                let recall_count: i64 = row.get(13)?;
                 let confidence: f32 = row.get(5)?;
                 let created_ts: i64 = row.get(4)?;
 
@@ -1506,6 +1617,7 @@ impl MemoryStore {
                     kind,
                     subsystem,
                     title,
+                    recall_count,
                     relations: vec![],
                 })
             })?
@@ -1537,14 +1649,16 @@ impl MemoryStore {
 
         let (sql, params_vec): (&str, Vec<Box<dyn rusqlite::ToSql>>) = if let Some(sc) = scope {
             (
-                "SELECT id, author, scope, created, confidence, tags, body, kind, subsystem, title
+                "SELECT id, author, scope, created, confidence, tags, body, kind, subsystem, title,
+                        recall_count_30d
                  FROM facts WHERE created_ts >= ?1 AND deprecated = 0 AND scope = ?2
                  ORDER BY created_ts DESC LIMIT 100",
                 vec![Box::new(cutoff as i64), Box::new(sc.to_string())],
             )
         } else {
             (
-                "SELECT id, author, scope, created, confidence, tags, body, kind, subsystem, title
+                "SELECT id, author, scope, created, confidence, tags, body, kind, subsystem, title,
+                        recall_count_30d
                  FROM facts WHERE created_ts >= ?1 AND deprecated = 0
                  ORDER BY created_ts DESC LIMIT 100",
                 vec![Box::new(cutoff as i64)],
@@ -1571,6 +1685,7 @@ impl MemoryStore {
                     kind: row.get(7)?,
                     subsystem: row.get(8)?,
                     title: row.get(9)?,
+                    recall_count: row.get(10)?,
                     relations: vec![],
                 })
             })?
@@ -2069,6 +2184,7 @@ mod tests {
             kind: "gotcha".into(),
             subsystem: None,
             title: None,
+            recall_count: 0,
             relations: vec![],
         }
     }
@@ -3244,6 +3360,156 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn record_recall_dedupes_per_session_and_survives_reindex_and_aggregate() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let a = store
+            .write_for_test(
+                "u",
+                None,
+                Scope::Shared,
+                "deadlock 通用 A",
+                vec![],
+                Some(0.8),
+            )
+            .unwrap();
+        let b = store
+            .write_for_test(
+                "u",
+                None,
+                Scope::Shared,
+                "deadlock 通用 B",
+                vec![],
+                Some(0.8),
+            )
+            .unwrap();
+        // 一次调用里重复 id 只算一次
+        assert_eq!(
+            store
+                .record_recall(
+                    "session-1",
+                    &[a.clone(), b.clone(), a.clone()],
+                    Some("deadlock"),
+                    Some("shared")
+                )
+                .unwrap(),
+            2
+        );
+        // 同一 session × 同一 fact 再命中不计
+        assert_eq!(
+            store
+                .record_recall("session-1", &[a.clone()], None, None)
+                .unwrap(),
+            0
+        );
+        // 另一个 session 是新的去重维度
+        assert_eq!(
+            store
+                .record_recall("session-2", &[a.clone()], None, None)
+                .unwrap(),
+            1
+        );
+        let hits = store.search("deadlock", None, 10, false).unwrap();
+        assert_eq!(hits.iter().find(|h| h.id == a).unwrap().recall_count, 2);
+        assert_eq!(hits.iter().find(|h| h.id == b).unwrap().recall_count, 1);
+        assert_eq!(
+            store
+                .list_recent(None, 24)
+                .unwrap()
+                .iter()
+                .find(|h| h.id == a)
+                .unwrap()
+                .recall_count,
+            2
+        );
+        let last: Option<i64> = store
+            .conn
+            .query_row(
+                "SELECT last_recalled_at FROM facts WHERE id = ?1",
+                params![a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(last.unwrap_or(0) > 0, "last_recalled_at must be updated");
+
+        // 同 id 重写(commit_to_facts)不能把召回列清零
+        let mut fact = store.read(&a).unwrap();
+        fact.body = "deadlock 通用 A (edited body)".into();
+        store.commit_to_facts(&fact).unwrap();
+        let hits = store.search("deadlock", None, 10, false).unwrap();
+        assert_eq!(hits.iter().find(|h| h.id == a).unwrap().recall_count, 2);
+        assert_eq!(hits.iter().find(|h| h.id == b).unwrap().recall_count, 1);
+
+        // 30 天聚合从 metrics 的 hit_ids 重算,窗口外的事件不计
+        let mut stale = MetricsEvent::new(EventKind::Recall)
+            .session_id("old-session")
+            .hit_ids(vec![a.clone(), b.clone()]);
+        stale.ts = (now_secs() - 31 * 86400) as i64;
+        store.metrics().append(&stale);
+        store
+            .conn
+            .execute("UPDATE facts SET recall_count_30d = 0", [])
+            .unwrap();
+        assert!(store.aggregate_recall_30d().unwrap() >= 2);
+        let hits = store.search("deadlock", None, 10, false).unwrap();
+        assert_eq!(hits.iter().find(|h| h.id == a).unwrap().recall_count, 2);
+        assert_eq!(hits.iter().find(|h| h.id == b).unwrap().recall_count, 1);
+        assert_eq!(
+            store
+                .list_recent(None, 24)
+                .unwrap()
+                .iter()
+                .find(|h| h.id == a)
+                .unwrap()
+                .recall_count,
+            2
+        );
+    }
+
+    #[test]
+    fn search_hit_without_recall_count_deserializes_to_zero() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        store
+            .write_for_test(
+                "u",
+                None,
+                Scope::Shared,
+                "deadlock 通用 A",
+                vec![],
+                Some(0.8),
+            )
+            .unwrap();
+        let hit = store.search("deadlock", None, 1, false).unwrap().remove(0);
+        let value = serde_json::to_value(&hit).unwrap();
+        let mut legacy = value.as_object().unwrap().clone();
+        legacy.remove("recall_count");
+        let legacy: SearchHit = serde_json::from_value(serde_json::Value::Object(legacy)).unwrap();
+        assert_eq!(legacy.recall_count, 0);
+    }
+
+    #[test]
+    fn short_query_fallback_exposes_recall_count() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let a = store
+            .write_for_test(
+                "u",
+                None,
+                Scope::Shared,
+                "GUI 走 Channel",
+                vec![],
+                Some(0.8),
+            )
+            .unwrap();
+        store
+            .record_recall("session-1", &[a.clone()], Some("ui"), None)
+            .unwrap();
+        let hits = store.search("ui", None, 10, false).unwrap();
+        assert_eq!(hits.iter().find(|h| h.id == a).unwrap().recall_count, 1);
     }
 
     #[test]
