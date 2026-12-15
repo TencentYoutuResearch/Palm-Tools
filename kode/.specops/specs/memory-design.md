@@ -171,7 +171,7 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 - 指标闭环使用 `relation_suggested`、`relation_accepted`、`relation_followed`，用于分别衡量曝光、确认和真实沿边访问。状态卡的 7 天 relation usage = followed / accepted；重复访问会重复计数，因此它是使用强度信号而非唯一用户转化率，允许超过 100%。
 - 升级不批量改写 vault：启动 reconcile 会从所有现有 frontmatter 幂等重建 `links`，旧 `links:` 字段按既有兼容逻辑迁到 `related`。无关系的历史 fact 保持原样，由详情 picker 按需补链，避免自动生成错误知识边。
 - Kode Memory 的 MCP/hook 仅在 Kode 启动 CLI 时注入的 `KODE_HOST` 运行上下文中启用；用户在外部直接启动相同 CLI 不会隐式启动或写入 Kode Memory。
-- `ttl_days`:过期天数(可选);后台 task 每天扫一次
+- `ttl_days` 在查询和读取时计算，复核后从最近复核时间起算。
 
 ### 4.3 存储与恢复
 
@@ -243,41 +243,19 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
   scope / 返回数),没有 `hit_ids`,无法判断哪条 fact 被命中,因此不回填;
   计数从本变更生效后的召回开始累计。
 
-生效所需动作:bridge / kode 服务更新后新写路径才工作;DSH 侧 `host.js`、
-`memory-prompt.js`、`integration-api.js` 与 agent-client 前端 bundle 需要重打
-并重启 DSH 宿主(设置 → 扩展 → 重启),否则 `memory_*` 工具仍会抛
-`session is not defined`,前端也看不到 `recall_count`。
+升级后重启 Kode 和 DSH 扩展，再开启新会话。已有标签页继续使用原有提示和工具注册。
 
-### 6.2 仪表盘视图(`C-b M m`)
+### 6.2 质量指标
 
-```
-Last 7 days (codebuddy):
-  proposed:   42
-  approved:   18 (43%)
-  edited:      9 (21%)   ← 高了说明 agent 写的角度对但表述差
-  rejected:   12 (29%)
-  blacklisted: 3 (7%)    ← 任何 >5% 都该 review prompt
-  energy:      3.5 / 5
+用 `kode-memory dashboard` 查看近期提议和处置。使用率、搜索命中和审批结果分别计量。用户打开详情与 Agent 明确反馈有用是两种不同信号，不能用命中次数推断事实一定正确。
 
-Top tags accepted: pty(8), shader(5), config(3)
-Top tags rejected: thinking(7), todo(4)   ← 这些 agent 不该写
-```
+### 6.3 老化追踪
 
-### 6.3 老化追踪(月度)
+按 §5.2 的规则显示复核提醒，由用户确认条目是否仍然有效。到期和存疑不删除源文件。
 
-每月随机抽 20% 已 approve 的 fact,daemon 在用户开 kode 时弹一次"这条还准吗?"。结果记入 `feedback.jsonl`,两个月后能算出"approve 后真实存活率"。
+### 6.4 跨 Agent 对比
 
-### 6.4 跨 agent 提议质量对比
-
-按 author 聚合:
-
-```
-Last 30 days:
-  codebuddy: approve 47%, edit 18%, reject 28%, blacklist 7%
-  claude:    approve 61%, edit 22%, reject 15%, blacklist 2%
-```
-
-未来可以用这个数据给不同 agent 不同初始预算。
+评估作者贡献时同时看提议量、通过、编辑后通过、拒绝等数据。多个 Agent 对相同待审条目合并证据时只保留一条提议，预算归首位作者。
 
 ### 6.5 召回质量基准
 
@@ -340,15 +318,9 @@ Last 30 days:
 - `mcp_server.rs` 统一工具定义与调用，`runtime_context.rs`、`project_identity.rs` 和 bridge 的 `messaging/memory_routing.rs` 提供会话身份。
 - `crates/kode-engine/src/memory.rs`、桌面 Svelte 组件和 DSH 记忆页提供用户管理入口。
 
-## 12. 跨 backend 接入(M4 / M4.1 / M4.2,2026-06-06 落地)
+## 12. 跨 backend 接入历史记录（2026-06）
 
-**问题**:codebuddy / claude / claude-internal 三家各有自家 auto-memory(写自己 dir 的 markdown),tab 之间不通。kode 作为编排器要让"上次 tab 学到的"在新 tab 立刻可见。
-
-**设计原则**:
-- ❌ 不监听文件 / 不做镜像 / 不调 LLM 提炼(讨论过,放弃 — 见 ROADMAP 决策日志)
-- ✅ 只动 system prompt + 接 MCP server,数据天然共享在 `~/.kode-memory/`
-
-**三层落地**:
+以下内容保留初版设计背景。当前桌面服务实现在 `crates/kode-engine`，工具和审核入口以 §5 为准。
 
 ### 12.1 M4 — kode GUI review queue(数据落地的最后一公里)
 

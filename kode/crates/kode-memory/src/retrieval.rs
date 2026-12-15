@@ -19,8 +19,7 @@ pub(super) const ACTIVE_TTL: &str =
 struct Query {
     terms: Vec<String>,
     short: Vec<String>,
-    // Adjacent pairs from longer Chinese phrases. Only scan for these when FTS
-    // finds nothing: a partial match for generic Chinese text is a weak signal.
+    // Adjacent pairs allow for punctuation and omitted words in Chinese.
     pairs: Vec<String>,
 }
 
@@ -145,7 +144,26 @@ impl MemoryStore {
         let mut short = query.short.clone();
         // A miss for a technical name should not turn into unrelated matches
         // for the surrounding words, such as "默认端口" after an unknown product.
-        if hits.is_empty() && !query.terms.iter().any(|t| t.is_ascii()) {
+        let has_identifier = query.terms.iter().any(|t| t.is_ascii());
+        // A short Latin identifier can dominate the FTS candidate window,
+        // even when the relevant Chinese terms are split across a sentence.
+        // Require a real FTS match in this scope before widening a mixed
+        // query, and let rank() reject single-pair coincidences.
+        let mixed = has_identifier
+            && !hits.is_empty()
+            && query.pairs.len() >= 2
+            && !hits.iter().take(opts.top_k).any(|hit| {
+                query
+                    .terms
+                    .iter()
+                    .filter(|term| !term.is_ascii())
+                    .any(|term| {
+                        hit.snippet.contains(term)
+                            || hit.title.as_deref().is_some_and(|t| t.contains(term))
+                            || hit.tags.iter().any(|t| t.contains(term))
+                    })
+            });
+        if mixed || (hits.is_empty() && !has_identifier) {
             for pair in &query.pairs {
                 push_unique(&mut short, pair.clone(), MAX_SHORT);
             }
@@ -372,6 +390,42 @@ mod tests {
     use crate::store::{ProposalDetails, ProposeResult, Verdict};
     use crate::{Kind, Scope};
     use tempfile::TempDir;
+
+    #[test]
+    fn mixed_queries_can_match_separated_pairs_without_ignoring_unknown_identifiers() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let scope = Scope::Project("audio".into());
+        let scopes = [scope.as_str()];
+        store
+            .write_for_test("a", None, scope.clone(), "Studio settings", vec![], None)
+            .unwrap();
+        let id = store
+            .write_for_test(
+                "a",
+                None,
+                scope.clone(),
+                "音频设备切换后，输出可能有延迟。",
+                vec![],
+                None,
+            )
+            .unwrap();
+        let noise = store
+            .write_for_test("a", None, scope, "音频格式与压缩规则", vec![], None)
+            .unwrap();
+        store
+            .write_for_test("a", None, Scope::Shared, "Quasar settings", vec![], None)
+            .unwrap();
+        let hits = store
+            .agent_search(&scopes, "Studio 音频输出延迟", None, 5)
+            .unwrap();
+        assert!(hits.iter().any(|h| h.id == id));
+        assert!(!hits.iter().any(|h| h.id == noise));
+        assert!(store
+            .agent_search(&scopes, "Quasar 音频输出延迟", None, 5)
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn expiry_precedes_both_search_and_recent_candidate_limits() {
