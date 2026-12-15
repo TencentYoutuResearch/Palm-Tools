@@ -2800,8 +2800,13 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
       { backend_key: 'codex', name: 'Codex', profile_id: 'codex' },
     ],
     workspaces: [{ path: '/work/repo', title: 'repo' }],
-    templates: [{ id: 'tpl1', name: '值班官', tagline: '盯着 CI', glyph: '值', banner: 'preset:blurple', skills: [], routines: [] }],
-    routines: [],
+    templates: [
+      { id: 'tpl1', name: '值班官', tagline: '盯着 CI', glyph: '值', banner: 'preset:blurple', skills: [], routines: ['standup', 'weekly'] },
+    ],
+    routines: [
+      { id: 'standup', name: '每日站会' },
+      { id: 'weekly', name: '每周项目简报' },
+    ],
   }
   const watchData = {
     tasks: [
@@ -2833,7 +2838,7 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
     Button: 'Button',
     SelectField: 'SelectField',
     SettingsTag: 'SettingsTag',
-    SettingsTitle: ({ action, note, children }) => h('div', { className: 'kode-settings-group-head' }, h('h3', { className: 'kode-settings-group-title' }, children), note && h('p', { className: 'kode-config-note' }, note), action),
+    SettingsTitle: ({ icon, action, note, children }) => h('div', { className: 'kode-settings-group-head', 'data-icon': icon }, h('h3', { className: 'kode-settings-group-title' }, children), note && h('p', { className: 'kode-config-note' }, note), action),
     Failure: 'Failure',
     BotAvatar: 'BotAvatar',
     BotSkillChips: 'BotSkillChips',
@@ -2851,6 +2856,7 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
     IconSettingsOutlineRegular: 'gear',
     IconUsersOutlineRegular: 'users',
     IconAgentPresetOutlineRegular: 'preset',
+    IconSparkleRegular: 'sparkle',
     companionIcon: () => 'heart',
     ceilingLabel: value => ({ default: '改动前询问', acceptEdits: '可以改文件' }[value] ?? value),
     botLastActiveAt: bot => bot.last_active_at ?? 0,
@@ -2883,7 +2889,7 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
   function renderTree(node) {
     if (node == null || typeof node !== 'object') return node
     if (Array.isArray(node)) return node.map(renderTree)
-    if (typeof node.type === 'function') return renderTree(node.type(node.props))
+    if (typeof node.type === 'function') return renderTree(node.type({ ...node.props, children: node.children }))
     return { ...node, children: (node.children ?? []).map(renderTree) }
   }
   const collect = (node, pred, out = []) => {
@@ -2942,7 +2948,30 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
   navBtns.find(b => textOf(b).includes('创建伙伴')).props.onClick()
   const createTree = render()
   assert.equal(collect(createTree, n => /(?:^|\s)kode-bot-create-card(?:\s|$)/.test(n.props?.className ?? '')).length, 2)
-  assert.equal(collect(createTree, n => /(?:^|\s)kode-bot-template-card(?:\s|$)/.test(n.props?.className ?? '')).length, 1)
+  const templateCards = collect(createTree, n => /(?:^|\s)kode-bot-template-card(?:\s|$)/.test(n.props?.className ?? ''))
+  assert.equal(templateCards.length, 1)
+  const templatesHead = collect(createTree, n => n.props?.className === 'kode-settings-group-head' && textOf(n).includes('推荐伙伴模板'))[0]
+  assert.equal(templatesHead?.props?.['data-icon'], 'sparkle', '推荐伙伴模板 uses IconSparkleRegular')
+  const tplTagline = collect(templateCards[0], n => n.props?.className?.includes?.('kode-bot-template-tagline'))[0]
+  assert.equal(tplTagline?.props?.title, '盯着 CI')
+  assert.equal(collect(templateCards[0], n => n.props?.className?.includes?.('kode-bot-template-skills')).length, 1)
+  const tplRoutines = collect(templateCards[0], n => n.props?.className?.includes?.('kode-bot-template-routines'))[0]
+  assert.equal(tplRoutines?.props?.title, '日常节奏：每日站会 · 每周项目简报')
+  assert.equal(textOf(tplRoutines), '日常节奏：每日站会 · 每周项目简报')
+
+  // Equal-height grid & template card alignment CSS invariants (no cascade override by .kode-bot-pane-columns or .kode-settings-card)
+  const paneColsIdx = source.indexOf('.kode-bot-pane-columns{')
+  const gridStretchIdx = source.indexOf('.kode-bot-pane-columns.kode-bots-grid,.kode-bot-pane-columns.kode-bot-templates-grid{align-items:stretch}')
+  assert.ok(paneColsIdx >= 0 && gridStretchIdx > paneColsIdx, 'stretch override comes after .kode-bot-pane-columns{...;align-items:start}')
+  const settingsCardIdx = source.indexOf('.kode-settings-page .kode-settings-card{')
+  const templatePadResetIdx = source.indexOf('.kode-settings-page .kode-settings-card.kode-bot-template-card{padding:0}')
+  assert.ok(settingsCardIdx >= 0 && templatePadResetIdx > settingsCardIdx, 'template card full-bleed padding:0 overrides .kode-settings-page .kode-settings-card')
+  assert.match(source, /\.kode-bot-directory-card\{[^}]*height:100%;box-sizing:border-box/)
+  assert.match(source, /\.kode-bot-template-card\{[^}]*height:100%;box-sizing:border-box/)
+  assert.match(source, /\.kode-bot-template-tagline\{[^}]*-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:calc\(2 \* 18px\)/)
+  assert.match(source, /\.kode-bot-template-routines\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/)
+  assert.match(source, /\.kode-bot-template-skills\{[^}]*min-height:50px/)
+  assert.match(source, /\.kode-bot-template-actions\{[^}]*margin-top:auto;padding:10px 16px 14px;border-top:\.5px solid var\(--dsw-alias-border-l2\)/)
 
   // 4. Zero-bot mode defaults to 创建伙伴 and shows clean empty card when switched to 我的伙伴
   state.length = 0; refs.length = 0

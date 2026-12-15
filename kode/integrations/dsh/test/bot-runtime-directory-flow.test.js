@@ -92,6 +92,7 @@ function createHarness(overrides = {}) {
     IconSettingsOutlineRegular: 'IconSettingsOutlineRegular',
     IconUsersOutlineRegular: 'IconUsersOutlineRegular',
     IconAgentPresetOutlineRegular: 'IconAgentPresetOutlineRegular',
+    IconSparkleRegular: 'IconSparkleRegular',
     companionIcon: () => 'companionIcon',
     BotAvatar: 'BotAvatar',
     BotModelPicker: 'BotModelPicker',

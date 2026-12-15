@@ -393,17 +393,19 @@
   function BotTemplates({ templates, routines = [], busy, onBuild, onConfigure, onUse }) {
     if (!templates?.length) return null
     return h('div', { className: 'kode-settings-group' },
-      h(SettingsTitle, { icon: IconAgentPresetOutlineRegular, note: '从预设角色与技能出发，可先配置细节、对话定制或直接启用。' }, '推荐伙伴模板'),
+      h(SettingsTitle, { icon: IconSparkleRegular, note: '从预设角色与技能出发，可先配置细节、对话定制或直接启用。' }, '推荐伙伴模板'),
       h('ul', { className: 'kode-bot-pane-columns kode-bot-templates-grid' }, ...templates.map(template => {
         const css = BOT_BANNER_PRESETS.find(row => row.id === template.banner)?.css
+        const routineNames = (template.routines ?? []).map(id => kodeT(routines.find(row => row.id === id)?.name ?? '')).filter(Boolean)
+        const routinesText = routineNames.length > 0 ? kodeT('日常节奏：{list}', { list: routineNames.join(' · ') }) : ''
         return h('li', { key: template.id, className: 'kode-settings-card kode-bot-template-card', style: css ? { '--kode-bot-scene': css } : undefined },
           h('div', { className: 'kode-bot-template-banner' }),
           h('span', { className: 'kode-bot-template-glyph', 'aria-hidden': true }, kodeT(template.glyph ?? template.name.slice(0, 1))),
           h('div', { className: 'kode-bot-template-body' },
             h('strong', { className: 'kode-agent-name' }, template.name),
-            h('p', { className: 'kode-config-note kode-bot-template-tagline' }, template.tagline),
-            h(BotSkillChips, { skills: template.skills, empty: '' }),
-            template.routines?.length > 0 && h('span', { className: 'kode-config-note kode-bot-template-routines' }, kodeT('日常节奏：{list}', { list: template.routines.map(id => kodeT(routines.find(row => row.id === id)?.name ?? '')).filter(Boolean).join(' · ') }))),
+            h('p', { className: 'kode-config-note kode-bot-template-tagline', title: template.tagline || undefined }, template.tagline),
+            h('div', { className: 'kode-bot-template-skills' }, h(BotSkillChips, { skills: template.skills, empty: '' })),
+            routinesText && h('span', { className: 'kode-config-note kode-bot-template-routines', title: routinesText }, routinesText)),
           h('div', { className: 'kode-bot-template-actions' },
             h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => onConfigure(template) }, '配置创建'),
             h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => onBuild(template) }, '对话定制'),
@@ -600,7 +602,7 @@
         h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, slots, renderFactorySlot, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } })),
       h('div', { className: 'kode-settings-group' },
         h(SettingsTitle, { icon: IconPlusOutlineRegular, note: '按偏好选择向导式对话或表单快速上手。' }, '新建方式'),
-        h('div', { className: 'kode-bot-pane-columns' },
+        h('div', { className: 'kode-bot-pane-columns kode-bots-grid' },
           h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-create-card' },
             h('div', { className: 'kode-bot-create-card-head' },
               h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, typeof companionIcon === 'function' ? companionIcon(18) : h(IconUsersOutlineRegular, { size: 18 })),
