@@ -377,3 +377,75 @@ test('switching from run settings to skills clears a save error', async () => {
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), '')
 })
+
+test('Agent settings renders read-only native avatars without openAvatarDialog or edit buttons and links to Personalization', () => {
+  const openedDialogs = []
+  const navigated = []
+  const profiles = [
+    { id: 'claude', name: 'Claude Code', type: 'claude', origin: 'builtin', defaultModel: 'tclaude-opus-4.6[1m]', avatar: { id: 'gallery/opus' } },
+    { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh', origin: 'builtin', defaultModel: 'deepseek-v4.2-flash', avatar: { id: 'gallery/whale' } },
+    { id: 'tclaude', name: 'TClaude', type: 'custom', origin: 'custom', defaultModel: 'tclaude-opus-4.6[1m]', avatar: { id: 'gallery/custom' } },
+  ]
+  const data = { profiles, configuredDefaultProfileId: 'claude', types: { claude: { name: 'Claude' }, custom: { name: 'Custom' } }, sessionIsolation: {} }
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT,
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect() {},
+    useSyncExternalStore: (_sub, read) => read(),
+    directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data, busy: false, error: '' }), load: async () => {}, operate: async () => ({}) }),
+    useAgentVersions: () => ({ versions: {}, outcomes: {} }),
+    useCliAccessStates: () => ({ states: {}, refresh: () => {} }),
+    AgentAvatar: 'AgentAvatar',
+    AgentVersionIdentity: 'AgentVersionIdentity',
+    AgentUpdateButton: 'AgentUpdateButton',
+    AgentUpdateStatus: 'AgentUpdateStatus',
+    CliAccessRowAction: 'CliAccessRowAction',
+    CliAuthorizationDialog: 'CliAuthorizationDialog',
+    AgentModelDefaults: 'AgentModelDefaults',
+    SettingsTitle: 'SettingsTitle',
+    SettingsAddButton: 'SettingsAddButton',
+    SelectField: 'SelectField',
+    AdvancedSection: 'AdvancedSection',
+    FastSwitch: 'FastSwitch',
+    Button: 'Button',
+    Modal: 'Modal',
+    Failure: 'Failure',
+    LoadingStatus: 'LoadingStatus',
+    SkeletonBar: 'SkeletonBar',
+    IconSlidersTwoOutlineRegular: 'sliders',
+    IconAgentPresetOutlineRegular: 'preset',
+    IconPersonalizationOutlineRegular: 'personalization',
+    newDraft: () => ({ name: '', type: 'codex', executable: 'codex', argsText: '[]', envText: '{}' }),
+    openAvatarDialog: target => openedDialogs.push(target),
+    openSettings: (_slots, section) => navigated.push(section),
+    saveDefaultAgent: async () => {},
+    transport: { current: 'local' },
+    requestedProfile: undefined,
+  }
+  vm.runInNewContext(between('  function AgentSettingsBody(', '\n  function AvatarChoices('), scope)
+  const tree = scope.AgentSettingsBody({
+    sessions: {},
+    slots: {},
+    executionHosts: [],
+    onOpenPersonalization: () => navigated.push('personalization'),
+  })
+  const all = nodes(tree)
+  assert.equal(all.some(n => n.props?.className === 'kode-session-avatar-button'), false, 'no editable avatar buttons remain in Agent settings')
+  assert.equal(all.some(n => n.props?.className === 'kode-editable-avatar'), false, 'no editable avatar overlay remains')
+  assert.equal(all.some(n => String(n.props?.['aria-label'] ?? '').includes('默认头像')), false, 'no default-avatar edit labels remain')
+  assert.doesNotMatch(between('  function AgentSettingsBody(', '\n  function AvatarChoices('), /openAvatarDialog|EditableAgentAvatar/, 'AgentSettingsBody source has zero openAvatarDialog or EditableAgentAvatar calls')
+  const readonlyAvatars = all.filter(n => n.props?.['data-readonly-avatar'] === 'true')
+  assert.equal(readonlyAvatars.length, 3, 'builtin, DSH, and custom Agent rows render read-only native avatars')
+  for (const wrapper of readonlyAvatars) {
+    assert.equal(wrapper.type, 'span', 'avatar wrapper is a non-interactive span, never a button')
+    assert.equal(wrapper.props.onClick, undefined, 'avatar wrapper has no click handler')
+    assert.equal(wrapper.children[0].type, 'AgentAvatar')
+    assert.equal(wrapper.children[0].props.profile.avatar, null, 'AgentAvatar receives avatar: null to force native built-in icon')
+  }
+  const jumpBtn = all.find(n => n.type === 'Button' && text(n) === '去个性化配置头像 ↗')
+  assert.ok(jumpBtn, 'Agent settings offers a jump button to Personalization')
+  jumpBtn.props.onClick()
+  assert.deepEqual(navigated, ['personalization'])
+  assert.deepEqual(openedDialogs, [])
+})

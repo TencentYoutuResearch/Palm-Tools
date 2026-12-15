@@ -97,7 +97,29 @@
     const [target, setTarget] = useState(null)
     useEffect(() => { const show = event => setTarget(event.detail); window.addEventListener('kode-avatar-dialog', show); return () => window.removeEventListener('kode-avatar-dialog', show) }, [])
     const close = () => setTarget(null)
-    return h(Modal, { open: Boolean(target), title: target?.sessionId ? '会话头像与背景' : `${target?.profile?.name ?? 'Agent'} 默认外观`, className: 'kode-avatar-dialog', closeLabel: '关闭', onClose: close }, target && h(AvatarChoices, { key: `${target.host}:${target.sessionId ?? target.profile.id}`, profile: target.profile, sessionId: target.sessionId, host: target.host, onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); close() }, onCancel: close, onGenerated: close }))
+    const host = target?.host ?? 'local'
+    const title = target?.ruleMode
+      ? (target.title ?? '选择规则头像与背景')
+      : target?.sessionId ? '会话头像与背景' : `${target?.profile?.name ?? 'Agent'} 默认外观`
+    const profile = target?.ruleMode
+      ? (target.profile ?? { type: 'dsh', name: '规则头像', avatar: target.avatarId ? { id: target.avatarId } : null })
+      : target?.profile
+    const key = target?.ruleMode
+      ? `rule:${target.ruleId ?? ''}:${target.avatarId ?? ''}`
+      : `${host}:${target?.sessionId ?? target?.profile?.id ?? ''}`
+    return h(Modal, { open: Boolean(target), title, className: 'kode-avatar-dialog', closeLabel: '关闭', onClose: close }, target && h(AvatarChoices, {
+      key,
+      profile,
+      sessionId: target.ruleMode ? undefined : target.sessionId,
+      host,
+      onChoose: async avatarId => {
+        if (target.ruleMode) await target.onPick?.(avatarId)
+        else await saveAvatarChoice(target, avatarId)
+        close()
+      },
+      onCancel: close,
+      onGenerated: close,
+    }))
   }
   function EditableAgentAvatar({ profile, host }) {
     return h('span', { className: 'kode-editable-avatar' }, h(AgentAvatar, { profile, host, size: 24 }), h('span', { className: 'kode-avatar-edit-mark', 'aria-hidden': true }, h(IconEditOutlineRegular, { size: 8 })))
@@ -122,11 +144,19 @@
     const row = directoryState.hosts.find(row => row.id === host)?.sessions?.find(row => row.id === current?.id)
     const store = directory(current?.id, host), state = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const profile = row?.agent ?? state.data?.currentProfile
+    const [background, setBackground] = useBackgroundPreference()
     const [revision, setRevision] = useState(0), [notice, setNotice] = useState('')
     useEffect(() => { if (current?.id) void store.load() }, [store, current?.id])
     const target = { sessionId: current?.id, host, profile }
     return h('section', { className: 'kode-agent-settings kode-personalization', 'aria-label': '个性化' },
-      !current && h('p', { className: 'kode-config-note' }, '打开会话后即可应用头像与背景。'),
+      h('div', { className: 'kode-background-pref-row' },
+        h('span', { className: 'kode-background-pref-copy' },
+          h('strong', null, '会话背景展示偏好'),
+          h('span', { className: 'kode-config-note' }, '全局控制会话配套背景图与动态视频的展示方式。')),
+        h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '会话背景展示偏好' },
+          ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
+            h('button', { key: id, type: 'button', 'aria-pressed': background === id, onClick: () => setBackground(id) }, label)))),
+      !current && h('p', { className: 'kode-config-note' }, '打开会话后即可为当前会话单独覆盖头像与背景。'),
       profile && h('div', { className: 'kode-personalization-session' },
         h('span', { className: 'kode-personalization-session-label' }, '当前会话'),
         h('strong', null, current?.title || row?.title || '未命名会话')),
@@ -275,4 +305,725 @@
     const model = selection?.model
     const selected = models.find(row => row.id === model && (!row.provider || row.provider === selection?.provider))
     return selected ?? (model === 'default' ? models.find(row => row.isDefault) ?? models[0] : undefined)
+  }
+  const AVATAR_RULE_FAMILY_GROUPS = [
+    {
+      vendor: 'Claude 系列',
+      items: [
+        { id: 'claude', label: 'claude' },
+        { id: 'claude-opus', label: 'claude-opus' },
+        { id: 'claude-sonnet', label: 'claude-sonnet' },
+        { id: 'claude-haiku', label: 'claude-haiku' },
+      ],
+    },
+    {
+      vendor: 'GPT 系列',
+      items: [
+        { id: 'gpt', label: 'gpt' },
+        { id: 'gpt-astra', label: 'gpt-astra' },
+        { id: 'gpt-sol', label: 'gpt-sol' },
+        { id: 'gpt-codex', label: 'gpt-codex' },
+      ],
+    },
+    {
+      vendor: 'DeepSeek 系列',
+      items: [
+        { id: 'deepseek', label: 'deepseek' },
+        { id: 'deepseek-flash', label: 'deepseek-flash' },
+      ],
+    },
+    {
+      vendor: 'Gemini 系列',
+      items: [
+        { id: 'gemini', label: 'gemini' },
+        { id: 'gemini-neon', label: 'gemini-neon' },
+        { id: 'gemini-hydrogen', label: 'gemini-hydrogen' },
+      ],
+    },
+    {
+      vendor: '更多模型家族',
+      items: [
+        { id: 'glm', label: 'glm' },
+        { id: 'grok', label: 'grok' },
+        { id: 'kimi', label: 'kimi' },
+        { id: 'minimax', label: 'minimax' },
+        { id: 'qwen', label: 'qwen' },
+        { id: 'hunyuan', label: 'hunyuan' },
+        { id: 'doubao', label: 'doubao' },
+      ],
+    },
+  ]
+  const AVATAR_RULE_ALL_FAMILIES = AVATAR_RULE_FAMILY_GROUPS.flatMap(group => group.items.map(item => item.id))
+  const AVATAR_RULE_BUILTIN_AGENTS = [
+    { id: 'claude', name: 'Claude Code', type: 'claude', origin: 'builtin' },
+    { id: 'codex', name: 'Codex', type: 'codex', origin: 'builtin' },
+    { id: 'antigravity', name: 'Antigravity', type: 'antigravity', origin: 'builtin' },
+    { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh', origin: 'builtin' },
+    { id: 'cursor', name: 'Cursor', type: 'cursor', origin: 'builtin' },
+    { id: 'codebuddy', name: 'CodeBuddy', type: 'codebuddy', origin: 'builtin' },
+  ]
+  const AVATAR_RULE_SANDBOX_SAMPLES = [
+    { agentId: 'claude', model: 'tclaude-opus-4.6[1m]' },
+    { agentId: 'codex', model: 'tcodex/gpt-6.3-astra[272k]' },
+    { agentId: 'claude', model: 'us.anthropic.claude-sonnet-4-5(high)' },
+    { agentId: 'dsh', model: 'deepseek/deepseek-v4.2-flash-20260301' },
+    { agentId: 'antigravity', model: 'google/gemini-4.5-neon(high)' },
+    { agentId: 'cursor', model: 'kimi-k2-thinking' },
+  ]
+  const AVATAR_RULE_CUSTOM_MODES = [
+    { value: 'contains', label: '包含' },
+    { value: 'prefix', label: '前缀' },
+    { value: 'exact', label: '精确' },
+  ]
+  const AVATAR_RULES_PREVIEW_KEY = 'kode.avatar-rules-preview.v1'
+  function normalizeModelForAvatarRules(rawInput) {
+    const raw = String(rawInput ?? '').trim()
+    if (!raw) return { raw: '', stripped: [], clean: '', versionless: '', families: [] }
+    const stripped = []
+    let text = raw.toLowerCase()
+    text = text.replace(/(\[[^\]]+\]|\([^)]+\))/g, match => {
+      stripped.push({ text: match, kind: 'param' })
+      return ''
+    }).trim()
+    const prefixPatterns = [
+      { re: /^(?:us|eu|ap|global)\./, kind: 'region' },
+      { re: /^(?:anthropic|openai|google|deepseek|openrouter|bedrock|vertex|azure|xai|zhipu|moonshot|minimax|qwen|alibaba|tencent|bytedance|volcengine|doubao|hunyuan)[./]/, kind: 'vendor' },
+      { re: /^(?:tclaude|tcodex|tgemini|tcursor|kode-agent-[^/]+)\//, kind: 'wrapper' },
+    ]
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const pat of prefixPatterns) {
+        const match = text.match(pat.re)
+        if (match) {
+          stripped.push({ text: match[0], kind: pat.kind })
+          text = text.slice(match[0].length)
+          changed = true
+        }
+      }
+    }
+    const slashIndex = text.lastIndexOf('/')
+    if (slashIndex >= 0 && slashIndex < text.length - 1) {
+      stripped.push({ text: text.slice(0, slashIndex + 1), kind: 'vendor' })
+      text = text.slice(slashIndex + 1)
+    }
+    if (/^tclaude-claude-/.test(text)) {
+      stripped.push({ text: 'tclaude-', kind: 'wrapper' })
+      text = text.slice(8)
+    } else if (/^tclaude-/.test(text)) {
+      stripped.push({ text: 't', kind: 'wrapper' })
+      text = text.slice(1)
+    } else if (/^tcodex-/.test(text)) {
+      stripped.push({ text: 'tcodex-', kind: 'wrapper' })
+      text = text.slice(7)
+    }
+    const suffixPatterns = [
+      { re: /-v\d+(?::\d+)?$/, kind: 'endpoint' },
+      { re: /:\d+$/, kind: 'revision' },
+      { re: /-20\d{2}-?\d{2}-?\d{2}$/, kind: 'date' },
+      { re: /-preview(?:-\d{2}-\d{2})?$/, kind: 'preview' },
+      { re: /-(?:latest|xhigh|high|medium|low|fast)$/, kind: 'tier' },
+    ]
+    changed = true
+    while (changed) {
+      changed = false
+      for (const pat of suffixPatterns) {
+        const match = text.match(pat.re)
+        if (match) {
+          stripped.push({ text: match[0], kind: pat.kind })
+          text = text.slice(0, -match[0].length)
+          changed = true
+        }
+      }
+    }
+    const clean = text
+    const tokens = clean.split(/[-_]+/).filter(Boolean)
+    const keepTokens = []
+    const versionedStems = new Set(['claude', 'gpt', 'deepseek', 'gemini', 'glm', 'grok', 'kimi', 'minimax', 'qwen', 'hunyuan', 'doubao'])
+    for (const token of tokens) {
+      if (/^v?\d+(?:\.\d+)*$/.test(token)) {
+        stripped.push({ text: token, kind: 'version' })
+      } else {
+        const attached = token.match(/^([a-z]+)(\d+(?:\.\d+)*[a-z]?)$/)
+        if (attached && versionedStems.has(attached[1])) {
+          keepTokens.push(attached[1])
+          stripped.push({ text: attached[2], kind: 'version' })
+        } else {
+          keepTokens.push(token)
+        }
+      }
+    }
+    const versionless = keepTokens.join('-')
+    const families = new Set()
+    const hasToken = token => keepTokens.includes(token)
+    const hasPart = part => keepTokens.includes(part) || versionless.includes(part)
+    if (hasPart('claude') || hasToken('opus') || hasToken('sonnet') || hasToken('haiku')) {
+      families.add('claude')
+      if (hasPart('opus')) families.add('claude-opus')
+      if (hasPart('sonnet')) families.add('claude-sonnet')
+      if (hasPart('haiku')) families.add('claude-haiku')
+    }
+    if (hasPart('gpt') || hasPart('codex')) {
+      families.add('gpt')
+      if (hasPart('astra')) families.add('gpt-astra')
+      if (hasPart('sol')) families.add('gpt-sol')
+      if (hasPart('codex')) families.add('gpt-codex')
+    }
+    if (hasPart('deepseek')) {
+      families.add('deepseek')
+      if (hasPart('flash')) families.add('deepseek-flash')
+    }
+    if (hasPart('gemini')) {
+      families.add('gemini')
+      if (hasPart('neon')) families.add('gemini-neon')
+      if (hasPart('hydrogen')) families.add('gemini-hydrogen')
+    }
+    for (const family of ['glm', 'grok', 'kimi', 'minimax', 'qwen', 'hunyuan', 'doubao']) {
+      if (hasPart(family)) families.add(family)
+    }
+    return { raw, stripped, clean, versionless, families: [...families] }
+  }
+  function normalizeCustomModelEntry(entry) {
+    if (typeof entry === 'string') {
+      const value = entry.trim()
+      return value ? { mode: 'contains', value } : null
+    }
+    if (!entry || typeof entry !== 'object') return null
+    const value = String(entry.value ?? '').trim()
+    if (!value) return null
+    const mode = ['contains', 'prefix', 'exact'].includes(entry.mode) ? entry.mode : 'contains'
+    return { mode, value }
+  }
+  function normalizeAvatarRule(raw, index = 0) {
+    if (!raw || typeof raw !== 'object') return null
+    const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `rule-${index + 1}`
+    const enabled = raw.enabled !== false
+    const rawAgents = Array.isArray(raw.agents) ? raw.agents.map(item => String(item ?? '').trim()).filter(Boolean) : []
+    const agents = rawAgents.length === 0 || rawAgents.includes('*') ? ['*'] : [...new Set(rawAgents)]
+    let families = []
+    let custom = []
+    if (Array.isArray(raw.models)) {
+      families = raw.models.map(item => String(item ?? '').trim()).filter(Boolean)
+    } else if (raw.models && typeof raw.models === 'object') {
+      families = Array.isArray(raw.models.families) ? raw.models.families.map(item => String(item ?? '').trim()).filter(Boolean) : []
+      custom = Array.isArray(raw.models.custom) ? raw.models.custom.map(normalizeCustomModelEntry).filter(Boolean) : []
+    }
+    if (Array.isArray(raw.customPatterns)) {
+      custom = [...custom, ...raw.customPatterns.map(normalizeCustomModelEntry).filter(Boolean)]
+    }
+    families = families.includes('*') || (families.length === 0 && custom.length === 0) ? ['*'] : [...new Set(families)]
+    const avatarId = typeof raw.avatarId === 'string' && raw.avatarId.trim() ? raw.avatarId.trim() : null
+    return { id, enabled, agents, models: { families, custom }, avatarId }
+  }
+  function serializeAvatarRules(rules) {
+    return (Array.isArray(rules) ? rules : []).map((rule, index) => normalizeAvatarRule(rule, index)).filter(Boolean)
+  }
+  function evaluateAvatarRule(rule, agentId, rawModelId) {
+    if (!rule || rule.enabled === false) return { matched: false, reasonKind: 'disabled' }
+    const agents = Array.isArray(rule.agents) ? rule.agents : []
+    const agentAll = agents.length === 0 || agents.includes('*')
+    const targetAgent = String(agentId ?? '').trim().toLowerCase()
+    const agentHit = agentAll || agents.some(item => String(item ?? '').trim().toLowerCase() === targetAgent)
+    if (!agentHit) return { matched: false, reasonKind: 'agent' }
+    const families = Array.isArray(rule.models?.families) ? rule.models.families : []
+    const custom = Array.isArray(rule.models?.custom) ? rule.models.custom : []
+    const modelAll = families.includes('*') || (families.length === 0 && custom.length === 0)
+    if (modelAll) return { matched: true, agentAll, matchKind: 'all-models' }
+    const norm = normalizeModelForAvatarRules(rawModelId)
+    const rawLower = String(rawModelId ?? '').trim().toLowerCase()
+    for (const family of families) {
+      if (norm.families.includes(String(family).toLowerCase())) {
+        return { matched: true, agentAll, matchKind: 'family', matchValue: family }
+      }
+    }
+    for (const entry of custom) {
+      const normalized = normalizeCustomModelEntry(entry)
+      if (!normalized) continue
+      const needle = normalized.value.toLowerCase()
+      let ok = false
+      if (normalized.mode === 'exact') ok = rawLower === needle || norm.clean === needle
+      else if (normalized.mode === 'prefix') ok = norm.clean.startsWith(needle) || rawLower.startsWith(needle) || norm.versionless.startsWith(needle)
+      else ok = norm.clean.includes(needle) || rawLower.includes(needle) || norm.versionless.includes(needle)
+      if (ok) return { matched: true, agentAll, matchKind: 'custom', matchMode: normalized.mode, matchValue: normalized.value }
+    }
+    return { matched: false, reasonKind: 'model' }
+  }
+  function resolveAvatarRules(rules, agentId, rawModelId) {
+    const norm = normalizeModelForAvatarRules(rawModelId)
+    const list = Array.isArray(rules) ? rules : []
+    for (let index = 0; index < list.length; index++) {
+      const rule = list[index]
+      const result = evaluateAvatarRule(rule, agentId, rawModelId)
+      if (result.matched) return { winner: { rule, index, ...result }, norm }
+    }
+    return { winner: null, norm }
+  }
+  let avatarRulesState = { rules: [], loaded: false, busy: false, fallback: false, error: '', notice: '' }
+  let avatarRulesPending
+  const avatarRulesListeners = new Set()
+  const avatarRulesSubscribe = fn => { avatarRulesListeners.add(fn); return () => avatarRulesListeners.delete(fn) }
+  const avatarRulesSnapshot = () => avatarRulesState
+  function publishAvatarRules(patch) {
+    avatarRulesState = { ...avatarRulesState, ...patch }
+    for (const listener of avatarRulesListeners) listener()
+  }
+  function isUnsupportedAvatarRulesError(error) {
+    const message = String(error?.message ?? '')
+    return error?.code === 'KODE_SERVICE_UPDATE_REQUIRED' || /unknown Agent operation|HTTP 404|接口不存在|unsupported/i.test(message)
+  }
+  function defaultRecommendedAvatarRules(avatars = []) {
+    const pick = index => avatars[index]?.id ?? null
+    return [
+      { id: 'rule-claude-opus', enabled: true, agents: ['*'], models: { families: ['claude-opus'], custom: [] }, avatarId: pick(0) },
+      { id: 'rule-claude-sonnet', enabled: true, agents: ['*'], models: { families: ['claude-sonnet'], custom: [] }, avatarId: pick(1) },
+      { id: 'rule-gpt-astra', enabled: true, agents: ['*'], models: { families: ['gpt-astra', 'gpt-codex'], custom: [] }, avatarId: pick(2) },
+      { id: 'rule-deepseek', enabled: true, agents: ['*'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: pick(3) },
+      { id: 'rule-gemini', enabled: true, agents: ['*'], models: { families: ['gemini-neon', 'gemini-hydrogen'], custom: [] }, avatarId: pick(4) },
+    ]
+  }
+  function readPreviewAvatarRules(avatars) {
+    try {
+      const raw = globalThis.localStorage?.getItem(AVATAR_RULES_PREVIEW_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) return serializeAvatarRules(parsed)
+      }
+    } catch {}
+    return defaultRecommendedAvatarRules(avatars)
+  }
+  function writePreviewAvatarRules(rules) {
+    try { globalThis.localStorage?.setItem(AVATAR_RULES_PREVIEW_KEY, JSON.stringify(rules)) } catch {}
+  }
+  async function loadAvatarRules(host = 'local', force = false) {
+    if (force && avatarRulesPending) await avatarRulesPending
+    if (avatarRulesPending) return avatarRulesPending
+    if (avatarRulesState.loaded && !force) return avatarRulesState
+    avatarRulesPending = (async () => {
+      try {
+        const value = await call({ action: 'avatar-rules-get' }, undefined, false, host)
+        const rules = serializeAvatarRules(value?.avatarRules ?? value?.rules ?? (Array.isArray(value) ? value : []))
+        publishAvatarRules({ rules, loaded: true, fallback: false, error: '', notice: '' })
+      } catch (error) {
+        if (isUnsupportedAvatarRulesError(error)) {
+          const rules = readPreviewAvatarRules(typeof avatarSnapshot !== 'undefined' ? avatarSnapshot?.avatars : [])
+          publishAvatarRules({ rules, loaded: true, fallback: true, error: '', notice: '当前主机服务暂不支持同步头像规则，已切换至本地预览模式。' })
+        } else {
+          publishAvatarRules({ loaded: true, error: error?.message || '无法读取头像规则，请重试。' })
+        }
+      } finally {
+        avatarRulesPending = undefined
+      }
+      return avatarRulesState
+    })()
+    return avatarRulesPending
+  }
+  async function saveAvatarRules(nextRules, host = 'local') {
+    const payload = serializeAvatarRules(nextRules)
+    const previous = avatarRulesState.rules
+    publishAvatarRules({ rules: payload, busy: true, error: '' })
+    if (avatarRulesState.fallback) {
+      writePreviewAvatarRules(payload)
+      publishAvatarRules({ rules: payload, busy: false, notice: '当前主机服务暂不支持同步头像规则，更改已保存在本地预览中。' })
+      return payload
+    }
+    try {
+      const value = await call({ action: 'avatar-rules-save', avatarRules: payload }, undefined, false, host)
+      const saved = value && (Array.isArray(value.avatarRules) || Array.isArray(value.rules))
+        ? serializeAvatarRules(value.avatarRules ?? value.rules)
+        : payload
+      publishAvatarRules({ rules: saved, busy: false, error: '', notice: '' })
+      if (typeof refreshWorkspaceDirectory === 'function') await refreshWorkspaceDirectory()
+      if (typeof stores !== 'undefined') for (const entry of stores.values()) void entry.load?.()
+      return saved
+    } catch (error) {
+      if (isUnsupportedAvatarRulesError(error)) {
+        writePreviewAvatarRules(payload)
+        publishAvatarRules({ rules: payload, busy: false, fallback: true, error: '', notice: '当前主机服务暂不支持同步头像规则，更改已保存在本地预览中。' })
+        return payload
+      }
+      publishAvatarRules({ rules: previous, busy: false, error: error?.message || '无法保存头像规则，请重试。' })
+      return previous
+    }
+  }
+  async function resetAvatarRules(host = 'local') {
+    const previous = avatarRulesState.rules
+    publishAvatarRules({ busy: true, error: '' })
+    const avatars = typeof avatarSnapshot !== 'undefined' ? avatarSnapshot?.avatars : []
+    if (avatarRulesState.fallback) {
+      const defaults = defaultRecommendedAvatarRules(avatars)
+      writePreviewAvatarRules(defaults)
+      publishAvatarRules({ rules: defaults, busy: false, notice: '已恢复按模型推荐的默认头像规则（本地预览模式）。' })
+      return defaults
+    }
+    try {
+      const value = await call({ action: 'avatar-rules-reset' }, undefined, false, host)
+      const rules = value && (Array.isArray(value.avatarRules) || Array.isArray(value.rules))
+        ? serializeAvatarRules(value.avatarRules ?? value.rules)
+        : defaultRecommendedAvatarRules(avatars)
+      publishAvatarRules({ rules, busy: false, error: '', notice: '已恢复按模型推荐的默认头像规则。' })
+      if (typeof refreshWorkspaceDirectory === 'function') await refreshWorkspaceDirectory()
+      if (typeof stores !== 'undefined') for (const entry of stores.values()) void entry.load?.()
+      return rules
+    } catch (error) {
+      if (isUnsupportedAvatarRulesError(error)) {
+        const defaults = defaultRecommendedAvatarRules(avatars)
+        writePreviewAvatarRules(defaults)
+        publishAvatarRules({ rules: defaults, busy: false, fallback: true, error: '', notice: '当前主机服务暂不支持同步头像规则，已恢复按模型推荐的默认头像规则（本地预览模式）。' })
+        return defaults
+      }
+      publishAvatarRules({ rules: previous, busy: false, error: error?.message || '无法恢复默认头像规则，请重试。' })
+      return previous
+    }
+  }
+  function useAvatarRules(host = 'local', enabled = true) {
+    const snapshot = useSyncExternalStore(avatarRulesSubscribe, avatarRulesSnapshot)
+    useEffect(() => { if (enabled) void loadAvatarRules(host) }, [host, enabled])
+    return snapshot
+  }
+  function avatarArtworkById(avatars, avatarId) {
+    if (!avatarId || !Array.isArray(avatars)) return null
+    return avatars.find(row => row.id === avatarId || row.aliases?.includes(avatarId)) ?? null
+  }
+  function avatarRulePreviewProfile(rule, agentMap, avatars) {
+    const firstAgentId = (rule?.agents ?? []).find(id => id && id !== '*')
+    const agent = (firstAgentId && agentMap.get(firstAgentId)) ?? { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh' }
+    const artwork = avatarArtworkById(avatars, rule?.avatarId)
+    return {
+      ...agent,
+      avatar: rule?.avatarId ? (artwork ?? { id: rule.avatarId }) : null,
+    }
+  }
+  function avatarRuleCustomModeLabel(mode) {
+    return { contains: '包含', prefix: '前缀', exact: '精确' }[mode] ?? '包含'
+  }
+  const emptyAvatarRulesDir = { data: null }
+  function AvatarRulesSettings({ host = 'local', profiles: providedProfiles }) {
+    const rulesState = useAvatarRules(host)
+    const library = useAvatarLibrary()
+    const dirStore = typeof directory === 'function' ? directory(undefined, host, true) : null
+    const dirSnapshot = useSyncExternalStore(dirStore ? dirStore.subscribe : emptyAvatarSubscribe, () => dirStore?.getSnapshot?.() ?? emptyAvatarRulesDir)
+    useEffect(() => { if (!providedProfiles && dirStore) void dirStore.load() }, [providedProfiles, dirStore])
+    const baseProfiles = providedProfiles ?? dirSnapshot.data?.profiles ?? AVATAR_RULE_BUILTIN_AGENTS
+    const agentOptions = useMemo(() => {
+      const list = [...baseProfiles]
+      const seen = new Set(list.map(row => row.id))
+      for (const rule of rulesState.rules) {
+        for (const id of rule.agents ?? []) {
+          if (id && id !== '*' && !seen.has(id)) {
+            seen.add(id)
+            list.push({ id, name: id, type: 'custom', origin: 'custom' })
+          }
+        }
+      }
+      return list
+    }, [baseProfiles, rulesState.rules])
+    const agentMap = useMemo(() => new Map(agentOptions.map(row => [row.id, row])), [agentOptions])
+    const [expandedId, setExpandedId] = useState(null)
+    const [dragId, setDragId] = useState(null)
+    const [dragOverId, setDragOverId] = useState(null)
+    const [customDrafts, setCustomDrafts] = useState({})
+    const [testerAgentId, setTesterAgentId] = useState(() => agentOptions[0]?.id ?? 'claude')
+    const [testerModel, setTesterModel] = useState('tclaude-opus-4.6[1m]')
+    const effectiveTesterAgent = agentMap.has(testerAgentId) ? testerAgentId : (agentOptions[0]?.id ?? testerAgentId)
+    const sandboxEval = useMemo(() => resolveAvatarRules(rulesState.rules, effectiveTesterAgent, testerModel), [rulesState.rules, effectiveTesterAgent, testerModel])
+    const hitRuleId = sandboxEval.winner?.rule?.id ?? null
+    const enabledCount = rulesState.rules.filter(rule => rule.enabled).length
+
+    const commit = nextRules => { void saveAvatarRules(nextRules, host) }
+    const addRule = () => {
+      const id = `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+      const next = { id, enabled: true, agents: ['*'], models: { families: ['*'], custom: [] }, avatarId: null }
+      setExpandedId(id)
+      commit([next, ...rulesState.rules])
+    }
+    const updateRule = (id, updater) => {
+      const next = rulesState.rules.map(rule => rule.id === id ? (typeof updater === 'function' ? updater(rule) : { ...rule, ...updater }) : rule)
+      commit(next)
+    }
+    const moveRule = (fromIndex, toIndex) => {
+      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex || fromIndex >= rulesState.rules.length || toIndex >= rulesState.rules.length) return
+      const next = rulesState.rules.slice()
+      const [item] = next.splice(fromIndex, 1)
+      next.splice(toIndex, 0, item)
+      commit(next)
+    }
+    const deleteRule = id => {
+      if (expandedId === id) setExpandedId(null)
+      commit(rulesState.rules.filter(rule => rule.id !== id))
+    }
+    const toggleAgent = (rule, agentId) => {
+      if (agentId === '*') { updateRule(rule.id, { agents: ['*'] }); return }
+      const current = (rule.agents ?? []).filter(item => item !== '*')
+      const index = current.indexOf(agentId)
+      if (index >= 0) current.splice(index, 1)
+      else current.push(agentId)
+      updateRule(rule.id, { agents: current.length ? current : ['*'] })
+    }
+    const toggleFamily = (rule, familyId) => {
+      if (familyId === '*') {
+        updateRule(rule.id, { models: { families: ['*'], custom: [] } })
+        return
+      }
+      const current = (rule.models?.families ?? []).filter(item => item !== '*')
+      const custom = rule.models?.custom ?? []
+      const index = current.indexOf(familyId)
+      if (index >= 0) current.splice(index, 1)
+      else current.push(familyId)
+      updateRule(rule.id, { models: { families: current.length || custom.length ? current : ['*'], custom } })
+    }
+    const draftFor = ruleId => customDrafts[ruleId] ?? { mode: 'contains', value: '' }
+    const setDraftFor = (ruleId, patch) => setCustomDrafts(prev => ({ ...prev, [ruleId]: { ...(prev[ruleId] ?? { mode: 'contains', value: '' }), ...patch } }))
+    const addCustomPattern = rule => {
+      const draft = draftFor(rule.id)
+      const value = draft.value.trim()
+      if (!value) return
+      const mode = ['contains', 'prefix', 'exact'].includes(draft.mode) ? draft.mode : 'contains'
+      const existing = rule.models?.custom ?? []
+      if (!existing.some(item => item.mode === mode && item.value.toLowerCase() === value.toLowerCase())) {
+        const families = (rule.models?.families ?? []).filter(item => item !== '*')
+        updateRule(rule.id, { models: { families, custom: [...existing, { mode, value }] } })
+      }
+      setDraftFor(rule.id, { value: '' })
+    }
+    const removeCustomPattern = (rule, idx) => {
+      const custom = (rule.models?.custom ?? []).filter((_, index) => index !== idx)
+      const families = (rule.models?.families ?? []).filter(item => item !== '*')
+      updateRule(rule.id, { models: { families: families.length || custom.length ? families : ['*'], custom } })
+    }
+    const openRuleAvatarPicker = rule => {
+      openAvatarDialog({
+        ruleMode: true,
+        ruleId: rule.id,
+        host,
+        avatarId: rule.avatarId,
+        title: '选择规则头像与背景',
+        profile: avatarRulePreviewProfile(rule, agentMap, library.avatars),
+        onPick: async avatarId => {
+          const next = avatarRulesState.rules.map(item => item.id === rule.id ? { ...item, avatarId: avatarId ?? null } : item)
+          await saveAvatarRules(next, host)
+        },
+      })
+    }
+    const renderAgentPills = rule => {
+      const isAll = !rule.agents?.length || rule.agents.includes('*')
+      if (isAll) return [h('span', { key: '*', className: 'kode-rule-pill is-agent is-all' }, '全部 CLI')]
+      return rule.agents.map(id => h('span', { key: id, className: 'kode-rule-pill is-agent' }, agentMap.get(id)?.name ?? id))
+    }
+    const renderModelPills = rule => {
+      const families = rule.models?.families ?? []
+      const custom = rule.models?.custom ?? []
+      if ((families.includes('*') || families.length === 0) && custom.length === 0) {
+        return [h('span', { key: '*', className: 'kode-rule-pill is-model is-all' }, '全部模型')]
+      }
+      return [
+        ...families.filter(f => f !== '*').map(family => h('span', { key: `f:${family}`, className: 'kode-rule-pill is-model' }, family)),
+        ...custom.map((entry, idx) => h('span', { key: `c:${idx}:${entry.mode}:${entry.value}`, className: 'kode-rule-pill is-custom' },
+          `${kodeT(avatarRuleCustomModeLabel(entry.mode))}:${entry.value}`)),
+      ]
+    }
+    const testerAgent = agentMap.get(effectiveTesterAgent) ?? { id: effectiveTesterAgent, name: effectiveTesterAgent, type: effectiveTesterAgent }
+    const winnerArtwork = sandboxEval.winner?.rule?.avatarId ? avatarArtworkById(library.avatars, sandboxEval.winner.rule.avatarId) : null
+    const sandboxPreviewProfile = sandboxEval.winner?.rule?.avatarId
+      ? { ...testerAgent, avatar: winnerArtwork ?? { id: sandboxEval.winner.rule.avatarId } }
+      : { ...testerAgent, avatar: null }
+    const sandboxMatchDetail = sandboxEval.winner
+      ? `${sandboxEval.winner.agentAll ? kodeT('全部 CLI') : testerAgent.name} × ${
+        sandboxEval.winner.matchKind === 'all-models' ? kodeT('全部模型')
+          : sandboxEval.winner.matchKind === 'family' ? kodeT('家族 {family}', { family: sandboxEval.winner.matchValue })
+            : `${kodeT(avatarRuleCustomModeLabel(sandboxEval.winner.matchMode))}:${sandboxEval.winner.matchValue}`
+      }`
+      : ''
+
+    return h('div', { className: 'kode-avatar-rules-section' },
+      h('div', { className: 'kode-avatar-rules-header' },
+        h('div', { className: 'kode-avatar-rules-heading' },
+          h(SettingsTitle, { icon: IconSparkleRegular, note: '伙伴头像独立、单会话可单独覆盖；此处规则自上而下第一条命中生效。' }, '会话头像规则'),
+          h(SettingsTag, { tone: 'version' }, kodeT('{enabled}/{total} 启用', { enabled: enabledCount, total: rulesState.rules.length }))),
+        h('div', { className: 'kode-avatar-rules-toolbar' },
+          h(Button, { size: 'sm', variant: 'primary', disabled: rulesState.busy, onClick: addRule }, h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }), '新增规则'),
+          h(Button, { size: 'sm', variant: 'outline', disabled: rulesState.busy, onClick: () => void resetAvatarRules(host) }, '恢复默认（按模型推荐）'))),
+      rulesState.notice && h('p', { className: 'kode-config-note kode-avatar-rules-notice', role: 'status' }, rulesState.notice),
+      h(Failure, { text: rulesState.error }),
+      h('div', { className: 'kode-settings-card kode-avatar-rules-card' },
+        !rulesState.loaded && !rulesState.error && h('div', { className: 'kode-avatar-rules-empty' }, h(LoadingStatus, { label: '正在读取头像规则' })),
+        rulesState.loaded && rulesState.rules.length === 0 && h('p', { className: 'kode-config-note kode-avatar-rules-empty' }, '暂无规则，点击「新增规则」或「恢复默认（按模型推荐）」开始配置。'),
+        ...rulesState.rules.map((rule, index) => {
+          const expanded = expandedId === rule.id
+          const isHit = hitRuleId === rule.id
+          const isAllAgents = !rule.agents?.length || rule.agents.includes('*')
+          const isAllModels = (rule.models?.families ?? []).includes('*') && !(rule.models?.custom?.length)
+          const previewProfile = avatarRulePreviewProfile(rule, agentMap, library.avatars)
+          const artwork = avatarArtworkById(library.avatars, rule.avatarId)
+          const draft = draftFor(rule.id)
+          return h('div', {
+            key: rule.id,
+            className: `kode-avatar-rule-row${rule.enabled ? '' : ' is-disabled'}${isHit ? ' is-hit' : ''}${dragOverId === rule.id ? ' is-drag-over' : ''}`,
+            'data-rule-id': rule.id,
+            draggable: true,
+            onDragStart: event => { setDragId(rule.id); event.dataTransfer?.setData?.('text/plain', rule.id) },
+            onDragOver: event => { event.preventDefault(); if (dragId && dragId !== rule.id) setDragOverId(rule.id) },
+            onDragLeave: () => { if (dragOverId === rule.id) setDragOverId(null) },
+            onDrop: event => {
+              event.preventDefault()
+              const fromId = dragId || event.dataTransfer?.getData?.('text/plain')
+              const fromIdx = rulesState.rules.findIndex(item => item.id === fromId)
+              setDragId(null); setDragOverId(null)
+              if (fromIdx >= 0 && fromIdx !== index) moveRule(fromIdx, index)
+            },
+            onDragEnd: () => { setDragId(null); setDragOverId(null) },
+          },
+          h('div', { className: 'kode-avatar-rule-head' },
+            h('span', { className: 'kode-avatar-rule-reorder' },
+              h('button', { type: 'button', className: 'kode-rule-icon-btn', disabled: index === 0 || rulesState.busy, 'aria-label': '上移规则', title: '上移优先级', onClick: () => moveRule(index, index - 1) }, '↑'),
+              h('button', { type: 'button', className: 'kode-rule-icon-btn', disabled: index === rulesState.rules.length - 1 || rulesState.busy, 'aria-label': '下移规则', title: '下移优先级', onClick: () => moveRule(index, index + 1) }, '↓')),
+            h('span', { className: 'kode-avatar-rule-order' }, `#${index + 1}`),
+            h('button', {
+              type: 'button',
+              className: 'kode-rule-avatar-trigger',
+              'aria-label': '选择规则头像与背景',
+              title: artwork?.name ?? '默认图标',
+              onClick: () => openRuleAvatarPicker(rule),
+            }, h(AgentAvatar, { profile: previewProfile, host, size: 28, preview: true })),
+            h('button', {
+              type: 'button',
+              className: 'kode-avatar-rule-summary',
+              'aria-expanded': expanded,
+              onClick: () => setExpandedId(expanded ? null : rule.id),
+            },
+            h('span', { className: 'kode-rule-chips' },
+              ...renderAgentPills(rule),
+              h('span', { className: 'kode-rule-cross', 'aria-hidden': true }, '×'),
+              ...renderModelPills(rule),
+              isHit && h(SettingsTag, { tone: 'success' }, '试测命中'))),
+            h('div', { className: 'kode-avatar-rule-actions' },
+              h(FastSwitch, { checked: rule.enabled, disabled: rulesState.busy, label: '启用规则', onChange: checked => updateRule(rule.id, { enabled: checked }) }),
+              h('button', {
+                type: 'button',
+                className: `kode-rule-icon-btn kode-rule-chevron${expanded ? ' is-open' : ''}`,
+                'aria-expanded': expanded,
+                'aria-label': expanded ? '收起规则详情' : '展开规则详情',
+                onClick: () => setExpandedId(expanded ? null : rule.id),
+              }, h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true })),
+              h('button', {
+                type: 'button',
+                className: 'kode-rule-icon-btn is-danger',
+                disabled: rulesState.busy,
+                'aria-label': '删除规则',
+                title: '删除规则',
+                onClick: () => deleteRule(rule.id),
+              }, h(IconTrashOutlineRegular, { size: 14, 'aria-hidden': true })))),
+          expanded && h('div', { className: 'kode-avatar-rule-drawer' },
+            h('div', { className: 'kode-rule-avatar-bar' },
+              h(AgentAvatar, { profile: previewProfile, host, size: 36, preview: true }),
+              h('div', { className: 'kode-rule-avatar-meta' },
+                h('strong', null, artwork?.name ?? '默认图标'),
+                h('span', { className: 'kode-config-note' }, artwork && (artwork.background || artwork.backgroundVideo) ? '已绑定头像与配套背景' : '可从头像库选择、导入动态背景或 AI 生成')),
+              h('div', { className: 'kode-rule-avatar-btns' },
+                h(Button, { size: 'sm', variant: 'outline', disabled: rulesState.busy, onClick: () => openRuleAvatarPicker(rule) }, '选择头像与背景'),
+                rule.avatarId && h(Button, { size: 'sm', variant: 'ghost', disabled: rulesState.busy, onClick: () => updateRule(rule.id, { avatarId: null }) }, '重置默认图标'))),
+            h('div', { className: 'kode-rule-selector' },
+              h('div', { className: 'kode-rule-selector-head' },
+                h('strong', null, '维度一 · Agent'),
+                h('span', { className: 'kode-config-note' }, isAllAgents ? '当前匹配全部 CLI' : kodeT('已选 {count} 个 Agent', { count: rule.agents.length }))),
+              h('div', { className: 'kode-rule-chip-picker' },
+                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllAgents, onClick: () => toggleAgent(rule, '*') }, '全部 CLI'),
+                ...agentOptions.map(agent => {
+                  const pressed = !isAllAgents && (rule.agents ?? []).includes(agent.id)
+                  return h('button', {
+                    key: agent.id,
+                    type: 'button',
+                    className: 'kode-rule-pick-chip is-agent',
+                    'aria-pressed': pressed,
+                    onClick: () => toggleAgent(rule, agent.id),
+                  }, agent.name, agent.origin !== 'builtin' && agent.type !== 'dsh' && h(SettingsTag, { tone: 'custom' }, '自定义'))
+                }))),
+            h('div', { className: 'kode-rule-selector' },
+              h('div', { className: 'kode-rule-selector-head' },
+                h('strong', null, '维度二 · 模型'),
+                h('span', { className: 'kode-config-note' }, '无编号/无日期家族，自动忽略 tclaude-、tcodex/、[272k]、(high) 与日期快照')),
+              h('div', { className: 'kode-rule-chip-picker' },
+                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllModels, onClick: () => toggleFamily(rule, '*') }, '全部模型')),
+              h('div', { className: 'kode-rule-family-grid' },
+                ...AVATAR_RULE_FAMILY_GROUPS.map(group =>
+                  h('div', { key: group.vendor, className: 'kode-rule-family-group' },
+                    h('span', { className: 'kode-rule-family-label' }, group.vendor),
+                    h('div', { className: 'kode-rule-chip-picker' },
+                      ...group.items.map(item => {
+                        const pressed = !isAllModels && (rule.models?.families ?? []).includes(item.id)
+                        return h('button', {
+                          key: item.id,
+                          type: 'button',
+                          className: 'kode-rule-pick-chip is-model',
+                          'aria-pressed': pressed,
+                          onClick: () => toggleFamily(rule, item.id),
+                        }, h('code', null, item.label))
+                      }))))),
+              h('div', { className: 'kode-rule-custom-bar' },
+                h('span', { className: 'kode-rule-custom-label' }, '自定义模型规则'),
+                ...(rule.models?.custom ?? []).map((entry, idx) =>
+                  h('span', { key: `${entry.mode}:${entry.value}:${idx}`, className: 'kode-rule-custom-tag' },
+                    h('span', null, `${kodeT(avatarRuleCustomModeLabel(entry.mode))}:${entry.value}`),
+                    h('button', { type: 'button', 'aria-label': '移除自定义条件', onClick: () => removeCustomPattern(rule, idx) }, '×'))),
+                h('select', {
+                  className: 'kode-rule-select',
+                  'aria-label': '自定义匹配方式',
+                  value: draft.mode,
+                  onChange: event => setDraftFor(rule.id, { mode: event.target.value }),
+                }, ...AVATAR_RULE_CUSTOM_MODES.map(option => h('option', { key: option.value, value: option.value }, option.label))),
+                h('input', {
+                  type: 'text',
+                  className: 'kode-rule-input',
+                  'aria-label': '自定义模型关键字或 ID',
+                  placeholder: '如 kimi / qwen3-coder / 完整模型 ID',
+                  value: draft.value,
+                  onChange: event => setDraftFor(rule.id, { value: event.target.value }),
+                  onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); addCustomPattern(rule) } },
+                }),
+                h(Button, { size: 'sm', variant: 'outline', disabled: !draft.value.trim(), onClick: () => addCustomPattern(rule) }, '添加')))))
+        })),
+      h('div', { className: 'kode-settings-card kode-settings-card-padded kode-avatar-sandbox' },
+        h('div', { className: 'kode-avatar-sandbox-head' },
+          h('strong', null, '实时试匹配测试'),
+          h(SettingsTag, { tone: 'info' }, 'Agent × 无编号模型')),
+        h('div', { className: 'kode-avatar-sandbox-inputs' },
+          h('select', {
+            className: 'kode-rule-select',
+            'aria-label': '试测 Agent',
+            value: effectiveTesterAgent,
+            onChange: event => setTesterAgentId(event.target.value),
+          }, ...agentOptions.map(agent => h('option', { key: agent.id, value: agent.id }, agent.name))),
+          h('input', {
+            type: 'text',
+            className: 'kode-rule-input',
+            'aria-label': '试测模型字符串',
+            placeholder: '输入任意模型字符串，如 tclaude-opus-4.6[1m]',
+            value: testerModel,
+            onChange: event => setTesterModel(event.target.value),
+          })),
+        h('div', { className: 'kode-avatar-sandbox-samples' },
+          ...AVATAR_RULE_SANDBOX_SAMPLES.map((sample, idx) =>
+            h('button', {
+              key: idx,
+              type: 'button',
+              className: `kode-rule-sample-btn${sample.model === testerModel ? ' is-active' : ''}`,
+              onClick: () => {
+                if (agentMap.has(sample.agentId)) setTesterAgentId(sample.agentId)
+                setTesterModel(sample.model)
+              },
+            }, sample.model))),
+        h('div', { className: 'kode-avatar-sandbox-trace' },
+          h('span', { className: 'kode-config-note' }, '归一化家族：'),
+          ...sandboxEval.norm.stripped.map((item, idx) => h('span', { key: `s:${idx}`, className: 'kode-norm-stripped' }, item.text)),
+          ...(sandboxEval.norm.families.length
+            ? sandboxEval.norm.families.map(family => h('span', { key: `f:${family}`, className: 'kode-norm-family' }, family))
+            : [h('span', { key: 'none', className: 'kode-config-note' }, sandboxEval.norm.versionless || sandboxEval.norm.clean || '无')])),
+        h('div', { className: `kode-avatar-sandbox-result${sandboxEval.winner ? ' is-hit' : ' is-fallback'}` },
+          h(AgentAvatar, { profile: sandboxPreviewProfile, host, size: 32, preview: true }),
+          h('div', { className: 'kode-avatar-sandbox-copy' },
+            h('strong', null, sandboxEval.winner
+              ? kodeT('命中第 #{index} 条规则', { index: sandboxEval.winner.index + 1 })
+              : '未命中规则 → 回退默认图标'),
+            h('span', { className: 'kode-config-note' }, sandboxEval.winner
+              ? `${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')}`
+              : '可新增规则或为上方规则补充对应模型家族与自定义关键字。')))))
   }

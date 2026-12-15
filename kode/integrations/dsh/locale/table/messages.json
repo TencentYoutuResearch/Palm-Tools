@@ -17873,6 +17873,609 @@
       "de": "Zeitüberschreitung beim Lesen des Remote-Verlaufs. Bitte erneut versuchen.",
       "ru": "Время чтения удалённой истории истекло. Повторите попытку.",
       "pt": "Tempo esgotado ao ler o histórico remoto. Tente novamente."
+    },
+    "选择规则头像与背景": {
+      "en": "Choose rule avatar & background",
+      "ja": "ルールのアバターと背景を選択",
+      "es": "Elegir avatar y fondo de la regla",
+      "fr": "Choisir l'avatar et l'arrière-plan de la règle",
+      "de": "Regel-Avatar & Hintergrund wählen",
+      "ru": "Выбрать аватар и фон для правила",
+      "pt": "Escolher avatar e fundo da regra"
+    },
+    "规则头像": {
+      "en": "Rule avatar",
+      "ja": "ルールアバター",
+      "es": "Avatar de regla",
+      "fr": "Avatar de règle",
+      "de": "Regel-Avatar",
+      "ru": "Аватар правила",
+      "pt": "Avatar da regra"
+    },
+    "会话背景展示偏好": {
+      "en": "Session background display preference",
+      "ja": "セッション背景の表示設定",
+      "es": "Preferencia de visualización del fondo de sesión",
+      "fr": "Préférence d'affichage de l'arrière-plan de session",
+      "de": "Anzeigeeinstellung für Sitzungshintergründe",
+      "ru": "Настройка отображения фона сессии",
+      "pt": "Preferência de exibição do fundo da sessão"
+    },
+    "全局控制会话配套背景图与动态视频的展示方式。": {
+      "en": "Globally controls how paired still images and motion video backgrounds appear in sessions.",
+      "ja": "セッションに紐づく静止画背景と動画背景の表示方法を全体で制御します。",
+      "es": "Controla de forma global cómo se muestran las imágenes fijas y los vídeos de fondo en las sesiones.",
+      "fr": "Contrôle globalement l'affichage des images fixes et vidéos d'arrière-plan dans les sessions.",
+      "de": "Steuert global, wie zugehörige Standbilder und Video-Hintergründe in Sitzungen angezeigt werden.",
+      "ru": "Глобально управляет отображением статичных и анимированных фонов в сессиях.",
+      "pt": "Controla globalmente como imagens estáticas e vídeos de fundo são exibidos nas sessões."
+    },
+    "打开会话后即可为当前会话单独覆盖头像与背景。": {
+      "en": "Open a session to override its avatar and background individually.",
+      "ja": "セッションを開くと、そのセッションだけのアバターと背景を個別に上書きできます。",
+      "es": "Abre una sesión para sobrescribir su avatar y fondo de forma individual.",
+      "fr": "Ouvrez une session pour remplacer individuellement son avatar et son arrière-plan.",
+      "de": "Öffnen Sie eine Sitzung, um Avatar und Hintergrund gezielt für diese Sitzung zu überschreiben.",
+      "ru": "Откройте сессию, чтобы переопределить её аватар и фон индивидуально.",
+      "pt": "Abra uma sessão para substituir individualmente seu avatar e plano de fundo."
+    },
+    "Claude 系列": {
+      "en": "Claude series",
+      "ja": "Claude シリーズ",
+      "es": "Serie Claude",
+      "fr": "Gamme Claude",
+      "de": "Claude-Familie",
+      "ru": "Семейство Claude",
+      "pt": "Série Claude"
+    },
+    "GPT 系列": {
+      "en": "GPT series",
+      "ja": "GPT シリーズ",
+      "es": "Serie GPT",
+      "fr": "Gamme GPT",
+      "de": "GPT-Familie",
+      "ru": "Семейство GPT",
+      "pt": "Série GPT"
+    },
+    "DeepSeek 系列": {
+      "en": "DeepSeek series",
+      "ja": "DeepSeek シリーズ",
+      "es": "Serie DeepSeek",
+      "fr": "Gamme DeepSeek",
+      "de": "DeepSeek-Familie",
+      "ru": "Семейство DeepSeek",
+      "pt": "Série DeepSeek"
+    },
+    "Gemini 系列": {
+      "en": "Gemini series",
+      "ja": "Gemini シリーズ",
+      "es": "Serie Gemini",
+      "fr": "Gamme Gemini",
+      "de": "Gemini-Familie",
+      "ru": "Семейство Gemini",
+      "pt": "Série Gemini"
+    },
+    "更多模型家族": {
+      "en": "More model families",
+      "ja": "その他のモデルファミリー",
+      "es": "Más familias de modelos",
+      "fr": "Autres familles de modèles",
+      "de": "Weitere Modellfamilien",
+      "ru": "Другие семейства моделей",
+      "pt": "Mais famílias de modelos"
+    },
+    "包含": {
+      "en": "Contains",
+      "ja": "含む",
+      "es": "Contiene",
+      "fr": "Contient",
+      "de": "Enthält",
+      "ru": "Содержит",
+      "pt": "Contém"
+    },
+    "前缀": {
+      "en": "Prefix",
+      "ja": "前方一致",
+      "es": "Prefijo",
+      "fr": "Préfixe",
+      "de": "Präfix",
+      "ru": "Префикс",
+      "pt": "Prefixo"
+    },
+    "精确": {
+      "en": "Exact",
+      "ja": "完全一致",
+      "es": "Exacto",
+      "fr": "Exact",
+      "de": "Exakt",
+      "ru": "Точно",
+      "pt": "Exato"
+    },
+    "当前主机服务暂不支持同步头像规则，已切换至本地预览模式。": {
+      "en": "The current host service does not support avatar rule sync yet; switched to local preview mode.",
+      "ja": "現在のホストサービスはアバタールール同期に未対応のため、ローカルプレビューモードに切り替えました。",
+      "es": "El servicio del host actual aún no admite la sincronización de reglas de avatar; se cambió al modo de vista previa local.",
+      "fr": "Le service hôte actuel ne prend pas encore en charge la synchronisation des règles d'avatar ; passage en mode aperçu local.",
+      "de": "Der aktuelle Host-Dienst unterstützt die Synchronisierung von Avatar-Regeln noch nicht; lokaler Vorschaumodus aktiviert.",
+      "ru": "Текущая служба хоста пока не поддерживает синхронизацию правил аватаров; включён режим локального предпросмотра.",
+      "pt": "O serviço de host atual ainda não oferece suporte à sincronização de regras de avatar; alternado para o modo de visualização local."
+    },
+    "无法读取头像规则，请重试。": {
+      "en": "Could not load avatar rules. Please try again.",
+      "ja": "アバタールールを読み込めませんでした。もう一度お試しください。",
+      "es": "No se pudieron cargar las reglas de avatar. Inténtalo de nuevo.",
+      "fr": "Impossible de charger les règles d'avatar. Veuillez réessayer.",
+      "de": "Avatar-Regeln konnten nicht geladen werden. Bitte versuchen Sie es erneut.",
+      "ru": "Не удалось загрузить правила аватаров. Попробуйте ещё раз.",
+      "pt": "Não foi possível carregar as regras de avatar. Tente novamente."
+    },
+    "当前主机服务暂不支持同步头像规则，更改已保存在本地预览中。": {
+      "en": "The current host service does not support avatar rule sync yet; changes are saved in local preview.",
+      "ja": "現在のホストサービスはアバタールール同期に未対応のため、変更はローカルプレビューに保存されました。",
+      "es": "El servicio del host actual aún no admite la sincronización de reglas de avatar; los cambios se guardaron en la vista previa local.",
+      "fr": "Le service hôte actuel ne prend pas encore en charge la synchronisation des règles d'avatar ; modifications enregistrées dans l'aperçu local.",
+      "de": "Der aktuelle Host-Dienst unterstützt die Synchronisierung von Avatar-Regeln noch nicht; Änderungen wurden lokal gespeichert.",
+      "ru": "Текущая служба хоста пока не поддерживает синхронизацию правил аватаров; изменения сохранены в локальном предпросмотре.",
+      "pt": "O serviço de host atual ainda não oferece suporte à sincronização de regras de avatar; alterações salvas na visualização local."
+    },
+    "无法保存头像规则，请重试。": {
+      "en": "Could not save avatar rules. Please try again.",
+      "ja": "アバタールールを保存できませんでした。もう一度お試しください。",
+      "es": "No se pudieron guardar las reglas de avatar. Inténtalo de nuevo.",
+      "fr": "Impossible d'enregistrer les règles d'avatar. Veuillez réessayer.",
+      "de": "Avatar-Regeln konnten nicht gespeichert werden. Bitte versuchen Sie es erneut.",
+      "ru": "Не удалось сохранить правила аватаров. Попробуйте ещё раз.",
+      "pt": "Não foi possível salvar as regras de avatar. Tente novamente."
+    },
+    "已恢复按模型推荐的默认头像规则（本地预览模式）。": {
+      "en": "Restored model-recommended default avatar rules (local preview mode).",
+      "ja": "モデル別の推奨デフォルトアバタールールを復元しました（ローカルプレビューモード）。",
+      "es": "Se restauraron las reglas de avatar predeterminadas recomendadas por modelo (modo de vista previa local).",
+      "fr": "Règles d'avatar par défaut recommandées par modèle restaurées (mode aperçu local).",
+      "de": "Modell-empfohlene Standard-Avatar-Regeln wiederhergestellt (lokaler Vorschaumodus).",
+      "ru": "Восстановлены рекомендуемые правила аватаров по моделям (локальный предпросмотр).",
+      "pt": "Regras de avatar padrão recomendadas por modelo restauradas (modo de visualização local)."
+    },
+    "已恢复按模型推荐的默认头像规则。": {
+      "en": "Restored model-recommended default avatar rules.",
+      "ja": "モデル別の推奨デフォルトアバタールールを復元しました。",
+      "es": "Se restauraron las reglas de avatar predeterminadas recomendadas por modelo.",
+      "fr": "Règles d'avatar par défaut recommandées par modèle restaurées.",
+      "de": "Modell-empfohlene Standard-Avatar-Regeln wiederhergestellt.",
+      "ru": "Восстановлены рекомендуемые правила аватаров по моделям.",
+      "pt": "Regras de avatar padrão recomendadas por modelo restauradas."
+    },
+    "当前主机服务暂不支持同步头像规则，已恢复按模型推荐的默认头像规则（本地预览模式）。": {
+      "en": "The current host service does not support avatar rule sync yet; restored recommended defaults in local preview mode.",
+      "ja": "現在のホストサービスはアバタールール同期に未対応のため、ローカルプレビューモードで推奨デフォルトルールを復元しました。",
+      "es": "El servicio del host actual aún no admite la sincronización de reglas de avatar; se restauraron los valores recomendados en la vista previa local.",
+      "fr": "Le service hôte actuel ne prend pas encore en charge la synchronisation des règles d'avatar ; valeurs recommandées restaurées en aperçu local.",
+      "de": "Der aktuelle Host-Dienst unterstützt die Synchronisierung von Avatar-Regeln noch nicht; empfohlene Standards lokal wiederhergestellt.",
+      "ru": "Текущая служба хоста пока не поддерживает синхронизацию правил аватаров; рекомендуемые значения восстановлены в локальном предпросмотре.",
+      "pt": "O serviço de host atual ainda não oferece suporte à sincronização de regras de avatar; padrões recomendados restaurados na visualização local."
+    },
+    "无法恢复默认头像规则，请重试。": {
+      "en": "Could not reset avatar rules to defaults. Please try again.",
+      "ja": "デフォルトのアバタールールを復元できませんでした。もう一度お試しください。",
+      "es": "No se pudieron restablecer las reglas de avatar predeterminadas. Inténtalo de nuevo.",
+      "fr": "Impossible de réinitialiser les règles d'avatar par défaut. Veuillez réessayer.",
+      "de": "Standard-Avatar-Regeln konnten nicht wiederhergestellt werden. Bitte versuchen Sie es erneut.",
+      "ru": "Не удалось сбросить правила аватаров по умолчанию. Попробуйте ещё раз.",
+      "pt": "Não foi possível restaurar as regras de avatar padrão. Tente novamente."
+    },
+    "全部 CLI": {
+      "en": "All CLI",
+      "ja": "すべての CLI",
+      "es": "Todos los CLI",
+      "fr": "Tous les CLI",
+      "de": "Alle CLIs",
+      "ru": "Все CLI",
+      "pt": "Todos os CLI"
+    },
+    "全部模型": {
+      "en": "All models",
+      "ja": "すべてのモデル",
+      "es": "Todos los modelos",
+      "fr": "Tous les modèles",
+      "de": "Alle Modelle",
+      "ru": "Все модели",
+      "pt": "Todos os modelos"
+    },
+    "家族 {family}": {
+      "en": "Family {family}",
+      "ja": "ファミリー {family}",
+      "es": "Familia {family}",
+      "fr": "Famille {family}",
+      "de": "Familie {family}",
+      "ru": "Семейство {family}",
+      "pt": "Família {family}"
+    },
+    "伙伴头像独立、单会话可单独覆盖；此处规则自上而下第一条命中生效。": {
+      "en": "Partner avatars stay independent and individual sessions can override; rules match top to bottom, first hit wins.",
+      "ja": "パートナーのアバターは独立し、個別セッションでの上書きも可能です。ルールは上から順に評価され、最初に一致したものが適用されます。",
+      "es": "Los avatares de compañeros son independientes y cada sesión puede sobrescribirlos; las reglas se evalúan de arriba abajo y aplica la primera coincidencia.",
+      "fr": "Les avatars des partenaires sont indépendants et chaque session peut les remplacer ; les règles s'évaluent de haut en bas, la première correspondance l'emporte.",
+      "de": "Partner-Avatare sind unabhängig und einzelne Sitzungen können überschrieben werden; Regeln gelten von oben nach unten, der erste Treffer zählt.",
+      "ru": "Аватары партнёров независимы, а отдельные сессии можно переопределить; правила проверяются сверху вниз до первого совпадения.",
+      "pt": "Avatares de parceiros são independentes e sessões individuais podem sobrescrever; as regras são avaliadas de cima para baixo, vencendo a primeira correspondência."
+    },
+    "会话头像规则": {
+      "en": "Session avatar rules",
+      "ja": "セッションアバタールール",
+      "es": "Reglas de avatar de sesión",
+      "fr": "Règles d'avatar de session",
+      "de": "Sitzungs-Avatar-Regeln",
+      "ru": "Правила аватаров сессий",
+      "pt": "Regras de avatar da sessão"
+    },
+    "{enabled}/{total} 启用": {
+      "en": "{enabled}/{total} enabled",
+      "ja": "{enabled}/{total} 有効",
+      "es": "{enabled}/{total} activas",
+      "fr": "{enabled}/{total} actives",
+      "de": "{enabled}/{total} aktiv",
+      "ru": "{enabled}/{total} вкл.",
+      "pt": "{enabled}/{total} ativas"
+    },
+    "新增规则": {
+      "en": "Add rule",
+      "ja": "ルールを追加",
+      "es": "Añadir regla",
+      "fr": "Ajouter une règle",
+      "de": "Regel hinzufügen",
+      "ru": "Добавить правило",
+      "pt": "Adicionar regra"
+    },
+    "恢复默认（按模型推荐）": {
+      "en": "Reset defaults (model recommended)",
+      "ja": "デフォルトに戻す（モデル推奨）",
+      "es": "Restablecer valores predeterminados (por modelo)",
+      "fr": "Réinitialiser (recommandé par modèle)",
+      "de": "Standard wiederherstellen (nach Modell)",
+      "ru": "Сбросить по умолчанию (по моделям)",
+      "pt": "Restaurar padrão (recomendado por modelo)"
+    },
+    "正在读取头像规则": {
+      "en": "Loading avatar rules",
+      "ja": "アバタールールを読み込み中",
+      "es": "Cargando reglas de avatar",
+      "fr": "Chargement des règles d'avatar",
+      "de": "Avatar-Regeln werden geladen",
+      "ru": "Загрузка правил аватаров",
+      "pt": "Carregando regras de avatar"
+    },
+    "暂无规则，点击「新增规则」或「恢复默认（按模型推荐）」开始配置。": {
+      "en": "No rules yet. Click \"Add rule\" or \"Reset defaults (model recommended)\" to start.",
+      "ja": "ルールがまだありません。「ルールを追加」または「デフォルトに戻す（モデル推奨）」から設定を始めてください。",
+      "es": "Aún no hay reglas. Haz clic en «Añadir regla» o «Restablecer valores predeterminados (por modelo)» para empezar.",
+      "fr": "Aucune règle pour l'instant. Cliquez sur « Ajouter une règle » ou « Réinitialiser (recommandé par modèle) » pour commencer.",
+      "de": "Noch keine Regeln. Klicken Sie auf „Regel hinzufügen“ oder „Standard wiederherstellen (nach Modell)“, um zu beginnen.",
+      "ru": "Правил пока нет. Нажмите «Добавить правило» или «Сбросить по умолчанию (по моделям)», чтобы начать.",
+      "pt": "Ainda não há regras. Clique em \"Adicionar regra\" ou \"Restaurar padrão (recomendado por modelo)\" para começar."
+    },
+    "上移规则": {
+      "en": "Move rule up",
+      "ja": "ルールを上へ移動",
+      "es": "Subir regla",
+      "fr": "Monter la règle",
+      "de": "Regel nach oben",
+      "ru": "Переместить правило вверх",
+      "pt": "Mover regra para cima"
+    },
+    "上移优先级": {
+      "en": "Increase priority",
+      "ja": "優先度を上げる",
+      "es": "Subir prioridad",
+      "fr": "Augmenter la priorité",
+      "de": "Priorität erhöhen",
+      "ru": "Повысить приоритет",
+      "pt": "Aumentar prioridade"
+    },
+    "下移规则": {
+      "en": "Move rule down",
+      "ja": "ルールを下へ移動",
+      "es": "Bajar regla",
+      "fr": "Descendre la règle",
+      "de": "Regel nach unten",
+      "ru": "Переместить правило вниз",
+      "pt": "Mover regra para baixo"
+    },
+    "下移优先级": {
+      "en": "Lower priority",
+      "ja": "優先度を下げる",
+      "es": "Bajar prioridad",
+      "fr": "Baisser la priorité",
+      "de": "Priorität verringern",
+      "ru": "Понизить приоритет",
+      "pt": "Diminuir prioridade"
+    },
+    "试测命中": {
+      "en": "Test hit",
+      "ja": "テスト一致",
+      "es": "Coincide",
+      "fr": "Correspond",
+      "de": "Treffer",
+      "ru": "Совпадение",
+      "pt": "Corresponde"
+    },
+    "启用规则": {
+      "en": "Enable rule",
+      "ja": "ルールを有効化",
+      "es": "Activar regla",
+      "fr": "Activer la règle",
+      "de": "Regel aktivieren",
+      "ru": "Включить правило",
+      "pt": "Ativar regra"
+    },
+    "收起规则详情": {
+      "en": "Collapse rule details",
+      "ja": "ルール詳細を折りたたむ",
+      "es": "Contraer detalles de la regla",
+      "fr": "Replier les détails de la règle",
+      "de": "Regeldetails einklappen",
+      "ru": "Свернуть детали правила",
+      "pt": "Recolher detalhes da regra"
+    },
+    "展开规则详情": {
+      "en": "Expand rule details",
+      "ja": "ルール詳細を展開",
+      "es": "Expandir detalles de la regla",
+      "fr": "Déplier les détails de la règle",
+      "de": "Regeldetails ausklappen",
+      "ru": "Развернуть детали правила",
+      "pt": "Expandir detalhes da regra"
+    },
+    "删除规则": {
+      "en": "Delete rule",
+      "ja": "ルールを削除",
+      "es": "Eliminar regla",
+      "fr": "Supprimer la règle",
+      "de": "Regel löschen",
+      "ru": "Удалить правило",
+      "pt": "Excluir regra"
+    },
+    "已绑定头像与配套背景": {
+      "en": "Paired avatar and background linked",
+      "ja": "アバターと配套背景が設定済み",
+      "es": "Avatar y fondo emparejados vinculados",
+      "fr": "Avatar et arrière-plan associés liés",
+      "de": "Avatar und zugehöriger Hintergrund verknüpft",
+      "ru": "Аватар и связанный фон выбраны",
+      "pt": "Avatar e plano de fundo associados vinculados"
+    },
+    "可从头像库选择、导入动态背景或 AI 生成": {
+      "en": "Pick from gallery, import motion background, or generate with AI",
+      "ja": "ギャラリーから選択、動画背景のインポート、または AI 生成が可能",
+      "es": "Elige de la galería, importa un fondo animado o genera con IA",
+      "fr": "Choisissez dans la galerie, importez un fond animé ou générez avec l'IA",
+      "de": "Aus Galerie wählen, Video-Hintergrund importieren oder per KI generieren",
+      "ru": "Выберите из галереи, импортируйте видеофон или создайте с помощью ИИ",
+      "pt": "Escolha na galeria, importe um fundo animado ou gere com IA"
+    },
+    "选择头像与背景": {
+      "en": "Choose avatar & background",
+      "ja": "アバターと背景を選択",
+      "es": "Elegir avatar y fondo",
+      "fr": "Choisir avatar et fond",
+      "de": "Avatar & Hintergrund wählen",
+      "ru": "Выбрать аватар и фон",
+      "pt": "Escolher avatar e fundo"
+    },
+    "重置默认图标": {
+      "en": "Reset to default icon",
+      "ja": "デフォルトアイコンに戻す",
+      "es": "Restablecer icono predeterminado",
+      "fr": "Réinitialiser l'icône par défaut",
+      "de": "Standard-Symbol wiederherstellen",
+      "ru": "Сбросить на значок по умолчанию",
+      "pt": "Restaurar ícone padrão"
+    },
+    "维度一 · Agent": {
+      "en": "Dimension 1 · Agent",
+      "ja": "軸 1 · Agent",
+      "es": "Dimensión 1 · Agent",
+      "fr": "Dimension 1 · Agent",
+      "de": "Dimension 1 · Agent",
+      "ru": "Измерение 1 · Agent",
+      "pt": "Dimensão 1 · Agent"
+    },
+    "当前匹配全部 CLI": {
+      "en": "Matches all CLIs",
+      "ja": "すべての CLI に一致",
+      "es": "Coincide con todos los CLI",
+      "fr": "Correspond à tous les CLI",
+      "de": "Gilt für alle CLIs",
+      "ru": "Подходит для всех CLI",
+      "pt": "Corresponde a todos os CLIs"
+    },
+    "已选 {count} 个 Agent": {
+      "en": "{count} Agents selected",
+      "ja": "{count} 件の Agent を選択中",
+      "es": "{count} Agents seleccionados",
+      "fr": "{count} Agents sélectionnés",
+      "de": "{count} Agents ausgewählt",
+      "ru": "Выбрано агентов: {count}",
+      "pt": "{count} Agents selecionados"
+    },
+    "维度二 · 模型": {
+      "en": "Dimension 2 · Model",
+      "ja": "軸 2 · モデル",
+      "es": "Dimensión 2 · Modelo",
+      "fr": "Dimension 2 · Modèle",
+      "de": "Dimension 2 · Modell",
+      "ru": "Измерение 2 · Модель",
+      "pt": "Dimensão 2 · Modelo"
+    },
+    "无编号/无日期家族，自动忽略 tclaude-、tcodex/、[272k]、(high) 与日期快照": {
+      "en": "Versionless & dateless families; ignores tclaude-, tcodex/, [272k], (high) and date snapshots",
+      "ja": "バージョン・日付非依存のファミリー。tclaude-、tcodex/、[272k]、(high)、日付スナップショットを自動無視",
+      "es": "Familias sin versión ni fecha; ignora tclaude-, tcodex/, [272k], (high) y fechas",
+      "fr": "Familles sans version ni date ; ignore tclaude-, tcodex/, [272k], (high) et horodatages",
+      "de": "Versions- & datumsfreie Familien; ignoriert tclaude-, tcodex/, [272k], (high) und Datumszusätze",
+      "ru": "Семейства без версий и дат; игнорируются tclaude-, tcodex/, [272k], (high) и суффиксы дат",
+      "pt": "Famílias sem versão nem data; ignora tclaude-, tcodex/, [272k], (high) e sufixos de data"
+    },
+    "自定义模型规则": {
+      "en": "Custom model patterns",
+      "ja": "カスタムモデル条件",
+      "es": "Patrones de modelo personalizados",
+      "fr": "Motifs de modèle personnalisés",
+      "de": "Benutzerdefinierte Modellregeln",
+      "ru": "Пользовательские шаблоны моделей",
+      "pt": "Padrões de modelo personalizados"
+    },
+    "移除自定义条件": {
+      "en": "Remove custom condition",
+      "ja": "カスタム条件を削除",
+      "es": "Quitar condición personalizada",
+      "fr": "Supprimer la condition personnalisée",
+      "de": "Benutzerdefinierte Bedingung entfernen",
+      "ru": "Удалить пользовательское условие",
+      "pt": "Remover condição personalizada"
+    },
+    "自定义匹配方式": {
+      "en": "Custom match mode",
+      "ja": "カスタム一致方式",
+      "es": "Modo de coincidencia personalizado",
+      "fr": "Mode de correspondance personnalisé",
+      "de": "Benutzerdefinierter Abgleichmodus",
+      "ru": "Режим пользовательского совпадения",
+      "pt": "Modo de correspondência personalizado"
+    },
+    "自定义模型关键字或 ID": {
+      "en": "Custom model keyword or ID",
+      "ja": "カスタムモデルキーワードまたは ID",
+      "es": "Palabra clave o ID de modelo personalizado",
+      "fr": "Mot-clé ou ID de modèle personnalisé",
+      "de": "Modell-Schlüsselwort oder ID",
+      "ru": "Ключевое слово или ID модели",
+      "pt": "Palavra-chave ou ID de modelo personalizado"
+    },
+    "如 kimi / qwen3-coder / 完整模型 ID": {
+      "en": "e.g. kimi / qwen3-coder / exact model ID",
+      "ja": "例: kimi / qwen3-coder / 完全なモデル ID",
+      "es": "p. ej. kimi / qwen3-coder / ID completo",
+      "fr": "ex. kimi / qwen3-coder / ID exact du modèle",
+      "de": "z. B. kimi / qwen3-coder / exakte Modell-ID",
+      "ru": "напр. kimi / qwen3-coder / точный ID модели",
+      "pt": "ex.: kimi / qwen3-coder / ID exato do modelo"
+    },
+    "实时试匹配测试": {
+      "en": "Live match tester",
+      "ja": "リアルタイム一致テスト",
+      "es": "Probador de coincidencia en vivo",
+      "fr": "Testeur de correspondance en direct",
+      "de": "Live-Regeltester",
+      "ru": "Проверка совпадения в реальном времени",
+      "pt": "Testador de correspondência em tempo real"
+    },
+    "Agent × 无编号模型": {
+      "en": "Agent × versionless model",
+      "ja": "Agent × バージョン非依存モデル",
+      "es": "Agent × modelo sin versión",
+      "fr": "Agent × modèle sans version",
+      "de": "Agent × versionsfreies Modell",
+      "ru": "Agent × модель без версии",
+      "pt": "Agent × modelo sem versão"
+    },
+    "试测 Agent": {
+      "en": "Test Agent",
+      "ja": "テスト対象 Agent",
+      "es": "Agent de prueba",
+      "fr": "Agent de test",
+      "de": "Test-Agent",
+      "ru": "Тестовый Agent",
+      "pt": "Agent de teste"
+    },
+    "试测模型字符串": {
+      "en": "Test model string",
+      "ja": "テスト用モデル文字列",
+      "es": "Cadena de modelo de prueba",
+      "fr": "Chaîne de modèle de test",
+      "de": "Test-Modellzeichenfolge",
+      "ru": "Тестовая строка модели",
+      "pt": "String de modelo de teste"
+    },
+    "输入任意模型字符串，如 tclaude-opus-4.6[1m]": {
+      "en": "Enter any model string, e.g. tclaude-opus-4.6[1m]",
+      "ja": "任意のモデル文字列を入力（例: tclaude-opus-4.6[1m]）",
+      "es": "Introduce cualquier cadena de modelo, p. ej. tclaude-opus-4.6[1m]",
+      "fr": "Saisissez une chaîne de modèle, ex. tclaude-opus-4.6[1m]",
+      "de": "Beliebige Modellkennung eingeben, z. B. tclaude-opus-4.6[1m]",
+      "ru": "Введите любую строку модели, напр. tclaude-opus-4.6[1m]",
+      "pt": "Digite qualquer string de modelo, ex.: tclaude-opus-4.6[1m]"
+    },
+    "归一化家族：": {
+      "en": "Normalized families:",
+      "ja": "正規化ファミリー:",
+      "es": "Familias normalizadas:",
+      "fr": "Familles normalisées :",
+      "de": "Normalisierte Familien:",
+      "ru": "Нормализованные семейства:",
+      "pt": "Famílias normalizadas:"
+    },
+    "无": {
+      "en": "None",
+      "ja": "なし",
+      "es": "Ninguno",
+      "fr": "Aucun",
+      "de": "Keine",
+      "ru": "Нет",
+      "pt": "Nenhum"
+    },
+    "命中第 #{index} 条规则": {
+      "en": "Matched rule #{index}",
+      "ja": "ルール #{index} に一致",
+      "es": "Coincide con la regla #{index}",
+      "fr": "Correspond à la règle #{index}",
+      "de": "Regel #{index} getroffen",
+      "ru": "Совпало с правилом #{index}",
+      "pt": "Correspondeu à regra #{index}"
+    },
+    "未命中规则 → 回退默认图标": {
+      "en": "No rule matched → fallback to default icon",
+      "ja": "一致するルールなし → デフォルトアイコンを使用",
+      "es": "Sin coincidencias → usar icono predeterminado",
+      "fr": "Aucune règle ne correspond → icône par défaut",
+      "de": "Keine Regel getroffen → Standard-Symbol",
+      "ru": "Правила не совпали → значок по умолчанию",
+      "pt": "Nenhuma regra correspondeu → ícone padrão"
+    },
+    "可新增规则或为上方规则补充对应模型家族与自定义关键字。": {
+      "en": "Add a rule or extend existing rules with matching model families or custom keywords.",
+      "ja": "新しいルールを追加するか、既存ルールにモデルファミリーまたはカスタムキーワードを追加してください。",
+      "es": "Añade una regla o amplía las existentes con familias de modelos o palabras clave.",
+      "fr": "Ajoutez une règle ou complétez les règles ci-dessus avec des familles ou mots-clés.",
+      "de": "Fügen Sie eine Regel hinzu oder ergänzen Sie passende Modellfamilien bzw. Schlüsselwörter.",
+      "ru": "Добавьте правило или дополните существующие нужными семействами моделей или ключевыми словами.",
+      "pt": "Adicione uma regra ou complemente as regras acima com famílias de modelos ou palavras-chave."
+    },
+    "设置全局会话背景展示偏好，或为当前会话单独覆盖头像与背景。": {
+      "en": "Set the global session background preference or override the current session's avatar and background.",
+      "ja": "セッション背景の全体表示設定や、現在セッションのアバター・背景の個別上書きを行います。",
+      "es": "Configura la preferencia global del fondo de sesión o sobrescribe el avatar y fondo de la sesión actual.",
+      "fr": "Définissez la préférence globale d'arrière-plan ou remplacez l'avatar et le fond de la session active.",
+      "de": "Globale Hintergrund-Anzeige festlegen oder Avatar und Hintergrund der aktuellen Sitzung überschreiben.",
+      "ru": "Настройте глобальное отображение фона или переопределите аватар и фон текущей сессии.",
+      "pt": "Defina a preferência global de plano de fundo ou substitua o avatar e o fundo da sessão atual."
+    },
+    "去个性化配置头像 ↗": {
+      "en": "Configure avatars in Personalization ↗",
+      "ja": "パーソナライズでアバターを設定 ↗",
+      "es": "Configurar avatares en Personalización ↗",
+      "fr": "Configurer les avatars dans Personnalisation ↗",
+      "de": "Avatare unter Personalisierung konfigurieren ↗",
+      "ru": "Настроить аватары в «Персонализация» ↗",
+      "pt": "Configurar avatares em Personalização ↗"
+    },
+    "会话自定义头像已统一迁至「个性化 · 会话头像规则」，此处保留只读原生图标。": {
+      "en": "Custom session avatars are now unified under Personalization · Session Avatar Rules; native icons here are read-only.",
+      "ja": "カスタムセッションアバターは「パーソナライズ · セッションアバタールール」に統合されました。ここは読み取り専用のネイティブアイコンを表示します。",
+      "es": "Los avatares personalizados de sesión se han unificado en Personalización · Reglas de avatar de sesión; los iconos nativos aquí son de solo lectura.",
+      "fr": "Les avatars personnalisés de session sont désormais unifiés dans Personnalisation · Règles d'avatar de session ; les icônes natives ici sont en lecture seule.",
+      "de": "Benutzerdefinierte Sitzungs-Avatare sind jetzt unter Personalisierung · Sitzungs-Avatar-Regeln gebündelt; die nativen Symbole hier sind schreibgeschützt.",
+      "ru": "Пользовательские аватары сессий перенесены в «Персонализация · Правила аватаров сессий»; здесь отображаются только встроенные значки.",
+      "pt": "Os avatares personalizados de sessão agora ficam unificados em Personalização · Regras de avatar da sessão; os ícones nativos aqui são somente leitura."
     }
   }
 }
