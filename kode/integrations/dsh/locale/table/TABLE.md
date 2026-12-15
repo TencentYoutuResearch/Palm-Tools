@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2005 / 2005 | 100.0% |
-| en | English | 2005 / 2005 | 100.0% |
-| ja | 日本語 | 1924 / 2005 | 96.0% |
-| es | Español | 1916 / 2005 | 95.6% |
-| fr | Français | 1916 / 2005 | 95.6% |
-| de | Deutsch | 1916 / 2005 | 95.6% |
-| ru | Русский | 1916 / 2005 | 95.6% |
-| pt | Português (Brasil) | 1916 / 2005 | 95.6% |
+| zh | 中文 | 2007 / 2007 | 100.0% |
+| en | English | 2007 / 2007 | 100.0% |
+| ja | 日本語 | 1926 / 2007 | 96.0% |
+| es | Español | 1918 / 2007 | 95.6% |
+| fr | Français | 1918 / 2007 | 95.6% |
+| de | Deutsch | 1918 / 2007 | 95.6% |
+| ru | Русский | 1918 / 2007 | 95.6% |
+| pt | Português (Brasil) | 1918 / 2007 | 95.6% |
 
-源文案 2005 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2007 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2033,3 +2033,5 @@
 | 无法在外部浏览器打开该 HTML 文件（HTTP {status}）。 | Could not open this HTML file in an external browser (HTTP {status}). | — | — | — | — | — | — |
 | 无法在外部浏览器打开该 HTML 文件，请检查连接后重试。 | Could not open this HTML file in an external browser. Check your connection and try again. | — | — | — | — | — | — |
 | 远端会话显示失败。 | Could not display the remote conversation. | リモート会話を表示できませんでした。 | No se pudo mostrar la conversación remota. | Impossible d’afficher la conversation distante. | Die Remotesitzung konnte nicht angezeigt werden. | Не удалось отобразить удалённый сеанс. | Não foi possível exibir a conversa remota. |
+| 加载更早 | Load earlier | さらに前を読み込む | Cargar anteriores | Charger les messages précédents | Ältere laden | Загрузить ранее | Carregar anteriores |
+| 读取远端历史超时，请重试。 | Timed out reading the remote history. Please try again. | リモート履歴の読み込みがタイムアウトしました。再試行してください。 | Se agotó el tiempo al leer el historial remoto. Vuelve a intentarlo. | Lecture de l’historique distant expirée. Réessayez. | Zeitüberschreitung beim Lesen des Remote-Verlaufs. Bitte erneut versuchen. | Время чтения удалённой истории истекло. Повторите попытку. | Tempo esgotado ao ler o histórico remoto. Tente novamente. |

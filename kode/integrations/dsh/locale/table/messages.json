@@ -17540,6 +17540,24 @@
       "de": "Die Remotesitzung konnte nicht angezeigt werden.",
       "ru": "Не удалось отобразить удалённый сеанс.",
       "pt": "Não foi possível exibir a conversa remota."
+    },
+    "加载更早": {
+      "en": "Load earlier",
+      "ja": "さらに前を読み込む",
+      "es": "Cargar anteriores",
+      "fr": "Charger les messages précédents",
+      "de": "Ältere laden",
+      "ru": "Загрузить ранее",
+      "pt": "Carregar anteriores"
+    },
+    "读取远端历史超时，请重试。": {
+      "en": "Timed out reading the remote history. Please try again.",
+      "ja": "リモート履歴の読み込みがタイムアウトしました。再試行してください。",
+      "es": "Se agotó el tiempo al leer el historial remoto. Vuelve a intentarlo.",
+      "fr": "Lecture de l’historique distant expirée. Réessayez.",
+      "de": "Zeitüberschreitung beim Lesen des Remote-Verlaufs. Bitte erneut versuchen.",
+      "ru": "Время чтения удалённой истории истекло. Повторите попытку.",
+      "pt": "Tempo esgotado ao ler o histórico remoto. Tente novamente."
     }
   }
 }

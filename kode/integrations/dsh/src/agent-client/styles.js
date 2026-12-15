@@ -1509,6 +1509,7 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-remote-conv-heading>.kode-config-note{margin:1px 0 0;font-size:12px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-remote-conversation>.kode-shared-messages{padding:20px calc(var(--dsh-composer-side-clearance,16px) + 16px) 12px;gap:0}
 .kode-remote-chat-column{box-sizing:border-box;width:100%;max-width:var(--dsh-chat-content-width,840px);margin:0 auto;display:flex;flex-direction:column;gap:18px;min-width:0}
+.kode-remote-load-older{display:flex;justify-content:center;padding:0 0 6px}
 .kode-remote-waiting{text-align:center;padding:32px 0}
 .kode-remote-user-row{display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:0}
 .kode-remote-user-context{align-self:stretch}

@@ -18,7 +18,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
   let activeKey = 'root'
   let hookCursor = 0
   const requests = []
-  const urls = [], openedSections = []
+  const urls = [], openedSections = [], intervals = [], diag = []
 
   const react = {
     Component: class { constructor(props) { this.props = props } },
@@ -45,10 +45,20 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
         stateMap.set(slotKey, { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined })
       }
     },
-    useRef: value => ({ current: value }),
+    useRef: value => {
+      const slotKey = `${activeKey}#ref${hookCursor++}`
+      if (!stateMap.has(slotKey)) stateMap.set(slotKey, { current: value })
+      return stateMap.get(slotKey)
+    },
     useId: () => `${activeKey}#id${hookCursor++}`,
     useMemo: fn => fn(),
-    useCallback: fn => fn,
+    useCallback(fn, deps) {
+      const slotKey = `${activeKey}#cb${hookCursor++}`
+      const prev = stateMap.get(slotKey)
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
+      if (changed) stateMap.set(slotKey, { deps, fn })
+      return stateMap.get(slotKey).fn
+    },
     useSyncExternalStore: (subscribe, get) => { subscribe(() => {}); return get() },
   }
 
@@ -84,6 +94,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
           addEventListener() {},
           removeEventListener() {},
           matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+          kodeHost: { request: (method, params) => { if (method === 'view-diag') diag.push(params); return Promise.resolve({}) } },
           __ModuleLoader__: {
             load: def => { plugin = def.factory(name => (name === 'react' ? react : primitives)) },
           },
@@ -102,8 +113,8 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
         URLSearchParams,
         setTimeout: () => 0,
         clearTimeout() {},
-        setInterval: () => 0,
-        clearInterval() {},
+        setInterval: fn => { intervals.push(fn); return intervals.length },
+        clearInterval: id => { if (id) intervals[id - 1] = null },
         fetch: async (url, init) => {
           const body = init?.body ? JSON.parse(init.body) : null
           urls.push(String(url))
@@ -172,7 +183,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
       activeKey = scope; hookCursor = 0
       return expandWithPath(fn(), scope)
     },
-    requests, urls,
+    requests, urls, intervals, diag,
   }
 }
 
@@ -199,6 +210,41 @@ function collectText(node) {
   if (node.type === 'TerminalBlock') return [node.props.command, node.props.output].filter(Boolean).join('\n')
   return (node.children ?? []).map(collectText).join(' ')
 }
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 10))
+
+/** Drive the switcher, sidebar and main pane the way a user opens a remote session. */
+async function openRemoteConversation(h, deviceId) {
+  const switcher = h.registry.find(row => row.options.id === 'kode-device-switcher').component
+  h.resetRender(() => expand(switcher({ wide: true, children: null })))
+  await tick()
+  const menu = findAll(h.resetRender(() => expand(switcher({ wide: true, children: null }))), node => node.type === 'Menu')[0]
+  assert.ok(menu, 'device switcher menu renders once devices are loaded')
+  menu.props.onSelect(deviceId)
+  const sidebarProps = {
+    wide: true,
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  }
+  h.resetRender(() => expand(h.sidebarShell.component(sidebarProps)))
+  await tick()
+  const row = findAll(h.render(() => expand(h.sidebarShell.component(sidebarProps))),
+    node => node.type === 'button' && String(node.props.className ?? '').includes('kode-remote-session-row'))[0]
+  assert.ok(row, 'remote session row renders')
+  row.props.onClick()
+  h.resetRender(() => expand(h.mainShell.component({})))
+  await tick()
+  const tree = h.render(() => expand(h.mainShell.component({})))
+  await tick()
+  return tree
+}
+const renderMain = async h => {
+  const tree = h.render(() => expand(h.mainShell.component({})))
+  await tick()
+  return tree
+}
+const olderButton = tree => findAll(tree, node => node.type === 'Button' && collectText(node) === '加载更早')[0]
+const userBubbles = tree => findAll(tree, node => node.props?.['data-kode-user-bubble'] === true)
 
 test('settled remote turns fold intermediate tool calls and progress messages into a DSH TurnProcess bar above the final reply', async () => {
   const source = await readAgentClientSource()
@@ -411,7 +457,8 @@ test('the switcher shows every node transport and non-relay nodes degrade image 
   await new Promise(r => setTimeout(r, 10))
   const convTree = h.render(() => expand(h.mainShell.component({})))
   assert.match(collectText(convTree), /Hello from the Worker/)
-  assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions/5/history?from=0&limit=1000'))
+  assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions/5/history?from=0&limit=50'))
+  assert.ok(!h.urls.some(url => /\/history\?.*limit=(?!50\b)/.test(url)))
   assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions'))
   assert.equal(h.requests.length, 0, 'GET requests carry no POST body')
   assert.equal(h.urls.filter(u => u.startsWith('/api/kode/devices')).length, 0,
@@ -599,4 +646,140 @@ test('avatar menu opens general settings and Kode account management', async () 
   const settings = harness.registry.find(row => row.options.id === 'agent-presets').component
   const tree = harness.render(() => settings({ slots: harness.slots }), 'launcher-settings')
   assert.equal(findAll(tree, row => row.props.id === 'kode-settings-account').length, 1)
+})
+
+const pagingDevice = () => ({ device_id: 'remote-studio', name: 'Studio', online: true })
+const pagingSession = () => ({ id: 42, title: '历史', status: 'idle' })
+const pagingHarness = options => createHarness({
+  devices: [{ device_id: 'self-dev', name: 'Local', online: true }, pagingDevice()],
+  sessions: [pagingSession()],
+  ...options,
+})
+const pagingEvents = count => Array.from({ length: count }, (_, index) => ({
+  ts: 1000 + index, type: 'message', payload: { id: `m${index}`, role: 'user', text: `消息 ${index}` },
+}))
+const history = '/api/kode/nodes/remote-studio/sessions/42/history?from=0&limit='
+const jsonResponse = value => ({ ok: true, json: async () => value })
+
+test('remote first screen is a 50-event tail and 加载更早 adds one chronological page per click', async () => {
+  const source = await readAgentClientSource()
+  const all = pagingEvents(130)
+  const h = pagingHarness({
+    fetchNode: url => {
+      if (!String(url).includes('/history')) return
+      const query = new URL(String(url), 'http://local').searchParams
+      const from = Number(query.get('from')), limit = Number(query.get('limit'))
+      return jsonResponse({ events: from === 0 ? all.slice(-limit) : all.filter(e => e.ts >= from).slice(0, limit) })
+    },
+  })
+  await h.mount(source)
+  let tree = await openRemoteConversation(h, 'remote-studio')
+  assert.ok(h.urls.includes(history + '50'))
+  assert.deepEqual(userBubbles(tree).map(collectText), all.slice(-50).map(e => e.payload.text))
+  let button = olderButton(tree)
+  assert.ok(button && !button.props.disabled)
+
+  button.props.onClick()
+  await tick()
+  tree = await renderMain(h)
+  assert.ok(h.urls.includes(history + '100'))
+  assert.equal(h.urls.filter(url => url.includes('/history')).length, 2, 'one page per click, no auto-scroll reads')
+  assert.ok(!h.urls.some(url => url === history + '150'), 'no automatic older page before another click')
+  assert.deepEqual(userBubbles(tree).map(collectText), all.slice(-100).map(e => e.payload.text))
+  button = olderButton(tree)
+  assert.ok(button && !button.props.disabled)
+
+  button.props.onClick()
+  await tick()
+  tree = await renderMain(h)
+  assert.ok(h.urls.includes(history + '150'))
+  assert.deepEqual(userBubbles(tree).map(collectText), all.map(e => e.payload.text), 'no duplicates, no gaps, chronological')
+  assert.equal(olderButton(tree), undefined, 'the short window hides the button at the oldest event')
+})
+
+test('a host timeout shows a retryable Chinese message instead of an English DOMException', async t => {
+  const source = await readAgentClientSource()
+  const unhandled = []
+  const onUnhandled = error => unhandled.push(error)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+  const tail = pagingEvents(50)
+  let fail = true
+  const h = pagingHarness({
+    fetchNode: url => {
+      if (!String(url).includes('/history')) return
+      if (fail) return { ok: false, status: 504, json: async () => ({ code: 'KODE_NODE_REQUEST_TIMEOUT', error: '读取远端节点超时，请重试。' }) }
+      return jsonResponse({ events: tail })
+    },
+  })
+  await h.mount(source)
+  let tree = await openRemoteConversation(h, 'remote-studio')
+  assert.match(collectText(tree), /读取远端历史超时，请重试。/)
+  assert.doesNotMatch(collectText(tree), /The operation was aborted due to timeout/)
+  assert.equal(userBubbles(tree).length, 0, 'the timeline stays empty but explains why')
+  const retry = findAll(tree, node => node.type === 'Button' && collectText(node) === '重试读取')[0]
+  assert.ok(retry, 'a retry button is offered')
+  fail = false
+  retry.props.onClick()
+  await tick()
+  tree = await renderMain(h)
+  assert.equal(userBubbles(tree).length, 50)
+  assert.doesNotMatch(collectText(tree), /读取远端历史超时/)
+  assert.equal(h.urls.filter(url => url === history + '50').length, 2, 'only the first screen and the retry read the tail')
+  assert.deepEqual(unhandled, [], 'TimeoutError never becomes an unhandled rejection')
+})
+
+test('a raw TimeoutError DOMException is contained by the same retryable error display', async t => {
+  const unhandled = []
+  const onUnhandled = error => unhandled.push(error)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+  const h = pagingHarness({
+    fetchNode: url => {
+      if (!String(url).includes('/history')) return
+      throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    },
+  })
+  await h.mount(await readAgentClientSource())
+  const tree = await openRemoteConversation(h, 'remote-studio')
+  assert.match(collectText(tree), /读取远端历史超时，请重试。/)
+  assert.doesNotMatch(collectText(tree), /The operation was aborted due to timeout/)
+  assert.ok(findAll(tree, node => node.type === 'Button' && collectText(node) === '重试读取')[0])
+  assert.deepEqual(unhandled, [])
+})
+
+test('the legacy history fallback still polls a hidden tab', async () => {
+  const h = pagingHarness({
+    documentHidden: true,
+    historyEvents: [],
+    fetchNode: url => String(url).includes('/history') ? jsonResponse({ events: [] }) : undefined,
+  })
+  await h.mount(await readAgentClientSource())
+  await openRemoteConversation(h, 'remote-studio')
+  const before = h.urls.filter(url => url.includes('/history')).length
+  assert.ok(before >= 1)
+  for (const interval of h.intervals) interval?.()
+  await tick()
+  assert.ok(h.urls.filter(url => url.includes('/history')).length > before,
+    'a broken stream backfills hidden tabs through the fallback interval')
+  assert.ok(h.urls.some(url => /\/history\?from=\d+&limit=50$/.test(url)))
+})
+
+test('the remote-session diagnostics scope is reported on open and cleared on close or local switch', async () => {
+  const h = pagingHarness()
+  await h.mount(await readAgentClientSource())
+  let tree = await openRemoteConversation(h, 'remote-studio')
+  assert.equal(h.diag.at(-1)?.event, 'remote-session')
+  assert.equal(h.diag.at(-1)?.nodeId, 'remote-studio')
+  assert.equal(h.diag.at(-1)?.sessionId, 42)
+
+  findAll(tree, node => node.type === 'Button' && collectText(node) === '返回设备会话列表')[0].props.onClick()
+  assert.equal(h.diag.at(-1).event, 'remote-session')
+  assert.deepEqual(Object.keys(h.diag.at(-1)), ['event'])
+
+  tree = await openRemoteConversation(h, 'remote-studio')
+  assert.equal(h.diag.at(-1)?.sessionId, 42)
+  findAll(tree, node => node.type === 'Button' && collectText(node) === '切回此设备')[0].props.onClick()
+  assert.equal(h.diag.at(-1).event, 'remote-session')
+  assert.deepEqual(Object.keys(h.diag.at(-1)), ['event'])
 })
