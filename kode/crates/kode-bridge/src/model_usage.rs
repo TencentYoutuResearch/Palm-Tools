@@ -391,7 +391,10 @@ fn compressed(path: &Path) -> bool {
 fn bookable(file: &UsageFile, key: &str, fingerprint: FileFingerprint, view: Option<&usage_ledger::LedgerView>) -> Option<Portion<'static>> {
     let view = view?;
     if let Some(state) = view.sources.get(key) {
-        if state.path == file.path && state.len == fingerprint.len && Some(state.mtime_ms) == fingerprint.modified_ms() {
+        if backend::usage_path_id(&state.path) == backend::usage_path_id(&file.path)
+            && state.len == fingerprint.len
+            && Some(state.mtime_ms) == fingerprint.modified_ms()
+        {
             return Some(Portion::Booked);
         }
     }

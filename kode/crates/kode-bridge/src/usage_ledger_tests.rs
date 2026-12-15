@@ -51,6 +51,8 @@ impl Fixture {
     }
 
     fn write(&self, relative: &str, lines: &[String]) -> PathBuf {
+        // `relative` keeps its `/` on Windows, so a written path and the
+        // inventory's `\` path are two spellings of one file.
         let path = self.home.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let text = lines
@@ -196,6 +198,33 @@ fn new_records_are_booked_once_and_appends_only_book_the_tail() {
     assert_eq!(
         months,
         HashMap::from([("2026-11".to_string(), 70), ("2026-12".to_string(), 175)])
+    );
+}
+
+// Windows reaches a file under `\` and `/` spellings; both must share one
+// watermark, or the request path books the live file on top of the ledger.
+#[cfg(windows)]
+#[test]
+fn windows_path_spellings_share_one_watermark() {
+    let f = Fixture::new();
+    let now = ms("2026-12-15T12:00:00Z");
+    let slashed = f.write(
+        ".kode/usage/a.jsonl",
+        &[usage("g1", "gpt-5.6", now - HOUR_MS, 100)],
+    );
+    f.pass(now, &[("kode-ledger", slashed.clone())]);
+    let backslashed = PathBuf::from(slashed.to_string_lossy().replace('/', "\\"));
+    let again = f.pass(now + HOUR_MS, &[("kode-ledger", backslashed)]);
+    assert_eq!(
+        (again.scanned, again.hour_rows),
+        (0, 0),
+        "the other spelling is the same booked file"
+    );
+    assert_eq!(
+        f.scan("kode-ledger", "all", None, Some(now + HOUR_MS), Some(0))
+            .totals
+            .total_tokens,
+        100
     );
 }
 

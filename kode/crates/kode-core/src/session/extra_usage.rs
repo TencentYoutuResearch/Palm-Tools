@@ -52,7 +52,7 @@ fn whole_file_scan(events: Vec<UsageEvent>, sink: &mut dyn FnMut(UsageEvent)) ->
 }
 
 fn path_id(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    crate::session::backend::usage_path_id(path)
 }
 
 pub(super) struct GeminiUsage;

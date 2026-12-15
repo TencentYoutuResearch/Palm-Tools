@@ -182,7 +182,7 @@ pub trait BackendProfile: Send + Sync {
     /// Stable identity for the usage ledger; survives a Codex rollout being
     /// compressed in place (`.jsonl` → `.jsonl.zst`).
     fn usage_source_id(&self, path: &Path) -> String {
-        path.to_string_lossy().into_owned()
+        usage_path_id(path)
     }
     fn usage_mode(&self, _path: &Path) -> UsageMode {
         UsageMode::Append
@@ -609,7 +609,7 @@ impl BackendProfile for CodexProfile {
         scan_codex_rollout(usage_scan::open(path)?, key, fallback_ms, checkpoint, sink)
     }
     fn usage_source_id(&self, path: &Path) -> String {
-        codex_rollout_id(path).unwrap_or_else(|| path.to_string_lossy().into_owned())
+        codex_rollout_id(path).unwrap_or_else(|| usage_path_id(path))
     }
     fn usage_mode(&self, path: &Path) -> UsageMode {
         if path.file_name().and_then(|s| s.to_str()) == Some(CODEX_STATE_DB) {
@@ -663,6 +663,23 @@ fn same_session_path(left: &Path, right: &Path) -> bool {
     #[cfg(not(windows))]
     {
         left == right
+    }
+}
+
+/// Ledger key of a usage file that is named by its path. Windows reaches one
+/// file under several spellings (`\` or `/`, a `\\?\` prefix, letter case);
+/// the key must not depend on which one the caller used.
+pub fn usage_path_id(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        dunce::simplified(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
     }
 }
 
@@ -1040,7 +1057,7 @@ impl UsageSource for AntigravityUsage {
         })
     }
     fn usage_source_id(&self, path: &Path) -> String {
-        path.to_string_lossy().into_owned()
+        usage_path_id(path)
     }
     fn usage_mode(&self, _path: &Path) -> UsageMode {
         UsageMode::Append
@@ -1803,6 +1820,21 @@ mod tests {
                 Path::new("/tmp/kode"),
             ));
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn usage_path_id_spells_one_file_one_way() {
+        let key = usage_path_id(Path::new(r"C:\Users\me\.kode\usage\a.jsonl"));
+        assert_eq!(key, "c:/users/me/.kode/usage/a.jsonl");
+        for spelling in [
+            r"C:/Users/me/.kode/usage/a.jsonl",
+            r"c:\users\ME\.kode\usage\A.jsonl",
+            r"\\?\C:\Users\me\.kode\usage\a.jsonl",
+        ] {
+            assert_eq!(usage_path_id(Path::new(spelling)), key, "{spelling}");
+        }
+        assert_ne!(usage_path_id(Path::new(r"C:\Users\me\.kode\usage\b.jsonl")), key);
     }
 
     #[test]
