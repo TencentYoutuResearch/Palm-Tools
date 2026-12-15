@@ -6,6 +6,8 @@
 /// 扩展键;这里只做加法式解析,旧版服务端缺字段一律降级为空,不抛异常。
 library;
 
+import 'protocol.dart' show SessionImageRef;
+
 /// 名册缺失或加载失败时用的兜底显示名;任何情况下都不把裸 bot id 交给 UI。
 const botFallbackName = '伙伴';
 
@@ -18,6 +20,9 @@ class BotRosterEntry {
 
   /// gallery 头像 id(如 `gallery/fox`),不是可下载的 SessionImageRef。
   final String avatar;
+
+  /// 桌面同步的伙伴头像引用(`avatar_image`),旧版 host 缺省时为 null。
+  final SessionImageRef? avatarImage;
   final String tagline;
   final String banner;
   final String backendKey;
@@ -26,6 +31,7 @@ class BotRosterEntry {
     required this.id,
     this.name = '',
     this.avatar = '',
+    this.avatarImage,
     this.tagline = '',
     this.banner = '',
     this.backendKey = '',
@@ -39,6 +45,7 @@ class BotRosterEntry {
       id: _text(j['id']),
       name: _text(j['name']),
       avatar: _text(j['avatar']),
+      avatarImage: SessionImageRef.tryParse(j['avatar_image']),
       tagline: _text(j['tagline']),
       banner: _text(j['banner']),
       backendKey: _text(j['backend_key']),

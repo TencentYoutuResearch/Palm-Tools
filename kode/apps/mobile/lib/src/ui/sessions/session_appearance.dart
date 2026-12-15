@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../protocol/protocol.dart';
+import '../../state/providers.dart';
 import '../theme.dart';
 import 'backend_identity.dart';
 import 'synced_image.dart';
@@ -54,12 +56,14 @@ LinearGradient? resolveBannerGradient(String? banner) {
 }
 
 /// Renders a session or bot avatar synced from desktop (`avatarImage`),
+/// falling back to the bot roster avatar when a bot session omits one, and
 /// gracefully falling back to [BackendStatusAvatar] when unset or loading.
-class SessionStatusAvatar extends StatelessWidget {
+class SessionStatusAvatar extends ConsumerWidget {
   final SessionDto? session;
   final String backendKey;
   final bool working;
   final double size;
+  final SessionImageRef? avatarImage;
 
   const SessionStatusAvatar({
     super.key,
@@ -67,11 +71,20 @@ class SessionStatusAvatar extends StatelessWidget {
     required this.backendKey,
     required this.working,
     this.size = 38,
+    this.avatarImage,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final avatarRef = session?.avatarImage;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final botId = session?.botId?.trim();
+    final botImages =
+        (avatarImage == null &&
+            session?.avatarImage == null &&
+            botId != null &&
+            botId.isNotEmpty)
+        ? ref.watch(botAvatarImagesProvider)
+        : null;
+    final avatarRef = avatarImage ?? session?.avatarImage ?? botImages?[botId];
     if (avatarRef == null) {
       return BackendStatusAvatar(
         backendKey: backendKey,

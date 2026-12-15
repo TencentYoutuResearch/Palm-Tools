@@ -571,6 +571,9 @@ final sessionUnreadProvider = Provider<Map<String, int>>((ref) {
   return {for (final entry in cursors.entries) entry.key: entry.value.unread};
 });
 
+/// 手动刷新或重连 host 时自增,通知处于失败占位的 [SyncedImage] 立即重试。
+final syncedImageRetryEpochProvider = StateProvider<int>((ref) => 0);
+
 /// 伙伴名册:随 endpoint 变化重取一次,只用于任务板的名字 / 头像展示。
 /// 失败或空名册由 UI 回退到「伙伴」,不参与 `bot.board.updated` 刷新链路。
 final botRosterProvider = FutureProvider<BotRoster>((ref) async {
@@ -579,25 +582,47 @@ final botRosterProvider = FutureProvider<BotRoster>((ref) async {
   return api.getBotRoster();
 });
 
-/// bot id → 桌面同步的头像图引用。`session_visibility` 会把名册里的 gallery
-/// 头像(`Bot.avatar`)投影成 `SessionDto.avatar_image`;新 host 还会带
-/// `bot_id`,旧 host 只有 `avatar_id`,两条线索都认,名册失败也不影响索引。
+/// bot id → 桌面同步的头像图引用。
+///
+/// 优先收集名册(`botRosterProvider`)中各伙伴自带的 `avatar_image`,确保无
+/// 在线会话时任务板及所有 `BotAvatar` 场景也能展示真实头像;再用在线会话
+/// (`sessionsProvider`)里的 `avatar_image` 补充/覆盖(含旧 host 仅带
+/// `avatar_id` 时的 gallery id 回退),名册失败也不影响在线会话索引。
 final botAvatarImagesProvider = Provider<Map<String, SessionImageRef>>((ref) {
+  final roster = ref.watch(botRosterProvider).valueOrNull;
   final sessions =
       ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
-  final roster = ref.watch(botRosterProvider).valueOrNull;
-  final galleryIds = <String, String>{
-    for (final bot in roster?.bots ?? const <BotRosterEntry>[])
-      if (bot.avatar.isNotEmpty && bot.id.isNotEmpty) bot.avatar: bot.id,
-  };
   final images = <String, SessionImageRef>{};
+  final galleryIds = <String, List<String>>{};
+  for (final bot in roster?.bots ?? const <BotRosterEntry>[]) {
+    if (bot.id.isEmpty) continue;
+    if (bot.avatarImage != null) {
+      images[bot.id] = bot.avatarImage!;
+    }
+    if (bot.avatar.isNotEmpty) {
+      galleryIds.putIfAbsent(bot.avatar, () => <String>[]).add(bot.id);
+    }
+  }
+  final mainMatchedBots = <String>{};
+  final sessionMatchedBots = <String>{};
   for (final session in sessions) {
     final image = session.avatarImage;
     if (image == null) continue;
     final botId = session.botId?.trim() ?? '';
-    if (botId.isNotEmpty) images.putIfAbsent(botId, () => image);
-    final gallery = galleryIds[session.avatarId?.trim() ?? ''];
-    if (gallery != null) images.putIfAbsent(gallery, () => image);
+    if (botId.isNotEmpty) {
+      if (session.botKind == 'main' && mainMatchedBots.add(botId)) {
+        sessionMatchedBots.add(botId);
+        images[botId] = image;
+      } else if (sessionMatchedBots.add(botId)) {
+        images[botId] = image;
+      }
+    }
+    final matchedBots = galleryIds[session.avatarId?.trim() ?? ''];
+    if (matchedBots != null) {
+      for (final id in matchedBots) {
+        images.putIfAbsent(id, () => image);
+      }
+    }
   }
   return images;
 });
@@ -626,6 +651,10 @@ class BotTasksNotifier extends AsyncNotifier<List<BotTask>> {
     });
     ref.listen<AsyncValue<Envelope>>(eventStreamProvider, (_, event) {
       event.whenData((env) {
+        if (env.type == connectionHelloEvent) {
+          ref.read(syncedImageRetryEpochProvider.notifier).state++;
+          return;
+        }
         if (env.type != botBoardUpdatedEvent) return;
         final revision = env.payload['revision'];
         if (revision is num && revision.toInt() <= _revision) return;
@@ -976,6 +1005,7 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
                 env.payload['event_cursor'] ?? env.payload['event_seq'];
             _streamWatermark = cursor is num ? cursor.toInt() : null;
             _reconciledAtSeq = null;
+            ref.read(syncedImageRetryEpochProvider.notifier).state++;
             await refresh(showLoading: false);
             break;
           case 'stream.missed':

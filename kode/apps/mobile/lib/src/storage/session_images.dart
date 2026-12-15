@@ -29,6 +29,7 @@ class SessionImageStore {
   final Future<Directory> Function() _baseDir;
   final Map<String, Future<File>> _inflight = {};
   Future<Directory>? _dir;
+  int _partSeq = 0;
 
   Future<Directory> _directory() => _dir ??= () async {
     final base = await _baseDir();
@@ -41,31 +42,60 @@ class SessionImageStore {
 
   /// The local copy of [ref], downloading it through [api] on first use.
   Future<File> fetch(SessionImageRef ref, ApiClient api) {
-    return _inflight[ref.id] ??= _fetch(ref, api).whenComplete(() {
+    final inflightKey =
+        '${api.endpoint.storageKey}::${ref.deviceId ?? ''}::${ref.id}';
+    return _inflight[inflightKey] ??= _fetch(ref, api).whenComplete(() {
       // Block body is mandatory: `Map.remove` returns the `Future<File>` value
       // itself, which would make `whenComplete` await itself forever.
-      _inflight.remove(ref.id);
+      _inflight.remove(inflightKey);
     });
+  }
+
+  /// Removes a cached local copy (for example after raster decode fails on a
+  /// corrupt or truncated file) so the next [fetch] re-downloads cleanly.
+  Future<void> evict(SessionImageRef ref) async {
+    try {
+      final dir = await _directory();
+      final file = File('${dir.path}/${ref.name}');
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
   }
 
   Future<File> _fetch(SessionImageRef ref, ApiClient api) async {
     final dir = await _directory();
     final file = File('${dir.path}/${ref.name}');
     if (await file.exists()) {
-      // Viewing an image keeps it for another full retention period.
+      final length = await file.length();
+      if (length > 0) {
+        // Viewing an image keeps it for another full retention period.
+        try {
+          await file.setLastModified(DateTime.now());
+        } catch (_) {}
+        return file;
+      }
+      // Drop empty / truncated placeholder before re-downloading.
       try {
-        await file.setLastModified(DateTime.now());
+        await file.delete();
       } catch (_) {}
-      return file;
     }
-    final part = File('${file.path}.part');
+    final part = File('${file.path}.${_partSeq++}.part');
     final sink = part.openWrite();
+    var sinkClosed = false;
     try {
       await api.downloadImage(ref.id, sink, deviceId: ref.deviceId);
       await sink.close();
+      sinkClosed = true;
+      final length = await part.length();
+      if (length <= 0) {
+        throw ApiException(502, 'bad_image', 'Downloaded image is empty.');
+      }
       return await part.rename(file.path);
     } catch (_) {
-      await sink.close().catchError((_) {});
+      if (!sinkClosed) {
+        await sink.close().catchError((_) {});
+      }
       try {
         await part.delete();
       } catch (_) {}
