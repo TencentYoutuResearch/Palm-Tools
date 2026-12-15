@@ -161,11 +161,15 @@ function resolveBotMainSession(bot) {
 }
 
 function formatLocalBot(bot, localNode) {
+  const avatar = typeof bot.avatar === 'string' && bot.avatar.trim() ? bot.avatar.trim() : undefined
+  const agentType = typeof bot.agent_type === 'string' && bot.agent_type.trim() ? bot.agent_type.trim() : undefined
   return {
     id: String(bot.id),
     name: cleanText(bot.name || bot.id, 80),
     tagline: cleanText(bot.tagline || bot.description || bot.persona || '', 160),
     backend_key: cleanText(bot.backend_key || bot.backend || '', 60),
+    ...(agentType ? { agent_type: agentType } : {}),
+    ...(avatar ? { avatar } : {}),
     main_session_id: resolveBotMainSession(bot),
     node_id: localNode?.node_id ?? 'local',
     node_name: localNode?.name ?? '此计算机',
@@ -177,11 +181,15 @@ function formatLocalBot(bot, localNode) {
 
 function formatRemoteDshBot(bot, node) {
   const mainSessionId = resolveBotMainSession(bot)
+  const avatar = typeof bot.avatar === 'string' && bot.avatar.trim() ? bot.avatar.trim() : undefined
+  const agentType = typeof bot.agent_type === 'string' && bot.agent_type.trim() ? bot.agent_type.trim() : undefined
   return {
     id: String(bot.id),
     name: cleanText(bot.name || bot.id, 80),
     tagline: cleanText(bot.tagline || bot.description || bot.persona || '', 160),
     backend_key: cleanText(bot.backend_key || bot.backend || '', 60),
+    ...(agentType ? { agent_type: agentType } : {}),
+    ...(avatar ? { avatar } : {}),
     main_session_id: mainSessionId,
     latest_session_id: mainSessionId,
     cwd: typeof bot.cwd === 'string' ? bot.cwd.trim() : '',

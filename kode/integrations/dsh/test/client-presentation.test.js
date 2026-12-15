@@ -8,7 +8,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const source = await readAgentClientSource()
 // Extracted component snippets run outside the factory; mirror the zh identity lookup.
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
-const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
+const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function client(directoryData = { current: 'local', hosts: [] }, windowProperties = {}, contextProperties = {}, globals = {}, hooks = {}) {
   const { primitives: primitiveOverrides = {}, ...reactHooks } = hooks
   let plugin
@@ -377,7 +377,11 @@ test('Agent list keeps editors collapsed until requested', () => {
   const heading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('默认执行器'))
   assert.ok(heading, 'section titles go through the shared heading')
   assert.equal(heading.type(heading.props).type, 'h3', 'and still render a native h3')
-  assert.equal(heading.props.icon, 'IconAgentPresetOutlineRegular', 'with the native Agent glyph')
+  assert.equal(heading.props.icon, 'IconSlidersTwoOutlineRegular', 'default executor uses sliders icon')
+  const builtinHeading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('内置 Agent'))
+  assert.equal(builtinHeading.props.icon, 'IconAgentPresetOutlineRegular', 'builtin Agent keeps preset glyph')
+  const customHeading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('自定义 Agent'))
+  assert.equal(customHeading.props.icon, 'IconPersonalizationOutlineRegular', 'custom Agent uses personalization glyph')
   assert.ok(findNode(body, child => child?.props?.className === 'kode-settings-scope' && child.children?.some(row => row?.props?.label === '默认 Agent')), 'default Agent has a framed scope')
   assert.doesNotMatch(JSON.stringify(body), /kode-agent-form|type.:.password/)
 })
@@ -2065,7 +2069,12 @@ test('Kode configuration groups settings in five switchable pages with unified t
     assert.doesNotMatch(JSON.stringify(tree), /原生设置|二级管理/)
   }
   assert.doesNotMatch(source, /kode-account-group-head/, 'AccountSettingsBody uses unified SettingsTitle instead of custom .kode-account-group-head')
-  assert.match(source, /SettingsTitle, \{ icon: IconAgentPresetOutlineRegular[^}]*\}, '委派触发与职责'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconHubOutlineRegular[^}]*\}, '委派触发与职责'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconChecklistOutlineRegular[^}]*\}, '委派触发规则'/)
+  assert.match(source, /label: '设置', icon: h\(IconSettingsOutlineRegular,/)
+  assert.match(source, /MenuItemButton, \{ icon: h\(IconPersonalizationOutlineRegular,[^\n]*'设置会话头像'/)
+  assert.match(source, /section\.tag==='subagent_notification' \? IconUsersOutlineRegular/)
+  assert.match(source, /if \(activity === 'subagents'\) return h\(IconUsersOutlineRegular/)
   assert.match(source, /SettingsTitle, \{ icon: IconGaugeOutlineRegular[^}]*\}, '状态栏与刘海'/)
   assert.match(source, /SettingsTitle, \{ icon: IconRemoteConnectionOutlineRegular[^}]*\}, 'SSH 远端主机'/)
   assert.match(source, /SettingsTitle, \{ icon: IconClockOutlineRegular[^}]*\}, '会话生命周期'/)

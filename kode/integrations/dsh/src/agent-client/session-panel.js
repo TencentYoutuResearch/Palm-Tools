@@ -736,7 +736,7 @@
     const name = childTitle(child)
     return h('section', { className: 'kode-message-tool', 'aria-label': `Subagent ${name}` },
       h('button', { type: 'button', className: 'kode-tool-heading', 'aria-expanded': open, onClick: () => setOpen(!open) },
-        h(IconAgentPresetOutlineRegular, { size: 14 }), h('span', { className: 'kode-tool-action' }, name),
+        h(IconUsersOutlineRegular, { size: 14 }), h('span', { className: 'kode-tool-action' }, name),
         h('span', { className: 'kode-tool-summary' }, childStatusLabel(child)), childStateDot(child),
         h(IconChevronDownOutlineRegular, { size: 12, className: open ? 'kode-chevron-open' : '' })),
       open && h(React.Fragment, null,

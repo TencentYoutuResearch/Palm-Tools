@@ -7,7 +7,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { sessionTreeLinks } from '../src/messaging-api.js'
 import { emptySessionActivity, foldSessionActivity, sessionActivityView } from '../src/session-activity.js'
 
-function createHarness({ historyEvents = [], devices = [], sessions = [], links = [], localSessions = {}, running = {}, sessionStatuses = new Map() } = {}) {
+function createHarness({ historyEvents = [], devices = [], sessions = [], links = [], localSessions = {}, running = {}, sessionStatuses = new Map(), workspaceDirectory = null, botsData = null } = {}) {
   // Unified node directory fixture: one local node, relay-cloud remote nodes.
   const nodeDirectory = () => [
     { node_id: 'self-dev', display_name: 'Local', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
@@ -67,7 +67,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
       try {
         return expandWithPath(node.type.prototype?.render
           ? new node.type({ ...node.props, children: node.children }).render()
-          : node.type(node.props), compKey)
+          : node.type(node.children?.length ? { ...node.props, children: node.children.length === 1 ? node.children[0] : node.children } : node.props), compKey)
       } finally {
         activeKey = prevKey; hookCursor = prevCursor
       }
@@ -116,6 +116,9 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
             return { ok: true, json: async () => ({ accepted: true }) }
           }
           if (String(url).includes('/api/kode/session-tree')) return { ok: true, json: async () => ({ links }) }
+          if (String(url).includes('/api/kode/avatars')) return { ok: true, json: async () => ({ avatars: [] }) }
+          if (String(url).includes('/api/kode/bots')) return { ok: true, json: async () => (botsData ?? { bots: [], agents: [] }) }
+          if (String(url).includes('view=directory')) return { ok: true, json: async () => (workspaceDirectory ?? { current: 'local', hosts: [], sessions: [] }) }
           return { ok: true, json: async () => ({ current: 'local', hosts: [], sessions: [] }) }
         },
       })
@@ -225,6 +228,7 @@ test('local dock renders separate pills for Kode child sessions and CLI subagent
   let tree = h.render(() => expand(dock.component(props)))
   const pills = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')
   assert.equal(pills.length, 1, 'unified pill clearly distinguishes child sessions and CLI subagents')
+  assert.equal(pills[0].children[0].type, 'IconUsersOutlineRegular', 'mixed pill uses IconUsersOutlineRegular')
   assert.match(collectText(pills[0]), /1\/2 子会话 · 1 Subagent/)
   assert.equal(findAll(tree, node => className(node) === 'kode-subagents-panel').length, 0, 'the list starts collapsed')
 
@@ -235,7 +239,7 @@ test('local dock renders separate pills for Kode child sessions and CLI subagent
   assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'completed', 'completed'])
   assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*子会话 · 运行中[\s\S]*1m \ds/)
   assert.match(collectText(rows[1]), /Old task[\s\S]*子会话 · 任务 · 已完成[\s\S]*5s/)
-  assert.match(collectText(rows[2]), /Audit[\s\S]*Subagent · Explore · 已完成[\s\S]*3s/)
+  assert.match(collectText(rows[2]), /Audit[\s\S]*Subagent · Explore[\s\S]*已完成[\s\S]*gpt-5[\s\S]*3s/)
   assert.match(collectText(findAll(tree, node => className(node) === 'kode-subagents-panel')[0]), /子会话[\s\S]*Subagent/)
 
   rows[0].props.onClick()
@@ -562,4 +566,121 @@ test('DSH history preserves the two human turns and real activity on replay', ()
   const firstBatch = events.slice(0, 3).reduce(foldSessionActivity, emptySessionActivity())
   assert.deepEqual(replay, events.slice(3).reduce(foldSessionActivity, firstBatch))
   assert.deepEqual(sessionActivityView(replay), { started_at: 1000, last_active_at: 3500, recent_turn_floor: 2000 })
+})
+
+test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriches agent/model from catalog/directory/bots, and renders AgentAvatar + shortModelLabel', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness({
+    links: [
+      { child: 's-catalog', parent: 'session-main', kind: 'subtask', title: 'Catalog child', created: Date.now() - 20000, started_at: Date.now() - 20000, status: 'busy' },
+      { child: 's-dir', parent: 'session-main', kind: 'helper', title: 'Directory child', created: Date.now() - 10000, started_at: Date.now() - 10000, status: 'waiting' },
+      { child: 's-fail', parent: 'session-main', kind: 'watch', title: 'Failed child', created: 1000, started_at: 1000, last_active_at: 4000, status: 'failed', agent: 'ops-bot', model: 'gemini-2.5-pro-preview-06-05' },
+      { child: 's-done', parent: 'session-main', kind: 'subtask', title: 'Done child', created: 2000, started_at: 2000, last_active_at: 5000, agent_type: 'codex', model: 'deepseek-reasoner' },
+    ],
+    localSessions: {
+      's-catalog': {
+        title: 'Catalog child',
+        agent: { id: 'p-claude', name: 'Claude Code', type: 'claude' },
+        projectionValues: { modelSelection: { lastUsed: { model: 'claude-opus-4-6' } } },
+      },
+      's-dir': {
+        title: 'Directory child',
+        agent_id: 'p-buddy',
+        model: 'claude-sonnet-4-6-20260514',
+      },
+    },
+    workspaceDirectory: {
+      current: 'local',
+      hosts: [{
+        id: 'local',
+        sessions: [
+          { id: 's-dir', agent: { id: 'p-buddy', name: 'Team Buddy', type: 'codebuddy', avatar: { id: 'gallery/buddy' } } },
+        ],
+      }],
+    },
+    botsData: {
+      bots: [{ id: 'bot-1', backend_key: 'codebuddy', sessions: [{ id: 's-dir', agent_id: 'p-buddy', agent_type: 'codebuddy' }] }],
+      agents: [{ profile_id: 'p-buddy', name: 'Team Buddy', type: 'codebuddy', backend_key: 'codebuddy' }],
+    },
+  })
+  await h.mount(source)
+
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.equal(pill.children[0].type, 'IconBranchOutlineRegular', 'session-only pill uses IconBranchOutlineRegular')
+
+  pill.props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  assert.equal(rows.length, 4)
+
+  const byTitle = title => rows.find(row => collectText(row).includes(title))
+
+  const catalogRow = byTitle('Catalog child')
+  const catalogAvatar = findAll(catalogRow, n => className(n) === 'kode-agent-avatar')[0]
+  assert.ok(catalogAvatar, 'child session renders AgentAvatar')
+  assert.equal(catalogAvatar.props['data-avatar-state'], 'running')
+  assert.equal(catalogAvatar.props['data-avatar-compact'], '')
+  assert.equal(catalogAvatar.props.style.width, 18)
+  const catalogTag = findAll(catalogRow, n => className(n).includes('kode-subagents-model'))[0]
+  assert.equal(collectText(catalogTag).trim(), 'opus-4.6')
+  assert.equal(catalogTag.props.title, 'claude-opus-4-6')
+
+  const dirRow = byTitle('Directory child')
+  const dirAvatar = findAll(dirRow, n => className(n) === 'kode-agent-avatar')[0]
+  assert.equal(dirAvatar.props['data-avatar-state'], 'awaiting')
+  const dirTag = findAll(dirRow, n => className(n).includes('kode-subagents-model'))[0]
+  assert.equal(collectText(dirTag).trim(), 'sonnet-4.6')
+  assert.equal(dirTag.props.title, 'claude-sonnet-4-6-20260514')
+
+  const failedRow = byTitle('Failed child')
+  const failedAvatar = findAll(failedRow, n => className(n) === 'kode-agent-avatar')[0]
+  assert.equal(failedAvatar.props['data-avatar-state'], 'failed')
+  assert.equal(failedAvatar.props['data-avatar-artwork'], 'monogram')
+  assert.equal(collectText(failedAvatar).trim(), 'OP')
+  const failedTag = findAll(failedRow, n => className(n).includes('kode-subagents-model'))[0]
+  assert.equal(collectText(failedTag).trim(), 'gemini-2.5-pro')
+  assert.equal(failedTag.props.title, 'gemini-2.5-pro-preview-06-05')
+
+  const doneRow = byTitle('Done child')
+  const doneAvatar = findAll(doneRow, n => className(n) === 'kode-agent-avatar')[0]
+  assert.equal(doneAvatar.props['data-avatar-state'], 'done')
+  const doneTag = findAll(doneRow, n => className(n).includes('kode-subagents-model'))[0]
+  assert.equal(collectText(doneTag).trim(), 'deepseek-r1')
+  assert.equal(doneTag.props.title, 'deepseek-reasoner')
+})
+
+test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no agent info is available, or AgentAvatar when agent info exists', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness()
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const children = {
+    'cli-unknown': { id: 'cli-unknown', name: 'Unknown Agent', kind: 'Explore', model: 'claude-sonnet-4-6', status: 'running', startedAt: 1000, updatedAt: 2000 },
+    'cli-codex': { id: 'cli-codex', name: 'Codex Helper', agent: 'Codex', agent_type: 'codex', kind: 'Plan', model: 'gpt-5.4', status: 'completed', startedAt: 1000, updatedAt: 3000 },
+  }
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: key => key === 'kodeNativeSubagents' ? children : undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.equal(pill.children[0].type, 'IconUsersOutlineRegular', 'CLI subagents pill uses IconUsersOutlineRegular')
+  pill.props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+
+  const unknownRow = rows.find(r => collectText(r).includes('Unknown Agent'))
+  assert.equal(findAll(unknownRow, n => className(n) === 'kode-agent-avatar').length, 0)
+  assert.ok(findAll(unknownRow, n => n.type === 'IconUsersOutlineRegular').length > 0, 'unknown CLI subagent falls back to IconUsersOutlineRegular')
+  assert.equal(collectText(findAll(unknownRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'sonnet-4.6')
+
+  const codexRow = rows.find(r => collectText(r).includes('Codex Helper'))
+  const codexAvatar = findAll(codexRow, n => className(n) === 'kode-agent-avatar')[0]
+  assert.ok(codexAvatar, 'CLI subagent with agent info renders AgentAvatar')
+  assert.equal(codexAvatar.props['data-avatar-state'], 'done')
+  assert.equal(collectText(findAll(codexRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'gpt-5.4')
 })

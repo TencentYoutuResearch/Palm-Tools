@@ -155,7 +155,7 @@
     ]
     if (embedded) return h(React.Fragment, null, ...parts)
     return h('div', { className: 'kode-settings-group', 'aria-label': '委派触发规则' },
-      h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '委派触发规则'),
+      h(SettingsTitle, { icon: IconChecklistOutlineRegular }, '委派触发规则'),
       ...parts)
   }
   function DelegationSettingsBody({ slots } = {}) {
@@ -295,7 +295,7 @@
     }
     return h('section', { className: 'kode-agent-settings', 'aria-label': '会话委派' },
       h('div', { className: 'kode-settings-group', 'aria-label': '委派触发与职责' },
-        h(SettingsTitle, { icon: IconAgentPresetOutlineRegular, note: '定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。' }, '委派触发与职责'),
+        h(SettingsTitle, { icon: IconHubOutlineRegular, note: '定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。' }, '委派触发与职责'),
         h(DelegationTriggerSettings, { slots, embedded: true }),
         loading ? h(SkeletonRows, { label: '正在读取职责', rows: 2 }) : h(React.Fragment, null,
           (error || stale || snap.error) && h(React.Fragment, null,
