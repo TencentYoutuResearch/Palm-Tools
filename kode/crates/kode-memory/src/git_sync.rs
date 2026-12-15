@@ -1,19 +1,13 @@
-//! git 同步:vault/(facts/ + pending/)的去中心化跨机/remote 同步。
-//!
-//! 设计原则(改前先读 .specops/specs/memory-git-sync.md):
-//! 1. **外部 git CLI**:std::process::Command 调系统 git,不引入 git2
-//! 2. **best-effort**:push 失败/git 没装/remote 没配 → 降级 warn,绝不阻塞核心 memory 操作
-//! 3. **union merge**:靠 ULID 文件粒度天然无冲突;.gitattributes 配 merge=union 兜底
-//! 4. **pull 后必 reconcile**:sync() 是唯一暴露给外部的编排函数,固化这条链
-//! 5. **agent 不能 push**:本模块不进 MCP 工具列表,仅 CLI + GUI 后台调用
-//! 6. **store 不依赖 git**:store.rs 零改动;本模块单向依赖 store(仅调 reconcile)
+//! Sync approved Markdown facts. Pending proposals require explicit opt-in.
+//! Local approvals survive network errors. One worker per root performs git
+//! I/O, and only local file changes are serialized with store mutations.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use crate::store::{private_dir, vault_dir};
+use crate::store::{atomic_write, exclusive_lock, private_dir, vault_dir};
 
 // ─── SyncConfig ───────────────────────────────────────────────────────
 
@@ -36,6 +30,9 @@ pub struct SyncConfig {
     /// approve 后是否自动 push。关掉只本地 commit。
     #[serde(default)]
     pub auto_push: bool,
+    /// Include unreviewed proposals and rationale in durable Git history.
+    #[serde(default)]
+    pub sync_pending: bool,
 }
 
 fn default_branch() -> String {
@@ -49,6 +46,7 @@ impl Default for SyncConfig {
             branch: default_branch(),
             auto_sync: false,
             auto_push: false,
+            sync_pending: false,
         }
     }
 }
@@ -85,13 +83,15 @@ pub fn save_config(root: &Path, cfg: &SyncConfig) -> Result<()> {
             .with_context(|| format!("create dir {}", parent.display()))?;
     }
     let json = serde_json::to_string_pretty(cfg)?;
-    std::fs::write(&path, json).with_context(|| format!("write {}", path.display()))
+    let tmp = private_dir(root).join(format!("sync-{}.tmp", ulid::Ulid::new()));
+    atomic_write(&tmp, &path, &json)
 }
 
 // ─── SyncReport ───────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SyncReport {
+    pub committed: bool,
     pub pulled: bool,
     pub pushed: bool,
     pub reconciled: usize,
@@ -102,6 +102,7 @@ pub struct SyncReport {
 impl SyncReport {
     pub fn skipped(reason: impl Into<String>) -> Self {
         Self {
+            committed: false,
             pulled: false,
             pushed: false,
             reconciled: 0,
@@ -126,6 +127,7 @@ pub struct SyncOpts {
 /// 非 0 退出码 → anyhow error 拼上 stderr。
 fn git(root: &Path, args: &[&str]) -> Result<Output> {
     let out = crate::process::command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .current_dir(vault_dir(root))
         .args(args)
         .output()
@@ -140,6 +142,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Output> {
 /// 同 git() 但不检查退出码 —— 返回 false 时调用方自行判断。
 fn git_ok(root: &Path, args: &[&str]) -> bool {
     crate::process::command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .current_dir(vault_dir(root))
         .args(args)
         .output()
@@ -225,345 +228,411 @@ pub fn is_enabled(root: &Path) -> bool {
 
 // ─── init_repo ────────────────────────────────────────────────────────
 
-/// 在 vault/ 下 git init + 写 .gitattributes/.gitignore + add remote + 写 sync.json。
-/// 若 vault/ 已是 git repo,跳过 init 步骤(幂等)。
-pub fn init_repo(root: &Path, remote: &str, branch: &str) -> Result<()> {
-    ensure_git_available()?;
+fn lock_sync(root: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(private_dir(root))?;
+    exclusive_lock(&private_dir(root).join("sync.lock"))
+}
 
+fn default_enabled() -> SyncConfig {
+    SyncConfig {
+        auto_sync: true,
+        auto_push: true,
+        ..Default::default()
+    }
+}
+
+/// Keep the same repository skeleton as earlier versions so independently
+/// initialized machines can still merge without a .gitignore conflict.
+/// Excluding drafts locally does not edit or overwrite a user's ignore rules.
+fn prepare_repo(root: &Path, branch: &str) -> Result<()> {
     let vault = vault_dir(root);
-    std::fs::create_dir_all(&vault)?;
-
-    // 幂等:已是 git repo 就跳过 git init
+    std::fs::create_dir_all(vault.join("facts"))?;
+    std::fs::create_dir_all(vault.join("pending"))?;
     if !is_git_repo(root) {
         git(root, &["init", "-b", branch])?;
     }
     ensure_git_identity(root);
-
-    // .gitattributes
-    let ga = vault.join(".gitattributes");
-    let attr_content = "facts/*.md merge=union\npending/*.md merge=union\n";
-    let needs_ga = !ga.exists() || std::fs::read_to_string(&ga).unwrap_or_default() != attr_content;
-    if needs_ga {
-        std::fs::write(&ga, attr_content)?;
+    let exclude = vault.join(".git/info/exclude");
+    if let Some(dir) = exclude.parent().filter(|_| vault.join(".git").is_dir()) {
+        std::fs::create_dir_all(dir)?;
+        let content = std::fs::read_to_string(&exclude).unwrap_or_default();
+        if !content.lines().any(|line| line == "/pending/") {
+            use std::io::Write;
+            writeln!(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(exclude)?,
+                "\n/pending/"
+            )?;
+        }
     }
-
-    // .gitignore
-    let gi = vault.join(".gitignore");
-    let gi_content = "# Obsidian 配置是用户私有的,不同步\n.obsidian/\n";
-    let needs_gi = !gi.exists() || std::fs::read_to_string(&gi).unwrap_or_default() != gi_content;
-    if needs_gi {
-        std::fs::write(&gi, gi_content)?;
+    if !git_ok(root, &["rev-parse", "--verify", "HEAD"]) {
+        for (path, data) in [
+            (
+                ".gitattributes",
+                "facts/*.md merge=union\npending/*.md merge=union\n",
+            ),
+            (
+                ".gitignore",
+                "# Obsidian 配置是用户私有的,不同步\n.obsidian/\n",
+            ),
+        ] {
+            if !vault.join(path).exists() {
+                std::fs::write(vault.join(path), data)?;
+            }
+        }
+        git(root, &["add", ".gitattributes", ".gitignore"])?;
+        git(
+            root,
+            &[
+                "commit",
+                "-m",
+                "kode-memory: init vault repo",
+                "--",
+                ".gitattributes",
+                ".gitignore",
+            ],
+        )?;
     }
+    Ok(())
+}
 
-    // 初始 commit(若无)
-    if !git_ok(root, &["rev-parse", "HEAD"]) {
-        // 确保目录存在,避免 git add 因路径不存在而失败
-        let _ = std::fs::create_dir_all(vault.join("facts"));
-        let _ = std::fs::create_dir_all(vault.join("pending"));
-        // 先 stage .gitattributes + .gitignore
-        let _ = git(root, &["add", ".gitattributes", ".gitignore"]);
-        // 也 stage 已有文件(如果有)
-        let _ = git(root, &["add", "facts/", "pending/"]);
-        // commit
-        let _ = git(root, &["commit", "-m", "kode-memory: init vault repo"]);
-    }
-
-    // remote
-    let existing_remote = git(root, &["remote", "get-url", "origin"])
+fn set_remote(root: &Path, remote: &str) -> Result<()> {
+    let existing = git(root, &["remote", "get-url", "origin"])
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .ok();
-    if existing_remote.as_deref() != Some(remote) {
-        // 先删再设,幂等
-        let _ = git(root, &["remote", "remove", "origin"]);
+    if existing.as_deref() != Some(remote) {
+        if existing.is_some() {
+            git(root, &["remote", "remove", "origin"])?;
+        }
         git(root, &["remote", "add", "origin", remote])?;
     }
-
-    // 写配置
-    let cfg = SyncConfig {
-        remote: Some(remote.to_string()),
-        branch: branch.to_string(),
-        auto_sync: true,
-        auto_push: true,
-    };
-    save_config(root, &cfg)?;
-
     Ok(())
 }
 
-/// 自动初始化:git init + .gitattributes/.gitignore + sync.json(auto_sync=true,auto_push=true)。
-/// 与 `init_repo` 的区别:不设 remote。auto_push=true 但 remote=None,实际 push 会跳过。
-/// 一旦用户配了 remote(通过 sync.json 或 git remote add),下次 approve 就会自动 push。
-pub fn auto_init(root: &Path) -> Result<()> {
-    let vault = vault_dir(root);
-    std::fs::create_dir_all(&vault)?;
-
-    if !is_git_repo(root) {
-        git(root, &["init", "-b", DEFAULT_BRANCH])?;
-    }
-    ensure_git_identity(root);
-
-    // .gitattributes
-    let ga = vault.join(".gitattributes");
-    let attr_content = "facts/*.md merge=union\npending/*.md merge=union\n";
-    if !ga.exists() || std::fs::read_to_string(&ga).unwrap_or_default() != attr_content {
-        std::fs::write(&ga, attr_content)?;
-    }
-
-    // .gitignore
-    let gi = vault.join(".gitignore");
-    let gi_content = "# Obsidian 配置是用户私有的,不同步\n.obsidian/\n";
-    if !gi.exists() || std::fs::read_to_string(&gi).unwrap_or_default() != gi_content {
-        std::fs::write(&gi, gi_content)?;
-    }
-
-    // 写默认配置(本地提交;auto_push=true 但 remote=None,实际 push 会跳过)
-    let cfg = SyncConfig {
-        remote: None,
-        branch: DEFAULT_BRANCH.into(),
-        auto_sync: true,
-        auto_push: true,
-    };
-    save_config(root, &cfg)?;
-
-    // 初始 commit(仅框架文件,不 commit 已有的 facts/,让 commit_and_push 后续流程处理)
-    if !git_ok(root, &["rev-parse", "HEAD"]) {
-        let _ = std::fs::create_dir_all(vault.join("facts"));
-        let _ = std::fs::create_dir_all(vault.join("pending"));
-        let _ = git(root, &["add", ".gitattributes", ".gitignore"]);
-        let _ = git(root, &["commit", "-m", "kode-memory: auto-init vault repo"]);
-    }
-
-    Ok(())
-}
-
-// ─── commit_and_push ──────────────────────────────────────────────────
-
-/// git add facts/ pending/ → commit → (auto_push 时 push)。
-/// 无变更返回 Ok(false)。**best-effort**:push 失败已 commit 成功,仅打 warn,不返回 Err。
-///
-/// 如果 vault/ 还不是 git repo,**自动** git init + 写 .gitattributes/.gitignore
-/// + 创建默认 sync.json(auto_sync=true, auto_push=true, remote=None)。
-/// 这样用户无需手动执行 `kode-memory sync --init`,approve 时自动就有本地 git 历史。
-pub fn commit_and_push(root: &Path, message: &str) -> Result<bool> {
-    commit_and_push_internal(root, message, false)
-}
-
-fn commit_and_push_internal(root: &Path, message: &str, force_push: bool) -> Result<bool> {
-    if !is_enabled(root) {
-        // auto_sync=false → 跳过。但如果连 sync.json 都没有(首次使用),
-        // 自动创建默认配置并初始化 git repo。
-        let cfg_path = sync_config_path(root);
-        if !cfg_path.exists() {
-            if ensure_git_available().is_err() {
-                return Ok(false);
-            }
-            auto_init(root)?;
-            // 自动初始化后 auto_sync=true,继续走后面的 commit 流程
-        } else if !force_push {
-            return Ok(false);
-        }
-    }
-    if ensure_git_available().is_err() {
-        return Ok(false);
-    }
-    if !is_git_repo(root) {
-        return Ok(false);
-    }
-    ensure_git_identity(root);
-
-    let cfg = load_config(root)?;
-
-    // 检查有无变更
-    let status = match git(root, &["status", "--porcelain", "facts/", "pending/"]) {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Err(_) => return Ok(false),
-    };
-    if status.is_empty() {
-        return Ok(false);
-    }
-
-    // add + commit:确保目录存在,避免 pending/ 不存在时 git add 整体失败
-    let _ = std::fs::create_dir_all(vault_dir(root).join("facts"));
-    let _ = std::fs::create_dir_all(vault_dir(root).join("pending"));
-    let _ = git(root, &["add", "facts/", "pending/"]);
-    if git(root, &["commit", "-m", message]).is_err() {
-        // 可能没有变更(所有文件已 tracked 且没改)
-        return Ok(false);
-    }
-
-    // push(best-effort):先 pull 避免 non-fast-forward
-    if (force_push || cfg.auto_push) && cfg.remote.is_some() {
-        // pull_union 失败不阻塞 push(可能 remote 还没内容,或者网络不通)
-        let _ = pull_union(root);
-        match push_origin(root, &cfg.branch) {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!(
-                    "[kode-memory] git push 失败(网络或 remote 问题,已本地 commit):{}",
-                    e
-                );
-            }
-        }
-    }
-
-    Ok(true)
-}
-
-// ─── pull_union ───────────────────────────────────────────────────────
-
-/// git fetch → merge -X union。返回是否有更新(HEAD 变了)。
-pub fn pull_union(root: &Path) -> Result<bool> {
-    if !is_git_repo(root) {
-        return Ok(false);
-    }
-    if ensure_git_available().is_err() {
-        return Ok(false);
-    }
-    ensure_git_identity(root);
-
-    let cfg = load_config(root)?;
-    if cfg.remote.is_none() {
-        return Ok(false);
-    }
-
-    let before = match git(root, &["rev-parse", "HEAD"]) {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Err(_) => return Ok(false),
-    };
-
-    // fetch
-    if git(root, &["fetch", "origin"]).is_err() {
-        return Ok(false);
-    }
-
-    // merge:union 合并由 .gitattributes 的 `facts/*.md merge=union` 驱动(逐文件并集),
-    // **不是** `-X union` —— `-X` 只接受 ours/theirs/patience 等,`union` 不是合法 strategy
-    // option(旧实现传 `-X union` 在 git ≥ 某版本直接 `fatal: unknown strategy option`,
-    // 导致 merge 静默失败、pull_union 永远返回 false)。
-    // --no-edit:union merge 产生 merge commit 时不弹 editor。
-    // --allow-unrelated-histories:处理独立 init 的 repo 首次拉取。
-    let _ = git(
+pub fn init_repo(root: &Path, remote: &str, branch: &str) -> Result<()> {
+    let _lock = lock_sync(root)?;
+    ensure_git_available()?;
+    prepare_repo(root, branch)?;
+    set_remote(root, remote)?;
+    save_config(
         root,
-        &[
-            "merge",
-            "--no-edit",
-            "--allow-unrelated-histories",
-            &format!("origin/{}", cfg.branch),
-        ],
-    );
-
-    let after = match git(root, &["rev-parse", "HEAD"]) {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Err(_) => return Ok(false),
-    };
-
-    Ok(before != after)
+        &SyncConfig {
+            remote: Some(remote.into()),
+            branch: branch.into(),
+            ..default_enabled()
+        },
+    )
 }
 
-// ─── sync ─────────────────────────────────────────────────────────────
+pub fn auto_init(root: &Path) -> Result<()> {
+    let _lock = lock_sync(root)?;
+    prepare_repo(root, DEFAULT_BRANCH)?;
+    save_config(root, &default_enabled())
+}
 
-/// 顶层编排:ensure_git → pull_union → 若有更新 reconcile → 返回 SyncReport。
-/// 这是唯一依赖 MemoryStore 的公共函数。
+/// Save options under the same lock as the sync worker. Clearing the remote
+/// also clears Git's origin, otherwise load_config would rediscover it.
+pub fn configure(
+    root: &Path,
+    remote: Option<&str>,
+    auto_push: Option<bool>,
+    auto_sync: Option<bool>,
+    sync_pending: Option<bool>,
+) -> Result<()> {
+    let _lock = lock_sync(root)?;
+    let mut cfg = load_config(root)?;
+    if let Some(remote) = remote.map(str::trim) {
+        if remote.is_empty() {
+            if is_git_repo(root) && git_ok(root, &["remote", "get-url", "origin"]) {
+                git(root, &["remote", "remove", "origin"])?;
+            }
+            cfg.remote = None;
+        } else if cfg.remote.as_deref() != Some(remote) || !is_git_repo(root) {
+            prepare_repo(root, &cfg.branch)?;
+            set_remote(root, remote)?;
+            cfg.remote = Some(remote.to_owned());
+        }
+    }
+    cfg.auto_push = auto_push.unwrap_or(cfg.auto_push);
+    cfg.auto_sync = auto_sync.unwrap_or(cfg.auto_sync);
+    cfg.sync_pending = sync_pending.unwrap_or(cfg.sync_pending);
+    save_config(root, &cfg)
+}
+
+// ─── Sync orchestration ─────────────────────────────────────────────
+
+/// The compatibility API returns whether a local commit was made. Network
+/// errors are propagated for diagnostics. Callers have already saved the verdict.
+pub fn commit_and_push(root: &Path, message: &str) -> Result<bool> {
+    let report = sync_inner(
+        None,
+        root,
+        &SyncOpts {
+            do_pull: false,
+            do_push: true,
+            message: Some(message.to_owned()),
+        },
+        false,
+        None,
+    )?;
+    Ok(report.committed)
+}
+
 pub fn sync(store: &mut crate::MemoryStore, root: &Path, opts: &SyncOpts) -> Result<SyncReport> {
-    sync_inner(store, root, opts, false, None)
+    sync_inner(Some(store), root, opts, false, None)
 }
 
-/// 手动 sync:忽略 auto_sync 开关;首次无 sync.json 时会自动 init。
 pub fn sync_once(
     store: &mut crate::MemoryStore,
     root: &Path,
     opts: &SyncOpts,
     remote_override: Option<&str>,
 ) -> Result<SyncReport> {
-    sync_inner(store, root, opts, true, remote_override)
+    sync_inner(Some(store), root, opts, true, remote_override)
+}
+
+/// For async hosts: run on a blocking worker. No GUI mutex is needed, and a
+/// temporary SQLite handle is opened only when merging upstream changes.
+pub fn sync_background(
+    root: &Path,
+    opts: &SyncOpts,
+    manual: bool,
+    remote: Option<&str>,
+) -> Result<SyncReport> {
+    sync_inner(None, root, opts, manual, remote)
+}
+
+fn check_merge_state(root: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !git_ok(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+            && git(root, &["ls-files", "-u"])?.stdout.is_empty(),
+        "unresolved memory merge in {}. Resolve it before syncing again",
+        vault_dir(root).display()
+    );
+    Ok(())
+}
+
+fn commit_local(root: &Path, cfg: &SyncConfig, message: &str) -> Result<bool> {
+    let _lock = exclusive_lock(&private_dir(root).join("vault.lock"))?;
+    check_merge_state(root)?;
+    std::fs::create_dir_all(vault_dir(root).join("facts"))?;
+    if !git(root, &["status", "--porcelain", "--", "facts"])?
+        .stdout
+        .is_empty()
+    {
+        git(root, &["add", "-A", "--", "facts"])?;
+    }
+    if cfg.sync_pending {
+        std::fs::create_dir_all(vault_dir(root).join("pending"))?;
+        git(root, &["add", "-f", "-A", "--", "pending"])?;
+    } else {
+        // Upgraded vaults may already track proposals. Stop tracking them
+        // without deleting local drafts. Never stage their latest contents.
+        git(
+            root,
+            &["rm", "--cached", "-r", "--ignore-unmatch", "--", "pending"],
+        )?;
+    }
+    let staged = git(
+        root,
+        &["diff", "--cached", "--name-only", "-z", "--no-renames"],
+    )?;
+    if staged.stdout.is_empty() {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        staged.stdout.split(|b| *b == 0).all(|path| path.is_empty()
+            || path.starts_with(b"facts/")
+            || path.starts_with(b"pending/")),
+        "memory sync stopped because unrelated files are staged in the vault"
+    );
+    git(root, &["commit", "-m", message])?;
+    Ok(true)
+}
+
+fn check_pending_history(root: &Path, upstream: Option<&str>) -> Result<()> {
+    // A deletion commit does not make a previous *unpublished* draft safe to
+    // push. Reject that history, including commits on a merged side branch.
+    let range = upstream
+        .map(|reference| format!("{reference}..HEAD"))
+        .unwrap_or_else(|| "HEAD".to_owned());
+    let changes = git(
+        root,
+        &[
+            "log",
+            "--full-history",
+            "-m",
+            "--no-renames",
+            "--diff-filter=ACMT",
+            "-1",
+            "--format=%H",
+            &range,
+            "--",
+            "pending/",
+        ],
+    )?;
+    anyhow::ensure!(changes.stdout.is_empty(),
+        "unpublished Git history contains pending memory proposals. Push stopped. Review the local history or explicitly enable pending sync");
+    Ok(())
+}
+
+/// Local status for the desktop panel. Never persist Git stderr: it may
+/// contain repository URLs, credentials, filenames or external hook output.
+pub fn last_error(root: &Path) -> Option<String> {
+    std::fs::read_to_string(private_dir(root).join("sync-error")).ok()
 }
 
 fn sync_inner(
-    store: &mut crate::MemoryStore,
+    store: Option<&mut crate::MemoryStore>,
     root: &Path,
     opts: &SyncOpts,
     force: bool,
     remote_override: Option<&str>,
 ) -> Result<SyncReport> {
-    let cfg_path = sync_config_path(root);
-    let mut initialized = false;
-    let remote_override = remote_override.map(str::trim).filter(|s| !s.is_empty());
-    let existing_cfg = if cfg_path.exists() {
-        Some(load_config(root)?)
-    } else {
-        None
-    };
-
-    if let Err(e) = ensure_git_available() {
-        return Ok(SyncReport::skipped(format!("git unavailable: {}", e)));
-    }
-
-    if let Some(remote) = remote_override {
-        let current_remote = existing_cfg.as_ref().and_then(|cfg| cfg.remote.as_deref());
-        let need_init = !cfg_path.exists() || !is_git_repo(root) || current_remote != Some(remote);
-        if need_init {
-            let branch = existing_cfg
-                .as_ref()
-                .map(|cfg| cfg.branch.clone())
-                .unwrap_or_else(|| DEFAULT_BRANCH.into());
-            let preserve_flags = existing_cfg
-                .as_ref()
-                .map(|cfg| (cfg.auto_sync, cfg.auto_push));
-            init_repo(root, remote, &branch)?;
-            if let Some((auto_sync, auto_push)) = preserve_flags {
-                let mut cfg = load_config(root)?;
-                cfg.auto_sync = auto_sync;
-                cfg.auto_push = auto_push;
-                save_config(root, &cfg)?;
-            }
-            initialized = true;
+    let _sync = lock_sync(root)?;
+    let result = run_sync(store, root, opts, force, remote_override);
+    let status = private_dir(root).join("sync-error");
+    match &result {
+        Err(error) => {
+            let reason = error.to_string();
+            let code = if reason.contains("unpublished Git history") {
+                "pending_history"
+            } else if reason.starts_with("git fetch ") {
+                "fetch"
+            } else if reason.starts_with("git push ") {
+                "push"
+            } else if reason.contains("merge") {
+                "merge"
+            } else {
+                "sync"
+            };
+            let _ = atomic_write(&status.with_extension("tmp"), &status, code);
         }
-    } else if !cfg_path.exists() {
-        auto_init(root)?;
-        initialized = true;
-    } else if !force && !is_enabled(root) {
+        Ok(report) if report.skipped_reason.is_none() && opts.do_push => {
+            let _ = std::fs::remove_file(status);
+        }
+        _ => {}
+    }
+    result
+}
+
+fn run_sync(
+    store: Option<&mut crate::MemoryStore>,
+    root: &Path,
+    opts: &SyncOpts,
+    force: bool,
+    remote_override: Option<&str>,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    let remote = remote_override.map(str::trim).filter(|s| !s.is_empty());
+    if let Err(e) = ensure_git_available() {
+        return Ok(SyncReport::skipped(format!("git unavailable: {e}")));
+    }
+    let configured = has_sync_config(root);
+    let mut cfg = if configured {
+        load_config(root)?
+    } else {
+        default_enabled()
+    };
+    if !force && !cfg.auto_sync {
         return Ok(SyncReport::skipped("auto_sync disabled"));
     }
-
-    if !is_git_repo(root) {
-        return Ok(SyncReport::skipped(
-            "not a git repo (run kode-memory sync --init --remote <url>)",
-        ));
-    }
-
-    let mut pulled = false;
-    let mut reconciled = 0usize;
-
-    if opts.do_pull {
-        pulled = pull_union(root)?;
-        if pulled {
-            reconciled = store.reconcile()?;
+    let remote_change = remote.is_some() && remote != cfg.remote.as_deref();
+    if !configured || !is_git_repo(root) || remote_change {
+        prepare_repo(root, &cfg.branch)?;
+        if let Some(remote) = remote.or(cfg.remote.as_deref()) {
+            set_remote(root, remote)?;
+            cfg.remote = Some(remote.to_owned());
         }
+        save_config(root, &cfg)?;
+        cfg = load_config(root)?;
+        report.initialized = true;
+    } else {
+        ensure_git_identity(root);
     }
-
-    let mut pushed = false;
+    check_merge_state(root)?;
+    let message = opts.message.as_deref().unwrap_or("kode-memory: auto sync");
     if opts.do_push {
-        let msg = opts
-            .message
-            .clone()
-            .unwrap_or_else(|| "kode-memory: auto sync".into());
-        pushed = commit_and_push_internal(root, &msg, force)?;
-        if !pushed && initialized {
-            if let Ok(cfg) = load_config(root) {
-                if cfg.remote.is_some() && push_origin(root, &cfg.branch).is_ok() {
-                    pushed = true;
-                }
-            }
-        }
+        report.committed = commit_local(root, &cfg, message)?;
+    }
+    let should_push = opts.do_push && (cfg.auto_push || force);
+    if cfg.remote.is_none() || (!opts.do_pull && !should_push) {
+        return Ok(report);
     }
 
-    Ok(SyncReport {
-        pulled,
-        pushed,
-        reconciled,
-        initialized,
-        skipped_reason: None,
-    })
+    // Fetch/push may block on slow networks. Only serialize the git worker,
+    // never the store or a proposal writer. Retry even with a clean worktree.
+    let local_branch = git(root, &["symbolic-ref", "--short", "HEAD"])?;
+    anyhow::ensure!(
+        String::from_utf8_lossy(&local_branch.stdout).trim() == cfg.branch,
+        "vault branch does not match configured memory branch {}",
+        cfg.branch
+    );
+    git(root, &["fetch", "--prune", "origin"])?;
+    let reference = format!("refs/remotes/origin/{}", cfg.branch);
+    let upstream = git_ok(root, &["show-ref", "--quiet", "--verify", &reference])
+        .then_some(reference.as_str());
+    let marker = private_dir(root).join("sync-needs-reconcile");
+    let needs_merge =
+        upstream.is_some_and(|rev| !git_ok(root, &["merge-base", "--is-ancestor", rev, "HEAD"]));
+    if needs_merge || marker.exists() {
+        let mut own;
+        let store = match store {
+            Some(store) => store,
+            None => {
+                own = crate::MemoryStore::open(root)?;
+                &mut own
+            }
+        };
+        let _vault = store.lock_vault()?;
+        if needs_merge {
+            std::fs::write(&marker, b"")?;
+            git(
+                root,
+                &[
+                    "merge",
+                    "--no-edit",
+                    "--allow-unrelated-histories",
+                    "--no-overwrite-ignore",
+                    &reference,
+                ],
+            )?;
+            report.pulled = true;
+        }
+        report.reconciled = store.reconcile_locked()?;
+        std::fs::remove_file(marker)?;
+    }
+    if should_push {
+        // An upstream created by a previous version may still track pending/.
+        if report.pulled && !cfg.sync_pending {
+            report.committed |= commit_local(root, &cfg, message)?;
+        }
+        if upstream.is_none() || !git_ok(root, &["merge-base", "--is-ancestor", "HEAD", &reference])
+        {
+            if !cfg.sync_pending {
+                check_pending_history(root, upstream)?;
+            }
+            push_origin(root, &cfg.branch)?;
+            report.pushed = true;
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+fn pull_union(root: &Path) -> Result<bool> {
+    Ok(sync_background(
+        root,
+        &SyncOpts {
+            do_pull: true,
+            ..Default::default()
+        },
+        false,
+        None,
+    )?
+    .pulled)
 }
 
 // ─── tests ────────────────────────────────────────────────────────────
@@ -594,6 +663,182 @@ mod tests {
             .unwrap_or(false)
     }
 
+    fn bare_remote() -> TempDir {
+        let bare = TempDir::new().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--bare", "-b", DEFAULT_BRANCH])
+            .current_dir(bare.path())
+            .output()
+            .unwrap()
+            .status
+            .success());
+        bare
+    }
+
+    fn automatic_sync(root: &Path) -> Result<SyncReport> {
+        sync_background(
+            root,
+            &SyncOpts {
+                do_pull: true,
+                do_push: true,
+                message: None,
+            },
+            false,
+            None,
+        )
+    }
+
+    #[test]
+    fn clean_worktree_retries_failed_push_and_reports_real_outcome() {
+        if !has_git() {
+            return;
+        }
+        let tmp = init_test_root();
+        let bare = bare_remote();
+        let root = tmp.path();
+        init_repo(root, bare.path().to_str().unwrap(), DEFAULT_BRANCH).unwrap();
+        let mut store = MemoryStore::open(root).unwrap();
+        let _id = store
+            .write_for_test(
+                "agent",
+                None,
+                crate::Scope::Shared,
+                "offline draft",
+                vec![],
+                None,
+            )
+            .unwrap();
+        let missing = tmp.path().join("missing.git");
+        git(
+            root,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                missing.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        assert!(automatic_sync(root).is_err());
+        assert_eq!(last_error(root).as_deref(), Some("push"));
+        assert!(git(root, &["status", "--porcelain"])
+            .unwrap()
+            .stdout
+            .is_empty());
+        git(
+            root,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                bare.path().to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        let retry = automatic_sync(root).unwrap();
+        assert!(!retry.committed);
+        assert!(retry.pushed);
+        assert!(last_error(root).is_none());
+        assert!(!automatic_sync(root).unwrap().pushed);
+        assert_eq!(
+            git(root, &["rev-parse", "HEAD"]).unwrap().stdout,
+            git(root, &["rev-parse", "origin/main"]).unwrap().stdout
+        );
+    }
+
+    #[test]
+    fn approval_pull_reconciles_even_when_no_store_is_passed() {
+        if !has_git() {
+            return;
+        }
+        let bare = bare_remote();
+        let a = init_test_root();
+        let b = init_test_root();
+        for root in [a.path(), b.path()] {
+            init_repo(root, bare.path().to_str().unwrap(), DEFAULT_BRANCH).unwrap();
+        }
+        let mut writer = MemoryStore::open(a.path()).unwrap();
+        let mut reader = MemoryStore::open(b.path()).unwrap();
+        let id = writer
+            .write_for_test("a", None, crate::Scope::Shared, "fromalice", vec![], None)
+            .unwrap();
+        commit_and_push(a.path(), "new").unwrap();
+        reader
+            .write_for_test("b", None, crate::Scope::Shared, "frombob", vec![], None)
+            .unwrap();
+        commit_and_push(b.path(), "approve").unwrap();
+        assert_eq!(
+            reader.search("fromalice", None, 5, false).unwrap()[0].id,
+            id
+        );
+        writer.deprecate(&id, "updated").unwrap();
+        commit_and_push(a.path(), "deprecate").unwrap();
+        commit_and_push(b.path(), "retry").unwrap();
+        assert!(reader
+            .search("fromalice", None, 5, false)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn pending_is_opt_in_and_opt_out_preserves_local_files() {
+        if !has_git() {
+            return;
+        }
+        let bare = bare_remote();
+        let tmp = init_test_root();
+        let root = tmp.path();
+        let draft = vault_dir(root).join("pending/draft.md");
+        std::fs::create_dir_all(draft.parent().unwrap()).unwrap();
+        std::fs::write(&draft, "private draft").unwrap();
+        init_repo(root, bare.path().to_str().unwrap(), DEFAULT_BRANCH).unwrap();
+        automatic_sync(root).unwrap();
+        assert!(!git_ok(
+            root,
+            &["cat-file", "-e", "origin/main:pending/draft.md"]
+        ));
+        configure(root, None, None, None, Some(true)).unwrap();
+        automatic_sync(root).unwrap();
+        assert!(git_ok(
+            root,
+            &["cat-file", "-e", "origin/main:pending/draft.md"]
+        ));
+        std::fs::write(&draft, "edited locally").unwrap();
+        configure(root, None, None, None, Some(false)).unwrap();
+        automatic_sync(root).unwrap();
+        assert!(!git_ok(
+            root,
+            &["cat-file", "-e", "origin/main:pending/draft.md"]
+        ));
+        assert_eq!(std::fs::read_to_string(&draft).unwrap(), "edited locally");
+        configure(root, Some(""), None, None, None).unwrap();
+        assert!(load_config(root).unwrap().remote.is_none());
+        assert!(!git_ok(root, &["remote", "get-url", "origin"]));
+    }
+
+    #[test]
+    fn legacy_unpublished_drafts_do_not_leak_in_commit_history() {
+        if !has_git() {
+            return;
+        }
+        let bare = bare_remote();
+        let tmp = init_test_root();
+        let root = tmp.path();
+        init_repo(root, bare.path().to_str().unwrap(), DEFAULT_BRANCH).unwrap();
+        let draft = vault_dir(root).join("pending/draft.md");
+        std::fs::write(&draft, "old, unpublished").unwrap();
+        git(root, &["add", "-f", "pending"]).unwrap();
+        git(root, &["commit", "-m", "legacy draft"]).unwrap();
+        assert!(automatic_sync(root)
+            .unwrap_err()
+            .to_string()
+            .contains("unpublished Git history"));
+        assert!(!git_ok(root, &["rev-parse", "--verify", "origin/main"]));
+        assert_eq!(std::fs::read_to_string(draft).unwrap(), "old, unpublished");
+    }
+
     // ── SyncConfig ──
 
     #[test]
@@ -604,6 +849,7 @@ mod tests {
             branch: "dev".into(),
             auto_sync: true,
             auto_push: false,
+            sync_pending: false,
         };
         save_config(tmp.path(), &cfg).unwrap();
         let loaded = load_config(tmp.path()).unwrap();
@@ -634,6 +880,7 @@ mod tests {
             branch: DEFAULT_BRANCH.into(),
             auto_sync: true,
             auto_push: true,
+            sync_pending: false,
         };
         save_config(tmp.path(), &cfg).unwrap();
         // .kode/sync.json 不应在 vault/ 下(不会被 git 追踪)
@@ -724,12 +971,7 @@ mod tests {
             return;
         }
         let tmp = init_test_root();
-        init_repo(
-            tmp.path(),
-            "git@example.com:test/memory.git",
-            DEFAULT_BRANCH,
-        )
-        .unwrap();
+        auto_init(tmp.path()).unwrap();
         // 没有新文件 → 不应 commit
         let pushed = commit_and_push(tmp.path(), "test commit").unwrap();
         assert!(!pushed);
@@ -764,6 +1006,7 @@ mod tests {
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: true,
                 auto_push: false,
+                sync_pending: false,
             },
         )
         .unwrap();
@@ -797,6 +1040,7 @@ mod tests {
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: false,
                 auto_push: true,
+                sync_pending: false,
             },
         )
         .unwrap();
@@ -831,6 +1075,7 @@ mod tests {
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: true,
                 auto_push: true,
+                sync_pending: false,
             },
         )
         .unwrap();
@@ -898,7 +1143,7 @@ mod tests {
         assert!(pulled, "A should have pulled B's commit");
 
         // reconcile 后索引含两条(MemoryStore::open 已自动 reconcile)
-        let mut store = MemoryStore::open(tmp_a.path()).unwrap();
+        let store = MemoryStore::open(tmp_a.path()).unwrap();
         let count = store.count().unwrap();
         assert!(count >= 2, "should have both facts indexed, got {}", count);
     }
@@ -974,6 +1219,7 @@ mod tests {
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: false,
                 auto_push: true,
+                sync_pending: false,
             },
         )
         .unwrap();
@@ -986,6 +1232,7 @@ mod tests {
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: true,
                 auto_push: false,
+                sync_pending: false,
             },
         )
         .unwrap();
@@ -1002,6 +1249,7 @@ mod tests {
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: false,
                 auto_push: true,
+                sync_pending: false,
             },
         )
         .unwrap();
@@ -1029,19 +1277,24 @@ mod tests {
             return;
         }
         let tmp = init_test_root();
-        init_repo(
-            tmp.path(),
-            "git@example.com:test/memory.git",
-            DEFAULT_BRANCH,
-        )
-        .unwrap();
+        let bare = TempDir::new().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--bare", "-b", DEFAULT_BRANCH])
+            .current_dir(bare.path())
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let remote = bare.path().to_str().unwrap();
+        init_repo(tmp.path(), remote, DEFAULT_BRANCH).unwrap();
         save_config(
             tmp.path(),
             &SyncConfig {
-                remote: Some("git@example.com:test/memory.git".into()),
+                remote: Some(remote.into()),
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: false,
                 auto_push: true,
+                sync_pending: false,
             },
         )
         .unwrap();
@@ -1175,6 +1428,7 @@ mod tests {
                 branch: DEFAULT_BRANCH.into(),
                 auto_sync: false,
                 auto_push: false,
+                sync_pending: false,
             },
         )
         .unwrap();

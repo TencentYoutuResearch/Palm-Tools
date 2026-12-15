@@ -142,7 +142,7 @@ enum Cmd {
     },
     /// 总览
     Dashboard,
-    /// git 同步:vault/(facts/+pending/)的跨机同步
+    /// Git 同步已审核记忆。待审稿需显式开启。
     Sync {
         /// 初始化:git init + 写 .gitattributes/.gitignore + add remote + 写 sync.json
         #[arg(long)]
@@ -156,6 +156,9 @@ enum Cmd {
         /// 本次只 pull 不 push
         #[arg(long)]
         no_push: bool,
+        /// 是否同步待审提议和审核理由到 Git 历史。默认 false。单独指定只保存设置。
+        #[arg(long, value_name = "true|false")]
+        sync_pending: Option<bool>,
         /// 启用 auto_sync
         #[arg(long, conflicts_with = "disable")]
         enable: bool,
@@ -263,7 +266,8 @@ fn main() -> Result<()> {
             no_push,
             enable,
             disable,
-        } => cmd_sync(&root, init, remote, branch, no_push, enable, disable),
+            sync_pending,
+        } => cmd_sync(&root, init, remote, branch, no_push, enable, disable, sync_pending),
         Cmd::CodexHook => kode_memory::codex_hook::run(),
         Cmd::RepairHooks { paths } => {
             let paths = if paths.is_empty() {
@@ -433,9 +437,15 @@ fn cmd_propose(
         Err(e) => return Err(anyhow::anyhow!("{}", e)),
     };
 
-    let r = store.propose(
+    let r = match store.propose(
         author, session, scope, body, tags, supersedes, confidence, rationale, force, kind, None,
-    )?;
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            budget.add(author, COST_PROPOSE)?;
+            return Err(error);
+        }
+    };
     match r {
         ProposeResult::Accepted { id } => {
             println!(
@@ -458,6 +468,10 @@ fn cmd_propose(
                 info.similarity,
                 info.existing_id
             );
+            if info.pending {
+                println!("  已在待审队列，未重复扣费");
+                return Ok(());
+            }
             println!("  老 fact 摘要:{}", info.snippet);
             if info.candidates.len() > 1 {
                 println!("  其他相似候选:");
@@ -625,7 +639,7 @@ fn cmd_review(
             if git_sync::is_enabled(root) {
                 let msg = format!("kode-memory: approve {}", id);
                 match git_sync::commit_and_push(root, &msg) {
-                    Ok(true) if !json => println!("{}  ✓ git synced{}", c_dim(), c_reset()),
+                    Ok(true) if !json => println!("{}  ✓ git committed locally{}", c_dim(), c_reset()),
                     Ok(true) => {} // json 模式不打印
                     Ok(false) => {}
                     Err(e) => eprintln!("{}  ⚠ git sync failed: {}{}", c_yellow(), e, c_reset()),
@@ -928,12 +942,12 @@ fn cmd_sync(
     no_push: bool,
     enable: bool,
     disable: bool,
+    sync_pending: Option<bool>,
 ) -> Result<()> {
-    if enable || disable {
-        let mut cfg = git_sync::load_config(root)?;
-        cfg.auto_sync = enable;
-        git_sync::save_config(root, &cfg)?;
-        println!("{}auto_sync = {}{}", c_green(), cfg.auto_sync, c_reset());
+    if !init && (enable || disable || sync_pending.is_some()) {
+        git_sync::configure(root, None, None, (enable || disable).then_some(enable), sync_pending)?;
+        let cfg = git_sync::load_config(root)?;
+        println!("auto_sync = {}, sync_pending = {}", cfg.auto_sync, cfg.sync_pending);
         return Ok(());
     }
 
@@ -941,6 +955,9 @@ fn cmd_sync(
         let remote = remote.context("--init 需要 --remote <url>")?;
         let branch = branch.unwrap_or_else(|| "main".into());
         git_sync::init_repo(root, &remote, &branch)?;
+        if sync_pending.is_some() || disable {
+            git_sync::configure(root, None, None, Some(!disable), sync_pending)?;
+        }
         println!(
             "{}✓ git repo initialized{}:{} branch={} remote={}",
             c_green(),
@@ -949,7 +966,7 @@ fn cmd_sync(
             branch,
             remote,
         );
-        println!("  auto_sync = true, auto_push = true");
+        println!("  auto_sync = {}, auto_push = true, sync_pending = {}", !disable, sync_pending.unwrap_or(false));
         return Ok(());
     }
 
@@ -972,6 +989,7 @@ fn cmd_sync(
     }
 
     println!("{}sync report{}", c_bold(), c_reset());
+    println!("  committed : {}", report.committed);
     println!(
         "  initialized : {}",
         if report.initialized {

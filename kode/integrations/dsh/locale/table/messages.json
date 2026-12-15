@@ -5913,14 +5913,14 @@
       "pt": "Data do registro",
       "ru": "Дата записи"
     },
-    "记忆库还是空的": {
-      "en": "Memory store is still empty",
-      "de": "Der Erinnerungsspeicher ist noch leer",
-      "es": "El almacén de memoria sigue vacío",
-      "fr": "La base de mémoires est encore vide",
-      "ja": "メモリはまだ空です",
-      "pt": "O banco de memórias ainda está vazio",
-      "ru": "Хранилище памяти пока пусто"
+    "暂无可显示的记忆": {
+      "en": "No memories to display",
+      "de": "Keine Erinnerungen zum Anzeigen",
+      "es": "No hay memorias para mostrar",
+      "fr": "Aucune mémoire à afficher",
+      "ja": "表示できるメモリはありません",
+      "pt": "Não há memórias para exibir",
+      "ru": "Нет записей памяти для отображения"
     },
     "记忆上下文": {
       "en": "Memory context",
@@ -7488,14 +7488,14 @@
       "pt": "Aprovar e iniciar",
       "ru": "Одобрить и начать"
     },
-    "批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。": {
-      "en": "After you approve a pending proposal, the memory appears here and can be searched by all Agents.",
-      "de": "Nach der Genehmigung eines ausstehenden Vorschlags erscheint die Erinnerung hier und kann von allen Agents durchsucht werden.",
-      "es": "Cuando apruebes una propuesta pendiente, la memoria aparecerá aquí y todos los Agent podrán buscarla.",
-      "fr": "Après approbation d’une proposition en attente, la mémoire apparaît ici et peut être recherchée par tous les Agents.",
-      "ja": "保留中の提案を承認すると、メモリがここに表示され、すべての Agent から検索できるようになります。",
-      "pt": "Depois de aprovar uma proposta pendente, a memória aparece aqui e pode ser buscada por todos os Agents.",
-      "ru": "После одобрения ожидающего предложения запись памяти появится здесь, и её смогут искать все Agent."
+    "提议获批后，记忆会显示在这里。Agent 只能搜索当前会话有权访问的记忆。": {
+      "en": "Approved memories appear here. Agents can only search memories that the current session can access.",
+      "de": "Genehmigte Erinnerungen erscheinen hier. Agents können nur Erinnerungen durchsuchen, auf die die aktuelle Sitzung Zugriff hat.",
+      "es": "Las memorias aprobadas aparecen aquí. Los agentes solo pueden buscar en las memorias a las que tiene acceso la sesión actual.",
+      "fr": "Les mémoires approuvées apparaissent ici. Les agents peuvent uniquement rechercher les mémoires accessibles à la session en cours.",
+      "ja": "承認されたメモリはここに表示されます。Agent が検索できるのは、現在のセッションでアクセスが許可されたメモリのみです。",
+      "pt": "As memórias aprovadas aparecem aqui. Os agentes só podem pesquisar nas memórias às quais a sessão atual tem acesso.",
+      "ru": "Одобренные записи памяти появятся здесь. Агенты могут искать только среди записей, доступных в текущем сеансе."
     },
     "批准计划": {
       "en": "Approve plan",
@@ -10799,6 +10799,42 @@
       "ja": "Web ページにアクセスしました",
       "pt": "Páginas da web visitadas",
       "ru": "Посетил веб-страницы"
+    },
+    "依据": {
+      "en": "Evidence"
+    },
+    "适用路径": {
+      "en": "Applies to"
+    },
+    "共同提议": {
+      "en": "Also proposed by"
+    },
+    "有效期 {n} 天": {
+      "en": "Valid for {n} days"
+    },
+    "已确认记忆仍有效": {
+      "en": "Memory verified"
+    },
+    "拟替换为": {
+      "en": "Proposed replacement"
+    },
+    "已到期，复核前暂停使用": {
+      "en": "Expired. Hidden from agents until verified."
+    },
+    "待复核": {
+      "en": "Review due"
+    },
+    "已采用 {used} 次 · 存疑 {flagged} 次": {
+      "en": "Used {used} times · Flagged {flagged} times"
+    },
+    "最近复核": {
+      "en": "Last verified"
+    },
+    "最近采用": {
+      "en": "Last used"
+    },
+    "确认仍有效": {
+      "en": "Confirm still valid"
     },
     "已废弃该条记忆": {
       "en": "Memory deprecated",

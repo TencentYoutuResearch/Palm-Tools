@@ -8,6 +8,18 @@
     return '共享记忆'
   }
 
+  function MemorySources({ item }) {
+    const fields = [
+      [kodeT('依据'), item.evidence],
+      [kodeT('适用路径'), item.applies_to],
+      [kodeT('共同提议'), item.contributors],
+    ]
+    return h(React.Fragment, null,
+      ...fields.filter(([, values]) => Array.isArray(values) && values.length).map(([label, values]) =>
+        h('div', { key: label, className: 'kode-memory-meta' }, label, ' · ', values.join(' · '))),
+      item.ttl_days ? h('div', { className: 'kode-memory-meta' }, kodeT('有效期 {n} 天', { n: item.ttl_days })) : null)
+  }
+
   function MemorySubject({ subject, scope, host, badge = false }) {
     const label = memorySubjectLabel(subject, scope)
     return h('span', { className: badge ? 'kode-agent-tag kode-memory-scope' : 'kode-memory-energy-author', title: label },
@@ -247,6 +259,19 @@
         setBusy(false)
       }
     }
+    const verifyFact = async id => {
+      setBusy(true); setActionError(''); setNotice('')
+      try {
+        await memoryCall('', { action: 'verify', id }, host)
+        if (hostRef.current !== host) return
+        setNotice(kodeT('已确认记忆仍有效'))
+        await loadFacts(factsQuery, factsScope, host)
+      } catch (error) {
+        setActionError(error.message)
+      } finally {
+        setBusy(false)
+      }
+    }
     const deprecateFact = async (id, reason) => {
       setBusy(true); setActionError(''); setNotice('')
       try {
@@ -358,6 +383,9 @@
 
               item.supersedes && h('p', { className: 'kode-config-note kode-memory-supersedes' }, kodeT('将替代旧记忆：{name}', { name: item.supersedes })),
 
+              item.superseded_body && h('pre', { className: 'kode-memory-body' }, item.superseded_body),
+              item.superseded_body && h('strong', null, kodeT('拟替换为')),
+              h(MemorySources, { item }),
               !isEditing && h(React.Fragment, null,
                 h('pre', { className: 'kode-memory-body' }, item.body),
                 item.rationale && h('p', { className: 'kode-memory-rationale' }, h('strong', null, '理由：'), item.rationale),
@@ -445,8 +473,8 @@
         h(Failure, { text: factsError }),
         !factsData && !factsError && h(MemoryCardsPlaceholder, { label: '正在读取已入库记忆', actions: ['废弃'], metaWidth: '15em', count: data && !factsQuery && !factsScope ? stats.facts : undefined }),
         factsData && !factsLoading && !(factsData.facts?.length) && h('div', { className: 'kode-agent-row kode-memory-empty' },
-          h('strong', null, factsQuery.trim() || factsScope ? '没有匹配的记忆' : '记忆库还是空的'),
-          !factsQuery.trim() && !factsScope && h('p', { className: 'kode-config-note' }, '批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。')),
+          h('strong', null, factsQuery.trim() || factsScope ? '没有匹配的记忆' : '暂无可显示的记忆'),
+          !factsQuery.trim() && !factsScope && h('p', { className: 'kode-config-note' }, '提议获批后，记忆会显示在这里。Agent 只能搜索当前会话有权访问的记忆。')),
 
         factsData && h('ul', { className: 'kode-agent-rows' },
           ...memorySections(factsData.facts ?? [], fact => {
@@ -461,10 +489,17 @@
                     ? kodeT('{author} · 命中 {n} 次', { author: memorySubjectLabel(fact.subject, fact.author), n: fact.recall_count })
                     : memorySubjectLabel(fact.subject, fact.author),
                   fact.created ? ` · ${formatMemoryTime(fact.created)}` : '')),
-              h('pre', { className: 'kode-memory-body' }, fact.snippet || fact.body || ''),
+              h('pre', { className: 'kode-memory-body' }, fact.body || fact.snippet || ''),
+              h(MemorySources, { item: fact }),
+              fact.health && h('div', { className: 'kode-memory-meta' },
+                fact.health.needs_review && h('strong', null, fact.health.expired ? kodeT('已到期，复核前暂停使用') : kodeT('待复核'), ' · '),
+                kodeT('已采用 {used} 次 · 存疑 {flagged} 次', { used: fact.health.useful_count, flagged: fact.health.invalid_count }),
+                fact.health.last_verified_at && ' · ' + kodeT('最近复核') + ' ' + formatMemoryTime(fact.health.last_verified_at),
+                fact.health.last_used_at && ' · ' + kodeT('最近采用') + ' ' + formatMemoryTime(fact.health.last_used_at)),
               Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
                 ...fact.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag' }, `#${tag}`))),
               !depTarget && h('div', { className: 'kode-memory-actions' },
+                fact.health && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void verifyFact(fact.id) }, kodeT('确认仍有效')),
                 h(Button, { type: 'button', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: fact.id, kind: 'deprecate', reason: '' }) }, '废弃')),
               depTarget && h('form', {
                 className: 'kode-memory-reason-form',

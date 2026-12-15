@@ -2358,11 +2358,6 @@ pub(crate) fn link_workspace_parent(hub: &Hub, primary: &Path, worktree: &Path) 
 #[path = "worktrees_tests.rs"]
 mod tests;
 
-pub(super) fn memory_project_root(path: &Path) -> Option<PathBuf> {
-    let checkout = linked_root(path)?;
-    Repo::open(&checkout).ok().map(|repo| repo.primary_path)
-}
-
 pub(super) fn memory_worktree_paths(hub: &Hub) -> Vec<(String, String)> {
     let Ok((_, ledger)) = read_ledger(hub) else { return Vec::new() };
     ledger["worktrees"].as_object().into_iter().flatten().filter_map(|(path, row)| {

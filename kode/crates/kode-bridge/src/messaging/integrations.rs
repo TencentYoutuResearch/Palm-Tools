@@ -336,11 +336,17 @@ async fn route_memory(
     hub: &Hub,
     memory: &crate::MemoryHandle,
 ) -> Result<super::memory_routing::Routing> {
-    let routing = super::memory_routing::Routing::new(hub);
+    let routing = super::memory_routing::Routing::new(hub, &memory.root);
+    let key = routing.migration_key();
+    let mut migrated = hub.memory_migration.lock().await;
+    if *migrated == Some(key) {
+        return Ok(routing);
+    }
     let mut budget = memory.budget.lock().await;
     let mut store = memory.store.lock().await;
     store.route_ownership(|author, session, scope| routing.rewrite(author, session, scope))?;
     budget.route_authors(|author| routing.resolve(author).0)?;
+    *migrated = Some(key);
     Ok(routing)
 }
 
@@ -350,15 +356,19 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
     let routing = route_memory(hub, &mem).await?;
     let (mut pending, facts_count) = {
         let store = mem.store.lock().await;
-        (store.list_pending()?, store.count()?)
+        let rows = store.list_pending()?.into_iter().map(|pending| {
+            let old_body = pending.meta.supersedes.as_deref().and_then(|id| store.read(id).ok()).map(|f| f.body);
+            (pending, old_body)
+        }).collect::<Vec<_>>();
+        (rows, store.count()?)
     };
-    pending.sort_by(|a, b| b.meta.created.cmp(&a.meta.created));
+    pending.sort_by(|a, b| b.0.meta.created.cmp(&a.0.meta.created));
     let max_energy = kode_memory::budget::MAX_ENERGY;
     let (items, energy_by_author) = {
         let mut budget = mem.budget.lock().await;
         let items: Vec<Value> = pending
             .into_iter()
-            .map(|p| {
+            .map(|(p, superseded_body)| {
                 let energy = budget.current_energy(&p.meta.author);
                 json!({
                     "id": p.meta.id,
@@ -374,6 +384,11 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
                     "kind": p.meta.kind.as_str(),
                     "subsystem": p.meta.subsystem,
                     "supersedes": p.meta.supersedes,
+                    "superseded_body": superseded_body,
+                    "evidence": p.meta.evidence,
+                    "contributors": p.meta.contributors,
+                    "applies_to": p.meta.applies_to,
+                    "ttl_days": p.meta.ttl_days,
                     "related": p.meta.related,
                     "contradicts": p.meta.contradicts,
                     "body": p.body,
@@ -434,12 +449,12 @@ pub async fn memory_review(hub: &Hub, id: &str, verdict: ReviewVerdict) -> Resul
     if matches!(outcome, kode_memory::store::ReviewOutcome::Approved) {
         let root = mem.root.clone();
         let id2 = id.to_owned();
-        tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || {
             if kode_memory::git_sync::is_enabled(&root) {
-                let _ = kode_memory::git_sync::commit_and_push(
-                    &root,
-                    &format!("kode-memory: approve {id2}"),
-                );
+                let message = format!("kode-memory: approve {id2}");
+                if let Err(error) = kode_memory::git_sync::commit_and_push(&root, &message) {
+                    tracing::warn!(%error, "memory git sync failed after approval");
+                }
             }
         });
     }
@@ -484,7 +499,8 @@ pub async fn memory_facts(
             current_path: None,
         })?
     } else {
-        let mut rows = store.list_recent(scope, 24 * 365)?;
+        // Owner browsing is limited by result count, not the age of a fact.
+        let mut rows = store.list_recent(scope, u64::MAX)?;
         rows.truncate(limit);
         rows
     };
@@ -492,6 +508,14 @@ pub async fn memory_facts(
         .into_iter()
         .map(|hit| {
             let mut row = serde_json::to_value(&hit)?;
+            row["health"] = serde_json::to_value(store.fact_health(&hit.id)?)?;
+            if let Ok(fact) = store.read(&hit.id) {
+                row["body"] = json!(fact.body);
+                row["evidence"] = json!(fact.meta.evidence);
+                row["applies_to"] = json!(fact.meta.applies_to);
+                row["contributors"] = json!(fact.meta.contributors);
+                row["ttl_days"] = json!(fact.meta.ttl_days);
+            }
             row["subject"] = routing.presentation(&hit.author);
             row["scope_subject"] = routing.presentation(&hit.scope);
             Ok(row)
@@ -511,6 +535,12 @@ pub async fn memory_facts(
     }))
 }
 
+pub async fn memory_verify(hub: &Hub, id: &str) -> Result<Value> {
+    let mem = memory_vault(hub)?;
+    let mut store = mem.store.lock().await;
+    Ok(json!({ "health": store.verify_fact(id)? }))
+}
+
 /// Owner-only soft deprecation of an approved fact.
 pub async fn memory_deprecate(hub: &Hub, id: &str, reason: &str) -> Result<Value> {
     let mem = memory_vault(hub)?;
@@ -524,130 +554,27 @@ pub async fn memory_deprecate(hub: &Hub, id: &str, reason: &str) -> Result<Value
     Ok(json!({ "ok": true }))
 }
 
-/// 会话启动时的 `memory_search(query=scope, scope=scope, top_k=20)` 预加载
-/// (`kode/integrations/dsh/src/memory-prompt.js`)会把前 20 条无差别加分,
-/// 不能算真实召回。新提示词显式带 `preload`,旧提示词按形状保守兜底。
-fn is_startup_preload(args: &Value) -> bool {
-    if args["preload"].as_bool() == Some(true) {
-        return true;
-    }
-    let query = args["query"].as_str().unwrap_or("");
-    let scope = args["scope"].as_str().unwrap_or("");
-    args["top_k"].as_u64() == Some(20) && !query.is_empty() && query == scope
-}
-
-pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Value> {
+/// Resolve the authenticated session on every call, but keep migration of
+/// historical facts and pending files out of the Agent read path.
+pub async fn tool(hub: &Hub, source: &str, name: &str, mut args: Value) -> Result<Value> {
     let memory = memory(hub)?;
-    let routing = route_memory(hub, &memory).await?;
-    let (owner, default_scope) = routing.resolve(source);
-    let normalize_scope = |scope: &str| routing.rewrite(source, Some(source), scope).1;
-    let scoped = args["scope"].as_str().map(normalize_scope);
-    let required = |key: &str| {
-        args[key]
-            .as_str()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("{key} is required"))
-    };
-    match name {
-        "memory_search" => {
-            let query = required("query")?;
-            let top_k = args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
-            let mut store = memory.store.lock().await;
-            let hits = store.search(query, scoped.as_deref(), top_k, false)?;
-            // 只在 Agent MCP 入口计数:owner 设置页自搜走 `memory_facts`,
-            //  admin 直接调 tool() 时 source == "owner",都不计入召回。
-            if source != "owner" && !is_startup_preload(&args) {
-                let ids: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
-                store.record_recall(source, &ids, Some(query), scoped.as_deref())?;
-            }
-            Ok(json!({"hits":hits}))
-        }
-        "memory_read" => {
-            let id = required("id")?;
-            let mut store = memory.store.lock().await;
-            let fact = serde_json::to_value(store.read_with_backlinks(id)?)?;
-            if source != "owner" {
-                store.record_recall(source, &[id.to_string()], None, None)?;
-            }
-            Ok(fact)
-        }
-        "memory_list_recent" => {
-            let store = memory.store.lock().await;
-            let mut hits = store.list_recent(
-                scoped.as_deref(),
-                args["since_hours"]
-                    .as_u64()
-                    .unwrap_or(24 * 30)
-                    .min(24 * 365),
-            )?;
-            hits.truncate(args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize);
-            Ok(json!({"hits":hits}))
-        }
-        "memory_budget_status" => {
-            let budget = memory.budget.lock().await;
-            Ok(json!({
-                "author": owner,
-                "scope": default_scope,
-                "subject": routing.presentation(&owner),
-                "energy": budget.peek_energy(&owner),
-                "max": kode_memory::budget::MAX_ENERGY,
-            }))
-        }
-        "memory_propose" => {
-            let scope = kode_memory::Scope::parse(&normalize_scope(required("scope")?))?;
-            let body = required("body")?;
-            if body.len() > 6000 {
-                bail!("Memory proposal is too long (maximum 6000 bytes)")
-            }
-            let tags: Vec<String> =
-                serde_json::from_value(args.get("tags").cloned().unwrap_or(json!([])))?;
-            if tags.len() > 50 {
-                bail!("Too many memory tags")
-            }
-            let kind = args["kind"]
-                .as_str()
-                .map(kode_memory::Kind::parse)
-                .transpose()?;
-            let mut budget = memory.budget.lock().await;
-            let remaining = budget
-                .try_charge(&owner, kode_memory::budget::COST_PROPOSE)
-                .map_err(|e| anyhow::anyhow!("Memory proposal budget exhausted: {e}"))?;
-            let mut store = memory.store.lock().await;
-            let outcome = match store.propose(
-                &owner,
-                Some(source),
-                scope,
-                body,
-                tags,
-                args["supersedes"].as_str().map(Into::into),
-                args["confidence"].as_f64().map(|v| v as f32),
-                args["rationale"].as_str().map(Into::into),
-                args["force"].as_bool().unwrap_or(false),
-                kind,
-                args["title"].as_str().map(Into::into),
-            ) {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    let _ = budget.add(&owner, kode_memory::budget::COST_PROPOSE);
-                    return Err(err);
-                }
-            };
-            Ok(match outcome {
-                kode_memory::store::ProposeResult::Accepted { id } => {
-                    json!({"ok":true,"id":id,"energy_remaining":remaining,"status":"pending_review"})
-                }
-                kode_memory::store::ProposeResult::Duplicate(info) => {
-                    let _ = budget.add(&owner, kode_memory::budget::COST_PROPOSE);
-                    json!({"error":"duplicate","existing_id":info.existing_id,"candidates":info.candidates})
-                }
-                kode_memory::store::ProposeResult::BodyTooLong { len, max } => {
-                    let _ = budget.add(&owner, kode_memory::budget::COST_PROPOSE);
-                    json!({"error":"body_too_long","len":len,"max":max})
-                }
-            })
-        }
-        _ => bail!("Unknown Agent memory tool; review operations are owner-only"),
+    let routing = super::memory_routing::Routing::new(hub, &memory.root);
+    let identity = routing.identity(source);
+    if let Some(scope) = args["scope"].as_str() {
+        args["scope"] = Value::String(routing.request_scope(source, scope));
     }
+    if matches!(name, "memory_budget_status" | "memory_propose") {
+        // A newly linked child can have spent some energy before it inherited
+        // the parent. Account re-routing does not require a vault migration.
+        memory.budget.lock().await.route_authors(|author| routing.resolve(author).0)?;
+    }
+    let mut output = kode_memory::mcp_server::agent_tool(
+        name, &args, &memory.store, &memory.budget, &identity,
+    ).await?;
+    if name == "memory_budget_status" {
+        output["subject"] = routing.presentation(&identity.author);
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

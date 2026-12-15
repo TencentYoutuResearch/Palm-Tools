@@ -156,6 +156,13 @@ pub struct FactMeta {
     /// **2026-06 Phase 10.11**:推荐用什么替代。例:"clone_killer() 拿独立句柄"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_instead: Option<String>,
+    /// Reviewed evidence references. Never infer verification from agent feedback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_at: Option<String>,
 }
 
 fn default_confidence() -> f32 {
@@ -314,6 +321,9 @@ mod tests {
                 tried: None,
                 failed_because: None,
                 use_instead: None,
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "PtyHost::kill 必须用 clone_killer()。".into(),
         };
@@ -360,7 +370,12 @@ deprecated: false
 
     #[test]
     fn scope_parse_roundtrip() {
-        for s in ["shared", "project:kode", "project:foo-bar", "bot:bot_7424c117db55405f"] {
+        for s in [
+            "shared",
+            "project:kode",
+            "project:foo-bar",
+            "bot:bot_7424c117db55405f",
+        ] {
             assert_eq!(Scope::parse(s).unwrap().as_str(), s);
         }
         // `global` 是旧别名,parse 成 Shared(归一化,不再 roundtrip 回 "global")
@@ -399,6 +414,9 @@ deprecated: false
                 tried: None,
                 failed_because: None,
                 use_instead: None,
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "see related ids".into(),
         };
@@ -435,6 +453,9 @@ deprecated: false
                 tried: Some("Mutex<Child> 同时 wait + kill".into()),
                 failed_because: Some("互斥锁双持死锁".into()),
                 use_instead: Some("clone_killer() 拿独立句柄".into()),
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "记录 PtyHost::kill 走过的弯路。".into(),
         };
@@ -556,6 +577,9 @@ links:
                 tried: None,
                 failed_because: None,
                 use_instead: None,
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "test".into(),
         };

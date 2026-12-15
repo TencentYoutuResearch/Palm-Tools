@@ -110,6 +110,12 @@ pub async fn memory_update_relations(
 }
 
 #[tauri::command]
+pub async fn memory_verify_fact(id: String, app: AppHandle) -> Result<(), String> {
+    kode_engine::memory::memory_verify_fact(crate::engine(&app).require::<Arc<MemoryHandle>>()?, id)
+        .await
+}
+
+#[tauri::command]
 pub async fn memory_bump_recall(
     id: String,
     query: Option<String>,

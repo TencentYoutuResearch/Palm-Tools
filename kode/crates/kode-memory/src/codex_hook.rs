@@ -58,13 +58,20 @@ pub fn run() -> Result<()> {
     };
     let mut input = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
-    if let Some(output) = handle_json(&input, &backend)? {
+    let enabled = std::env::var("KODE_MEMORY_PROMPT_ENABLED").as_deref() != Ok("0")
+        && std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("0");
+    if let Some(output) = handle_json_with_policy(&input, &backend, enabled)? {
         println!("{output}");
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn handle_json(input: &str, backend: &str) -> Result<Option<String>> {
+    handle_json_with_policy(input, backend, true)
+}
+
+fn handle_json_with_policy(input: &str, backend: &str, enabled: bool) -> Result<Option<String>> {
     if input.trim().is_empty() {
         return Ok(None);
     }
@@ -73,9 +80,9 @@ fn handle_json(input: &str, backend: &str) -> Result<Option<String>> {
     match hook.hook_event_name.as_str() {
         "SessionStart" => {
             relay_to_kode(input)?;
-            session_start_output(&hook, backend)
+            if enabled { session_start_output(&hook, backend) } else { Ok(None) }
         }
-        "Stop" => stop_output(&hook, backend),
+        "Stop" if enabled => stop_output(&hook, backend),
         "PermissionRequest" | "UserPromptSubmit" | "PreToolUse" => {
             relay_to_kode(input)?;
             Ok(None)
@@ -122,7 +129,7 @@ fn stop_output(hook: &HookInput, backend: &str) -> Result<Option<String>> {
     let cwd = hook.cwd.as_deref().unwrap_or_else(|| Path::new(""));
     let scope = project_scope(cwd);
     let reason = format!(
-        "本轮出现了显式 memory/规范触发词，但 transcript 中没有看到 memory_propose。请先用 memory_search 在 scope=\"{scope}\" 查重；确有长期价值时调用 memory_propose(author=\"{backend}\", scope=\"{scope}\", title=短英文标题, body=结论+why)。若工具不可用、已有等价 fact、MCP out_of_energy 或判断不值得沉淀，直接结束，不要反复查找不存在的工具。"
+        "当前 {backend} 会话（目录提示 {scope}）出现长期规范或显式记忆请求。先用 memory_search 查重，确有长期价值时调用 memory_propose(body=结论和原因, evidence=[依据])。由服务端绑定作者和范围。工具不可用、已有等价事实、out_of_energy 或无需沉淀时直接结束。"
     );
 
     Ok(Some(
@@ -150,10 +157,13 @@ fn memory_tool_evidence(transcript: &str) -> (bool, bool) {
         match payload["type"].as_str() {
             Some("function_call") => {
                 let name = payload["name"].as_str().unwrap_or("");
-                if matches!(name, "memory_propose" | "mcp__memory__memory_propose") {
+                let name = name.strip_prefix("mcp__kode-shared-services__")
+                    .or_else(|| name.strip_prefix("mcp__kode_shared_services__"))
+                    .or_else(|| name.strip_prefix("mcp__memory__")).unwrap_or(name);
+                if name == "memory_propose" {
                     proposal_seen = true;
                 }
-                if matches!(name, "memory_search" | "mcp__memory__memory_search") {
+                if name == "memory_search" {
                     if let Some(id) = payload["call_id"].as_str() {
                         search_calls.insert(id.to_string());
                     }
@@ -184,7 +194,7 @@ fn memory_search_result_succeeded(output: &Value) -> bool {
     if output.get("isError").and_then(Value::as_bool) == Some(true) {
         return false;
     }
-    if output.is_array() {
+    if output.is_array() || output["hits"].is_array() {
         return true;
     }
     output
@@ -195,7 +205,7 @@ fn memory_search_result_succeeded(output: &Value) -> bool {
                 block["text"]
                     .as_str()
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                    .is_some_and(|value| value.is_array())
+                    .is_some_and(|value| value.is_array() || value["hits"].is_array())
             })
         })
 }
@@ -385,7 +395,7 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(context.contains("backend=`tcodex`"));
-        assert!(context.contains("author=\"tcodex\""));
+        assert!(!context.contains("author="));
         assert!(!context.contains("author=\"codex\""));
 
         let transcript = search_transcript();
@@ -396,9 +406,9 @@ mod tests {
         let stop: Value = serde_json::from_str(&stop).unwrap();
         let reason = stop["reason"].as_str().unwrap();
         assert_eq!(stop["decision"], "block");
-        assert!(reason.contains("author=\"tcodex\""));
+        assert!(reason.contains("tcodex"));
         assert!(!reason.contains("author=\"codex\""));
-        assert!(reason.contains("scope=\"project:kode\""));
+        assert!(reason.contains("project:kode"));
         assert!(handle_json(
             r#"{"hook_event_name":"Stop","stop_hook_active":true}"#,
             "tcodex"
@@ -432,6 +442,23 @@ mod tests {
         assert!(supports_backend_key("codex"));
         assert!(supports_backend_key("tcodex"));
         assert!(!supports_backend_key("tclaude"));
+    }
+
+    #[test]
+    fn disabled_prompt_does_not_inject_or_block() {
+        let transcript = search_transcript();
+        for event in ["SessionStart", "Stop"] {
+            let input = json!({"hook_event_name":event, "last_assistant_message":"记住这条规范","transcript_path":transcript.path()});
+            assert!(handle_json_with_policy(&input.to_string(), "codex", false).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn shared_services_tool_evidence_supports_wrapped_hits_and_proposals() {
+        let search = json!({"type":"response_item","payload":{"type":"function_call","name":"mcp__kode-shared-services__memory_search","call_id":"s"}});
+        let result = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"s","output":{"content":[{"type":"text","text":"{\"hits\":[]}" }]}}});
+        let proposal = json!({"type":"response_item","payload":{"type":"function_call","name":"mcp__kode-shared-services__memory_propose","call_id":"p"}});
+        assert_eq!(memory_tool_evidence(&format!("{search}\n{result}\n{proposal}")), (true,true));
     }
 
     #[test]

@@ -1,0 +1,544 @@
+//! Local, bounded lexical retrieval. FTS5 trigrams cover identifiers and Chinese
+//! phrases. A literal scan handles terms shorter than SQLite's tokenizer accepts.
+//! Keep candidate selection separate from logging, deduplication and actual use.
+
+use super::{now_secs, snippet_of, MemoryStore, SearchHit, SearchOpts};
+use anyhow::Result;
+use rusqlite::{params_from_iter, types::Value, Row};
+use std::collections::HashSet;
+
+// A pasted log / proposal must not expand into an unbounded MATCH expression.
+const MAX_TERMS: usize = 48;
+const MAX_SHORT: usize = 12;
+
+/// Apply before LIMIT. Otherwise a run of expired hits could hide every live result.
+pub(super) const ACTIVE_TTL: &str =
+    " AND (f.ttl_days IS NULL OR coalesce(f.last_verified_ts, f.created_ts) + f.ttl_days * 86400 > unixepoch())";
+
+#[derive(Default)]
+struct Query {
+    terms: Vec<String>,
+    short: Vec<String>,
+    // Adjacent pairs from longer Chinese phrases. Only scan for these when FTS
+    // finds nothing: a partial match for generic Chinese text is a weak signal.
+    pairs: Vec<String>,
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}
+
+fn push_unique(list: &mut Vec<String>, term: String, limit: usize) {
+    if list.len() < limit && !list.contains(&term) {
+        list.push(term);
+    }
+}
+
+impl Query {
+    fn parse(raw: &str) -> Self {
+        let mut q = Self::default();
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return q;
+        }
+        if raw.chars().take(3).count() < 3 {
+            q.short.push(raw.to_lowercase());
+            return q;
+        }
+
+        let mut token = String::new();
+        let mut han = false;
+        // "xterm切换窗口" needs a boundary even though all characters are alphanumeric.
+        for c in raw.chars().take(1024).chain([' ']) {
+            if !token.is_empty() && (!c.is_alphanumeric() || han != is_han(c)) {
+                q.add_token(&token, han);
+                token.clear();
+            }
+            if c.is_alphanumeric() {
+                han = is_han(c);
+                token.push(c);
+            }
+        }
+        q
+    }
+
+    fn add_token(&mut self, token: &str, han: bool) {
+        // "死锁怎么办" still has just one useful pair. Do not let question
+        // suffixes produce multiple spurious pairs or weaken the useful one.
+        let token = ["怎么办", "怎么解决", "怎么处理", "在哪里"]
+            .into_iter()
+            .find_map(|suffix| token.strip_suffix(suffix))
+            .unwrap_or(token);
+        let term = token.to_lowercase();
+        let len = term.chars().count();
+        if len < 2
+            || matches!(
+                term.as_str(),
+                "and" | "or" | "the" | "how" | "why" | "to" | "is"
+            )
+        {
+            return;
+        }
+        if len == 2 {
+            if !filler(&term) {
+                push_unique(&mut self.short, term, MAX_SHORT);
+            }
+            return;
+        }
+        push_unique(&mut self.terms, term, MAX_TERMS);
+        if han {
+            let chars: Vec<_> = token.chars().collect();
+            for window in chars.windows(3) {
+                push_unique(&mut self.terms, window.iter().collect(), MAX_TERMS);
+            }
+            for window in chars.windows(2) {
+                let pair: String = window.iter().collect();
+                if !filler(&pair) {
+                    push_unique(&mut self.pairs, pair, MAX_SHORT);
+                }
+            }
+        }
+    }
+}
+
+fn filler(pair: &str) -> bool {
+    matches!(
+        pair,
+        "怎么"
+            | "如何"
+            | "什么"
+            | "为什"
+            | "哪个"
+            | "可以"
+            | "是否"
+            | "需要"
+            | "在哪"
+            | "哪里"
+            | "为何"
+            | "有什"
+            | "里的"
+            | "时候"
+            | "不能"
+            | "应该"
+    )
+}
+
+impl MemoryStore {
+    pub(crate) fn search_unlogged(&self, opts: &SearchOpts<'_>) -> Result<Vec<SearchHit>> {
+        self.retrieve(opts, false)
+    }
+
+    pub(crate) fn search_active_unlogged(&self, opts: &SearchOpts<'_>) -> Result<Vec<SearchHit>> {
+        self.retrieve(opts, true)
+    }
+
+    fn retrieve(&self, opts: &SearchOpts<'_>, active_only: bool) -> Result<Vec<SearchHit>> {
+        if opts.top_k == 0 {
+            return Ok(Vec::new());
+        }
+        let query = Query::parse(opts.query);
+        let mut hits = Vec::new();
+        if !query.terms.is_empty() {
+            self.candidates(opts, &query, &[], active_only, &mut hits)?;
+        }
+
+        let mut short = query.short.clone();
+        // A miss for a technical name should not turn into unrelated matches
+        // for the surrounding words, such as "默认端口" after an unknown product.
+        if hits.is_empty() && !query.terms.iter().any(|t| t.is_ascii()) {
+            for pair in &query.pairs {
+                push_unique(&mut short, pair.clone(), MAX_SHORT);
+            }
+        }
+        if !short.is_empty() {
+            self.candidates(opts, &query, &short, active_only, &mut hits)?;
+        }
+
+        hits.sort_unstable_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.created.cmp(&a.created))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        // A row may match both an identifier and a two-character term.
+        let mut seen = HashSet::new();
+        hits.retain(|hit| seen.insert(hit.id.clone()));
+        hits.truncate(opts.top_k);
+        for hit in &mut hits {
+            hit.relations = self.relations(&hit.id, 2)?;
+        }
+        Ok(hits)
+    }
+
+    fn candidates(
+        &self,
+        opts: &SearchOpts<'_>,
+        query: &Query,
+        short: &[String],
+        active_only: bool,
+        hits: &mut Vec<SearchHit>,
+    ) -> Result<()> {
+        let mut sql = String::from(
+            "SELECT f.id, f.author, f.scope, f.created, f.created_ts, f.confidence, f.tags,
+                    f.body, f.kind, f.subsystem, f.applies_to, f.recall_clicked_count_30d,
+                    f.title, f.recall_count_30d, ",
+        );
+        let mut args: Vec<Value> = Vec::new();
+        if short.is_empty() {
+            // Columns: id (unindexed), body, tags, title, applies_to. Quoting
+            // keeps tokens literal even for user input such as a SQL keyword.
+            let expression = query
+                .terms
+                .iter()
+                .map(|t| format!("\"{t}\""))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            args.push(expression.into());
+            sql.push_str(
+                "bm25(facts_fts, 0, 1, 2, 3, 1.5) AS rank_score
+                 FROM facts_fts JOIN facts f ON f.id = facts_fts.id
+                 WHERE facts_fts MATCH ?1",
+            );
+        } else {
+            // instr treats % and _ literally. Match fields separately to avoid
+            // accidental pairs across boundaries. Order *before* truncation.
+            let mut predicates = Vec::new();
+            for term in short {
+                args.push(term.clone().into());
+                let n = args.len();
+                predicates.push(format!(
+                    "(instr(lower(f.body), ?{n}) > 0 OR instr(lower(f.tags), ?{n}) > 0
+                    OR instr(lower(coalesce(f.title, '')), ?{n}) > 0 OR instr(lower(f.applies_to), ?{n}) > 0)"
+                ));
+            }
+            sql.push_str(&format!(
+                "-({}) AS rank_score FROM facts f WHERE rank_score < 0",
+                predicates.join(" + ")
+            ));
+        }
+        if active_only || !opts.include_deprecated {
+            sql.push_str(" AND f.deprecated = 0");
+        }
+        if active_only {
+            sql.push_str(ACTIVE_TTL);
+        }
+        if let Some(scope) = opts.scope {
+            args.push(scope.to_owned().into());
+            sql.push_str(" AND f.scope = ?");
+        }
+        if !opts.kinds.is_empty() {
+            let marks = vec!["?"; opts.kinds.len()].join(",");
+            sql.push_str(&format!(" AND f.kind IN ({marks})"));
+            args.extend(
+                opts.kinds
+                    .iter()
+                    .map(|k| Value::Text(k.as_str().to_owned())),
+            );
+        }
+        if let Some(sub) = opts.subsystem {
+            args.push(sub.to_owned().into());
+            sql.push_str(" AND f.subsystem = ?");
+        }
+
+        sql.push_str(
+            " ORDER BY rank_score, f.confidence DESC, f.created_ts DESC, f.id DESC LIMIT ?",
+        );
+        let limit = opts.top_k.saturating_mul(4).clamp(48, 1024);
+        args.push((limit as i64).into());
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let now = now_secs() as i64;
+        let path = opts.current_path.map(|p| p.replace('\\', "/"));
+        for row in stmt.query_map(params_from_iter(args), |r| {
+            query.rank(r, path.as_deref(), now, !short.is_empty())
+        })? {
+            if let Some(hit) = row? {
+                hits.push(hit);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Query {
+    fn rank(
+        &self,
+        row: &Row<'_>,
+        path: Option<&str>,
+        now: i64,
+        short: bool,
+    ) -> rusqlite::Result<Option<SearchHit>> {
+        let tags: Vec<String> = serde_json::from_str(row.get_ref(6)?.as_str()?).unwrap_or_default();
+        let body: String = row.get(7)?;
+        let title: Option<String> = row.get(12)?;
+        let confidence: f32 = row.get(5)?;
+        let created: i64 = row.get(4)?;
+        let clicked: i64 = row.get(11)?;
+        let rank = -row.get::<_, f32>(14)?;
+
+        let patterns: Vec<String> =
+            serde_json::from_str(row.get_ref(10)?.as_str()?).unwrap_or_default();
+        let path_match = if let Some(path) = path.filter(|p| !p.is_empty()) {
+            patterns.iter().any(|pattern| {
+                globset::Glob::new(&pattern.replace('\\', "/"))
+                    .is_ok_and(|glob| glob.compile_matcher().is_match(path))
+            })
+        } else {
+            false
+        };
+
+        // Combine lexical coverage with BM25 using a soft saturation. Review
+        // clicks are a small prior. Agent exposure (recall_count) is deliberately
+        // display-only so frequently shown results cannot promote themselves.
+        let body_lower = body.to_lowercase();
+        let title_lower = title.as_deref().unwrap_or_default().to_lowercase();
+        let labels = tags.join(" ").to_lowercase();
+        let paths = patterns.join(" ").to_lowercase();
+        let mut anchor = "";
+        let mut matched = 0;
+        let mut only_match = "";
+        let mut metadata = false;
+        for term in self.terms.iter().chain(&self.short).chain(&self.pairs) {
+            let in_body = body_lower.contains(term);
+            let in_meta = title_lower.contains(term) || labels.contains(term);
+            if in_body && term.len() > anchor.len() {
+                anchor = term;
+            }
+            metadata |= in_meta;
+            if in_body || in_meta || paths.contains(term) {
+                matched += 1;
+                only_match = term;
+            }
+        }
+        // Reject accidental matches when a longer question shares only one
+        // bigram, or one ASCII infix ("tree" in "worktree"). A user searching
+        // by a single substring can still intentionally match it.
+        if short
+            && (matched == 0
+                || (matched == 1
+                    && (self.pairs.len() > 2 || self.terms.iter().any(|t| t.is_ascii()))))
+        {
+            return Ok(None);
+        }
+        if !short
+            && matched == 1
+            && self.terms.len() > 1
+            && only_match.is_ascii()
+            && ![&body_lower, &labels, &title_lower, &paths]
+                .iter()
+                .any(|s| {
+                    s.split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|word| word == only_match)
+                })
+        {
+            return Ok(None);
+        }
+        let lexical = if short {
+            rank / (rank + 2.0)
+        } else {
+            rank / (rank + 3.0)
+        };
+        let coverage =
+            matched as f32 / (self.terms.len() + self.short.len() + self.pairs.len()).max(1) as f32;
+        let age_days = now.saturating_sub(created).max(0) as f32 / 86400.0;
+        let score = 0.48 * lexical
+            + 0.22 * coverage
+            + 0.06 * f32::from(metadata)
+            + 0.1 * f32::from(path_match)
+            + 0.06 * confidence.clamp(0.0, 1.0)
+            + 0.04 * ((clicked.max(0) as f32).ln_1p() / 5.0_f32.ln()).min(1.0)
+            + 0.04 * 0.5_f32.powf(age_days / 180.0);
+
+        Ok(Some(SearchHit {
+            id: row.get(0)?,
+            author: row.get(1)?,
+            scope: row.get(2)?,
+            created: row.get(3)?,
+            confidence,
+            tags,
+            snippet: snippet_of(&body, anchor, 160),
+            score,
+            kind: row.get(8)?,
+            subsystem: row.get(9)?,
+            title,
+            recall_count: row.get(13)?,
+            relations: vec![],
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{ProposalDetails, ProposeResult, Verdict};
+    use crate::{Kind, Scope};
+    use tempfile::TempDir;
+
+    #[test]
+    fn expiry_precedes_both_search_and_recent_candidate_limits() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let dir = tmp.path().join("vault/facts");
+        let now = now_secs();
+        // Build a vault snapshot with a low-ranked, older, evergreen rule behind
+        // more expired matches than either the search or recent query fetches.
+        for i in 0..=105 {
+            let id = ulid::Ulid::new().to_string();
+            let (age_days, metadata) = if i == 0 {
+                (10, "confidence: 0.1")
+            } else {
+                (2, "confidence: 1.0\nttl_days: 1")
+            };
+            let created = super::super::format_rfc3339(now - age_days * 86_400);
+            std::fs::write(
+                dir.join(format!("{id}.md")),
+                format!("---\nid: {id}\nauthor: test\nscope: shared\ncreated: {created}\n{metadata}\n---\nCounterexample 词组 {i}"),
+            ).unwrap();
+        }
+        store.reconcile().unwrap();
+        let recent = store.list_active_recent(Some("shared"), 24 * 30).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert!(recent[0].snippet.ends_with("词组 0"));
+        assert_eq!(store.list_recent(None, 24 * 30).unwrap().len(), 100);
+        for query in ["counterexample", "词组"] {
+            let opts = SearchOpts {
+                query,
+                scope: Some("shared"),
+                top_k: 1,
+                ..Default::default()
+            };
+            let hits = store.search_active_unlogged(&opts).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, recent[0].id);
+            assert_ne!(store.search_unlogged(&opts).unwrap()[0].id, recent[0].id);
+        }
+    }
+
+    #[test]
+    fn indexes_title_and_path_and_keeps_short_queries_scoped() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let proposal = store
+            .propose_with_details(
+                "tester",
+                None,
+                Scope::Project("example".into()),
+                "Avoid blocking the rendering thread.",
+                vec![],
+                None,
+                None,
+                None,
+                false,
+                Some(Kind::Invariant),
+                Some("LayoutFreeze 卡顿".into()),
+                ProposalDetails {
+                    applies_to: vec!["src/terminal/**".into()],
+                    subsystem: Some("desktop".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ProposeResult::Accepted { id } = proposal else {
+            panic!("proposal rejected");
+        };
+        assert!(store
+            .search("LayoutFreeze", None, 10, false)
+            .unwrap()
+            .is_empty());
+        store.review(&id, Verdict::Approve).unwrap();
+        store.reconcile().unwrap();
+        for query in [
+            "layoutfreeze",
+            "卡顿",
+            "terminal",
+            "卡顿 UI",
+            "LayoutFreeze卡顿",
+            "卡顿怎么办",
+        ] {
+            let opts = SearchOpts {
+                query,
+                top_k: 4,
+                scope: Some("project:example"),
+                kinds: vec![Kind::Invariant],
+                subsystem: Some("desktop"),
+                ..Default::default()
+            };
+            let hits = store.search_with_opts(&opts).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0].id, id);
+            assert!(store
+                .search_with_opts(&SearchOpts {
+                    scope: Some("shared"),
+                    ..opts
+                })
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn windows_path_boost_and_utf8_snippet_use_the_matching_term() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let body = format!("{}。窗口拉伸会触发 resize。", "长文".repeat(48));
+        for pattern in ["src/widgets/**", "src/render/**"] {
+            store
+                .write_for_test_full(
+                    "tester",
+                    None,
+                    Scope::Shared,
+                    &body,
+                    vec![],
+                    Some(0.7),
+                    Kind::Gotcha,
+                    Some(pattern.to_owned()),
+                    vec![pattern.into()],
+                    vec![],
+                )
+                .unwrap();
+        }
+        let hits = store
+            .search_with_opts(&SearchOpts {
+                query: "拖动窗口拉伸卡顿",
+                top_k: 5,
+                current_path: Some(r"src\widgets\terminal.rs"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].subsystem.as_deref(), Some("src/widgets/**"));
+        assert!(hits[0].score > hits[1].score);
+        assert!(hits[0].snippet.contains("窗口拉伸"));
+    }
+
+    #[test]
+    fn queries_are_bounded_and_metrics_never_copy_input() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        store
+            .write_for_test(
+                "tester",
+                None,
+                Scope::Shared,
+                "PrivateMarker 模块",
+                vec![],
+                None,
+            )
+            .unwrap();
+        let query = format!("PrivateMarker {}", "A9中文字典，\"* OR /".repeat(1024));
+        let opts = SearchOpts {
+            query: &query,
+            top_k: 10,
+            ..Default::default()
+        };
+        let before = std::fs::read(store.metrics.path()).unwrap();
+        assert_eq!(store.search_unlogged(&opts).unwrap().len(), 1);
+        assert_eq!(before, std::fs::read(store.metrics.path()).unwrap());
+        assert_eq!(store.search_with_opts(&opts).unwrap().len(), 1);
+        assert_eq!(store.search("模块", None, 10, false).unwrap().len(), 1);
+        let log = std::fs::read_to_string(store.metrics.path()).unwrap();
+        assert_eq!(log.matches("\"kind\":\"search\"").count(), 2);
+        for marker in ["PrivateMarker", "模块", "\"query\""] {
+            assert!(!log.contains(marker));
+        }
+    }
+}

@@ -13,194 +13,55 @@ paths:
 
 # kode-memory 快速上手
 
-> 5 分钟从零体验。不用 GUI,纯 CLI + 任意 MCP-兼容 agent(Claude Code / codebuddy / Cline...)。
+## 在桌面体验
 
-## 1. 装
+1. 打开新版 Kode，已有 DSH 实例可在「设置 → 扩展」重启。新建项目会话，旧标签页保留原启动参数。
+2. 请 Agent「先查看 memory_budget_status 和 memory_context，再查一下终端输出的约束」。确认作用域只含会话所属项目、关联伙伴（若有）及 shared。
+3. 找一条确实需要保留的项目规则。请 Agent 先查重，再用 `memory_propose` 提议，附依据和适用路径。在审核前，其他会话搜不到新内容。
+4. 在记忆管理页打开待审项，检查来源、依据、适用范围及被替换的旧内容。可编辑后通过，也可以拒绝。
+5. 在同一项目新建会话，用一般问题和项目相对路径各查一次。路径专用规则只在匹配的启动或任务上下文出现。主动搜索仍可找到其他路径的规则。
+6. 可请 Agent 对确实使用过的条目调用 `memory_feedback`。同一会话对每条只记一次。存疑项在详情页提示复核，确认后可重新进入启动上下文。
 
-```bash
-cd /Users/marxwang/Projects/youtu/app/nocode
-cargo build --release -p kode-memory
-# 出两个二进制:
-#   target/release/kode-memory       CLI(给人 / 脚本用)
-#   target/release/kode-memory-mcp   MCP server(给 LLM 用)
+只有 Kode 管理的进程启用记忆工具。独立启动的外部 CLI 可能看到已注册的 MCP 服务和空工具列表。优先使用桌面的后端设置，不需要手改各 CLI 的配置。
 
-# 可选:加 PATH
-export PATH="$PWD/target/release:$PATH"
-```
+## 用临时库验证提议和审核
 
-## 2. 初始化(带 50+ 种子 fact 的"满血"环境)
+在仓库 `kode/` 目录执行。以下命令仅让当前终端使用临时库。
 
 ```bash
-kode-memory init --with-baseline
-```
-
-会在 `~/.kode-memory/` 下建好目录,把项目里 51 条种子 fact(从 `CODEBUDDY.md` / `ROADMAP.md` 抽出来的)落入 `facts/`,**直接可搜**。
-
-## 3. 体验剧本(2 分钟)
-
-```bash
-# 看总览
-kode-memory dashboard
-
-# 试搜索
-kode-memory search "PTY 死锁"
-kode-memory search "GUI 字节流" --top-k 3
-kode-memory search "FTS5 中文" --scope shared
-
-# 提一条新 fact(进 pending)
-kode-memory propose "Tauri 2 的 emit 比 Channel 慢 10 倍" \
-    --author user --scope project:kode \
-    --tags tauri,perf --rationale "刚才看 ROADMAP 看到的"
-
-# 看待审队列
+cargo build --locked -p kode-memory
+export KODE_MEMORY_ROOT="$(mktemp -d)"
+export PATH="$PWD/target/debug:$PATH"
+kode-memory init
+kode-memory propose "终端输出必须保留字节顺序" --scope project:demo \
+    --kind invariant --tags terminal --rationale "回归测试可验证"
 kode-memory pending
+kode-memory search "终端输出" --scope project:demo
+```
 
-# 用上一步打印的 id 审核
-kode-memory review <id> --verdict approve
-# 或:
-kode-memory review <id> --verdict reject  --reason "重复"
-kode-memory review <id> --verdict edit_then_approve --edited-body "更精准的表述"
+此时搜索为空。把下方 `ID` 改为上一步待审列表中的实际值，再执行。
 
-# 看能量
-kode-memory budget
+```bash
+ID='替换为待审 ID'
+kode-memory review "$ID" --verdict approve
+kode-memory search "终端输出" --scope project:demo
+kode-memory read "$ID"
 kode-memory budget user
 ```
 
-试试**完全重复检测**:再 propose 同一条文本,会直接被拦,提示 supersedes。
+再提交同一句话会提示重复。关闭此终端即可结束临时配置。命令行检索以用户身份运行，可查看明确过期、需要复核的条目。
 
-## 4. 接到 Claude Code(让 LLM 用上 memory)
+## 数据与同步
 
-把这段加到 `~/.claude.json` 的 `mcpServers`(没有就新建):
+默认目录为 `~/.kode-memory`。正式条目在 `vault/facts/`，待审稿在 `vault/pending/`。可用 Obsidian 打开 `vault/`。保留 frontmatter 的唯一 ID，外部修改会在重新打开库或同步后重新索引。备份要包含 `.kode/`，其中有未同步的审核记录、用量、项目映射及配置。
 
-```json
-{
-  "mcpServers": {
-    "kode-memory": {
-      "command": "/Users/marxwang/Projects/youtu/app/nocode/target/release/kode-memory-mcp",
-      "env": {
-        "KODE_MEMORY_ROOT": "/Users/marxwang/.kode-memory"
-      }
-    }
-  }
-}
-```
+Git 默认只同步已审核的记忆及必要仓库配置。启用待审同步会把草稿和理由写入 Git 历史。关闭开关不会擦除已有提交。切换前请阅读 [Git 同步说明](./memory-git-sync.md)。
 
-重启 Claude Code,然后试:
-
-> "用 memory_search 搜一下 PTY 相关的项目知识"
-> "把这条踩坑写到 memory:Tauri 的 IPC channel 比 emit 快 10 倍。author 写 claude。"
-
-LLM 会调 `memory_search` / `memory_propose`,后者会**进 pending**(默认不让 LLM 直接污染池子)。你随时用 `kode-memory pending` 看 LLM 提议了啥,审核掉。
-
-### 4.1 给 codebuddy 接(同理)
-
-codebuddy 也支持 MCP,配置文件位置和 schema 一样:`~/.codebuddy/config.json`,`mcpServers` 字段。
-
-### 4.2 验证 MCP 起来了
-
-直接喂 JSON-RPC 试:
+## 本地回归
 
 ```bash
-echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
-    | KODE_MEMORY_ROOT=~/.kode-memory \
-      ./target/release/kode-memory-mcp \
-    | python3 -m json.tool
+cargo test --locked -p kode-memory -- --test-threads=1
+cargo test --locked -p kode-memory --test baseline_recall -- --include-ignored --nocapture --test-threads=1
 ```
 
-应能看到 8 个 tool spec(memory_search / memory_read / memory_propose / ...)。
-
-## 5. CLI 命令速查
-
-```
-kode-memory init [--with-baseline]
-                            初始化目录,可选灌种子
-kode-memory propose <body>  --author X --scope X --tags a,b --rationale ...
-                            提议(扣 1 能量,进 pending)
-kode-memory pending [--limit N]
-                            列待审
-kode-memory review <id> --verdict approve|reject|blacklist|edit_then_approve
-                            审核;edit_then_approve 可同时改 body/scope/tags/confidence
-kode-memory search <q> [--scope X --top-k N]
-                            FTS5 + bm25 + confidence 加权检索
-kode-memory read <id>       看完整 fact
-kode-memory recent [--hours N]
-                            最近 N 小时新增
-kode-memory deprecate <id> --reason ...
-                            软删
-kode-memory budget [author] 看能量(全部 / 某 author)
-kode-memory dashboard       总览(facts/pending/rejected/能量条)
-```
-
-环境变量:
-- `KODE_MEMORY_ROOT`:数据根(默认 `~/.kode-memory`)
-- `NO_COLOR=1`:关 ANSI 上色
-
-## 6. 文件存哪 / 长什么样
-
-```
-~/.kode-memory/
-├── facts/<id>.md             已审核,被检索  ← source of truth(可 git push)
-├── pending/<id>.md           待审提议
-├── archive/rejected/<id>.md  被拒(30 天后清理)
-├── budget.json               能量账本
-├── tmp/                      原子写暂存(应空)
-└── index.sqlite              FTS5 索引(可重建,删了再 init 不会丢数据)
-```
-
-每条 fact 是个普通 markdown 文件:
-
-```markdown
----
-id: 01HXYZ7K...
-author: codebuddy
-scope: project:kode
-created: 2026-06-02T10:00:00Z
-confidence: 0.9
-tags: [pty, deadlock]
----
-PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
-原因:reaper 和 killer 同时持 Mutex<Child> 会死锁。
-```
-
-> 用 vim 直接改 `facts/<id>.md` 也行 —— 下次 `kode-memory dashboard` 会跑 reconcile 自动同步索引。
-> 要跨机同步?把 `facts/` 推 git 就行,SQLite 不需要同步。
-
-## 7. 心智模型小抄
-
-**memory 是什么** —— 项目级 gotcha + 经验沉淀池。给"无处可写但需要被记住"的元知识用。
-**memory 不是什么** —— 用户偏好库 / 会话历史 / 知识库 / TODO。
-
-**写入门槛**:agent 不能直接写,必须 `memory_propose` → 进 pending → 用户 `review` 后才进检索池。能量预算防泛滥。
-
-**好的 fact 长什么样**(从 baseline 抽几条):
-- "PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。原因:reaper 和 killer 同时持 Mutex<Child> 会死锁。"
-- "FTS5 默认 unicode61 不分词中文。改 tokenize='trigram'。"
-- "Tauri GUI 字节流必须用 Channel<Vec<u8>>,emit 走 JSON 高频时延迟高。"
-
-特征:**短(≤500 字)、有原因、可被未来的我或别的 agent 直接行动。**
-
-**不该写的**(参考拒收清单):
-- "用户喜欢蓝色主题"(用户偏好,不归 memory 管)
-- "Rust async 怎么用"(知识/文档,不是元知识)
-- "我现在在改 reader.rs"(会话状态)
-- "我觉得这个不错"(opinion 没原因)
-
-## 8. 验收 checklist(自检你 5 分钟跑完了)
-
-- [ ] `kode-memory dashboard` 显示 facts=51 / pending=0
-- [ ] `kode-memory search "PTY"` 至少 3 条命中,score 在 0.5~0.85 之间
-- [ ] propose 完全相同的文本 → 提示 `duplicate similarity=1.00`
-- [ ] propose 新 fact → energy 从 5.00 → 4.00
-- [ ] approve → facts++ 且 energy → 4.50
-- [ ] reject → archive/rejected/ 多一条文件,energy → 3.00
-- [ ] Claude Code 调 memory_search 能拿到结果
-
-## 9. 然后呢
-
-- 当前 baseline:**Top-5 73.3% / Top-1 60.0%**(31 个测试全绿)
-- 下一步增强方向:
-  - **embedding 重排**:加 fastembed-rs,baseline 应能上 90%+(M5 之后做)
-  - **GUI 集成**(M4):kode 主程序加 `Cmd+Shift+M` 待审队列 + 状态栏徽章
-  - **指标仪表盘**(M5):metrics.jsonl + 7/30 天接受率 / 跨 agent 质量对比
-
-详见 [`.specops/specs/memory-design.md`](./memory-design.md) 和 [`ROADMAP.md`](./roadmap.md) Phase 10。
+检索基准使用独立样本库。验收口径见 [设计文档](./memory-design.md)。

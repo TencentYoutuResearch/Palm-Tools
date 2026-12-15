@@ -361,8 +361,9 @@ test('injects kode-memory prompt once per native thread when memory_search is en
     assert.deepEqual(firstMemoryBlock.annotations, { audience: ['assistant'] })
     assert.ok(firstMemoryBlock.text.includes('backend=`cursor`'))
     assert.ok(firstMemoryBlock.text.includes('scope=`project:palm-tools`'))
-    assert.ok(firstMemoryBlock.text.includes('memory_search(query="project:palm-tools", scope="project:palm-tools", top_k=20, preload=true)'))
-    assert.ok(firstMemoryBlock.text.includes('这次是启动预加载,不计入召回命中次数。'))
+    assert.doesNotMatch(firstMemoryBlock.text, /query="project:/)
+    assert.match(firstMemoryBlock.text, /按任务关键词检索/)
+    assert.match(firstMemoryBlock.text, /启动快照不计入召回次数/)
 
     assert.equal(prompts[1].some(part => part.text?.includes('<kode-memory>')), false, 'second turn on same native thread must not duplicate <kode-memory>')
     assert.equal(prompts[2].some(part => part.text?.includes('<kode-memory>')), true, 'new native thread after context reset receives <kode-memory> again')

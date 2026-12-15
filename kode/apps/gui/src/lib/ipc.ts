@@ -1344,7 +1344,24 @@ export interface CloudPairingPayload {
 export type MemoryOrigin = { kind: 'local' } | { kind: 'remote'; endpointId: string }
 
 /// 一条待审 propose(kode-memory pending/<id>.md)。
-export interface MemoryPending {
+export interface MemoryProvenance {
+  evidence?: string[]
+  contributors?: string[]
+  applies_to?: string[]
+  ttl_days?: number | null
+}
+
+export interface MemoryHealth {
+  last_verified_at: string | null
+  last_used_at: string | null
+  useful_count: number
+  invalid_count: number
+  expired: boolean
+  needs_review: boolean
+}
+
+export interface MemoryPending extends MemoryProvenance {
+  superseded_body?: string | null
   id: string
   author: string
   session: string | null
@@ -1400,7 +1417,7 @@ export type MemoryVerdict =
   | { kind: 'blacklist'; reason: string }
 
 /** Phase 10.9-13 后端 DTO */
-export interface MemoryFactFull {
+export interface MemoryFactFull extends MemoryProvenance {
   id: string
   author: string
   scope: string
@@ -1427,12 +1444,15 @@ export interface MemoryBacklink {
 }
 
 export interface MemoryFactWithBacklinks {
+  health?: MemoryHealth
   fact: MemoryFactFull
   backlinks: MemoryBacklink[]
   relations: MemoryRelationSummary[]
 }
 
 export interface MemorySearchHit {
+  health?: MemoryHealth
+  recall_count?: number
   id: string
   author: string
   scope: string
@@ -1540,6 +1560,7 @@ export const memoryIpc = {
     invoke<MemoryReviewResult>('memory_review', { id, verdict }),
   reviewRemote: (endpointId: string, id: string, verdict: MemoryVerdict) =>
     invoke<MemoryReviewResult>('memory_review_remote', { endpointId, id, verdict }),
+  verify: (id: string) => invoke<void>('memory_verify_fact', { id }),
   readFact: (id: string) => invoke<MemoryFactFull>('memory_read_fact', { id }),
   /** 用户从 GUI 直接录一条(走 propose 路径) */
   propose: (args: {
@@ -1692,10 +1713,13 @@ export interface SyncConfig {
   remote: string | null
   auto_sync: boolean
   auto_push: boolean
+  sync_pending: boolean
+  last_error?: string | null
   branch: string
 }
 
 export interface SyncReport {
+  committed: boolean
   pulled: boolean
   pushed: boolean
   reconciled: number
@@ -1705,12 +1729,13 @@ export interface SyncReport {
 
 export const syncIpc = {
   getConfig: () => invoke<SyncConfig>('memory_sync_config'),
-  setConfig: (cfg: { remote?: string; auto_push?: boolean; auto_sync?: boolean }) =>
+  setConfig: (cfg: { remote?: string; auto_push?: boolean; auto_sync?: boolean; sync_pending?: boolean }) =>
     invoke<void>('memory_sync_config_set', {
       args: {
         remote: cfg.remote ?? null,
         auto_push: cfg.auto_push ?? null,
         auto_sync: cfg.auto_sync ?? null,
+        sync_pending: cfg.sync_pending ?? null,
       },
     }),
   syncNow: (remote?: string | null) =>

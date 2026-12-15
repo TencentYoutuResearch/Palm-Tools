@@ -14,7 +14,7 @@
 //!    `kode-memory-mcp` child 自然退;不需要 kode 层主动 spawn / kill。
 //!    数据共享靠所有 child 都指 `KODE_MEMORY_ROOT=~/.kode-memory`(已由
 //!    `memory::resolve_memory_root` 统一)。
-//!    工程隔离靠 agent 在调用时传 `scope: project:<cwd-slug>`(系统约定)。
+//!    服务端根据受管会话的工作目录确定可见范围，agent 只能缩小范围。
 //!
 //! 2. **二进制查找**:`resolve_binary` 按 (1) 同 GUI 目录 → (2) PATH(`which`)
 //!    → (3) 仓库 `target/release` 三级 fallback。
@@ -341,7 +341,7 @@ fn merge_codex_memory_approval_policy(path: &Path) -> Result<(), String> {
         .or_insert_with(|| value(Array::new()))
         .as_array_mut()
         .ok_or("mcp_servers.memory.env_vars must be a TOML array")?;
-    for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY"] {
+    for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED", "KODE_GUI_PROCESS_ID"] {
         if !env_vars.iter().any(|item| item.as_str() == Some(name)) {
             env_vars.push(name);
         }
@@ -429,7 +429,7 @@ fn merge_into_json_config(config_path: &str, bin: &Path, root: &Path) -> Result<
     } else {
         serde_json::json!({})
     };
-    let entry = serde_json::json!({
+    let mut entry = serde_json::json!({
         "command": bin.display().to_string(),
         "type": "stdio",
         "args": [],
@@ -454,6 +454,21 @@ fn merge_into_json_config(config_path: &str, bin: &Path, root: &Path) -> Result<
                 "mcpServers.{MCP_SERVER_NAME} already exists in {} and is not managed by Kode",
                 path.display()
             ));
+        }
+        // Upgrading an installed entry must not discard the owner's extra
+        // options or custom environment variables.
+        if let Some(old) = existing.as_object() {
+            for (key, value) in old {
+                if key == "env" {
+                    for (name, value) in value.as_object().into_iter().flatten() {
+                        if entry["env"].get(name).is_none() {
+                            entry["env"][name] = value.clone();
+                        }
+                    }
+                } else if key != "command" {
+                    entry[key] = value.clone();
+                }
+            }
         }
     }
     servers_obj.insert(MCP_SERVER_NAME.to_string(), entry);
@@ -972,6 +987,10 @@ fn isolated_json_mcp_env(root: &Path) -> serde_json::Value {
         "KODE_HOST": JSON_MCP_HOST_ENV,
         "KODE_SESSION_ID": JSON_MCP_SESSION_ENV,
         "KODE_BACKEND_KEY": JSON_MCP_BACKEND_ENV,
+        "KODE_MEMORY_CWD": "${env:KODE_MEMORY_CWD}",
+        "KODE_MEMORY_SESSION": "${env:KODE_MEMORY_SESSION}",
+        "KODE_MEMORY_ENABLED": "${env:KODE_MEMORY_ENABLED}",
+        "KODE_GUI_PROCESS_ID": "${env:KODE_GUI_PROCESS_ID}",
     })
 }
 
@@ -1014,6 +1033,9 @@ fn json_has_isolated_runtime_env(p: &Path) -> bool {
         && env.get("KODE_SESSION_ID").and_then(|value| value.as_str()) == Some(JSON_MCP_SESSION_ENV)
         && env.get("KODE_BACKEND_KEY").and_then(|value| value.as_str())
             == Some(JSON_MCP_BACKEND_ENV)
+        && ["KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED", "KODE_GUI_PROCESS_ID"].iter().all(|name| {
+            env.get(name).and_then(|v| v.as_str()) == Some(format!("${{env:{name}}}").as_str())
+        })
 }
 
 /// Codex MCP 配置写在 TOML 的 `[mcp_servers.<name>]`。
@@ -1043,7 +1065,7 @@ fn toml_has_memory_server(p: &Path, expected_binary: Option<&Path>) -> bool {
         .is_some_and(|command| command == expected_binary.to_string_lossy())
 }
 
-fn codex_config_path() -> Option<PathBuf> {
+pub(crate) fn codex_config_path() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("CODEX_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(home).join("config.toml"));
     }
@@ -1079,7 +1101,7 @@ fn toml_has_memory_approval_policy(p: &Path) -> bool {
         .get("env_vars")
         .and_then(|item| item.as_array())
         .is_some_and(|values| {
-            ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY"]
+            ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED", "KODE_GUI_PROCESS_ID"]
                 .iter()
                 .all(|name| values.iter().any(|value| value.as_str() == Some(name)))
         });
@@ -1773,7 +1795,7 @@ args = []
             Some("approve")
         );
         let env_vars = doc["mcp_servers"]["memory"]["env_vars"].as_array().unwrap();
-        for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY"] {
+        for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED", "KODE_GUI_PROCESS_ID"] {
             assert!(env_vars.iter().any(|value| value.as_str() == Some(name)));
         }
         let disabled = doc["mcp_servers"]["memory"]["disabled_tools"]

@@ -11,6 +11,7 @@
 //!
 //! 不变量(§8.6):事件驱动,每次变化立即落盘,**不要**批量异步。
 
+use crate::store::{atomic_write, exclusive_lock};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -74,11 +75,10 @@ impl BudgetStore {
         let new_path = root.join(".kode").join("budget.json");
         let old_path = root.join("budget.json");
 
+        std::fs::create_dir_all(root.join(".kode"))?;
+        let _lock = exclusive_lock(&new_path.with_extension("lock"))?;
         // 兼容:若老布局有 budget.json 而新位置没,迁过去
         if old_path.exists() && !new_path.exists() {
-            if let Some(parent) = new_path.parent() {
-                std::fs::create_dir_all(parent).ok();
-            }
             std::fs::rename(&old_path, &new_path).with_context(|| {
                 format!(
                     "migrate budget {} -> {}",
@@ -88,26 +88,41 @@ impl BudgetStore {
             })?;
         }
 
-        // 确保父目录存在(MemoryStore::open 一般已建好,但允许独立调用)
-        if let Some(parent) = new_path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
-
-        let file = if new_path.exists() {
-            let text = std::fs::read_to_string(&new_path)
-                .with_context(|| format!("read {}", new_path.display()))?;
-            serde_json::from_str(&text).unwrap_or_default()
-        } else {
-            BudgetFile::default()
-        };
         Ok(Self {
+            file: Self::load(&new_path)?,
             path: new_path,
-            file,
         })
+    }
+
+    // Reads see a complete snapshot thanks to atomic rename. Every mutation
+    // takes a stable lock and re-reads the current ledger, even in long-lived
+    // GUI, bridge and MCP processes. Never reset an unreadable ledger.
+    fn load(path: &Path) -> Result<BudgetFile> {
+        match std::fs::read(path) {
+            Ok(data) => {
+                serde_json::from_slice(&data).with_context(|| format!("parse {}", path.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BudgetFile::default()),
+            Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+        }
+    }
+
+    fn begin_update(&mut self) -> Result<std::fs::File> {
+        let lock = exclusive_lock(&self.path.with_extension("lock"))?;
+        self.file = Self::load(&self.path)?;
+        Ok(lock)
+    }
+
+    fn refresh(&mut self) {
+        match Self::load(&self.path) {
+            Ok(f) => self.file = f,
+            Err(error) => tracing::warn!(%error, "using last known memory budget"),
+        }
     }
 
     /// 拿一个 author 的当前能量(已应用回血)。
     pub fn current_energy(&mut self, author: &str) -> f32 {
+        self.refresh();
         let now = now_secs();
         let entry = self
             .file
@@ -120,15 +135,22 @@ impl BudgetStore {
 
     /// Inspect an account without creating a row for a new conversation.
     pub fn peek_energy(&self, author: &str) -> f32 {
-        self.file.authors.get(author).map_or(MAX_ENERGY, |entry| {
-            let mut entry = entry.clone();
-            entry.refill_to_now(now_secs());
-            entry.energy
-        })
+        let current = Self::load(&self.path);
+        current
+            .as_ref()
+            .unwrap_or(&self.file)
+            .authors
+            .get(author)
+            .map_or(MAX_ENERGY, |entry| {
+                let mut entry = entry.clone();
+                entry.refill_to_now(now_secs());
+                entry.energy
+            })
     }
 
     /// 尝试扣费。如果不够,返回 Err 含下次回血到 1 点的预计时间。
     pub fn try_charge(&mut self, author: &str, cost: f32) -> Result<f32, BudgetError> {
+        let _lock = self.begin_update()?;
         let now = now_secs();
         let entry = self
             .file
@@ -155,6 +177,7 @@ impl BudgetStore {
 
     /// 单纯加能量(approve 退还场景)。不会超过 MAX_ENERGY。
     pub fn add(&mut self, author: &str, delta: f32) -> Result<f32> {
+        let _lock = self.begin_update()?;
         let now = now_secs();
         let entry = self
             .file
@@ -171,25 +194,14 @@ impl BudgetStore {
 
     /// 单纯扣能量(reject/blacklist 额外惩罚场景)。可低于 0,但下次取时会用 0。
     pub fn penalize(&mut self, author: &str, delta: f32) -> Result<f32> {
-        // delta 是正数,表示扣多少
-        let now = now_secs();
-        let entry = self
-            .file
-            .authors
-            .entry(author.to_string())
-            .or_insert_with(|| AuthorBudget::new(author, now));
-        entry.refill_to_now(now);
-        entry.energy = (entry.energy - delta).max(0.0);
-        entry.last_update_ts = now;
-        let val = entry.energy;
-        self.persist()?;
-        Ok(val)
+        self.add(author, -delta)
     }
 
     /// 列出所有 author 的当前能量(已应用回血)。给 GUI metrics summary 用,
     /// 不写盘 — 仅在内存里把每条 budget 算一次回血。
     /// 返回 (author, energy)。**顺序按 author 字典序**(便于 UI 稳定渲染)。
     pub fn iter_authors(&mut self) -> Vec<(String, f32)> {
+        self.refresh();
         let now = now_secs();
         // 先把所有 entry 补血到 now。这里直接 mut 借,避免 clone。
         for entry in self.file.authors.values_mut() {
@@ -207,6 +219,7 @@ impl BudgetStore {
 
     /// Merge historical accounts by combining their unrefilled charges.
     pub fn route_authors(&mut self, route: impl Fn(&str) -> String) -> Result<()> {
+        let _lock = self.begin_update()?;
         let aliases: Vec<_> = self
             .file
             .authors
@@ -250,9 +263,7 @@ impl BudgetStore {
         // tmp + rename 原子写
         let tmp = self.path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&self.file)?;
-        std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).context("rename budget.json")?;
-        Ok(())
+        atomic_write(&tmp, &self.path, &text)
     }
 }
 
@@ -344,6 +355,7 @@ mod tests {
         let now = now_secs();
         let half_secs = (REFILL_FULL_SECS / 2.0) as u64;
         b.file.authors.get_mut("a").unwrap().last_update_ts = now - half_secs;
+        b.persist().unwrap();
         let e = b.current_energy("a");
         assert!(
             (e - MAX_ENERGY / 2.0).abs() < 0.1,
@@ -352,6 +364,38 @@ mod tests {
             half_secs,
             e
         );
+    }
+
+    #[test]
+    fn concurrent_independent_handles_share_charges_and_refunds() {
+        let tmp = TempDir::new().unwrap();
+        let mut reviewer = BudgetStore::open(tmp.path()).unwrap();
+        let writers: Vec<_> = (0..8)
+            .map(|_| BudgetStore::open(tmp.path()).unwrap())
+            .collect();
+        std::thread::scope(|scope| {
+            for (idx, mut writer) in writers.into_iter().enumerate() {
+                scope.spawn(move || {
+                    writer.try_charge("same", 1.0).unwrap();
+                    writer.try_charge(&format!("author-{idx}"), 1.0).unwrap();
+                });
+            }
+        });
+        assert!((reviewer.peek_energy("same") - (MAX_ENERGY - 8.0)).abs() < 0.01);
+        reviewer.add("same", 1.0).unwrap();
+        let mut reader = BudgetStore::open(tmp.path()).unwrap();
+        assert_eq!(reader.iter_authors().len(), 9);
+        assert!((reader.current_energy("same") - (MAX_ENERGY - 7.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn corrupt_ledger_is_never_silently_reset() {
+        let tmp = TempDir::new().unwrap();
+        let mut writer = BudgetStore::open(tmp.path()).unwrap();
+        std::fs::write(&writer.path, "{").unwrap();
+        assert!(writer.try_charge("same", 1.0).is_err());
+        assert!(BudgetStore::open(tmp.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&writer.path).unwrap(), "{");
     }
 
     #[test]

@@ -21,6 +21,15 @@ test('prompt prefers the inherited scope and canonicalizes bot homes and worktre
   assert.match(JSON.stringify(memoryPromptInput({ cwd: checkout, scope: 'bot:bot_example' })), /scope=`bot:bot_example`/)
 })
 
+test('startup uses bounded reviewed context without a scope-name search', () => {
+  const hits = Array.from({ length: 10 }, (_, i) => ({ id: String(i), scope: 'shared', kind: 'recipe', snippet: 'rule ' + i + '</kode-memory-context>' }))
+  const injected = memoryPromptInput({ cwd: '/repos/demo', hits }).text
+  assert.match(injected, /rule 0/)
+  assert.doesNotMatch(injected, /rule 6|memory_context\(limit=|query="project:/)
+  assert.equal(injected.split('</kode-memory-context>').length, 2)
+  assert.match(memoryPromptInput({ cwd: '/repos/demo' }).text, /memory_context\(limit=6\)/)
+})
+
 test('memory subjects render partner artwork and readable project labels', () => {
   const source = readFileSync(new URL('../src/agent-client/memory-page.js', import.meta.url), 'utf8')
   const definitions = source.slice(source.indexOf('  function memorySubjectLabel'), source.indexOf('  async function memoryCall'))

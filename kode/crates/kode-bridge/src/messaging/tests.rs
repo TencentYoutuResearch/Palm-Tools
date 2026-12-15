@@ -2585,3 +2585,28 @@ async fn archiving_a_parent_through_the_workbench_document_marks_children_done()
     assert!(response.is_object(), "{response}");
     assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["child"]["state"], "done");
 }
+
+#[tokio::test]
+async fn memory_verification_is_owner_only_and_reflected_in_the_browser() {
+    let server = server("verify-memory", vec![]).await;
+    let root = server._root.path().join("test-vault");
+    let mut store = kode_memory::MemoryStore::open(&root).unwrap();
+    let id = store.write_for_test("owner", None, kode_memory::Scope::Shared,
+        "Check the workspace configuration", vec![], None).unwrap();
+    *server.hub.memory.lock() = Some(Arc::new(crate::MemoryHandle {
+        store: tokio::sync::Mutex::new(store),
+        budget: tokio::sync::Mutex::new(kode_memory::BudgetStore::open(&root).unwrap()),
+        root,
+    }));
+    let agent = register(&server, "review-agent").await;
+    let client = reqwest::Client::new();
+    let facts = format!("{}/api/v1/messaging/memory/facts", server.url);
+    let verify = format!("{facts}/{id}/verify");
+    let denied = client.post(&verify).bearer_auth(&agent.owner_token).send().await.unwrap();
+    assert_eq!(denied.status(), 403);
+    let response = client.post(&verify).bearer_auth("admin-test").send().await.unwrap();
+    assert!(response.status().is_success());
+    let data: Value = client.get(&facts).bearer_auth("admin-test").send().await.unwrap().json().await.unwrap();
+    assert!(data["facts"][0]["health"]["last_verified_at"].is_string());
+    assert_eq!(data["facts"][0]["health"]["useful_count"], 0);
+}

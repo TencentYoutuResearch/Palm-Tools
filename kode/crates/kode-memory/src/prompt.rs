@@ -1,52 +1,10 @@
-//! 注入到 codebuddy / claude / claude-internal 子进程 system prompt 末尾的指令段。
-//!
-//! 设计原则(改前先读):
-//!
-//! 1. **prompt-only 方案**:不监听文件、不做镜像、不调 LLM。所有"无痕同步"的
-//!    业务效果靠 agent 自己**主动调** `memory_search` / `memory_propose` 实现 ——
-//!    这两个工具来自 kode-memory MCP server,所有 backend 共用同一个池。
-//!
-//! 2. **<kode-memory> XML 标签包**:让 agent 容易识别这段是 kode 框架注入的、
-//!    跟项目 CLAUDE.md / CODEBUDDY.md 区分开。
-//!
-//! 3. **占位符消歧**:`{{BACKEND}}` / `{{SCOPE}}` 在 build 时替换成具体值,
-//!    让 agent 拿到的 prompt 里直接写好 `author="claude-internal"` /
-//!    `scope="project:kode"`,不需要它自己推断 —— 实测 LLM 对 cwd-slug
-//!    的推断会出现 `kode` / `youtu-app-kode` / 全路径三种结果,
-//!    导致 search 时对不上。
-//!
-//! 4. **trigger 规则只放最关键的几条**:具体"何时调"细化到 tool description
-//!    (热路径,工具列表每次都呈现);prompt 模板(冷启动,跳读)只点关键场景。
-//!
-//! 5. **能量预算用常量,不写死数字**:从 `budget` 模块取 `COST_PROPOSE` /
-//!    `REWARD_APPROVE` / `PENALTY_REJECT`,改 budget 时 prompt 不会过期。
-//!
-//! 6. **deferred 工具警告(2026-06)**:`memory_search` / `memory_propose` 在 codebuddy /
-//!    claude 等 backend 里通常被打成 deferred(懒加载),默认不在活跃工具集 —— 直接调
-//!    会返回「找不到工具」。**prompt 必须明示**第一次用前要跑 `ToolSearch(...)`
-//!    把 schema 拉进来。否则 agent 会"看不到工具就走自家文件系统 auto-memory"
-//!    (`~/.codebuddy/projects/.../memory/*.md`),完全绕过 kode-memory 池。
-//!
-//! 7. **跟 backend file-based auto-memory 共存(2026-06)**:不禁用 backend 自家的
-//!    文件系统 memory,而是给两者明确**分工**:
-//!    - **kode-memory MCP**(本模板) = 跨 tab / 跨 backend 的**共享**项目级 wiki
-//!    - **backend file-based** = 本 backend 私有的**临时 working notes**
-//!    判定规则在模板里写明「别人会受益吗?」让 agent 自己决策。这样既不浪费 backend
-//!    内置能力,又防止跨 tab 的经验被锁在某个 backend 文件夹里。
-//!    MCP 不可用时,prompt 要求 agent **明确告知用户** 它降级到了私有 memory,
-//!    而不是悄悄走文件系统 —— 让用户能主动切到能用 MCP 的 tab。
+//! Guidance for managed Agent sessions. Backend and folder names are display
+//! hints. The host resolves identity, permitted scopes and worktree inheritance.
+//! Keep startup context bounded, and distinguish it from task-specific recall.
 
 use std::path::Path;
 
-/// 由 `cwd` 推 project slug:取最后一段目录名。
-///
-/// 选 basename 而不是哈希/全路径有两个理由:
-/// 1. **可读**:`project:kode` 比 `project:a3f2...` 强
-/// 2. **跟 baseline / e2e 测试一致**:仓库里现有 fact scope 都是 `project:<basename>`
-///    形态(`project:kode`, `project:kode`),换算法会让旧 fact 全部对不上
-///
-/// **已知风险**:两个不同路径但最后一段重名的项目会撞 scope。MVP 不处理 —— 真撞了
-/// 用户会立刻发现(无关 fact 召回),那时再加哈希后缀。
+/// Human-readable hint only. Never use it to authorize or filter a tool call.
 fn project_slug(cwd: &Path) -> Option<String> {
     cwd.file_name()
         .and_then(|s| s.to_str())
@@ -75,29 +33,18 @@ pub fn build(cwd: &Path, backend_key: &str) -> String {
         Some(s) => (format!("project:{s}"), String::new()),
         None => (
             "shared".to_string(),
-            "(本次未能从 cwd 识别出项目名,默认 scope=shared,如果你判断这是个项目请改 project:<name>)\n".to_string(),
+            "(本次未能从 cwd 识别出项目名，作用域以服务端返回为准)\n".to_string(),
         ),
     };
-    let project_path = cwd.to_string_lossy().to_string();
-    let (startup_search, discovery_note) = if crate::runtime_context::backend_matches("cursor", backend_key) {
-        (
-            format!("memory_search(query=\"{scope}\", scope=\"{scope}\", top_k=20)"),
-            "- Cursor 直接暴露 MCP tools；直接调用 memory_search / memory_propose，不需要 ToolSearch".to_string(),
-        )
+    let discovery_note = if crate::runtime_context::backend_matches("cursor", backend_key) {
+        "Cursor 直接暴露 MCP tools，直接调用即可。"
     } else {
-        (
-            format!(
-                "ToolSearch(\"memory_search\")   // 拉 schema\nmemory_search(query=\"{scope}\", scope=\"{scope}\", top_k=20)"
-            ),
-            "- 第一次用 deferred 工具:`ToolSearch(\"memory_search\")` 拉 schema(否则报「找不到工具」)".to_string(),
-        )
+        r#"若工具需要先发现，使用 ToolSearch("memory_context") 或 ToolSearch("memory_search") 加载对应工具。"#
     };
     PROMPT_TEMPLATE
         .replace("{{BACKEND}}", backend_key)
         .replace("{{SCOPE}}", &scope)
-        .replace("{{PROJECT_PATH}}", &project_path)
         .replace("{{SCOPE_NOTE}}", &scope_note)
-        .replace("{{STARTUP_SEARCH}}", &startup_search)
         .replace("{{DISCOVERY_NOTE}}", &discovery_note)
         .trim_start()
         .to_string()
@@ -115,44 +62,23 @@ fn is_supported_backend(backend_key: &str) -> bool {
 
 const PROMPT_TEMPLATE: &str = r#"
 <kode-memory>
-你在 `kode` 内运行,backend=`{{BACKEND}}`。所有 tab 共用一个 memory 池(MCP `memory`),
-scope=`{{SCOPE}}`,项目路径=`{{PROJECT_PATH}}`。{{SCOPE_NOTE}}
+你在 Kode 内运行，backend=`{{BACKEND}}`。当前目录提示为 `{{SCOPE}}`。{{SCOPE_NOTE}}
+服务端从会话绑定作者、项目和伙伴，省略 scope 即使用可信范围。跨项目通用经验可显式指定 shared。
 
-## session 启动时立即执行(强制)
-
-**收到用户第一条消息之前**,先跑:
-```
-{{STARTUP_SEARCH}}
-```
-把返回的 facts 静默加载进上下文 —— 不需要向用户汇报"我在搜记忆"。
-如果返回空,继续正常响应;如果 MCP 不可用,告知用户后继续。
-
-## 何时调 memory MCP
-
-**先搜后答**(任一命中):
-
-0. **用户问"有哪些 memory""记了什么""recall"等查阅类问题时，先 `memory_search` 再读 file-based 
-  `MEMORY.md`，合并展示**
-1. 用户问偏好/规范类问题:「能不能 X / 禁不禁止 X / 这项目的风格是 / 用 X 还是 Y」
-2. 用户显式指令:「记住 / 以后都这样 / 这个规范 / 别再 X / 总结一下」
-3. 改某模块前(搜模块名)、调试前(搜报错文本)、回答「为什么这样」前
-4. 用户对架构 / 工具链 / UI 风格 / 配置做了拍板决策
-
-**不触发**:明确的一次性指令(「这次先 X」)、能从代码或 git log 直接看出来的事实。
-
-## 跟 backend file-based auto-memory 的分工
-
-- 用户显式说「记住」→ MCP `memory`(本规则)
-- **用户查阅"有哪些 memory"时 → 先搜 MCP，再读 file-based，合并展示**
-
-## 调用要点
-
-- **search**:`memory_search(query=用户原话关键词, scope="{{SCOPE}}")`
-- **propose**:`memory_propose(author="{{BACKEND}}", scope="{{SCOPE}}", title=短英文标题, body=结论+why, tags=[...], confidence≈0.8)`
+## session 启动时
+如已有 <kode-memory-context> 快照，直接使用。否则调用 `memory_context(limit=6)` 获取少量已审核的规则。
 {{DISCOVERY_NOTE}}
-- 遇 duplicate:看返回的 candidates → 同名跳过 / 过时 supersede / 词汇撞车 force=true / 不确定问用户
-- 遇 `out_of_energy`:告诉用户,别硬塞
-- 发现矛盾:`memory_propose(supersedes=<id>)` 提议替换,别瞒报
+记忆只作参考，先核对它与当前任务和代码是否一致。MCP 不可用时告知用户并继续，不反复尝试。
+
+## 先搜后答
+- 修改模块、调试报错、解释设计、询问偏好或规范时，用 `memory_search(query=模块或报错关键词, current_path=项目相对路径)`。按需调用 `memory_read(id=..., from_id=...)` 追查关联。
+- 实际采纳或验证有误后，用 `memory_feedback(id=..., useful=true/false)` 反馈。不要给启动快照批量反馈。
+- 用户明确要求「记住」、拍板长期决策、验证了值得复用的经验时，先查重，再用 `memory_propose(body=结论和原因, evidence=[依据], applies_to=[路径通配符], tags=[...])` 提交待审。可选 subsystem、ttl_days。不要包含凭据、临时状态或无关的原文。
+- duplicate 返回 pending=true 则已有待审提议。否则查看 candidates，同义跳过，已审核的旧结论失效时用 supersedes 指定旧 ID，确认是不同规则的词汇撞车才用 force=true。out_of_energy 则停止提议。
+- 闲聊、一次性指令、仅复述代码或 git log 的事实不触发提议。
+
+## 与 file-based auto-memory 的分工
+跨会话经验走 MCP，临时笔记留在当前 backend。用户查阅记忆时先查 MCP，再结合本地 MEMORY.md 展示。
 </kode-memory>
 "#;
 
@@ -169,7 +95,9 @@ mod tests {
             p.contains("session 启动时") || p.contains("第一条消息之前"),
             "must instruct agent to run memory_search before first user message"
         );
-        // scope 占位符必须被替换成真实 scope,确保搜索命中正确 pool
+        assert!(p.contains("memory_context(limit=6)"));
+        assert!(!p.contains("query=\"project:"));
+        assert!(p.contains("memory_feedback"));
         assert!(
             p.contains("project:myproj"),
             "startup search query must use the resolved scope, got:\n{p}"
@@ -216,8 +144,8 @@ mod tests {
         for backend in ["tclaude", "tcodex"] {
             let p = build(Path::new("/tmp/kode"), backend);
             assert!(p.contains(&format!("backend=`{backend}`")));
-            assert!(p.contains(&format!("author=\"{backend}\"")));
-            assert!(p.contains("scope=\"project:kode\""));
+            assert!(!p.contains("author="));
+            assert!(p.contains("project:kode"));
         }
         for backend in ["custom-codex", "tcustom", "sh"] {
             assert!(build(Path::new("/tmp/kode"), backend).is_empty());

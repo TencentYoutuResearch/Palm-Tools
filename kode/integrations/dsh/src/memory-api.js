@@ -57,6 +57,12 @@ export function registerMemoryApi(ctx, backend) {
           ),
         )
       }
+      if (input.action === 'verify') {
+        if (typeof input.id !== 'string' || !VALID_ID.test(input.id)) {
+          return send(400, { error: 'Invalid memory ID' })
+        }
+        return send(200, await backend.call(`/api/v1/messaging/memory/facts/${encodeURIComponent(input.id)}/verify`, {}))
+      }
       if (input.action === 'deprecate') {
         if (typeof input.id !== 'string' || !VALID_ID.test(input.id)) {
           return send(400, { error: 'Invalid memory ID' })

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2118 / 2118 | 100.0% |
-| en | English | 2118 / 2118 | 100.0% |
-| ja | 日本語 | 2025 / 2118 | 95.6% |
-| es | Español | 2017 / 2118 | 95.2% |
-| fr | Français | 2017 / 2118 | 95.2% |
-| de | Deutsch | 2017 / 2118 | 95.2% |
-| ru | Русский | 2017 / 2118 | 95.2% |
-| pt | Português (Brasil) | 2017 / 2118 | 95.2% |
+| zh | 中文 | 2130 / 2130 | 100.0% |
+| en | English | 2130 / 2130 | 100.0% |
+| ja | 日本語 | 2025 / 2130 | 95.1% |
+| es | Español | 2017 / 2130 | 94.7% |
+| fr | Français | 2017 / 2130 | 94.7% |
+| de | Deutsch | 2017 / 2130 | 94.7% |
+| ru | Русский | 2017 / 2130 | 94.7% |
+| pt | Português (Brasil) | 2017 / 2130 | 94.7% |
 
-源文案 2118 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2130 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -707,7 +707,7 @@
 | 计划等待你审阅 | Plan waiting for your review | 計画はあなたの確認待ちです | Plan esperando tu revisión | Plan en attente de votre examen | Plan wartet auf deine Durchsicht | План ожидает вашей проверки | Plano aguardando sua revisão |
 | 计划确认 | Plan confirmation | 計画の確認 | Confirmación del plan | Confirmation du plan | Planbestätigung | Подтверждение плана | Confirmação do plano |
 | 记录日期 | Recorded date | 記録日 | Fecha de registro | Date d’enregistrement | Erfassungsdatum | Дата записи | Data do registro |
-| 记忆库还是空的 | Memory store is still empty | メモリはまだ空です | El almacén de memoria sigue vacío | La base de mémoires est encore vide | Der Erinnerungsspeicher ist noch leer | Хранилище памяти пока пусто | O banco de memórias ainda está vazio |
+| 暂无可显示的记忆 | No memories to display | 表示できるメモリはありません | No hay memorias para mostrar | Aucune mémoire à afficher | Keine Erinnerungen zum Anzeigen | Нет записей памяти для отображения | Não há memórias para exibir |
 | 记忆上下文 | Memory context | メモリコンテキスト | Contexto de memoria | Contexte de mémoire | Erinnerungskontext | Контекст памяти | Contexto de memória |
 | 记忆正文 | Memory content | メモリの本文 | Contenido de la memoria | Contenu de la mémoire | Inhalt der Erinnerung | Содержимое памяти | Conteúdo da memória |
 | 技能来自 SkillHub（lightmake.site），由第三方发布；安装前可在 SkillHub 查看说明。 | Skills come from SkillHub (lightmake.site) and are published by third parties; you can review the details on SkillHub before installing. | スキルは SkillHub（lightmake.site）から提供され、サードパーティが公開しています。インストール前に SkillHub で詳細を確認できます。 | Las Skills proceden de SkillHub (lightmake.site) y las publican terceros; puedes consultar los detalles en SkillHub antes de instalarlas. | Les Skills proviennent de SkillHub (lightmake.site) et sont publiées par des tiers ; consultez leur description sur SkillHub avant de les installer. | Skills stammen von SkillHub (lightmake.site) und werden von Dritten veröffentlicht; vor der Installation kannst du die Beschreibung auf SkillHub ansehen. | Навыки берутся из SkillHub (lightmake.site) и публикуются сторонними авторами; перед установкой описание можно посмотреть в SkillHub. | As Habilidades vêm da SkillHub (lightmake.site) e são publicadas por terceiros; você pode conferir os detalhes na SkillHub antes de instalar. |
@@ -882,7 +882,7 @@
 | 批量拒绝 | Bulk reject | 一括拒否 | Rechazo masivo | Refuser en lot | Sammelablehnung | Отклонить все | Recusa em massa |
 | 批量清理失败。 | Bulk cleanup failed. | 一括クリーンアップに失敗しました。 | Error en la limpieza masiva. | Échec du nettoyage en lot. | Sammelbereinigung fehlgeschlagen. | Массовая очистка не удалась. | Falha na limpeza em massa. |
 | 批准并开始 | Approve and start | 承認して開始 | Aprobar e iniciar | Approuver et démarrer | Genehmigen und starten | Одобрить и начать | Aprovar e iniciar |
-| 批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。 | After you approve a pending proposal, the memory appears here and can be searched by all Agents. | 保留中の提案を承認すると、メモリがここに表示され、すべての Agent から検索できるようになります。 | Cuando apruebes una propuesta pendiente, la memoria aparecerá aquí y todos los Agent podrán buscarla. | Après approbation d’une proposition en attente, la mémoire apparaît ici et peut être recherchée par tous les Agents. | Nach der Genehmigung eines ausstehenden Vorschlags erscheint die Erinnerung hier und kann von allen Agents durchsucht werden. | После одобрения ожидающего предложения запись памяти появится здесь, и её смогут искать все Agent. | Depois de aprovar uma proposta pendente, a memória aparece aqui e pode ser buscada por todos os Agents. |
+| 提议获批后，记忆会显示在这里。Agent 只能搜索当前会话有权访问的记忆。 | Approved memories appear here. Agents can only search memories that the current session can access. | 承認されたメモリはここに表示されます。Agent が検索できるのは、現在のセッションでアクセスが許可されたメモリのみです。 | Las memorias aprobadas aparecen aquí. Los agentes solo pueden buscar en las memorias a las que tiene acceso la sesión actual. | Les mémoires approuvées apparaissent ici. Les agents peuvent uniquement rechercher les mémoires accessibles à la session en cours. | Genehmigte Erinnerungen erscheinen hier. Agents können nur Erinnerungen durchsuchen, auf die die aktuelle Sitzung Zugriff hat. | Одобренные записи памяти появятся здесь. Агенты могут искать только среди записей, доступных в текущем сеансе. | As memórias aprovadas aparecem aqui. Os agentes só podem pesquisar nas memórias às quais a sessão atual tem acesso. |
 | 批准计划 | Approve plan | 計画を承認 | Aprobar plan | Approuver le plan | Plan genehmigen | Одобрить план | Aprovar plano |
 | 偏好 | Preference | 好み | Preferencia | Préférence | Präferenz | Предпочтения | Preferência |
 | 频道 / 子区（可选） | Channel / thread (optional) | チャンネル / スレッド（任意） | Canal / hilo (opcional) | Canal / fil (facultatif) | Channel / Thread (optional) | Канал / тред (необязательно) | Canal / thread (opcional) |
@@ -1254,6 +1254,18 @@
 | 已发送 | Sent | 送信済み | Enviado | Envoyé | Gesendet | Отправлено | Enviado |
 | 已返回 | Returned | 戻りました | Devuelto | Renvoyé | Zurückgegeben | Вернулся | Retornado |
 | 已访问网页 | Visited web pages | Web ページにアクセスしました | Páginas web visitadas | Pages web visitées | Webseiten besucht | Посетил веб-страницы | Páginas da web visitadas |
+| 依据 | Evidence | — | — | — | — | — | — |
+| 适用路径 | Applies to | — | — | — | — | — | — |
+| 共同提议 | Also proposed by | — | — | — | — | — | — |
+| 有效期 {n} 天 | Valid for {n} days | — | — | — | — | — | — |
+| 已确认记忆仍有效 | Memory verified | — | — | — | — | — | — |
+| 拟替换为 | Proposed replacement | — | — | — | — | — | — |
+| 已到期，复核前暂停使用 | Expired. Hidden from agents until verified. | — | — | — | — | — | — |
+| 待复核 | Review due | — | — | — | — | — | — |
+| 已采用 {used} 次 · 存疑 {flagged} 次 | Used {used} times · Flagged {flagged} times | — | — | — | — | — | — |
+| 最近复核 | Last verified | — | — | — | — | — | — |
+| 最近采用 | Last used | — | — | — | — | — | — |
+| 确认仍有效 | Confirm still valid | — | — | — | — | — | — |
 | 已废弃该条记忆 | Memory deprecated | このメモリを廃止しました | Memoria marcada como obsoleta | Mémoire dépréciée | Erinnerung als veraltet markiert | Память помечена как устаревшая | Memória descontinuada |
 | 已更新 | Updated | 更新済み | Actualizado | Mis à jour | Aktualisiert | Обновлено | Atualizado |
 | 已更新计划 | Updated plan | 計画を更新しました | Plan actualizado | Plan mis à jour | Plan aktualisiert | План обновлён | Plano atualizado |

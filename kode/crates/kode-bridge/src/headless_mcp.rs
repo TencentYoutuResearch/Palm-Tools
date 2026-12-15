@@ -85,6 +85,9 @@ fn register_json(
         env["KODE_HOST"] = json!("${env:KODE_HOST}");
         env["KODE_SESSION_ID"] = json!("${env:KODE_SESSION_ID}");
         env["KODE_BACKEND_KEY"] = json!("${env:KODE_BACKEND_KEY}");
+        env["KODE_MEMORY_CWD"] = json!("${env:KODE_MEMORY_CWD}");
+        env["KODE_MEMORY_SESSION"] = json!("${env:KODE_MEMORY_SESSION}");
+        env["KODE_MEMORY_ENABLED"] = json!("${env:KODE_MEMORY_ENABLED}");
     }
     servers.insert(
         "memory".into(),
@@ -130,7 +133,7 @@ fn register_codex(
         .or_insert(value(Array::new()))
         .as_array_mut()
         .ok_or_else(|| anyhow::anyhow!("env_vars must be a TOML array"))?;
-    for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY"] {
+    for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED"] {
         if !env_vars.iter().any(|item| item.as_str() == Some(name)) {
             env_vars.push(name);
         }

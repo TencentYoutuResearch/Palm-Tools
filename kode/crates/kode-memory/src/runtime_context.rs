@@ -4,6 +4,10 @@
 //! so presence in that configuration is not proof that the current CLI belongs to
 //! Kode. Kode's session launcher supplies both values below to the owned process.
 
+#[path = "project_identity.rs"]
+mod project_identity;
+pub use project_identity::project_scope;
+
 /// True when the current process belongs to a Kode-managed CLI session.
 pub fn is_active(expected_backend: Option<&str>) -> bool {
     is_active_values(

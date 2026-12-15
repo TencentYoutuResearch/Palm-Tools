@@ -3499,7 +3499,8 @@ test('trimmed copy, second batch: explanations that restate the UI are gone; gui
   assert.match(source, /pairing\.qr_error \|\| '二维码暂不可用。', '请将下方链接粘贴到手机 App 的手动配对页。'\)/)
   assert.doesNotMatch(source, /也可粘贴到手机 App/)
   // Memory: a query or a scope filter with no results is a no-match, not an empty library.
-  assert.match(source, /factsQuery\.trim\(\) \|\| factsScope \? '没有匹配的记忆' : '记忆库还是空的'/)
+  assert.match(source, /factsQuery\.trim\(\) \|\| factsScope \? '没有匹配的记忆' : '暂无可显示的记忆'/)
+  assert.match(source, /Agent 只能搜索当前会话有权访问的记忆/)
   assert.match(source, /!factsQuery\.trim\(\) && !factsScope && h\('p'/)
   // Partners: the draft explanation follows the draft choice; the inline avatar picker always generates in place.
   assert.match(source, /draft\.outbound === 'draft' && h\('span', \{ className: 'kode-config-note' \}, '伙伴要发出去的消息/)

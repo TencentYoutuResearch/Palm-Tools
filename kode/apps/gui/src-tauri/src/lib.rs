@@ -269,6 +269,7 @@ pub fn run() {
             memory::memory_deprecate,
             memory::memory_update_scope,
             memory::memory_update_relations,
+            memory::memory_verify_fact,
             memory::memory_bump_recall,
             memory::memory_record_relation_followed,
             memory::memory_metrics_summary,

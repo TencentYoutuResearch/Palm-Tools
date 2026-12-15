@@ -127,6 +127,21 @@ impl Client {
         model: Option<&str>,
         resume: Option<&str>,
     ) -> Result<Arc<Self>, String> {
+        Self::start_with_memory(ctx, id, backend, backend_key, cwd, mode, model, resume, true, true).await
+    }
+
+    pub async fn start_with_memory(
+        ctx: Arc<Ctx>,
+        id: SessionId,
+        backend: &kode_core::config::BackendConfig,
+        backend_key: &str,
+        cwd: &Path,
+        mode: Option<&str>,
+        model: Option<&str>,
+        resume: Option<&str>,
+        memory_enabled: bool,
+        prompt_enabled: bool,
+    ) -> Result<Arc<Self>, String> {
         let cwd = kode_core::pty::simplify_windows_path(cwd);
         let cwd = cwd.as_path();
         if resume.is_some_and(|sid| {
@@ -161,6 +176,10 @@ impl Client {
         command
             .env("KODE_HOST", "1")
             .env("KODE_MEMORY_ROOT", crate::resolve_memory_root())
+            .env("KODE_MEMORY_SESSION", uuid::Uuid::new_v4().to_string())
+            .env("KODE_MEMORY_CWD", cwd)
+            .env("KODE_MEMORY_ENABLED", u8::from(memory_enabled).to_string())
+            .env("KODE_MEMORY_PROMPT_ENABLED", u8::from(memory_enabled && prompt_enabled).to_string())
             .env_remove("KODE_HOOK_SOCK")
             .env_remove("KODE_SESSION_ID");
         if std::env::var("KODE_GUI_RUNTIME").as_deref()==Ok("1") {

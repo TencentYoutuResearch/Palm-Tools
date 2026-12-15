@@ -37,6 +37,7 @@ test('memory api is owner-only and validates ids and actions before contacting b
 
   api.setOwner(false)
   assert.equal((await api.request()).status, 403)
+  assert.equal((await api.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })).status, 403)
   assert.equal(calls.length, 0)
 
   api.setOwner(true)
@@ -83,6 +84,10 @@ test('memory api proxies pending, facts, review, and deprecate requests to backe
   assert.equal(dep.status, 200)
   assert.equal(calls[3].path, '/api/v1/messaging/memory/facts/01FACT/deprecate')
   assert.deepEqual(calls[3].body, { reason: 'outdated' })
+  assert.equal((await api.request({ method: 'POST', body: { action: 'verify', id: '../bad' } })).status, 400)
+  const verified = await api.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })
+  assert.equal(verified.status, 200)
+  assert.deepEqual(calls[4], { path: '/api/v1/messaging/memory/facts/01FACT/verify', body: {} })
 })
 
 test('memory api surfaces 503 when remote Kode backend is older and lacks review routes', async () => {

@@ -630,14 +630,18 @@ export class AgentRuntimeAdapter {
     try { return await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
     catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
   }
-  async readMemoryScope(agent, signal) {
+  async readMemoryContext(agent, signal, query) {
     try {
       const result = await executeNativeTool(agent.ctx.tools, {
-        callId: randomUUID(), name: 'memory_budget_status', arguments: {}, agent,
+        callId: randomUUID(), name: 'memory_context',
+        arguments: { limit: 6, ...(query ? { query } : {}) }, agent,
         signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
       })
       const text = result.content?.find(part => part.type === 'text')?.text
-      if (!result.isError && text) return JSON.parse(text).scope ?? undefined
+      if (!result.isError && text) {
+        const context = JSON.parse(text)
+        if (Array.isArray(context?.hits)) return context
+      }
     } catch {
       signal.throwIfAborted()
     }
@@ -745,9 +749,15 @@ export class AgentRuntimeAdapter {
           root = parent
         }
       }
-      const scope = useMemoryPrompt && tools.some(tool => tool.name === 'memory_budget_status')
-        ? await this.readMemoryScope(agent, signal) : undefined
-      const memoryPrompt = useMemoryPrompt && memoryPromptInput({ cwd: root.header.cwd ?? process.cwd(), scope, backend: profile.type || 'dsh', codex })
+      const hasContext = tools.some(tool => tool.name === 'memory_context')
+      const task = useMemoryPrompt && messages.findLast(m => ['user', 'human'].includes(m.source?.kind))
+      const keywords = task?.content?.find?.(part => part.type === 'text')?.text?.trim().slice(0, 160)
+      const bootstrap = useMemoryPrompt && hasContext
+        ? await this.readMemoryContext(agent, signal, keywords) : undefined
+      const memoryPrompt = useMemoryPrompt && memoryPromptInput({
+        cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope, hits: bootstrap?.hits,
+        hasContext, backend: profile.type || 'dsh', codex,
+      })
       if (memoryPrompt) input.push(memoryPrompt)
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex })
       // Send through the native protocol only; the DSH transcript retains the original user message.

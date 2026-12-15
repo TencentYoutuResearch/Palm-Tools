@@ -1,4 +1,4 @@
-// 30 个模拟查询。每行:{ query, expected_id }
+// 保留最初 30 个查询，更新旧目标后追加回归样本。每行:{ query, expected_id }
 // expected_id 必须出现在 seeds.jsonl 里。Top-1/Top-5 命中率作为召回基准。
 {"query":"PtyHost 死锁怎么解决","expected_id":"pty-clone-killer"}
 {"query":"clone_killer 是干嘛的","expected_id":"pty-clone-killer"}
@@ -24,9 +24,99 @@
 {"query":"webgl 不可用怎么办","expected_id":"gui-webgl-fallback"}
 {"query":"窗口拉伸卡顿","expected_id":"gui-resize-debounce"}
 {"query":"切显示器后字符模糊","expected_id":"gui-hidpi-refresh"}
-{"query":"xterm 实例多了内存爆","expected_id":"gui-xterm-lru-cache"}
+{"query":"xterm 实例多了内存爆","expected_id":"gui-xterm-lifetime"}
 {"query":"持久化文件路径","expected_id":"persist-state-json"}
 {"query":"恢复会话用什么参数","expected_id":"resume-session-id"}
 {"query":"远程协议鉴权方式","expected_id":"protocol-bearer-auth"}
 {"query":"GUI 桥默认端口","expected_id":"bridge-port-default"}
 {"query":"FTS5 中文搜不到怎么办","expected_id":"trigram-tokenizer"}
+// 多语言、短词、错误排查、无空格混排以及 API 和文件路径，均为手写问题。
+{"query":"kill 卡在 wait 的锁里，子进程关不掉","expected_id":"pty-clone-killer"}
+{"query":"PtyHost::kill 用独立句柄是为了什么","expected_id":"pty-clone-killer"}
+{"query":"防止 CLI 启动把参数当 prompt 发出去","expected_id":"codebuddy-no-positional"}
+{"query":"Where can I set the first positional argument for codebuddy?","expected_id":"codebuddy-no-positional"}
+{"query":"legacy TUI 黑屏，检查 EnterAlternateScreen","expected_id":"no-alt-screen-outer"}
+{"query":"vt100::Parser 调 set_size 报 method not found","expected_id":"vt100-resize-api"}
+{"query":"screen_mut rows cols","expected_id":"vt100-resize-api"}
+{"query":"为什么新建 Claude 会话要指定 UUID","expected_id":"session-id-injection"}
+{"query":"Codex 怎么按 cwd 和 mtime 认领文件","expected_id":"session-id-injection"}
+{"query":"CodeBuddy projects 目录的 slug 带前导 - 吗","expected_id":"jsonl-path-codebuddy"}
+{"query":"~/.claude/projects 的文件名从哪里来","expected_id":"jsonl-path-claude"}
+{"query":"requestModelName 从哪读","expected_id":"jsonl-fields-codebuddy"}
+{"query":"codebuddy用量在哪个字段","expected_id":"jsonl-fields-codebuddy"}
+{"query":"Claude 的 cache_read_input_tokens 怎么算","expected_id":"jsonl-fields-claude"}
+{"query":"title_pinned 标志","expected_id":"title-pinned"}
+{"query":"手动命名后 AI 标题还能覆盖吗","expected_id":"title-pinned"}
+{"query":"怎么把 Ctrl-b 传入内层程序","expected_id":"prefix-keymap"}
+{"query":"tracing::info! 污染终端","expected_id":"trace-debug-only"}
+{"query":"PTY 测试偶发失败，是否与并发有关","expected_id":"cargo-test-singlethread"}
+{"query":"Cargo 可以切 rsproxy-sparse 吗","expected_id":"cargo-mirror-rsproxy"}
+{"query":"工具链版本锁在哪，clippy 要装吗","expected_id":"rust-toolchain-1.89"}
+{"query":"vendor/vt100-ctt 改了什么","expected_id":"vt100-ctt-fork"}
+{"query":"中文宽字符 resize 后残留","expected_id":"vt100-ctt-fork"}
+{"query":"后台终端大量输出会无限积压吗","expected_id":"backend-tab-keep-feed"}
+{"query":"256 KiB 是每个 tab 的上限吗","expected_id":"backend-tab-keep-feed"}
+{"query":"OpenCode 为什么记错项目目录了","expected_id":"spawn-cwd"}
+{"query":"PWD 不随 chdir 一起改","expected_id":"spawn-cwd"}
+{"query":"Can kode-core handle a UI Action directly?","expected_id":"core-no-action"}
+{"query":"终端没有输出时如何判断会话正忙","expected_id":"core-event-types"}
+{"query":"BusEvent 和 TurnHold 的职责","expected_id":"core-event-types"}
+{"query":"Tauri 侧 IPC Channel 和 emit 怎么选","expected_id":"gui-channel-not-emit"}
+{"query":"Electron 帧头 channel ID 是大端吗","expected_id":"gui-byte-coalescing"}
+{"query":"8ms 这个数值影响哪些高频消息","expected_id":"gui-byte-coalescing"}
+{"query":"term.write 能否直接喂 Uint8Array","expected_id":"gui-xterm-writeutf8"}
+{"query":"UTF-8 多字节序列跨包怎么办","expected_id":"gui-xterm-writeutf8"}
+{"query":"WebGL上下文丢失后还能渲染吗","expected_id":"gui-webgl-fallback"}
+{"query":"onContextLoss","expected_id":"gui-webgl-fallback"}
+{"query":"fitAddon 为什么不能刚挂载就跑","expected_id":"gui-initial-fit"}
+{"query":"初次挂载时终端列数太少导致错乱","expected_id":"gui-initial-fit"}
+{"query":"频繁拖窗口会触发 SIGWINCH 风暴吗","expected_id":"gui-resize-debounce"}
+{"query":"屏幕变化后如何刷新 devicePixelRatio","expected_id":"gui-hidpi-refresh"}
+{"query":"切换页面后 scrollback 丢失","expected_id":"gui-xterm-lifetime"}
+{"query":"xterm隐藏就卸载行不行","expected_id":"gui-xterm-lifetime"}
+{"query":"为什么滚动条高度不对","expected_id":"gui-viewport"}
+{"query":"repairViewport 是做什么的","expected_id":"gui-viewport"}
+{"query":"proposeDimensions 算出的尺寸不健康怎么办","expected_id":"gui-narrow-width"}
+{"query":"窗口太窄后折行和 PTY 不一致","expected_id":"gui-narrow-width"}
+{"query":"macOS 把 state.json 放在什么位置","expected_id":"persist-state-json"}
+{"query":"PersistWriter 为什么等 500ms 才落盘","expected_id":"persist-debounce"}
+{"query":"--resume 和 --session-id 可以一起传吗","expected_id":"resume-session-id"}
+{"query":"Svelte 组件能否直接 import Tauri","expected_id":"desktop-bridge"}
+{"query":"host_bridge.ts 是哪个壳用的","expected_id":"desktop-bridge"}
+{"query":"short_model_name 怎么处理 opus 版本顺序","expected_id":"model-alias-cn"}
+{"query":"为什么同一个模型有 claude-4.7-opus 和 claude-opus-4.7 两种名字","expected_id":"model-alias-cn"}
+{"query":"Codex 怎么同步用户在原生客户端改的名字","expected_id":"codex-title"}
+{"query":"state_5.sqlite 的 threads.name","expected_id":"codex-title"}
+{"query":"cost_usd cached 部分有折扣吗","expected_id":"cost-cached-discount"}
+{"query":"Cursor 读不到 meta.json 时标题取什么","expected_id":"cursor-title"}
+{"query":"agent transcript 可以回填 Cursor 标题吗","expected_id":"cursor-title"}
+{"query":"ProtocolCatalog 加字段要过哪个基线","expected_id":"protocol-version-v1"}
+{"query":"哪里检查 released.schema.json 兼容性","expected_id":"protocol-version-v1"}
+{"query":"HTTP Authorization Bearer","expected_id":"protocol-bearer-auth"}
+{"query":"bridge默认监听地址能改吗","expected_id":"bridge-port-default"}
+{"query":"KODE_BRIDGE_PORT","expected_id":"bridge-port-default"}
+{"query":"重启应用后 bridge_token 会变吗","expected_id":"bridge-token-storage"}
+{"query":"拉历史还可以用 from 时间戳吗","expected_id":"bridge-history-cutoff"}
+{"query":"after_seq 还是 cursor_seq","expected_id":"bridge-history-cutoff"}
+{"query":"收到 RecvError::Lagged 后能 continue 吗","expected_id":"protocol-lag"}
+{"query":"stream.missed 快照到达后如何丢弃过期帧","expected_id":"protocol-lag"}
+{"query":"握手能直接手拼 connection.hello 吗","expected_id":"protocol-hello"}
+{"query":"merge_hello_into_value 使用场景","expected_id":"protocol-hello"}
+{"query":"relay 设备路由怎么确定租户","expected_id":"relay-tenant"}
+{"query":"sub 字段可以来自客户端吗","expected_id":"relay-tenant"}
+{"query":"SpecOps run 会碰到我当前的修改吗","expected_id":"specops-worktree"}
+{"query":"为什么 worktree 需要绑定 base commit","expected_id":"specops-worktree"}
+{"query":"手机扫码之前会上传会话吗","expected_id":"mobile-pair"}
+{"query":"云同步 WSS 需要开入站端口吗","expected_id":"mobile-pair"}
+{"query":"MCP 提议被审核前能搜到吗","expected_id":"memory-review"}
+{"query":"memory_propose supersedes 旧结论怎么处理","expected_id":"memory-review"}
+{"query":"Git 同步时 .kode 也需要提交吗","expected_id":"memory-sync"}
+{"query":"reconcile 能从 Markdown 恢复索引吗","expected_id":"memory-sync"}
+{"query":"SQLite unicode61 对中文怎么分词","expected_id":"trigram-tokenizer"}
+{"query":"trigram tokenizer 的代价","expected_id":"trigram-tokenizer"}
+{"query":"死锁 句柄","expected_id":"pty-clone-killer"}
+{"query":"UI 挂载","expected_id":"gui-initial-fit"}
+{"query":"鉴权 远程","expected_id":"protocol-bearer-auth"}
+{"query":"审核 提议","expected_id":"memory-review"}
+{"query":"窗口 拉伸","expected_id":"gui-resize-debounce"}
+{"query":"设备 租户","expected_id":"relay-tenant"}

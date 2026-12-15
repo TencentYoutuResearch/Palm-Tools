@@ -406,20 +406,12 @@ Go server 测试      58 个全绿
 - [ ] MCP server 接当前 cwd / 当前编辑文件路径(从 agent 端透传)— 这条要 codebuddy / claude 配合
 
 #### Phase 10.13 — E + E′: 检索反馈环 + 时间衰减(1 天)— v1
-> v1 不上 embedding 的关键。**先吃这个,看 baseline Top-5 能否从 73.3% 推到 ≥ 80%**。
+> 2026-12 更新。当前实现及验收口径见 [Memory 设计 §6](./memory-design.md#65-召回质量基准)。旧版 30 问仅用于历史对照。
 
-- [ ] SQLite facts 表加 `recall_count_30d` / `recall_clicked_count_30d` / `last_recalled_at`
-- [ ] metrics.jsonl recall 事件回写这三个字段(后台 task 每小时聚合一次)
-- [ ] 新打分公式:
-  ```
-  score = bm25 * 0.55
-        + confidence * 0.15
-        + log(recall_clicked_30d + 1) * 0.10        # 反馈环
-        + recency_decay(created, half_life=180d) * 0.10   # E′ 时间衰减
-        + path_match_bonus * 0.10                  # D 路径加分
-  ```
-  系数取整数倍便于调参,baseline 跑一遍 → 调
-- [ ] **门槛**:跑完 v1 收尾后 baseline Top-5 < 80% → 触发 Phase 10.15(embedding);≥ 80% → embedding 推 v2
+- [x] 会话内按 fact 去重。排除启动上下文、用户浏览和内部查重。按近 30 天聚合命中次数。
+- [x] 中文和短查询、标题、标签、适用路径、时效与正负反馈参与检索。
+- [x] 119 个正例及 20 个无答案问题，Top-5 和无答案正确率目标均为 90%，本地热查询 P95 目标小于 50 ms。
+- [ ] 持续收集真实失败问法。若词法检索达不到目标，再对比 Phase 10.15 的成本和收益。
 
 #### Phase 10.14 — F: review LLM 助攻(0.5 天)— v1,依赖 M4 GUI 通
 - [ ] kode GUI 审核 dialog 打开时后台调一次 LLM(用户绑定的某个后端,默认 claude-haiku 省钱)

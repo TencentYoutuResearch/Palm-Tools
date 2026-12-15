@@ -98,6 +98,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/memory/pending", get(memory_pending_list))
         .route("/api/v1/messaging/memory/pending/:id/review", post(memory_pending_review))
         .route("/api/v1/messaging/memory/facts", get(memory_facts_list))
+        .route("/api/v1/messaging/memory/facts/:id/verify", post(memory_fact_verify))
         .route("/api/v1/messaging/memory/facts/:id/deprecate", post(memory_fact_deprecate))
         .route("/api/v1/messaging/cloud/status", get(cloud_status))
         .route("/api/v1/messaging/cloud/status/ws", get(cloud_status_ws))
@@ -1476,6 +1477,17 @@ async fn memory_facts_list(
 struct MemoryDeprecateRequest {
     #[serde(default)]
     reason: String,
+}
+async fn memory_fact_verify(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    if !valid_memory_id(&id) {
+        return Err(Error(StatusCode::BAD_REQUEST, "Invalid memory ID".into()));
+    }
+    Ok(Json(super::integrations::memory_verify(&hub, &id).await?))
 }
 async fn memory_fact_deprecate(
     State(hub): State<Arc<Hub>>,
