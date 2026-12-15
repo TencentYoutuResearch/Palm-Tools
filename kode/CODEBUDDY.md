@@ -100,6 +100,8 @@ Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。Electron shell �
 
 Codex 的会话展示名优先读取 `~/.codex/state_5.sqlite` 中对应 `threads.name`，并在运行时同步改名；rollout 首条有效 user prompt 只作为兜底。Cursor 优先 `~/.cursor/chats/**/meta.json` 的 title，未生成时从 agent transcript 取首条有效 prompt。
 
+Token 用量历史由 `crates/kode-bridge/src/usage_ledger.rs` 记进按年分档的账本(近 30 天按小时、更早按天，幂等水位，不重复计):存储策略、水位、归并与空间实测见 [docs/arch/usage-ledger.md](./docs/arch/usage-ledger.md)。Codex 会把闲置 rollout 压成 `.jsonl.zst`,用量扫描流式解压读取;rollout 已不存在的线程回退读 `state_5.sqlite` 的 `threads.tokens_used`。
+
 `crates/kode-core/src/session/jsonl_tail.rs` 负责:
 
 - codebuddy/claude:已知 session id 时直接 tail;resume 时可全局扫描回退。

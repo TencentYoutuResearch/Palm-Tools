@@ -1,7 +1,8 @@
 //! Aggregate CLI/model token history on the machine running this bridge.
 //!
 //! 扫描哪些目录、怎么解析 usage,由 `kode_core::session::backend::BackendProfile`
-//! 决定。这里做缓存、时间窗过滤和聚合。
+//! 决定。这里做缓存、时间窗过滤和聚合,并把账本(`usage_ledger`)里的历史
+//! 与尚未入账的尾部合并成一份快照,互不重复。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -10,6 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::scan_cache::ScanCache;
+use crate::usage_ledger;
 use chrono::{Datelike, Duration as ChronoDuration, Local, TimeZone};
 use kode_core::session::backend::{self, UsageBucket, UsageEvent};
 use kode_core::session::cursor_usage::{self, CLOUD_FILE, HOOK_FILE};
@@ -100,7 +102,7 @@ struct CachedHistoryFile {
 }
 
 #[derive(Debug, Default)]
-struct HistoryCache {
+pub(crate) struct HistoryCache {
     files: HashMap<PathBuf, CachedHistoryFile>,
 }
 
@@ -150,7 +152,7 @@ fn display_today(offset_minutes: Option<i32>) -> chrono::NaiveDate {
         .unwrap_or_else(|| Local::now().date_naive())
 }
 
-fn bucket_key(timestamp: i64, period: &str, offset: Option<i32>) -> Option<String> {
+pub(crate) fn bucket_key(timestamp: i64, period: &str, offset: Option<i32>) -> Option<String> {
     let zone = chrono::FixedOffset::east_opt(
         offset.unwrap_or_else(|| Local::now().offset().local_minus_utc() / 60) * 60,
     )?;
@@ -165,6 +167,7 @@ fn bucket_key(timestamp: i64, period: &str, offset: Option<i32>) -> Option<Strin
     )
 }
 
+/// Snapshot of a period: ledger history plus what the ledger has not booked yet.
 pub fn collect_snapshot(
     period: &str,
     since_override: Option<i64>,
@@ -174,9 +177,19 @@ pub fn collect_snapshot(
     let period = normalize_period(period)?;
     let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
     crate::cursor_cloud_usage::refresh_if_due(&home);
-    collect_snapshot_at(&home, backend::usage_sources(), period, since_override, until_override, timezone_offset_minutes)
+    collect_snapshot_with(
+        &home,
+        backend::usage_sources(),
+        period,
+        since_override,
+        until_override,
+        timezone_offset_minutes,
+        crate::usage_ledger::Ledger::global(),
+    )
 }
 
+/// Live scan only, for fixture directories.
+#[cfg(test)]
 fn collect_snapshot_at(
     home: &Path,
     sources: &[&dyn backend::UsageSource],
@@ -185,19 +198,79 @@ fn collect_snapshot_at(
     until_override: Option<i64>,
     timezone_offset_minutes: Option<i32>,
 ) -> Result<ModelUsageSnapshot, String> {
+    collect_snapshot_with(home, sources, period, since_override, until_override, timezone_offset_minutes, None)
+}
+
+fn collect_snapshot_with(
+    home: &Path,
+    sources: &[&dyn backend::UsageSource],
+    period: &'static str,
+    since_override: Option<i64>,
+    until_override: Option<i64>,
+    timezone_offset_minutes: Option<i32>,
+    ledger: Option<&usage_ledger::Ledger>,
+) -> Result<ModelUsageSnapshot, String> {
+    static CACHE: OnceLock<UsageCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| UsageCache::new(SNAPSHOT_TTL));
+    // A pass may commit while this scan runs. Its rows and the watermarks that
+    // select the live tail must come from one commit, so re-read when the
+    // ledger moved in between.
+    let mut snapshot = None;
+    for _ in 0..3 {
+        let stamp = ledger.map(|ledger| ledger.stamp()).unwrap_or(0);
+        let current = scan(cache, home, sources, period, since_override, until_override, timezone_offset_minutes, ledger)?;
+        let settled = ledger.map(|ledger| ledger.stamp()) == Some(stamp);
+        snapshot = Some(current);
+        if settled {
+            break;
+        }
+    }
+    snapshot.ok_or_else(|| "usage snapshot is unavailable".to_string())
+}
+
+/// One scan through `cache`: ledger rows plus the unbooked tail of each file.
+pub(crate) fn scan(
+    cache: &UsageCache,
+    home: &Path,
+    sources: &[&dyn backend::UsageSource],
+    period: &'static str,
+    since_override: Option<i64>,
+    until_override: Option<i64>,
+    timezone_offset_minutes: Option<i32>,
+    ledger: Option<&usage_ledger::Ledger>,
+) -> Result<ModelUsageSnapshot, String> {
     let since_ms = since_override.or_else(|| period_start_ms(period));
     let timezone_offset_minutes = timezone_offset_minutes.or_else(|| Some(Local::now().offset().local_minus_utc() / 60));
     let range = UsageRange { period, since_ms, until_ms: until_override, timezone_offset_minutes };
-    let roots = sources.iter().map(|source| (source.usage_key(), source.usage_roots(home))).collect();
-    static CACHE: OnceLock<UsageCache> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| UsageCache::new(SNAPSHOT_TTL));
-    Ok((*cache.collect(roots, range, history_cache())).clone())
+    let roots: UsageRoots = sources.iter().map(|source| (source.usage_key(), source.usage_roots(home))).collect();
+    Ok((*cache.collect(roots, range, history_cache(), ledger)).clone())
 }
 
-type UsageRoots = Vec<(&'static str, Vec<PathBuf>)>;
+/// The files a ledger pass books, with whether the listing is complete.
+pub(crate) fn pass_files(home: &Path) -> (Vec<usage_ledger::PassFile>, bool) {
+    let roots: UsageRoots = backend::usage_sources()
+        .iter()
+        .map(|source| (source.usage_key(), source.usage_roots(home)))
+        .collect();
+    let inventory = UsageInventory::read(roots);
+    let complete = inventory.complete;
+    let files = inventory
+        .files
+        .into_iter()
+        .map(|file| usage_ledger::PassFile {
+            path: file.path,
+            source: file.source,
+            len: file.fingerprint.map(|fingerprint| fingerprint.len).unwrap_or(0),
+            mtime_ms: file.fingerprint.and_then(|fingerprint| fingerprint.modified_ms()),
+        })
+        .collect();
+    (files, complete)
+}
+
+pub(crate) type UsageRoots = Vec<(&'static str, Vec<PathBuf>)>;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-struct UsageRange {
+pub(crate) struct UsageRange {
     period: &'static str,
     since_ms: Option<i64>,
     until_ms: Option<i64>,
@@ -213,19 +286,27 @@ struct UsageFile {
 struct UsageInventory {
     files: Vec<UsageFile>,
     cursor_file: Option<usize>,
-    snapshots: ScanCache<(UsageRange, Option<String>, Option<FileFingerprint>), ModelUsageSnapshot>,
+    /// False when the walk stopped at the file limit.
+    complete: bool,
+    snapshots: ScanCache<(UsageRange, Option<String>, Option<FileFingerprint>, u64), ModelUsageSnapshot>,
 }
 
-struct UsageCache {
+pub(crate) struct UsageCache {
     inventories: ScanCache<UsageRoots, UsageInventory>,
 }
 
 impl UsageCache {
-    fn new(ttl: Duration) -> Self {
+    pub(crate) fn new(ttl: Duration) -> Self {
         Self { inventories: ScanCache::new(ttl, 4) }
     }
 
-    fn collect(&self, roots: UsageRoots, range: UsageRange, history: &Mutex<HistoryCache>) -> std::sync::Arc<ModelUsageSnapshot> {
+    pub(crate) fn collect(
+        &self,
+        roots: UsageRoots,
+        range: UsageRange,
+        history: &Mutex<HistoryCache>,
+        ledger: Option<&usage_ledger::Ledger>,
+    ) -> std::sync::Arc<ModelUsageSnapshot> {
         // Explicit end times stay exact. Different end times can still share
         // the same directory walk and file fingerprints for this interval.
         let inventory = self.inventories.get_or_init(roots.clone(), || UsageInventory::read(roots));
@@ -241,9 +322,13 @@ impl UsageCache {
             let path = &inventory.files[index].path;
             cursor_usage::regular_file(path).then(|| file_fingerprint(path)).flatten()
         });
-        inventory.snapshots.get_or_init((range, day, cursor_fingerprint), || {
-            aggregate_snapshot(range, until_ms, &inventory, cursor_fingerprint, history)
-        })
+        // A ledger commit moves the watermarks; snapshots computed before it are
+        // keyed by the old stamp and never served again.
+        let stamp = ledger.map(|ledger| ledger.stamp()).unwrap_or(0);
+        inventory.snapshots.get_or_init(
+            (range, day, cursor_fingerprint, stamp),
+            || aggregate_snapshot(range, until_ms, &inventory, cursor_fingerprint, history, ledger),
+        )
     }
 }
 
@@ -252,6 +337,7 @@ impl UsageInventory {
         let mut files = Vec::new();
         let mut seen = HashSet::new();
         let mut cursor_file = None;
+        let mut complete = true;
         'sources: for (key, roots) in roots {
             let Some(&source) = backend::usage_sources().iter().find(|source| source.usage_key() == key) else { continue };
             for root in roots {
@@ -262,6 +348,7 @@ impl UsageInventory {
                         files.push(UsageFile { path: root, source, fingerprint: None });
                     }
                     if files.len() >= MAX_HISTORY_FILES {
+                        complete = false;
                         break 'sources;
                     }
                     continue;
@@ -273,6 +360,7 @@ impl UsageInventory {
                         let fingerprint = file_fingerprint(&path);
                         files.push(UsageFile { path, source, fingerprint });
                         if files.len() >= MAX_HISTORY_FILES {
+                            complete = false;
                             break 'sources;
                         }
                     }
@@ -280,7 +368,122 @@ impl UsageInventory {
             }
         }
         // Snapshots are scoped to this inventory and expire with it.
-        Self { files, cursor_file, snapshots: ScanCache::new(Duration::MAX, 24) }
+        Self { files, cursor_file, complete, snapshots: ScanCache::new(Duration::MAX, 24) }
+    }
+}
+
+/// What a usage file still contributes on top of the ledger.
+enum Portion<'a> {
+    /// Booked whole at the last pass.
+    Booked,
+    /// A compressed rollout; only a pass reads those, never a request.
+    Deferred,
+    All(&'a [UsageEvent]),
+    Tail(Vec<UsageEvent>),
+}
+
+fn compressed(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()) == Some("zst")
+}
+
+/// Decide before parsing: files the ledger already answers for cost nothing,
+/// and a compressed rollout is left to the next pass instead of decoding on a request.
+fn bookable(file: &UsageFile, key: &str, fingerprint: FileFingerprint, view: Option<&usage_ledger::LedgerView>) -> Option<Portion<'static>> {
+    let view = view?;
+    if let Some(state) = view.sources.get(key) {
+        if state.path == file.path && state.len == fingerprint.len && Some(state.mtime_ms) == fingerprint.modified_ms() {
+            return Some(Portion::Booked);
+        }
+    }
+    compressed(&file.path).then_some(Portion::Deferred)
+}
+
+/// Records of a parsed file that the ledger has not booked yet.
+fn unbooked<'a>(
+    events: &'a [UsageEvent],
+    source: &'static dyn backend::UsageSource,
+    path: &Path,
+    view: Option<&usage_ledger::LedgerView>,
+) -> Portion<'a> {
+    let (Some(view), Some(state)) = (view, view.and_then(|view| view.sources.get(&usage_ledger::source_key(source, path)))) else {
+        return Portion::All(events);
+    };
+    if source.usage_mode(path) == backend::UsageMode::Append {
+        return if events.iter().any(|event| event.offset <= state.bytes) {
+            Portion::Tail(events.iter().filter(|event| event.offset > state.bytes).cloned().collect())
+        } else {
+            Portion::All(events)
+        };
+    };
+    // Snapshot sources: whatever the booked totals have grown by, taken from
+    // the newest records. Fallback rows of a rollout booked elsewhere skip.
+    let scoped: Vec<UsageEvent> = events
+        .iter()
+        .filter(|event| !usage_ledger::fallback_is_booked(event, &view.sources))
+        .cloned()
+        .collect();
+    Portion::Tail(usage_ledger::snapshot_delta(&scoped, &state.totals))
+}
+
+/// One live record or ledger row, folded the same way either way. `bucket` is
+/// the period bucket, `day` the calendar day for the daily breakdown.
+fn merge_record(
+    backend: &str,
+    model: &str,
+    usage: &UsageBucket,
+    at_ms: Option<i64>,
+    bucket: Option<String>,
+    day: Option<String>,
+    timezone_offset_minutes: Option<i32>,
+    usage_map: &mut UsageMap,
+    daily: &mut DailyMap,
+    daily_backend: &mut HashMap<String, HashMap<String, u64>>,
+    timeline: &mut HashMap<String, UsageMap>,
+) {
+    if let Some(day) = day.as_deref() {
+        let count = daily_backend.entry(day.to_string()).or_default().entry(backend.to_string()).or_default();
+        *count = count.saturating_add(usage.total);
+    }
+    if let Some(key) = bucket {
+        add_usage(timeline.entry(key).or_default(), backend, model, usage.clone());
+    }
+    // Callers already decided the record is in range (live events by timestamp,
+    // ledger rows by their hour or calendar day).
+    add_usage(usage_map, backend, model, usage.clone());
+    if let Some(at) = at_ms {
+        add_daily(daily, at, usage.total, timezone_offset_minutes);
+    } else if let Some(day) = day.as_deref() {
+        let entry = daily.entry(day.to_string()).or_default();
+        *entry = entry.saturating_add(usage.total);
+    }
+}
+
+/// Ledger rows: an hour row is in range when its hour overlaps the request, a
+/// day row when its calendar day does.
+fn merge_ledger_row(
+    row: usage_ledger::LedgerRow<'_>,
+    period: &str,
+    timezone_offset_minutes: Option<i32>,
+    usage: &mut UsageMap,
+    daily: &mut DailyMap,
+    daily_backend: &mut HashMap<String, HashMap<String, u64>>,
+    timeline: &mut HashMap<String, UsageMap>,
+) {
+    match row {
+        usage_ledger::LedgerRow::Hour { at_ms, backend, model, usage: bucket } => merge_record(
+            backend, model, bucket, Some(at_ms), bucket_key(at_ms, period, timezone_offset_minutes),
+            bucket_key(at_ms, "month", timezone_offset_minutes), timezone_offset_minutes,
+            usage, daily, daily_backend, timeline,
+        ),
+        usage_ledger::LedgerRow::Day { day, backend, model, usage: bucket } => merge_record(
+            backend, model, bucket, None,
+            Some(match period {
+                "today" => format!("{day}T00:00"),
+                "all" => day[..7.min(day.len())].to_string(),
+                _ => day.to_string(),
+            }),
+            Some(day.to_string()), timezone_offset_minutes, usage, daily, daily_backend, timeline,
+        ),
     }
 }
 
@@ -290,7 +493,10 @@ fn aggregate_snapshot(
     inventory: &UsageInventory,
     cursor_fingerprint: Option<FileFingerprint>,
     history: &Mutex<HistoryCache>,
+    ledger: Option<&usage_ledger::Ledger>,
 ) -> ModelUsageSnapshot {
+    let view = ledger.map(|ledger| ledger.view());
+    let view = view.as_deref();
     let UsageRange { period, since_ms, timezone_offset_minutes, .. } = range;
     let history_since_ms = since_ms.unwrap_or(i64::MIN);
     let mut timeline: HashMap<String, UsageMap> = HashMap::new();
@@ -309,26 +515,50 @@ fn aggregate_snapshot(
         if !file_can_overlap(fingerprint, file_since_ms) {
             continue;
         }
+        if let Some(view) = view {
+            match bookable(file, &usage_ledger::source_key(file.source, &file.path), fingerprint, Some(view)) {
+                Some(Portion::Booked) => {
+                    // Answered from the ledger; the pass booked it whole.
+                    scanned_files += 1;
+                    continue;
+                }
+                Some(Portion::Deferred) => continue,
+                _ => {}
+            }
+        }
         scanned_files += 1;
         refresh_history_file(&mut history, &file.path, file.source, fingerprint);
-        for event in &history.files[&file.path].events {
+        let events = &history.files[&file.path].events;
+        let portion = unbooked(events, file.source, &file.path, view);
+        let rows: &[UsageEvent] = match &portion {
+            Portion::All(rows) => rows,
+            Portion::Tail(rows) => rows,
+            _ => continue,
+        };
+        for event in rows {
             if !event_in_range(event.timestamp_ms, since_ms, until_ms) {
                 continue;
             }
-            if let Some(at) = event.timestamp_ms {
-                if let Some(day) = bucket_key(at, "month", timezone_offset_minutes) {
-                    let count = daily_backend.entry(day).or_default().entry(event.backend.clone()).or_default();
-                    *count = count.saturating_add(event.usage.total);
-                }
-                if let Some(key) = bucket_key(at, period, timezone_offset_minutes) {
-                    add_usage(timeline.entry(key).or_default(), &event.backend, &event.model, event.usage.clone());
-                }
-            }
-            aggregate_event(event, since_ms, history_since_ms, timezone_offset_minutes, &mut usage, &mut daily);
+            merge_record(
+                &event.backend,
+                &event.model,
+                &event.usage,
+                event.timestamp_ms,
+                event.timestamp_ms.and_then(|at| bucket_key(at, period, timezone_offset_minutes)),
+                event.timestamp_ms.and_then(|at| bucket_key(at, "month", timezone_offset_minutes)),
+                timezone_offset_minutes,
+                &mut usage, &mut daily, &mut daily_backend, &mut timeline,
+            );
         }
     }
     history.files.retain(|path, _| seen_paths.contains(path.as_path()));
     drop(history);
+
+    if let Some(ledger) = ledger {
+        ledger.add_usage(since_ms, until_ms, timezone_offset_minutes, |row| {
+            merge_ledger_row(row, period, timezone_offset_minutes, &mut usage, &mut daily, &mut daily_backend, &mut timeline)
+        });
+    }
 
     let mut snapshot =
         finish_snapshot(period, scanned_files, usage, daily.clone(), timezone_offset_minutes);
@@ -401,7 +631,7 @@ fn file_can_overlap(fingerprint: FileFingerprint, since_ms: Option<i64>) -> bool
 
 fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
     let metadata = path.metadata().ok()?;
-    let companion = if path.extension().and_then(|s| s.to_str()) == Some("db") {
+    let companion = if matches!(path.extension().and_then(|s| s.to_str()), Some("db" | "sqlite" | "sqlite3")) {
         let mut wal = path.as_os_str().to_os_string();
         wal.push("-wal");
         Some(PathBuf::from(wal))
@@ -454,6 +684,7 @@ fn event_in_range(timestamp: Option<i64>, since: Option<i64>, until: i64) -> boo
     })
 }
 
+#[cfg(test)]
 fn aggregate_event(
     event: &UsageEvent,
     since_ms: Option<i64>,
@@ -684,7 +915,7 @@ mod tests {
         let history = Mutex::new(HistoryCache::default());
         let cache = UsageCache::new(SNAPSHOT_TTL);
         let range = UsageRange { period: "all", since_ms: Some(at), until_ms: Some(at), timezone_offset_minutes: Some(0) };
-        let read = || cache.collect(roots.clone(), range, &history);
+        let read = || cache.collect(roots.clone(), range, &history, None);
         let ready = std::sync::Barrier::new(4);
         let snapshots = std::thread::scope(|scope| {
             (0..4).map(|_| scope.spawn(|| {
@@ -696,10 +927,10 @@ mod tests {
         assert_eq!(snapshots[0].totals.total_tokens, 10);
         fs::write(dir.path().join("second.jsonl"), format!("{}\n", event(at + 1, 40))).unwrap();
         let later = UsageRange { until_ms: Some(at + 1), ..range };
-        let cached = cache.collect(roots.clone(), later, &history);
+        let cached = cache.collect(roots.clone(), later, &history, None);
         assert_eq!(cached.until_ms, later.until_ms);
         assert_eq!(cached.totals.total_tokens, 30);
-        let fresh = UsageCache::new(Duration::ZERO).collect(roots, later, &history);
+        let fresh = UsageCache::new(Duration::ZERO).collect(roots, later, &history, None);
         assert_eq!(fresh.totals.total_tokens, 70);
     }
 
@@ -711,9 +942,9 @@ mod tests {
         let history = Mutex::new(HistoryCache::default());
         let cache = UsageCache::new(Duration::ZERO);
         let range = UsageRange { period: "all", since_ms: None, until_ms: Some(at), timezone_offset_minutes: Some(0) };
-        assert_eq!(cache.collect(roots.clone(), range, &history).scanned_files, 0);
+        assert_eq!(cache.collect(roots.clone(), range, &history, None).scanned_files, 0);
         fs::write(dir.path().join("fixture.jsonl"), "").unwrap();
-        assert_eq!(cache.collect(roots, range, &history).scanned_files, 1);
+        assert_eq!(cache.collect(roots, range, &history, None).scanned_files, 1);
     }
 
     #[test]
@@ -847,6 +1078,8 @@ mod tests {
                 requests: 1,
                 ..UsageBucket::default()
             },
+            offset: 0,
+            session_id: None,
         };
 
         aggregate_event(&event, Some(2_000), 0, None, &mut usage, &mut daily);
@@ -876,6 +1109,8 @@ mod tests {
                 total: 7,
                 ..UsageBucket::default()
             },
+            offset: 0,
+            session_id: None,
         };
         aggregate_event(
             &event,

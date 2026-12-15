@@ -270,6 +270,27 @@ impl Hub {
                 tokio::time::sleep(crate::runtime_retention::MAINTENANCE_INTERVAL).await;
             }
         });
+        // A workbench kept in a temporary directory belongs to a test run and
+        // must never write this device's ledger.
+        if !self.config.database.starts_with(std::env::temp_dir()) {
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                // Book token usage into the yearly ledger before the CLIs clean
+                // their own transcripts, on the same slow cadence as retention.
+                tokio::time::sleep(crate::usage_ledger::MAINTENANCE_DELAY).await;
+                while weak.upgrade().is_some_and(|hub| !hub.stopped.load(Ordering::Relaxed)) {
+                    let ledger = crate::usage_ledger::Ledger::global();
+                    let pass = tokio::task::spawn_blocking(move || ledger.map(|ledger| ledger.run_scheduled_pass())).await;
+                    match pass {
+                        Ok(Some(Ok(report))) => tracing::debug!(?report, "usage ledger pass"),
+                        Ok(Some(Err(error))) => tracing::warn!(%error, "usage ledger pass failed; retrying next interval"),
+                        Ok(None) => {}
+                        Err(error) => tracing::warn!(%error, "usage ledger pass panicked"),
+                    }
+                    tokio::time::sleep(crate::usage_ledger::MAINTENANCE_INTERVAL).await;
+                }
+            });
+        }
         for peer in self
             .peers()
             .iter()
