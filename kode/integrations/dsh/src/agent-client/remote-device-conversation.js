@@ -721,8 +721,8 @@
     const names = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
     const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
-    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const hasRelay = rows.some(row => row.kind === 'relay')
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local', hasRelay) : null
     useEffect(() => { if (hasRelay) void refreshNames() }, [hasRelay])
     // Envelope addresses are routing identities; show a session title or a neutral label.
     const senderName = address => {
