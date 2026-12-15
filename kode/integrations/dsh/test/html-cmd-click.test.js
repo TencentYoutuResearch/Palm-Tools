@@ -6,6 +6,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
 const localFileLinksSource = readFileSync(new URL('../packages/chat/local-file-links.js', import.meta.url), 'utf8').trimEnd()
+const chatClientSource = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
 
 function cmdClickEvent(overrides = {}) {
   return {
@@ -30,6 +31,8 @@ function normalClickEvent(overrides = {}) {
 function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
   const captureListeners = []
   const bubbleListeners = []
+  const windowCaptureListeners = []
+  const windowBubbleListeners = []
   const document = {
     baseURI: 'http://localhost:3000/',
     addEventListener(type, fn, capture) {
@@ -39,6 +42,18 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
     removeEventListener(type, fn, capture) {
       if (type !== 'click') return
       const list = capture ? captureListeners : bubbleListeners
+      const idx = list.indexOf(fn)
+      if (idx >= 0) list.splice(idx, 1)
+    },
+  }
+  const window = {
+    addEventListener(type, fn, capture) {
+      if (type !== 'click') return
+      ;(capture ? windowCaptureListeners : windowBubbleListeners).push(fn)
+    },
+    removeEventListener(type, fn, capture) {
+      if (type !== 'click') return
+      const list = capture ? windowCaptureListeners : windowBubbleListeners
       const idx = list.indexOf(fn)
       if (idx >= 0) list.splice(idx, 1)
     },
@@ -64,12 +79,12 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
   const mediaStart = source.indexOf('  function NativeMediaReference(')
   const mediaEnd = source.indexOf('  function registerMediaMenus(', mediaStart)
   const dirStart = source.indexOf('  function formatPreviewSize(')
-  const dirEnd = source.indexOf('  function ConversationFilePreview(', dirStart)
+  const dirEnd = source.indexOf('  function InlineFileChat(', dirStart)
   const inlineStart = source.indexOf('  function InlineFileChat(')
   const inlineEnd = source.indexOf('  let devicesSnapshot', inlineStart)
   assert.ok(helperStart >= 0 && helperEnd > helperStart, 'localMarkdownFileLinks + html-external-open slice')
   assert.ok(mediaStart >= 0 && mediaEnd > mediaStart, 'media-references slice')
-  assert.ok(dirStart >= 0 && dirEnd > dirStart, 'ConversationDirectoryPreview slice')
+  assert.ok(dirStart >= 0 && dirEnd > dirStart, 'ConversationDirectoryPreview + ConversationFilePreview slice')
   assert.ok(inlineStart >= 0 && inlineEnd > inlineStart, 'InlineFileChat slice')
 
   let probedRefs = new Map()
@@ -80,7 +95,7 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
 
   const scope = {
     document,
-    window: {},
+    window,
     URL,
     URLSearchParams,
     AbortController,
@@ -154,8 +169,8 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
       localMarkdownFileLinks, isPrimaryCmdClick, installCmdClickTracker, getActiveClickEvent,
       withActiveClickEvent, normalizeLocalHtmlPath, isLocalHtmlTarget, externalOpenNoticeStore,
       ExternalOpenNotice, openLocalHtmlExternally, maybeOpenLocalHtmlExternally,
-      NativeFileReference, RemoteMediaMarkdown, AssistantMediaReferences,
-      ConversationDirectoryPreview, InlineFileChat, workspaceReferencePath,
+      NativeFileReference, RemoteMediaMarkdown, AssistantMediaReferences, normalizeMediaReference,
+      ConversationDirectoryPreview, ConversationFilePreview, InlineFileChat, workspaceReferencePath,
     })`,
   ].join('\n')
   scope.probeCalls = probeCalls
@@ -163,11 +178,39 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
   vm.runInNewContext(bundle, scope)
 
   const dispatchClick = (event, invoke, { stopPropagation = false } = {}) => {
+    for (const fn of [...windowCaptureListeners]) fn(event)
     for (const fn of [...captureListeners]) fn(event)
     let result
     try { result = invoke(event) } finally {
       if (!stopPropagation) {
         for (const fn of [...bubbleListeners]) fn(event)
+        for (const fn of [...windowBubbleListeners]) fn(event)
+      }
+    }
+    return result
+  }
+
+  /** Simulates real Chromium/WebKit dispatch where microtasks drain between each listener callback. */
+  const dispatchClickWithMicrotaskFlush = async (event, invoke, { stopPropagation = false } = {}) => {
+    for (const fn of [...windowCaptureListeners]) {
+      fn(event)
+      await Promise.resolve()
+    }
+    for (const fn of [...captureListeners]) {
+      fn(event)
+      await Promise.resolve()
+    }
+    let result
+    try { result = await invoke(event) } finally {
+      if (!stopPropagation) {
+        for (const fn of [...bubbleListeners]) {
+          fn(event)
+          await Promise.resolve()
+        }
+        for (const fn of [...windowBubbleListeners]) {
+          fn(event)
+          await Promise.resolve()
+        }
       }
     }
     return result
@@ -177,15 +220,19 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
     scope,
     captureListeners,
     bubbleListeners,
+    windowCaptureListeners,
+    windowBubbleListeners,
     fetchCalls,
     openedPreviews,
     probeCalls,
     dispatchClick,
+    dispatchClickWithMicrotaskFlush,
     setHost(next) { currentHost = next },
     setSharedTarget(next) { currentSharedTarget = next },
     setProbedRefs(map) { probedRefs = map },
     setDelegate(next) { delegateValue = next },
     setDirListing(listing) { dirStates = [false, listing, false]; dirCursor = 0 },
+    setFilePreviewStates(states) { dirStates = [...states]; dirCursor = 0 },
     resetDirCursor() { dirCursor = 0 },
   }
 }
@@ -206,38 +253,87 @@ test('isPrimaryCmdClick matches only unmodified primary-button Cmd+Click', () =>
   assert.equal(scope.normalizeLocalHtmlPath('~/reports/demo.htm'), '~/reports/demo.htm')
 })
 
-test('capture-phase click tracker exposes activeClickEvent synchronously and cleans up on bubble, stopPropagation, and unload', async () => {
-  const { scope, captureListeners, bubbleListeners, dispatchClick } = createHtmlClickHarness()
+test('capture-phase click tracker exposes activeClickEvent across microtasks and cleans up on window bubble, stopPropagation macrotask, and unload', async () => {
+  const { scope, captureListeners, bubbleListeners, windowBubbleListeners, dispatchClick } = createHtmlClickHarness()
   const disposers = []
   scope.installCmdClickTracker({ effect: fn => disposers.push(fn()) })
   scope.installCmdClickTracker({ effect: fn => disposers.push(fn()) })
-  assert.equal(captureListeners.length, 1, 'capture listener is installed once')
-  assert.equal(bubbleListeners.length, 1, 'bubble listener is installed once')
+  assert.equal(captureListeners.length, 1, 'document capture listener is installed once')
+  assert.equal(bubbleListeners.length, 0, 'bubble cleanup is not registered on document (must run after document & React #root bubble)')
+  assert.equal(windowBubbleListeners.length, 1, 'window bubble listener is installed once')
 
   const ev1 = cmdClickEvent()
   let observedDuringDispatch = null
+  let observedOnDocumentBubble = null
+  bubbleListeners.push(() => { observedOnDocumentBubble = scope.getActiveClickEvent() })
   dispatchClick(ev1, () => { observedDuringDispatch = scope.getActiveClickEvent() })
+  bubbleListeners.length = 0
   assert.equal(observedDuringDispatch, ev1)
-  assert.equal(scope.getActiveClickEvent(), null, 'cleared synchronously after bubble phase')
+  assert.equal(observedOnDocumentBubble, ev1, 'still active during document bubble before window bubble cleanup')
+  assert.equal(scope.getActiveClickEvent(), null, 'cleared synchronously after window bubble phase')
 
   const ev2 = cmdClickEvent()
   dispatchClick(ev2, () => { observedDuringDispatch = scope.getActiveClickEvent() }, { stopPropagation: true })
   assert.equal(observedDuringDispatch, ev2)
   await Promise.resolve()
-  assert.equal(scope.getActiveClickEvent(), null, 'cleared by microtask when propagation stops')
+  assert.equal(scope.getActiveClickEvent(), ev2, 'not cleared prematurely by microtask checkpoint')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(scope.getActiveClickEvent(), null, 'cleared by macrotask when propagation stops')
 
-  // Rapid consecutive clicks must not clear the newer event when the earlier microtask drains.
+  // Rapid consecutive clicks must not clear the newer event when the earlier timer is replaced.
   const ev3 = cmdClickEvent()
   const ev4 = cmdClickEvent()
   captureListeners[0](ev3)
   captureListeners[0](ev4)
   assert.equal(scope.getActiveClickEvent(), ev4)
   await Promise.resolve()
+  assert.equal(scope.getActiveClickEvent(), ev4, 'newer click survives microtask drain')
+  await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(scope.getActiveClickEvent(), null)
 
   for (const dispose of disposers) dispose()
   assert.equal(captureListeners.length, 0, 'capture listener removed on unload')
-  assert.equal(bubbleListeners.length, 0, 'bubble listener removed on unload')
+  assert.equal(windowBubbleListeners.length, 0, 'window bubble listener removed on unload')
+})
+
+test('regression: real Chromium/WebKit microtask flush after document capture preserves Cmd+Click for React #root delegation', async () => {
+  const h = createHtmlClickHarness()
+  h.scope.installCmdClickTracker({ effect: () => {} })
+  h.setProbedRefs(new Map([
+    ['report.html', { host: 'local', sessionId: 's1', path: '/workspace/app/report.html', kind: 'file' }],
+  ]))
+  const tree = h.scope.AssistantMediaReferences({
+    native: 'Assistant',
+    sessionId: 's1',
+    cwd: '/workspace/app',
+    node: { data: { status: 'settled', blocks: [], finalNode: { seq: 1 } }, location: { turn: { status: 'closed' } } },
+    useTurnData: () => ({ closing: { finalNode: { seq: 1 } } }),
+  })
+  const chat = h.scope.InlineFileChat({
+    native: 'NativeChat',
+    sessionId: 's1',
+    openFile: () => assert.fail('should not fall through to native openFile on local HTML Cmd+Click'),
+  })
+
+  const ev1 = cmdClickEvent()
+  let seenAtReactInvoke = null
+  await h.dispatchClickWithMicrotaskFlush(ev1, () => {
+    seenAtReactInvoke = h.scope.getActiveClickEvent()
+    tree.props.openFile('report.html')
+  })
+  assert.equal(seenAtReactInvoke, ev1, 'getActiveClickEvent() survives microtask checkpoint after captureListeners')
+  assert.equal(h.fetchCalls.length, 1)
+  assert.equal(h.fetchCalls[0].url, '/api/kode/fs/open-external')
+  assert.deepEqual(JSON.parse(h.fetchCalls[0].options.body), { path: '/workspace/app/report.html', session_id: 's1' })
+  assert.equal(h.openedPreviews.length, 0)
+  assert.equal(h.scope.getActiveClickEvent(), null, 'cleared after window bubble phase')
+
+  const ev2 = cmdClickEvent()
+  await h.dispatchClickWithMicrotaskFlush(ev2, () => chat.props.openFile('file:///workspace/app/index.htm?tab=1#section'))
+  assert.equal(h.fetchCalls.length, 2)
+  assert.equal(h.fetchCalls[1].url, '/api/kode/fs/open-external')
+  assert.deepEqual(JSON.parse(h.fetchCalls[1].options.body), { path: '/workspace/app/index.htm', session_id: 's1' })
+  assert.equal(h.openedPreviews.length, 0)
 })
 
 test('normalizeLocalHtmlPath and isLocalHtmlTarget classify local HTML vs non-HTML and remote targets accurately', () => {
@@ -419,6 +515,17 @@ test('InlineFileChat.openFile captures Cmd+Click before async probing and keeps 
   assert.equal(h.openedPreviews.length, 1)
   assert.equal(h.openedPreviews[0].path, '/workspace/app/report.html')
 
+  // Normal click on local HTML with #section / ?query -> probes clean path and opens static sidebar preview unchanged
+  await h.dispatchClick(normalClickEvent(), () => chat.props.openFile('report.html#section'))
+  await h.dispatchClick(normalClickEvent(), () => chat.props.openFile('report.html?tab=1#section'))
+  assert.equal(h.fetchCalls.length, 2)
+  assert.equal(h.probeCalls.length, 3)
+  assert.equal(h.probeCalls[1].path, 'report.html')
+  assert.equal(h.probeCalls[2].path, 'report.html')
+  assert.equal(h.openedPreviews.length, 3)
+  assert.equal(h.openedPreviews[1].path, '/workspace/app/report.html')
+  assert.equal(h.openedPreviews[2].path, '/workspace/app/report.html')
+
   // Cmd+Click on non-HTML file -> falls through to native openFile unchanged
   await h.dispatchClick(cmdClickEvent(), () => chat.props.openFile('src/app.ts'))
   assert.equal(h.fetchCalls.length, 2)
@@ -430,7 +537,7 @@ test('InlineFileChat.openFile captures Cmd+Click before async probing and keeps 
   const sharedTree = h.scope.InlineFileChat({ native: 'NativeChat', sessionId: 's1', openFile: () => {} })
   await h.dispatchClick(cmdClickEvent(), () => sharedTree.props.openFile('report.html'))
   assert.equal(h.fetchCalls.length, 2)
-  assert.equal(h.openedPreviews.length, 2)
+  assert.equal(h.openedPreviews.length, 4)
 })
 
 test('ConversationDirectoryPreview intercepts Cmd+Click only for local HTML files', () => {
@@ -553,6 +660,7 @@ test('RemoteMediaMarkdown reuses localMarkdownFileLinks for file:// normalizatio
 test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on local HTML externally without opening sidebarRight', () => {
   const captureListeners = []
   const bubbleListeners = []
+  const windowBubbleListeners = []
   const fetchCalls = []
   const sidebarResourceCalls = []
   const overlays = []
@@ -625,8 +733,14 @@ test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on loca
   const scope = {
     window: {
       __ModuleLoader__: { load: entry => { loaded = entry } },
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type, fn, capture) {
+        if (type === 'click' && !capture) windowBubbleListeners.push(fn)
+      },
+      removeEventListener(type, fn, capture) {
+        if (type !== 'click' || capture) return
+        const idx = windowBubbleListeners.indexOf(fn)
+        if (idx >= 0) windowBubbleListeners.splice(idx, 1)
+      },
     },
     document,
     fetch: async (url, options) => {
@@ -657,6 +771,7 @@ test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on loca
     for (const listener of [...captureListeners]) listener(event)
     try { return fn() } finally {
       for (const listener of [...bubbleListeners]) listener(event)
+      for (const listener of [...windowBubbleListeners]) listener(event)
     }
   }
 
@@ -707,4 +822,229 @@ test('conversation.user.text.node key=file (@file chip) routes Cmd+Click on loca
 
   for (const dispose of disposers) dispose()
   assert.equal(captureListeners.length, 0, 'capture-phase click listener cleaned up on dispose')
+  assert.equal(windowBubbleListeners.length, 0, 'window bubble click listener cleaned up on dispose')
+})
+
+test('localMarkdownFileLinks normalizes file:// and ?query/#fragment on local HTML links without downgrading to plain text or touching web/code links', () => {
+  assert.ok(source.includes(localFileLinksSource), 'built agent-client embeds exact local-file-links.js')
+  assert.ok(chatClientSource.includes(localFileLinksSource), 'built packages/chat/client.js embeds exact local-file-links.js')
+  const { scope } = createHtmlClickHarness()
+
+  // Replica of @deepseek-ai/dsh-client-ui-primitives parseFileLink to verify Markdown links are not downgraded.
+  const isExplicitFilePath = value => /^(?:[\\/]|\.{1,2}[\\/]|[a-z]:[\\/])/i.test(value)
+  const parseFileLink = value => {
+    const hash = value.indexOf('#')
+    const destination = hash < 0 ? value : value.slice(0, hash)
+    if (destination.includes('?')) return undefined
+    let path
+    try { path = decodeURIComponent(destination) } catch { return undefined }
+    if (!path || /[\u0000-\u001f\u007f]/.test(path)) return undefined
+    if (!isExplicitFilePath(path) && URL.canParse(path)) return undefined
+    const suffix = hash < 0 ? /:(\d+)(?::\d+|-(\d+))?$/.exec(destination) : null
+    if (suffix !== null) path = path.slice(0, -suffix[0].length)
+    return path ? { path } : undefined
+  }
+
+  const cases = [
+    ['[A](file:///workspace/report.html)', '[A](/workspace/report.html)', '/workspace/report.html'],
+    ['[B](file:///workspace/report.html#section)', '[B](/workspace/report.html#section)', '/workspace/report.html'],
+    ['[C](file:///workspace/report.html?tab=1)', '[C](/workspace/report.html)', '/workspace/report.html'],
+    ['[D](file:///workspace/report.html?tab=1#section)', '[D](/workspace/report.html#section)', '/workspace/report.html'],
+    ['[E](/workspace/report.html?tab=1)', '[E](/workspace/report.html)', '/workspace/report.html'],
+    ['[F](/workspace/report.html?tab=1#section)', '[F](/workspace/report.html#section)', '/workspace/report.html'],
+    ['[G](dist/report.htm?v=2#chart)', '[G](dist/report.htm#chart)', 'dist/report.htm'],
+    ['[H](<file:///workspace/my report.html?tab=1#sec>)', '[H](</workspace/my report.html#sec>)', '/workspace/my report.html'],
+    ['[I](/workspace/report.html?tab=1 "Title")', '[I](/workspace/report.html "Title")', '/workspace/report.html'],
+    ['[J](C:/work/report.html?v=1#top)', '[J](C:/work/report.html#top)', 'C:/work/report.html'],
+  ]
+  for (const [input, expected, expectedPath] of cases) {
+    const actual = scope.localMarkdownFileLinks(input)
+    assert.equal(actual, expected, `rewrite ${input}`)
+    const destMatch = /\]\((?:<([^>]+)>|([^\s)]+))/.exec(actual)
+    assert.ok(destMatch, `extract dest from ${actual}`)
+    const parsed = parseFileLink(destMatch[1] ?? destMatch[2])
+    assert.deepEqual(parsed, { path: expectedPath }, `parseFileLink accepts ${actual}`)
+  }
+
+  const refInput = '[1]: file:///workspace/report.html?tab=1#sec\n[2]: /workspace/index.htm?v=2 "Home"'
+  assert.equal(
+    scope.localMarkdownFileLinks(refInput),
+    '[1]: /workspace/report.html#sec\n[2]: /workspace/index.htm "Home"',
+  )
+
+  const untouched = [
+    '[Web](https://example.com/report.html?tab=1#sec)',
+    '[LocalHTTP](http://localhost:3000/report.html?tab=1)',
+    '[RemoteFile](file://server/share/report.html?tab=1)',
+    '[API](/api/items?page=1)',
+    '`[InlineCode](/workspace/report.html?tab=1)`',
+    '```md\n[Fenced](file:///workspace/report.html?tab=1#sec)\n```',
+  ].join('\n')
+  assert.equal(scope.localMarkdownFileLinks(untouched), untouched)
+
+  assert.equal(scope.normalizeMediaReference('/workspace/report.html#section'), '/workspace/report.html')
+  assert.equal(scope.normalizeMediaReference('dist/report.htm?tab=1#chart'), 'dist/report.htm')
+  assert.equal(scope.normalizeMediaReference('https://example.com/report.html?tab=1'), 'https://example.com/report.html?tab=1')
+})
+
+test('SharedConversation attachment open passes MouseEvent directly without needing global tracker', () => {
+  const fetchCalls = []
+  const openedPreviews = []
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const sharedStart = source.indexOf('  function SharedConversation(')
+  const sharedEnd = source.indexOf('  const filePreviewTab =', sharedStart)
+  const helperStart = source.indexOf('function localMarkdownFileLinks(')
+  const helperEnd = source.indexOf('  function NativeMediaReference(', helperStart)
+  const attachStart = source.indexOf('  /** Phone attachments arrive')
+  const attachEnd = source.indexOf('  function openAttachmentPreview(', attachStart)
+  const stateValues = [
+    [{ type: 'message', ts: 1, payload: { id: 'm1', role: 'user', text: 'Attached file: /workspace/kode-attachments/upload1234/report.html' } }],
+    '', false, '',
+  ]
+  let stateIdx = 0
+  const scope = {
+    h,
+    React: { Fragment: 'fragment', useRef: v => ({ current: v }), useMemo: fn => fn() },
+    useState: () => [stateValues[stateIdx++], () => {}],
+    useEffect() {},
+    useSyncExternalStore: (_s, snap) => snap(),
+    Button: 'Button',
+    Failure: 'Failure',
+    RemoteMediaMarkdown: 'RemoteMediaMarkdown',
+    SharedInteraction: 'SharedInteraction',
+    AttachmentPreviews: 'AttachmentPreviews',
+    markdownLabels: {},
+    sharedDrafts: new Map(),
+    sharedStore: { subscribe: () => () => {}, getSnapshot: () => null },
+    showShared() {},
+    remoteMediaTrigger: () => ({}),
+    conversationMediaSource: file => `/api/kode/fs/media?path=${encodeURIComponent(file.path)}`,
+    openConversationPreview: file => openedPreviews.push(file),
+    transport: { path: url => url },
+    fetchHost: async (url, options, host) => {
+      fetchCalls.push({ url, options, host })
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    },
+    URL,
+    kodeT: t => t,
+    Toast: 'Toast',
+    IconWarningOutlineRegular: 'IconWarning',
+    setTimeout,
+    clearTimeout,
+  }
+  vm.runInNewContext([
+    source.slice(helperStart, helperEnd),
+    source.slice(attachStart, attachEnd),
+    source.slice(sharedStart, sharedEnd),
+    'globalThis.SharedConversation = SharedConversation',
+  ].join('\n'), scope)
+
+  const tree = scope.SharedConversation({ target: { host: 'local', session: { id: 's-shared', title: 'Shared' } } })
+  const find = (node, pred) => !node || typeof node !== 'object' ? null
+    : pred(node) ? node
+    : Array.isArray(node.children) ? node.children.map(c => find(c, pred)).find(Boolean) ?? null : null
+  const previewsNode = find(tree, n => n.type === 'AttachmentPreviews')
+  assert.ok(previewsNode, 'renders AttachmentPreviews for HTML attachment')
+  const item = previewsNode.props.attachments[0]
+
+  // Cmd+Click passes event directly to maybeOpenLocalHtmlExternally(file, { event }) even without global tracker
+  const cmdEv = cmdClickEvent()
+  item.open(cmdEv)
+  assert.equal(fetchCalls.length, 1)
+  assert.equal(fetchCalls[0].url, '/api/kode/fs/open-external')
+  assert.deepEqual(JSON.parse(fetchCalls[0].options.body), {
+    path: '/workspace/kode-attachments/upload1234/report.html',
+    session_id: 's-shared',
+  })
+  assert.equal(cmdEv.prevented, true)
+  assert.equal(openedPreviews.length, 0)
+
+  // Normal click opens preview
+  item.open(normalClickEvent())
+  assert.equal(fetchCalls.length, 1)
+  assert.equal(openedPreviews.length, 1)
+  assert.equal(openedPreviews[0].path, '/workspace/kode-attachments/upload1234/report.html')
+})
+
+test('InternalDisclosure, SharedInteraction, PanelMarkdown, and .md ConversationFilePreview normalize local HTML links and support Cmd+Click', async () => {
+  const h = createHtmlClickHarness()
+  h.scope.installCmdClickTracker({ effect: () => {} })
+
+  // 1) InternalDisclosure + SharedInteraction + PanelMarkdown normalize file:// and ?query HTML links
+  const mdCheckScope = {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    React: { Fragment: 'fragment', useRef: v => ({ current: v }) },
+    useState: v => [typeof v === 'function' ? v() : v, () => {}],
+    useMemo: fn => fn(),
+    MarkdownText: 'MarkdownText',
+    Button: 'Button',
+    Failure: 'Failure',
+    IconUsersOutlineRegular: 'IconUsers',
+    IconGlobeOutlineRegular: 'IconGlobe',
+    IconChevronDownOutlineRegular: 'IconChevron',
+    markdownLabels: { footnotes: '脚注' },
+    localMarkdownFileLinks: h.scope.localMarkdownFileLinks,
+  }
+  const internalStart = source.indexOf('  function InternalDisclosure(')
+  const internalEnd = source.indexOf('  function reportSection(', internalStart)
+  const sharedInteractionStart = source.indexOf('  function SharedInteraction(')
+  const sharedInteractionEnd = source.indexOf('  const emptyLocalStatuses =', sharedInteractionStart)
+  const panelStart = source.indexOf('  const fenceLine =')
+  const panelEnd = source.indexOf('  // Chat relay time (T2)', panelStart)
+  vm.runInNewContext([
+    source.slice(internalStart, internalEnd),
+    source.slice(sharedInteractionStart, sharedInteractionEnd),
+    source.slice(panelStart, panelEnd),
+    'Object.assign(globalThis, { InternalDisclosure, SharedInteraction, PanelMarkdown })',
+  ].join('\n'), mdCheckScope)
+
+  const findMd = node => !node || typeof node !== 'object' ? null
+    : node.type === 'MarkdownText' ? node
+    : Array.isArray(node.children) ? node.children.map(findMd).find(Boolean) ?? null : null
+
+  const sampleMd = 'Open [Report](file:///workspace/app/report.html?tab=1#sec) and [Local](/workspace/app/demo.htm?v=2)'
+  const expectedMd = 'Open [Report](/workspace/app/report.html#sec) and [Local](/workspace/app/demo.htm)'
+
+  const disclosureTree = mdCheckScope.InternalDisclosure({ section: { tag: 'report', title: 'Report', body: sampleMd, fields: [] } })
+  assert.equal(findMd(disclosureTree).props.text, expectedMd, 'InternalDisclosure normalizes local HTML links')
+
+  const interactionTree = mdCheckScope.SharedInteraction({ event: { type: 'ask_user_question', payload: { question_id: 'q1', message: sampleMd, options: [] } }, resolved: false, operate: async () => {} })
+  assert.equal(findMd(interactionTree).props.text, expectedMd, 'SharedInteraction normalizes local HTML links')
+
+  const panelTree = mdCheckScope.PanelMarkdown({ text: sampleMd })
+  assert.equal(findMd(panelTree).props.text, expectedMd, 'PanelMarkdown normalizes local HTML links')
+
+  // 2) ConversationFilePreview (.md preview) provides MarkdownDelegateProvider.openFile + normalizes links + routes Cmd+Click
+  const navigated = []
+  h.setFilePreviewStates([sampleMd, '', false, null])
+  const mdPreview = h.scope.ConversationFilePreview({
+    file: { path: '/workspace/app/docs/README.md', sessionId: 's1', host: 'local', navigate: next => navigated.push(next) },
+  })
+  const provider = mdPreview.children.find(node => node?.type === 'MarkdownDelegateProvider')
+  assert.ok(provider, '.md preview wraps MarkdownText in MarkdownDelegateProvider')
+  assert.equal(provider.children[0].type, 'MarkdownText')
+  assert.equal(provider.children[0].props.text, expectedMd)
+
+  // Cmd+Click on relative HTML with #section -> opens externally with resolved path
+  await h.dispatchClickWithMicrotaskFlush(cmdClickEvent(), () => provider.props.openFile('../out/chart.html#summary'))
+  assert.equal(h.fetchCalls.length, 1)
+  assert.deepEqual(JSON.parse(h.fetchCalls[0].options.body), { path: '/workspace/app/out/chart.html', session_id: 's1' })
+  assert.equal(navigated.length, 0)
+
+  // Normal click on relative HTML -> navigates to static preview
+  await h.dispatchClickWithMicrotaskFlush(normalClickEvent(), () => provider.props.openFile('./report.html#sec'))
+  assert.equal(h.fetchCalls.length, 1)
+  assert.equal(navigated.length, 1)
+  assert.equal(navigated[0].path, '/workspace/app/docs/report.html')
+
+  // Remote .md preview -> Cmd+Click never calls local open-external
+  h.setFilePreviewStates([sampleMd, '', false, null])
+  const remotePreview = h.scope.ConversationFilePreview({
+    file: { path: '/srv/app/docs/README.md', sessionId: 's1', host: 'ssh:build', navigate: next => navigated.push(next) },
+  })
+  const remoteProvider = remotePreview.children.find(node => node?.type === 'MarkdownDelegateProvider')
+  await h.dispatchClickWithMicrotaskFlush(cmdClickEvent(), () => remoteProvider.props.openFile('./report.html'))
+  assert.equal(h.fetchCalls.length, 1)
+  assert.equal(navigated.length, 2)
+  assert.equal(navigated[1].path, '/srv/app/docs/report.html')
 })

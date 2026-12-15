@@ -61,7 +61,12 @@
         return /^\/[A-Za-z]:[/\\]/.test(path) ? path.slice(1) : path
       } catch { return value }
     }
-    return value.replace(/^\/([A-Za-z]:[/\\])/, '$1').replace(/^(?:\.[\\/])+/, '').replace(/[\\/]+$/, '') || value
+    const stripped = value.replace(/^\/([A-Za-z]:[/\\])/, '$1').replace(/^(?:\.[\\/])+/, '').replace(/[\\/]+$/, '') || value
+    if (!/^[a-z][a-z\d+.-]*:\/\//i.test(stripped)) {
+      const cleanHtml = stripped.replace(/[?#].*$/, '')
+      if (cleanHtml !== stripped && /\.html?$/i.test(cleanHtml)) return cleanHtml
+    }
+    return stripped
   }
 
   function registeredMediaPath(value, workspaces) {
