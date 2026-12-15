@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2033 / 2033 | 100.0% |
-| en | English | 2033 / 2033 | 100.0% |
-| ja | 日本語 | 1952 / 2033 | 96.0% |
-| es | Español | 1944 / 2033 | 95.6% |
-| fr | Français | 1944 / 2033 | 95.6% |
-| de | Deutsch | 1944 / 2033 | 95.6% |
-| ru | Русский | 1944 / 2033 | 95.6% |
-| pt | Português (Brasil) | 1944 / 2033 | 95.6% |
+| zh | 中文 | 2036 / 2036 | 100.0% |
+| en | English | 2036 / 2036 | 100.0% |
+| ja | 日本語 | 1955 / 2036 | 96.0% |
+| es | Español | 1947 / 2036 | 95.6% |
+| fr | Français | 1947 / 2036 | 95.6% |
+| de | Deutsch | 1947 / 2036 | 95.6% |
+| ru | Русский | 1947 / 2036 | 95.6% |
+| pt | Português (Brasil) | 1947 / 2036 | 95.6% |
 
-源文案 2033 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2036 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2061,3 +2061,6 @@
 | 填写核心身份与能力配置，创建后会立即发送首轮问候。 | Fill in core identity and capability settings; it will send an opening greeting right after creation. | 基本プロフィールと機能を設定すると、作成直後に最初の挨拶が届きます。 | Completa la identidad y capacidades principales; enviará un saludo inicial tras crearse. | Renseignez l'identité et les capacités principales ; il enverra un premier message dès sa création. | Lege Identität und Fähigkeiten fest; direkt nach der Erstellung sendet der Partner eine Begrüßung. | Заполните профиль и возможности; сразу после создания партнёр отправит первое приветствие. | Preencha identidade e capacidades principais; ele enviará uma saudação assim que for criado. |
 | 直接配置名字、定位、语气风格、Agent、权限、工作区与常用连接器，保存后立即打招呼。 | Set name, tagline, tone, Agent, permissions, workspaces, and connectors directly, then greet right away. | 名前・肩書き・口調・Agent・権限・ワークスペース・コネクタをまとめて設定し、すぐ挨拶を開始します。 | Configura nombre, resumen, tono, Agent, permisos, espacios y conectores directamente y saluda al instante. | Configurez nom, rôle, ton, Agent, permissions, espaces et connecteurs directement, puis lancez le premier échange. | Name, Kurzbeschreibung, Ton, Agent, Rechte, Arbeitsbereiche und Konnektoren direkt einstellen und sofort starten. | Задайте имя, описание, тон, Agent, права, рабочие области и коннекторы и сразу начните знакомство. | Defina nome, resumo, tom, Agent, permissões, espaços e conectores diretamente e inicie a conversa. |
 | 按偏好选择向导式对话或表单快速上手。 | Choose guided conversation or quick form setup according to your preference. | 好みに合わせて対話ガイドまたはクイックフォームから作成を始められます。 | Elige entre creación guiada por chat o formulario rápido según prefieras. | Choisissez la création guidée par discussion ou le formulaire rapide selon votre préférence. | Wähle je nach Vorliebe die geführte Einrichtung im Chat oder das Schnellformular. | Выберите пошаговый диалог или быструю форму в зависимости от того, как удобнее. | Escolha entre criação guiada por conversa ou formulário rápido como preferir. |
+| 处理 › | Handle › | 対応 › | Gestionar › | Traiter › | Bearbeiten › | Обработать › | Tratar › |
+| 存在待处理的 Worktree | Has Worktrees needing attention | 対応が必要な Worktree があります | Hay Worktrees que requieren atención | Des Worktrees nécessitent votre attention | Es gibt Worktrees, die Aufmerksamkeit erfordern | Есть Worktree, требующие внимания | Há Worktrees que precisam de atenção |
+| 有运行中会话 | Has running session | 実行中のセッションがあります | Hay una sesión en ejecución | Une session est en cours | Aktive Session läuft | Есть активная сессия | Há uma sessão em execução |
