@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, createReadStream, existsSync } from 'node:fs'
 import { access, lstat, mkdtemp, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
-import { basename, dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 export function startupEnvironment(parent, dshHome) {
   const env = { ...parent, DSH_HOME: dshHome, CI: '1' }
@@ -80,19 +81,112 @@ export async function integrationReady(manifest) {
 
 // Move only dependency trees, on the same filesystem. A renamed cache can be
 // inspected or restored, including unexpected files placed there by the user.
-export async function quarantineDependencies(directory, log) {
+export async function quarantineDependencies(directory, log, destination) {
   const info = await statIfPresent(directory)
   if (!info?.isDirectory() || info.isSymbolicLink()) return false
   const install = join(directory, 'node_modules')
   if (!await statIfPresent(install)) return false
-  const quarantine = await mkdtemp(join(directory, '.kode-dependencies-'))
+  const quarantine = destination ?? await mkdtemp(join(directory, '.kode-dependencies-'))
   await rename(install, join(quarantine, basename(install)))
   log('quarantined damaged dependency cache', quarantine)
   return true
 }
 
+function localPath(directory, path) {
+  return resolve(directory, path.replace(/^<root>(?=[\\/])/, '.').replace(/^~(?=[\\/])/, () => homedir()))
+}
+
+async function localTarget(path) {
+  return stat(path).catch(error => {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null
+    throw error
+  })
+}
+
+async function brokenLockfile(directory, text) {
+  const vendor = new URL('../vendor/js-yaml.mjs', import.meta.url)
+  const yaml = await import(existsSync(vendor) ? vendor : 'js-yaml')
+  const links = new Set()
+  try {
+    // pnpm puts links in both importers and transitive snapshots. Collect
+    // scalars during parsing to handle quoting and ignore comments.
+    const lock = yaml.load(text, {
+      schema: yaml.FAILSAFE_SCHEMA,
+      listener(event, { result }) {
+        if (event === 'close' && typeof result === 'string' && result.startsWith('link:')) links.add(result.slice(5))
+      },
+    })
+    if (!lock?.lockfileVersion) return true
+  } catch (error) {
+    if (error instanceof yaml.YAMLException) return true
+    throw error
+  }
+  for (const path of links) {
+    if (!path || !(await localTarget(localPath(directory, path)))?.isDirectory()) return true
+  }
+  return false
+}
+
+async function badIntegration(directory, packages, name, spec, brokenLock) {
+  if (name !== '@kode/dsh') {
+    // Only strip missing links to Kode's bundled UI packages, never another
+    // plugin's local links or a working checkout.
+    const component = /^@kode\/dsh-(browser|chat|directory-browse|transport)$/.exec(name)?.[1]
+    if (!component || typeof spec !== 'string' || !/^(?:file|link):/.test(spec)) return false
+    const path = localPath(directory, spec.slice(5))
+    return basename(dirname(path)) === 'packages' && basename(path) === component && !(await localTarget(path))?.isDirectory()
+  }
+  if (typeof spec !== 'string' || !spec.trim()) return true
+  if (!spec.startsWith('file:')) return /^(?:link:|workspace:|\.{1,2}[\\/])/.test(spec) || isAbsolute(spec)
+  // Keep a healthy previous build on normal upgrades. An arbitrary local
+  // package (even an existing tarball) is not the vendored integration.
+  const path = localPath(directory, spec.slice(5))
+  const hash = /^kode-dsh-([a-f0-9]{12})\.tgz$/.exec(basename(path))?.[1]
+  if (brokenLock || !hash || dirname(path) !== resolve(packages) || !(await statIfPresent(path))?.isFile()) return true
+  const digest = createHash('sha256')
+  for await (const chunk of createReadStream(path)) digest.update(chunk)
+  return !digest.digest('hex').startsWith(hash)
+}
+
+// Caller holds the profile manifest lock. A normal upgrade only quarantines
+// proven damage; after an install/serve failure also rebuild node_modules.
+export async function quarantineProfile(directory, packages, log, failure) {
+  if (!(await statIfPresent(directory))?.isDirectory()) throw new Error('Cannot repair a linked or missing DSH profile')
+  const manifest = join(directory, 'package.json')
+  const lock = join(directory, 'pnpm-lock.yaml')
+  const info = await statIfPresent(manifest)
+  const lockInfo = await statIfPresent(lock)
+  if ((info && !info.isFile()) || (lockInfo && !lockInfo.isFile())) throw new Error('Cannot repair linked DSH profile files')
+  const original = info && await readFile(manifest, 'utf8')
+  const pkg = info && JSON.parse(original)
+  const brokenLock = /ERR_PNPM_(?:BROKEN_LOCKFILE|LINKED_PKG_DIR_NOT_FOUND)/i.test(failure)
+    || (lockInfo && await brokenLockfile(directory, await readFile(lock, 'utf8')))
+  let changed = false
+  for (const deps of [pkg?.dependencies, pkg?.devDependencies, pkg?.optionalDependencies]) {
+    for (const [name, spec] of Object.entries(deps ?? {})) {
+      if (!await badIntegration(directory, packages, name, spec, brokenLock)) continue
+      delete deps[name]
+      changed = true
+    }
+  }
+  if (!changed && !(brokenLock && lockInfo)) {
+    if (failure !== undefined) await quarantineDependencies(directory, log)
+    return
+  }
+  const backup = await mkdtemp(join(directory, '.kode-dependencies-'))
+  log('quarantining damaged DSH profile dependencies', backup)
+  if (changed) {
+    await writeFile(join(backup, 'package.json'), original, { flag: 'wx', mode: 0o600 })
+    const replacement = join(backup, 'package.json.new')
+    await writeFile(replacement, JSON.stringify(pkg, null, 2) + '\n', { flag: 'wx', mode: info.mode & 0o777 })
+    await rename(replacement, manifest)
+  }
+  if (lockInfo) await rename(lock, join(backup, 'pnpm-lock.yaml'))
+  await quarantineDependencies(directory, log, backup)
+}
+
 export const missingRegistryPackage = text => /\b(?:E404|ERR_PNPM_FETCH_404|404 Not Found)\b|\b(?:E403|ERR_PNPM_FETCH_403)\b/i.test(text)
-export const damagedPlugin = text => /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot (?:find module|find package)|ERR_PNPM_(?:BROKEN_LOCKFILE|UNEXPECTED_STORE|MODULES_BREAKING_CHANGE)|invalid module format|(?:plugin|node_modules)[^\n]*(?:corrupt|damaged|invalid manifest)/i.test(text)
+export const damagedPlugin = text => /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot (?:find module|find package)|ERR_PNPM_(?:BROKEN_LOCKFILE|LINKED_PKG_DIR_NOT_FOUND|UNEXPECTED_STORE|MODULES_BREAKING_CHANGE)|invalid module format|(?:plugin|node_modules)[^\n]*(?:corrupt|damaged|invalid manifest)/i.test(text)
 
 export async function installWithRegistryFallback(run, args, log) {
   try { await run('npm', args) }

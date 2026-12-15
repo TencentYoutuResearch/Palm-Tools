@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url'
 import { withInstallLock } from './install-lock.mjs'
 import { recoverStalePluginOperation } from './plugin-recovery.mjs'
 import { clearStaleLock, damagedPlugin, installWithRegistryFallback, integrationReady, packageReady, probeLocalStyles,
-  quarantineDependencies, startupEnvironment } from './startup-health.mjs'
+  quarantineDependencies, quarantineProfile, startupEnvironment } from './startup-health.mjs'
 
 const PROFILE = 'kode'
 const here = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -110,23 +110,27 @@ async function recoverPluginOperation() {
   if (recovered.recovered) log('recovered stale Kode profile installer', recovered.reason)
 }
 
-let profileRepairAttempted = false
-async function recoverProfile() {
-  if (profileRepairAttempted) throw new Error('The DSH plugin cache has already been repaired during this startup')
-  profileRepairAttempted = true
+async function prepareProfile(failure) {
   await withProfileLock(async () => {
     if (await activeDshRuntime(connection)) throw new Error('Another DSH Host is using the Kode profile')
     await recoverPluginOperation()
-    await quarantineDependencies(profileDirectory, log)
-    await rm(join(data, 'plugin.stamp'), { force: true })
+    await quarantineProfile(profileDirectory, join(data, 'packages'), log, failure)
+    if (failure !== undefined) await rm(join(data, 'plugin.stamp'), { force: true })
   })
+}
+
+let profileRepairAttempted = false
+async function recoverProfile(failure) {
+  if (profileRepairAttempted) throw new Error('The DSH plugin cache has already been repaired during this startup')
+  profileRepairAttempted = true
+  await prepareProfile(failure)
 }
 
 async function installPlugin(bin) {
   try { await ensurePlugin(bin) }
   catch (error) {
     if (!damagedPlugin(error.output ?? error.message)) throw error
-    await recoverProfile()
+    await recoverProfile(error.output ?? error.message)
     await ensurePlugin(bin)
   }
 }
@@ -145,7 +149,6 @@ try {
     await mkdir(runtime, { recursive: true })
     const bin = await ensureDsh()
     await ensureProfile(bin)
-    await withProfileLock(recoverPluginOperation)
     await installPlugin(bin)
     return bin
   }, lockOptions)
@@ -156,7 +159,7 @@ try {
   let result = await serve(dsh)
   if (!lifetime.signal.aborted && !result.ready && damagedPlugin(result.output)) {
     await withInstallLock(data, async () => {
-      await recoverProfile()
+      await recoverProfile(result.output)
       await ensurePlugin(dsh)
     }, lockOptions)
     result = await serve(dsh)
@@ -237,8 +240,8 @@ async function ensurePlugin(dsh) {
   const stampFile = join(data, 'plugin.stamp')
   const installStamp = `${dshVersion}:${stamp}`
   const pluginManifest = join(dshHome, 'profiles', PROFILE, 'node_modules', '@kode', 'dsh', 'package.json')
-  const updating = existsSync(pluginManifest)
   if (existsSync(stampFile) && (await readFile(stampFile, 'utf8')).trim() === installStamp) {
+    await withProfileLock(recoverPluginOperation)
     if (await integrationReady(pluginManifest)) return
     throw new Error('Cannot find module @kode/dsh in the previously installed profile')
   }
@@ -249,18 +252,20 @@ async function ensurePlugin(dsh) {
   // tarball behind the same `file:` spec.
   const packages = join(data, 'packages')
   await mkdir(packages, { recursive: true })
-  const copy = join(packages, `kode-dsh-${stamp.slice(0, 12)}.tgz`)
+  const copy = resolve(packages, `kode-dsh-${stamp.slice(0, 12)}.tgz`)
   await copyFile(tgz, copy)
-  const args = ['plugin', '--profile', PROFILE, 'add', copy, '--reporter=append-only']
+  // Release package.json.lock before dsh takes the same lock for the add.
+  await prepareProfile()
+  const args = ['plugin', '--profile', PROFILE, 'add', `@kode/dsh@file:${copy}`, '--reporter=append-only']
   const started = performance.now()
   try {
-    if (updating) {
+    if (existsSync(pluginManifest)) {
       // Most bundled updates change only Kode's files. Keep dsh's normal
       // installation and validation, using pnpm's local cache first.
       try {
         await run(dsh, [...args, '--offline'])
       } catch (error) {
-        if (error.name === 'AbortError') throw error
+        if (error.name === 'AbortError' || damagedPlugin(error.output ?? error.message)) throw error
         log('offline integration update failed; retrying online:', error.message)
         progress(3, '正在联网安装 Kode 会话整合')
         await run(dsh, args)
@@ -347,7 +352,9 @@ async function run(command, args, { quiet = false } = {}) {
   // dsh plugin forks the package manager, which can itself fork install scripts.
   // Own the installation process group so all writers stop before we unlock.
   const ownGroup = process.platform !== 'win32'
-  const [program, argv] = launchCommand(command, args)
+  const [program, argv] = args[0] === 'plugin'
+    ? [process.platform === 'win32' ? 'node.exe' : 'node', ['--import', new URL('./install-spec.mjs', import.meta.url).href, command, ...args]]
+    : launchCommand(command, args)
   const child = spawn(program, argv, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : 'pipe', 'pipe'] })
   let output = ''
   const record = chunk => {
