@@ -1,6 +1,8 @@
 //! Additional persisted usage formats.
 use super::*;
+use crate::session::usage_scan::{self, LineScan};
 use rusqlite::{Connection, OpenFlags};
+use std::io;
 
 pub(super) fn roots(default: PathBuf, env: &str, suffix: &str) -> Vec<PathBuf> {
     let mut roots = vec![default];
@@ -17,6 +19,7 @@ fn event(
     backend: &str,
     model: &str,
     timestamp_ms: Option<i64>,
+    offset: u64,
     input: u64,
     output: u64,
     cached: u64,
@@ -35,7 +38,21 @@ fn event(
             total,
             requests: 1,
         },
+        offset,
+        session_id: None,
     })
+}
+
+/// Whole-file formats: events with their record index, no line checkpoint.
+fn whole_file_scan(events: Vec<UsageEvent>, sink: &mut dyn FnMut(UsageEvent)) -> LineScan {
+    for event in events {
+        sink(event);
+    }
+    LineScan { bytes: 0, hash: 0, checkpoint_hash: None }
+}
+
+fn path_id(path: &Path) -> String {
+    crate::session::backend::usage_path_id(path)
 }
 
 pub(super) struct GeminiUsage;
@@ -68,7 +85,8 @@ impl UsageSource for GeminiUsage {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|m| {
+            .enumerate()
+            .filter_map(|(index, m)| {
                 if let Some(name) = m["model"].as_str().filter(|s| !s.trim().is_empty()) {
                     model = name;
                 }
@@ -77,6 +95,7 @@ impl UsageSource for GeminiUsage {
                     "gemini",
                     model,
                     event_timestamp_ms(m).or(fallback),
+                    index as u64 + 1,
                     json_u64(t, "input"),
                     json_u64(t, "output")
                         .saturating_add(json_u64(t, "thoughts"))
@@ -86,6 +105,22 @@ impl UsageSource for GeminiUsage {
                 )
             })
             .collect()
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        _checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
+        Ok(whole_file_scan(self.parse_usage_file(path, fallback_ms), sink))
+    }
+    fn usage_source_id(&self, path: &Path) -> String {
+        path_id(path)
+    }
+    // The chat file is rewritten whole as its message list grows.
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Snapshot
     }
 }
 
@@ -110,9 +145,17 @@ impl UsageSource for PiUsage {
         jsonl(path)
     }
     fn parse_usage_file(&self, path: &Path, fallback: Option<i64>) -> Vec<UsageEvent> {
-        let mut events = vec![];
+        collect_events(|sink| self.scan_usage_file(path, fallback, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
         let mut seen = HashSet::new();
-        for_each_json_line(path, |v| {
+        usage_scan::feed_json_lines(usage_scan::open(path)?, checkpoint, &mut |v, offset| {
             let m = &v["message"];
             if v["type"] != "message" || m["role"] != "assistant" {
                 return;
@@ -143,17 +186,23 @@ impl UsageSource for PiUsage {
                 event_timestamp_ms(v)
                     .or_else(|| event_timestamp_ms(m))
                     .or(fallback),
+                offset,
                 input,
                 output,
                 cached,
                 total,
             ) {
                 if v["id"].as_str().is_none_or(|id| seen.insert(id.to_owned())) {
-                    events.push(e);
+                    sink(e);
                 }
             }
-        });
-        events
+        })
+    }
+    fn usage_source_id(&self, path: &Path) -> String {
+        path_id(path)
+    }
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Append
     }
 }
 impl UsageSource for DroidUsage {
@@ -167,9 +216,17 @@ impl UsageSource for DroidUsage {
         jsonl(path)
     }
     fn parse_usage_file(&self, path: &Path, fallback: Option<i64>) -> Vec<UsageEvent> {
-        let mut events = vec![];
+        collect_events(|sink| self.scan_usage_file(path, fallback, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
         let mut seen = HashSet::new();
-        for_each_json_line(path, |v| {
+        usage_scan::feed_json_lines(usage_scan::open(path)?, checkpoint, &mut |v, offset| {
             let m = v.get("message").unwrap_or(v);
             let Some(model) = m["model"].as_str() else {
                 return;
@@ -184,17 +241,23 @@ impl UsageSource for DroidUsage {
                 event_timestamp_ms(v)
                     .or_else(|| event_timestamp_ms(m))
                     .or(fallback),
+                offset,
                 n("input_tokens", "inputTokens"),
                 n("output_tokens", "outputTokens"),
                 n("cached_tokens", "cachedTokens"),
                 n("total_tokens", "totalTokens"),
             ) {
                 if m["id"].as_str().is_none_or(|id| seen.insert(id.to_owned())) {
-                    events.push(e);
+                    sink(e);
                 }
             }
-        });
-        events
+        })
+    }
+    fn usage_source_id(&self, path: &Path) -> String {
+        path_id(path)
+    }
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Append
     }
 }
 impl UsageSource for KodeUsageLedger {
@@ -212,9 +275,17 @@ impl UsageSource for KodeUsageLedger {
             )
     }
     fn parse_usage_file(&self, path: &Path, fallback: Option<i64>) -> Vec<UsageEvent> {
-        let mut events = vec![];
+        collect_events(|sink| self.scan_usage_file(path, fallback, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
         let mut seen = HashSet::new();
-        for_each_json_line(path, |v| {
+        usage_scan::feed_json_lines(usage_scan::open(path)?, checkpoint, &mut |v, offset| {
             let Some(model) = v["model"].as_str() else {
                 return;
             };
@@ -229,6 +300,7 @@ impl UsageSource for KodeUsageLedger {
                 &backend,
                 model,
                 event_timestamp_ms(v).or(fallback),
+                offset,
                 json_u64(v, "input_tokens"),
                 json_u64(v, "output_tokens"),
                 json_u64(v, "cached_tokens"),
@@ -239,11 +311,16 @@ impl UsageSource for KodeUsageLedger {
                     .filter(|s| !s.is_empty())
                     .is_none_or(|id| seen.insert(id.to_owned()))
                 {
-                    events.push(e);
+                    sink(e);
                 }
             }
-        });
-        events
+        })
+    }
+    fn usage_source_id(&self, path: &Path) -> String {
+        path_id(path)
+    }
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Append
     }
 }
 
@@ -255,8 +332,9 @@ pub(super) fn opencode(path: &Path, fallback: Option<i64>) -> Vec<UsageEvent> {
     let mut events = vec![];
     if let Ok(mut stmt) = db.prepare("SELECT data FROM message") {
         if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-            for raw in rows.flatten() {
-                let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+            // Snapshot mode compares totals; offsets are unused and stay zero.
+            for raw in rows.flatten().enumerate() {
+                let Ok(v) = serde_json::from_str::<Value>(&raw.1) else {
                     continue;
                 };
                 if v["role"] != "assistant" {
@@ -274,6 +352,7 @@ pub(super) fn opencode(path: &Path, fallback: Option<i64>) -> Vec<UsageEvent> {
                     "opencode",
                     &model,
                     v["time"]["created"].as_i64().or(fallback),
+                    raw.0 as u64 + 1,
                     json_u64(t, "input").saturating_add(cached),
                     json_u64(t, "output").saturating_add(json_u64(t, "reasoning")),
                     cached,
@@ -288,12 +367,14 @@ pub(super) fn opencode(path: &Path, fallback: Option<i64>) -> Vec<UsageEvent> {
         return events;
     }
     if let Ok(mut stmt) = db.prepare("SELECT model, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, time_updated, time_created FROM session WHERE parent_id IS NULL") {
+        let mut index = 0u64;
         if let Ok(rows) = stmt.query_map([], |r| {
             let raw = r.get::<_, Option<String>>(0)?.unwrap_or_default();
             let model = serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["id"].as_str().map(|id| match v["providerID"].as_str() { Some(p) => format!("{p}/{id}"), None => id.into() })).unwrap_or(raw);
             let n = |i| r.get::<_, Option<i64>>(i).ok().flatten().unwrap_or(0).max(0) as u64;
             let cached = n(4).saturating_add(n(5));
-            Ok(event("opencode", &model, r.get::<_, Option<i64>>(6)?.or(r.get(7)?).or(fallback), n(1).saturating_add(cached), n(2).saturating_add(n(3)), cached, 0))
+            index += 1;
+            Ok(event("opencode", &model, r.get::<_, Option<i64>>(6)?.or(r.get(7)?).or(fallback), index, n(1).saturating_add(cached), n(2).saturating_add(n(3)), cached, 0))
         }) { events.extend(rows.flatten().flatten()); }
     }
     events

@@ -2792,6 +2792,7 @@ dependencies = [
  "kode-memory",
  "portable-pty",
  "rusqlite",
+ "ruzstd",
  "serde",
  "serde_json",
  "sysinfo",

@@ -5,10 +5,11 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -18,11 +19,12 @@ use super::cursor_usage;
 use super::jsonl_tail::{self, Backend};
 use super::kimi_tail;
 use super::opencode_tail;
+use super::usage_scan::{self, LineScan};
 use super::SessionId;
 use crate::event::CoreEvent;
 use crate::model_alias::sanitize_model_name;
 
-const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeStyle {
@@ -43,12 +45,30 @@ pub struct UsageBucket {
     pub requests: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct UsageEvent {
     pub backend: String,
     pub model: String,
     pub timestamp_ms: Option<i64>,
     pub usage: UsageBucket,
+    /// End offset of the source record: the line end in line-delimited files,
+    /// the record index otherwise. The usage ledger watermarks append-only
+    /// files with it.
+    pub offset: u64,
+    /// Native session id when the record carries one (Codex thread rows); the
+    /// ledger uses it to keep a fallback record apart from the session's own
+    /// rollout.
+    pub session_id: Option<String>,
+}
+
+/// How a usage file grows between reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageMode {
+    /// New records are appended after the bytes of earlier reads.
+    Append,
+    /// The whole file may be rewritten (ledger files, databases); only its
+    /// totals per Agent and model can be compared.
+    Snapshot,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +165,28 @@ pub trait BackendProfile: Send + Sync {
 
     fn usage_roots(&self, home: &Path) -> Vec<PathBuf>;
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent>;
+    /// Same records as [`parse_usage_file`], read as a stream that reports the
+    /// line hash of the file. Formats without lines return no checkpoint.
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        _checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
+        for event in self.parse_usage_file(path, fallback_ms) {
+            sink(event);
+        }
+        Ok(LineScan { bytes: 0, hash: 0, checkpoint_hash: None })
+    }
+    /// Stable identity for the usage ledger; survives a Codex rollout being
+    /// compressed in place (`.jsonl` → `.jsonl.zst`).
+    fn usage_source_id(&self, path: &Path) -> String {
+        usage_path_id(path)
+    }
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Append
+    }
 
     fn parse_hook_usage(&self, _event: &str, _doc: &Value) -> Option<HookUsage> {
         None
@@ -165,6 +207,15 @@ pub trait UsageSource: Send + Sync {
     fn usage_roots(&self, home: &Path) -> Vec<PathBuf>;
     fn usage_file_matches(&self, path: &Path) -> bool;
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent>;
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan>;
+    fn usage_source_id(&self, path: &Path) -> String;
+    fn usage_mode(&self, path: &Path) -> UsageMode;
 }
 
 impl<T: BackendProfile> UsageSource for T {
@@ -179,6 +230,21 @@ impl<T: BackendProfile> UsageSource for T {
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
         BackendProfile::parse_usage_file(self, path, fallback_ms)
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
+        BackendProfile::scan_usage_file(self, path, fallback_ms, checkpoint, sink)
+    }
+    fn usage_source_id(&self, path: &Path) -> String {
+        BackendProfile::usage_source_id(self, path)
+    }
+    fn usage_mode(&self, path: &Path) -> UsageMode {
+        BackendProfile::usage_mode(self, path)
     }
 }
 
@@ -323,7 +389,16 @@ impl BackendProfile for CodebuddyProfile {
         )
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        request_file_events(path, BackendProfile::usage_key(self), fallback_ms, parse_codebuddy_request)
+        collect_events(|sink| BackendProfile::scan_usage_file(self, path, fallback_ms, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
+        scan_request_file(path, BackendProfile::usage_key(self), fallback_ms, checkpoint, parse_codebuddy_request, sink)
     }
 }
 
@@ -379,7 +454,16 @@ impl BackendProfile for ClaudeProfile {
         }
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        request_file_events(path, BackendProfile::usage_key(self), fallback_ms, parse_claude_request)
+        collect_events(|sink| BackendProfile::scan_usage_file(self, path, fallback_ms, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
+        scan_request_file(path, BackendProfile::usage_key(self), fallback_ms, checkpoint, parse_claude_request, sink)
     }
 }
 
@@ -489,15 +573,50 @@ impl BackendProfile for CodexProfile {
         } else {
             self.0.codex_home(home)
         };
-        let roots = vec![codex_home.join("sessions")];
+        // Archived threads keep their usage, and the thread index covers
+        // threads whose rollout file is gone.
+        let roots = vec![
+            codex_home.join("sessions"),
+            codex_home.join("archived_sessions"),
+            codex_home.join(CODEX_STATE_DB),
+        ];
         if self.0 == Backend::Codex {
             with_isolated_usage(roots, home.join(".kode/codex-home"), "KODE_CODEX_HOME", "sessions")
         } else {
             roots
         }
     }
+    fn usage_file_matches(&self, path: &Path) -> bool {
+        matches!(path.file_name().and_then(|s| s.to_str()), Some(name) if name == CODEX_STATE_DB || is_codex_rollout(name))
+    }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        codex_file_events(path, BackendProfile::usage_key(self), fallback_ms)
+        collect_events(|sink| BackendProfile::scan_usage_file(self, path, fallback_ms, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
+        let key = BackendProfile::usage_key(self);
+        if BackendProfile::usage_mode(self, path) == UsageMode::Snapshot {
+            for event in codex_state_events(path, key) {
+                sink(event);
+            }
+            return Ok(LineScan { bytes: 0, hash: 0, checkpoint_hash: None });
+        }
+        scan_codex_rollout(usage_scan::open(path)?, key, fallback_ms, checkpoint, sink)
+    }
+    fn usage_source_id(&self, path: &Path) -> String {
+        codex_rollout_id(path).unwrap_or_else(|| usage_path_id(path))
+    }
+    fn usage_mode(&self, path: &Path) -> UsageMode {
+        if path.file_name().and_then(|s| s.to_str()) == Some(CODEX_STATE_DB) {
+            UsageMode::Snapshot
+        } else {
+            UsageMode::Append
+        }
     }
 }
 
@@ -544,6 +663,23 @@ fn same_session_path(left: &Path, right: &Path) -> bool {
     #[cfg(not(windows))]
     {
         left == right
+    }
+}
+
+/// Ledger key of a usage file that is named by its path. Windows reaches one
+/// file under several spellings (`\` or `/`, a `\\?\` prefix, letter case);
+/// the key must not depend on which one the caller used.
+pub fn usage_path_id(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        dunce::simplified(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
     }
 }
 
@@ -604,11 +740,25 @@ impl BackendProfile for CursorProfile {
         )
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
+        collect_events(|sink| BackendProfile::scan_usage_file(self, path, fallback_ms, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
         if path.file_name().and_then(|name| name.to_str()) == Some(cursor_usage::CLOUD_FILE) {
-            cursor_usage::combined_events(path)
+            cursor_usage::combined_scan(path, checkpoint, sink)
         } else {
-            cursor_file_events(path, fallback_ms)
+            cursor_file_events(usage_scan::open(path)?, fallback_ms, checkpoint, sink)
         }
+    }
+    // Billing rows replace the hook rows they reconcile, so the reconciled
+    // view only grows in its totals, never as a byte prefix.
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Snapshot
     }
     fn parse_hook_usage(&self, event: &str, doc: &Value) -> Option<HookUsage> {
         if !matches!(event, "afterAgentResponse" | "stop" | "Stop") {
@@ -699,6 +849,10 @@ impl BackendProfile for OpencodeProfile {
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
         extra_usage::opencode(path, fallback_ms)
     }
+    // Rows can be rewritten and a session row is a cumulative counter.
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Snapshot
+    }
 }
 
 impl BackendProfile for KimiProfile {
@@ -764,34 +918,59 @@ impl BackendProfile for KimiProfile {
         vec![kimi_tail::kimi_home_in(home).join("sessions")]
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        let Ok(file) = File::open(path) else {
-            return Vec::new();
-        };
-        BufReader::new(file)
-            .lines()
-            .map_while(Result::ok)
-            .filter(|line| line.contains("\"usage.record\""))
-            .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
-            .filter(|rec| rec.get("type").and_then(Value::as_str) == Some("usage.record"))
-            .filter_map(|rec| {
-                let mut stats = kimi_tail::WireStats::default();
-                stats.apply_record(&rec);
-                let model = rec.get("model").and_then(Value::as_str)?.trim().to_string();
-                Some(UsageEvent {
-                    backend: BackendProfile::usage_key(self).to_string(),
-                    model,
-                    timestamp_ms: rec.get("time").and_then(Value::as_i64).or(fallback_ms),
-                    usage: UsageBucket {
-                        input: stats.input_tokens,
-                        output: stats.output_tokens,
-                        cached: stats.cached_tokens,
-                        total: stats.total_tokens(),
-                        requests: 1,
-                    },
-                })
-            })
-            .collect()
+        collect_events(|sink| BackendProfile::scan_usage_file(self, path, fallback_ms, None, sink))
     }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
+        kimi_events(usage_scan::open(path)?, BackendProfile::usage_key(self), fallback_ms, checkpoint, sink)
+    }
+}
+
+fn kimi_events(
+    reader: impl Read,
+    backend: &str,
+    fallback_ms: Option<i64>,
+    checkpoint: Option<u64>,
+    sink: &mut dyn FnMut(UsageEvent),
+) -> io::Result<LineScan> {
+    usage_scan::feed_lines(reader, checkpoint, &mut |line, offset| {
+        let Ok(text) = std::str::from_utf8(line) else {
+            return;
+        };
+        if !text.contains("\"usage.record\"") {
+            return;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        if record.get("type").and_then(Value::as_str) != Some("usage.record") {
+            return;
+        }
+        let mut stats = kimi_tail::WireStats::default();
+        stats.apply_record(&record);
+        let Some(model) = record.get("model").and_then(Value::as_str).map(|model| model.trim().to_string()) else {
+            return;
+        };
+        sink(UsageEvent {
+            backend: backend.to_string(),
+            model,
+            timestamp_ms: record.get("time").and_then(Value::as_i64).or(fallback_ms),
+            usage: UsageBucket {
+                input: stats.input_tokens,
+                output: stats.output_tokens,
+                cached: stats.cached_tokens,
+                total: stats.total_tokens(),
+                requests: 1,
+            },
+            offset,
+            session_id: None,
+        });
+    })
 }
 
 impl UsageSource for AntigravityUsage {
@@ -823,9 +1002,17 @@ impl UsageSource for AntigravityUsage {
     }
 
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        let mut events = Vec::new();
+        collect_events(|sink| self.scan_usage_file( path, fallback_ms, None, sink))
+    }
+    fn scan_usage_file(
+        &self,
+        path: &Path,
+        fallback_ms: Option<i64>,
+        checkpoint: Option<u64>,
+        sink: &mut dyn FnMut(UsageEvent),
+    ) -> io::Result<LineScan> {
         let mut last_model: Option<String> = None;
-        for_each_json_line(path, |value| {
+        usage_scan::feed_json_lines(usage_scan::open(path)?, checkpoint, &mut |value, offset| {
             if let Some(raw) = value.get("model").and_then(Value::as_str) {
                 let cleaned = clean_model(raw);
                 if !cleaned.is_empty() {
@@ -853,7 +1040,7 @@ impl UsageSource for AntigravityUsage {
                 .filter(|m| !m.is_empty())
                 .or_else(|| last_model.clone())
                 .unwrap_or_else(|| "antigravity".to_string());
-            events.push(UsageEvent {
+            sink(UsageEvent {
                 backend: self.usage_key().to_string(),
                 model,
                 timestamp_ms: event_timestamp_ms(value).or(fallback_ms),
@@ -864,9 +1051,16 @@ impl UsageSource for AntigravityUsage {
                     total,
                     requests: 1,
                 },
+                offset,
+                session_id: None,
             });
-        });
-        events
+        })
+    }
+    fn usage_source_id(&self, path: &Path) -> String {
+        usage_path_id(path)
+    }
+    fn usage_mode(&self, _path: &Path) -> UsageMode {
+        UsageMode::Append
     }
 }
 
@@ -1188,23 +1382,43 @@ fn json_content_to_text(v: &Value) -> Option<String> {
 }
 
 fn request_file_events(
-    path: &Path,
+    reader: impl Read,
     backend: &str,
     fallback_ms: Option<i64>,
+    checkpoint: Option<u64>,
     parse: fn(&Value) -> Option<(String, UsageBucket)>,
-) -> Vec<UsageEvent> {
-    let mut events = Vec::new();
-    for_each_json_line(path, |value| {
+    sink: &mut dyn FnMut(UsageEvent),
+) -> io::Result<LineScan> {
+    usage_scan::feed_json_lines(reader, checkpoint, &mut |value, offset| {
         if let Some((model, usage)) = parse(value) {
-            events.push(UsageEvent {
+            sink(UsageEvent {
                 backend: backend.to_string(),
                 model,
                 timestamp_ms: event_timestamp_ms(value).or(fallback_ms),
                 usage,
+                offset,
+                session_id: None,
             });
         }
-    });
+    })
+}
+
+/// Live reads keep the events delivered before an I/O error ends a scan.
+fn collect_events(read: impl FnOnce(&mut dyn FnMut(UsageEvent)) -> io::Result<LineScan>) -> Vec<UsageEvent> {
+    let mut events = Vec::new();
+    let _ = read(&mut |event| events.push(event));
     events
+}
+
+fn scan_request_file(
+    path: &Path,
+    backend: &str,
+    fallback_ms: Option<i64>,
+    checkpoint: Option<u64>,
+    parse: fn(&Value) -> Option<(String, UsageBucket)>,
+    sink: &mut dyn FnMut(UsageEvent),
+) -> io::Result<LineScan> {
+    request_file_events(usage_scan::open(path)?, backend, fallback_ms, checkpoint, parse, sink)
 }
 
 pub(crate) fn parse_codebuddy_request(value: &Value) -> Option<(String, UsageBucket)> {
@@ -1276,10 +1490,14 @@ pub(crate) fn parse_claude_request(value: &Value) -> Option<(String, UsageBucket
     ))
 }
 
-fn cursor_file_events(path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-    let mut events = Vec::new();
+fn cursor_file_events(
+    reader: impl Read,
+    fallback_ms: Option<i64>,
+    checkpoint: Option<u64>,
+    sink: &mut dyn FnMut(UsageEvent),
+) -> io::Result<LineScan> {
     let mut seen_generations = HashSet::new();
-    for_each_json_line(path, |value| {
+    usage_scan::feed_json_lines(reader, checkpoint, &mut |value, offset| {
         let Some((model, bucket, generation_id)) = parse_cursor_request(value) else {
             return;
         };
@@ -1288,14 +1506,15 @@ fn cursor_file_events(path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> 
                 return;
             }
         }
-        events.push(UsageEvent {
+        sink(UsageEvent {
             backend: "cursor".to_string(),
             model,
             timestamp_ms: event_timestamp_ms(value).or(fallback_ms),
             usage: bucket,
+            offset,
+            session_id: None,
         });
-    });
-    events
+    })
 }
 
 pub(crate) fn parse_cursor_request(value: &Value) -> Option<(String, UsageBucket, Option<String>)> {
@@ -1330,11 +1549,102 @@ pub(crate) fn parse_cursor_request(value: &Value) -> Option<(String, UsageBucket
     ))
 }
 
-fn codex_file_events(path: &Path, backend: &str, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
+const CODEX_STATE_DB: &str = "state_5.sqlite";
+/// Rollout lines that carry a model or usage record stay small; larger lines
+/// are instructions and tool output and are left unparsed unless a marker
+/// shows up right at their start.
+const MAX_UNFILTERED_ROLLOUT_LINE: usize = 4096;
+const ROLLOUT_MARKERS: &[&[u8]] = &[b"\"turn_context\"", b"\"token_count\""];
+
+fn rollout_line_matters(line: &[u8]) -> bool {
+    line.len() < MAX_UNFILTERED_ROLLOUT_LINE
+        || ROLLOUT_MARKERS.iter().any(|marker| {
+            line[..(line.len()).min(512)]
+                .windows(marker.len())
+                .any(|window| window == *marker)
+        })
+}
+
+pub(crate) fn is_codex_rollout(name: &str) -> bool {
+    name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
+}
+
+/// `rollout-<created>-<thread id>`; the id outlives the file's compression.
+fn codex_rollout_id(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".jsonl.zst").or_else(|| name.strip_suffix(".jsonl"))?;
+    if !stem.starts_with("rollout-") || stem.len() < 37 {
+        return None;
+    }
+    let id = &stem[stem.len() - 36..];
+    (id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-') && id.matches('-').count() == 4)
+        .then(|| id.to_string())
+}
+
+pub(super) fn rollout_is_on_disk(rollout: &Path) -> bool {
+    cursor_usage::regular_file(rollout) || cursor_usage::regular_file(&rollout.with_extension("jsonl.zst"))
+}
+
+/// Codex keeps each thread's lifetime total in its own index. For a thread
+/// whose rollout is gone that total is all there is: no input/output split and
+/// no time finer than the thread's last activity.
+fn codex_state_events(path: &Path, backend: &str) -> Vec<UsageEvent> {
+    let Ok(db) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return Vec::new();
+    };
+    let _ = db.busy_timeout(std::time::Duration::from_millis(200));
+    let query = db
+        .prepare("SELECT id, rollout_path, model, tokens_used, COALESCE(updated_at_ms, updated_at * 1000) FROM threads")
+        .or_else(|_| db.prepare("SELECT id, rollout_path, model, tokens_used, updated_at * 1000 FROM threads"));
+    let Ok(mut query) = query else {
+        return Vec::new();
+    };
+    let Ok(rows) = query.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
     let mut events = Vec::new();
+    for row in rows.flatten() {
+        let (id, rollout, model, tokens_used, updated_at) = row;
+        if tokens_used <= 0 || rollout_is_on_disk(Path::new(&rollout)) {
+            continue;
+        }
+        events.push(UsageEvent {
+            backend: backend.to_string(),
+            model: clean_model(model.as_deref().unwrap_or("unknown")),
+            timestamp_ms: updated_at,
+            usage: UsageBucket { total: tokens_used as u64, ..UsageBucket::default() },
+            offset: 0,
+            session_id: Some(id),
+        });
+    }
+    events.sort_by_key(|event| (event.timestamp_ms, event.session_id.clone()));
+    events
+}
+
+fn scan_codex_rollout(
+    reader: impl Read,
+    backend: &str,
+    fallback_ms: Option<i64>,
+    checkpoint: Option<u64>,
+    sink: &mut dyn FnMut(UsageEvent),
+) -> io::Result<LineScan> {
     let mut model = String::from("unknown");
     let mut previous: Option<UsageBucket> = None;
-    for_each_json_line(path, |value| {
+    usage_scan::feed_lines(reader, checkpoint, &mut |line, offset| {
+        if !rollout_line_matters(line) {
+            return;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
         let entry_type = value.get("type").and_then(Value::as_str);
         let payload = value.get("payload").unwrap_or(&Value::Null);
         if entry_type == Some("turn_context") {
@@ -1374,18 +1684,19 @@ fn codex_file_events(path: &Path, backend: &str, fallback_ms: Option<i64>) -> Ve
             return;
         };
         if delta.total > 0 {
-            events.push(UsageEvent {
+            sink(UsageEvent {
                 backend: backend.to_string(),
                 model: model.clone(),
-                timestamp_ms: event_timestamp_ms(value).or(fallback_ms),
+                timestamp_ms: event_timestamp_ms(&value).or(fallback_ms),
                 usage: UsageBucket {
                     requests: 1,
                     ..delta
                 },
+                offset,
+                session_id: None,
             });
         }
-    });
-    events
+    })
 }
 
 fn codex_usage(value: &Value) -> UsageBucket {
@@ -1423,23 +1734,7 @@ pub(super) fn for_each_json_line(path: &Path, mut visit: impl FnMut(&Value)) {
     let Ok(file) = File::open(path) else {
         return;
     };
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let Ok(read) = reader.read_line(&mut line) else {
-            break;
-        };
-        if read == 0 {
-            break;
-        }
-        if read > MAX_JSONL_LINE_BYTES {
-            continue;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            visit(&value);
-        }
-    }
+    let _ = usage_scan::feed_json_lines(BufReader::new(file), None, &mut |value, _| visit(value));
 }
 
 pub(super) fn event_timestamp_ms(value: &Value) -> Option<i64> {
@@ -1525,6 +1820,21 @@ mod tests {
                 Path::new("/tmp/kode"),
             ));
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn usage_path_id_spells_one_file_one_way() {
+        let key = usage_path_id(Path::new(r"C:\Users\me\.kode\usage\a.jsonl"));
+        assert_eq!(key, "c:/users/me/.kode/usage/a.jsonl");
+        for spelling in [
+            r"C:/Users/me/.kode/usage/a.jsonl",
+            r"c:\users\ME\.kode\usage\A.jsonl",
+            r"\\?\C:\Users\me\.kode\usage\a.jsonl",
+        ] {
+            assert_eq!(usage_path_id(Path::new(spelling)), key, "{spelling}");
+        }
+        assert_ne!(usage_path_id(Path::new(r"C:\Users\me\.kode\usage\b.jsonl")), key);
     }
 
     #[test]
@@ -1680,9 +1990,15 @@ mod tests {
         }
         assert_eq!(codex[0], PathBuf::from("/tmp/example-codex-home/sessions"));
         assert!(codex.contains(&home.join(".kode/codex-home/sessions")));
+        assert!(codex.contains(&PathBuf::from("/tmp/example-codex-home/state_5.sqlite")));
+        // Archived threads and the thread index stay beside the sessions dir.
         assert_eq!(
             tcodex,
-            vec![PathBuf::from("/tmp/example-home/.tcodex/sessions")]
+            vec![
+                PathBuf::from("/tmp/example-home/.tcodex/sessions"),
+                PathBuf::from("/tmp/example-home/.tcodex/archived_sessions"),
+                PathBuf::from("/tmp/example-home/.tcodex/state_5.sqlite"),
+            ]
         );
     }
 
@@ -1720,7 +2036,11 @@ mod tests {
         let profile = profile_for_key("tcodex").unwrap();
         assert_eq!(
             profile.usage_roots(Path::new("/tmp/example-home")),
-            vec![PathBuf::from("/tmp/example-home/.tcodex/sessions")]
+            vec![
+                PathBuf::from("/tmp/example-home/.tcodex/sessions"),
+                PathBuf::from("/tmp/example-home/.tcodex/archived_sessions"),
+                PathBuf::from("/tmp/example-home/.tcodex/state_5.sqlite"),
+            ]
         );
         let root = std::env::temp_dir().join(format!("kode-tcodex-usage-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
@@ -1858,6 +2178,112 @@ mod tests {
         );
     }
 
+    fn parse_rollout(path: &Path) -> Vec<UsageEvent> {
+        collect_events(|sink| scan_codex_rollout(usage_scan::open(path).unwrap(), "codex", None, None, sink))
+    }
+
+    fn rollout_line(total: u64, last: u64) -> String {
+        serde_json::json!({
+            "type":"event_msg","payload":{"type":"token_count","info":{
+                "total_token_usage":{"total_tokens":total},"last_token_usage":{"total_tokens":last}
+            }}
+        }).to_string()
+    }
+
+    fn compressed_rollout(name: &str, plain: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("kode-zst-{}-{name}", std::process::id()));
+        fs::write(&path, ruzstd::encoding::compress_to_vec(plain.as_bytes(), ruzstd::encoding::CompressionLevel::Fastest)).unwrap();
+        path
+    }
+
+    #[test]
+    fn archived_rollouts_decode_and_keep_the_rollout_identity() {
+        let root = std::env::temp_dir().join(format!("kode-zst-{}-dir", std::process::id()));
+        let default_home = root.join(".codex");
+        fs::create_dir_all(default_home.join("archived_sessions")).unwrap();
+        let id = "019f8504-d218-76c0-816f-df251bd6b8f9";
+        let plain = default_home.join(format!("rollout-2026-07-21T22-11-53-{id}.jsonl"));
+        let turn = r#"{"timestamp":"2026-07-21T12:00:00Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#;
+        fs::write(&plain, format!("{turn}\n{}\n", rollout_line(5_228_000_108, 30000))).unwrap();
+        let archived = default_home.join("archived_sessions").join(format!("rollout-2026-07-21T22-11-53-{id}.jsonl.zst"));
+        fs::write(&archived, ruzstd::encoding::compress_to_vec(fs::read(&plain).unwrap().as_slice(), ruzstd::encoding::CompressionLevel::Fastest)).unwrap();
+        let profile: &dyn UsageSource = &CODEX_PROFILE;
+        assert!(profile.usage_file_matches(&plain) && profile.usage_file_matches(&archived));
+        assert!(!profile.usage_file_matches(&root.join("rollout-2026.jsonl.zst.bak")));
+        assert_eq!(profile.usage_source_id(&plain), profile.usage_source_id(&archived));
+        assert!(profile.usage_source_id(&archived).ends_with(id));
+        let live = profile.parse_usage_file(&plain, None);
+        assert_eq!(live.iter().map(|e| e.usage.total).collect::<Vec<_>>(), vec![30000]);
+        let archived_events = profile.parse_usage_file(&archived, None);
+        assert_eq!(archived_events.iter().map(|e| e.usage.total).collect::<Vec<_>>(), live.iter().map(|e| e.usage.total).collect::<Vec<_>>());
+        assert_eq!(archived_events.iter().map(|e| e.offset).collect::<Vec<_>>(), live.iter().map(|e| e.offset).collect::<Vec<_>>());
+        assert_eq!(archived_events[0].model, "gpt-5.5");
+        let index_home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or(default_home);
+        let roots = profile.usage_roots(&root);
+        assert!(roots.contains(&index_home.join("archived_sessions")) && roots.contains(&index_home.join("state_5.sqlite")));
+        assert_eq!(profile.usage_mode(&index_home.join("state_5.sqlite")), UsageMode::Snapshot);
+        assert_eq!(profile.usage_mode(&archived), UsageMode::Append);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn thread_index_covers_only_threads_without_a_rollout() {
+        let root = std::env::temp_dir().join(format!("kode-codex-index-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let rollout = root.join("rollout-2026-08-02T10-00-00-01a08a9b-3843-7142-92df-d5e216af043b.jsonl");
+        fs::write(&rollout, rollout_line(100, 100)).unwrap();
+        let archived = root.join("rollout-2026-08-02T11-00-00-01a08a9b-3843-7142-92df-d5e216af043c.jsonl");
+        fs::write(root.join(format!("{}.zst", archived.display())), ruzstd::encoding::compress_to_vec(rollout_line(100, 100).as_bytes(), ruzstd::encoding::CompressionLevel::Fastest)).unwrap();
+        let db = Connection::open(root.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, model TEXT, tokens_used INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, updated_at_ms INTEGER, archived INTEGER NOT NULL DEFAULT 0)").unwrap();
+        let missing = root.join("missing.jsonl");
+        for (id, path, tokens) in [("has-rollout", rollout.as_path(), 900), ("has-zst", archived.as_path(), 900), ("gone", missing.as_path(), 500), ("empty", missing.as_path(), 0)] {
+            db.execute("INSERT INTO threads (id, rollout_path, model, tokens_used, updated_at, updated_at_ms) VALUES (?1, ?2, 'gpt-5.6-sol', ?3, 1, 1785000000000)", rusqlite::params![id, path.to_string_lossy(), tokens]).unwrap();
+        }
+        drop(db);
+        let events = codex_state_events(&root.join("state_5.sqlite"), "codex");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].session_id.as_deref(), Some("gone"));
+        assert_eq!(events[0].usage.total, 500);
+        assert_eq!(events[0].timestamp_ms, Some(1_785_000_000_000));
+        assert_eq!(events[0].model, "gpt-5.6-sol");
+        assert_eq!(events[0].usage.requests, 0, "a lifetime total is not a request count");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn scan_offsets_and_checkpoint_follow_line_ends() {
+        let root = std::env::temp_dir().join(format!("kode-ledger-lines-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("rollout-2026-09-10T17-17-03-01a08a9b-3843-7142-92df-d5e216af043b.jsonl");
+        let (first, second) = (rollout_line(10, 10), rollout_line(35, 25));
+        fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+        let zst = compressed_rollout("rollout-2026-09-10T17-17-03-01a08a9b-3843-7142-92df-d5e216af043b.jsonl.zst", &fs::read_to_string(&path).unwrap());
+        let scan = |path: &Path, checkpoint| {
+            let mut events = Vec::new();
+            let scan = scan_codex_rollout(usage_scan::open(path).unwrap(), "codex", None, checkpoint, &mut |event| events.push(event)).unwrap();
+            (events, scan)
+        };
+        let (events, plain) = scan(&path, None);
+        assert_eq!(events.iter().map(|e| e.offset).collect::<Vec<_>>(), vec![first.len() as u64 + 1, (first.len() + second.len()) as u64 + 2]);
+        let (_, compressed) = scan(&zst, None);
+        assert_eq!((plain.bytes, plain.hash), (compressed.bytes, compressed.hash), "compression keeps the watermark stable");
+        let (_, at_first) = scan(&path, Some(first.len() as u64 + 1));
+        assert_eq!(at_first.checkpoint_hash, Some(usage_scan::line_step(0, format!("{first}\n").as_bytes())), "checkpoint matches the hash of the first line");
+        let (_, beyond) = scan(&path, Some(plain.bytes + 5));
+        assert_eq!(beyond.checkpoint_hash, None, "a checkpoint past EOF is never reached");
+        let (_, middle) = scan(&path, Some(7));
+        assert_eq!(middle.checkpoint_hash, None, "checkpoints sit on line ends only");
+        assert!(rollout_line_matters(rollout_line(1, 1).as_bytes()));
+        let mut long = r#"{"text":""#.to_string();
+        while long.len() < MAX_UNFILTERED_ROLLOUT_LINE { long.push_str("x") }
+        assert!(!rollout_line_matters(long.as_bytes()), "large tool output lines stay unparsed");
+        let marked = format!(r#"{{"payload":{{"type":"token_count"}},"text":"{}""#, "x".repeat(5000));
+        assert!(rollout_line_matters(marked.as_bytes()));
+        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_file(zst);
+    }
+
     #[test]
     fn resumed_rollout_excludes_inherited_usage_from_first_event() {
         let path =
@@ -1878,7 +2304,7 @@ mod tests {
             })
             .collect();
         fs::write(&path, lines.join("\n")).unwrap();
-        let events = codex_file_events(&path, "codex", None);
+        let events = parse_rollout(&path);
         fs::remove_file(path).unwrap();
         assert_eq!(
             events.iter().map(|e| e.usage.total).collect::<Vec<_>>(),

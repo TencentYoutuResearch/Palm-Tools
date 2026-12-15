@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs::{self};
+use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -10,6 +10,7 @@ use super::backend::{
     event_timestamp_ms, for_each_json_line, parse_cursor_request, UsageBucket, UsageEvent,
 };
 use crate::model_alias::sanitize_model_name;
+use crate::session::usage_scan::{self, LineScan};
 
 pub const HOOK_FILE: &str = "cursor.jsonl";
 pub const CLOUD_FILE: &str = "cursor-cloud.jsonl";
@@ -75,6 +76,8 @@ impl CloudUsageEvent {
                 total: input.saturating_add(self.output_tokens),
                 requests: 1,
             },
+            offset: 0,
+            session_id: None,
         }
     }
 }
@@ -83,16 +86,21 @@ pub fn regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
-pub(crate) fn combined_events(cloud_path: &Path) -> Vec<UsageEvent> {
-    let cloud: Vec<CloudUsageEvent> = File::open(cloud_path)
-        .ok()
-        .into_iter()
-        .flat_map(|file| BufReader::new(file).lines())
-        .map_while(Result::ok)
-        .filter_map(|line| serde_json::from_str(&line).ok())
-        .collect();
+/// The reconciled view of billing rows and hook rows. The usage ledger's
+/// line hash covers the billing file; hook rows carry no checkpoint.
+pub(crate) fn combined_scan(
+    cloud_path: &Path,
+    checkpoint: Option<u64>,
+    sink: &mut dyn FnMut(UsageEvent),
+) -> io::Result<LineScan> {
+    let mut rows: Vec<CloudUsageEvent> = Vec::new();
+    let scan = usage_scan::feed_lines(usage_scan::open(cloud_path)?, checkpoint, &mut |line, _| {
+        if let Ok(row) = serde_json::from_slice::<CloudUsageEvent>(line) {
+            rows.push(row);
+        }
+    })?;
     let mut seen = HashSet::new();
-    let cloud: Vec<_> = cloud.iter().filter(|row| seen.insert(row.key())).collect();
+    let cloud: Vec<_> = rows.iter().filter(|row| seen.insert(row.key())).collect();
     let mut events: Vec<_> = cloud.iter().map(|row| row.usage_event()).collect();
     let mut by_conversation = HashMap::<&str, Vec<usize>>::new();
     let mut by_id = HashMap::new();
@@ -110,7 +118,10 @@ pub(crate) fn combined_events(cloud_path: &Path) -> Vec<UsageEvent> {
 
     let hook_path = cloud_path.with_file_name(HOOK_FILE);
     if !regular_file(&hook_path) {
-        return events;
+        for event in events {
+            sink(event);
+        }
+        return Ok(scan);
     }
     let fallback_ms = fs::metadata(&hook_path)
         .and_then(|meta| meta.modified())
@@ -154,9 +165,14 @@ pub(crate) fn combined_events(cloud_path: &Path) -> Vec<UsageEvent> {
             model,
             timestamp_ms: timestamp_ms.or(fallback_ms),
             usage,
+            offset: 0,
+            session_id: None,
         });
     });
-    events
+    for event in events {
+        sink(event);
+    }
+    Ok(scan)
 }
 
 fn matching_calls<'a>(

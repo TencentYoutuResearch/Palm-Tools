@@ -11,6 +11,7 @@ mod invocation;
 pub mod jsonl_tail;
 pub mod kimi_tail;
 pub mod opencode_tail;
+pub(crate) mod usage_scan;
 pub mod state;
 
 use std::path::{Path, PathBuf};
