@@ -119,9 +119,37 @@ impl DirectoryPacer {
     }
 }
 
+// Both the WebSocket and relay link readers enforce this bound.
+const MAX_LINK_FRAME_BYTES: usize = 128 * 1024;
+const MAX_DIRECTORY_SESSIONS: usize = 4096;
+
+fn bounded_directory(sessions: Vec<SessionInfo>) -> Result<Vec<SessionInfo>> {
+    let overhead = super::wire::encode(&Frame::Directory { sessions: vec![] }, 2)?.len();
+    // SessionInfo has the same fields on v1 and v2. Reserve one comma per row
+    // (including the first) so either encoding fits the receiver's limit.
+    let mut rows = sessions.into_iter()
+        .map(|session| Ok((serde_json::to_vec(&session)?.len() + 1, session)))
+        .collect::<Result<Vec<_>>>()?;
+    if rows.len() > MAX_DIRECTORY_SESSIONS
+        || overhead + rows.iter().map(|(bytes, _)| bytes).sum::<usize>() > MAX_LINK_FRAME_BYTES
+    {
+        // Older peers consume a single replacement snapshot. Preserve active
+        // and recent sessions without letting an oversized directory close
+        // the link before queued messages are sent.
+        rows.sort_by_key(|(_, session)| std::cmp::Reverse((session.online, session.updated_at)));
+    }
+    let mut remaining = MAX_LINK_FRAME_BYTES - overhead;
+    Ok(rows.into_iter().filter_map(|(bytes, session)| {
+        remaining.checked_sub(bytes).map(|left| {
+            remaining = left;
+            session
+        })
+    }).take(MAX_DIRECTORY_SESSIONS).collect())
+}
+
 fn frames(hub: &Hub, peer: &str, sent: &mut HashMap<String, Status>) -> Result<Vec<Frame>> {
     let mut out = vec![Frame::Directory {
-        sessions: hub.store.sessions()?,
+        sessions: bounded_directory(hub.store.sessions()?)?,
     }];
     for (id, (node, command, _)) in hub.workspace_pending.lock().iter() {
         if node == peer {
@@ -154,7 +182,7 @@ async fn incoming(
     text: &str,
     delivery: &mut DeliveryLink,
 ) -> Result<Option<Frame>> {
-    if text.len() > 128 * 1024 {
+    if text.len() > MAX_LINK_FRAME_BYTES {
         bail!("peer frame too large")
     }
     match serde_json::from_str::<Frame>(text)? {
@@ -230,7 +258,7 @@ async fn incoming(
         // A negotiated keepalive; it carries no state and needs no response.
         Frame::Heartbeat { .. } => Ok(None),
         Frame::Directory { mut sessions } => {
-            if sessions.len() > 4096
+            if sessions.len() > MAX_DIRECTORY_SESSIONS
                 || sessions.iter().any(|s| {
                     s.address.node_id != peer
                         || !valid_id(&s.address.session_id)
@@ -771,6 +799,27 @@ mod protocol_tests {
         negotiated.negotiate(&check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap());
         assert!(negotiated.heartbeat);
         assert!(!DeliveryLink::default().heartbeat);
+    }
+
+    #[test]
+    fn oversized_directory_keeps_active_sessions_and_fits_both_link_versions() {
+        let mut sessions: Vec<_> = (0..3365).map(|id| SessionInfo {
+            address: Address { node_id: "node".into(), session_id: format!("session-{id}") },
+            title: "目录会话".repeat(30),
+            runtime: "dsh".into(),
+            online: false,
+            updated_at: id,
+        }).collect();
+        sessions[0].online = true;
+        let original = sessions.len();
+        let sessions = bounded_directory(sessions).unwrap();
+        assert!(sessions.len() < original);
+        assert_eq!(sessions[0].address.session_id, "session-0");
+        assert!(sessions[1].updated_at > sessions.last().unwrap().updated_at);
+        let frame = Frame::Directory { sessions };
+        for version in [1, 2] {
+            assert!(super::super::wire::encode(&frame, version).unwrap().len() <= MAX_LINK_FRAME_BYTES);
+        }
     }
 
     #[test]
