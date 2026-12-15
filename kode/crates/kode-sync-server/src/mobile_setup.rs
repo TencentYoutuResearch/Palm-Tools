@@ -98,27 +98,16 @@ pub(super) async fn attachment(
     .await
 }
 
-#[derive(Deserialize)]
-pub(super) struct ImageQuery {
-    #[serde(default)]
-    offset: u64,
-}
-
 pub(super) async fn file_preview(
     axum::extract::State(state): axum::extract::State<ServerState>,
     Path(id): Path<i64>, Query(query): Query<kode_relay_protocol::FilePreviewQuery>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri, headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let operation = match uri.path().rsplit('/').next() {
-        Some("fs-stat") => Some("stat"),
-        Some("fs-list") => Some("list"),
-        _ => None,
-    };
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
-    let local_id: i64 = state.inner.db.lock().query_row(
+    let local_id: u64 = state.inner.db.lock().query_row(
         "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
         params![id, auth.worker_id], |row| row.get(0)
     ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
-    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset,"operation":operation})).await
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, query.setup_payload(local_id, uri.path())).await
 }
 
 pub(super) async fn media(
@@ -128,6 +117,9 @@ pub(super) async fn media(
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    if query.chunk {
+        return file_preview(axum::extract::State(state), Path(id), Query(query), axum::extract::OriginalUri(uri), headers).await;
+    }
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
     let local_id: i64 = state.inner.db.lock().query_row(
         "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
@@ -166,7 +158,7 @@ pub(super) async fn media(
 pub(super) async fn image(
     axum::extract::State(state): axum::extract::State<ServerState>,
     Path(id): Path<String>,
-    Query(query): Query<ImageQuery>,
+    Query(query): Query<kode_relay_protocol::ImageQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if id.is_empty() || id.len() > 64 {
@@ -176,7 +168,7 @@ pub(super) async fn image(
         &state,
         &headers,
         "image",
-        json!({"id": id, "offset": query.offset}),
+        query.setup_payload(id),
     )
     .await
 }

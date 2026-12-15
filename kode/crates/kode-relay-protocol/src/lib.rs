@@ -68,6 +68,54 @@ pub struct FilePreviewQuery {
     pub path: String,
     #[serde(default)]
     pub offset: u64,
+    /// A node proxy needs one bounded setup reply, not a second HTTP stream.
+    #[serde(default)]
+    pub chunk: bool,
+    pub archive_id: Option<String>,
+}
+
+impl FilePreviewQuery {
+    /// Derive the operation from the matched route, never from caller-provided
+    /// JSON. A forwarded request must terminate on the selected device.
+    pub fn setup_payload(&self, local_id: u64, route: &str) -> Value {
+        let operation = match route.rsplit('/').next() {
+            Some("fs-stat") => Some("stat"),
+            Some("fs-list") => Some("list"),
+            Some("fs-download") => Some("download"),
+            Some("fs-archive") => Some("archive"),
+            _ => None,
+        };
+        let mut payload = serde_json::json!({
+            "local_session_id": local_id, "path": self.path, "offset": self.offset,
+            "operation": operation,
+        });
+        if self.chunk {
+            payload["local_only"] = Value::Bool(true);
+        }
+        if route.ends_with("/media") || matches!(operation, Some("archive" | "download")) {
+            payload["media"] = Value::Bool(true);
+            payload["archive_id"] = serde_json::json!(self.archive_id);
+        }
+        payload
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImageQuery {
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+impl ImageQuery {
+    pub fn setup_payload(self, id: String) -> Value {
+        let mut payload = serde_json::json!({"id": id, "offset": self.offset});
+        if self.local_only {
+            payload["local_only"] = Value::Bool(true);
+        }
+        payload
+    }
 }
 
 /// Largest decoded image chunk per reply.

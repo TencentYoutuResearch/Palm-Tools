@@ -607,6 +607,32 @@ async fn directory_archive_streams_as_an_owner_download() {
 }
 
 #[tokio::test]
+async fn node_archive_chunk_keeps_session_scope_offset_and_archive_handle() {
+    let h = harness().await;
+    let mut agent = h.agent(ALICE, "desk").await;
+    let mut phone = h.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(4, "files")])).await;
+    let _ = next_json(&mut phone).await;
+
+    let archive_id = uuid::Uuid::new_v4();
+    let request = h.http.get(format!(
+        "{}/api/v1/sessions/1/fs-archive?path=folder&chunk=true&offset=7&archive_id={archive_id}&node_id=ignored",
+        h.base
+    )).bearer_auth(ALICE_PHONE).header(DEVICE_HEADER, "desk");
+    let reply = tokio::spawn(async move { request.send().await.unwrap() });
+    let frame = agent.frame().await;
+    assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_FILE_PREVIEW);
+    assert_eq!(frame["payload"], json!({
+        "local_session_id":4,"path":"folder","offset":7,"media":true,
+        "archive_id":archive_id.to_string(),"operation":"archive","local_only":true
+    }));
+    let body = json!({"size":8,"offset":7,"data":"YQ==","complete":true,"mime":"application/octet-stream"});
+    agent.send(json!({"type":"setup.result","request_id":frame["request_id"],
+        "boot_id":"boot-1","status":200,"body":body})).await;
+    assert_eq!(reply.await.unwrap().json::<Value>().await.unwrap(), body);
+}
+
+#[tokio::test]
 async fn image_chunks_are_read_from_the_desktop() {
     let h = harness().await;
     let mut agent = h.agent(ALICE, "desk").await;

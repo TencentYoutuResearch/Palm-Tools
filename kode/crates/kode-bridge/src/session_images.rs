@@ -26,6 +26,10 @@ const RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 const SWEEP_INTERVAL_SECS: u64 = 3600;
 const ID_LEN: usize = 32;
 
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() == ID_LEN && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 static LAST_SWEEP: AtomicU64 = AtomicU64::new(0);
 
 pub fn root() -> PathBuf {
@@ -103,11 +107,17 @@ pub fn from_reference(reference: &str, cwd: Option<&str>, mime: Option<&str>) ->
     }
     let path = if reference.starts_with("file://") {
         url::Url::parse(reference).ok()?.to_file_path().ok()?
+    } else if reference.starts_with("~/") {
+        crate::file_preview::SessionRoots::new(PathBuf::from(cwd.unwrap_or_default()))
+            .resolve(reference).ok()?
     } else if reference.contains("://") {
         return None;
     } else {
         PathBuf::from(reference)
     };
+    if crate::file_preview::sensitive(&path) || path.components().any(|part| part == std::path::Component::ParentDir) {
+        return None;
+    }
     let path = if path.is_absolute() {
         path
     } else {
@@ -119,11 +129,14 @@ pub fn from_reference(reference: &str, cwd: Option<&str>, mime: Option<&str>) ->
         path
     };
     let path = path.canonicalize().ok()?;
+    if crate::file_preview::sensitive(&path) {
+        return None;
+    }
     let ext = match mime {
         Some(mime) => extension(mime)?,
         None => extension(&format!("image/{}", path.extension()?.to_str()?))?,
     };
-    let file = fs::File::open(&path).ok()?;
+    let file = crate::file_preview::open_preview_file(&path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MAX_ATTACHMENT_BYTES {
         return None;
@@ -162,8 +175,10 @@ pub(crate) fn store_peer_image(id: &str, mime: &str, bytes: &[u8]) -> Option<()>
     Some(())
 }
 
-pub(crate) fn project_dsh_images(publication: &mut crate::runtime::Publication) {
+pub(crate) fn project_dsh_images(ctx: &crate::Ctx, publication: &mut crate::runtime::Publication) {
     for session in &mut publication.sessions {
+        let remote = session.dto["node_id"].as_str()
+            .is_some_and(|node| crate::file_preview::remote::is_remote(ctx, node));
         let cwd = session.dto["cwd"].as_str();
         for event in &mut session.events {
             if !matches!(event.kind.as_str(), "message" | "tool_use") {
@@ -185,14 +200,17 @@ pub(crate) fn project_dsh_images(publication: &mut crate::runtime::Publication) 
                     let mime = part["mimeType"]
                         .as_str()
                         .or_else(|| part["mediaType"].as_str());
-                    let image = from_item(part)
+                    // Never interpret a remote blob or markdown path on the
+                    // intermediary, even when the same absolute path exists.
+                    let image = (!remote || part["image"]["blob_path"].is_null())
+                        .then(|| from_item(part)).flatten()
                         .or_else(|| from_base64(mime?, part["data"].as_str()?))
                         .or_else(|| {
                             let path = ["url", "path", "image_url"]
                                 .iter()
                                 .find_map(|field| part[*field].as_str())
                                 .or_else(|| part["attachment"]["path"].as_str())?;
-                            from_reference(path, cwd, mime)
+                            if remote { from_data_url(path) } else { from_reference(path, cwd, mime) }
                         });
                     if let Some(image) = image {
                         images.push(image);
@@ -210,7 +228,9 @@ pub(crate) fn project_dsh_images(publication: &mut crate::runtime::Publication) 
             if !images.is_empty() {
                 payload.insert("images".into(), Value::Array(images));
             }
-            attach_text_images(&event.kind, &mut event.payload, cwd);
+            if !remote {
+                attach_text_images(&event.kind, &mut event.payload, cwd);
+            }
         }
     }
 }
@@ -439,12 +459,7 @@ fn read_with_limit(root: &Path, payload: Value, chunk_bytes: usize) -> (u16, Val
             )
         }
     };
-    let valid = request.id.len() == ID_LEN
-        && request
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !valid {
+    if !valid_id(&request.id) {
         return (
             400,
             json!({"error":"bad_request","detail":"invalid image id"}),

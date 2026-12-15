@@ -109,7 +109,7 @@ fn archive(root: &Path) -> anyhow::Result<Option<Vec<u8>>> {
             let Some(filename) = filename.to_str() else {
                 continue;
             };
-            if filename.contains(['\\', ':']) {
+            if filename.contains(['\\', ':']) || crate::file_preview::sensitive(Path::new(filename)) {
                 continue;
             }
             let kind = entry.file_type()?;
@@ -216,6 +216,8 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         let content = vec![b'x'; kode_relay_protocol::IMAGE_CHUNK_BYTES + 32];
         fs::write(folder.join("clip.mp4"), &content).unwrap();
+        fs::create_dir(folder.join(".ssh")).unwrap();
+        fs::write(folder.join(".ssh/key"), "private").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("/dev/null", folder.join("escape")).unwrap();
 

@@ -79,11 +79,6 @@ pub(crate) async fn file_preview(
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri, headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let operation = match uri.path().rsplit('/').next() {
-        Some("fs-stat") => Some("stat"),
-        Some("fs-list") => Some("list"),
-        _ => None,
-    };
     let (caller, device_id) = open(&state, &headers).await?;
     let local_session_id = {
         let tenant = caller.tenant.lock();
@@ -94,7 +89,7 @@ pub(crate) async fn file_preview(
             .map(|entry| entry.local_id)
             .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
     };
-    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":query.offset,"operation":operation});
+    let payload = query.setup_payload(local_session_id, uri.path());
     Ok(response(request(&state,&caller,&device_id,kode_relay_protocol::SETUP_KIND_FILE_PREVIEW,payload).await?))
 }
 
@@ -106,6 +101,9 @@ pub(crate) async fn media(
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    if query.chunk {
+        return file_preview(State(state), Path(session_id), Query(query), axum::extract::OriginalUri(uri), headers).await;
+    }
     let (caller, device_id) = open(&state, &headers).await?;
     let local_session_id = {
         let tenant = caller.tenant.lock();
@@ -223,24 +221,18 @@ pub(crate) async fn attachment(
     ))
 }
 
-#[derive(Deserialize)]
-pub(crate) struct ImageQuery {
-    #[serde(default)]
-    offset: u64,
-}
-
 /// One chunk of a transcript image the desktop cached for phones.
 pub(crate) async fn image(
     State(state): State<RelayState>,
     Path(id): Path<String>,
-    Query(query): Query<ImageQuery>,
+    Query(query): Query<kode_relay_protocol::ImageQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if id.is_empty() || id.len() > 64 {
         return Err(ApiError::BadRequest("Invalid image id".into()));
     }
     let (caller, device_id) = open(&state, &headers).await?;
-    let payload = json!({"id": id, "offset": query.offset});
+    let payload = query.setup_payload(id);
     Ok(response(
         request(&state, &caller, &device_id, SETUP_KIND_IMAGE, payload).await?,
     ))

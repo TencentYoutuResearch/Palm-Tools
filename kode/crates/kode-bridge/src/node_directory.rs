@@ -168,11 +168,11 @@ async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<ResolvedNo
     collect_directory(ctx, hub).await.0
 }
 
-async fn collect_directory(
+fn configured_nodes(
     ctx: &Arc<Ctx>,
     hub: Option<&Arc<Hub>>,
-) -> (Vec<ResolvedNode>, Vec<SourceError>) {
-    let cloud = CloudSyncManager::new(ctx.clone());
+    cloud: &CloudSyncManager,
+) -> Vec<ResolvedNode> {
     let id = hub
         .map(|h| h.node_id().to_owned())
         .unwrap_or_else(|| cloud.installation_id());
@@ -262,6 +262,15 @@ async fn collect_directory(
             }
         }
     }
+    nodes
+}
+
+async fn collect_directory(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+) -> (Vec<ResolvedNode>, Vec<SourceError>) {
+    let cloud = CloudSyncManager::new(ctx.clone());
+    let mut nodes = configured_nodes(ctx, hub, &cloud);
     let status = cloud.status();
     // An account-level directory and the active backend's Worker catalog are
     // independent: `account_viewer` reads the saved account backend, not the
@@ -379,6 +388,7 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
         .route("/api/v1/nodes/:node/backends", get(proxy))
         .route("/api/v1/nodes/:node/inventory", get(proxy))
         .route("/api/v1/nodes/:node/workspaces", get(proxy))
+        .route("/api/v1/nodes/:node/images/:id", get(proxy))
         .route("/api/v1/nodes/:node/fs/list", get(proxy))
         .route("/api/v1/nodes/:node/sessions", get(proxy).post(proxy))
         .route(
@@ -394,6 +404,7 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
     for op in [
         "history",
         "transcript",
+        "file-preview",
         "media",
         "fs-stat",
         "fs-list",
@@ -408,7 +419,7 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
     ] {
         r = r.route(
             &format!("/api/v1/nodes/:node/sessions/:sid/{op}"),
-            if matches!(op, "history" | "transcript" | "media" | "fs-stat" | "fs-list" | "fs-download" | "fs-archive") {
+            if matches!(op, "history" | "transcript" | "file-preview" | "media" | "fs-stat" | "fs-list" | "fs-download" | "fs-archive") {
                 get(proxy)
             } else {
                 post(proxy)
@@ -973,6 +984,40 @@ async fn directory(ctx: &Arc<Ctx>) -> Vec<ResolvedNode> {
     let hub = ctx.node_hub.lock().upgrade();
     collect_nodes(ctx, hub.as_ref()).await
 }
+
+/// Setup has already selected the execution node. Never fall back to the
+/// local bridge (or a display-name match) on a stale node/session id.
+pub(crate) async fn artifact_request(
+    ctx: &Arc<Ctx>,
+    node: &str,
+    uri: &axum::http::Uri,
+) -> Result<Response, Error> {
+    let manager = CloudSyncManager::new(ctx.clone());
+    let hub = ctx.node_hub.lock().upgrade();
+    let matches = |n: &ResolvedNode| !n.info.is_local &&
+        (n.info.node_id == node || n.aliases.iter().any(|alias| alias == node));
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(http_client);
+    // Avoid an account/worker directory round trip per MiB for paired hosts.
+    let configured = configured_nodes(ctx, hub.as_ref(), &manager);
+    let paired = configured.iter().find(|n| matches(n));
+    if let Some(target) = paired {
+        match dispatch(ctx, client, &manager, target, None, uri, Method::GET, None, None).await {
+            Ok((_, response)) => return Ok(response),
+            Err((StatusCode::SERVICE_UNAVAILABLE, _)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    let mut target = collect_nodes(ctx, hub.as_ref()).await.into_iter().find(matches)
+        .ok_or((StatusCode::NOT_FOUND, "unknown remote artifact node".into()))?;
+    if paired.is_some() {
+        // Only the cloud fallback remains; don't retry a failed tunnel.
+        target.direct = None;
+        target.ssh = None;
+    }
+    let (_, response) = dispatch(ctx, client, &manager, &target, None, uri, Method::GET, None, None).await?;
+    Ok(response)
+}
 async fn list(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
     let hub = ctx.node_hub.lock().upgrade();
     let (nodes, source_errors) = collect_directory(&ctx, hub.as_ref()).await;
@@ -1244,7 +1289,7 @@ async fn dispatch(
             StatusCode::SERVICE_UNAVAILABLE,
             "node has no available session transport".into(),
         ))?;
-    if is_media || uri.path().ends_with("/fs-stat") || uri.path().ends_with("/fs-list") {
+    if is_media || is_artifact_json(uri.path()) {
         let (server, token, device, device_header) = if c.kind == "account_relay" {
             let (server, token, _) = manager.account_viewer().await.map_err(bad_gateway)?;
             (server, token, c.device_id.clone(), "X-Kode-Device")
@@ -1402,8 +1447,13 @@ async fn dispatch(
     };
     Ok(("cloud", Json(value.map_err(bad_gateway)?).into_response()))
 }
+fn is_artifact_json(path: &str) -> bool {
+    path.starts_with("/api/v1/images/") || path.ends_with("/file-preview")
+        || path.ends_with("/fs-stat") || path.ends_with("/fs-list")
+}
+
 async fn response(r: reqwest::Response) -> Result<Response, Error> {
-    if !r.url().path().ends_with("/media") && !r.url().path().ends_with("/fs-download") && !r.url().path().ends_with("/fs-archive") {
+    if !is_artifact_json(r.url().path()) && !r.url().path().ends_with("/media") && !r.url().path().ends_with("/fs-download") && !r.url().path().ends_with("/fs-archive") {
         let status = r.status();
         let mime = r.headers().get(header::CONTENT_TYPE).cloned();
         let mut out = (status, r.bytes().await.map_err(bad_gateway)?).into_response();

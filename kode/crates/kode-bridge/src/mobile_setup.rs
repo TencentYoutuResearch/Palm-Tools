@@ -227,13 +227,13 @@ fn resolve_backend_route(
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
     if kind == kode_relay_protocol::SETUP_KIND_FILE_PREVIEW {
-        return crate::file_preview::read(&ctx, payload, true).await;
+        return crate::file_preview::remote::file(&ctx, payload).await;
     }
     if kind == kode_relay_protocol::SETUP_KIND_ATTACHMENT {
         return crate::attachments::receive(payload).await;
     }
     if kind == kode_relay_protocol::SETUP_KIND_IMAGE {
-        return crate::session_images::read(payload).await;
+        return crate::file_preview::remote::image(&ctx, payload).await;
     }
     match execute_inner(ctx, kind, payload).await {
         Ok(value) => (200, value),
