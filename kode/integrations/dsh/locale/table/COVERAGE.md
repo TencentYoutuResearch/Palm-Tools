@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2005** 条（其中带占位符的模板 key 223 条）
+- 字典收录源文案：**2033** 条（其中带占位符的模板 key 228 条）
 - 尚未收录的 UI 文案：**220** 条（出现 239 次）
 - 需人工判断的中文字符串：**136** 条（出现 138 次）
 - 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
@@ -129,7 +129,7 @@
 
 ### src/agent-client/bots-page.js
 
-- `190` 点击打开伙伴设置
+- `178` 点击打开伙伴设置
 
 ### src/agent-client/cli-access-ui.js
 
@@ -345,7 +345,7 @@
 | 文件 | 行 | 文本 |
 | --- | --- | --- |
 | src/agent-client/bots-page.js | 151 |  ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''} |
-| src/agent-client/bots-page.js | 240 |  : ''}。你会通过看板管理任务，清晰简洁地向用户汇报进展，并在遇到重要决策或风险时主动询问用户。 |
+| src/agent-client/bots-page.js | 228 |  : ''}。你会通过看板管理任务，清晰简洁地向用户汇报进展，并在遇到重要决策或风险时主动询问用户。 |
 | src/agent-client/mentions.js | 535 |  ? (isRemote ? `远程伙伴 · ${data.node}` :  |
 | src/agent-client/composer.js | 261 |  ? `${who} 未能接收：${receipt.detail \|\|  |
 | src/agent-client/composer.js | 260 |  ? `已派发给 ${who}（${receipt.detail \|\|  |
@@ -361,7 +361,7 @@
 | src/agent-client/mentions.js | 316 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 1257 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 110 | ${cliSubagentEntries.length} 个 Subagent |
-| src/agent-client/bots-page.js | 192 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
+| src/agent-client/bots-page.js | 180 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 181 | ${displayName} · 失败 |
 | src/agent-client/remote-device-conversation.js | 181 | ${displayName} · 运行中 |
 | src/agent-client/integration-hub.js | 503 | ${enabled ? '停用' : '启用'} ${name} |
@@ -424,7 +424,7 @@
 | src/agent-client/mentions.js | 543 | 伙伴: ${data.bots} |
 | src/agent-client/session-appearance.js | 197 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
 | src/agent-client/wecom-settings.js | 119 | 伙伴绑定的机器人（${state.bots.length}） |
-| src/agent-client/bots-page.js | 240 | 你是「${cleanName}」${cleanTagline ?  |
+| src/agent-client/bots-page.js | 228 | 你是「${cleanName}」${cleanTagline ?  |
 | src/agent-client/remote-device-conversation.js | 5 | 信号 ${value} |
 | src/agent-client/mentions.js | 437 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
 | src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
