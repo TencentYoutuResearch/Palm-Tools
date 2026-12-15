@@ -511,8 +511,11 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                   for (final (index, row) in rowBuilders.indexed) row.$1: index,
                 };
                 return RefreshIndicator(
-                  onRefresh: () =>
-                      ref.read(sessionsProvider.notifier).refresh(),
+                  onRefresh: () async {
+                    ref.invalidate(botRosterProvider);
+                    ref.read(syncedImageRetryEpochProvider.notifier).state++;
+                    await ref.read(sessionsProvider.notifier).refresh();
+                  },
                   child: ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                     itemCount: rowBuilders.length,
@@ -684,6 +687,8 @@ class _BotSessionCard extends ConsumerWidget {
         ? bot.tagline!
         : _sessionMetaLine(s);
 
+    final botAvatarImage =
+        s.avatarImage ?? ref.watch(botAvatarImagesProvider)[bot.botId];
     final content = ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: GlassSurface(
@@ -707,6 +712,7 @@ class _BotSessionCard extends ConsumerWidget {
                   children: [
                     SessionStatusAvatar(
                       session: s,
+                      avatarImage: botAvatarImage,
                       backendKey: s.backendKey,
                       working: working,
                       size: 42,
