@@ -143,7 +143,7 @@ irm https://github.com/TencentYoutuResearch/Palm-Tools/releases/latest/download/
 
 ### Desktop app
 
-Download the signed macOS `.dmg` or Windows `-setup.exe` installer from [GitHub Releases](https://github.com/TencentYoutuResearch/Palm-Tools/releases/latest).
+Download the macOS `.dmg` or the Windows `kode_<version>_x64-setup.exe` installer from [GitHub Releases](https://github.com/TencentYoutuResearch/Palm-Tools/releases/latest). The Windows installer is per-user (no UAC), creates Start Menu/desktop shortcuts and an uninstall entry, and supports in-app updates; `kode_<version>_x64-windows.zip` remains available as a portable build. See [Windows installer & updates](kode/docs/arch/windows-installer-updates.md) for the update feed, Authenticode signing and the unsigned-build downgrade.
 
 ### Build from source
 

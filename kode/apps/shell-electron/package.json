@@ -12,12 +12,14 @@
     "package": "node build.mjs --package"
   },
   "dependencies": {
+    "electron-updater": "6.8.11",
     "semver": "7.8.6",
     "ws": "8.21.0"
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",
     "electron": "45.7.0",
+    "electron-builder": "26.0.12",
     "node-api-headers": "1.9.0"
   }
 }

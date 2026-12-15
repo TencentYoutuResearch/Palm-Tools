@@ -1,0 +1,43 @@
+# Windows-only installer configuration. The application itself is staged by
+# package.mjs (@electron/packager); electron-builder runs with --prepackaged and
+# therefore never repacks or rebuilds the Electron/sidecar tree. macOS continues
+# to use deploy/package-electron-macos.sh (DMG + Squirrel.Mac feed).
+appId: com.tencent.kode.electron
+productName: Kode
+copyright: Copyright © Tencent Youtu Research
+
+directories:
+  output: ../../target/electron-installer
+
+# A dedicated channel keeps the update metadata separate from the retired Tauri
+# latest.json. The workflow publishes the generated yml next to the installer.
+publish:
+  provider: generic
+  url: https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v${version}
+  channel: electron-win-x64
+
+win:
+  target: nsis
+  signtoolOptions:
+    # SHA-256 + RFC 3161 timestamp, per docs/RELEASE-SIGNING.md. The certificate
+    # itself comes from CSC_LINK / CSC_KEY_PASSWORD (GitHub Secrets) at build
+    # time; without them electron-builder simply does not sign the installer.
+    signingHashAlgorithms:
+      - sha256
+    rfc3161TimeStampServer: http://timestamp.digicert.com
+
+nsis:
+  # Per-user install under %LOCALAPPDATA%\Programs (no UAC prompt), with a
+  # normal install wizard, Start Menu/desktop shortcuts and an uninstall entry.
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Kode
+  runAfterFinish: true
+  # Uninstall only removes the install directory, never Electron userData or
+  # ~/.config/kode / ~/.kode-memory.
+  deleteAppDataOnUninstall: false
+  differentialPackage: true
+  artifactName: kode_${version}_x64-setup.${ext}
