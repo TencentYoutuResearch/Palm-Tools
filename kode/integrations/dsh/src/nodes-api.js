@@ -42,6 +42,12 @@ function nodeErrorResponse(error, defaultStatus, defaultMessage) {
   if (error.status === 404 && error.endpointMissing) {
     return [503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '当前 Kode 服务版本较旧，需要更新并重启。' }]
   }
+  // BackendClient's AbortSignal.timeout rejects with a TimeoutError DOMException
+  // carrying no status. Surface it as a retryable gateway timeout instead of
+  // HTTP 400 with the raw English DOMException message.
+  if (error.name === 'TimeoutError') {
+    return [504, { code: 'KODE_NODE_REQUEST_TIMEOUT', error: '读取远端节点超时，请重试。' }]
+  }
   return [error.status ?? defaultStatus, {
     code: error.code,
     error: error.message || defaultMessage,

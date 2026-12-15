@@ -1,4 +1,10 @@
-  const REMOTE_HISTORY_PAGE = 1000, REMOTE_HISTORY_KEEP = 5000
+  // The host's node-request budget is 15s (backend-client.js). A 1000-event
+  // first page takes 8-10s over the account relay and can exceed it, so the
+  // first screen reads only the newest tail and each button click grows that
+  // tail window by one page. 500 is the largest window we re-read: 3.7-4.7s on
+  // the largest measured sessions, while 600 reached 7s and 700 hit a 15s
+  // gateway timeout, so the cap keeps a wide margin and four extra clicks.
+  const REMOTE_HISTORY_PAGE = 100, REMOTE_HISTORY_MAX = 500, REMOTE_HISTORY_KEEP = 5000
   const REMOTE_ROW_TYPES = new Set(['message', 'tool_use', 'ask_user_question', 'plan_proposed', 'task_create', 'task_update', 'system'])
   const REMOTE_TERMINAL_LABELS = {
     commandLine: n => `命令第 ${n} 行`,
@@ -542,6 +548,28 @@
     return fresh.length ? [...prior, ...fresh].slice(-REMOTE_HISTORY_KEEP) : prior
   }
 
+  /** A history window spans pages; merge by identity and keep it chronological. */
+  function mergeRemoteEvents(prior, incoming) {
+    const seen = new Set(), merged = []
+    for (const [index, event] of [...prior, ...incoming].entries()) {
+      if (!validRemoteEvent(event)) continue
+      const key = nodeEventKey(event)
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push({ event, index })
+    }
+    merged.sort((a, b) => (Number(a.event.ts) || 0) - (Number(b.event.ts) || 0) || a.index - b.index)
+    return merged.map(entry => entry.event).slice(-REMOTE_HISTORY_KEEP)
+  }
+
+  // TimeoutError from the host's AbortSignal.timeout must never reach an
+  // unhandled rejection or an English DOMException message in the composer.
+  function remoteHistoryError(err) {
+    const timeout = err?.name === 'TimeoutError' || err?.code === 'KODE_NODE_REQUEST_TIMEOUT'
+      || /aborted due to timeout/i.test(String(err?.message ?? ''))
+    return timeout ? '读取远端历史超时，请重试。' : String(err?.message || '请求失败，请重试。')
+  }
+
   // Main-pane live conversation viewer for a session on another Kode account desktop.
   function RemoteDeviceConversation({ device, state, session, sessions }) {
     const canOperate = state === 'online'
@@ -554,37 +582,95 @@
     const [draft, setDraft] = useState(() => sharedDrafts.get(draftKey) ?? '')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
+    const [historyError, setHistoryError] = useState('')
+    const [olderBusy, setOlderBusy] = useState(false)
+    const [hasMore, setHasMore] = useState(false)
     const scroll = React.useRef(null)
     const historyScope = React.useRef(null)
     const cursorRef = React.useRef(0)
+    const windowRef = React.useRef(REMOTE_HISTORY_PAGE)
     const initialScrollDone = React.useRef(false)
     const library = useAvatarLibrary(Boolean(session.avatar_id || session.banner))
 
-    const poll = useCallback(async () => {
+    // `from=0&limit=N` is the newest N events in chronological order; `from>0`
+    // pages forward from a timestamp. This surface has no backward cursor, so
+    // "加载更早" re-reads a one-page-larger tail window and merges by event key.
+    const readHistory = useCallback(async (limit, from, signal) => {
+      const res = await kodeAccountFetch(
+        nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/history`)
+        + `?from=${from}&limit=${limit}`, undefined, signal)
+      return (Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])).filter(validRemoteEvent)
+    }, [device.device_id, session.id])
+
+    const applyHistory = useCallback(page => {
+      if (page.length) {
+        setEvents(prior => mergeRemoteEvents(prior, page))
+        cursorRef.current = Math.max(cursorRef.current, ...page.map(e => Number(e.ts) || 0))
+      }
+      setHistoryError('')
+    }, [])
+
+    const applyTail = useCallback((page, limit) => {
+      applyHistory(page)
+      windowRef.current = Math.min(limit, page.length || limit)
+      // A short window is the oldest one; a capped window greys out the button.
+      setHasMore(page.length >= limit && limit < REMOTE_HISTORY_MAX)
+    }, [applyHistory])
+
+    // Stream backfills, the first screen and button clicks share one guard so
+    // they never race; every rejection becomes a retryable history message.
+    const withHistoryScope = useCallback(async work => {
       const scope = historyScope.current
       if (!scope?.current() || scope.pending) return
       scope.pending = true
+      try { await work(scope) }
+      catch (err) { if (scope.current()) setHistoryError(remoteHistoryError(err)) }
+      finally { scope.pending = false }
+    }, [])
+
+    const loadTail = useCallback((limit, older = false) => withHistoryScope(async scope => {
+      if (older) setOlderBusy(true)
       try {
-        // The first page is the newest tail; later polls only ask for events
-        // after the last cursor. A full incremental page may have skipped
-        // events, so it restarts from the tail instead.
-        const from = cursorRef.current
-        const res = await kodeAccountFetch(
-          nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/history`)
-          + `?from=${from ? from + 1 : 0}&limit=${REMOTE_HISTORY_PAGE}`, undefined, scope.signal)
-        const page = (Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])).filter(validRemoteEvent)
-        if (scope.current()) {
-          const restart = !from || page.length >= REMOTE_HISTORY_PAGE
-          if (restart || page.length) setEvents(prior => appendRemoteEvents(restart ? [] : prior, page))
-          if (page.length) cursorRef.current = Math.max(cursorRef.current, ...page.map(e => Number(e.ts) || 0))
-          setError('')
-        }
-      } catch (err) {
-        if (scope.current()) setError(err.message)
+        const page = await readHistory(limit, 0, scope.signal)
+        if (scope.current()) applyTail(page, limit)
       } finally {
-        scope.pending = false
+        if (older) setOlderBusy(false)
       }
-    }, [device.device_id, session.id])
+    }), [withHistoryScope, readHistory, applyTail])
+
+    // One button click adds exactly one page of earlier events (never auto).
+    const loadOlder = useCallback(() => {
+      if (olderBusy || !hasMore) return
+      const limit = Math.min(windowRef.current + REMOTE_HISTORY_PAGE, REMOTE_HISTORY_MAX)
+      if (limit <= windowRef.current) return
+      return loadTail(limit, true)
+    }, [olderBusy, hasMore, loadTail])
+    const retryHistory = useCallback(() => loadTail(Math.max(windowRef.current, REMOTE_HISTORY_PAGE)), [loadTail])
+
+    const poll = useCallback(() => withHistoryScope(async scope => {
+      // The first screen (and every backfill after a cursor reset) re-reads the
+      // whole loaded tail window so older pages survive a `stream.missed`.
+      const from = cursorRef.current
+      if (!from) {
+        const tail = await readHistory(windowRef.current, 0, scope.signal)
+        if (scope.current()) applyTail(tail, windowRef.current)
+        return
+      }
+      // Later polls only ask for events after the last cursor. A full
+      // incremental page may have skipped events, so re-read the window.
+      const page = await readHistory(REMOTE_HISTORY_PAGE, from + 1, scope.signal)
+      if (!scope.current()) return
+      if (page.length >= REMOTE_HISTORY_PAGE) {
+        const tail = await readHistory(windowRef.current, 0, scope.signal)
+        if (scope.current()) applyTail(tail, windowRef.current)
+        return
+      }
+      if (page.length) {
+        setEvents(prior => appendRemoteEvents(prior, page))
+        cursorRef.current = Math.max(cursorRef.current, ...page.map(e => Number(e.ts) || 0))
+        setHistoryError('')
+      }
+    }), [withHistoryScope, readHistory, applyTail])
 
     // The tail comes from history once; later events are pushed by the node
     // stream. History is read again only to backfill after a (re)connect or a
@@ -594,10 +680,14 @@
       if (!canRead) return
       const request = conversationRequests.start()
       historyScope.current = { ...request, pending: false }
+      cursorRef.current = 0
+      windowRef.current = REMOTE_HISTORY_PAGE
       let timer = 0
       const legacyPolling = () => {
         console.info('[kode] legacy_fallback=remote_conversation.history_poll')
-        timer = setInterval(() => { if (!document.hidden) void poll() }, 2000)
+        // A hidden tab still needs the fallback poll: the stream is broken on
+        // these hosts and visibility is not a transport readiness signal.
+        timer = setInterval(() => { void poll() }, 2000)
       }
       const stop = openNodeSessionStream(nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/stream`), {
         onOpen: () => void poll(),
@@ -799,6 +889,13 @@
         h(preview.kind === 'directory' ? ConversationDirectoryPreview : ConversationFilePreview, { key: preview.path, file: preview })),
       h(MarkdownDelegateProvider, { openFile: previewFile }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
         h('div', { className: 'kode-remote-chat-column' },
+          hasMore && h('div', { className: 'kode-remote-load-older' },
+            h(Button, {
+              size: 'sm', variant: 'outline', type: 'button',
+              disabled: olderBusy || windowRef.current >= REMOTE_HISTORY_MAX,
+              onClick: () => void loadOlder(),
+            }, olderBusy ? '正在读取…' : '加载更早'),
+          ),
           !transcript.length && h('p', { className: 'kode-config-note kode-remote-waiting' }, '等待远端会话消息…'),
           ...transcript.map(entry => {
             if (entry.type === 'turn-fold') return h(RemoteTurnFold, { key: entry.key, entry, renderRow })
@@ -822,7 +919,8 @@
       }),
       h('form', { className: 'kode-shared-composer kode-remote-composer', onSubmit: send },
         h('div', { className: 'kode-remote-composer-card' },
-          h(Failure, { text: error }),
+          h(Failure, { text: historyError || error }),
+          historyError && h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => void retryHistory() }, '重试读取'),
           h('textarea', {
             ref: composer,
             className: 'kode-remote-composer-input',
