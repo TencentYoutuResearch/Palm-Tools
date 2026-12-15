@@ -1,9 +1,10 @@
   // The host's node-request budget is 15s (backend-client.js). A 1000-event
   // first page takes 8-10s over the account relay and can exceed it, so the
   // first screen reads only the newest tail and each button click grows that
-  // tail window by one page. 500 is the largest window we re-read: ~4.3s on
-  // the largest measured sessions, leaving headroom for directory/token work.
-  const REMOTE_HISTORY_PAGE = 50, REMOTE_HISTORY_MAX = 500, REMOTE_HISTORY_KEEP = 5000
+  // tail window by one page. 500 is the largest window we re-read: 3.7-4.7s on
+  // the largest measured sessions, while 600 reached 7s and 700 hit a 15s
+  // gateway timeout, so the cap keeps a wide margin and four extra clicks.
+  const REMOTE_HISTORY_PAGE = 100, REMOTE_HISTORY_MAX = 500, REMOTE_HISTORY_KEEP = 5000
   const REMOTE_ROW_TYPES = new Set(['message', 'tool_use', 'ask_user_question', 'plan_proposed', 'task_create', 'task_update', 'system'])
   const REMOTE_TERMINAL_LABELS = {
     commandLine: n => `命令第 ${n} 行`,

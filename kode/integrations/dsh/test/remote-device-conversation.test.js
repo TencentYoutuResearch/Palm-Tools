@@ -457,8 +457,8 @@ test('the switcher shows every node transport and non-relay nodes degrade image 
   await new Promise(r => setTimeout(r, 10))
   const convTree = h.render(() => expand(h.mainShell.component({})))
   assert.match(collectText(convTree), /Hello from the Worker/)
-  assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions/5/history?from=0&limit=50'))
-  assert.ok(!h.urls.some(url => /\/history\?.*limit=(?!50\b)/.test(url)))
+  assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions/5/history?from=0&limit=100'))
+  assert.ok(!h.urls.some(url => /\/history\?.*limit=(?!100\b)/.test(url)))
   assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions'))
   assert.equal(h.requests.length, 0, 'GET requests carry no POST body')
   assert.equal(h.urls.filter(u => u.startsWith('/api/kode/devices')).length, 0,
@@ -661,9 +661,9 @@ const pagingEvents = count => Array.from({ length: count }, (_, index) => ({
 const history = '/api/kode/nodes/remote-studio/sessions/42/history?from=0&limit='
 const jsonResponse = value => ({ ok: true, json: async () => value })
 
-test('remote first screen is a 50-event tail and 加载更早 adds one chronological page per click', async () => {
+test('remote first screen is a 100-event tail and 加载更早 adds one chronological page per click', async () => {
   const source = await readAgentClientSource()
-  const all = pagingEvents(130)
+  const all = pagingEvents(600)
   const h = pagingHarness({
     fetchNode: url => {
       if (!String(url).includes('/history')) return
@@ -674,27 +674,24 @@ test('remote first screen is a 50-event tail and 加载更早 adds one chronolog
   })
   await h.mount(source)
   let tree = await openRemoteConversation(h, 'remote-studio')
-  assert.ok(h.urls.includes(history + '50'))
-  assert.deepEqual(userBubbles(tree).map(collectText), all.slice(-50).map(e => e.payload.text))
+  assert.ok(h.urls.includes(history + '100'))
+  assert.deepEqual(userBubbles(tree).map(collectText), all.slice(-100).map(e => e.payload.text))
   let button = olderButton(tree)
   assert.ok(button && !button.props.disabled)
 
-  button.props.onClick()
-  await tick()
-  tree = await renderMain(h)
-  assert.ok(h.urls.includes(history + '100'))
-  assert.equal(h.urls.filter(url => url.includes('/history')).length, 2, 'one page per click, no auto-scroll reads')
-  assert.ok(!h.urls.some(url => url === history + '150'), 'no automatic older page before another click')
-  assert.deepEqual(userBubbles(tree).map(collectText), all.slice(-100).map(e => e.payload.text))
-  button = olderButton(tree)
-  assert.ok(button && !button.props.disabled)
-
-  button.props.onClick()
-  await tick()
-  tree = await renderMain(h)
-  assert.ok(h.urls.includes(history + '150'))
-  assert.deepEqual(userBubbles(tree).map(collectText), all.map(e => e.payload.text), 'no duplicates, no gaps, chronological')
-  assert.equal(olderButton(tree), undefined, 'the short window hides the button at the oldest event')
+  for (const [click, limit] of [200, 300, 400, 500].entries()) {
+    button.props.onClick()
+    await tick()
+    tree = await renderMain(h)
+    assert.ok(h.urls.includes(history + limit))
+    assert.equal(h.urls.filter(url => url.includes('/history')).length, click + 2, 'one page per click, no auto-scroll reads')
+    assert.ok(!h.urls.some(url => url === history + (limit + 100)), 'no automatic older page before another click')
+    assert.deepEqual(userBubbles(tree).map(collectText), all.slice(-limit).map(e => e.payload.text),
+      'no duplicates, no gaps, chronological')
+    button = olderButton(tree)
+    if (limit < 500) assert.ok(button && !button.props.disabled)
+  }
+  assert.equal(button, undefined, 'the 500-event window cap hides the button')
 })
 
 test('a host timeout shows a retryable Chinese message instead of an English DOMException', async t => {
@@ -703,7 +700,7 @@ test('a host timeout shows a retryable Chinese message instead of an English DOM
   const onUnhandled = error => unhandled.push(error)
   process.on('unhandledRejection', onUnhandled)
   t.after(() => process.off('unhandledRejection', onUnhandled))
-  const tail = pagingEvents(50)
+  const tail = pagingEvents(100)
   let fail = true
   const h = pagingHarness({
     fetchNode: url => {
@@ -723,9 +720,9 @@ test('a host timeout shows a retryable Chinese message instead of an English DOM
   retry.props.onClick()
   await tick()
   tree = await renderMain(h)
-  assert.equal(userBubbles(tree).length, 50)
+  assert.equal(userBubbles(tree).length, 100)
   assert.doesNotMatch(collectText(tree), /读取远端历史超时/)
-  assert.equal(h.urls.filter(url => url === history + '50').length, 2, 'only the first screen and the retry read the tail')
+  assert.equal(h.urls.filter(url => url === history + '100').length, 2, 'only the first screen and the retry read the tail')
   assert.deepEqual(unhandled, [], 'TimeoutError never becomes an unhandled rejection')
 })
 
@@ -762,7 +759,7 @@ test('the legacy history fallback still polls a hidden tab', async () => {
   await tick()
   assert.ok(h.urls.filter(url => url.includes('/history')).length > before,
     'a broken stream backfills hidden tabs through the fallback interval')
-  assert.ok(h.urls.some(url => /\/history\?from=\d+&limit=50$/.test(url)))
+  assert.ok(h.urls.some(url => /\/history\?from=\d+&limit=100$/.test(url)))
 })
 
 test('the remote-session diagnostics scope is reported on open and cleared on close or local switch', async () => {
