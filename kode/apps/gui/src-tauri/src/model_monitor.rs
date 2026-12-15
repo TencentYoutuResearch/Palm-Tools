@@ -31,11 +31,10 @@ const MODEL_MONITOR_PREFERENCES_EVENT: &str = "model-monitor-preferences-changed
 const PREFERENCES_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const EMBEDDED_PREFERENCES_GRACE: Duration = Duration::from_secs(15);
 
-const DEFAULT_COLLAPSED_WIDTH: f64 = 250.0;
+const DEFAULT_COLLAPSED_WIDTH: f64 = 96.0;
 const DEFAULT_WING_WIDTH: f64 = 116.0;
 const MAX_WING_WIDTH: f64 = 280.0;
 const DEFAULT_PLAIN_HEIGHT: f64 = 28.0;
-const SIMULATED_NOTCH_WIDTH: f64 = 185.0;
 const MIN_CAMERA_NOTCH_WIDTH: f64 = 80.0;
 const FALLBACK_CAMERA_NOTCH_WIDTH: f64 = 200.0;
 const FALLBACK_CAMERA_NOTCH_HEIGHT: f64 = 32.0;
@@ -245,7 +244,7 @@ impl ModelMonitorLayout {
     fn fallback_plain(collapsed_width: f64, wing_width: f64) -> Self {
         Self {
             is_notched: false,
-            notch_width: SIMULATED_NOTCH_WIDTH,
+            notch_width: 0.0,
             notch_height: DEFAULT_PLAIN_HEIGHT,
             menu_bar_height: DEFAULT_PLAIN_HEIGHT,
             camera_center: collapsed_width.max(DEFAULT_COLLAPSED_WIDTH) / 2.0,
@@ -712,10 +711,9 @@ fn measure_notch_cutout(
 #[cfg(any(target_os = "macos", test))]
 fn resolve_notch_cutout(
     screen_width: f64,
-    safe_top: f64,
+    safe_top: Option<f64>,
     cutout: Option<MeasuredNotchCutout>,
     builtin_panel_size: Option<(f64, f64)>,
-    is_fullscreen: bool,
     raw_menu_bar_height: f64,
 ) -> ModelMonitorLayout {
     let effective_menu_height = if raw_menu_bar_height < 1.0 {
@@ -734,17 +732,18 @@ fn resolve_notch_cutout(
         };
     }
 
-    if builtin_panel_size.is_some_and(|(width, height)| {
-        // Notched MacBook panels are approximately 1.54:1. Older built-in
-        // 16:10 panels should keep the plain layout when the menu bar is hidden.
-        raw_menu_bar_height >= 30.0
-            || safe_top >= 30.0
-            || (is_fullscreen && (1.52..=1.57).contains(&(width / height)))
+    // A reported zero safe inset is authoritative, even with a tall menu bar.
+    // Only use the MacBook panel aspect ratio when AppKit geometry is unavailable.
+    if builtin_panel_size.is_some_and(|(width, height)| match safe_top {
+        Some(top) => top >= 30.0,
+        None => (1.52..=1.57).contains(&(width / height)),
     }) {
         return ModelMonitorLayout {
             is_notched: true,
             notch_width: FALLBACK_CAMERA_NOTCH_WIDTH,
-            notch_height: safe_top.max(FALLBACK_CAMERA_NOTCH_HEIGHT),
+            notch_height: safe_top
+                .unwrap_or_default()
+                .max(FALLBACK_CAMERA_NOTCH_HEIGHT),
             menu_bar_height: effective_menu_height,
             camera_center: screen_width / 2.0,
             wing_width: DEFAULT_WING_WIDTH,
@@ -758,7 +757,7 @@ fn resolve_notch_cutout(
     };
     ModelMonitorLayout {
         is_notched: false,
-        notch_width: SIMULATED_NOTCH_WIDTH,
+        notch_width: 0.0,
         notch_height: plain_height,
         menu_bar_height: effective_menu_height,
         camera_center: screen_width / 2.0,
@@ -803,26 +802,34 @@ fn macos_display_id(screen: &objc2_app_kit::NSScreen) -> Option<u32> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_notch_cutout(
+    screen: &objc2_app_kit::NSScreen,
+    safe_top: f64,
+) -> Option<MeasuredNotchCutout> {
+    let left = screen.auxiliaryTopLeftArea();
+    let right = screen.auxiliaryTopRightArea();
+    if left.size.width <= 0.5
+        || left.size.height <= 0.5
+        || right.size.width <= 0.5
+        || right.size.height <= 0.5
+    {
+        return None;
+    }
+    let origin_x = screen.frame().origin.x;
+    measure_notch_cutout(
+        safe_top,
+        left.origin.x + left.size.width - origin_x,
+        right.origin.x - origin_x,
+    )
+}
+
+#[cfg(target_os = "macos")]
 fn scan_macos_notch_cutouts(screens: &objc2_foundation::NSArray<objc2_app_kit::NSScreen>) {
     let Ok(mut cache) = MEASURED_NOTCH_CUTOUTS.lock() else {
         return;
     };
     for screen in screens {
-        let left = screen.auxiliaryTopLeftArea();
-        let right = screen.auxiliaryTopRightArea();
-        if left.size.width <= 0.5
-            || left.size.height <= 0.5
-            || right.size.width <= 0.5
-            || right.size.height <= 0.5
-        {
-            continue;
-        }
-        let origin_x = screen.frame().origin.x;
-        if let Some(cutout) = measure_notch_cutout(
-            screen.safeAreaInsets().top,
-            left.origin.x + left.size.width - origin_x,
-            right.origin.x - origin_x,
-        ) {
+        if let Some(cutout) = macos_notch_cutout(&screen, screen.safeAreaInsets().top) {
             cache.remember(
                 macos_display_id(&screen),
                 screen.localizedName().to_string(),
@@ -850,7 +857,10 @@ fn sync_model_monitor_on_main_thread(
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
     let screens = NSScreen::screens(mtm);
-    scan_macos_notch_cutouts(&screens);
+    let has_safe_areas = objc2::available!(macos = 12.0);
+    if has_safe_areas {
+        scan_macos_notch_cutouts(&screens);
+    }
 
     let (token_island, expanded, fitted_height, hud_height, collapsed_width, wing_width) =
         MONITOR_STATE
@@ -927,10 +937,19 @@ fn sync_model_monitor_on_main_thread(
     let display_id = macos_display_id(&screen);
     let raw_menu_height =
         ((frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height)).max(0.0);
-    let cutout = MEASURED_NOTCH_CUTOUTS
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(display_id, || screen.localizedName().to_string()));
+    let safe_top = has_safe_areas.then(|| screen.safeAreaInsets().top);
+    let cutout = safe_top
+        .and_then(|top| macos_notch_cutout(&screen, top))
+        .or_else(|| {
+            // A full-screen Space can temporarily hide both auxiliary regions.
+            if !main_ns.styleMask().contains(NSWindowStyleMask::FullScreen) {
+                return None;
+            }
+            MEASURED_NOTCH_CUTOUTS
+                .lock()
+                .ok()?
+                .get(display_id, || screen.localizedName().to_string())
+        });
     let builtin_panel_size = display_id
         .map(CGDisplay::new)
         .filter(CGDisplay::is_builtin)
@@ -945,10 +964,9 @@ fn sync_model_monitor_on_main_thread(
 
     let mut layout = resolve_notch_cutout(
         frame.size.width,
-        screen.safeAreaInsets().top,
+        safe_top,
         cutout,
         builtin_panel_size,
-        main_ns.styleMask().contains(NSWindowStyleMask::FullScreen),
         raw_menu_height,
     );
 
@@ -1379,17 +1397,9 @@ mod tests {
     fn measured_cutout_survives_hidden_menu_bar_and_fullscreen() {
         assert!(measure_notch_cutout(32.0, 663.0, 742.0).is_none());
         let cutout = measure_notch_cutout(29.0, 663.0, 848.0).unwrap();
-        for (safe_top, fullscreen, menu_height) in
-            [(29.0, false, 33.0), (0.0, false, 0.0), (0.0, true, 0.0)]
-        {
-            let layout = resolve_notch_cutout(
-                1512.0,
-                safe_top,
-                Some(cutout),
-                None,
-                fullscreen,
-                menu_height,
-            );
+        for (safe_top, menu_height) in [(29.0, 33.0), (0.0, 0.0)] {
+            let layout =
+                resolve_notch_cutout(1512.0, Some(safe_top), Some(cutout), None, menu_height);
             assert!(layout.is_notched);
             assert_eq!(layout.notch_width, 185.0);
             assert_eq!(layout.notch_height, 32.0);
@@ -1412,27 +1422,43 @@ mod tests {
     }
 
     #[test]
+    fn plain_layout_uses_compact_content_width_without_a_simulated_gap() {
+        assert_eq!(MonitorState::default().collapsed_width, 96.0);
+        for (requested, center) in [(40.0, 48.0), (160.0, 80.0)] {
+            let layout = ModelMonitorLayout::fallback_plain(requested, DEFAULT_WING_WIDTH);
+            assert!(!layout.is_notched);
+            assert_eq!(layout.notch_width, 0.0);
+            assert_eq!(layout.camera_center, center);
+        }
+    }
+
+    #[test]
+    fn zero_safe_inset_overrides_menu_height_and_panel_aspect_ratio() {
+        for panel in [None, Some((286.0, 179.0)), Some((302.0, 196.0))] {
+            for menu_height in [0.0, 30.0, 33.0] {
+                let layout = resolve_notch_cutout(1512.0, Some(0.0), None, panel, menu_height);
+                assert!(!layout.is_notched);
+                assert_eq!(layout.notch_width, 0.0);
+                assert_eq!(layout.notch_height, 28.0);
+                assert_eq!(layout.menu_bar_height, menu_height.max(28.0));
+            }
+        }
+    }
+
+    #[test]
     fn camera_fallback_requires_a_builtin_panel_and_evidence_of_a_notch() {
         let macbook_panel = Some((302.0, 196.0));
-        for (safe_top, fullscreen, menu_height) in
-            [(0.0, true, 0.0), (0.0, false, 33.0), (32.0, false, 0.0)]
-        {
-            let layout = resolve_notch_cutout(
-                1512.0,
-                safe_top,
-                None,
-                macbook_panel,
-                fullscreen,
-                menu_height,
-            );
+        for safe_top in [None, Some(32.0)] {
+            let layout = resolve_notch_cutout(1512.0, safe_top, None, macbook_panel, 0.0);
             assert!(layout.is_notched);
             assert_eq!(layout.notch_width, FALLBACK_CAMERA_NOTCH_WIDTH);
             assert_eq!(layout.notch_height, FALLBACK_CAMERA_NOTCH_HEIGHT);
         }
         for panel in [None, Some((286.0, 179.0))] {
             // Use the same logical dimensions, including for an external display.
-            let layout = resolve_notch_cutout(1512.0, 0.0, None, panel, true, 0.0);
+            let layout = resolve_notch_cutout(1512.0, None, None, panel, 33.0);
             assert!(!layout.is_notched);
+            assert_eq!(layout.notch_width, 0.0);
             assert_eq!(layout.notch_height, 28.0);
         }
     }
