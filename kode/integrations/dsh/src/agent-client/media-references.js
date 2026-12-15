@@ -52,6 +52,7 @@
   }
 
   function normalizeMediaReference(value) {
+    if (typeof value !== 'string') return ''
     if (/^file:\/\//i.test(value)) {
       try {
         const url = new URL(value)
@@ -244,7 +245,7 @@
           && maybeOpenLocalHtmlExternally({ ...file, path: htmlPath })) return
         return delegate?.openFile?.(path, options)
       },
-      getTriggerProps: ({ path }) => {
+      getTriggerProps: ({ path } = {}) => {
         const child = refs?.get(normalizeMediaReference(path))
         return child ? remoteMediaTrigger(child, () => preview(child), addReference) : undefined
       },
