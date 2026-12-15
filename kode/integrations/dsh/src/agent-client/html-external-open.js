@@ -27,7 +27,6 @@
     activeClickEvent = event
     if (activeClickTimer != null) clearTimeout(activeClickTimer)
     const release = () => clearActiveClickEvent(event)
-    if (typeof queueMicrotask === 'function') queueMicrotask(release)
     activeClickTimer = setTimeout(release, 0)
   }
 
@@ -48,11 +47,12 @@
     if (!detachClickTracker && typeof document?.addEventListener === 'function') {
       const onCapture = event => recordActiveClickEvent(event)
       const onBubble = event => clearActiveClickEvent(event)
+      const bubbleTarget = typeof window?.addEventListener === 'function' ? window : document
       document.addEventListener('click', onCapture, true)
-      document.addEventListener('click', onBubble, false)
+      bubbleTarget.addEventListener('click', onBubble, false)
       detachClickTracker = () => {
         document.removeEventListener('click', onCapture, true)
-        document.removeEventListener('click', onBubble, false)
+        bubbleTarget.removeEventListener('click', onBubble, false)
         clearActiveClickEvent()
         detachClickTracker = null
       }

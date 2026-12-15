@@ -147,7 +147,11 @@
     }).join('\n')
   }
   function PanelMarkdown({ text, className }) {
-    const source = useMemo(() => String(text ?? '').trim() ? quietMarkdown(text) : '', [text])
+    const source = useMemo(() => {
+      if (!String(text ?? '').trim()) return ''
+      const quiet = quietMarkdown(text)
+      return typeof localMarkdownFileLinks === 'function' ? localMarkdownFileLinks(quiet) : quiet
+    }, [text])
     return source ? h('div', { className: ['kode-panel-markdown', className].filter(Boolean).join(' ') }, h(MarkdownText, { text: source, labels: markdownLabels, variant: 'compact', omitHtml: true })) : null
   }
   // Chat relay time (T2): today HH:mm, earlier this year M/D HH:mm, other years YYYY/M/D HH:mm; the hover names the

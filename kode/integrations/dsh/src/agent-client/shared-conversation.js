@@ -42,7 +42,7 @@
         h(React.Fragment, null, (choices.length || spec.items?.oneOf?.length) && h('p', { className: 'kode-config-note' }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join('；')}${spec.type === 'array' ? '（每行填写一项）' : ''}`), h('textarea', { rows: 2, required, minLength: spec.minLength, maxLength: spec.maxLength, value: Array.isArray(value) ? value.join('\n') : value ?? '', onChange: event => set(spec.type === 'array' ? event.target.value.split('\n').filter(value => value.trim()) : event.target.value) })))
     }
     return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: disabled || busy || done || resolved },
-      p.message && h(MarkdownText, { text: p.message, labels: markdownLabels }),
+      p.message && h(MarkdownText, { text: typeof localMarkdownFileLinks === 'function' ? localMarkdownFileLinks(p.message) : p.message, labels: markdownLabels }),
       p.source === 'acp_permission' ? p.options.map(option => h(Button, { key: option.option_id, variant: option.option_id === 'allowed-once' ? 'primary' : undefined, onClick: () => void respond({ optionId: option.option_id }) }, option.label)) :
       p.requested_schema ? h('form', { onSubmit: event => { event.preventDefault(); void respond(p.source === 'acp_questions' ? { decision: 'allow', content: values } : { action: 'accept', content: values }) } }, ...Object.entries(p.requested_schema.properties ?? {}).map(([key, spec]) => field(key, spec)), h(Button, { type: 'submit', variant: 'primary' }, '提交回答'), h(Button, { type: 'button', onClick: () => void respond(p.source === 'acp_questions' ? { decision: 'deny' } : { action: 'cancel' }) }, '取消')) :
       event.type === 'plan_proposed' ? h(React.Fragment, null, h(Button, { onClick: () => void act('plan_response', { plan_id: id, accept: true }) }, '批准计划'), h(Button, { onClick: () => void act('plan_response', { plan_id: id, accept: false }) }, '拒绝')) :
@@ -178,8 +178,8 @@
           const file = { host, sessionId: session.id, path: item.path, kind: item.kind }
           const source = conversationMediaSource(file)
           const openPreview = () => preview(file)
-          const open = () => {
-            if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file)) return
+          const open = event => {
+            if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file, { event })) return
             openPreview()
           }
           return { ...item, src: transport?.path(source, host) ?? source, open, trigger: remoteMediaTrigger(file, openPreview, addReference) }
@@ -377,6 +377,44 @@
     const mediaTrigger = url && (image || video)
       ? previewMediaTrigger({ ...file, kind: image ? 'image' : 'video' }, getTriggerProps, url)
       : undefined
+    const markdownDelegate = typeof useMarkdownDelegate === 'function' ? useMarkdownDelegate() : undefined
+    const resolvePreviewLink = target => {
+      if (!target || /^(?:~[\\/]|[\\/]|[A-Za-z]:[\\/])/.test(target)) return target
+      const slash = Math.max(file.path.lastIndexOf('/'), file.path.lastIndexOf('\\'))
+      const dir = slash < 0 ? '' : slash === 0 ? '/' : file.path.slice(0, slash)
+      if (!dir) return target
+      const win = /^[A-Za-z]:/.test(dir)
+      const prefix = win ? dir.slice(0, 2) : dir.startsWith('/') ? '/' : ''
+      const rest = (win ? dir.slice(2) : dir).replace(/\\/g, '/').split('/').filter(Boolean)
+      for (const part of target.replace(/\\/g, '/').split('/')) {
+        if (!part || part === '.') continue
+        if (part === '..') { if (rest.length) rest.pop() }
+        else rest.push(part)
+      }
+      return prefix + (win ? '/' : '') + rest.join('/')
+    }
+    const openPreviewMarkdownFile = (raw, options) => {
+      if (typeof raw !== 'string' || !raw.trim()) return markdownDelegate?.openFile?.(raw, options)
+      let target = raw.trim()
+      if (/^file:\/\//i.test(target)) {
+        try {
+          const uri = new URL(target)
+          if (uri.hostname && uri.hostname !== 'localhost') return markdownDelegate?.openFile?.(raw, options)
+          target = decodeURIComponent(uri.pathname)
+        } catch { return markdownDelegate?.openFile?.(raw, options) }
+      } else if (/^[a-z][a-z\d+.-]*:\/\//i.test(target)) {
+        return markdownDelegate?.openFile?.(raw, options)
+      }
+      target = target.replace(/^\/([A-Za-z]:[/\\])/, '$1')
+      const htmlTarget = typeof normalizeLocalHtmlPath === 'function' ? normalizeLocalHtmlPath(target) : null
+      const cleanTarget = htmlTarget ?? target.replace(/:[1-9]\d*(?::[1-9]\d*)?$/, '')
+      const nextFile = { ...file, path: resolvePreviewLink(cleanTarget), kind: /[\\/]$/.test(cleanTarget) ? 'directory' : 'file' }
+      if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(nextFile)) return
+      return (file.navigate ?? openConversationPreview)(nextFile)
+    }
+    const markdownContent = /^(md|markdown)$/.test(ext) && typeof content === 'string'
+      ? (typeof localMarkdownFileLinks === 'function' ? localMarkdownFileLinks(content) : content)
+      : content
     return h('section', { 'aria-label': file.path, className: 'kode-preview kode-file-preview' },
       h('header', { className: 'kode-preview-header' },
         h('div', { className: 'kode-file-heading', title: file.path },
@@ -393,7 +431,10 @@
       : content === null ? h('p', { role: 'status' }, '正在读取…')
       : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },
           srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">${content}` })
-      : /^(md|markdown)$/.test(ext) ? h(MarkdownText, { text: content, labels: markdownLabels, omitHtml: true })
+      : /^(md|markdown)$/.test(ext) ? (typeof MarkdownDelegateProvider !== 'undefined'
+          ? h(MarkdownDelegateProvider, { ...markdownDelegate, openFile: openPreviewMarkdownFile },
+              h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
+          : h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
       : h('pre', { className: 'kode-file-code' }, content))
   }
   function InlineFileChat({native,...props}) {
@@ -410,15 +451,15 @@
       }
       if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return props.openFile(raw, options)
       const match = /^(.*?)(?::([1-9]\d*)(?::[1-9]\d*)?|#L([1-9]\d*)(?:C[1-9]\d*|(?:-L?)[1-9]\d*)?)$/.exec(raw)
-      const path = match?.[1] ?? raw
+      const htmlPath = typeof normalizeLocalHtmlPath === 'function' ? normalizeLocalHtmlPath(raw) : null
+      const path = match?.[1] ?? htmlPath ?? raw
       const base = target?.session?.cwd ?? props.cwd
         ?? (typeof mediaSessionDirectory === 'function' ? mediaSessionDirectory(props.sessionId) : undefined)
         ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
       const host = target?.host ?? transport?.current ?? 'local'
       const sessionId = target?.session?.id ?? props.sessionId
-      if (cmdClick && typeof normalizeLocalHtmlPath === 'function' && typeof maybeOpenLocalHtmlExternally === 'function') {
-        const htmlPath = normalizeLocalHtmlPath(raw)
-        if (htmlPath && maybeOpenLocalHtmlExternally({
+      if (cmdClick && htmlPath && typeof maybeOpenLocalHtmlExternally === 'function') {
+        if (maybeOpenLocalHtmlExternally({
           path: workspaceReferencePath(base, htmlPath),
           host,
           sessionId,

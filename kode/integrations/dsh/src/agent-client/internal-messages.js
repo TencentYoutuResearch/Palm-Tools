@@ -86,7 +86,7 @@
         section.status && h('span',{className:section.tone==='error'?'kode-error':'kode-secondary'},section.status),
         (section.hint || preview) && h('span',{className:'kode-internal-hint'},section.hint || preview), h(IconChevronDownOutlineRegular,{size:12,className:'kode-internal-chevron'})),
       h('div',{className:'kode-internal-body'},
-        section.fields.length ? h('dl',null,...section.fields.map(([label,value])=>h('div',{key:label},h('dt',null,label),h('dd',null,value)))) : h(MarkdownText,{text:section.body,labels:markdownLabels})))
+        section.fields.length ? h('dl',null,...section.fields.map(([label,value])=>h('div',{key:label},h('dt',null,label),h('dd',null,value)))) : h(MarkdownText,{text:typeof localMarkdownFileLinks==='function'?localMarkdownFileLinks(section.body):section.body,labels:markdownLabels})))
   }
   function reportSection(data) {
     if (!Array.isArray(data.content)) return
