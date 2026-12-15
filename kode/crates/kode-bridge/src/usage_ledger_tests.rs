@@ -561,7 +561,7 @@ fn snapshot_sources_book_the_growth_of_their_totals() {
     let first = f.pass(now, &[("gemini", path.clone())]);
     assert_eq!(first.hour_rows, 2);
     assert!(
-        f.state(&format!("gemini:{}", path.display()))
+        f.state(&source_key(f.source("gemini"), &path))
             .unwrap()
             .snapshot
     );
