@@ -214,3 +214,33 @@ test('owner node media proxy preserves Range and streams the 206 body', async t 
   assert.equal(calls[0].options.headers.range, 'bytes=4-5')
   assert.equal(calls[0].options.headers.authorization, 'Bearer bridge-token')
 })
+
+test('a slow 1000-event history page hits the host deadline and becomes a retryable 504', async t => {
+  // Scale BackendClient's real 15000ms AbortSignal.timeout down so the
+  // deadline/abort path is exercised deterministically: a 1000-event page is
+  // slow enough to abort, a 100-event tail answers in time.
+  const original = AbortSignal.timeout
+  AbortSignal.timeout = ms => original(Math.min(ms, 30))
+  t.after(() => { AbortSignal.timeout = original })
+  const backend = new BackendClient('http://127.0.0.1:47870', 'test-token', {
+    fetch: async (url, options) => {
+      const limit = Number(new URL(url).searchParams.get('limit'))
+      const events = Array.from({ length: limit }, (_, index) => ({ ts: index, type: 'message', payload: { id: index } }))
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(Response.json({ events })), limit === 1000 ? 200 : 1)
+        options.signal.addEventListener('abort', () => { clearTimeout(timer); reject(options.signal.reason) }, { once: true })
+      })
+    },
+  })
+  const f = fixture(path => backend.call(path))
+  const slow = await f.request('/api/kode/nodes/dev-box/sessions/7/history?from=0&limit=1000')
+  assert.equal(slow.status, 504)
+  assert.equal(slow.payload.code, 'KODE_NODE_REQUEST_TIMEOUT')
+  assert.match(slow.payload.error, /超时/)
+  assert.equal(f.calls.at(-1).path, '/api/v1/nodes/dev-box/sessions/7/history?from=0&limit=1000')
+
+  const fast = await f.request('/api/kode/nodes/dev-box/sessions/7/history?from=0&limit=100')
+  assert.equal(fast.status, 200)
+  assert.equal(fast.payload.events.length, 100)
+  assert.equal(f.calls.at(-1).path, '/api/v1/nodes/dev-box/sessions/7/history?from=0&limit=100')
+})

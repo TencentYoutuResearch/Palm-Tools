@@ -1,5 +1,11 @@
   // Kode Account (primary) + DSH native account (secondary) + Multi-Device Switching.
   const KODE_RELAY_STORAGE_KEY = 'kode.accountRelayUrl'
+  // Diagnostics scope follows the open remote view; clearing it keeps later
+  // views from being attributed to a node/session the user already left.
+  const reportRemoteSessionDiag = params => {
+    void window.kodeHost?.request?.('view-diag', params)?.catch?.(() => {})
+  }
+  const clearRemoteSessionDiag = () => reportRemoteSessionDiag({ event: 'remote-session' })
 
   async function kodeAccountFetch(path, body, signal) {
     const init = body !== undefined
@@ -225,6 +231,8 @@
     if (nextId) {
       if (!previousId) localSharedTarget = sharedTarget
       closeKodePanel?.()
+    } else if (previousId) {
+      clearRemoteSessionDiag()
     }
     showShared(nextId ? null : localSharedTarget)
     publishDevices({ ...devicesSnapshot, activeDeviceId: nextId, sessions: [], sessionError: '', sessionState: nextId ? 'switching' : 'ready' })

@@ -38,8 +38,56 @@ if ($Command.StartsWith('electron')) {
         $bundle = Join-Path $workspaceRoot 'target/electron-app/Kode-win32-x64'
         $version = (Get-Content -Raw (Join-Path $shellDir 'package.json') | ConvertFrom-Json).version
         New-Item -ItemType Directory -Force $ElectronAssetsDir | Out-Null
+
+        # Optional Authenticode signing. With no certificate Secrets the build
+        # degrades to an explicitly marked unsigned installer (SmartScreen).
+        $certificate = $env:WINDOWS_CERTIFICATE_P12_BASE64
+        $certificatePassword = $env:WINDOWS_CERTIFICATE_PASSWORD
+        $pfx = $null
+        $signTool = $null
+        Remove-Item Env:CSC_LINK -ErrorAction SilentlyContinue
+        Remove-Item Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
+        if (-not [string]::IsNullOrWhiteSpace($certificate)) {
+          $pfx = Join-Path $env:TEMP 'kode-authenticode.pfx'
+          [System.IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($certificate))
+          $signTool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($null -eq $signTool) { throw 'signtool.exe was not found; cannot sign Windows binaries' }
+          $signArgs = @('sign','/fd','SHA256','/td','SHA256','/tr','http://timestamp.digicert.com','/f',$pfx)
+          if (-not [string]::IsNullOrWhiteSpace($certificatePassword)) { $signArgs += @('/p',$certificatePassword) }
+          foreach ($file in @('Kode.exe','resources/bin/kode.exe','resources/bin/kode-memory.exe','resources/bin/kode-memory-mcp.exe','resources/bin/specops.exe')) {
+            $binary = Join-Path $bundle $file
+            $signedArgs = $signArgs + @($binary)
+            & $signTool.FullName @signedArgs
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $binary" }
+            $verifyToolArgs = @('verify','/pa','/v',$binary)
+            & $signTool.FullName @verifyToolArgs
+            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $binary" }
+          }
+          # electron-builder signs the installer before computing the feed sha512.
+          $env:CSC_LINK = $pfx
+          $env:CSC_KEY_PASSWORD = $certificatePassword
+        } else {
+          Write-Warning 'No WINDOWS_CERTIFICATE_P12_BASE64 Secret: unsigned installer; SmartScreen/Defender may warn. Internal/developer use only.'
+        }
+
+        # Portable ZIP stays available; the NSIS installer is built from the
+        # very same packaged tree afterwards.
         $archive = Join-Path $ElectronAssetsDir "kode_${version}_x64-windows.zip"
         Compress-Archive -Force -LiteralPath $bundle -DestinationPath $archive
+        Invoke-Checked 'node.exe' @((Join-Path $workspaceRoot 'deploy/build-electron-windows-installer.mjs'),$bundle,$ElectronAssetsDir,$version)
+        $verifyArgs = @((Join-Path $workspaceRoot 'deploy/verify-electron-windows-assets.mjs'),$ElectronAssetsDir,$version)
+        if ($pfx) { $verifyArgs += '--signed' }
+        Invoke-Checked 'node.exe' $verifyArgs
+        if ($pfx) {
+          $installer = Join-Path $ElectronAssetsDir "kode_${version}_x64-setup.exe"
+          $verifyToolArgs = @('verify','/pa','/v',$installer)
+          & $signTool.FullName @verifyToolArgs
+          if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $installer" }
+          Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+        } else {
+          Write-Host "Unsigned Windows release assets: see kode_${version}_x64-windows-unsigned.txt" -ForegroundColor Yellow
+        }
       }
     } else { & (Join-Path $shellDir 'build.ps1') }
   }

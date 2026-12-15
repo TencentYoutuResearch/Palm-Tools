@@ -457,7 +457,9 @@
                 fact.kind && h('span', { className: 'kode-agent-tag' }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
                 h('strong', { className: 'kode-memory-title' }, fact.title || fact.id),
                 h('span', { className: 'kode-memory-meta' },
-                  kodeT('{author} · 命中 {n} 次', { author: memorySubjectLabel(fact.subject, fact.author), n: fact.recall_count ?? 0 }),
+                  typeof fact.recall_count === 'number' && Number.isFinite(fact.recall_count)
+                    ? kodeT('{author} · 命中 {n} 次', { author: memorySubjectLabel(fact.subject, fact.author), n: fact.recall_count })
+                    : memorySubjectLabel(fact.subject, fact.author),
                   fact.created ? ` · ${formatMemoryTime(fact.created)}` : '')),
               h('pre', { className: 'kode-memory-body' }, fact.snippet || fact.body || ''),
               Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },

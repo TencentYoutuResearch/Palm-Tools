@@ -91,7 +91,19 @@ for (const scenario of ['missing plugin dependency', 'polluted upgrade', 'failed
 
 async function checkProfileRepair(t, scenario) {
   const home = await mkdtemp(join(tmpdir(), 'kode-extension-repair-'))
-  t.after(() => rm(home, { recursive: true, force: true }))
+  // start.mjs is SIGKILLed by the teardown below, so its own lifetime abort
+  // never reaches the fake dsh child spawned by serve(). Reap it here instead
+  // of leaving a listening ppid=1 stub behind.
+  let dshPid
+  t.after(async () => {
+    if (dshPid) {
+      try { process.kill(dshPid, 'SIGKILL') } catch {}
+      await waitFor(() => {
+        try { process.kill(dshPid, 0); return false } catch (error) { return error.code === 'ESRCH' }
+      })
+    }
+    await rm(home, { recursive: true, force: true })
+  })
   const extension = join(home, 'extension'), data = join(home, 'data')
   const dshHome = join(home, 'dsh'), profile = join(dshHome, 'profiles', 'kode')
   await cp(fileURLToPath(new URL('../kode-extension', import.meta.url)), extension, { recursive: true })
@@ -144,6 +156,7 @@ async function checkProfileRepair(t, scenario) {
       console.error("Error [ERR_MODULE_NOT_FOUND]: Cannot find package in the profile")
       process.exitCode = 1
     } else {
+      fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'dsh.pid'), String(process.pid))
       const server = http.createServer((req, res) => {
         if (req.url === '/bundle.css') {
           fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'css-checked'), req.method)
@@ -169,6 +182,8 @@ async function checkProfileRepair(t, scenario) {
   child.stderr.on('data', chunk => { stderr += chunk })
   assert.deepEqual(await once(child, 'close'), [0, null], stderr)
   assert.ok(stdout.includes('kode.extension.ready'), stderr)
+  await waitFor(() => existsSync(join(data, 'dsh.pid')))
+  dshPid = Number(await readFile(join(data, 'dsh.pid'), 'utf8'))
   assert.equal(await readFile(join(data, 'mounts'), 'utf8'), 'mount\n')
   assert.equal(await readFile(join(data, 'css-checked'), 'utf8'), 'HEAD')
   assert.equal(await readFile(join(profile, 'cordis.yml'), 'utf8'), 'business configuration')

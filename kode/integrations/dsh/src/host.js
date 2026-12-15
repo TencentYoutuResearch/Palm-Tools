@@ -563,12 +563,15 @@ export async function apply(ctx, config = {}) {
           ctx.logger?.warn('Kode could not persist native memory lineage: %s', error.message)
         }
       }
-      let memoryClient = client
-      let session = entry.memoryLineageLinked ? null : agent.session
-      const seen = new Set([String(agent.id)])
     }
     for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
       await linkNativeLineage(signal)
+      // Per-call routing state: these must live inside the tool callback, not
+      // inside linkNativeLineage (PR #162 left them there, making every
+      // memory_* call throw "session is not defined").
+      let memoryClient = client
+      let session = entry.memoryLineageLinked ? null : agent.session
+      const seen = new Set([String(agent.id)])
       // Native DSH subagents and forks may have a header parent before any
       // durable Kode helper link is published.
       while (session?.header.parentSession) {

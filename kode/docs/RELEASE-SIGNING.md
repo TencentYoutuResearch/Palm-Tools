@@ -1,10 +1,15 @@
 # GitHub Release 签名与 Beta 更新
 
+> 当前远端 Release 全部出 Electron 包。下面「发布」一节中的 Tauri
+> `latest.json` / `.app.tar.gz` 步骤只适用于显式 `./run.sh tauri-app` 的本地
+> Tauri 打包；Electron Windows 安装包与自动更新见
+> [windows-installer-updates.md](arch/windows-installer-updates.md)。
+
 ## 三类签名
 
 - **Apple Developer ID Application 签名与公证**：macOS 外部分发身份。`Apple Development` 开发证书不是 Developer ID 分发证书；ad-hoc 也不等于 Apple 认证。
-- **Windows Authenticode 签名**：Windows 外部分发身份。必须同时签 `kode-gui.exe`、sidecar 和 NSIS 安装包；未签名的开发包不应作为正式安装包分发。
-- **Tauri updater 签名**：应用下载 `.app.tar.gz` 时验证来源。与 Apple 证书独立，必须使用匹配 `apps/gui/src-tauri/tauri.conf.json` 中 `plugins.updater.pubkey` 的 minisign 私钥。
+- **Windows Authenticode 签名**：Windows 外部分发身份。必须同时签 `Kode.exe`、sidecar（`resources/bin/*.exe`）和 NSIS 安装包；未签名的开发包不应作为正式安装包分发。Electron Windows 使用 SHA-256 摘要 + RFC 3161 时间戳，见下表 Secret。
+- **Tauri updater 签名**：仅用于显式本地 Tauri 打包，应用下载 `.app.tar.gz` 时验证来源。与 Apple 证书独立，必须使用匹配 `apps/gui/src-tauri/tauri.conf.json` 中 `plugins.updater.pubkey` 的 minisign 私钥。Electron 更新使用 feed 内的 sha512，不是这套密钥。
 
 DMG 用于首次手动安装；应用内更新使用 `.app.tar.gz`、`.sig` 和 `latest.json`，只有 DMG 的 Release 不能提供应用内更新。
 
@@ -24,6 +29,16 @@ Tauri updater 签名与 Windows Authenticode 也是两套独立机制。updater 
 | Secret，公证需要 | `APPLE_ID` | Apple 开发者账号邮箱 |
 | Secret，公证需要 | `APPLE_PASSWORD` | Apple 账号创建的 App 专用密码，不是登录密码 |
 | Secret，公证需要 | `APPLE_TEAM_ID` | 该证书所属团队 ID |
+| Secret，Windows Authenticode 签名需要 | `WINDOWS_CERTIFICATE_P12_BASE64` | 组织代码签名证书（含私钥）的 `.p12`/`.pfx` Base64 内容 |
+| Secret，Windows Authenticode 签名需要 | `WINDOWS_CERTIFICATE_PASSWORD` | 导出 `.p12`/`.pfx` 时设置的密码；无密码可不配置 |
+
+`WINDOWS_CERTIFICATE_*` 两个 Secret 只影响 Windows Electron Release/CI 出包，配置后由
+`run-windows.ps1` 用 `signtool` 以 SHA-256 + RFC 3161 时间戳签 `Kode.exe` 与四个 sidecar，
+`electron-builder` 再用 `CSC_LINK`/`CSC_KEY_PASSWORD` 签 NSIS 安装包（签名后才计算 feed
+的 sha512）。**未配置时不会让 CI/Release 失败**：跳过签名、在产物目录发布
+`kode_<version>_x64-windows-unsigned.txt` 并输出 `::warning::`，明确提示
+SmartScreen/Defender 可能误报、只适合内部/开发者手动放行。详见
+[windows-installer-updates.md](arch/windows-installer-updates.md)。
 
 Apple 公证的三个 Secret 必须一起配置。证书从钥匙串「我的证书」导出，须包含对应私钥；Base64 可通过 `openssl base64 -A -in /path/to/certificate.p12 -out /path/to/certificate-base64.txt` 生成。不要将证书、Base64、密码或 updater 私钥提交到 Git。
 

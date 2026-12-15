@@ -263,6 +263,37 @@ agent 通过 MCP stdio 协议访问。**注意:v1 把 prototype 里的 `memory_w
 {"ts":"2026-06-02T10:05:00Z","event":"recall","query":"clone_killer","hit_ids":["01HXYZ"],"clicked":"01HXYZ"}
 ```
 
+### 6.1.1 召回命中计数口径(2026-12)
+
+`facts.recall_count_30d` 给设置页「命中 N 次」用,统计的是**近 30 天被 agent
+真实召回的次数**,不是历史累计:
+
+- **入口**:只有 bridge 的 MCP 工具入口(`messaging/integrations.rs::tool`)在
+  `memory_search` 命中或 `memory_read` 时调 `store.record_recall()`。
+  `store.search*` / `list_recent` / `read*` 仍是纯读;owner 设置页自搜走
+  `memory_facts`(`/api/v1/messaging/memory/facts`),不计入。
+- **去重**:同一 `session × fact` 只计一次,由私有索引表 `recall_seen` 保证;
+  一次调用里重复的 hit id 也只算一次。
+- **排除启动预加载**:`memory-prompt.js` 的强制启动预加载带 `preload=true`;
+  bridge 对旧提示词的 `query == scope && top_k == 20` 形状做保守兜底。
+  否则每个新会话都会给前 20 条无差别加分。
+- **30 天窗口**:写路径同事务批量 `+1` 并更新 `last_recalled_at`,同时 append
+  一条 `{"kind":"recall","session_id":...,"hit_ids":[...]}` 事件;
+  `aggregate_recall_30d()`(GUI 启动 + 每小时)把两个 30 天计数列清 0 后从
+  metrics 重算,并清掉 `recall_seen` 的窗口外行。`SearchHit.recall_count`
+  由 `search_with_opts` / 短 query 兜底 / `list_recent` 查出,`/memory/facts`
+  透出,前端只在字段是数字时渲染。
+- **不破坏已有值**:`insert_into_index` 用 UPSERT 且不带召回反馈列,
+  `commit_to_facts` / `reconcile` 重写同 id 不再把计数清零。
+- **历史不回填**:2026-12 之前的 `metrics.jsonl` 只有 `search` 事件(query /
+  scope / 返回数),没有 `hit_ids`,无法判断哪条 fact 被命中,因此不回填;
+  计数从本变更生效后的召回开始累计。
+
+生效所需动作:bridge / kode 服务更新后新写路径才工作;DSH 侧 `host.js`、
+`memory-prompt.js`、`integration-api.js` 与 agent-client 前端 bundle 需要重打
+并重启 DSH 宿主(设置 → 扩展 → 重启),否则 `memory_*` 工具仍会抛
+`session is not defined`,前端也看不到 `recall_count`。
+
 ### 6.2 仪表盘视图(`C-b M m`)
 
 ```

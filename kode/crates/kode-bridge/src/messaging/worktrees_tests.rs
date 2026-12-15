@@ -225,6 +225,24 @@ fn with_remote(f: &Fixture) -> (PathBuf, PathBuf) {
     (repo, other)
 }
 
+/// A repository that only tracks a remote named `github` has no `origin/HEAD`;
+/// its default branch still follows the remote HEAD.
+#[tokio::test]
+async fn default_branch_follows_a_remote_head_without_origin() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let remote = f.path("github.git");
+    sh(&f.path(""), &["init", "-q", "--bare", "-b", "trunk", remote.to_str().unwrap()]);
+    sh(&repo, &["remote", "add", "github", remote.to_str().unwrap()]);
+    sh(&repo, &["push", "-q", "github", "main:trunk"]);
+    sh(&repo, &["remote", "set-head", "github", "trunk"]);
+    assert_eq!(default_remote(&repo).as_deref(), Some("github"));
+    assert_eq!(default_branch(&repo, None), "trunk");
+    assert_eq!(RepoRefs::collect(&repo).default_branch(&repo, None), "trunk");
+    let view = policy(&f.hub, PolicyInput { repo_path: Some(repo.to_string_lossy().into()), ..Default::default() }).unwrap();
+    assert_eq!(view["repository"]["default_branch"], "trunk", "{view}");
+}
+
 #[tokio::test]
 async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
     let f = Fixture::new();

@@ -6,12 +6,16 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
-import { createUpdater, selectRelease } from '../updates.mjs'
+import { createUpdater, selectRelease, winChannel, winFeedName, winInstallerName, winPortableName } from '../updates.mjs'
+import { winChannel as verifyChannel, winFeedName as verifyFeedName, winInstallerName as verifyInstallerName, winPortableName as verifyPortableName } from '../../../deploy/verify-electron-windows-assets.mjs'
 
 const release = (tag, files = [], extras = {}) => ({
   tag_name: tag, body: 'Release notes', assets: files.map(name => ({ name, state: 'uploaded', size: 10 })), ...extras,
 })
 const options = { currentVersion: '1.0.0', beta: false, ignoreVersion: false }
+const win = {
+  platform: 'win32', arch: 'x64', packaged: true, version: '1.0.0',
+}
 
 test('channels use SemVer and skip drafts; debug can select older releases', () => {
   const releases = [release('v2.0.0-beta.2'), release('v1.10.0'), release('v1.9.0'), release('v3.0.0', [], { draft: true })]
@@ -20,30 +24,101 @@ test('channels use SemVer and skip drafts; debug can select older releases', () 
   assert.equal(selectRelease(releases, { ...options, currentVersion: '4.0.0', ignoreVersion: true }).version, '1.10.0')
 })
 
-test('Windows opens the matching portable ZIP and rejects obsolete handles', async () => {
+test('Windows asset names are shared with the release verifier', () => {
+  assert.equal(winChannel, verifyChannel)
+  assert.equal(winFeedName, verifyFeedName)
+  assert.equal(winFeedName, `${winChannel}.yml`)
+  assert.equal(winInstallerName('2.0.0'), verifyInstallerName('2.0.0'))
+  assert.equal(winPortableName('2.0.0'), verifyPortableName('2.0.0'))
+})
+
+test('Windows NSIS installs check the generic feed, download and restart explicitly', async () => {
+  const native = new EventEmitter()
+  let installed = false
+  let feed = null
+  native.setFeedURL = value => { feed = value }
+  native.checkForUpdates = () => {
+    native.emit('update-available', { version: '2.0.0' })
+    native.emit('update-downloaded')
+    return Promise.resolve({ isUpdateAvailable: true })
+  }
+  native.quitAndInstall = () => { installed = true }
+  const updater = createUpdater({
+    ...win, signed: true, native, openExternal: () => assert.fail('Native updates must not open a browser'),
+    fetchRelease: async () => Response.json([release('v2.0.0', [
+      winInstallerName('2.0.0'), winFeedName, winPortableName('2.0.0'),
+    ])]),
+  })
+  const { update } = await updater.check(options)
+  assert.equal(update.manual, false)
+  assert.equal(update.body, 'Release notes')
+  await updater.download(update)
+  assert.deepEqual(feed, {
+    provider: 'generic', channel: 'electron-win-x64',
+    url: 'https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v2.0.0',
+  })
+  assert.equal(updater.ready(), true)
+  assert.equal(installed, false)
+  updater.install()
+  assert.equal(installed, true)
+})
+
+test('Windows portable builds download the versioned installer manually', async () => {
   const opened = []
   const updater = createUpdater({
-    platform: 'win32', arch: 'x64', packaged: true, version: '1.0.0',
-    openExternal: url => opened.push(url),
-    fetchRelease: async () => Response.json([release('v2.0.0', ['kode_2.0.0_x64-windows.zip'])]),
+    ...win, signed: false, openExternal: url => opened.push(url),
+    native: { setFeedURL: () => assert.fail('Portable builds must not use the native updater') },
+    fetchRelease: async () => Response.json([release('v2.0.0', [winInstallerName('2.0.0'), winFeedName])]),
   })
   const { update } = await updater.check(options)
   assert.equal(update.manual, true)
-  assert.equal(update.body, 'Release notes')
   await updater.download(update)
-  assert.deepEqual(opened, ['https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v2.0.0/kode_2.0.0_x64-windows.zip'])
+  assert.deepEqual(opened, ['https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v2.0.0/kode_2.0.0_x64-setup.exe'])
   updater.close(update)
   await assert.rejects(updater.download(update), /Check for updates again/)
   assert.equal(updater.ready(), false)
 })
 
-test('development checks are offline and legacy releases report pending', async () => {
-  const config = { platform: 'win32', arch: 'x64', version: '1.0.0',
-    fetchRelease: async () => Response.json([release('v2.0.0', ['latest.json'])]),
+test('Windows accepts legacy ZIP-only releases and rejects obsolete handles', async () => {
+  const opened = []
+  const config = {
+    ...win, openExternal: url => opened.push(url),
+    native: { setFeedURL: () => assert.fail('Legacy releases must not use the native updater') },
+    fetchRelease: async () => Response.json([release('v2.0.0', [winPortableName('2.0.0'), winFeedName])]),
   }
-  const dev = createUpdater({ ...config, fetchRelease: () => assert.fail('Development checks should be offline') })
+  const updater = createUpdater(config)
+  const { update } = await updater.check(options)
+  assert.equal(update.manual, true)
+  await updater.download(update)
+  assert.deepEqual(opened, ['https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v2.0.0/kode_2.0.0_x64-windows.zip'])
+  updater.close(update)
+  await assert.rejects(updater.download(update), /Check for updates again/)
+  const pending = await createUpdater({ ...config, fetchRelease: async () => Response.json([release('v2.0.0', ['latest.json'])]) }).check(options)
+  assert.equal(pending.pendingVersion, '2.0.0')
+})
+
+test('development checks are offline and legacy releases report pending', async () => {
+  const config = { ...win, fetchRelease: async () => Response.json([release('v2.0.0', ['latest.json'])]) }
+  const dev = createUpdater({ ...config, packaged: false, fetchRelease: () => assert.fail('Development checks should be offline') })
   assert.equal((await dev.check(options)).unavailable, true)
-  assert.equal((await createUpdater({ ...config, packaged: true }).check(options)).pendingVersion, '2.0.0')
+  assert.equal((await createUpdater(config).check(options)).pendingVersion, '2.0.0')
+})
+
+test('Windows native feed errors and mismatched versions surface as errors', async () => {
+  const native = new EventEmitter()
+  native.setFeedURL = () => {}
+  native.quitAndInstall = () => assert.fail('A failed download must not install')
+  const config = {
+    ...win, signed: true, native,
+    fetchRelease: async () => Response.json([release('v2.0.0', [winInstallerName('2.0.0'), winFeedName])]),
+  }
+  native.checkForUpdates = () => Promise.reject(new Error('feed unavailable'))
+  const updater = createUpdater(config)
+  const { update } = await updater.check(options)
+  await assert.rejects(updater.download(update), /feed unavailable/)
+  native.checkForUpdates = () => { native.emit('update-available', { version: '9.9.9' }); return Promise.resolve() }
+  await assert.rejects(updater.download(update), /advertises 9\.9\.9, expected 2\.0\.0/)
+  assert.equal(updater.ready(), false)
 })
 
 test('macOS retries native errors, then stages a signed update and restarts explicitly', async () => {
@@ -72,16 +147,15 @@ test('macOS retries native errors, then stages a signed update and restarts expl
 test('a slow check on an obsolete channel cannot replace the current download', async () => {
   let finishOld
   const updater = createUpdater({
-    platform: 'win32', arch: 'x64', packaged: true, version: '1.0.0',
-    openExternal: url => assert.match(url, /kode_2\.0\.0-beta\.1_x64-windows\.zip$/),
+    ...win, openExternal: url => assert.match(url, /kode_2\.0\.0-beta\.1_x64-setup\.exe$/),
     fetchRelease: () => {
-      if (finishOld) return Response.json([release('v2.0.0-beta.1', ['kode_2.0.0-beta.1_x64-windows.zip'])])
+      if (finishOld) return Response.json([release('v2.0.0-beta.1', ['kode_2.0.0-beta.1_x64-setup.exe'])])
       return new Promise(resolve => { finishOld = resolve })
     },
   })
   const old = updater.check(options)
   const { update } = await updater.check({ ...options, beta: true })
-  finishOld(Response.json([release('v1.1.0', ['kode_1.1.0_x64-windows.zip'])]))
+  finishOld(Response.json([release('v1.1.0', [winInstallerName('1.1.0')])]))
   assert.equal((await old).update, null)
   await updater.download(update)
 })

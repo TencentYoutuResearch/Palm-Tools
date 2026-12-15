@@ -1285,7 +1285,8 @@ struct Env {
 }
 
 struct RepoRefs {
-    origin_head: Option<String>,
+    /// Default branch advertised by a remote HEAD; `origin` wins over other names.
+    remote_head: Option<String>,
     oids: HashMap<String, String>,
     upstreams: HashMap<String, String>,
     trees: Mutex<HashMap<String, Option<String>>>,
@@ -1296,7 +1297,7 @@ impl RepoRefs {
     fn collect(dir: &Path) -> Self {
         let mut oids = HashMap::new();
         let mut upstreams = HashMap::new();
-        let mut origin_head = None;
+        let mut remote_head = None;
         if let Ok(text) = git(
             dir,
             &[
@@ -1322,15 +1323,17 @@ impl RepoRefs {
                         upstreams.insert(branch.to_owned(), up.to_owned());
                     }
                 }
-                if refname == "refs/remotes/origin/HEAD" {
-                    if let Some(branch) = symref.strip_prefix("refs/remotes/origin/").filter(|b| !b.is_empty()) {
-                        origin_head = Some(branch.to_owned());
+                if let Some(remote) = refname.strip_prefix("refs/remotes/").and_then(|r| r.strip_suffix("/HEAD")) {
+                    if let Some(branch) = symref.strip_prefix(&format!("refs/remotes/{remote}/")).filter(|b| !b.is_empty()) {
+                        if remote == "origin" || remote_head.is_none() {
+                            remote_head = Some(branch.to_owned());
+                        }
                     }
                 }
             }
         }
         Self {
-            origin_head,
+            remote_head,
             oids,
             upstreams,
             trees: Mutex::new(HashMap::new()),
@@ -1346,13 +1349,11 @@ impl RepoRefs {
     }
 
     fn default_branch(&self, dir: &Path, current: Option<&str>) -> String {
-        if let Some(branch) = &self.origin_head {
+        if let Some(branch) = &self.remote_head {
             return branch.clone();
         }
-        if let Some(head) = git_opt(dir, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
-            if let Some(branch) = head.strip_prefix("refs/remotes/origin/") {
-                return branch.to_owned();
-            }
+        if let Some(branch) = remote_head_branch(dir) {
+            return branch;
         }
         for branch in ["main", "master"] {
             let full = format!("refs/heads/{branch}");
@@ -1404,11 +1405,35 @@ impl RepoRefs {
     }
 }
 
-fn default_branch(dir: &Path, current: Option<&str>) -> String {
-    if let Some(head) = git_opt(dir, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
-        if let Some(branch) = head.strip_prefix("refs/remotes/origin/") {
-            return branch.to_owned();
+/// The default branch a remote's HEAD symref points at. `origin` is the
+/// conventional name; repositories that only track `github` (or any other
+/// name) fall back to the first remote that advertises a HEAD.
+fn remote_head_branch(dir: &Path) -> Option<String> {
+    let heads = git_opt(dir, &["for-each-ref", "--format=%(refname)%00%(symref)", "refs/remotes/*/HEAD"])?;
+    let mut fallback = None;
+    for line in heads.lines() {
+        let Some((refname, symref)) = line.split_once('\0') else { continue };
+        let Some(remote) = refname.strip_prefix("refs/remotes/").and_then(|r| r.strip_suffix("/HEAD")) else { continue };
+        let Some(branch) = symref.strip_prefix(&format!("refs/remotes/{remote}/")).filter(|b| !b.is_empty()) else { continue };
+        if remote == "origin" {
+            return Some(branch.to_owned());
         }
+        fallback.get_or_insert_with(|| branch.to_owned());
+    }
+    fallback
+}
+
+/// Remote refreshed before a sync: `origin` when configured, otherwise the
+/// first remote, so a repository that only tracks `github` still fast-forwards.
+fn default_remote(dir: &Path) -> Option<String> {
+    let remotes = git_opt(dir, &["remote"])?;
+    let remotes: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    remotes.iter().copied().find(|r| *r == "origin").or_else(|| remotes.first().copied()).map(str::to_owned)
+}
+
+fn default_branch(dir: &Path, current: Option<&str>) -> String {
+    if let Some(branch) = remote_head_branch(dir) {
+        return branch;
     }
     for branch in ["main", "master"] {
         if resolve(dir, &format!("refs/heads/{branch}")).is_some() {
@@ -1954,9 +1979,9 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
     }
     let first = view_of(hub, &repo_path)?;
     let dir = first.repo.dir().to_path_buf();
-    if git_opt(&dir, &["remote"]).is_some_and(|remotes| remotes.lines().any(|r| r.trim() == "origin")) {
+    if let Some(remote) = default_remote(&dir) {
         // Offline or credential-less remotes just keep the refs we have.
-        if let Err(error) = run_with_timeout(&dir, &["fetch", "--quiet", "--prune", "origin"], FETCH_TIMEOUT) {
+        if let Err(error) = run_with_timeout(&dir, &["fetch", "--quiet", "--prune", remote.as_str()], FETCH_TIMEOUT) {
             tracing::debug!(%error, "worktree sync fetch skipped");
         }
         hub.worktree_cache.invalidate();

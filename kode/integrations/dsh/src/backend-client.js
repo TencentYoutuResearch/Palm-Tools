@@ -69,6 +69,8 @@ export class BackendClient {
       : path === '/api/v1/messaging/runtime/publish' ? 60000
       // Cold CLI quota probes (codex app-server, agy, OAuth endpoints) take ~8-12s and queue behind each other.
       : path.startsWith('/api/v1/messaging/model-quota') ? 30000
+      // Node history reads only a bounded tail window (see
+      // remote-device-conversation.js), so they stay inside the shared budget.
       : 15000
     const fetcher = body?.update_profile && path === '/api/v1/messaging/workbench/agent-versions' && this.fetch === globalThis.fetch
       ? fetchUpdate : this.fetch

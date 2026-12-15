@@ -6,13 +6,14 @@
     conversationRequests.cancel()
     remoteSessionMemory.set(deviceId, sessionId)
     showShared({ kind: 'remote-device', deviceId, sessionId })
-    void window.kodeHost?.request?.('view-diag', {
+    reportRemoteSessionDiag({
       event: 'remote-session', nodeId: deviceId, sessionId, bootId: devicesSnapshot.hostBootId,
-    })?.catch?.(() => {})
+    })
   }
   function closeRemoteDeviceSession(deviceId) {
     conversationRequests.cancel()
     remoteSessionMemory.delete(deviceId)
+    clearRemoteSessionDiag()
     showShared(null)
   }
   const sharedListeners = new Set(), sharedDrafts = new Map()

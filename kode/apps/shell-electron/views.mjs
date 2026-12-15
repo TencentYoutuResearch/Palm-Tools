@@ -2,7 +2,7 @@ import { WebContentsView, app, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { createViewDiagnostics, diagnosticId, rendererError } from './view-diagnostics.mjs'
+import { createViewDiagnostics, rendererError, remoteScope } from './view-diagnostics.mjs'
 import { configureExtensionProxy, prepareExtensionAssets, recoverExtensionStyles } from './extension-session.mjs'
 
 export function extensionUrl(raw) {
@@ -179,10 +179,7 @@ export class Views {
   async diagnose(record, params) {
     if (params.event === 'remote-session' && record.extension === 'kode.new-ui' && record.name === 'dsh') {
       if (typeof params.bootId === 'string' && /^[a-f0-9-]{36}$/i.test(params.bootId)) record.bootId = params.bootId
-      record.remoteScope = Object.fromEntries(['nodeId', 'sessionId'].flatMap(field => {
-        const value = params[field]
-        return typeof value === 'string' || Number.isSafeInteger(value) ? [[field, diagnosticId(value)]] : []
-      }))
+      remoteScope(record, params)
       return this.log('remote-session', record)
     }
     const event = ['js-error', 'unhandledrejection', 'blank-page', 'stylesheet-load-failed', 'token-form-cooldown'].includes(params.event)

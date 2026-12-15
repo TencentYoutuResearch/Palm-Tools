@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2048 / 2048 | 100.0% |
-| en | English | 2048 / 2048 | 100.0% |
-| ja | 日本語 | 1955 / 2048 | 95.5% |
-| es | Español | 1947 / 2048 | 95.1% |
-| fr | Français | 1947 / 2048 | 95.1% |
-| de | Deutsch | 1947 / 2048 | 95.1% |
-| ru | Русский | 1947 / 2048 | 95.1% |
-| pt | Português (Brasil) | 1947 / 2048 | 95.1% |
+| zh | 中文 | 2050 / 2050 | 100.0% |
+| en | English | 2050 / 2050 | 100.0% |
+| ja | 日本語 | 1957 / 2050 | 95.5% |
+| es | Español | 1949 / 2050 | 95.1% |
+| fr | Français | 1949 / 2050 | 95.1% |
+| de | Deutsch | 1949 / 2050 | 95.1% |
+| ru | Русский | 1949 / 2050 | 95.1% |
+| pt | Português (Brasil) | 1949 / 2050 | 95.1% |
 
-源文案 2048 条；Client 源码中尚未收录的中文文案 228 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2050 条；Client 源码中尚未收录的中文文案 228 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2076,3 +2076,5 @@
 | 折叠 Worktree | Collapse Worktree | — | — | — | — | — | — |
 | 一键安全清理 {n} 个已同步 Worktree | Safely clean up {n} synced Worktrees | — | — | — | — | — | — |
 | 一键清理 {n} 个 Worktree | Clean up {n} Worktrees | — | — | — | — | — | — |
+| 加载更早 | Load earlier | さらに前を読み込む | Cargar anteriores | Charger les messages précédents | Ältere laden | Загрузить ранее | Carregar anteriores |
+| 读取远端历史超时，请重试。 | Timed out reading the remote history. Please try again. | リモート履歴の読み込みがタイムアウトしました。再試行してください。 | Se agotó el tiempo al leer el historial remoto. Vuelve a intentarlo. | Lecture de l’historique distant expirée. Réessayez. | Zeitüberschreitung beim Lesen des Remote-Verlaufs. Bitte erneut versuchen. | Время чтения удалённой истории истекло. Повторите попытку. | Tempo esgotado ao ler o histórico remoto. Tente novamente. |

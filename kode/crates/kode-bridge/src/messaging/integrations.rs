@@ -524,6 +524,18 @@ pub async fn memory_deprecate(hub: &Hub, id: &str, reason: &str) -> Result<Value
     Ok(json!({ "ok": true }))
 }
 
+/// 会话启动时的 `memory_search(query=scope, scope=scope, top_k=20)` 预加载
+/// (`kode/integrations/dsh/src/memory-prompt.js`)会把前 20 条无差别加分,
+/// 不能算真实召回。新提示词显式带 `preload`,旧提示词按形状保守兜底。
+fn is_startup_preload(args: &Value) -> bool {
+    if args["preload"].as_bool() == Some(true) {
+        return true;
+    }
+    let query = args["query"].as_str().unwrap_or("");
+    let scope = args["scope"].as_str().unwrap_or("");
+    args["top_k"].as_u64() == Some(20) && !query.is_empty() && query == scope
+}
+
 pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Value> {
     let memory = memory(hub)?;
     let routing = route_memory(hub, &memory).await?;
@@ -538,16 +550,26 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Va
     };
     match name {
         "memory_search" => {
-            let store = memory.store.lock().await;
-            Ok(
-                json!({"hits":store.search(required("query")?,scoped.as_deref(),args["top_k"].as_u64().unwrap_or(10).clamp(1,100) as usize,false)?}),
-            )
+            let query = required("query")?;
+            let top_k = args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
+            let mut store = memory.store.lock().await;
+            let hits = store.search(query, scoped.as_deref(), top_k, false)?;
+            // 只在 Agent MCP 入口计数:owner 设置页自搜走 `memory_facts`,
+            //  admin 直接调 tool() 时 source == "owner",都不计入召回。
+            if source != "owner" && !is_startup_preload(&args) {
+                let ids: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
+                store.record_recall(source, &ids, Some(query), scoped.as_deref())?;
+            }
+            Ok(json!({"hits":hits}))
         }
         "memory_read" => {
-            let store = memory.store.lock().await;
-            Ok(serde_json::to_value(
-                store.read_with_backlinks(required("id")?)?,
-            )?)
+            let id = required("id")?;
+            let mut store = memory.store.lock().await;
+            let fact = serde_json::to_value(store.read_with_backlinks(id)?)?;
+            if source != "owner" {
+                store.record_recall(source, &[id.to_string()], None, None)?;
+            }
+            Ok(fact)
         }
         "memory_list_recent" => {
             let store = memory.store.lock().await;
@@ -720,6 +742,82 @@ mod tests {
         .unwrap();
         assert!(!patched.messaging_enabled);
         assert!(patched.memory_enabled);
+    }
+
+    #[tokio::test]
+    async fn agent_recall_counts_once_per_session_and_reaches_facts_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "admin-secret".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "memory-recall-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let root = dir.path().join("memory");
+        *hub.memory.lock() = Some(Arc::new(crate::MemoryHandle {
+            root: root.clone(),
+            store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
+            budget: tokio::sync::Mutex::new(kode_memory::budget::BudgetStore::open(&root).unwrap()),
+        }));
+        let memory = hub.memory.lock().clone().unwrap();
+        let id = memory
+            .store
+            .lock()
+            .await
+            .write_for_test(
+                "author",
+                None,
+                kode_memory::Scope::Shared,
+                "PTY kill must use clone_killer in the shared host",
+                vec![],
+                Some(0.8),
+            )
+            .unwrap();
+
+        let query = json!({"query": "clone_killer", "top_k": 10});
+        let first = tool(&hub, "agent-a", "memory_search", query.clone()).await.unwrap();
+        assert_eq!(first["hits"].as_array().unwrap().len(), 1);
+        // 命中当下 +1;再次查询展示列反映出来,同一 session 不再加分。
+        let again = tool(&hub, "agent-a", "memory_search", query.clone()).await.unwrap();
+        assert_eq!(again["hits"][0]["recall_count"], 1);
+        let facts = memory_facts(&hub, None, None, 50).await.unwrap();
+        assert_eq!(facts["facts"][0]["recall_count"], 1);
+
+        // 另一个 session 是新的去重维度
+        tool(&hub, "agent-b", "memory_search", query.clone()).await.unwrap();
+        let facts = memory_facts(&hub, None, None, 50).await.unwrap();
+        assert_eq!(facts["facts"][0]["recall_count"], 2);
+
+        // 启动预加载(显式 preload / 旧提示词形状)、owner 自搜都不计
+        tool(
+            &hub,
+            "preload-session",
+            "memory_search",
+            json!({"query": "shared", "scope": "shared", "top_k": 20, "preload": true}),
+        )
+        .await
+        .unwrap();
+        tool(
+            &hub,
+            "legacy-preload",
+            "memory_search",
+            json!({"query": "shared", "scope": "shared", "top_k": 20}),
+        )
+        .await
+        .unwrap();
+        tool(&hub, "owner", "memory_search", query.clone()).await.unwrap();
+        memory_facts(&hub, Some("clone_killer"), None, 50).await.unwrap();
+        let facts = memory_facts(&hub, None, None, 50).await.unwrap();
+        assert_eq!(facts["facts"][0]["recall_count"], 2);
+
+        // memory_read 同样计一次
+        tool(&hub, "agent-c", "memory_read", json!({"id": id})).await.unwrap();
+        let facts = memory_facts(&hub, None, None, 50).await.unwrap();
+        assert_eq!(facts["facts"][0]["recall_count"], 3);
     }
 
     #[tokio::test]
