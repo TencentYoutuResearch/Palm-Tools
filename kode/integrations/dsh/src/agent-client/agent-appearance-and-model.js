@@ -202,7 +202,7 @@
   }
   function SessionAvatarMenuItem({ sessionId, useMenuOpenState }) {
     const [, setOpen] = useMenuOpenState()
-    return h(MenuItemButton, { icon: h(IconAgentPresetOutlineRegular, { size: 16 }), onSelect: () => { setOpen(false); window.dispatchEvent(new CustomEvent('kode-session-avatar', { detail: { sessionId } })) } }, '设置会话头像')
+    return h(MenuItemButton, { icon: h(IconPersonalizationOutlineRegular, { size: 16 }), onSelect: () => { setOpen(false); window.dispatchEvent(new CustomEvent('kode-session-avatar', { detail: { sessionId } })) } }, '设置会话头像')
   }
   function SavedSessionHover({ sessionId }) {
     const data = useWorkspaceDirectory()

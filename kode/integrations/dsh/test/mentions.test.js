@@ -23,6 +23,7 @@ function createMentionsClientSandbox() {
       useEffect: () => {},
       useSyncExternalStore: (_sub, get) => get(),
       IconUsersOutlineRegular: 'IconUsers',
+      IconUserOutlineRegular: 'IconUser',
       IconAgentPresetOutlineRegular: 'IconAgent',
       IconRemoteConnectionOutlineRegular: 'IconSsh',
       IconGlobeOutlineRegular: 'IconCloud',
@@ -401,8 +402,12 @@ test('end-to-end @ source prioritizes partners & remote machines, drills into re
 
   // Top-level `@`
   const topKode = await kodeSource.candidates({ sessionId: 's1' }, { query: '' })
-  assert.ok(topKode.some(r => r.name === '柚子PM' && r.section === '伙伴'))
-  assert.ok(topKode.some(r => r.label === 'GameMaster' && r.name === 'Mac-Studio'))
+  const localBotRow = topKode.find(r => r.name === '柚子PM' && r.section === '伙伴')
+  const topRemoteBotRow = topKode.find(r => r.label === 'GameMaster' && r.name === 'Mac-Studio')
+  assert.ok(localBotRow)
+  assert.ok(topRemoteBotRow)
+  assert.equal(localBotRow.icon, 'IconUser', 'local bot without avatar falls back to IconUserOutlineRegular')
+  assert.equal(topRemoteBotRow.icon, 'IconUser', 'remote bot without avatar falls back to IconUserOutlineRegular instead of IconAgentPresetOutlineRegular')
   const studioRow = topKode.find(r => r.name === 'Mac-Studio' && r.drill === true)
   assert.ok(studioRow)
 
@@ -457,4 +462,46 @@ test('an explicit main session outranks a subtask in the bot workspace', () => {
     { id: 10, bot_id: 'bot_gm', bot_name: 'GameMaster', bot_kind: 'subtask', cwd: '/Users/dev/Projects/game' },
   ], node)[0]
   assert.equal(noMain.main_session_id, '', 'no main candidate must not invent one')
+})
+
+test('bot mention candidates render AgentAvatar when avatar exists and IconUserOutlineRegular otherwise', async () => {
+  const { api, scope } = await createMentionsClientSandbox()
+  scope.AgentAvatar = 'AgentAvatar'
+  scope.botProfile = bot => ({ type: bot.agent_type ?? 'custom', avatar: bot.avatar ? { id: bot.avatar, url: `/api/kode/avatars/media?avatar=${bot.avatar}` } : null })
+  scope.panelMonogram = name => String(name ?? '').slice(0, 2).toUpperCase()
+  scope.botsSnapshot = {
+    data: {
+      bots: [
+        { id: 'bot_pm', name: '柚子PM', avatar: 'gallery/yuzu', agent_type: 'claude' },
+        { id: 'bot_plain', name: 'PlainBot' },
+      ],
+    },
+  }
+  const rows = api.buildTopLevelMentionCandidates({
+    local_bots: [
+      { id: 'bot_pm', name: '柚子PM', tagline: '产品', backend_key: 'tclaude', node_id: 'local', node_name: 'My-Mac', transport: 'local', online: true },
+      { id: 'bot_plain', name: 'PlainBot', tagline: '无头像', backend_key: 'codex', node_id: 'local', node_name: 'My-Mac', transport: 'local', online: true },
+    ],
+    remote_bots: [
+      { id: 'bot_remote_av', name: 'RemoteArt', avatar: 'preset:codex', agent_type: 'codex', node_id: 'cloud-1', node_name: 'Mac-Studio', transport: 'cloud', online: true },
+      { id: 'bot_remote_plain', name: 'RemotePlain', node_id: 'cloud-1', node_name: 'Mac-Studio', transport: 'cloud', online: true },
+    ],
+    nodes: [],
+  }, '')
+  const yuzu = rows.find(r => r.name === '柚子PM')
+  assert.equal(typeof yuzu.icon, 'function', 'avatar-backed mention icon is a React component compatible with ui-input-trigger')
+  const renderedYuzu = yuzu.icon({ size: 14 })
+  assert.equal(renderedYuzu.type, 'AgentAvatar')
+  assert.equal(renderedYuzu.props.size, 14)
+  assert.equal(renderedYuzu.props.profile.avatar.id, 'gallery/yuzu')
+
+  const plain = rows.find(r => r.name === 'PlainBot')
+  assert.equal(plain.icon, 'IconUser')
+
+  const remoteArt = rows.find(r => r.label === 'RemoteArt')
+  assert.equal(typeof remoteArt.icon, 'function')
+  assert.equal(remoteArt.icon({ size: 14 }).type, 'AgentAvatar')
+
+  const remotePlain = rows.find(r => r.label === 'RemotePlain')
+  assert.equal(remotePlain.icon, 'IconUser')
 })

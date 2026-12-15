@@ -20,7 +20,9 @@
   /** `kodeNativeSubagents` projection children in the standard record shape. */
   function standardNativeSubagents(children) {
     return Object.values(children ?? {}).map(child => ({ id: child.id, title: child.name || child.task?.split('\n')[0]?.slice(0, 120) || 'Subagent',
-      status: nativeStandardStatus[child.status] ?? 'working', kind: child.kind || 'agent', model: child.model, started_at: child.startedAt, updated_at: child.updatedAt, seq: Math.max(child.startSeq ?? 0, child.seq ?? 0), prompt: child.task, output: child.output }))
+      status: nativeStandardStatus[child.status] ?? 'working', kind: child.kind || 'agent', model: child.model,
+      ...(child.agent ? { agent: child.agent } : {}), ...(child.agent_id ? { agent_id: child.agent_id } : {}), ...(child.agent_type ? { agent_type: child.agent_type } : {}),
+      started_at: child.startedAt, updated_at: child.updatedAt, seq: Math.max(child.startSeq ?? 0, child.seq ?? 0), prompt: child.task, output: child.output }))
   }
   function sessionEntryStatus(session) {
     if (session.status === 'busy' || session.status === 'starting' || session.status === 'running' || session.status === 'working') return 'working'
@@ -33,11 +35,15 @@
     const sessionIds = new Set(children.map(session => String(session.id)))
     const rows = [
       ...children.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
-        status: sessionEntryStatus(session), started_at: session.child_started_at ?? session.started_at, updated_at: session.updated_at,
+        status: sessionEntryStatus(session), unread: session.unread === true,
+        agent: session.agent ?? session.backend_key ?? undefined, agent_id: session.agent_id ?? undefined, agent_type: session.agent_type ?? undefined, model: session.model ?? undefined,
+        started_at: session.child_started_at ?? session.started_at, updated_at: session.updated_at,
         last_active_at: session.child_last_active_at ?? session.last_active_at, archived: session.child_archived ?? session.archived, recent_floor: session.child_recent_floor ?? session.recent_floor, childSessionId: session.id })),
       ...(Array.isArray(subagents) ? subagents : []).filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
         .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
-          status: subagentStatusLabels[child.status] ? child.status : 'working', model: child.model, started_at: child.started_at, updated_at: child.updated_at,
+          status: subagentStatusLabels[child.status] ? child.status : 'working',
+          agent: child.agent ?? undefined, agent_id: child.agent_id ?? undefined, agent_type: child.agent_type ?? undefined, model: child.model,
+          started_at: child.started_at, updated_at: child.updated_at,
           last_active_at: child.updated_at, seq: child.seq, prompt: child.prompt, output: child.output, childSessionId: child.child_session_id ?? undefined })),
     ]
     return [...rows.filter(isActiveEntry), ...rows.filter(entry => !isActiveEntry(entry))]
@@ -83,9 +89,43 @@
       h('section', { className: 'kode-subagent-section' }, h('h4', null, '输出'),
         entry.output?.trim() ? h(PanelMarkdown, { text: entry.output }) : h('p', { className: 'kode-config-note' }, '暂无输出记录。')))
   }
+  function subagentRowAvatarState(entry) {
+    if (typeof panelAvatarState === 'function') return panelAvatarState(entry.status, { unread: entry.unread })
+    return { working: 'running', waiting: 'awaiting', failed: 'failed', completed: 'done' }[entry.status] ?? 'idle'
+  }
+  function subagentRowLeading(entry, { directorySessions, rosterAgents }) {
+    const directoryRow = entry.childSessionId != null
+      ? directorySessions?.find(item => String(item.id) === String(entry.childSessionId))
+      : undefined
+    const agentInfo = typeof panelAgentProfile === 'function'
+      ? panelAgentProfile(entry, { directoryRow, agents: rosterAgents })
+      : { type: entry.agent_type ?? null, name: entry.agent ?? 'Agent', profile: entry.agent_type ? { type: entry.agent_type } : { type: 'custom' } }
+    const hasAgentIdentity = Boolean(agentInfo.type || agentInfo.profile?.monogram || directoryRow?.agent?.avatar?.id)
+    if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar === 'function') {
+      return {
+        isAvatar: true,
+        node: h(AgentAvatar, {
+          profile: agentInfo.profile,
+          size: 18,
+          status: subagentRowAvatarState(entry),
+          compact: true,
+        }),
+      }
+    }
+    return {
+      isAvatar: false,
+      node: h(IconUsersOutlineRegular, { size: 14 }),
+    }
+  }
   /** Single pill and panel that clearly distinguishes child sessions (`子会话`) from CLI subagents (`Subagent`). */
   function SubagentsPill({ entries, onOpenSession }) {
     const [open, setOpen] = useState(false), [selected, setSelected] = useState(null), [now, setNow] = useState(() => Date.now())
+    const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const isRemoteHost = Boolean(typeof devicesSnapshot === 'object' && devicesSnapshot?.activeDeviceId)
+    const host = directory?.current ?? 'local'
+    const directorySessions = isRemoteHost ? [] : (directory?.hosts?.find(item => item.id === host)?.sessions ?? [])
+    const rosterAgents = isRemoteHost ? undefined : roster?.agents
     const sessionEntries = entries.filter(entry => entry.type === 'session')
     const cliSubagentEntries = entries.filter(entry => entry.type === 'subagent')
     const runningSessions = sessionEntries.filter(isActiveEntry).length
@@ -112,20 +152,28 @@
     const fullLabel = [sessionEntries.length ? sessionFullLabel : '', cliSubagentEntries.length ? subagentFullLabel : ''].filter(Boolean).join('，')
     const shortLabel = [sessionEntries.length ? sessionShortLabel : '', cliSubagentEntries.length ? subagentShortLabel : ''].filter(Boolean).join(' · ')
     const panelLabel = mixed ? '子会话与 Subagent' : sessionEntries.length ? '子会话' : 'Subagent'
-    const PillIcon = cliSubagentEntries.length === 0 ? IconAgentPresetOutlineRegular : IconUsersOutlineRegular
+    const PillIcon = cliSubagentEntries.length === 0 ? IconBranchOutlineRegular : IconUsersOutlineRegular
     return h('div', { className: 'kode-subagents-dock', 'data-open': open ? '' : undefined },
       open && h('div', { className: 'kode-subagents-panel', role: 'list', 'aria-label': panelLabel },
         ...groups.map(([title, rows]) => h('section', { key: title, className: 'kode-subagents-group' },
           h('h4', null, title),
-          ...rows.map(entry => h('button', { key: entry.key, type: 'button', role: 'listitem', className: 'kode-subagents-row', 'data-status': entry.status, onClick: () => choose(entry) },
-            h('span', { className: 'kode-subagents-icon', 'aria-hidden': true }, h(entry.type === 'session' ? IconAgentPresetOutlineRegular : IconUsersOutlineRegular, { size: 16 })),
-            h('span', { className: 'kode-subagents-text' },
-              h('strong', null, entry.title),
-              h('small', null, `${kodeT(entryKindLabel(entry))} · ${kodeT(subagentStatusLabels[entry.status])}`)),
-            h('span', { className: 'kode-subagents-time' }, entryElapsed(entry, now)),
-            isActiveEntry(entry) ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-subagents-spinner', 'aria-hidden': true })
-              : entry.status === 'failed' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }),
-            h(IconChevronRightOutlineRegular, { size: 14, 'aria-hidden': true })))))),
+          ...rows.map(entry => {
+            const leading = subagentRowLeading(entry, { directorySessions, rosterAgents })
+            const modelLabel = entry.model ? (typeof shortModelLabel === 'function' ? shortModelLabel(entry.model) : entry.model) : ''
+            return h('button', { key: entry.key, type: 'button', role: 'listitem', className: 'kode-subagents-row', 'data-status': entry.status, onClick: () => choose(entry) },
+              h('span', { className: 'kode-subagents-icon', 'data-avatar': leading.isAvatar ? '' : undefined, 'aria-hidden': true }, leading.node),
+              h('span', { className: 'kode-subagents-text' },
+                h('strong', { title: entry.title }, entry.title),
+                h('span', { className: 'kode-subagents-meta' },
+                  h('small', null, `${kodeT(entryKindLabel(entry))} · ${kodeT(subagentStatusLabels[entry.status])}`),
+                  modelLabel && (typeof SettingsTag === 'function'
+                    ? h(SettingsTag, { tone: 'version', className: 'kode-settings-tag kode-subagents-model', title: entry.model }, modelLabel)
+                    : h('span', { className: 'kode-settings-tag kode-subagents-model', 'data-tone': 'version', title: entry.model }, modelLabel)))),
+              h('span', { className: 'kode-subagents-time' }, entryElapsed(entry, now)),
+              isActiveEntry(entry) ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-subagents-spinner', 'aria-hidden': true })
+                : entry.status === 'failed' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }),
+              h(IconChevronRightOutlineRegular, { size: 14, 'aria-hidden': true }))
+          })))),
       h('button', { type: 'button', className: 'kode-subagents-pill', 'aria-expanded': open, 'aria-label': fullLabel, title: fullLabel, onClick: () => { setNow(Date.now()); setOpen(value => !value) } },
         h(PillIcon, { size: 14, 'aria-hidden': true }),
         h('span', null, shortLabel),
@@ -192,10 +240,18 @@
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
     const statuses = useSessionStatuses()
+    const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const host = directory?.current ?? 'local'
+    const directorySessions = directory?.hosts?.find(item => item.id === host)?.sessions ?? []
+    const botSessions = roster?.bots?.flatMap(bot => bot?.sessions ?? []) ?? []
     const catalogSize = Object.keys(listed?.byId ?? {}).length
     useEffect(() => { if (catalogSize > 0) void refreshSessionTree() }, [catalogSize])
     const childSessions = sessionTreeChildLinks(links, sessionId).map(link => {
       const row = listed?.byId?.[link.child]
+      const directoryRow = directorySessions.find(item => item.id === link.child)
+      const botRow = botSessions.find(item => String(item?.id) === String(link.child))
+      const botOwner = typeof botOfSession === 'function' ? botOfSession(roster, link.child) : undefined
       const statusState = statuses?.get?.(link.child)
       const liveSession = live[link.child]
       const awaiting = Boolean(statusState?.pendingInteraction ?? row?.pendingInteraction ?? (link.status === 'waiting'))
@@ -206,13 +262,24 @@
         || (link.status === 'busy' && statusState?.running !== false && liveSession?.running !== false)
       )
       const status = awaiting ? 'waiting' : running ? 'busy' : link.status === 'failed' ? 'failed' : 'idle'
+      const selection = row?.projectionValues?.modelSelection ?? row?.projections?.values?.modelSelection
+      const rowModel = selection?.pending?.model ?? selection?.next?.model ?? selection?.lastUsed?.model ?? row?.model
+      const rowAgent = typeof row?.agent === 'string' ? row.agent : row?.agent?.name
+      const rowAgentId = row?.agent_id ?? row?.agent?.id
+      const rowAgentType = row?.agent_type ?? row?.agent?.type
       return {
         id: link.child,
         title: row?.title ?? row?.projections?.values?.title ?? link.title,
         child_kind: link.kind,
         status,
+        unread: Boolean(statusState?.completionUnread),
+        agent: link.agent ?? rowAgent ?? directoryRow?.agent?.name ?? botRow?.agent ?? botOwner?.backend_key ?? undefined,
+        agent_id: link.agent_id ?? rowAgentId ?? directoryRow?.agent?.id ?? botRow?.agent_id ?? botOwner?.agent_id ?? undefined,
+        agent_type: link.agent_type ?? rowAgentType ?? directoryRow?.agent?.type ?? botRow?.agent_type ?? botOwner?.agent_type ?? undefined,
+        model: link.model ?? rowModel ?? botRow?.model ?? undefined,
         // `created`/`updatedAt` are link and directory times, not activity.
         started_at: link.started_at,
+        updated_at: link.updated_at ?? row?.updatedAt ?? botRow?.updated_at,
         last_active_at: link.last_active_at,
         archived: link.archived === true,
         recent_floor: link.recent_floor,
