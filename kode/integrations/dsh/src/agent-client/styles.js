@@ -277,12 +277,11 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-subagents-icon .kode-agent-avatar{position:relative;overflow:visible}
 .kode-subagents-icon .kode-agent-avatar-monogram{font-size:11px}
 .kode-subagents-row[data-status=failed] .kode-subagents-icon:not([data-avatar]){background:color-mix(in srgb,var(--dsw-alias-state-danger-primary,#d14) 12%,transparent);color:var(--dsw-alias-state-danger-primary,#d14)}
-.kode-subagents-text{display:grid;gap:2px;min-width:0}
+.kode-subagents-text{display:grid;gap:3px;min-width:0}
 .kode-subagents-text strong{overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
 .kode-subagents-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0}
-.kode-subagents-text small,.kode-subagents-time{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:17px}
-.kode-subagents-model{max-width:14em;line-height:16px}
-.kode-subagents-time{font-variant-numeric:tabular-nums;white-space:nowrap}
+.kode-subagents-agent,.kode-subagents-model{display:block;flex:0 1 auto;max-width:min(16em,100%);line-height:16px}
+.kode-subagents-time{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:17px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .kode-subagents-spinner{animation:kode-loading-spin 850ms linear infinite}
 @media(prefers-reduced-motion:reduce){.kode-subagents-spinner,.kode-subagents-live{animation:none}}
 .kode-goal-bar{--kode-goal-state-color:var(--dsw-alias-label-secondary);box-sizing:border-box;width:calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));max-width:calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));margin:0 auto -1px;padding:0 var(--dsh-composer-dock-inset);flex:none;font-size:13px;color:var(--dsw-alias-label-primary)}

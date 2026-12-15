@@ -372,7 +372,7 @@
 | src/agent-client/agent-appearance-and-model.js | 183 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 1532 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
-| src/agent-client/subagents-pill.js | 149 | ${cliSubagentEntries.length} 个 Subagent |
+| src/agent-client/subagents-pill.js | 166 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 180 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 失败 |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 运行中 |
@@ -406,13 +406,13 @@
 | src/agent-client/settings-page.js | 532 | ${profile.name} 独立会话存储 |
 | src/agent-client/wecom-settings.js | 121 | ${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ?  |
 | src/agent-client/integration-hub.js | 414 | ${row.profile} 状态读取 |
-| src/agent-client/subagents-pill.js | 147 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
-| src/agent-client/subagents-pill.js | 148 | ${runningSessions}/${sessionEntries.length} 子会话 |
-| src/agent-client/subagents-pill.js | 149 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
+| src/agent-client/subagents-pill.js | 164 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
+| src/agent-client/subagents-pill.js | 165 | ${runningSessions}/${sessionEntries.length} 子会话 |
+| src/agent-client/subagents-pill.js | 166 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 65 | ${selected?.name ?? '默认图标'}的背景预览 |
 | src/agent-client/workspace-sidebar.js | 963 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
-| src/agent-client/subagents-pill.js | 147 | ${sessionEntries.length} 个子会话 |
-| src/agent-client/subagents-pill.js | 148 | ${sessionEntries.length} 子会话 |
+| src/agent-client/subagents-pill.js | 164 | ${sessionEntries.length} 个子会话 |
+| src/agent-client/subagents-pill.js | 165 | ${sessionEntries.length} 子会话 |
 | src/agent-client/worktrees-page.js | 335 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
 | src/agent-client/agent-appearance-and-model.js | 100 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |

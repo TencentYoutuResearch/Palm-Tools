@@ -237,9 +237,17 @@ test('local dock renders separate pills for Kode child sessions and CLI subagent
   tree = h.render(() => expand(dock.component(props)))
   let rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
   assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'completed', 'completed'])
-  assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*子会话 · 运行中[\s\S]*1m \ds/)
-  assert.match(collectText(rows[1]), /Old task[\s\S]*子会话 · 任务 · 已完成[\s\S]*5s/)
-  assert.match(collectText(rows[2]), /Audit[\s\S]*Subagent · Explore[\s\S]*已完成[\s\S]*gpt-5[\s\S]*3s/)
+  assert.equal(findAll(tree, node => node.type === 'small').length, 0, 'redundant kind/status <small> copy is removed')
+  assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*1m \ds/)
+  assert.doesNotMatch(collectText(rows[0]), /子会话|运行中/)
+  assert.equal(findAll(rows[0], n => className(n) === 'kode-subagents-meta').length, 0)
+  assert.match(collectText(rows[1]), /Old task[\s\S]*5s/)
+  assert.doesNotMatch(collectText(rows[1]), /子会话|任务|已完成/)
+  assert.equal(findAll(rows[1], n => className(n) === 'kode-subagents-meta').length, 0)
+  assert.match(collectText(rows[2]), /Audit[\s\S]*gpt-5[\s\S]*3s/)
+  assert.doesNotMatch(collectText(rows[2]), /Subagent · Explore|已完成/)
+  assert.equal(findAll(rows[2], n => className(n).includes('kode-subagents-agent')).length, 0)
+  assert.equal(collectText(findAll(rows[2], n => className(n).includes('kode-subagents-model'))[0]).trim(), 'gpt-5')
   assert.match(collectText(findAll(tree, node => className(node) === 'kode-subagents-panel')[0]), /子会话[\s\S]*Subagent/)
 
   rows[0].props.onClick()
@@ -292,9 +300,13 @@ test('unopened running and awaiting child sessions reflect live status instead o
   tree = h.render(() => expand(dock.component(props)))
   const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
   assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'working', 'working', 'waiting'])
-  assert.match(collectText(rows[0]), /Feat-Console 用量页[\s\S]*子会话 · 任务 · 运行中/)
-  assert.match(collectText(rows[1]), /Feat-SuperAdmin Portal[\s\S]*子会话 · 任务 · 运行中/)
-  assert.match(collectText(rows[3]), /Needs approval[\s\S]*子会话 · 等待中/)
+  assert.equal(findAll(tree, node => node.type === 'small').length, 0)
+  assert.match(collectText(rows[0]), /Feat-Console 用量页/)
+  assert.doesNotMatch(collectText(rows[0]), /子会话|任务|运行中/)
+  assert.match(collectText(rows[1]), /Feat-SuperAdmin Portal/)
+  assert.doesNotMatch(collectText(rows[1]), /子会话|任务|运行中/)
+  assert.match(collectText(rows[3]), /Needs approval/)
+  assert.doesNotMatch(collectText(rows[3]), /子会话|等待中/)
 })
 
 test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and runtime session status', () => {
@@ -384,7 +396,11 @@ test('remote conversations fold Kode reports and separate child sessions from CL
   assert.doesNotMatch(rows.map(collectText).join(' | '), /Old alias task|Archived/)
   assert.match(rows.map(collectText).join(' | '), /Awaiting approval/)
   const childRow = rows.find(row => collectText(row).includes('子任务会话'))
-  assert.match(collectText(childRow), /子会话 · 任务 · 已完成/)
+  assert.equal(findAll(childRow, n => n.type === 'small').length, 0)
+  assert.doesNotMatch(collectText(childRow), /子会话 · 任务 · 已完成/)
+  const childAgentTag = findAll(childRow, n => className(n).includes('kode-subagents-agent'))[0]
+  assert.equal(collectText(childAgentTag).trim(), 'Claude Code')
+  assert.equal(childAgentTag.props.title, undefined)
   childRow.props.onClick()
   h.resetRender(() => expand(h.mainShell.component({})))
   await tick()
@@ -630,8 +646,14 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   assert.equal(catalogAvatar.props.style['--kode-avatar-dot'], '9px')
   assert.equal(findAll(catalogAvatar, n => className(n) === 'kode-agent-avatar-face').length, 1)
   assert.equal(findAll(catalogAvatar, n => className(n) === 'kode-agent-avatar-dot').length, 1)
+  assert.equal(findAll(catalogRow, n => n.type === 'small').length, 0)
+  const catalogAgentTag = findAll(catalogRow, n => className(n).includes('kode-subagents-agent'))[0]
+  assert.equal(collectText(catalogAgentTag).trim(), 'Claude Code')
+  assert.equal(catalogAgentTag.props['data-tone'], 'kind')
+  assert.equal(catalogAgentTag.props.title, undefined)
   const catalogTag = findAll(catalogRow, n => className(n).includes('kode-subagents-model'))[0]
   assert.equal(collectText(catalogTag).trim(), 'opus-4.6')
+  assert.equal(catalogTag.props['data-tone'], 'version')
   assert.equal(catalogTag.props.title, 'claude-opus-4-6')
 
   const dirRow = byTitle('Directory child')
@@ -639,6 +661,9 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   assert.equal(dirAvatar.props['data-avatar-state'], 'awaiting')
   assert.equal(dirAvatar.props['data-avatar-compact'], undefined)
   assert.equal(dirAvatar.props.style.width, 32)
+  const dirAgentTag = findAll(dirRow, n => className(n).includes('kode-subagents-agent'))[0]
+  assert.equal(collectText(dirAgentTag).trim(), 'Team Buddy')
+  assert.equal(dirAgentTag.props.title, undefined)
   const dirTag = findAll(dirRow, n => className(n).includes('kode-subagents-model'))[0]
   assert.equal(collectText(dirTag).trim(), 'sonnet-4.6')
   assert.equal(dirTag.props.title, 'claude-sonnet-4-6-20260514')
@@ -650,6 +675,9 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   assert.equal(failedAvatar.props.style.width, 32)
   assert.equal(failedAvatar.props['data-avatar-artwork'], 'monogram')
   assert.equal(collectText(failedAvatar).trim(), 'OP')
+  const failedAgentTag = findAll(failedRow, n => className(n).includes('kode-subagents-agent'))[0]
+  assert.equal(collectText(failedAgentTag).trim(), 'ops-bot')
+  assert.equal(failedAgentTag.props.title, undefined)
   const failedTag = findAll(failedRow, n => className(n).includes('kode-subagents-model'))[0]
   assert.equal(collectText(failedTag).trim(), 'gemini-2.5-pro')
   assert.equal(failedTag.props.title, 'gemini-2.5-pro-preview-06-05')
@@ -660,15 +688,20 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   assert.equal(doneAvatar.props['data-avatar-compact'], undefined)
   assert.equal(doneAvatar.props.style.width, 32)
   assert.equal(doneAvatar.props.style['--kode-avatar-dot'], '9px')
+  const doneAgentTag = findAll(doneRow, n => className(n).includes('kode-subagents-agent'))[0]
+  assert.equal(collectText(doneAgentTag).trim(), 'Codex')
+  assert.equal(doneAgentTag.props.title, undefined)
   const doneTag = findAll(doneRow, n => className(n).includes('kode-subagents-model'))[0]
   assert.equal(collectText(doneTag).trim(), 'deepseek-r1')
   assert.equal(doneTag.props.title, 'deepseek-reasoner')
 
-  // Styles keep the 32px icon slot unclipped and aligned across avatar and fallback rows.
+  // Styles keep the 32px icon slot unclipped and allow agent/model tags to wrap cleanly.
   assert.match(source, /\.kode-subagents-row\{[^}]*gap:12px;[^}]*padding:8px 10px/)
   assert.match(source, /\.kode-subagents-icon\{[^}]*width:32px;height:32px;/)
   assert.match(source, /\.kode-subagents-icon\[data-avatar\]\{[^}]*overflow:visible/)
   assert.match(source, /\.kode-subagents-icon \.kode-agent-avatar-monogram\{font-size:11px\}/)
+  assert.match(source, /\.kode-subagents-meta\{[^}]*flex-wrap:wrap;gap:4px 6px;min-width:0/)
+  assert.match(source, /\.kode-subagents-agent,\.kode-subagents-model\{[^}]*max-width:min\(16em,100%\)/)
 })
 
 test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no agent info is available, or AgentAvatar when agent info exists', async () => {
@@ -695,6 +728,7 @@ test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no a
   const fallbackIcons = findAll(unknownRow, n => n.type === 'IconUsersOutlineRegular')
   assert.ok(fallbackIcons.length > 0, 'unknown CLI subagent falls back to IconUsersOutlineRegular')
   assert.equal(fallbackIcons[0].props.size, 16)
+  assert.equal(findAll(unknownRow, n => className(n).includes('kode-subagents-agent')).length, 0, 'no synthetic Agent tag when agent info is absent')
   assert.equal(collectText(findAll(unknownRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'sonnet-4.6')
 
   const codexRow = rows.find(r => collectText(r).includes('Codex Helper'))
@@ -705,5 +739,59 @@ test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no a
   assert.equal(codexAvatar.props.style.width, 32)
   assert.equal(codexAvatar.props.style.height, 32)
   assert.equal(codexAvatar.props.style['--kode-avatar-dot'], '9px')
+  assert.equal(collectText(findAll(codexRow, n => className(n).includes('kode-subagents-agent'))[0]).trim(), 'Codex')
   assert.equal(collectText(findAll(codexRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'gpt-5.4')
+})
+
+test('SubagentsPill metadata renders full Agent and model tags without status copy or Agent/模型 titles', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness({
+    links: [
+      { child: 's-both-agy', parent: 'session-main', kind: 'subtask', title: 'Neon Task', status: 'busy', started_at: Date.now() - 15000, agent: 'Antigravity', agent_type: 'antigravity', model: 'gemini-4-neon' },
+      { child: 's-both-tcodex', parent: 'session-main', kind: 'helper', title: 'TCodex Task', status: 'idle', started_at: 1000, last_active_at: 6000, agent: 'TCodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
+      { child: 's-agent-only', parent: 'session-main', kind: 'helper', title: 'Agent Only', status: 'idle', started_at: 1000, last_active_at: 4000, agent: 'antigravity' },
+      { child: 's-model-only', parent: 'session-main', kind: 'watch', title: 'Model Only', status: 'idle', started_at: 1000, last_active_at: 3000, model: 'gemini-4-neon' },
+      { child: 's-neither', parent: 'session-main', kind: 'helper', title: 'Plain Session', status: 'idle', started_at: 1000, last_active_at: 2000 },
+    ],
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0].props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  assert.equal(rows.length, 5)
+  assert.equal(findAll(tree, node => node.type === 'small').length, 0)
+
+  const byTitle = title => rows.find(row => collectText(row).includes(title))
+  const tagTexts = row => findAll(row, n => className(n).includes('kode-settings-tag')).map(n => collectText(n).trim())
+
+  const agyRow = byTitle('Neon Task')
+  assert.deepEqual(tagTexts(agyRow), ['Antigravity', 'gemini-4-neon'])
+
+  const tcodexRow = byTitle('TCodex Task')
+  assert.deepEqual(tagTexts(tcodexRow), ['TCodex', 'deepseek-v4.1-flash'])
+
+  const agentOnlyRow = byTitle('Agent Only')
+  assert.deepEqual(tagTexts(agentOnlyRow), ['Antigravity'])
+
+  const modelOnlyRow = byTitle('Model Only')
+  assert.deepEqual(tagTexts(modelOnlyRow), ['gemini-4-neon'])
+
+  const neitherRow = byTitle('Plain Session')
+  assert.deepEqual(tagTexts(neitherRow), [])
+  assert.equal(findAll(neitherRow, n => className(n) === 'kode-subagents-meta').length, 0)
+
+  for (const row of rows) {
+    assert.doesNotMatch(collectText(row), /子会话|运行中|已完成|等待中|失败|Agent:|模型:/)
+    for (const tag of findAll(row, n => className(n).includes('kode-settings-tag'))) {
+      assert.doesNotMatch(collectText(tag), /Agent:|模型:/i)
+      if (tag.props.title != null) {
+        assert.doesNotMatch(String(tag.props.title), /Agent|模型/i)
+      }
+    }
+  }
 })
