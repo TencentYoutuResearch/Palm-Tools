@@ -3,6 +3,8 @@ import { app, Menu, nativeImage, Notification, screen, shell } from 'electron'
 import { loadBotAttachments } from './bot-attachments.mjs'
 import { islandLayout } from './island-layout.mjs'
 
+const MIN_ISLAND_WIDTH = 96
+
 /** Native-only DSH integration. Each notice and panel is owned by the exact
  * extension WebContents which created it; browsing pages cannot call it. */
 export class Desktop {
@@ -32,7 +34,7 @@ export class Desktop {
         const cutout = Number.isFinite(row.left) && Number.isFinite(row.right) && row.right > row.left ? row : this.cutouts.get(row.id)
         return cutout ? [[row.id, cutout]] : []
       }))
-    } catch { /* A platform without the helper uses conservative geometry. */ }
+    } catch { /* Keep previously measured cutouts, if any. */ }
   }
   dictate(owner) {
     if (process.platform !== 'darwin' || !owner.visible || !this.window.isFocused() || !owner.view.webContents.isFocused())
@@ -120,7 +122,7 @@ export class Desktop {
     return {
       action: 'allow',
       overrideBrowserWindowOptions: {
-        type: 'panel', enableLargerThanScreen: true, width: 250, height: 28, show: false, frame: false,
+        type: 'panel', enableLargerThanScreen: true, width: MIN_ISLAND_WIDTH, height: 28, show: false, frame: false,
         transparent: true, roundedCorners: false, resizable: false, minimizable: false, maximizable: false,
         fullscreenable: false, skipTaskbar: true, hasShadow: false,
         webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, preload: undefined },
@@ -130,7 +132,7 @@ export class Desktop {
   childCreated(owner, child, details) {
     if (details.frameName !== 'kode-token-island') { child.close(); return }
     this.islands.get(owner)?.child.close()
-    const record = { child, width: 250, height: 28, wing: 116, hudHeight: 0 }
+    const record = { child, width: MIN_ISLAND_WIDTH, height: 28, wing: 116, hudHeight: 0 }
     this.islands.set(owner, record)
     child.setAlwaysOnTop(true, 'pop-up-menu')
     child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
@@ -147,7 +149,7 @@ export class Desktop {
   resizeIsland(owner, size) {
     const island = this.islands.get(owner)
     if (!island || !Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return
-    island.width = Math.max(250, Math.min(760, Math.round(size.width)))
+    island.width = Math.max(MIN_ISLAND_WIDTH, Math.min(760, Math.round(size.width)))
     island.height = Math.max(28, Math.min(900, Math.round(size.height)))
     if (Number.isFinite(size.wing)) island.wing = Math.max(116, Math.min(280, Math.round(size.wing)))
     island.hudHeight = Number.isFinite(size.hudHeight) ? Math.max(0, Math.min(900, Math.ceil(size.hudHeight))) : 0

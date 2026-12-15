@@ -57,6 +57,9 @@ try {
   await cp(join(root, 'kode-extension'), output, { recursive: true })
   await cp(join(root, 'src/desktop-host.mjs'), join(output, 'bin/desktop-host.mjs'))
   await mkdir(join(output, 'vendor'), { recursive: true })
+  // Profile preflight must work even when the plugin dependency tree is broken.
+  await cp(join(root, 'node_modules/js-yaml/dist/js-yaml.mjs'), join(output, 'vendor/js-yaml.mjs'))
+  await cp(join(root, 'node_modules/js-yaml/LICENSE'), join(output, 'vendor/js-yaml.LICENSE'))
   // The staging temp directory can be on a different volume than the repo
   // (GitHub Windows runners use C: for temp and D: for the workspace).
   await cp(join(staging, filename), join(output, 'vendor/kode-dsh.tgz'))

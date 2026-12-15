@@ -2,6 +2,14 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { findDevelopmentRuntime } from './desktop-runtime.js'
+
+const MIN_ISLAND_WIDTH = 96
+
+function readScreenLayout() {
+  if (process.platform !== 'darwin') return []
+  return JSON.parse(execFileSync(fileURLToPath(new URL('../assets/desktop/screen-layout', import.meta.url)), [], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }))
+}
+
 // Full-screen Spaces may temporarily report empty auxiliary menu regions.
 // Keep the last measured cutout until the physical display disappears.
 export function screenCutouts(rows, previous = new Map()) {
@@ -11,7 +19,7 @@ export function screenCutouts(rows, previous = new Map()) {
     return cutout ? [[row.id, cutout]] : []
   }))
 }
-export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notification, shell, Menu }) {
+export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notification, shell, Menu }, readLayout = readScreenLayout) {
   const executable = process.platform === 'darwin' ? findDevelopmentRuntime(process.execPath) : null
   if (executable) {
     void app.whenReady().then(() => {
@@ -23,11 +31,9 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
   const islands = new Map(), notices = new Map(), layouts = new WeakMap(), layoutInjections = new WeakMap(), requestedSizes = new WeakMap(), positioning = new WeakSet(), noticeOwners = new WeakSet()
   let cutouts = new Map()
   const readGeometry = () => {
-    if (process.platform !== 'darwin') return
     try {
-      const rows = JSON.parse(execFileSync(fileURLToPath(new URL('../assets/desktop/screen-layout', import.meta.url)), [], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }))
-      cutouts = screenCutouts(rows, cutouts)
-    } catch { /* Older packages retain a conservative camera clearance. */ }
+      cutouts = screenCutouts(readLayout(), cutouts)
+    } catch { /* Keep previously measured cutouts, if any. */ }
   }
   const owner = event => {
     const window = BrowserWindow.fromWebContents(event.sender)
@@ -67,19 +73,18 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     try {
       // AppKit may move/resize a panel during a Space or application switch.
       // Only renderer IPC may change expansion state; native bounds are output.
-      const size = requestedSizes.get(child) ?? { width: 250, height: 28, wing: 116, hudHeight: 0 }
+      const size = requestedSizes.get(child) ?? { width: MIN_ISLAND_WIDTH, height: 28, wing: 116, hudHeight: 0 }
       const display = screen.getDisplayMatching(parent.getBounds())
       const menuInset = display.workArea.y - display.bounds.y
       const cutout = cutouts.get(display.id)
-      const camera = Boolean(cutout || (display.internal && menuInset >= 30))
-      const menuHeight = cutout?.height ?? (camera ? menuInset : 28)
-      const gap = cutout ? cutout.right - cutout.left : 185
+      const camera = Boolean(cutout)
+      const menuHeight = cutout?.height ?? 28
+      const gap = cutout ? cutout.right - cutout.left : 0
       const collapsed = size.height <= 40
       const wing = collapsed && camera ? Math.max(116, size.wing ?? Math.ceil((size.width - gap) / 2)) : 116
-      const leftWing = wing, rightWing = wing
       const center = display.bounds.x + (cutout ? (cutout.left + cutout.right) / 2 : display.bounds.width / 2)
-      const width = collapsed ? (camera ? leftWing + gap + rightWing : Math.max(250, size.width)) : size.width
-      const desiredX = collapsed && camera ? center - gap / 2 - leftWing : center - width / 2
+      const width = collapsed && camera ? wing * 2 + gap : size.width
+      const desiredX = center - width / 2
       const x = Math.round(Math.max(display.bounds.x, Math.min(desiredX, display.bounds.x + display.bounds.width - width)))
       const collapsedHeight = camera ? menuHeight : Math.max(22, Math.min(menuHeight, menuInset || menuHeight))
       const hudHeight = size.hudHeight > menuHeight ? size.hudHeight : 0
@@ -153,13 +158,13 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     if (!child || !Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return
     const wing = Number.isFinite(size?.wing) ? Math.max(116, Math.min(280, Math.round(size.wing))) : undefined
     const hudHeight = Number.isFinite(size.hudHeight) ? Math.max(0, Math.min(900, Math.ceil(size.hudHeight))) : 0
-    requestedSizes.set(child, { width: Math.max(250, Math.min(760, Math.round(size.width))), height: Math.max(28, Math.min(900, Math.round(size.height))), wing, hudHeight })
+    requestedSizes.set(child, { width: Math.max(MIN_ISLAND_WIDTH, Math.min(760, Math.round(size.width))), height: Math.max(28, Math.min(900, Math.round(size.height))), wing, hudHeight })
     refresh()
   })
   return {
     windowOpen(parent, { url, frameName }) {
       if (process.platform !== 'darwin' || frameName !== 'kode-token-island' || url !== 'about:blank' || !parent.webContents.getURL().startsWith('dsh-app://app/')) return null
-      return { action: 'allow', overrideBrowserWindowOptions: { type: 'panel', enableLargerThanScreen: true, width: 250, height: 28, show: false, frame: false, roundedCorners: false, transparent: true, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, hasShadow: false, webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } } }
+      return { action: 'allow', overrideBrowserWindowOptions: { type: 'panel', enableLargerThanScreen: true, width: MIN_ISLAND_WIDTH, height: 28, show: false, frame: false, roundedCorners: false, transparent: true, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, hasShadow: false, webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } } }
     },
     childCreated(parent, child, details) {
       if (details.frameName !== 'kode-token-island') return

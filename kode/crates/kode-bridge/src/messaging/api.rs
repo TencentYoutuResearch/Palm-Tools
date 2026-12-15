@@ -140,7 +140,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/agent-authority", get(agent_authority).post(set_agent_authority))
         .route("/api/v1/messaging/workbench/agent-bindings", get(agent_bindings).post(save_agent_bindings).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/api/v1/messaging/workbench/agents", get(agent_catalog).post(change_agent))
-        .route("/api/v1/messaging/workbench/bots", get(bot_roster).post(change_bots))
+        .route(kode_relay_protocol::BOT_ROSTER_PATH, get(bot_roster).post(change_bots))
         .route("/api/v1/messaging/workbench/sessions", get(workbench_sessions))
         .route("/api/v1/messaging/workbench/workspaces", get(workspaces).post(change_workspace))
         .route("/api/v1/messaging/workbench/workspaces/hosts", get(workspace_hosts))
@@ -406,7 +406,12 @@ async fn agent_catalog(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json
 }
 async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
-    let (revision, roster) = super::bots::roster(&hub)?;
+    tokio::task::spawn_blocking(move || desktop_bot_roster(&hub))
+        .await.map_err(|e| Error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+fn desktop_bot_roster(hub: &Hub) -> Result<Json<serde_json::Value>> {
+    let (revision, roster) = super::bots::roster(hub)?;
     // Front ends that run a bot outside the GUI runtime (dsh) send this text
     // themselves; one formatter keeps every runtime's persona identical.
     let personas: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.persona_prompt()))).collect();
@@ -423,9 +428,28 @@ async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<se
     let root = roster.root();
     let workspaces: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.workspace(&root)))).collect();
     let homes: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.home(&root)))).collect();
-    let bots = bots_with_unread(&hub, &roster)?;
+    let mut bots = bots_with_unread(hub, &roster)?;
+    let avatars = super::session_visibility::AvatarImages::configured();
+    for (row, bot) in bots.iter_mut().zip(&roster.bots) {
+        row["avatar_image"] = json!(bot.avatar.as_deref().and_then(|a| avatars.resolve(a).1));
+    }
     Ok(Json(json!({"revision":revision,"bots":bots,"persona_prompts":personas,"effective_prompts":effective_prompts,"orchestration_prompt":super::bot_prompt::orchestration_prompt(),"prompt_documents":prompt_documents,"main_aliases":main_aliases,"adopted_aliases":adopted_aliases,"workspaces":workspaces,"homes":homes,"adopted":roster.adopted,"quiet_hours":roster.quiet_hours,"root":root,"default_root":super::bots::default_root()})))
 }
+/// Only display fields cross the mobile setup channel, not desktop prompts,
+/// workspace paths, policies or inline image bytes.
+pub(crate) fn mobile_bot_roster(hub: &Hub) -> anyhow::Result<serde_json::Value> {
+    let (revision, roster) = super::bots::roster(hub)?;
+    let avatars = super::session_visibility::AvatarImages::configured();
+    let bots: Vec<_> = roster.bots.iter().map(|bot| {
+        let (avatar, image) = bot.avatar.as_deref().map(|a| avatars.resolve(a)).unwrap_or_default();
+        json!({
+            "id": bot.id, "name": bot.name, "tagline": bot.tagline, "banner": bot.banner,
+            "backend_key": bot.backend_key, "avatar": avatar, "avatar_image": image,
+        })
+    }).collect();
+    Ok(json!({"revision":revision,"bots":bots}))
+}
+
 fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde_json::Value>> {
     let unread = super::ext::attention::unread(hub)?;
     Ok(roster.bots.iter().map(|bot| {
@@ -940,7 +964,7 @@ async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut inp
         let archived = workspace_document["value"]["global"]["archivedSessionIds"]
             .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
         ctx.runtimes.retire_archived(&ctx, &archived)?;
-        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&mut input); }
+        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&ctx, &mut input); }
         let runtime=input.runtime.clone();
         let result=ctx.runtimes.publish(&ctx,input)?;
         if runtime=="gui" && result["sessions"].as_array().is_some_and(|rows| !rows.is_empty()) {

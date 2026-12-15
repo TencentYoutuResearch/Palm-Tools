@@ -16,6 +16,7 @@ export const AGENT_TYPES = Object.freeze({
 })
 export const HOST_ONLY_ENV = new Set(['KODE_BRIDGE_TOKEN', 'KODE_MESSAGING_ADMIN_TOKEN_FILE', 'KODE_MESSAGING_TOKEN_FILE', 'KODE_SESSION_ID', 'KODE_HOOK_SOCK'])
 export const profileRoute = id => `kode-agent-${id}`
+export const DEFAULT_ACP_STARTUP_TIMEOUT_MS = 60_000
 const text = (value, label, max = 4096) => {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`invalid ${label}`)
   return value
@@ -31,6 +32,11 @@ export function normalizeProfile(input) {
   }
   if (input.type !== 'dsh') {
     profile.executable = text(input.executable ?? AGENT_TYPES[input.type].executable, 'executable')
+    if (input.startupTimeoutMs !== undefined) {
+      const timeout = input.startupTimeoutMs
+      if (!Number.isInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) throw new Error('invalid startupTimeoutMs')
+      profile.startupTimeoutMs = timeout
+    }
     profile.args = input.args ?? []
     if (!Array.isArray(profile.args) || profile.args.some(v => typeof v !== 'string' || v.includes('\0'))) throw new Error('arguments must be an array of strings')
     const env = input.env ?? {}

@@ -103,8 +103,9 @@ export async function mountNativeCommands(agent, service, profile) {
           return { kind: 'success', text: `当前会话的后续请求使用 ${model}。` }
         }
         if (descriptor.name === 'mode') {
-          if (!input) return { kind: 'success', text: capabilities.modes.length ? capabilities.modes.map(mode => `${mode.id} — ${mode.name}`).join('\n') : '此 Agent 未公布独立运行模式，请使用会话的权限设置。' }
-          if (!capabilities.modes.some(mode => mode.id === input)) throw new Error('请选择此 Agent 公布的模式。')
+          const modes = service.adapter.live?.get(agent.id)?.state?.modes?.availableModes ?? capabilities.modes
+          if (!input) return { kind: 'success', text: modes.length ? modes.map(mode => `${mode.id} — ${mode.name}`).join('\n') : '此 Agent 未公布独立运行模式，请使用会话的权限设置。' }
+          if (!modes.some(mode => mode.id === input)) throw new Error('请选择此 Agent 公布的模式。')
           const policy = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session }) ?? { mode: 'read-only' }
           if (!modeAllowed(input, policy.mode)) throw new Error('该模式超出当前会话权限，请先在权限菜单调整访问范围。')
           appendPluginRecord(agent.session, 'plugin:kode/native-mode', { mode: input, policy: policy.mode })
@@ -136,8 +137,9 @@ export async function mountNativeCommands(agent, service, profile) {
     }
     owner.update = update
     update([])
-    // Share the model catalog the session already probed: the hint is part of
-    // the catalog identity, and the directory only shapes skill scanning.
+    // Cursor's sessionless model picker cannot advertise commands or modes.
+    // The real session publishes both at open, without a second CLI process.
+    if (profile.type === 'cursor') { owner.ready.resolve(); return }
     try { capabilities = await service.adapter.capabilities(profileRoute(profile.id), profile, agent.session.header.cwd, selectedModel(agent)?.model); update(capabilities.commands) }
     catch (error) { ctx.logger.warn('Native command discovery failed: %s', error.message) }
     finally { owner.ready.resolve() }

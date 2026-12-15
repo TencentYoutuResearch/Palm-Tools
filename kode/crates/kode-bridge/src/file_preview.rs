@@ -1,4 +1,7 @@
-//! Read bounded previews for local sessions, with Owner access for partners.
+//! Read bounded previews on the session's execution host.
+mod artifacts;
+pub(crate) mod remote;
+pub(crate) use artifacts::sensitive;
 use base64::Engine;
 use serde_json::{json, Value};
 use std::{
@@ -12,6 +15,7 @@ pub(crate) struct SessionRoots {
     cwd: PathBuf,
     allowed: Vec<PathBuf>,
     unrestricted: bool,
+    artifacts: artifacts::ArtifactRoots,
 }
 
 impl SessionRoots {
@@ -20,6 +24,7 @@ impl SessionRoots {
             cwd,
             allowed: Vec::new(),
             unrestricted: false,
+            artifacts: artifacts::ArtifactRoots::new(),
         };
         roots.add(&roots.cwd.clone());
         roots.add(&super::attachments::root());
@@ -39,6 +44,13 @@ impl SessionRoots {
     }
 
     pub(crate) fn resolve(&self, raw: &str) -> Result<PathBuf, (u16, &'static str)> {
+        if raw.chars().any(char::is_control)
+            || raw.starts_with("//") || raw.starts_with("\\\\")
+            || raw.split(['/', '\\']).any(|part| part == "..")
+            || sensitive(Path::new(raw))
+        {
+            return Err((403, "file path is not allowed"));
+        }
         let absolute =
             if let Some(relative) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
                 Some(
@@ -60,7 +72,12 @@ impl SessionRoots {
         );
         for input in candidates {
             match input.canonicalize() {
-                Ok(path) if self.unrestricted || self.allowed.iter().any(|root| path.starts_with(root)) => {
+                Ok(path) if sensitive(&path) || sensitive(&input) => {
+                    return Err((403, "file path is not allowed"));
+                }
+                Ok(path) if self.unrestricted
+                    || self.allowed.iter().any(|root| path.starts_with(root))
+                    || (absolute.is_some() && self.artifacts.permits(&input, &path)) => {
                     if fs::metadata(&path).is_ok_and(|info| info.is_file() || info.is_dir()) {
                         return Ok(path);
                     }
@@ -75,7 +92,7 @@ impl SessionRoots {
     }
 }
 
-fn open_preview_file(path: &Path) -> Result<fs::File, (u16, &'static str)> {
+pub(crate) fn open_preview_file(path: &Path) -> Result<fs::File, (u16, &'static str)> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -218,10 +235,8 @@ pub(crate) async fn read(ctx: &super::Ctx, payload: Value, owner: bool) -> (u16,
     let Some(id) = payload["local_session_id"].as_u64() else {
         return (400, json!({"detail":"missing session"}));
     };
-    if payload["node_id"].as_str().is_some_and(|node| {
-        node != "local" && ctx.node_hub.lock().upgrade().is_none_or(|hub| node != hub.node_id())
-    }) {
-        return (404, json!({"detail":"session unavailable on this node"}));
+    if payload["node_id"].as_str().is_some_and(|node| remote::is_remote(ctx, node)) {
+        return (409, json!({"detail":"remote file request reached a local reader"}));
     }
     let Some(roots) = load_roots(ctx, id, owner).await else {
         return (404, json!({"detail":"session unavailable"}));
@@ -250,9 +265,7 @@ fn session_cwd(ctx: &super::Ctx, id: u64) -> Option<PathBuf> {
         .map(|session| session.cwd.clone())
         .or_else(|| {
             let row = ctx.runtimes.snapshot(id)?;
-            if row["node_id"].as_str().is_some_and(|node| {
-                node != "local" && ctx.node_hub.lock().upgrade().is_none_or(|hub| node != hub.node_id())
-            }) {
+            if row["node_id"].as_str().is_some_and(|node| remote::is_remote(ctx, node)) {
                 return None;
             }
             row["cwd"].as_str().map(PathBuf::from)
@@ -294,9 +307,13 @@ fn extend_session_roots(
         .unwrap_or_default();
     let links = tree["value"]["links"].as_object();
     if links.is_none_or(|links| links.is_empty()) && roster.bots.is_empty() {
+        if owner {
+            add_registered_roots(roots, hub, roster.root());
+        }
         return;
     }
     let mut snapshots = ctx.runtimes.identity_snapshots();
+    snapshots.retain(|row| !row["dto"]["node_id"].as_str().is_some_and(|node| remote::is_remote(ctx, node)));
     snapshots.extend(ctx.sessions.lock().iter().map(|(id, session)| json!({
         "local_id": id,
         "dto": {"cwd": session.cwd, "session_uuid": session.session_id, "backend_key": session.backend_key}
@@ -407,28 +424,8 @@ fn extend_session_roots(
             roots.add(Path::new(path));
         }
     }
-    if bot.is_some() {
-        let catalog = hub.store.document("workspaces").unwrap_or_default();
-        let value = &catalog["value"];
-        let managed = crate::messaging::worktrees::preview_worktree_roots(hub).into_iter()
-            .chain([roster.root(), bots::default_root()])
-            .map(|root| root.canonicalize().unwrap_or(root))
-            .collect::<Vec<_>>();
-        let home = dirs::home_dir().and_then(|home| home.canonicalize().ok());
-        for key in value["global"]["workspaceIds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if let Some(path) = value["tables"]["workspaces"][key]["path"].as_str()
-                .and_then(|path| Path::new(path).canonicalize().ok())
-                .filter(|path| roots.unrestricted || (path.parent().is_some() && home.as_ref() != Some(path)
-                    && !managed.iter().any(|root| path.starts_with(root))))
-            {
-                roots.add(&path);
-            }
-        }
+    if owner || bot.is_some() {
+        add_registered_roots(roots, hub, roster.root());
     }
     if roots.unrestricted {
         if let Some(home) = dirs::home_dir() {
@@ -443,7 +440,37 @@ fn extend_session_roots(
             }
         }
     }
+}
 
+fn add_registered_roots(roots: &mut SessionRoots, hub: &crate::messaging::Hub, bot_root: PathBuf) {
+    let catalog = hub.store.document("workspaces").unwrap_or_default();
+    let value = &catalog["value"];
+    let worktrees = crate::messaging::worktrees::preview_worktree_roots(hub);
+    roots.artifacts.set_worktree(&worktrees[0]);
+    let managed = worktrees.into_iter()
+        .chain([bot_root, crate::messaging::bots::default_root()])
+        .map(|root| root.canonicalize().unwrap_or(root))
+        .collect::<Vec<_>>();
+    for key in value["global"]["workspaceIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let row = &value["tables"]["workspaces"][key];
+        if row["node_id"].as_str().is_some_and(|node| node != "local" && node != hub.node_id()) {
+            continue;
+        }
+        if let Some(path) = row["path"].as_str()
+            .map(Path::new)
+            .filter(|path| path.is_absolute() && !sensitive(path))
+            .and_then(|path| path.canonicalize().ok())
+            .filter(|path| roots.unrestricted || (!roots.artifacts.is_broad_root(path)
+                && !managed.iter().any(|root| path.starts_with(root))))
+        {
+            roots.add(&path);
+        }
+    }
 }
 
 use axum::{
@@ -504,7 +531,7 @@ async fn inspect_path(roots: SessionRoots, raw: String, list: bool) -> (u16, Val
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if !kind.is_dir() && !kind.is_file() {
+            if sensitive(&entry.path()) || (!kind.is_dir() && !kind.is_file()) {
                 continue;
             }
             if let Ok(metadata) = entry.metadata() {
@@ -714,7 +741,8 @@ mod tests {
             (&linked, "priority.md"),
             (&linked, "clip.mp4"),
             (&default, "default.md"),
-            (&registered, "registered.md"),
+            // Not a temporary artifact extension: only the catalog grants this file.
+            (&registered, "registered.rs"),
             (&outside, "external.js"),
             (&outside, "external.png"),
             (&default, "precedence.md"),
@@ -787,7 +815,7 @@ mod tests {
         for path in [
             linked.join("bot.md"),
             default.join("default.md"),
-            registered.join("registered.md"),
+            registered.join("registered.rs"),
             child.join("child.md"),
         ] {
             assert_eq!(preview(0, path).await.0, 200);
@@ -797,7 +825,10 @@ mod tests {
             preview(0, PathBuf::from("priority.md")).await.1["data"],
             "cGFyZW50"
         );
-        assert_eq!(preview(2, registered.join("registered.md")).await.0, 403);
+        assert_eq!(preview(2, registered.join("registered.rs")).await.0, 200);
+        assert_eq!(read(&ctx, json!({
+            "local_session_id": id(2), "path": registered.join("registered.rs")
+        }), false).await.0, 403);
         assert_eq!(preview(0, outside.join("external.js")).await.0, 200);
         assert_eq!(preview(1, outside.join("external.png")).await.0, 200);
         assert_eq!(preview(0, PathBuf::from("remote.md")).await.0, 404);
@@ -811,9 +842,9 @@ mod tests {
                 "archive_id": uuid::Uuid::new_v4().to_string()
             }), true).await.0, 200, "{operation}");
         }
-        assert_eq!(read(&ctx, json!({
+        assert_eq!(remote::file(&ctx, json!({
             "local_session_id": id(0), "node_id": "remote", "path": outside.join("external.js")
-        }), true).await.0, 404);
+        })).await.0, 404);
         assert_eq!(read(&ctx, json!({
             "local_session_id": id(0), "path": outside.join("external.js")
         }), false).await.0, 403);

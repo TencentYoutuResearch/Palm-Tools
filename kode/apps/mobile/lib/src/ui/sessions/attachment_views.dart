@@ -8,13 +8,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../protocol/attachments.dart';
 import '../../storage/attachment_previews.dart';
+import 'markdown_image.dart';
 import 'message_link.dart';
 
 IconData attachmentIcon(AttachmentKind kind) => switch (kind) {
@@ -287,50 +289,84 @@ void _showRemoteOnly(BuildContext context, AttachmentReference ref) {
   );
 }
 
-const _textExtensions = {
-  'TXT',
-  'LOG',
-  'RS',
-  'DART',
-  'TS',
-  'TSX',
-  'JS',
-  'JSX',
-  'MJS',
-  'CJS',
-  'PY',
-  'RB',
-  'GO',
-  'JAVA',
-  'KT',
-  'SWIFT',
-  'C',
-  'H',
-  'CPP',
-  'HPP',
-  'CS',
-  'SH',
-  'BASH',
-  'ZSH',
-  'PS1',
-  'SQL',
-  'CSS',
-  'SCSS',
-  'XML',
-  'JSON',
-  'JSONL',
-  'YAML',
-  'YML',
-  'TOML',
-  'INI',
-  'CFG',
-  'CONF',
-  'CSV',
-  'TSV',
-  'PROPERTIES',
-  'SVELTE',
-  'VUE',
-};
+typedef LocalFileHandler =
+    Future<void> Function(BuildContext context, String path, String name);
+
+typedef HtmlPreviewSurfaceBuilder =
+    Widget Function(
+      BuildContext context, {
+      required String content,
+      required bool allowScripts,
+    });
+
+final _htmlScriptPattern = RegExp(
+  r'<script\b|javascript:|\son[a-z]+\s*=',
+  caseSensitive: false,
+);
+
+/// Whether [content] appears to rely on scripts or inline DOM event handlers.
+bool htmlContainsScript(String content) => _htmlScriptPattern.hasMatch(content);
+
+/// Builds the sandboxed wrapper HTML document used to preview an HTML artifact.
+///
+/// - When [allowScripts] is `false` (default safe static mode), scripts and
+///   network requests are completely disabled inside `<iframe sandbox="">`.
+/// - When [allowScripts] is `true` (user-approved interactive sandbox), scripts
+///   run inside an opaque-origin iframe (`allow-scripts allow-forms
+///   allow-modals`, without `allow-same-origin` or `allow-top-navigation`) and
+///   CSP still blocks outbound network connections (`connect-src 'none'`).
+String buildSandboxedHtmlDocument(
+  String content, {
+  required bool allowScripts,
+}) {
+  final escaped = const HtmlEscape().convert(content);
+  final csp = allowScripts
+      ? "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src about: blob: data:"
+      : "default-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; frame-src about:";
+  final sandbox = allowScripts ? 'allow-scripts allow-forms allow-modals' : '';
+  return '''<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="$csp">
+<iframe sandbox="$sandbox" style="position:fixed;inset:0;width:100%;height:100%;border:0" srcdoc="$escaped"></iframe>''';
+}
+
+Future<void> shareLocalFile(
+  BuildContext context,
+  String path, {
+  String? subject,
+}) async {
+  final box = context.findRenderObject() as RenderBox?;
+  await SharePlus.instance.share(
+    ShareParams(
+      files: [XFile(path)],
+      subject: subject,
+      sharePositionOrigin: box == null
+          ? null
+          : box.localToGlobal(Offset.zero) & box.size,
+    ),
+  );
+}
+
+/// Attempts to open [path] with a system handler; when the mobile sandbox
+/// refuses raw `file://` launches, falls back to the native OS share / open-in
+/// sheet so the user can pick an external viewer or browser.
+Future<void> openLocalFileExternally(
+  BuildContext context,
+  String path,
+  String name,
+) async {
+  try {
+    final launched = await launchUrl(
+      Uri.file(path),
+      mode: LaunchMode.externalApplication,
+    );
+    if (launched) return;
+  } catch (_) {
+    // Mobile platforms commonly reject raw file:// intents and expect the OS
+    // share / open-in sheet backed by FileProvider / UIDocumentInteraction.
+  }
+  if (!context.mounted) return;
+  await shareLocalFile(context, path, subject: name);
+}
 
 /// Opens the local copy using the viewer for its file type.
 Future<void> openLocalAttachment(
@@ -340,34 +376,65 @@ Future<void> openLocalAttachment(
   required int size,
   bool documentPreview = false,
   PreviewLines? lines,
+  int? sessionId,
+  String? remoteBaseDirectory,
+  LocalFileHandler? onOpenExternal,
+  LocalFileHandler? onShareFile,
+  HtmlPreviewSurfaceBuilder? htmlSurfaceBuilder,
 }) async {
   final kind = attachmentKindOf(name);
   if (kind == AttachmentKind.image) {
     await openImageViewer(context, path: path, name: name);
     return;
   }
-  final ext = _extension(name);
-  final html = ext == 'HTML' || ext == 'HTM';
-  final markdown = ext == 'MD' || ext == 'MARKDOWN';
+  final html = isHtmlFileName(name);
+  final markdown = isMarkdownFileName(name);
   final video = kind == AttachmentKind.video;
+  if (html && lines == null) {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HtmlArtifactScreen(
+          path: path,
+          name: name,
+          size: size,
+          onOpenExternal: onOpenExternal,
+          onShareFile: onShareFile,
+          surfaceBuilder: htmlSurfaceBuilder,
+        ),
+      ),
+    );
+    return;
+  }
   if (video ||
       html ||
       markdown ||
       documentPreview ||
-      _textExtensions.contains(ext) ||
-      name == 'Makefile' ||
-      name == 'Dockerfile') {
+      isPreviewableDocumentName(name)) {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
-          appBar: AppBar(title: Text(name)),
+          appBar: AppBar(
+            title: Text(name, overflow: TextOverflow.ellipsis),
+            actions: [
+              Builder(
+                builder: (buttonContext) => IconButton(
+                  tooltip: 'Share or save',
+                  icon: Icon(Icons.adaptive.share),
+                  onPressed: () => onShareFile != null
+                      ? onShareFile(buttonContext, path, name)
+                      : shareLocalFile(buttonContext, path, subject: name),
+                ),
+              ),
+            ],
+          ),
           body: SafeArea(
             child: _ContentPreview(
               path: path,
               video: video,
-              html: html && lines == null,
               markdown: markdown && lines == null,
               lines: lines,
+              sessionId: sessionId,
+              remoteBaseDirectory: remoteBaseDirectory,
             ),
           ),
         ),
@@ -381,7 +448,7 @@ Future<void> openLocalAttachment(
     isScrollControlled: true,
     builder: (context) => DraggableScrollableSheet(
       expand: false,
-      initialChildSize: name.toLowerCase().endsWith('.zip') ? 0.6 : 0.3,
+      initialChildSize: name.toLowerCase().endsWith('.zip') ? 0.65 : 0.34,
       maxChildSize: 0.9,
       builder: (context, scroll) => SafeArea(
         child: Padding(
@@ -394,6 +461,31 @@ Future<void> openLocalAttachment(
                 detail: formatAttachmentSize(size),
                 kind: kind,
               ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  Builder(
+                    builder: (buttonContext) => FilledButton.icon(
+                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                      label: const Text('Open'),
+                      onPressed: () => onOpenExternal != null
+                          ? onOpenExternal(buttonContext, path, name)
+                          : openLocalFileExternally(buttonContext, path, name),
+                    ),
+                  ),
+                  Builder(
+                    builder: (buttonContext) => OutlinedButton.icon(
+                      icon: Icon(Icons.adaptive.share, size: 18),
+                      label: const Text('Share / Save'),
+                      onPressed: () => onShareFile != null
+                          ? onShareFile(buttonContext, path, name)
+                          : shareLocalFile(buttonContext, path, subject: name),
+                    ),
+                  ),
+                ],
+              ),
               if (name.toLowerCase().endsWith('.zip'))
                 Expanded(
                   child: _ZipListing(path: path, scroll: scroll),
@@ -404,6 +496,497 @@ Future<void> openLocalAttachment(
       ),
     ),
   );
+}
+
+/// Interactive/safe preview screen for local HTML artifacts.
+class HtmlArtifactScreen extends StatefulWidget {
+  final String path;
+  final String name;
+  final int size;
+  final LocalFileHandler? onOpenExternal;
+  final LocalFileHandler? onShareFile;
+  final HtmlPreviewSurfaceBuilder? surfaceBuilder;
+
+  const HtmlArtifactScreen({
+    super.key,
+    required this.path,
+    required this.name,
+    required this.size,
+    this.onOpenExternal,
+    this.onShareFile,
+    this.surfaceBuilder,
+  });
+
+  @override
+  State<HtmlArtifactScreen> createState() => _HtmlArtifactScreenState();
+}
+
+class _HtmlArtifactScreenState extends State<HtmlArtifactScreen> {
+  static const _maxInlinePreviewBytes = 4 * 1024 * 1024;
+
+  late final Future<String> _content = _readHtml();
+  bool _allowScripts = false;
+  bool _showSource = false;
+
+  Future<String> _readHtml() async {
+    final file = File(widget.path);
+    final length = await file.length();
+    if (length > _maxInlinePreviewBytes) {
+      throw const FormatException('Document exceeds the 4 MB preview limit.');
+    }
+    final content = await file.readAsString();
+    if (content.contains(String.fromCharCode(0))) {
+      throw const FormatException('Preview requires a UTF-8 text file.');
+    }
+    return content;
+  }
+
+  Future<void> _openExternal(BuildContext buttonContext) =>
+      widget.onOpenExternal != null
+      ? widget.onOpenExternal!(buttonContext, widget.path, widget.name)
+      : openLocalFileExternally(buttonContext, widget.path, widget.name);
+
+  Future<void> _share(BuildContext buttonContext) => widget.onShareFile != null
+      ? widget.onShareFile!(buttonContext, widget.path, widget.name)
+      : shareLocalFile(buttonContext, widget.path, subject: widget.name);
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.name, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            tooltip: _allowScripts
+                ? 'Switch to safe static mode'
+                : 'Enable interactive scripts',
+            icon: Icon(
+              _allowScripts
+                  ? Icons.shield_outlined
+                  : Icons.play_circle_outline_rounded,
+            ),
+            onPressed: _showSource
+                ? null
+                : () => setState(() => _allowScripts = !_allowScripts),
+          ),
+          IconButton(
+            tooltip: _showSource ? 'View rendered page' : 'View HTML source',
+            icon: Icon(_showSource ? Icons.web_rounded : Icons.code_rounded),
+            onPressed: () => setState(() => _showSource = !_showSource),
+          ),
+          Builder(
+            builder: (buttonContext) => IconButton(
+              tooltip: 'Open externally',
+              icon: const Icon(Icons.open_in_new_rounded),
+              onPressed: () => _openExternal(buttonContext),
+            ),
+          ),
+          Builder(
+            builder: (buttonContext) => IconButton(
+              tooltip: 'Share or save',
+              icon: Icon(Icons.adaptive.share),
+              onPressed: () => _share(buttonContext),
+            ),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: FutureBuilder<String>(
+          future: _content,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.html_rounded,
+                        size: 44,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Inline preview unavailable: ${snapshot.error}',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          Builder(
+                            builder: (buttonContext) => FilledButton.icon(
+                              icon: const Icon(Icons.open_in_new_rounded),
+                              label: const Text('Open externally'),
+                              onPressed: () => _openExternal(buttonContext),
+                            ),
+                          ),
+                          Builder(
+                            builder: (buttonContext) => OutlinedButton.icon(
+                              icon: Icon(Icons.adaptive.share),
+                              label: const Text('Share / Save'),
+                              onPressed: () => _share(buttonContext),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            final html = snapshot.data;
+            if (html == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (_showSource) {
+              return TextFilePreview(content: html);
+            }
+            final hasScripts = htmlContainsScript(html);
+            return Column(
+              children: [
+                if (hasScripts || _allowScripts)
+                  Material(
+                    color: _allowScripts
+                        ? colors.secondaryContainer
+                        : colors.surfaceContainerHighest,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _allowScripts
+                                ? Icons.play_circle_outline_rounded
+                                : Icons.shield_outlined,
+                            size: 16,
+                            color: _allowScripts
+                                ? colors.onSecondaryContainer
+                                : colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _allowScripts
+                                  ? 'Interactive sandbox · network & local files blocked'
+                                  : 'Scripts paused in safe mode',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: _allowScripts
+                                    ? colors.onSecondaryContainer
+                                    : colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                setState(() => _allowScripts = !_allowScripts),
+                            child: Text(
+                              _allowScripts ? 'Disable' : 'Enable interactive',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: widget.surfaceBuilder != null
+                      ? widget.surfaceBuilder!(
+                          context,
+                          content: html,
+                          allowScripts: _allowScripts,
+                        )
+                      : _SandboxedHtmlWebView(
+                          key: ValueKey(_allowScripts),
+                          content: html,
+                          allowScripts: _allowScripts,
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _SandboxedHtmlWebView extends StatefulWidget {
+  final String content;
+  final bool allowScripts;
+
+  const _SandboxedHtmlWebView({
+    super.key,
+    required this.content,
+    required this.allowScripts,
+  });
+
+  @override
+  State<_SandboxedHtmlWebView> createState() => _SandboxedHtmlWebViewState();
+}
+
+class _SandboxedHtmlWebViewState extends State<_SandboxedHtmlWebView> {
+  WebViewController? _controller;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_init());
+  }
+
+  Future<void> _init() async {
+    try {
+      final web = WebViewController();
+      await web.setJavaScriptMode(
+        widget.allowScripts
+            ? JavaScriptMode.unrestricted
+            : JavaScriptMode.disabled,
+      );
+      if (web.platform case final AndroidWebViewController android) {
+        await android.setAllowFileAccess(false);
+        await android.setAllowContentAccess(false);
+      }
+      await web.setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) =>
+              request.url == 'about:blank' ||
+                  request.url == 'about:srcdoc' ||
+                  request.url.startsWith('data:text/html')
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
+        ),
+      );
+      await web.loadHtmlString(
+        buildSandboxedHtmlDocument(
+          widget.content,
+          allowScripts: widget.allowScripts,
+        ),
+      );
+      if (!mounted) return;
+      setState(() => _controller = web);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_error != null) {
+      return Center(child: Text('Preview unavailable: $_error'));
+    }
+    final controller = _controller;
+    if (controller == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return WebViewWidget(controller: controller);
+  }
+}
+
+/// Opens a directory browser backed by `GET /api/v1/sessions/:id/fs-list`.
+Future<void> openSessionDirectoryBrowser(
+  BuildContext context, {
+  required String initialPath,
+  required Future<SessionFsListing> Function(String path) loadDirectory,
+  required Future<void> Function(String path) onOpenFile,
+}) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => SessionDirectoryBrowserScreen(
+      initialPath: initialPath,
+      loadDirectory: loadDirectory,
+      onOpenFile: onOpenFile,
+    ),
+  ),
+);
+
+class SessionDirectoryBrowserScreen extends StatefulWidget {
+  final String initialPath;
+  final Future<SessionFsListing> Function(String path) loadDirectory;
+  final Future<void> Function(String path) onOpenFile;
+
+  const SessionDirectoryBrowserScreen({
+    super.key,
+    required this.initialPath,
+    required this.loadDirectory,
+    required this.onOpenFile,
+  });
+
+  @override
+  State<SessionDirectoryBrowserScreen> createState() =>
+      _SessionDirectoryBrowserScreenState();
+}
+
+class _SessionDirectoryBrowserScreenState
+    extends State<SessionDirectoryBrowserScreen> {
+  late String _currentPath = widget.initialPath;
+  late Future<SessionFsListing> _listing = widget.loadDirectory(_currentPath);
+  bool _openingFile = false;
+
+  void _navigate(String path) {
+    setState(() {
+      _currentPath = path;
+      _listing = widget.loadDirectory(path);
+    });
+  }
+
+  String get _title {
+    final trimmed = _currentPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    if (trimmed.isEmpty) return '/';
+    final last = trimmed.split(RegExp(r'[\\/]')).last;
+    return last.isEmpty ? trimmed : last;
+  }
+
+  Future<void> _openEntry(SessionFsEntry entry) async {
+    final fullPath = joinRemotePath(_currentPath, entry.name);
+    if (entry.isDirectory) {
+      _navigate(fullPath);
+      return;
+    }
+    if (_openingFile) return;
+    setState(() => _openingFile = true);
+    try {
+      await widget.onOpenFile(fullPath);
+    } finally {
+      if (mounted) setState(() => _openingFile = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final parent = parentRemotePath(_currentPath);
+    return FutureBuilder<SessionFsListing>(
+      future: _listing,
+      builder: (context, snapshot) {
+        final listing = snapshot.data;
+        final canGoUp = parent != null && listing != null && !listing.atRoot;
+        final sorted = listing == null
+            ? const <SessionFsEntry>[]
+            : ([...listing.entries]..sort((a, b) {
+                if (a.isDirectory != b.isDirectory) {
+                  return a.isDirectory ? -1 : 1;
+                }
+                return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+              }));
+        return Scaffold(
+          appBar: AppBar(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_title, overflow: TextOverflow.ellipsis),
+                Text(
+                  _currentPath,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              if (canGoUp)
+                IconButton(
+                  tooltip: 'Parent folder',
+                  icon: const Icon(Icons.arrow_upward_rounded),
+                  onPressed: () => _navigate(parent),
+                ),
+              IconButton(
+                tooltip: 'Refresh',
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: () => _navigate(_currentPath),
+              ),
+            ],
+          ),
+          body: SafeArea(
+            child: Column(
+              children: [
+                if (_openingFile) const LinearProgressIndicator(minHeight: 2),
+                Expanded(
+                  child: snapshot.hasError
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.folder_off_outlined,
+                                  size: 40,
+                                  color: colors.error,
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  '${snapshot.error}',
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 12),
+                                FilledButton(
+                                  onPressed: () => _navigate(_currentPath),
+                                  child: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : listing == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : sorted.isEmpty
+                      ? const Center(child: Text('This directory is empty.'))
+                      : ListView.separated(
+                          itemCount: sorted.length,
+                          separatorBuilder: (_, _) =>
+                              const Divider(height: 1, indent: 56),
+                          itemBuilder: (context, index) {
+                            final entry = sorted[index];
+                            final kind = entry.isDirectory
+                                ? null
+                                : attachmentKindOf(entry.name);
+                            return ListTile(
+                              leading: Icon(
+                                entry.isDirectory
+                                    ? Icons.folder_outlined
+                                    : attachmentIcon(kind!),
+                                color: entry.isDirectory
+                                    ? colors.primary
+                                    : colors.onSurfaceVariant,
+                              ),
+                              title: Text(
+                                entry.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: entry.isDirectory
+                                  ? null
+                                  : Text(
+                                      formatAttachmentSize(entry.size),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                              trailing: entry.isDirectory
+                                  ? const Icon(Icons.chevron_right_rounded)
+                                  : null,
+                              onTap: () => _openEntry(entry),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 Future<void> openNetworkVideo(
@@ -420,7 +1003,6 @@ Future<void> openNetworkVideo(
         child: _ContentPreview(
           path: '',
           video: true,
-          html: false,
           mediaUri: uri,
           mediaHeaders: headers,
           localFallback: localFallback,
@@ -439,9 +1021,10 @@ String _videoTime(Duration duration) {
 class _ContentPreview extends StatefulWidget {
   final String path;
   final bool video;
-  final bool html;
   final bool markdown;
   final PreviewLines? lines;
+  final int? sessionId;
+  final String? remoteBaseDirectory;
   final Uri? mediaUri;
   final Future<Map<String, String>> Function()? mediaHeaders;
   final Future<String> Function()? localFallback;
@@ -449,9 +1032,10 @@ class _ContentPreview extends StatefulWidget {
   const _ContentPreview({
     required this.path,
     required this.video,
-    required this.html,
     this.markdown = false,
     this.lines,
+    this.sessionId,
+    this.remoteBaseDirectory,
     this.mediaUri,
     this.mediaHeaders,
     this.localFallback,
@@ -463,7 +1047,6 @@ class _ContentPreview extends StatefulWidget {
 
 class _ContentPreviewState extends State<_ContentPreview> {
   VideoPlayerController? _video;
-  WebViewController? _web;
   late final Future<String> _ready = _load();
 
   Future<String> _load() async {
@@ -500,30 +1083,6 @@ class _ContentPreviewState extends State<_ContentPreview> {
     final content = await file.readAsString();
     if (content.contains(String.fromCharCode(0))) {
       throw const FormatException('Preview requires a UTF-8 text file.');
-    }
-    if (widget.html && mounted) {
-      final web = _web = WebViewController();
-      await web.setJavaScriptMode(JavaScriptMode.disabled);
-      if (web.platform case final AndroidWebViewController android) {
-        await android.setAllowFileAccess(false);
-        await android.setAllowContentAccess(false);
-      }
-      await web.setNavigationDelegate(
-        NavigationDelegate(
-          onNavigationRequest: (request) =>
-              request.url == 'about:blank' ||
-                  request.url == 'about:srcdoc' ||
-                  request.url.startsWith('data:text/html')
-              ? NavigationDecision.navigate
-              : NavigationDecision.prevent,
-        ),
-      );
-      final escaped = const HtmlEscape().convert(content);
-      await web.loadHtmlString(
-        """<meta name="viewport" content="width=device-width,initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-src about:">
-        <iframe sandbox="" style="position:fixed;inset:0;width:100%;height:100%;border:0" srcdoc="$escaped"></iframe>""",
-      );
     }
     return content;
   }
@@ -600,14 +1159,21 @@ class _ContentPreviewState extends State<_ContentPreview> {
           child: VideoPlayer(player),
         );
       }
-      if (_web != null) return WebViewWidget(controller: _web!);
       if (!widget.markdown) {
         return TextFilePreview(content: snapshot.data!, lines: widget.lines);
       }
       return Markdown(
         data: snapshot.data!,
         selectable: true,
-        imageBuilder: (uri, title, alt) => Text(alt ?? uri.toString()),
+        imageBuilder: (uri, title, alt) => widget.sessionId != null
+            ? SessionMarkdownImage(
+                uri: uri,
+                sessionId: widget.sessionId,
+                title: title,
+                alt: alt,
+                baseDirectory: widget.remoteBaseDirectory,
+              )
+            : Text(alt ?? uri.toString()),
       );
     },
   );

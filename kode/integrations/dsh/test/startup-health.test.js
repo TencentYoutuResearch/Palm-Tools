@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { clearStaleLock, installWithRegistryFallback, packageReady, probeLocalStyles,
-  quarantineDependencies, startupEnvironment } from '../kode-extension/bin/startup-health.mjs'
+import { clearStaleLock, damagedPlugin, installWithRegistryFallback, packageReady, probeLocalStyles,
+  quarantineDependencies, quarantineProfile, startupEnvironment } from '../kode-extension/bin/startup-health.mjs'
 
 test('extension subprocesses merge bypass exclusions and drop inherited Node hooks', () => {
   const parent = { NO_PROXY: 'private.test,localhost', no_proxy: 'mirror.test', NODE_OPTIONS: '--require=old.js',
@@ -61,6 +62,99 @@ test('partial, mismatched and non-executable runtimes can be moved aside without
   for (const path of ['cordis.yml', 'sessions.sqlite', 'pnpm-lock.yaml']) {
     assert.equal(await readFile(join(dir, path), 'utf8'), 'preserve')
   }
+})
+
+test('missing linked packages indicate damage, missing offline cache entries do not', () => {
+  assert.equal(damagedPlugin(' ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND  Could not install from packages/chat'), true)
+  assert.equal(damagedPlugin('ERR_PNPM_NO_OFFLINE_TARBALL'), false)
+})
+
+async function profileFixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-profile-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const packages = join(dir, 'packages')
+  const manifest = join(dir, 'package.json')
+  const lock = join(dir, 'pnpm-lock.yaml')
+  await mkdir(packages)
+  const repair = failure => quarantineProfile(dir, packages, () => {}, failure)
+  return { dir, packages, manifest, lock, repair }
+}
+
+test('preflight backs up only broken local integration metadata even without node_modules', async t => {
+  const { dir, packages, manifest, lock, repair } = await profileFixture(t)
+  await writeFile(join(packages, 'other.tgz'), 'different package')
+  await writeFile(join(packages, 'kode-dsh-000000000000.tgz'), 'truncated')
+  for (const spec of ['file:packages/other.tgz', 'file:packages/kode-dsh-123456abcdef.tgz',
+    'file:packages/kode-dsh-000000000000.tgz', 'link:packages/chat', null]) {
+    const pkg = { dependencies: { 'dsh-charts': 'latest', '@kode/dsh': spec }, dsh: { profile: { bundles: ['@kode/dsh', 'dsh-charts'] } } }
+    const before = JSON.stringify(pkg)
+    await writeFile(manifest, before)
+    await writeFile(lock, "lockfileVersion: '9.0'\n")
+    const entries = await readdir(dir)
+    await repair()
+    const backups = (await readdir(dir)).filter(name => !entries.includes(name))
+    assert.equal(backups.length, 1)
+    assert.equal(await readFile(join(dir, backups[0], 'package.json'), 'utf8'), before)
+    assert.equal(await readFile(join(dir, backups[0], 'pnpm-lock.yaml'), 'utf8'), "lockfileVersion: '9.0'\n")
+    delete pkg.dependencies['@kode/dsh']
+    assert.deepEqual(JSON.parse(await readFile(manifest)), pkg)
+    await assert.rejects(readFile(lock), { code: 'ENOENT' })
+  }
+})
+
+test('only dangling Kode component links are stripped from direct dependencies', async t => {
+  const { packages, manifest, repair } = await profileFixture(t)
+  await mkdir(join(packages, 'chat'))
+  const keep = { '@kode/dsh-chat': 'link:packages/chat', 'dsh-charts': 'link:packages/charts', '@kode/dsh': '^1' }
+  await writeFile(manifest, JSON.stringify({ dependencies: { ...keep, '@kode/dsh-browser': 'link:packages/browser' } }))
+  await repair()
+  assert.deepEqual(JSON.parse(await readFile(manifest)), { dependencies: keep })
+})
+
+test('preflight detects broken transitive links and malformed YAML, preserving healthy locks and packages', async t => {
+  const { dir, packages, manifest, lock, repair } = await profileFixture(t)
+  await mkdir(join(packages, 'chat'))
+  const name = `kode-dsh-${createHash('sha256').update('archive').digest('hex').slice(0, 12)}.tgz`
+  await writeFile(join(packages, name), 'archive')
+  const pkg = JSON.stringify({ dependencies: { '@kode/dsh': `file:packages/${name}` } })
+  const yaml = "lockfileVersion: '9.0'\nsnapshots:\n  plugin:\n    dependencies:\n      '@kode/dsh-chat': 'link:<root>/packages/chat'\n"
+  await writeFile(manifest, pkg)
+  await writeFile(lock, yaml)
+  await repair()
+  assert.equal(await readFile(manifest, 'utf8'), pkg)
+  assert.equal(await readFile(lock, 'utf8'), yaml)
+  await rm(join(packages, 'chat'), { recursive: true })
+  await repair()
+  await assert.rejects(readFile(lock), { code: 'ENOENT' })
+  await writeFile(lock, "lockfileVersion: '9.0'\nsnapshots: [")
+  await repair()
+  await assert.rejects(readFile(lock), { code: 'ENOENT' })
+  const entries = await readdir(dir)
+  await repair()
+  assert.deepEqual(await readdir(dir), entries)
+})
+
+test('a pnpm link error quarantines even a syntactically valid lock with no visible broken links', async t => {
+  const { dir, lock, repair } = await profileFixture(t)
+  await writeFile(lock, "lockfileVersion: '9.0'\n")
+  await repair('ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND')
+  await assert.rejects(readFile(lock), { code: 'ENOENT' })
+  const backup = (await readdir(dir)).find(name => name.startsWith('.kode-dependencies-'))
+  assert.equal(await readFile(join(dir, backup, 'pnpm-lock.yaml'), 'utf8'), "lockfileVersion: '9.0'\n")
+})
+
+test('repair refuses unreadable manifests and linked files before moving any data', async t => {
+  const { dir, manifest, lock, repair } = await profileFixture(t)
+  await writeFile(manifest, '{')
+  await writeFile(lock, 'broken')
+  await assert.rejects(repair('ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND'), SyntaxError)
+  assert.equal(await readFile(manifest, 'utf8'), '{')
+  assert.equal(await readFile(lock, 'utf8'), 'broken')
+  if (process.platform === 'win32') return
+  await rm(manifest)
+  await symlink(lock, manifest)
+  await assert.rejects(repair(), /linked DSH profile files/)
+  assert.equal((await readdir(dir)).some(path => path.startsWith('.kode-dependencies-')), false)
 })
 
 test('a package missing from the configured npm registry is retried once against npmjs', async () => {

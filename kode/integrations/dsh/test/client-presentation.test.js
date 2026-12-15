@@ -8,7 +8,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const source = await readAgentClientSource()
 // Extracted component snippets run outside the factory; mirror the zh identity lookup.
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
-const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
+const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function client(directoryData = { current: 'local', hosts: [] }, windowProperties = {}, contextProperties = {}, globals = {}, hooks = {}) {
   const { primitives: primitiveOverrides = {}, ...reactHooks } = hooks
   let plugin
@@ -377,7 +377,11 @@ test('Agent list keeps editors collapsed until requested', () => {
   const heading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('默认执行器'))
   assert.ok(heading, 'section titles go through the shared heading')
   assert.equal(heading.type(heading.props).type, 'h3', 'and still render a native h3')
-  assert.equal(heading.props.icon, 'IconAgentPresetOutlineRegular', 'with the native Agent glyph')
+  assert.equal(heading.props.icon, 'IconSlidersTwoOutlineRegular', 'default executor uses sliders icon')
+  const builtinHeading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('内置 Agent'))
+  assert.equal(builtinHeading.props.icon, 'IconAgentPresetOutlineRegular', 'builtin Agent keeps preset glyph')
+  const customHeading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('自定义 Agent'))
+  assert.equal(customHeading.props.icon, 'IconPersonalizationOutlineRegular', 'custom Agent uses personalization glyph')
   assert.ok(findNode(body, child => child?.props?.className === 'kode-settings-scope' && child.children?.some(row => row?.props?.label === '默认 Agent')), 'default Agent has a framed scope')
   assert.doesNotMatch(JSON.stringify(body), /kode-agent-form|type.:.password/)
 })
@@ -2065,7 +2069,12 @@ test('Kode configuration groups settings in five switchable pages with unified t
     assert.doesNotMatch(JSON.stringify(tree), /原生设置|二级管理/)
   }
   assert.doesNotMatch(source, /kode-account-group-head/, 'AccountSettingsBody uses unified SettingsTitle instead of custom .kode-account-group-head')
-  assert.match(source, /SettingsTitle, \{ icon: IconAgentPresetOutlineRegular[^}]*\}, '委派触发与职责'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconHubOutlineRegular[^}]*\}, '委派触发与职责'/)
+  assert.match(source, /SettingsTitle, \{ icon: IconChecklistOutlineRegular[^}]*\}, '委派触发规则'/)
+  assert.match(source, /label: '设置', icon: h\(IconSettingsOutlineRegular,/)
+  assert.match(source, /MenuItemButton, \{ icon: h\(IconPersonalizationOutlineRegular,[^\n]*'设置会话头像'/)
+  assert.match(source, /section\.tag==='subagent_notification' \? IconUsersOutlineRegular/)
+  assert.match(source, /if \(activity === 'subagents'\) return h\(IconUsersOutlineRegular/)
   assert.match(source, /SettingsTitle, \{ icon: IconGaugeOutlineRegular[^}]*\}, '状态栏与刘海'/)
   assert.match(source, /SettingsTitle, \{ icon: IconRemoteConnectionOutlineRegular[^}]*\}, 'SSH 远端主机'/)
   assert.match(source, /SettingsTitle, \{ icon: IconClockOutlineRegular[^}]*\}, '会话生命周期'/)
@@ -2756,31 +2765,227 @@ test('the proposal card waits for the block to finish and creates once however o
   assert.equal(bad.children[0].type, 'failure')
 })
 
-test('the 伙伴 page lists bots as an avatar rail and registers the kode-bot proposal card', () => {
-  const scope = { h: (type, props, ...children) => ({ type, props: props ?? {}, children }), BotAvatar: 'avatar', IconPlusOutlineRegular: 'plus' }
-  vm.runInNewContext(source.slice(source.indexOf('  // The roster as a row of avatars'), source.indexOf('  function BotProfilePopover')), scope)
-  const picks = [], hovers = []
-  let created = 0, hoverEnded = 0
-  const rail = scope.BotsRail({ bots: [{ id: 'b1', name: 'Kit', tagline: '审 PR' }, { id: 'b2', name: 'Rex' }], selected: 'b1', unseen: { b2: 3 }, onSelect: (...args) => picks.push(args), onHover: (...args) => hovers.push(args), onHoverEnd: () => hoverEnded++, onCreate: () => created++ })
-  assert.equal(rail.props['aria-label'], '我的伙伴')
-  const [kit, rex, add] = rail.children
-  assert.equal(kit.props['aria-pressed'], true)
-  assert.equal(kit.props.title, 'Kit · 审 PR')
-  kit.props.onMouseEnter({ currentTarget: 'el' }); kit.props.onMouseLeave()
-  assert.deepEqual(hovers, [['b1', 'el']])
-  assert.equal(hoverEnded, 1)
-  kit.props.onClick({ currentTarget: 'el' }); rex.props.onClick({ currentTarget: 'el2' })
-  assert.deepEqual(picks, [[null, 'el'], ['b2', 'el2']], 'clicking the open bot closes its card')
-  assert.match(source, /kode-bot-popover\$\{floatingStyle \? ' is-floating' : ''\}/)
-  assert.match(source, /onMouseEnter: event => scheduleHoverOpen\(row\.bot\.id, event\.currentTarget\)/)
-  const rexAvatar = rex.children[1]
-  assert.ok(!rexAvatar.children.some(child => child?.props?.title === '默认伙伴'), 'no default-partner star anywhere')
-  assert.ok(rexAvatar.children.some(child => child?.props?.className === 'kode-bot-badge'))
-  // The UI and its logic are gone; only the generated locale dictionary may still carry the old strings.
-  const rosterCode = source.slice(source.indexOf('  // The roster as a row of avatars'), source.indexOf('  function KodeBotsPage('))
-  assert.doesNotMatch(rosterCode, /默认伙伴|设为默认|kode-bot-rail-star|default_bot|defaultBot|set_default/)
+test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, renders partner directory cards, and registers the kode-bot proposal card', async () => {
+  const bots = [
+    {
+      id: 'b1',
+      name: 'Kit',
+      tagline: '审 PR',
+      backend_key: 'claude',
+      agent: 'Claude',
+      model: 'sonnet-4',
+      permission_ceiling: 'default',
+      main_session_id: 'sess-b1',
+      connectors: [{ id: 'c1', type: 'wecom', enabled: true }],
+      skills: [{ slug: 'review', name: 'Review' }],
+      sessions: [{ id: 'sess-b1' }, { id: 'sess-b1-sub' }],
+      notification_unread: 2,
+      last_active_at: 200,
+    },
+    {
+      id: 'b2',
+      name: 'Rex',
+      backend_key: 'codex',
+      agent: 'Codex',
+      permission_ceiling: 'acceptEdits',
+      sessions: [],
+      last_active_at: 100,
+    },
+  ]
+  const data = {
+    root: '/tmp/bots',
+    bots,
+    agents: [
+      { backend_key: 'claude', name: 'Claude', profile_id: 'claude' },
+      { backend_key: 'codex', name: 'Codex', profile_id: 'codex' },
+    ],
+    workspaces: [{ path: '/work/repo', title: 'repo' }],
+    templates: [
+      { id: 'tpl1', name: '值班官', tagline: '盯着 CI', glyph: '值', banner: 'preset:blurple', skills: [], routines: ['standup', 'weekly'] },
+    ],
+    routines: [
+      { id: 'standup', name: '每日站会' },
+      { id: 'weekly', name: '每周项目简报' },
+    ],
+  }
+  const watchData = {
+    tasks: [
+      { id: 't1', bot: 'b1', kind: 'task', status: 'needs_user', closed: false, title: '确认方案' },
+      { id: 't2', bot: 'b1', kind: 'task', status: 'in_progress', closed: false, title: '跟进构建' },
+    ],
+    runs: [],
+    unseen: { b2: 1 },
+  }
+  const openedSessions = [], openedSettings = [], markedRead = [], builderCalls = []
+  const state = [], refs = []
+  let cursor = 0, refCursor = 0
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT,
+    useState(initial) {
+      const idx = cursor++
+      if (!(idx in state)) state[idx] = typeof initial === 'function' ? initial() : initial
+      return [state[idx], value => { state[idx] = typeof value === 'function' ? value(state[idx]) : value }]
+    },
+    useRef(initial) {
+      const idx = refCursor++
+      return refs[idx] ??= { current: initial }
+    },
+    useEffect() {},
+    requestAnimationFrame: () => {},
+    window: { addEventListener() {}, removeEventListener() {} },
+    Button: 'Button',
+    SelectField: 'SelectField',
+    SettingsTag: 'SettingsTag',
+    SettingsTitle: ({ icon, action, note, children }) => h('div', { className: 'kode-settings-group-head', 'data-icon': icon }, h('h3', { className: 'kode-settings-group-title' }, children), note && h('p', { className: 'kode-config-note' }, note), action),
+    Failure: 'Failure',
+    BotAvatar: 'BotAvatar',
+    BotSkillChips: 'BotSkillChips',
+    BotSettingsPage: 'BotSettingsPage',
+    BotModelPicker: 'BotModelPicker',
+    BotTonePicker: 'BotTonePicker',
+    BotWorkspacePicker: 'BotWorkspacePicker',
+    ConnectorIcon: 'ConnectorIcon',
+    BOT_CEILINGS: [{ value: 'default', label: '改动前询问' }, { value: 'acceptEdits', label: '可以改文件' }],
+    BOT_BANNER_PRESETS: [{ id: 'preset:blurple', label: '靛蓝星云', css: 'linear-gradient(#111,#222)' }],
+    DEFAULT_MCP_APPS: [],
+    CONNECTOR_TYPES: [],
+    connectorMeta: type => ({ name: type }),
+    IconPlusOutlineRegular: 'plus',
+    IconSettingsOutlineRegular: 'gear',
+    IconUsersOutlineRegular: 'users',
+    IconAgentPresetOutlineRegular: 'preset',
+    IconSparkleRegular: 'sparkle',
+    companionIcon: () => 'heart',
+    ceilingLabel: value => ({ default: '改动前询问', acceptEdits: '可以改文件' }[value] ?? value),
+    botLastActiveAt: bot => bot.last_active_at ?? 0,
+    botNotificationUnread: (bot, watches) => bot.notification_unread ?? watches?.unseen?.[bot.id] ?? 0,
+    markBotNotificationsRead: bot => markedRead.push(bot.id),
+    inboxItems: watches => (watches?.tasks ?? []).filter(t => t.status === 'needs_user'),
+    botsSnapshot: { data },
+    useBots: () => ({ data, error: '' }),
+    useWatches: () => ({ data: watchData }),
+    botsCall: async body => { builderCalls.push(body); return { sessionId: 'sess-builder' } },
+    openBotSettings: async (bot, tab) => { openedSettings.push([bot.id, tab]) },
+    bindBotMainSession: () => {},
+    refreshBots: () => {},
+    createBot: async () => ({ bot: { id: 'new' }, failed: [] }),
+    normalizeBotSettingsTab: tab => tab,
+    requestedBotEdit: undefined,
+    requestedBotWatches: undefined,
+    requestedBotProfile: undefined,
+    requestedBotConnectors: undefined,
+    requestedBotTasks: undefined,
+    requestedBotStart: undefined,
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  /** Directory card for one partner'), source.indexOf('  async function wecomCall(')), scope)
+  const render = (currentData = data) => {
+    cursor = 0; refCursor = 0
+    scope.useBots = () => ({ data: currentData, error: '' })
+    scope.botsSnapshot = { data: currentData }
+    return renderTree(scope.KodeBotsPage({ ui: () => ({ openSession: id => openedSessions.push(id) }) }))
+  }
+  function renderTree(node) {
+    if (node == null || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map(renderTree)
+    if (typeof node.type === 'function') return renderTree(node.type({ ...node.props, children: node.children }))
+    return { ...node, children: (node.children ?? []).map(renderTree) }
+  }
+  const collect = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { node.forEach(c => collect(c, pred, out)); return out }
+    if (pred(node)) out.push(node)
+    ;(node.children ?? []).forEach(c => collect(c, pred, out))
+    return out
+  }
+  const textOf = node => {
+    if (node == null || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    return (node.children ?? []).map(textOf).join('')
+  }
+
+  // 1. Unified 940px shell & no global BotsKanbanBoard, no .kode-bots-hero, no .kode-bot-create
+  const tree = render()
+  assert.equal(tree.props.className, 'kode-bots-page')
+  assert.match(tree.children[0].props.className, /\bkode-settings-page\b.*\bkode-bots-shell\b/)
+  assert.equal(collect(tree, n => n.type === 'BotsKanbanBoard' || n.props?.className?.includes?.('kode-kanban')).length, 0)
+  assert.equal(collect(tree, n => n.props?.className?.includes?.('kode-bots-hero') || n.props?.className?.includes?.('kode-bot-create\b')).length, 0)
+  assert.match(source, /\.kode-bots-page>\.kode-settings-page\.kode-bots-shell\{[^}]*max-width:940px;[^}]*margin:0 auto/)
+  assert.doesNotMatch(source, /\.kode-bots-page\{max-width:none\}/)
+  assert.doesNotMatch(source, /\.kode-bot-create-icon\b/)
+  assert.doesNotMatch(source, /\.kode-bot-create\{/)
+  assert.doesNotMatch(source, /\.kode-bots-hero\b/)
+  assert.doesNotMatch(source, /\.kode-bot-start\{max-width:520px\}/)
+
+  // 2. Partner directory cards show avatar, tagline, agent/model tags, unread/pending pills, and direct actions
+  const cards = collect(tree, n => n.type === 'article' && n.props?.className?.includes?.('kode-bot-directory-card'))
+  assert.equal(cards.length, 2)
+  assert.match(textOf(cards[0]), /Kit/)
+  assert.match(textOf(cards[0]), /审 PR/)
+  assert.match(textOf(cards[0]), /Claude/)
+  assert.match(textOf(cards[0]), /sonnet-4/)
+  assert.match(textOf(cards[0]), /1 待处理/)
+  assert.match(textOf(cards[0]), /2 未读/)
+  assert.match(textOf(cards[0]), /2 任务/)
+
+  // Click unread pill / 发消息 -> marks notifications read and opens main session
+  const kitButtons = collect(cards[0], n => n.type === 'Button' || n.type === 'button')
+  kitButtons.find(b => textOf(b) === '发消息').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(markedRead, ['b1'])
+  assert.deepEqual(openedSessions, ['sess-b1'])
+
+  // Click 设置 -> opens identity settings; click 1 待处理 / 看板 -> opens automation settings
+  kitButtons.find(b => textOf(b) === '设置').props.onClick()
+  kitButtons.find(b => textOf(b) === '1 待处理').props.onClick()
+  kitButtons.find(b => textOf(b) === '看板').props.onClick()
+  assert.deepEqual(openedSettings, [['b1', 'identity'], ['b1', 'automation'], ['b1', 'automation']])
+
+  // 3. Switch to 创建伙伴 tab -> shows creation cards and templates in unified cards/columns
+  const navBtns = collect(tree, n => n.type === 'button' && n.props?.onClick && ['我的伙伴', '创建伙伴'].some(label => textOf(n).includes(label)))
+  navBtns.find(b => textOf(b).includes('创建伙伴')).props.onClick()
+  const createTree = render()
+  assert.equal(collect(createTree, n => /(?:^|\s)kode-bot-create-card(?:\s|$)/.test(n.props?.className ?? '')).length, 2)
+  const templateCards = collect(createTree, n => /(?:^|\s)kode-bot-template-card(?:\s|$)/.test(n.props?.className ?? ''))
+  assert.equal(templateCards.length, 1)
+  const templatesHead = collect(createTree, n => n.props?.className === 'kode-settings-group-head' && textOf(n).includes('推荐伙伴模板'))[0]
+  assert.equal(templatesHead?.props?.['data-icon'], 'sparkle', '推荐伙伴模板 uses IconSparkleRegular')
+  const tplTagline = collect(templateCards[0], n => n.props?.className?.includes?.('kode-bot-template-tagline'))[0]
+  assert.equal(tplTagline?.props?.title, '盯着 CI')
+  assert.equal(collect(templateCards[0], n => n.props?.className?.includes?.('kode-bot-template-skills')).length, 1)
+  const tplRoutines = collect(templateCards[0], n => n.props?.className?.includes?.('kode-bot-template-routines'))[0]
+  assert.equal(tplRoutines?.props?.title, '日常节奏：每日站会 · 每周项目简报')
+  assert.equal(textOf(tplRoutines), '日常节奏：每日站会 · 每周项目简报')
+
+  // Equal-height grid & template card alignment CSS invariants (no cascade override by .kode-bot-pane-columns or .kode-settings-card)
+  const paneColsIdx = source.indexOf('.kode-bot-pane-columns{')
+  const gridStretchIdx = source.indexOf('.kode-bot-pane-columns.kode-bots-grid,.kode-bot-pane-columns.kode-bot-templates-grid{align-items:stretch}')
+  assert.ok(paneColsIdx >= 0 && gridStretchIdx > paneColsIdx, 'stretch override comes after .kode-bot-pane-columns{...;align-items:start}')
+  const settingsCardIdx = source.indexOf('.kode-settings-page .kode-settings-card{')
+  const templatePadResetIdx = source.indexOf('.kode-settings-page .kode-settings-card.kode-bot-template-card{padding:0}')
+  assert.ok(settingsCardIdx >= 0 && templatePadResetIdx > settingsCardIdx, 'template card full-bleed padding:0 overrides .kode-settings-page .kode-settings-card')
+  assert.match(source, /\.kode-bot-directory-card\{[^}]*height:100%;box-sizing:border-box/)
+  assert.match(source, /\.kode-bot-template-card\{[^}]*height:100%;box-sizing:border-box/)
+  assert.match(source, /\.kode-bot-template-tagline\{[^}]*-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:calc\(2 \* 18px\)/)
+  assert.match(source, /\.kode-bot-template-routines\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/)
+  assert.match(source, /\.kode-bot-template-skills\{[^}]*min-height:50px/)
+  assert.match(source, /\.kode-bot-template-actions\{[^}]*margin-top:auto;padding:10px 16px 14px;border-top:\.5px solid var\(--dsw-alias-border-l2\)/)
+
+  // 4. Zero-bot mode defaults to 创建伙伴 and shows clean empty card when switched to 我的伙伴
+  state.length = 0; refs.length = 0
+  const zeroTree = render({ ...data, bots: [] })
+  assert.equal(collect(zeroTree, n => /(?:^|\s)kode-bot-create-card(?:\s|$)/.test(n.props?.className ?? '')).length, 2)
+  const zeroNavBtns = collect(zeroTree, n => n.type === 'button' && n.props?.onClick && ['我的伙伴', '创建伙伴'].some(label => textOf(n).includes(label)))
+  zeroNavBtns.find(b => textOf(b) === '我的伙伴').props.onClick()
+  const emptyRosterTree = render({ ...data, bots: [] })
+  assert.equal(collect(emptyRosterTree, n => n.props?.className?.includes?.('kode-bots-empty-card')).length, 1)
+
+  // 5. Default-partner invariants and markdown fence registration remain intact
+  const botsPageBody = source.slice(source.indexOf('  /** Directory card for one partner'), source.indexOf('  async function wecomCall('))
+  assert.doesNotMatch(botsPageBody, /默认伙伴|设为默认|kode-bot-rail-star|default_bot|defaultBot|set_default/)
   assert.doesNotMatch(source.slice(source.indexOf('  const BOT_CEILINGS'), source.indexOf('  function BotsRoot(')), /默认伙伴|设为默认|default_bot|set_default/)
-  add.props.onClick(); assert.equal(created, 1)
 
   const c = client(undefined, undefined, { layout: { selectPanel() {} } })
   const fence = c.ctx.slots.entries('conversation.chat.markdown.fence').find(entry => entry.options.key === 'kode-bot')

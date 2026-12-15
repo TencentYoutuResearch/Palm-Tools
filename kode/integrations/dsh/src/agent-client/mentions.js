@@ -202,6 +202,8 @@
         name: String(bot.name || bot.id),
         tagline: String(bot.tagline || bot.description || ''),
         backend_key: String(bot.backend_key || bot.backend || ''),
+        ...(typeof bot.agent_type === 'string' && bot.agent_type.trim() ? { agent_type: bot.agent_type.trim() } : {}),
+        ...(typeof bot.avatar === 'string' && bot.avatar.trim() ? { avatar: bot.avatar.trim() } : {}),
         main_session_id: bot.main_session_id ? String(bot.main_session_id) : '',
         node_id: 'local',
         node_name: kodeT('此计算机'),
@@ -384,6 +386,38 @@
     }
   }
 
+  const botMentionIconCache = new Map()
+  function botMentionIcon(bot) {
+    const isLocal = !bot?.node_id || bot.node_id === 'local' || bot.transport === 'local'
+    const localRosterBot = isLocal && Array.isArray(botsSnapshot?.data?.bots)
+      ? botsSnapshot.data.bots.find(row => row?.id === bot?.id)
+      : undefined
+    const resolved = localRosterBot
+      ? {
+          ...localRosterBot,
+          ...bot,
+          avatar: bot?.avatar || localRosterBot.avatar,
+          agent_type: bot?.agent_type || localRosterBot.agent_type,
+        }
+      : bot
+    const hasAvatar = Boolean(typeof resolved?.avatar === 'string' && resolved.avatar.trim())
+    if (hasAvatar && typeof AgentAvatar !== 'undefined' && AgentAvatar && typeof botProfile === 'function') {
+      const baseProfile = botProfile(resolved)
+      const monogram = !baseProfile.monogram && typeof panelMonogram === 'function' ? panelMonogram(resolved.name) : baseProfile.monogram
+      const profile = monogram ? { ...baseProfile, monogram } : baseProfile
+      const key = `${profile.type ?? ''}:${profile.avatar?.id ?? ''}:${profile.avatar?.url ?? ''}:${profile.monogram ?? ''}`
+      let IconComponent = botMentionIconCache.get(key)
+      if (!IconComponent) {
+        IconComponent = function BotMentionAvatar({ size = 14 }) {
+          return h(AgentAvatar, { profile, host: 'local', size })
+        }
+        botMentionIconCache.set(key, IconComponent)
+      }
+      return IconComponent
+    }
+    return IconUserOutlineRegular
+  }
+
   function buildRemoteDrillCandidates(node, { subQuery = '', sessionsOnly = false } = {}) {
     const rows = []
     const bots = Array.isArray(node.bots) ? node.bots : []
@@ -397,7 +431,7 @@
           name: `${node.name}/${bot.name}`,
           label: bot.name,
           description: botDescriptionText(bot, { includeNode: false }),
-          icon: IconUsersOutlineRegular,
+          icon: botMentionIcon(bot),
           section: `${node.name} · 远程伙伴`,
           value: JSON.stringify(buildBotPayload(bot, true)),
         })
@@ -467,7 +501,7 @@
       rows.push({
         name: bot.name,
         description: botDescriptionText(bot, { includeNode: false }),
-        icon: IconUsersOutlineRegular,
+        icon: botMentionIcon(bot),
         section: kodeT('伙伴'),
         value: JSON.stringify(buildBotPayload(bot, false)),
       })
@@ -483,7 +517,7 @@
         name: bot.node_name,
         label: bot.name,
         description: botDescriptionText(bot, { includeNode: true }),
-        icon: IconAgentPresetOutlineRegular ?? IconUsersOutlineRegular,
+        icon: botMentionIcon(bot),
         section: kodeT('伙伴'),
         value: JSON.stringify(buildBotPayload(bot, true)),
       })

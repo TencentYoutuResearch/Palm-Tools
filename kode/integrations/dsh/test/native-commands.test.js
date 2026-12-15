@@ -8,7 +8,7 @@ import { AcpSession } from '../src/acp-session.js'
 import { CodexSession } from '../src/codex-session.js'
 import { nativeToolDescriptor, acpToolItem } from '../src/native-tools.js'
 import { resolveAdvertisedModel } from '../src/model-alias.js'
-import { commandDescriptors, humanInput, modeAllowed } from '../src/native-commands.js'
+import { commandDescriptors, humanInput, modeAllowed, mountNativeCommands } from '../src/native-commands.js'
 const collect = async stream => { const events=[]; for await(const event of stream)events.push(event); return events }
 test('ACP Terminal operations expose real commands, late inputs, read paths and file diffs',()=>{
   const running=acpToolItem({id:'tool',type:'commandExecution'},{kind:'execute',title:'Terminal',rawInput:{command:'git status --short',cwd:'/srv/project'},status:'in_progress'})
@@ -33,6 +33,20 @@ test('native command discovery includes namespaced skills and excludes CLI ident
   assert.equal(humanInput({source:{kind:'agent-message'},content:[{type:'text',text:'!rm anything'}]}),undefined)
   assert.equal(humanInput({source:{kind:'user'},content:[{type:'text',text:'!pwd'}]}),'!pwd')
   assert.equal(modeAllowed('bypassPermissions','workspace-write'),false);assert.equal(modeAllowed('acceptEdits','read-only'),false);assert.equal(modeAllowed('plan','read-only'),true)
+})
+test('Cursor command registration uses the live session instead of triggering catalog discovery', async () => {
+  const commands = new Map()
+  const register = row => { commands.set(row.name, row); return () => commands.delete(row.name) }
+  const agent = { id: 'cursor', session: { header: {} }, ctx: {
+    inject: (_, setup) => setup({ commands: { register } }),
+    sessionProjections: { stateOf: () => ({}) },
+  } }
+  const service = { commandOwners: new Map(), adapter: { live: new Map(), capabilities: assert.fail } }
+  await mountNativeCommands(agent, service, { type: 'cursor' })
+  service.adapter.live.set(agent.id, { state: { modes: { availableModes: [{ id: 'plan', name: 'Plan' }] } } })
+  service.commandOwners.get(agent.id).update([{ name: 'fixture-command' }])
+  assert.ok(commands.has('fixture-command'))
+  assert.equal((await commands.get('mode').handler({ agent, rawInput: '', signal: AbortSignal.timeout(1000) })).text, 'plan — Plan')
 })
 for(const late of [false,true])test(`ACP discovers commands ${late?'after':'before'} setup and dispatches the original skill spelling`,async()=>{
   const root=await mkdtemp(join(tmpdir(),'kode-acp-commands-')),log=join(root,'wire.jsonl')

@@ -14,9 +14,7 @@ import 'src/ui/memory/memory_screen.dart';
 import 'src/ui/pair/pair_screen.dart';
 import 'src/ui/devices/devices_screen.dart';
 import 'src/ui/devices/workers_screen.dart';
-import 'src/ui/sessions/session_detail_screen.dart';
-import 'src/ui/sessions/sessions_screen.dart';
-import 'src/ui/sessions/new_session_screen.dart';
+import 'src/ui/sessions/session_workspace.dart';
 import 'src/ui/theme.dart';
 import 'src/ui/glass.dart';
 
@@ -74,19 +72,7 @@ final _routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/workers', builder: (_, _) => const WorkersScreen()),
       GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
       GoRoute(path: '/bots/tasks', builder: (_, _) => const BotTasksScreen()),
-      GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
-      GoRoute(
-        path: '/sessions/new',
-        builder: (_, state) =>
-            NewSessionScreen(initialCwd: state.uri.queryParameters['cwd']),
-      ),
-      GoRoute(
-        path: '/sessions/:id',
-        builder: (_, state) {
-          final id = int.tryParse(state.pathParameters['id'] ?? '') ?? 0;
-          return SessionDetailScreen(sessionId: id);
-        },
-      ),
+      sessionWorkspaceRoute(),
     ],
   );
 });

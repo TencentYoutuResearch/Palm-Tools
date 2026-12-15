@@ -117,9 +117,10 @@ for (const mode of ['extension', 'session-options', 'variants']) test(`Cursor AC
       id: 'context', name: 'Context', defaultValue: '256k', options: [{ value: '256k', name: '256k' }, { value: '500k', name: '500k' }],
     }])
     if (mode === 'extension') {
-      assert.ok(discovery.findIndex(row => row.method === 'cursor/list_available_models') < discovery.findIndex(row => row.method === 'session/new'))
+      assert.deepEqual(discovery.map(row => row.method), ['initialize', 'cursor/list_available_models'])
       assert.ok(!discovery.some(row => row.method === 'session/set_config_option'))
       assert.equal(models.find(row => row.id === 'auto-smart').modelConfigOptions[0].id, 'optimize_for')
+      await session.open({}, [], signal)
     }
     const legacy = 'grok[context=500k,reasoning_effort=high,fast=false]'
     await session.configure(legacy, signal, undefined, undefined, { context: '256k' })

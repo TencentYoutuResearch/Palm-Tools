@@ -22,6 +22,126 @@ final _referenceLine = RegExp(
 
 enum AttachmentKind { image, video, archive, file }
 
+const previewableTextExtensions = {
+  'TXT',
+  'LOG',
+  'RS',
+  'DART',
+  'TS',
+  'TSX',
+  'JS',
+  'JSX',
+  'MJS',
+  'CJS',
+  'PY',
+  'RB',
+  'GO',
+  'JAVA',
+  'KT',
+  'SWIFT',
+  'C',
+  'H',
+  'CPP',
+  'HPP',
+  'CS',
+  'SH',
+  'BASH',
+  'ZSH',
+  'PS1',
+  'SQL',
+  'CSS',
+  'SCSS',
+  'XML',
+  'JSON',
+  'JSONL',
+  'YAML',
+  'YML',
+  'TOML',
+  'INI',
+  'CFG',
+  'CONF',
+  'CSV',
+  'TSV',
+  'PROPERTIES',
+  'SVELTE',
+  'VUE',
+};
+
+String fileExtensionUpper(String name) {
+  final dot = name.lastIndexOf('.');
+  return dot < 0 ? '' : name.substring(dot + 1).toUpperCase();
+}
+
+bool isHtmlFileName(String name) {
+  final ext = fileExtensionUpper(name);
+  return ext == 'HTML' || ext == 'HTM';
+}
+
+bool isMarkdownFileName(String name) {
+  final ext = fileExtensionUpper(name);
+  return ext == 'MD' || ext == 'MARKDOWN';
+}
+
+/// Whether the desktop `/file-preview` text endpoint accepts [name].
+bool isPreviewableDocumentName(String name) {
+  final ext = fileExtensionUpper(name);
+  return isHtmlFileName(name) ||
+      isMarkdownFileName(name) ||
+      previewableTextExtensions.contains(ext) ||
+      name == 'Makefile' ||
+      name == 'Dockerfile';
+}
+
+/// Metadata returned by `GET /api/v1/sessions/:id/fs-stat` and each item in
+/// `GET /api/v1/sessions/:id/fs-list`.
+class SessionFsEntry {
+  final String name;
+  final String kind;
+  final String? mime;
+  final int size;
+  final String? absolutePath;
+
+  const SessionFsEntry({
+    required this.name,
+    required this.kind,
+    this.mime,
+    required this.size,
+    this.absolutePath,
+  });
+
+  bool get isDirectory => kind == 'directory';
+  bool get isImage => kind == 'image';
+  bool get isVideo => kind == 'video';
+
+  factory SessionFsEntry.fromJson(Map<String, dynamic> json) => SessionFsEntry(
+    name: json['name'] as String? ?? '',
+    kind: json['kind'] as String? ?? 'file',
+    mime: json['mime'] as String?,
+    size: (json['size'] as num?)?.toInt() ?? 0,
+    absolutePath: json['absolutePath'] as String?,
+  );
+}
+
+/// Directory listing returned by `GET /api/v1/sessions/:id/fs-list`.
+class SessionFsListing {
+  final List<SessionFsEntry> entries;
+  final bool atRoot;
+
+  const SessionFsListing({required this.entries, required this.atRoot});
+
+  factory SessionFsListing.fromJson(Map<String, dynamic> json) =>
+      SessionFsListing(
+        entries: (json['entries'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (entry) =>
+                  SessionFsEntry.fromJson(Map<String, dynamic>.from(entry)),
+            )
+            .toList(growable: false),
+        atRoot: json['atRoot'] == true,
+      );
+}
+
 AttachmentKind attachmentKindOf(String name) {
   final dot = name.lastIndexOf('.');
   final ext = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();

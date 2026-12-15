@@ -913,6 +913,7 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
           : { ok: true, removed: [{ path: '/ok' }], pruned: [] }
         return { ok: true, status: 200, text: async () => JSON.stringify(response), json: async () => response }
       }
+      if (target.startsWith('/api/kode/bots')) return { ok: true, status: 200, text: async () => '{"bots":[]}', json: async () => ({ bots: [] }) }
       return { ok: true, status: 200, text: async () => JSON.stringify(hostsForPage), json: async () => hostsForPage }
     }
     vm.runInNewContext(clientSource, {
@@ -971,33 +972,50 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
     }), 'ws')
     assert.equal(collectNodes(wsTree, n => n.props?.className === 'kode-worktree-dock').length, 0)
 
-    // 2. Sidebar plugin nav & trailing expandable tree (like 伙伴)
-    const navEntry = registeredSlots.get('sidebar.panellist').find(e => e.options.id === 'kode-worktrees')
-    assert.ok(navEntry, 'registers kode-worktrees in sidebar.panellist')
-    assert.equal(navEntry.options.label, 'Worktree')
-    const trailingEntry = registeredSlots.get('sidebar.panellist.trailing').find(e => e.options.id === 'kode-worktrees')
-    assert.ok(trailingEntry, 'registers kode-worktrees trailing nest')
-    expandPage(h(trailingEntry.component, { wide: true }), 'trailing')
+    // 2. Worktree moves from sidebar.panellist into FederatedWorkspaceBrowser peer section while main page stays registered
+    assert.equal(registeredSlots.get('sidebar.panellist').some(e => e.options.id === 'kode-worktrees'), false, 'Worktree removed from sidebar.panellist')
+    assert.equal(registeredSlots.get('sidebar.panellist.trailing').some(e => e.options.id === 'kode-worktrees'), false, 'Worktree removed from sidebar.panellist.trailing')
+    expandPage(wsTree, 'ws')
     await flushPage()
-    let nestTree = expandPage(h(trailingEntry.component, { wide: true }), 'trailing')
-    const nestText = visibleText(nestTree)
+    let nestTree = expandPage(h(registeredSlots.get('sidebar.workspaces')[0].component, {
+      wide: true,
+      useSessions: sel => sel({ byId: { 'sess-squash': { sessionId: 'sess-squash' } }, ids: ['sess-squash'] }),
+      useWorkspaces: sel => sel({ phase: 'ready', items: [{ workspaceId: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
+      open() {}, renderSlot: () => null,
+      startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+    }), 'ws')
+    const wtSection = collectNodes(nestTree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+    assert.ok(wtSection, 'WorktreesSidebarSection rendered inside FederatedWorkspaceBrowser')
+    const wtHeader = collectNodes(wtSection, n => n.props?.className === 'kode-worktrees-section-header')[0]
+    const wtCollapseBtn = collectNodes(wtHeader, n => n.props?.className?.includes?.('kode-worktrees-collapse-btn'))[0]
+    assert.equal(wtHeader.children[0].props.className, 'kode-worktrees-section-label')
+    assert.equal(wtHeader.children[1], wtCollapseBtn, 'Worktree collapse chevron sits right beside section label')
+    const nestText = visibleText(wtSection)
     assert.match(nestText, /palm-tools/)
     assert.doesNotMatch(nestText, /palm_link/, 'zero-worktree repo does not pretend to be a worktree folder in sidebar nest')
-    assert.match(nestText, /1 个主目录偏离/)
+    assert.equal(collectNodes(wtSection, n => n.props?.className === 'kode-wt-nest-footer').length, 0, 'sidebar nest removes bottom summary footer')
+    assert.doesNotMatch(nestText, /1 个主目录偏离|处理 ›/)
     // Expand palm-tools (4 worktrees > 3 starts collapsed in sidebar nest)
-    const nestRepoToggle = collectNodes(nestTree, n => n.type === 'button' && n.props?.className === 'kode-wt-nest-project')[0]
+    const nestRepoToggle = collectNodes(wtSection, n => n.props?.className === 'kode-wt-tree-parent')[0]
     assert.ok(nestRepoToggle)
     nestRepoToggle.props.onClick({ stopPropagation() {} })
-    nestTree = expandPage(h(trailingEntry.component, { wide: true }), 'trailing')
-    const nestSessionBtn = collectNodes(nestTree, n => n.type === 'button' && n.props?.['aria-label'] === '打开会话 feat/squash-ui')[0]
-    assert.ok(nestSessionBtn)
-    nestSessionBtn.props.onClick({ stopPropagation() {} })
+    nestTree = expandPage(h(registeredSlots.get('sidebar.workspaces')[0].component, {
+      wide: true,
+      useSessions: sel => sel({ byId: { 'sess-squash': { sessionId: 'sess-squash' } }, ids: ['sess-squash'] }),
+      useWorkspaces: sel => sel({ phase: 'ready', items: [{ workspaceId: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
+      open() {}, renderSlot: () => null,
+      startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+    }), 'ws')
+    const wtSectionExpanded = collectNodes(nestTree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+    const nestSessionRow = collectNodes(wtSectionExpanded, n => n.props?.className === 'kode-wt-tree-child' && n.props?.['aria-label'] === '打开会话 feat/squash-ui')[0]
+    assert.ok(nestSessionRow)
+    nestSessionRow.props.onClick({ stopPropagation() {} })
     await flushPage()
     assert.equal(openedSession, 'sess-squash')
     assert.equal(selectedMainPanel, null)
 
-    // Clicking ⋯ opens KodeWorktreesPage
-    const openManageBtn = collectNodes(nestTree, n => n.type === 'button' && n.props?.['aria-label'] === '打开 Worktree 管理页')[0]
+    // Clicking 全部 Worktree opens KodeWorktreesPage
+    const openManageBtn = collectNodes(wtSectionExpanded, n => n.type === 'button' && n.props?.['aria-label'] === '全部 Worktree')[0]
     assert.ok(openManageBtn)
     openManageBtn.props.onClick({ stopPropagation() {} })
     assert.equal(selectedMainPanel, 'kode-worktrees')
@@ -1557,8 +1575,8 @@ test('Worktree sidebar trailing and main page bind class-based workspace/session
   }
 
   const wsList = new BoundWorkspaceListStore([
-    { workspaceId: 'ws-a', title: 'alpha', path: '/repos/alpha' },
-    { workspaceId: 'ws-b', title: 'beta', path: '/repos/beta' },
+    { workspaceId: 'ws-a', title: 'alpha', path: '/repos/alpha', sessionIds: [] },
+    { workspaceId: 'ws-b', title: 'beta', path: '/repos/beta', sessionIds: [] },
   ])
   const sessList = new BoundSessionListStore({ 'sess-a1': { id: 'sess-a1', title: 'Alpha WT' } })
 
@@ -1626,13 +1644,14 @@ test('Worktree sidebar trailing and main page bind class-based workspace/session
       const target = String(url)
       if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
       if (target.startsWith('/api/kode/project-hosts')) return { ok: true, status: 200, text: async () => JSON.stringify(hostsPayload), json: async () => hostsPayload }
+      if (target.startsWith('/api/kode/bots')) return { ok: true, status: 200, text: async () => '{"revision":1,"watches":[],"runs":[],"tasks":[],"bots":[]}', json: async () => ({ revision: 1, watches: [], runs: [], tasks: [], bots: [] }) }
       return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
     },
     URL, URLSearchParams, AbortController, AbortSignal,
     setTimeout: () => ({ unref() {} }), clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
   })
 
-  const slotsMap = new Map()
+  const slotsMap = new Map([['sidebar.workspaces', [{ options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }]]])
   const slotsApi = {
     inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
     register: (options, component) => {
@@ -1667,57 +1686,350 @@ test('Worktree sidebar trailing and main page bind class-based workspace/session
     await new Promise(r => setImmediate(r))
   }
 
-  const trailingComp = slotsMap.get('sidebar.panellist.trailing').find(e => e.options.id === 'kode-worktrees').component
+  const browserComp = slotsMap.get('sidebar.workspaces')[0].component
   const mainPageComp = slotsMap.get('main').find(e => e.options.key === 'kode-worktrees').component
+  const browserProps = {
+    wide: true,
+    useSessions: sel => sel({ ids: ['sess-a1'], byId: sessList.getSnapshot().byId, projectionsBySession: {}, phase: 'ready' }),
+    useWorkspaces: sel => sel({ items: wsList.getSnapshot().items, archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' }),
+    useStore: sel => sel({ archivedFilter: 'default', groupExpansion: {}, sessionOrderByAccount: {} }),
+    open() {}, renderSlot: () => null,
+    startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+  }
 
-  // First render with bound class stores must NOT throw refreshSnapshot TypeError
-  let trailingTree = expand(h(trailingComp, { wide: true, active: false }))
-  const anchorSpan = collectNodes(trailingTree, n => n.type === 'span' && n.props?.className === 'kode-worktrees-trailing')[0]
-  anchorSpan.props.ref.current = { closest: sel => sel.includes('panelEntry') ? fakeEntry : fakeRow }
+  // Starts collapsed with count pill in header
+  let browserTree = expand(h(browserComp, browserProps))
   await flush()
-  trailingTree = expand(h(trailingComp, { wide: true, active: false }))
-  assert.ok(insertedBox, 'nest container mounted next to panelEntry')
-  assert.equal(rowAttrs.get('aria-expanded'), 'false')
+  browserTree = expand(h(browserComp, browserProps))
+  let wtSection = collectNodes(browserTree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+  assert.ok(wtSection)
+  let wtHeader = collectNodes(wtSection, n => n.props?.className === 'kode-worktrees-section-header')[0]
+  let collapseBtn = collectNodes(wtHeader, n => n.props?.className?.includes?.('kode-worktrees-collapse-btn'))[0]
+  assert.equal(collapseBtn.props['aria-expanded'], false)
 
-  // Clicking the Worktree row while inactive does NOT stopPropagation -> lets PanelRow selectPanel('kode-worktrees') AND expands the tree
-  let stopped = false
-  captureListeners[0]({
-    target: { closest: () => null },
-    stopPropagation() { stopped = true },
-    preventDefault() {},
-  })
-  assert.equal(stopped, false, 'row click while inactive allows PanelRow to select kode-worktrees panel')
-  assert.equal(rowAttrs.get('aria-expanded'), 'true', 'row click while inactive expands sidebar tree')
+  // Clicking non-action area of Worktree header expands it
+  wtHeader.props.onClick({ target: { closest: () => null }, currentTarget: wtHeader })
+  assert.equal(storage.get('kode.dsh.worktreesCollapsed'), '0')
 
-  // Re-render while active: true -> both repos render compactly with badge count 2, and main page renders cleanly
-  trailingTree = expand(h(trailingComp, { wide: true, active: true }))
-  const nestText = visibleText(trailingTree)
+  browserTree = expand(h(browserComp, browserProps))
+  wtSection = collectNodes(browserTree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+  const nestText = visibleText(wtSection)
   assert.match(nestText, /alpha/)
   assert.match(nestText, /beta/)
   assert.doesNotMatch(nestText, /feat\/a1/, 'multi-repo tree starts collapsed per project to stay compact')
 
   // Expand alpha in sidebar tree
-  const alphaToggle = collectNodes(trailingTree, n => n.type === 'button' && n.props?.className === 'kode-wt-nest-project' && visibleText(n).includes('alpha'))[0]
-  alphaToggle.props.onClick({ stopPropagation() {} })
-  trailingTree = expand(h(trailingComp, { wide: true, active: true }))
-  assert.match(visibleText(trailingTree), /feat\/a1/)
+  const alphaToggle = collectNodes(wtSection, n => n.props?.className === 'kode-wt-tree-parent' && visibleText(n).includes('alpha'))[0]
+  alphaToggle.props.onClick({ stopPropagation() {}, target: { closest: () => null } })
+  browserTree = expand(h(browserComp, browserProps))
+  wtSection = collectNodes(browserTree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+  assert.match(visibleText(wtSection), /feat\/a1/)
 
-  // Clicking row again while active: true toggles collapse and stops propagation
-  let stoppedWhenActive = false
-  captureListeners[0]({
-    target: { closest: () => null },
-    stopPropagation() { stoppedWhenActive = true },
-    preventDefault() {},
-  })
-  assert.equal(stoppedWhenActive, true, 'clicking row while already viewing kode-worktrees toggles sidebar collapse')
-  assert.equal(rowAttrs.get('aria-expanded'), 'false')
+  // Clicking title-adjacent chevron collapses Worktree again
+  wtHeader = collectNodes(wtSection, n => n.props?.className === 'kode-worktrees-section-header')[0]
+  collapseBtn = collectNodes(wtHeader, n => n.props?.className?.includes?.('kode-worktrees-collapse-btn'))[0]
+  collapseBtn.props.onClick({ stopPropagation() {} })
+  assert.equal(storage.get('kode.dsh.worktreesCollapsed'), '1')
 
   // Main page also renders cleanly with class-bound stores
-  const mainTree = expand(h(mainPageComp, {}))
+  expand(h(mainPageComp, {}))
   await flush()
   const mainRendered = expand(h(mainPageComp, {}))
   assert.match(visibleText(mainRendered), /全部 \(2\)/)
   assert.match(visibleText(mainRendered), /alpha/)
   assert.match(visibleText(mainRendered), /beta/)
   void selectedPanels
+})
+
+test('Worktree peer sidebar section uses workspace-aligned tree rows, neutral collapsed pill with activity dot, and hides internal bare stores from sidebar only', async () => {
+  const clientSource = await readAgentClientSource()
+
+  // Style regressions for peer Worktree section aligned 1:1 with workspace [role="tree"]
+  assert.match(clientSource, /\.kode-worktrees-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/)
+  assert.match(clientSource, /\.kode-worktrees-section-header\{[^}]*height:var\(--workspace-toolbar-height,30px\);/)
+  assert.doesNotMatch(clientSource, /\.kode-wt-nav-badge\.is-attention\{/, 'Worktree count pill must never be tinted orange')
+  assert.match(clientSource, /\.kode-wt-tree-parent\{position:relative;display:flex;align-items:center;gap:8px;width:100%;height:29px;/)
+  assert.match(clientSource, /\.kode-wt-folder-seat\{position:relative;width:18px;height:18px;/)
+  assert.match(clientSource, /\.kode-wt-tree-parent\[aria-expanded=false\] \.kode-wt-folder-seat \.glyph-caret\{transform:rotate\(-90deg\)\}/)
+  assert.match(clientSource, /\.kode-wt-tree-child\{position:relative;display:flex;align-items:center;gap:8px;width:100%;min-height:29px;/)
+  assert.doesNotMatch(clientSource, /\.kode-wt-nest-footer\b/, 'removed unused sidebar nest footer styles')
+
+  const states = new Map()
+  const effects = []
+  let activeKey = 'root'
+  let hookIdx = 0
+  const slot = () => `${activeKey}:${hookIdx++}`
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) })
+  const react = {
+    createElement: h,
+    useState(init) {
+      const k = slot()
+      if (!states.has(k)) states.set(k, typeof init === 'function' ? init() : init)
+      return [states.get(k), next => { states.set(k, typeof next === 'function' ? next(states.get(k)) : next) }]
+    },
+    useRef(init) { const k = slot(); if (!states.has(k)) states.set(k, { current: init }); return states.get(k) },
+    useMemo(fn, deps) {
+      const k = slot()
+      const prev = states.get(k)
+      if (!prev || !deps || deps.some((v, i) => !Object.is(v, prev.deps?.[i]))) {
+        const value = fn()
+        states.set(k, { deps, value })
+        return value
+      }
+      return prev.value
+    },
+    useCallback: fn => fn,
+    useEffect(fn, deps) {
+      const k = slot()
+      const prev = states.get(k)
+      if (!prev || !deps || deps.some((v, i) => !Object.is(v, prev.deps?.[i]))) {
+        effects.push(() => { prev?.cleanup?.(); states.set(k, { deps, cleanup: fn() }) })
+      }
+    },
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const expand = (node, path = 'root') => {
+    if (Array.isArray(node)) return node.map((c, i) => expand(c, `${path}.${i}`))
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const prevKey = activeKey, prevIdx = hookIdx
+      activeKey = `${path}:${node.type.name || 'fn'}`
+      hookIdx = 0
+      const rendered = node.type({ ...node.props, children: node.children })
+      activeKey = prevKey
+      hookIdx = prevIdx
+      return expand(rendered, `${path}>`)
+    }
+    return { ...node, children: (node.children ?? []).map((c, i) => expand(c, `${path}.${i}`)) }
+  }
+  const collectNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const c of node) collectNodes(c, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) collectNodes(c, pred, out)
+    return out
+  }
+  const visibleText = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(visibleText).join(' ')
+    if (!node || typeof node !== 'object') return ''
+    return (node.children ?? []).map(visibleText).join(' ')
+  }
+
+  const wsList = {
+    subscribe: () => () => {},
+    getSnapshot: () => ({
+      items: [
+        { workspaceId: 'ws-a', title: 'kode', path: '/repos/kode', sessionIds: [] },
+        { workspaceId: 'ws-b', title: 'palm-device', path: '/repos/palm-device', sessionIds: [] },
+        { workspaceId: 'ws-c', title: 'clean-repo', path: '/repos/clean-repo', sessionIds: [] },
+      ],
+    }),
+  }
+  const sessList = { subscribe: () => () => {}, getSnapshot: () => ({ byId: { 'sess-run': { id: 'sess-run', title: 'Run' } } }) }
+  const ledgerPayload = {
+    effective_root_dir: '/wt',
+    settings: {},
+    repositories: [
+      {
+        common_dir: '/repos/kode/.git',
+        primary_path: '/repos/kode',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/kode', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 2, cleanable: 1, prunable: 0 },
+        worktrees: [
+          { path: '/repos/kode', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/kode-run', is_primary: false, branch: 'feat/run', base_branch: 'main', lifecycle: 'running', session_online: true, owner_session_id: 'sess-run' },
+          { path: '/wt/kode-clean', is_primary: false, branch: 'feat/old', base_branch: 'main', lifecycle: 'synced', primary_synced: true, cleanable: true },
+        ],
+      },
+      {
+        common_dir: '/repos/palm-device/.git',
+        primary_path: '/repos/palm-device',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/palm-device', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 1, prunable: 0 },
+        worktrees: [
+          { path: '/repos/palm-device', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/palm-clean', is_primary: false, branch: 'fix/ota', base_branch: 'main', lifecycle: 'synced', primary_synced: true, cleanable: true },
+        ],
+      },
+      {
+        common_dir: '/repos/clean-repo/.git',
+        primary_path: '/repos/clean-repo',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/clean-repo', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/repos/clean-repo', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/clean-idle', is_primary: false, branch: 'chore/idle', base_branch: 'main', lifecycle: 'active', ahead_of_base: 1, cleanable: false },
+        ],
+      },
+      {
+        common_dir: '/repos/drifted-only/.git',
+        primary_path: '/repos/drifted-only',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/drifted-only', branch: 'hotfix/x', branch_drifted: true, unsynced_merged_count: 0 },
+        counts: { total: 0, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/repos/drifted-only', is_primary: true, branch: 'hotfix/x', lifecycle: 'clean' },
+        ],
+      },
+      {
+        // Internal bare git store with no workspace: must be hidden from sidebar tree, kept in management page
+        common_dir: '/Users/dev/.local/share/kode/git-store.git',
+        primary_path: '/Users/dev/.local/share/kode/git-store.git',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/Users/dev/.local/share/kode/git-store.git', branch: null, branch_drifted: true, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/Users/dev/.local/share/kode/git-store.git', is_primary: true, branch: null, lifecycle: 'clean' },
+          { path: '/Users/dev/.local/share/kode/internal-wt', is_primary: false, branch: 'internal/sync', base_branch: 'main', lifecycle: 'active' },
+        ],
+      },
+    ],
+  }
+  const hostsPayload = { current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [], sessions: [] }] }
+  const mockDoc = {
+    hidden: false,
+    visibilityState: 'visible',
+    documentElement: { classList: { toggle() {}, remove() {} } },
+    head: { append() {} },
+    body: { append() {} },
+    createElement: tag => ({ tag, className: '', setAttribute() {}, remove() {}, style: {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const fakeEntry = { ownerDocument: mockDoc, after() {} }
+  const fakeRow = { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {} }
+
+  let mod
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: mockDoc,
+    CustomEvent: class CustomEvent { constructor(t) { this.type = t } },
+    globalThis: { requestAnimationFrame: fn => fn() },
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => '0', setItem() {}, removeItem() {} },
+    fetch: async url => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      if (target.startsWith('/api/kode/project-hosts')) return { ok: true, status: 200, text: async () => JSON.stringify(hostsPayload), json: async () => hostsPayload }
+      if (target.startsWith('/api/kode/bots')) return { ok: true, status: 200, text: async () => '{"bots":[]}', json: async () => ({ bots: [] }) }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+    URL, URLSearchParams, AbortController, AbortSignal,
+    setTimeout: () => ({ unref() {} }), clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
+  })
+
+  const slotsMap = new Map([['sidebar.workspaces', [{ options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }]]])
+  const slotsApi = {
+    inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
+    register: (options, component) => {
+      const list = slotsMap.get(options.name) ?? []
+      list.push({ options, component })
+      slotsMap.set(options.name, list)
+      return () => {}
+    },
+    entries: name => slotsMap.get(name) ?? [],
+    subscribe: () => () => {},
+  }
+  const getSvc = key => key === 'workspaces' ? { list: wsList } : undefined
+  mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) })).apply({
+    slots: slotsApi,
+    sessions: { list: sessList },
+    provide() {},
+    effect() {},
+    get: getSvc,
+    inject: (deps, fn) => {
+      if (deps.includes('layout')) {
+        fn({ slots: slotsApi, sessions: { list: sessList }, layout: { selectPanel() {} }, get: getSvc, effect() {} })
+      }
+    },
+  })
+
+  const flush = async () => {
+    while (effects.length) {
+      for (const fn of effects.splice(0)) fn()
+      await new Promise(r => setImmediate(r))
+    }
+    await new Promise(r => setImmediate(r))
+  }
+
+  const browserComp = slotsMap.get('sidebar.workspaces')[0].component
+  const mainPageComp = slotsMap.get('main').find(e => e.options.key === 'kode-worktrees').component
+  const browserProps = {
+    wide: true,
+    useSessions: sel => sel({ ids: ['sess-run'], byId: sessList.getSnapshot().byId, projectionsBySession: {}, phase: 'ready' }),
+    useWorkspaces: sel => sel({ items: wsList.getSnapshot().items, archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' }),
+    useStore: sel => sel({ archivedFilter: 'default', groupExpansion: {}, sessionOrderByAccount: {} }),
+    open() {}, renderSlot: () => null,
+    startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+  }
+
+  let tree = expand(h(browserComp, browserProps))
+  await flush()
+  tree = expand(h(browserComp, browserProps))
+
+  // 1. Sidebar Worktree tree hides git-store.git and renders workspace-aligned [role="tree"] folder rows
+  const wtSection = collectNodes(tree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+  assert.ok(wtSection)
+  const nestRegion = collectNodes(wtSection, n => n.props?.className?.includes?.('kode-worktrees-nest-body'))[0]
+  assert.ok(nestRegion)
+  assert.doesNotMatch(visibleText(nestRegion), /git-store\.git/, 'internal bare store is filtered from sidebar tree')
+  const projectRows = collectNodes(nestRegion, n => n.props?.className === 'kode-wt-tree-parent')
+  assert.equal(projectRows.length, 3)
+
+  for (const row of projectRows) {
+    assert.equal(row.props.role, 'treeitem')
+    assert.equal(row.children[0]?.props?.className, 'kode-wt-folder-seat')
+    assert.equal(row.children[1]?.props?.className, 'kode-wt-tree-title-wrap')
+    assert.equal(row.children[2]?.props?.className, 'kode-wt-row-trailing-rest')
+    assert.equal(row.children[3]?.props?.className, 'kode-wt-row-trailing-actions')
+  }
+
+  // 2. Folder status dot & neutral branch count on aligned rows
+  const kodeRow = projectRows.find(row => visibleText(row.children[1]).trim() === 'kode')
+  const palmRow = projectRows.find(row => visibleText(row.children[1]).trim() === 'palm-device')
+  const cleanRow = projectRows.find(row => visibleText(row.children[1]).trim() === 'clean-repo')
+  const kodeDot = collectNodes(kodeRow.children[0], n => n.props?.className === 'kode-workspace-status')[0]
+  const palmDot = collectNodes(palmRow.children[0], n => n.props?.className === 'kode-workspace-status')[0]
+  const cleanDot = collectNodes(cleanRow.children[0], n => n.props?.className === 'kode-workspace-status')[0]
+  assert.equal(kodeDot?.props?.['data-status'], 'awaiting', 'kode has cleanable attention worktree')
+  assert.equal(palmDot?.props?.['data-status'], 'awaiting', 'palm-device shows attention dot')
+  assert.equal(cleanDot?.props?.['data-status'], 'done', 'clean repo shows done folder status')
+  assert.equal(visibleText(kodeRow.children[2]).trim(), '2')
+  assert.equal(visibleText(palmRow.children[2]).trim(), '1')
+
+  // 3. Bottom summary footer is removed; header cleanup & manage buttons and expandable repo rows carry actions
+  const footers = collectNodes(nestRegion, n => n.props?.className === 'kode-wt-nest-footer')
+  assert.equal(footers.length, 0, 'bottom summary footer must not render in sidebar nest')
+  assert.doesNotMatch(visibleText(nestRegion), /项可清理|个主目录偏离|处理 ›/)
+  const cleanAllBtn = collectNodes(wtSection, n => n.type === 'button' && n.props?.className?.includes?.('kode-worktrees-clean-btn'))[0]
+  assert.ok(cleanAllBtn, 'header cleanup button remains available')
+  assert.equal(cleanAllBtn.props['aria-label'], '一键清理 2 个 Worktree')
+  const manageAllBtn = collectNodes(wtSection, n => n.type === 'button' && n.props?.['aria-label'] === '全部 Worktree')[0]
+  assert.ok(manageAllBtn, 'header manage button remains available')
+  kodeRow.props.onClick({ stopPropagation() {} })
+  const expandedTree = expand(h(browserComp, browserProps))
+  const expandedNest = collectNodes(expandedTree, n => n.props?.className?.includes?.('kode-worktrees-nest-body'))[0]
+  assert.ok(collectNodes(expandedNest, n => n.props?.className === 'kode-wt-tree-child').length >= 2, 'expanding repo row still reveals branch rows')
+
+  // 4. Narrow rail renders compact Worktree hub icon without throwing
+  const railTree = expand(h(browserComp, { ...browserProps, wide: false }))
+  const railWt = collectNodes(railTree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+  assert.ok(railWt.props.className.includes('is-rail-compact'))
+  assert.ok(collectNodes(railWt, n => n.props?.className?.includes?.('kode-worktrees-rail-hub')).length === 1)
+
+  // 5. Management page still exposes git-store.git (total 5) so users can inspect/clean it
+  expand(h(mainPageComp, {}))
+  await flush()
+  const mainRendered = expand(h(mainPageComp, {}))
+  assert.match(visibleText(mainRendered), /全部 \(5\)/)
+  assert.match(visibleText(mainRendered), /git-store\.git/)
 })

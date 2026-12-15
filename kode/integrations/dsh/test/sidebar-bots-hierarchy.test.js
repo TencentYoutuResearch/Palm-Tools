@@ -209,16 +209,19 @@ function loadClientHarness({ storage = new Map(), bots = [], sessionsById = {}, 
   }
 }
 
-test('Scheme A: kode-bots is removed from sidebar.panellist and trailing while main management page stays registered', () => {
+test('Scheme A: kode-bots and kode-worktrees move from sidebar.panellist into peer sidebar sections while main pages stay registered', () => {
   const harness = loadClientHarness()
   const panellistIds = harness.ctx.slots.entries('sidebar.panellist').map(e => e.options.id)
   const trailingIds = harness.ctx.slots.entries('sidebar.panellist.trailing').map(e => e.options.id)
   assert.equal(panellistIds.includes('kode-bots'), false, 'Partners must not live in sidebar.panellist')
   assert.equal(trailingIds.includes('kode-bots'), false, 'Partners must not live in sidebar.panellist.trailing')
+  assert.equal(panellistIds.includes('kode-worktrees'), false, 'Worktree must not live in sidebar.panellist')
+  assert.equal(trailingIds.includes('kode-worktrees'), false, 'Worktree must not live in sidebar.panellist.trailing')
   assert.equal(panellistIds.includes('kode-memory'), true, 'Shared memory stays in panellist')
-  assert.equal(panellistIds.includes('kode-worktrees'), true, 'Worktree stays in panellist')
   const mainBots = harness.ctx.slots.entries('main').find(e => e.options.key === 'kode-bots')
+  const mainWorktrees = harness.ctx.slots.entries('main').find(e => e.options.key === 'kode-worktrees')
   assert.ok(mainBots, 'All Partners management page remains registered in main slot')
+  assert.ok(mainWorktrees, 'All Worktrees management page remains registered in main slot')
 })
 
 test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Workspaces, collapses Workspaces in place via left toggle, auto-expands on search, and syncs with KodeSettings', () => {
@@ -254,46 +257,59 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
     return wrapperTree.type(wrapperTree.props)
   }
 
-  // 1. Default state: Partners section renders ABOVE native WorkspaceBrowser with left collapse toggle
+  // 1. Default state: Partners & Worktrees peer sections render alongside Workspaces in default order
   const initial = renderBrowser()
   assert.equal(initial.props.className, 'kode-unified-workspaces')
   assert.equal(initial.props['data-workspaces-hidden'], undefined)
+  assert.equal(initial.props.style['--kode-bots-section-order'], '0')
+  assert.equal(initial.props.style['--kode-worktrees-section-order'], '1')
+  assert.equal(initial.props.style['--kode-ws-section-order'], '2')
   const botsIndex = initial.children.findIndex(c => c?.type?.name === 'BotsSidebarSection')
+  const wtIndex = initial.children.findIndex(c => c?.type?.name === 'WorktreesSidebarSection')
   const wsIndex = initial.children.findIndex(c => c?.type?.name === 'nativeWorkspaceComponent')
   const collapseCtrlIndex = initial.children.findIndex(c => c?.type?.name === 'WorkspaceHeaderCollapseControl')
   assert.ok(botsIndex >= 0, 'BotsSidebarSection is rendered inside FederatedWorkspaceBrowser')
-  assert.ok(wsIndex > botsIndex, 'Partners section renders ABOVE Workspaces')
+  assert.ok(wtIndex > botsIndex, 'WorktreesSidebarSection renders beside BotsSidebarSection')
+  assert.ok(wsIndex > wtIndex, 'Peer sections render ABOVE Workspaces')
   assert.ok(collapseCtrlIndex >= 0, 'WorkspaceHeaderCollapseControl is mounted')
   assert.equal(initial.children.some(c => c?.type?.name === 'WorkspaceHeaderHideControl'), false, 'old hide control is removed')
   assert.equal(findAll(initial, n => n.props?.className === 'kode-ws-hidden-bar').length, 0, 'old restore bar is removed')
   assert.equal(initial.children[wsIndex].props.useSectionScroller, useSectionScroller, 'native owns scroll handoff while expanded')
 
-  // Verify BotsSidebarSection renders plain left-aligned label and right hover-reveal actions including rightmost collapse button
+  // Verify BotsSidebarSection renders collapse chevron right beside label and 3 hover-reveal action buttons
   const botsSectionNode = initial.children[botsIndex]
   harness.beginRender('bots-section')
   const botsSectionTree = botsSectionNode.type(botsSectionNode.props)
-  const botsLabel = findAll(botsSectionTree, n => n.props?.className === 'kode-bots-section-label')[0]
-  assert.ok(botsLabel, 'Partners header renders plain aligned label without left chevron')
+  const botsHeader = findAll(botsSectionTree, n => n.props?.className === 'kode-bots-section-header')[0]
+  const botsLabel = findAll(botsHeader, n => n.props?.className === 'kode-bots-section-label')[0]
+  const botsCollapseBtn = findAll(botsHeader, n => n.props?.className?.includes?.('kode-bots-collapse-btn'))[0]
+  assert.ok(botsLabel, 'Partners header renders plain aligned label')
   assert.equal(textOf(botsLabel), '伙伴')
+  assert.equal(botsHeader.children[1], botsCollapseBtn, 'Partners collapse button sits right beside title label')
+  assert.equal(botsCollapseBtn.props['aria-label'], '折叠伙伴')
+  assert.equal(botsCollapseBtn.props['aria-expanded'], true)
   assert.equal(findAll(botsSectionTree, n => n.props?.className === 'kode-bots-section-toggle').length, 0)
   const actions = findAll(botsSectionTree, n => n.props?.className === 'kode-bots-header-actions')[0]
-  assert.equal(actions.children.length, 4)
+  assert.equal(actions.children.length, 3)
   assert.equal(actions.children[1].props['aria-label'], '全部伙伴')
   assert.equal(actions.children[2].props['aria-label'], '新建伙伴')
-  assert.equal(actions.children[3].props['aria-label'], '折叠伙伴')
-  assert.equal(actions.children[3].props['aria-expanded'], true)
   actions.children[1].props.onClick({ stopPropagation() {} })
   assert.deepEqual(harness.panelSelections, ['kode-bots'], '全部伙伴 button opens kode-bots management page')
 
-  // 2. Build a fake workspace header DOM and test right-side collapse button portal + search auto-expand
+  // 2. Build a fake workspace header DOM with sectionLabel + collapse slot + whole-header click toggle
   const headerListeners = new Map()
   let searchExpanded = false
   const fakeHeaderActions = { id: 'headerActions' }
+  const fakeCollapseSlot = { className: '', isConnected: true, remove() { this.isConnected = false } }
+  const fakeSectionLabel = { after(slot) { fakeSectionLabel.nextSibling = slot } }
   const fakeHeader = {
-    addEventListener(type, fn) { headerListeners.set(type, fn) },
-    removeEventListener(type, fn) { if (headerListeners.get(type) === fn) headerListeners.delete(type) },
+    ownerDocument: { createElement: () => fakeCollapseSlot },
+    addEventListener(type, fn, capture) { headerListeners.set(`${type}:${capture ? 'cap' : 'bub'}`, fn) },
+    removeEventListener(type, fn, capture) { const k = `${type}:${capture ? 'cap' : 'bub'}`; if (headerListeners.get(k) === fn) headerListeners.delete(k) },
     querySelector(sel) {
       if (sel.includes('searchLabelHidden') || sel.includes('sectionLabelHidden') || sel.includes('searchExpanded')) return searchExpanded ? { id: 'searchExpanded' } : null
+      if (sel.includes('kode-ws-collapse-slot')) return fakeSectionLabel.nextSibling === fakeCollapseSlot ? fakeCollapseSlot : null
+      if (sel.includes('sectionLabel')) return fakeSectionLabel
       if (sel.includes('headerActions')) return fakeHeaderActions
       return null
     },
@@ -308,14 +324,23 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   renderCollapseControl(initial)
   harness.flushEffects()
   const expandedPortal = renderCollapseControl(initial)
-  assert.equal(expandedPortal.target, fakeHeaderActions, 'collapse button portals into trailing headerActions')
+  assert.equal(expandedPortal.target, fakeCollapseSlot, 'collapse button portals directly after workspace sectionLabel')
+  assert.equal(fakeSectionLabel.nextSibling, fakeCollapseSlot)
   const toggleBtn = findAll(expandedPortal, n => n.props?.className === 'kode-ws-collapse-btn')[0]
-  assert.ok(toggleBtn, 'right collapse button is rendered')
+  assert.ok(toggleBtn, 'title-adjacent collapse button is rendered')
   assert.equal(toggleBtn.props['aria-expanded'], true)
   assert.equal(toggleBtn.props['aria-label'], '折叠工作区')
   const chevron = findAll(toggleBtn, n => n.props?.className === 'kode-ws-section-chevron')[0]
   assert.ok(chevron, 'chevron wrapper is rendered')
   assert.equal(chevron.children[0].props.size, 15, 'chevron uses 15px IconChevronDownOutlineRegular matching header action buttons')
+
+  // Clicking non-action area on workspace header toggles collapse; clicking headerActions does not
+  headerListeners.get('click:bub')?.({ target: { nodeType: 1, closest: () => null } })
+  assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1', 'clicking workspace header toggles collapse')
+  headerListeners.get('click:bub')?.({ target: { nodeType: 1, closest: sel => sel.includes('headerActions') ? fakeHeaderActions : null } })
+  assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1', 'clicking right headerActions icon does not toggle collapse')
+  headerListeners.get('click:bub')?.({ target: { nodeType: 1, closest: () => null } })
+  assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0')
 
   // Click toggle -> persists collapsed state, keeps native mounted in place, hands scroll to BotsSidebarSection
   toggleBtn.props.onClick({ stopPropagation() {} })
@@ -336,7 +361,7 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(collapsedToggle.props['aria-label'], '展开工作区')
 
   // Clicking search button in collapsed state auto-expands workspaces
-  headerListeners.get('click')?.({ target: { nodeType: 1, closest: sel => sel.includes('searchSlot') ? {} : null } })
+  headerListeners.get('click:cap')?.({ target: { nodeType: 1, closest: sel => sel.includes('searchSlot') ? {} : null } })
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0', 'clicking search auto-expands collapsed workspaces')
 
   // Programmatic / shortcut search expansion (searchExpanded class mutation) in collapsed state auto-expands workspaces
@@ -414,13 +439,21 @@ test('Sidebar headers align right hover-reveal collapse controls, zero-gap partn
   assert.match(source, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/)
   assert.match(source, /\.kode-bots-list\{display:flex;flex-direction:column;gap:4px;padding:0 2px 6px 4px\}/)
   assert.match(source, /\.kode-bots-section-label\{position:relative;left:-1px;flex:none;white-space:nowrap;font-size:12px;font-weight:500;line-height:16px;/)
-  // Right collapse buttons live in trailing actions, widen headerActions to 92px, and hide by default until hover/focus/popup
-  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\):has\(\.kode-ws-collapse-btn\)\{max-width:92px\}/)
-  assert.match(source, /\.kode-ws-collapse-btn\{[^}]*width:28px;height:28px;/)
-  assert.match(source, /\.kode-ws-collapse-btn\[aria-expanded=false\] \.kode-ws-section-chevron,\.kode-bots-collapse-btn\[aria-expanded=false\] \.kode-bots-section-chevron\{transform:rotate\(-90deg\)\}/)
+  // Title-adjacent collapse slot and chevron transitions for Bots, Worktree, and Workspaces (hidden at rest, revealed on hover/focus-within)
+  assert.match(source, /\.kode-ws-collapse-slot\{flex:none;display:inline-flex;align-items:center;margin-left:2px;margin-right:auto;pointer-events:none\}/)
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]:has\(\[class\*="searchExpanded"\],\[class\*="sectionLabelHidden"\]\) \.kode-ws-collapse-slot\{display:none\}/)
+  assert.match(source, /\.kode-ws-collapse-btn\{[^}]*width:28px;height:28px;[^}]*opacity:0;pointer-events:none;transition:opacity 120ms ease,background 120ms ease,color 120ms ease\}/)
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]:is\(:hover,:focus-within\) \.kode-ws-collapse-btn,\.kode-ws-collapse-btn:focus-visible\{opacity:1;pointer-events:auto\}/)
+  assert.match(source, /\.kode-bots-collapse-btn,\.kode-worktrees-collapse-btn\{[^}]*width:0;min-width:0;margin-left:-4px;overflow:hidden;opacity:0;pointer-events:none;transition:width 120ms ease,margin-left 120ms ease,opacity 120ms ease,background 120ms ease,color 120ms ease\}/)
+  assert.match(source, /\.kode-bots-section-header:hover \.kode-bots-collapse-btn,\.kode-bots-section-header:focus-within \.kode-bots-collapse-btn,\.kode-bots-collapse-btn:focus-visible,\.kode-worktrees-section-header:hover \.kode-worktrees-collapse-btn,\.kode-worktrees-section-header:focus-within \.kode-worktrees-collapse-btn,\.kode-worktrees-collapse-btn:focus-visible\{width:28px;margin-left:0;opacity:1;pointer-events:auto\}/)
+  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{[^}]*\.kode-bots-collapse-btn,\.kode-worktrees-collapse-btn,[^}]*\.kode-ws-collapse-slot,\.kode-ws-collapse-btn,[^}]*transition:none\}/)
+  assert.match(source, /\.kode-ws-collapse-btn\[aria-expanded=false\] \.kode-ws-section-chevron,\.kode-bots-collapse-btn\[aria-expanded=false\] \.kode-bots-section-chevron,\.kode-worktrees-collapse-btn\[aria-expanded=false\] \.kode-worktrees-section-chevron\{transform:rotate\(-90deg\)\}/)
   assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="searchSlot"\]:not\(\[class\*="searchSlotExpanded"\]\)\{opacity:0;pointer-events:none;transition:[^}]*opacity 120ms ease\}/)
   assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\)\{opacity:0;pointer-events:none;transition:[^}]*opacity 120ms ease/)
   assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]:is\(:hover,:focus-within,:has\(\[class\*="searchExpanded"\]\),:has\(\[class\*="searchSlot"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\)\),:has\(\[class\*="headerActions"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\):not\(\.kode-ws-collapse-btn\)\)\) :is\(\[class\*="searchSlot"\],\[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\)\)/)
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\)>\.kode-worktrees-section\{order:var\(--kode-worktrees-section-order,1\)\}/)
+  assert.match(source, /\[data-kode-section-dragging="true"\]/)
+  assert.match(source, /\[data-kode-drop-edge="before"\]::before/)
 })
 
 test('Scheme A: narrow rail (!wide) renders compact partner avatars both when workspaces are shown and hidden', () => {
@@ -493,4 +526,110 @@ test('Scheme A: narrow rail (!wide) renders compact partner avatars both when wo
   assert.equal(hubBtn.props['aria-label'], '全部伙伴')
   hubBtn.props.onClick()
   assert.equal(botsPages.length, 2)
+})
+
+test('Sidebar peer sections support long-press drag reordering, drop-edge preview, click suppression, and localStorage persistence', () => {
+  const storage = new Map()
+  const timers = []
+  const listenersByEl = new WeakMap()
+  const makeEl = (key, top, height = 100) => {
+    const attrs = new Map(key ? [['data-kode-section-key', key]] : [])
+    const el = {
+      nodeType: 1,
+      parentElement: null,
+      children: [],
+      attrs,
+      hasAttribute: name => attrs.has(name),
+      getAttribute: name => attrs.get(name) ?? null,
+      setAttribute: (name, val) => attrs.set(name, String(val)),
+      removeAttribute: name => attrs.delete(name),
+      getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+      addEventListener(type, fn, capture) {
+        const list = listenersByEl.get(el) ?? []
+        list.push({ type, fn, capture: Boolean(capture) })
+        listenersByEl.set(el, list)
+      },
+      removeEventListener(type, fn, capture) {
+        const list = listenersByEl.get(el) ?? []
+        const idx = list.findIndex(item => item.type === type && item.fn === fn && item.capture === Boolean(capture))
+        if (idx >= 0) list.splice(idx, 1)
+      },
+      dispatch(type, event, capture = false) {
+        for (const item of [...(listenersByEl.get(el) ?? [])]) {
+          if (item.type === type && item.capture === capture) item.fn(event)
+        }
+      },
+    }
+    return el
+  }
+
+  const root = makeEl(null, 0, 400)
+  const botsSec = makeEl('bots', 0, 100)
+  const wtSec = makeEl('worktrees', 100, 100)
+  const wsSec = makeEl('workspaces', 200, 120)
+  for (const child of [botsSec, wtSec, wsSec]) { child.parentElement = root; root.children.push(child) }
+  root.querySelectorAll = sel => sel.includes('data-kode-section-key') ? root.children : []
+
+  const botsHeader = {
+    nodeType: 1,
+    parentElement: botsSec,
+    hasAttribute: attr => attr === 'data-sidebar-bots-header',
+    closest: sel => sel.includes('data-kode-section-key') ? botsSec : null,
+  }
+  const win = makeEl(null, 0, 0)
+  root.ownerDocument = { defaultView: win }
+
+  const dragSlice = source.slice(
+    source.indexOf('  const SIDEBAR_SECTION_ORDER_KEY ='),
+    source.indexOf('  function WorkspaceHeaderCollapseControl('),
+  )
+  const scope = {
+    localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) },
+    useSyncExternalStore: (_, read) => read(),
+    setTimeout: (fn, ms) => { const entry = { fn, ms, cleared: false }; timers.push(entry); return entry },
+    clearTimeout: entry => { if (entry) entry.cleared = true },
+  }
+  vm.runInNewContext(`${dragSlice}\nObject.assign(globalThis, { attachSidebarSectionDrag, sidebarSectionOrderStore, setSidebarSectionOrder, shouldSuppressSidebarSectionClick })`, scope)
+
+  assert.deepEqual([...scope.sidebarSectionOrderStore.getSnapshot()], ['bots', 'worktrees', 'workspaces'])
+  const detach = scope.attachSidebarSectionDrag({
+    root: { current: root },
+    getOrder: () => scope.sidebarSectionOrderStore.getSnapshot(),
+    onReorder: next => scope.setSidebarSectionOrder(next),
+    holdMs: 220,
+  })
+
+  // 1. Short move >= 6px before 220ms cancels hold drag
+  root.dispatch('pointerdown', {
+    button: 0,
+    clientX: 40,
+    clientY: 12,
+    target: { nodeType: 1, closest: sel => sel.includes('data-sidebar-bots-header') ? botsHeader : null },
+  })
+  assert.equal(timers[0].ms, 220)
+  win.dispatch('pointermove', { clientX: 40, clientY: 20 }, true)
+  assert.equal(timers[0].cleared, true, 'moving before hold threshold cancels drag')
+
+  // 2. Holding 220ms activates drag, previews drop edge on Workspaces, reorders to [worktrees, workspaces, bots], and suppresses trailing click
+  root.dispatch('pointerdown', {
+    button: 0,
+    clientX: 40,
+    clientY: 12,
+    target: { nodeType: 1, closest: sel => sel.includes('data-sidebar-bots-header') ? botsHeader : null },
+  })
+  const holdTimer = timers[1]
+  holdTimer.fn()
+  assert.equal(root.getAttribute('data-kode-dragging-section'), 'bots')
+  assert.equal(botsSec.getAttribute('data-kode-section-dragging'), 'true')
+
+  win.dispatch('pointermove', { clientX: 40, clientY: 295, preventDefault() {} }, true)
+  assert.equal(wsSec.getAttribute('data-kode-drop-edge'), 'after')
+
+  win.dispatch('pointerup', { clientX: 40, clientY: 295 }, true)
+  assert.equal(root.getAttribute('data-kode-dragging-section'), null)
+  assert.equal(wsSec.getAttribute('data-kode-drop-edge'), null)
+  assert.deepEqual([...scope.sidebarSectionOrderStore.getSnapshot()], ['worktrees', 'workspaces', 'bots'])
+  assert.equal(storage.get('kode.dsh.sidebarSectionOrder'), JSON.stringify(['worktrees', 'workspaces', 'bots']))
+  assert.equal(scope.shouldSuppressSidebarSectionClick(botsHeader), true, 'release click right after drag is suppressed')
+  detach()
 })

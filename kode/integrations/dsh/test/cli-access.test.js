@@ -55,6 +55,22 @@ test('wrapper auth status is read-only and returns only a tri-state', async () =
   }
 })
 
+test('both Cursor status commands allow a slow cold start', async t => {
+  const timer = t.mock.method(globalThis, 'setTimeout')
+  for (const executable of ['agent', 'cursor-agent']) {
+    const access = createCliAccess({ locate: async name => name, launch(command, args) {
+      assert.deepEqual(args, ['status', '--format', 'json'])
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+      queueMicrotask(() => { child.stdout.write('{"isAuthenticated":true}'); child.emit('close', 0) })
+      return { child }
+    } })
+    const result = await access.run({ id: executable, executable }, 'cli-auth-status')
+    assert.equal(result.login, 'signed-in')
+    assert.equal(timer.mock.calls.at(-1).arguments[1], 20_000)
+    access.close()
+  }
+})
+
 test('agy probes account usage on the selected Host and distinguishes auth from service failures', async () => {
   const results = [
     { stdout: '{"status":"SUCCESS","command":{"name":"usage","data":{"private":"hidden"}}}', expected: 'signed-in' },

@@ -1278,8 +1278,8 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/sessions/:id/fs-stat", get(session_file_stat))
         .route("/api/v1/sessions/:id/fs-list", get(session_file_list))
         .route("/api/v1/sessions/:id/media", get(session_media))
-        .route("/api/v1/sessions/:id/fs-download", get(session_download))
-        .route("/api/v1/sessions/:id/fs-archive", get(session_archive_download))
+        .route("/api/v1/sessions/:id/fs-download", get(session_media))
+        .route("/api/v1/sessions/:id/fs-archive", get(session_media))
         .route("/api/v1/images/:id", get(get_image))
         .route("/api/v1/git/status", get(git_status))
         .route("/api/v1/git/diff", get(git_diff))
@@ -1998,14 +1998,15 @@ struct ImageQuery {
     offset: u64,
 }
 
-/// One chunk of a transcript image, as the `image` setup request returns it.
+/// Bounded file reads terminate here; a peer must never proxy through us.
 async fn file_preview(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Response {
-    let payload = json!({"local_session_id": id, "path": query.path, "offset": query.offset});
+    let payload = query.setup_payload(id, uri.path());
     let (status, body) = file_preview::read(&ctx, payload, owner_request(&ctx, &headers)).await;
     (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(body)).into_response()
 }
@@ -2031,30 +2032,18 @@ async fn session_file_stat(
 async fn session_media(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
-    Query(query): Query<FsPreviewQuery>,
+    Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Response {
+    if query.chunk {
+        return file_preview(Extension(ctx), Path(id), Query(query), axum::extract::OriginalUri(uri), headers).await;
+    }
     let owner = owner_request(&ctx, &headers);
-    file_preview::media(&ctx, id, query.path, headers, false, owner).await
-}
-
-async fn session_download(
-    Extension(ctx): Extension<Arc<Ctx>>,
-    Path(id): Path<SessionId>,
-    Query(query): Query<FsPreviewQuery>,
-    headers: HeaderMap,
-) -> Response {
-    let owner = owner_request(&ctx, &headers);
-    file_preview::media(&ctx, id, query.path, headers, true, owner).await
-}
-
-async fn session_archive_download(
-    Extension(ctx): Extension<Arc<Ctx>>,
-    Path(id): Path<SessionId>,
-    Query(query): Query<FsPreviewQuery>,
-    headers: HeaderMap,
-) -> Response {
-    workspace_archive::download(&ctx, id, query.path, owner_request(&ctx, &headers)).await
+    if uri.path().ends_with("/fs-archive") {
+        return workspace_archive::download(&ctx, id, query.path, owner).await;
+    }
+    file_preview::media(&ctx, id, query.path, headers, uri.path().ends_with("/fs-download"), owner).await
 }
 
 async fn get_image(Path(id): Path<String>, Query(q): Query<ImageQuery>) -> Response {

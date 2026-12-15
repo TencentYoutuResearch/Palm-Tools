@@ -1,8 +1,9 @@
 /// 伙伴头像 / 身份标签 —— 按 bot id 查名册,只把名字交给 UI。
 ///
-/// 头像优先用桌面同步过来的 `SessionImageRef`(`SessionDto.avatar_image` 的
-/// 投影),没有图片时退回名册首字 + BackendAvatar 风格的圆角占位。名册为空、
-/// 加载失败、旧 host 缺字段都显示「伙伴」,裸 bot id 只用于查表和语义标识。
+/// 头像优先用桌面同步过来的 `SessionImageRef`(来自名册 `BotRosterEntry.avatarImage`
+/// 或活跃会话 `SessionDto.avatar_image`),没有图片时退回名册首字 + BackendAvatar
+/// 风格的圆角占位。名册为空、加载失败、旧 host 缺字段都显示「伙伴」,裸 bot id
+/// 只用于查表和语义标识。
 library;
 
 import 'package:flutter/material.dart';
@@ -24,9 +25,10 @@ class BotAvatar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final id = botId.trim();
     final roster = ref.watch(botRosterProvider).valueOrNull;
-    final entry = roster?.byId(botId);
-    final name = botDisplayName(roster, botId);
+    final entry = roster?.byId(id);
+    final name = botDisplayName(roster, id);
     final colors = Theme.of(context).colorScheme;
     final accent = _accent(entry, name, colors);
     final placeholder = _BotAvatarPlaceholder(
@@ -34,7 +36,7 @@ class BotAvatar extends ConsumerWidget {
       accent: accent,
       size: size,
     );
-    final image = ref.watch(botAvatarImagesProvider)[botId];
+    final image = ref.watch(botAvatarImagesProvider)[id] ?? entry?.avatarImage;
 
     return Semantics(
       label: '$name avatar',
@@ -50,6 +52,7 @@ class BotAvatar extends ConsumerWidget {
                   child: SyncedImage(
                     imageRef: image,
                     fit: BoxFit.cover,
+                    retryToken: roster,
                     fallback: (_) => placeholder,
                   ),
                 ),

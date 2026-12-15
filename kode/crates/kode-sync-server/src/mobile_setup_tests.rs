@@ -56,6 +56,14 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
 
     for (path, kind, payload, result) in [
         (
+            "/api/v1/messaging/workbench/bots",
+            "bot_roster",
+            json!({}),
+            json!({"revision":2,"bots":[{"id":"fox","avatar_image":{
+                "id":"0123456789abcdef0123456789abcdef","mime":"image/webp","size":68
+            }}]}),
+        ),
+        (
             "/api/v1/backends",
             "backends",
             json!({}),
@@ -138,6 +146,25 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
     assert_eq!(response.status(), 200);
     let created: Value = response.json().await.unwrap();
     assert_ne!(created["id"], 99); // cloud ID, never desktop local ID
+    let download = format!(
+        "{origin}/api/v1/sessions/{}/fs-download?path=file&offset=4&chunk=true", created["id"]
+    );
+    let denied = client.get(&download).bearer_auth("other").send().await.unwrap();
+    assert_eq!(denied.status(), 404);
+    let req = client.get(download).bearer_auth("desktop");
+    let call = tokio::spawn(async move { req.send().await.unwrap() });
+    let frame: Value =
+        serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_FILE_PREVIEW);
+    assert_eq!(frame["payload"], json!({
+        "local_session_id":99,"path":"file","operation":"download","media":true,
+        "local_only":true,"offset":4,"archive_id":null
+    }));
+    let chunk = json!({"offset":4,"size":5,"data":"YQ==","complete":true,"mime":"application/octet-stream"});
+    agent.send(tokio_tungstenite::tungstenite::Message::Text(json!({
+        "type":"setup.result","request_id":frame["request_id"],"boot_id":"boot","status":200,"body":chunk
+    }).to_string())).await.unwrap();
+    assert_eq!(call.await.unwrap().json::<Value>().await.unwrap(), chunk);
     let replay: Value = client
         .post(format!("{origin}/api/v1/sessions"))
         .bearer_auth("desktop")

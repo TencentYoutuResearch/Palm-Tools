@@ -256,11 +256,26 @@ class SessionImageRef {
 
   static final _idPattern = RegExp(r'^[0-9a-f]{32}$');
 
-  String get extension => switch (mime) {
-    'image/jpeg' => 'jpg',
+  String get extension => switch (mime.trim().toLowerCase()) {
+    'image/jpeg' || 'image/jpg' => 'jpg',
     'image/gif' => 'gif',
     'image/webp' => 'webp',
+    'image/bmp' => 'bmp',
     _ => 'png',
+  };
+
+  /// Whether Flutter's built-in raster [Image] codec can decode this MIME type.
+  /// Non-raster or unknown types (such as `image/svg+xml`) fall back cleanly to
+  /// placeholders without crashing or spamming decode errors.
+  bool get isSupportedRaster => switch (mime.trim().toLowerCase()) {
+    'image/png' ||
+    'image/jpeg' ||
+    'image/jpg' ||
+    'image/gif' ||
+    'image/webp' ||
+    'image/bmp' ||
+    'image/wbmp' => true,
+    _ => false,
   };
 
   String get name => 'kode-$id.$extension';
@@ -269,9 +284,13 @@ class SessionImageRef {
     if (raw is! Map) return null;
     final id = raw['id'];
     if (id is! String || !_idPattern.hasMatch(id)) return null;
+    final rawMime = raw['mime'];
+    final mime = rawMime is String && rawMime.trim().isNotEmpty
+        ? rawMime.trim()
+        : 'image/png';
     return SessionImageRef(
       id: id,
-      mime: raw['mime'] as String? ?? 'image/png',
+      mime: mime,
       size: (raw['size'] as num?)?.toInt() ?? 0,
       deviceId: raw['device_id'] is String ? raw['device_id'] as String : null,
     );

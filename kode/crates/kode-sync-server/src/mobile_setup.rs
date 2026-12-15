@@ -4,7 +4,7 @@ use super::*;
 use tokio::sync::oneshot;
 
 type Reply = (u16, Value);
-pub(super) type Pending = HashMap<(String, String), oneshot::Sender<Reply>>;
+pub(super) type Pending = HashMap<(String, String), oneshot::Sender<(String, Reply)>>;
 
 pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS session_creates(
     id TEXT PRIMARY KEY,
@@ -98,27 +98,16 @@ pub(super) async fn attachment(
     .await
 }
 
-#[derive(Deserialize)]
-pub(super) struct ImageQuery {
-    #[serde(default)]
-    offset: u64,
-}
-
 pub(super) async fn file_preview(
     axum::extract::State(state): axum::extract::State<ServerState>,
     Path(id): Path<i64>, Query(query): Query<kode_relay_protocol::FilePreviewQuery>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri, headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let operation = match uri.path().rsplit('/').next() {
-        Some("fs-stat") => Some("stat"),
-        Some("fs-list") => Some("list"),
-        _ => None,
-    };
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
-    let local_id: i64 = state.inner.db.lock().query_row(
+    let local_id: u64 = state.inner.db.lock().query_row(
         "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
         params![id, auth.worker_id], |row| row.get(0)
     ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
-    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset,"operation":operation})).await
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, query.setup_payload(local_id, uri.path())).await
 }
 
 pub(super) async fn media(
@@ -128,6 +117,9 @@ pub(super) async fn media(
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    if query.chunk {
+        return file_preview(axum::extract::State(state), Path(id), Query(query), axum::extract::OriginalUri(uri), headers).await;
+    }
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
     let local_id: i64 = state.inner.db.lock().query_row(
         "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
@@ -166,7 +158,7 @@ pub(super) async fn media(
 pub(super) async fn image(
     axum::extract::State(state): axum::extract::State<ServerState>,
     Path(id): Path<String>,
-    Query(query): Query<ImageQuery>,
+    Query(query): Query<kode_relay_protocol::ImageQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if id.is_empty() || id.len() > 64 {
@@ -176,7 +168,7 @@ pub(super) async fn image(
         &state,
         &headers,
         "image",
-        json!({"id": id, "offset": query.offset}),
+        query.setup_payload(id),
     )
     .await
 }
@@ -244,6 +236,16 @@ async fn dispatch_reply(
     kind: &str,
     payload: Value,
 ) -> Result<Reply, ApiError> {
+    dispatch_for_boot(state, headers, kind, payload, None).await
+}
+
+pub(super) async fn dispatch_for_boot(
+    state: &ServerState,
+    headers: &HeaderMap,
+    kind: &str,
+    payload: Value,
+    expected_boot: Option<&str>,
+) -> Result<Reply, ApiError> {
     let creating = kind == "create_session";
     let scope = if creating || kind == ATTACHMENT_KIND || kind == kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW {
         "sessions.send"
@@ -260,6 +262,13 @@ async fn dispatch_reply(
     }
     // Keep the desktop connection stable through insertion and dispatch.
     let agent = state.inner.agents.lock().get(&auth.worker_id).cloned();
+    let history = kind == kode_relay_protocol::SETUP_KIND_HISTORY;
+    if history && !agent.as_ref().is_some_and(|agent| {
+        agent.capabilities.iter().any(|c| c == kode_relay_protocol::FEATURE_SETUP_HISTORY)
+    }) {
+        // Offline and legacy desktops serve history from the SQLite mirror.
+        return Ok((204, Value::Null));
+    }
     if creating {
         let key = headers
             .get("Idempotency-Key")
@@ -324,12 +333,17 @@ async fn dispatch_reply(
         }
         return Ok(reply);
     }
-    let result = tokio::time::timeout(Duration::from_secs(50), rx).await;
+    let timeout = Duration::from_secs(if history { 5 } else { 50 });
+    let result = tokio::time::timeout(timeout, rx).await;
     drop(guard);
     // Recheck revocation after the desktop read has completed.
     worker_auth_from_headers(state, headers, scope)?;
     Ok(match result {
-        Ok(Ok(reply)) => reply,
+        // A restarted desktop may have reused the same local session number.
+        Ok(Ok((boot, _))) if expected_boot.is_some_and(|expected| expected != boot) => {
+            (409, json!({"error":"desktop_restarted"}))
+        }
+        Ok(Ok((_, reply))) => reply,
         _ => (
             504,
             json!({"error": if creating {"creation_unconfirmed"} else {"desktop_timeout"},
@@ -379,7 +393,7 @@ pub(super) async fn dispatch_worker_inventory(
     let result = tokio::time::timeout(Duration::from_secs(20), rx).await;
     drop(guard);
     Ok(response(match result {
-        Ok(Ok(reply)) => reply,
+        Ok(Ok((_, reply))) => reply,
         _ => (
             504,
             json!({
@@ -466,7 +480,7 @@ pub(super) fn complete(
         .lock()
         .remove(&(device_id.into(), id.into()))
     {
-        let _ = tx.send(reply);
+        let _ = tx.send((boot_id.to_owned(), reply));
     }
     Ok(())
 }
@@ -525,6 +539,13 @@ pub(crate) struct MemoryReview {
 #[derive(Deserialize, serde::Serialize)]
 pub(crate) struct BotFilterQuery {
     bot: Option<String>,
+}
+
+pub(crate) async fn bot_roster(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_BOT_ROSTER, json!({})).await
 }
 
 pub(crate) async fn bot_watches(

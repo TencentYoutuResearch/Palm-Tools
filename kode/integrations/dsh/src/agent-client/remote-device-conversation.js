@@ -73,7 +73,7 @@
     if (activity === 'edit' || activity === 'write') return h(IconEditOutlineRegular, { size: 14 })
     if (activity === 'search') return h(IconSearchOutlineRegular, { size: 14 })
     if (activity === 'webSearch' || activity === 'webFetch') return h(IconGlobeOutlineRegular, { size: 14 })
-    if (activity === 'subagents') return h(IconAgentPresetOutlineRegular, { size: 14 })
+    if (activity === 'subagents') return h(IconUsersOutlineRegular, { size: 14 })
     if (activity === 'plan') return h(IconGoalOutlineRegular, { size: 14 })
     return h(IconApiOutlineRegular, { size: 14 })
   }

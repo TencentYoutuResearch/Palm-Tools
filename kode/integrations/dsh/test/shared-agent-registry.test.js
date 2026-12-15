@@ -9,6 +9,34 @@ import { BackendAgentProfiles } from '../src/backend-state.js'
 import { CodexSession } from '../src/codex-session.js'
 import { importBackendProfiles, saveNativeTab } from '../src/workbench-import.js'
 
+test('agent registry and binding calls have independent longer deadlines', async t => {
+  const timeout = t.mock.method(AbortSignal, 'timeout')
+  const client = new BackendClient('https://example.com', 'test', { fetch: async () => new Response('{}') })
+  for (const key of ['documents/agents', 'agent-bindings', 'documents/other']) {
+    for (const body of [undefined, { value: {} }]) {
+      await client.call(`/api/v1/messaging/workbench/${key}`, body)
+      assert.equal(timeout.mock.calls.at(-1).arguments[0], key === 'documents/other' ? 15_000 : 45_000)
+    }
+  }
+})
+
+test('worker rechecks bindings without writing unchanged state', async () => {
+  const binding = { profile: { id: 'stable' }, threadId: 'native', seenInputs: [] }
+  let writes = 0
+  const client = { call: async (path, update) => {
+    assert.ok(path.endsWith('/agent-bindings'))
+    if (update) writes++
+    return { revision: 1, authority_node_id: 'owner', value: update?.value ?? { session: structuredClone(binding) } }
+  } }
+  const profiles = await new BackendAgentProfiles(client).open()
+  await profiles.bind('session', 'stable')
+  await profiles.patchBinding('session', { threadId: 'native' })
+  assert.equal(writes, 0)
+  await profiles.patchBinding('session', { seenInputs: ['sent'] })
+  assert.equal(writes, 1)
+  assert.deepEqual(profiles.binding('session').seenInputs, ['sent'])
+})
+
 test('shared registry reloads desktop edits without rewriting them through legacy import', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-shared-registry-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -31,6 +59,9 @@ test('shared registry reloads desktop edits without rewriting them through legac
   assert.equal(profiles.list().length, 1)
   assert.equal(profiles.get('stable').name, 'Renamed in desktop')
   await profiles.bind('conversation', 'stable')
+  const boundRevision = revision
+  await profiles.bind('conversation', 'stable')
+  assert.equal(revision, boundRevision)
   assert.deepEqual(state.desktop_ids, { stable: 'arbitrary-id' })
   assert.equal(state.shared_registry_version, 1)
   state.bindings.native = { threadId: 'original-thread', profile: { ...state.profiles[0], args: ['--old-service'] }, runtime: 'pty' }; revision++

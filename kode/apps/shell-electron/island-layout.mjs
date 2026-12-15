@@ -3,9 +3,10 @@
 export function islandLayout(display, cutout, { width, height, wing, hudHeight = 0 }) {
   const { bounds, workArea } = display
   const inset = workArea.y - bounds.y
-  const camera = Boolean(cutout) || (display.internal && inset >= 30)
+  // Plain built-in displays can also have a 30px or taller menu bar.
+  const camera = Boolean(cutout)
   const collapsed = height <= 40
-  const gap = cutout ? cutout.right - cutout.left : camera ? 200 : 0
+  const gap = cutout ? cutout.right - cutout.left : 0
   const menuHeight = Math.round(Math.max(22, Math.min(40, cutout?.height || inset || 28)))
   const panelWidth = Math.min(bounds.width, collapsed && camera ? wing * 2 + gap : width)
   const panelHeight = collapsed

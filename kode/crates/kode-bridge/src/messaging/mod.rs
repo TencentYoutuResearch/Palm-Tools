@@ -31,6 +31,7 @@ pub use relay_link::PeerRelay;
 pub mod model;
 mod ssh;
 pub use api::server_binary;
+pub(crate) use api::mobile_bot_roster;
 pub use ssh::{run_stdio_tunnel, SshConfig};
 pub use ssh::Tunnel as SshTunnel;
 mod store;

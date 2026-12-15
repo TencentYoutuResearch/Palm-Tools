@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2007 / 2007 | 100.0% |
-| en | English | 2007 / 2007 | 100.0% |
-| ja | 日本語 | 1926 / 2007 | 96.0% |
-| es | Español | 1918 / 2007 | 95.6% |
-| fr | Français | 1918 / 2007 | 95.6% |
-| de | Deutsch | 1918 / 2007 | 95.6% |
-| ru | Русский | 1918 / 2007 | 95.6% |
-| pt | Português (Brasil) | 1918 / 2007 | 95.6% |
+| zh | 中文 | 2050 / 2050 | 100.0% |
+| en | English | 2050 / 2050 | 100.0% |
+| ja | 日本語 | 1957 / 2050 | 95.5% |
+| es | Español | 1949 / 2050 | 95.1% |
+| fr | Français | 1949 / 2050 | 95.1% |
+| de | Deutsch | 1949 / 2050 | 95.1% |
+| ru | Русский | 1949 / 2050 | 95.1% |
+| pt | Português (Brasil) | 1949 / 2050 | 95.1% |
 
-源文案 2007 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2050 条；Client 源码中尚未收录的中文文案 228 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2033,5 +2033,48 @@
 | 无法在外部浏览器打开该 HTML 文件（HTTP {status}）。 | Could not open this HTML file in an external browser (HTTP {status}). | — | — | — | — | — | — |
 | 无法在外部浏览器打开该 HTML 文件，请检查连接后重试。 | Could not open this HTML file in an external browser. Check your connection and try again. | — | — | — | — | — | — |
 | 远端会话显示失败。 | Could not display the remote conversation. | リモート会話を表示できませんでした。 | No se pudo mostrar la conversación remota. | Impossible d’afficher la conversation distante. | Die Remotesitzung konnte nicht angezeigt werden. | Не удалось отобразить удалённый сеанс. | Não foi possível exibir a conversa remota. |
+| {n} 连接器 | {n} connectors | {n} 件のコネクタ | {n} conectores | {n} connecteurs | {n} Konnektoren | Коннекторов: {n} | {n} conectores |
+| {n} 技能 | {n} skills | {n} 件のスキル | {n} habilidades | {n} compétences | {n} Skills | Навыков: {n} | {n} habilidades |
+| {n} 待处理 | {n} pending | {n} 件待ち | {n} pendientes | {n} en attente | {n} ausstehend | Ожидает: {n} | {n} pendentes |
+| {n} 未读 | {n} unread | {n} 件未読 | {n} sin leer | {n} non lus | {n} ungelesen | Непрочитано: {n} | {n} não lidas |
+| {n} 任务 | {n} tasks | {n} 件のタスク | {n} tareas | {n} tâches | {n} Aufgaben | Задач: {n} | {n} tarefas |
+| 创建伙伴 | Create Partner | パートナーを作成 | Crear socio | Créer un partenaire | Partner erstellen | Создать партнёра | Criar parceiro |
+| 发消息 | Message | メッセージ | Mensaje | Message | Nachricht | Написать | Mensagem |
+| 伙伴视图 | Partner views | パートナービュー | Vistas de socios | Vues des partenaires | Partneransichten | Виды партнёров | Visualizações de parceiros |
+| 新建方式 | Creation methods | 作成方法 | Métodos de creación | Méthodes de création | Erstellungsoptionen | Способы создания | Métodos de criação |
+| 表单快速创建 | Quick form setup | フォームでクイック作成 | Formulario rápido | Création rapide par formulaire | Schnellformular | Быстрая форма | Formulário rápido |
+| 收起表单 | Hide form | フォームを閉じる | Ocultar formulario | Masquer le formulaire | Formular ausblenden | Скрыть форму | Ocultar formulário |
+| 打开表单 | Open form | フォームを開く | Abrir formulario | Ouvrir le formulaire | Formular öffnen | Открыть форму | Abrir formulário |
+| 查看推荐模板 | Browse templates | テンプレートを見る | Ver plantillas | Voir les modèles | Vorlagen ansehen | Смотреть шаблоны | Ver modelos |
+| 还没有伙伴 | No partners yet | パートナーがまだいません | Aún no hay socios | Aucun partenaire pour le moment | Noch keine Partner | Партнёров пока нет | Ainda não há parceiros |
+| 长期协作伙伴 | Long-term collaborative partner | 長期的な協働パートナー | Socio de colaboración continua | Partenaire de collaboration durable | Langfristiger Arbeitspartner | Долгосрочный партнёр | Parceiro de colaboração contínua |
+| 未绑定 Agent | No Agent bound | Agent 未設定 | Sin Agent asignado | Aucun Agent lié | Kein Agent verknüpft | Agent не привязан | Nenhum Agent vinculado |
+| 查看待你处理事项 | View items needing your attention | 対応待ち項目を見る | Ver elementos pendientes | Voir les éléments en attente | Ausstehende Punkte ansehen | Открыть ожидающие задачи | Ver itens pendentes |
+| 打开对话并查看未读通知 | Open chat and view unread notifications | 会話を開いて未読通知を確認 | Abrir chat y ver notificaciones | Ouvrir le chat et voir les non-lus | Chat öffnen und ungelesene Hinweise ansehen | Открыть чат и непрочитанные уведомления | Abrir chat e ver notificações não lidas |
+| 打开该伙伴的任务看板 | Open this partner's task board | このパートナーのタスクボードを開く | Abrir el tablero de este socio | Ouvrir le tableau de ce partenaire | Aufgabenboard dieses Partners öffnen | Открыть доску задач этого партнёра | Abrir quadro de tarefas deste parceiro |
+| 推荐 | Recommended | おすすめ | Recomendado | Recommandé | Empfohlen | Рекомендуем | Recomendado |
+| 有名字、角色、连接器和专属看板的长期助手；配好后会立刻向你打招呼。 | Long-term assistants with a name, role, connectors, and a dedicated board; they greet you right after setup. | 名前・役割・コネクタ・専用ボードを持つ長期パートナー。設定後すぐに挨拶が届きます。 | Asistentes persistentes con nombre, rol, conectores y tablero propio; te saludarán en cuanto los configures. | Des assistants durables avec nom, rôle, connecteurs et tableau dédié ; ils vous saluent dès la configuration. | Dauerhafte Assistenten mit Name, Rolle, Konnektoren und eigenem Board; sie begrüßen dich direkt nach der Einrichtung. | Постоянные помощники с именем, ролью, коннекторами и своей доской; поздороваются сразу после настройки. | Assistentes contínuos com nome, papel, conectores e quadro próprio; eles cumprimentam você logo após a configuração. |
+| 点击「发消息」直达主对话，或点击未读/待办提示与「设置」查看专属看板与配置。 | Click Message to jump to the main chat, or click badges and Settings to open the partner's board and preferences. | 「メッセージ」でメイン会話へ、バッジや「設定」で専用ボードと各種設定を開けます。 | Pulsa Mensaje para ir al chat principal, o pulsa los avisos y Ajustes para abrir su tablero y configuración. | Cliquez sur Message pour ouvrir le chat principal, ou sur les badges et Paramètres pour accéder au tableau et aux réglages. | Klicke auf Nachricht für den Hauptchat oder auf Hinweise und Einstellungen für Board und Optionen. | Нажмите «Написать» для перехода в основной чат или на счётчики и «Настройки», чтобы открыть доску и параметры. | Clique em Mensagem para ir ao chat principal, ou nos avisos e Ajustes para abrir o quadro e as configurações. |
+| 通过对话引导逐步配置，或用表单快速创建一位新伙伴。 | Configure step by step through chat, or create a new partner quickly with a form. | 対話ガイドで順番に設定するか、フォームから素早く新しいパートナーを作成します。 | Configura paso a paso mediante conversación o crea un nuevo socio rápidamente con un formulario. | Configurez étape par étape par discussion ou créez rapidement un partenaire via le formulaire. | Schrittweise im Gespräch einrichten oder schnell per Formular einen neuen Partner erstellen. | Настройте шаг за шагом в диалоге или быстро создайте партнёра через форму. | Configure passo a passo por conversa ou crie um novo parceiro rapidamente pelo formulário. |
+| 从预设角色与技能出发，可先配置细节、对话定制或直接启用。 | Start from preset roles and skills—customize via form, refine in chat, or launch directly. | 定義済みの役割とスキルから始めて、詳細設定・対話カスタマイズ・即時利用を選べます。 | Parte de roles y habilidades predefinidos: ajusta detalles, personaliza en chat o úsalo directamente. | Partez de rôles et compétences prédéfinis : ajustez les détails, personnalisez en discussion ou utilisez directement. | Starte mit vordefinierten Rollen und Skills – per Formular anpassen, im Chat verfeinern oder direkt nutzen. | Начните с готовых ролей и навыков: настройте детали, уточните в диалоге или запустите сразу. | Comece com papéis e habilidades predefinidos: ajuste detalhes, personalize no chat ou use diretamente. |
+| 创建一个长期协助你的伙伴；配好角色、连接器与日常节奏后会主动向你打招呼。 | Create a long-term partner to work alongside you; once role, connectors, and routines are set, it will greet you proactively. | 長期的に伴走するパートナーを作成しましょう。役割・コネクタ・スケジュールを設定すると自動で挨拶します。 | Crea un socio duradero que trabaje contigo; al configurar su rol, conectores y rutinas te saludará. | Créez un partenaire durable pour vous accompagner ; une fois son rôle, ses connecteurs et ses routines prêts, il vous saluera. | Erstelle einen langfristigen Partner für deine Aufgaben; nach Einrichtung von Rolle, Konnektoren und Routinen meldet er sich direkt. | Создайте постоянного партнёра; после настройки роли, коннекторов и ритма он сам поприветствует вас. | Crie um parceiro contínuo para trabalhar com você; após configurar papel, conectores e rotinas, ele irá cumprimentá-lo. |
+| 填写核心身份与能力配置，创建后会立即发送首轮问候。 | Fill in core identity and capability settings; it will send an opening greeting right after creation. | 基本プロフィールと機能を設定すると、作成直後に最初の挨拶が届きます。 | Completa la identidad y capacidades principales; enviará un saludo inicial tras crearse. | Renseignez l'identité et les capacités principales ; il enverra un premier message dès sa création. | Lege Identität und Fähigkeiten fest; direkt nach der Erstellung sendet der Partner eine Begrüßung. | Заполните профиль и возможности; сразу после создания партнёр отправит первое приветствие. | Preencha identidade e capacidades principais; ele enviará uma saudação assim que for criado. |
+| 直接配置名字、定位、语气风格、Agent、权限、工作区与常用连接器，保存后立即打招呼。 | Set name, tagline, tone, Agent, permissions, workspaces, and connectors directly, then greet right away. | 名前・肩書き・口調・Agent・権限・ワークスペース・コネクタをまとめて設定し、すぐ挨拶を開始します。 | Configura nombre, resumen, tono, Agent, permisos, espacios y conectores directamente y saluda al instante. | Configurez nom, rôle, ton, Agent, permissions, espaces et connecteurs directement, puis lancez le premier échange. | Name, Kurzbeschreibung, Ton, Agent, Rechte, Arbeitsbereiche und Konnektoren direkt einstellen und sofort starten. | Задайте имя, описание, тон, Agent, права, рабочие области и коннекторы и сразу начните знакомство. | Defina nome, resumo, tom, Agent, permissões, espaços e conectores diretamente e inicie a conversa. |
+| 按偏好选择向导式对话或表单快速上手。 | Choose guided conversation or quick form setup according to your preference. | 好みに合わせて対話ガイドまたはクイックフォームから作成を始められます。 | Elige entre creación guiada por chat o formulario rápido según prefieras. | Choisissez la création guidée par discussion ou le formulaire rapide selon votre préférence. | Wähle je nach Vorliebe die geführte Einrichtung im Chat oder das Schnellformular. | Выберите пошаговый диалог или быструю форму в зависимости от того, как удобнее. | Escolha entre criação guiada por conversa ou formulário rápido como preferir. |
+| 处理 › | Handle › | 対応 › | Gestionar › | Traiter › | Bearbeiten › | Обработать › | Tratar › |
+| 存在待处理的 Worktree | Has Worktrees needing attention | 対応が必要な Worktree があります | Hay Worktrees que requieren atención | Des Worktrees nécessitent votre attention | Es gibt Worktrees, die Aufmerksamkeit erfordern | Есть Worktree, требующие внимания | Há Worktrees que precisam de atenção |
+| 有运行中会话 | Has running session | 実行中のセッションがあります | Hay una sesión en ejecución | Une session est en cours | Aktive Session läuft | Есть активная сессия | Há uma sessão em execução |
+| 操作失败 | Action failed | — | — | — | — | — | — |
+| 同步 {name} 主目录 | Sync {name} primary branch | — | — | — | — | — | — |
+| 清理 {n} 项已合入 Worktree | Clean up {n} merged Worktrees | — | — | — | — | — | — |
+| 清理 {name} 已合入 Worktree | Clean up merged Worktrees in {name} | — | — | — | — | — | — |
+| 管理 {name} Worktree | Manage {name} Worktrees | — | — | — | — | — | — |
+| 进入会话 {name} | Open session {name} | — | — | — | — | — | — |
+| 安全清理 {name} | Clean up {name} | — | — | — | — | — | — |
+| 查看 {name} 详情 | Inspect {name} | — | — | — | — | — | — |
+| 展开 Worktree | Expand Worktree | — | — | — | — | — | — |
+| 折叠 Worktree | Collapse Worktree | — | — | — | — | — | — |
+| 一键安全清理 {n} 个已同步 Worktree | Safely clean up {n} synced Worktrees | — | — | — | — | — | — |
+| 一键清理 {n} 个 Worktree | Clean up {n} Worktrees | — | — | — | — | — | — |
 | 加载更早 | Load earlier | さらに前を読み込む | Cargar anteriores | Charger les messages précédents | Ältere laden | Загрузить ранее | Carregar anteriores |
 | 读取远端历史超时，请重试。 | Timed out reading the remote history. Please try again. | リモート履歴の読み込みがタイムアウトしました。再試行してください。 | Se agotó el tiempo al leer el historial remoto. Vuelve a intentarlo. | Lecture de l’historique distant expirée. Réessayez. | Zeitüberschreitung beim Lesen des Remote-Verlaufs. Bitte erneut versuchen. | Время чтения удалённой истории истекло. Повторите попытку. | Tempo esgotado ao ler o histórico remoto. Tente novamente. |

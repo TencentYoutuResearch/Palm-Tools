@@ -209,6 +209,16 @@ impl Default for UiConfig {
     }
 }
 
+/// Match DSH's executable order, including installations exposing only the old name.
+pub const CURSOR_COMMANDS: [&str; 2] = ["agent", "cursor-agent"];
+
+fn cursor_command(mut installed: impl FnMut(&str) -> bool) -> &'static str {
+    CURSOR_COMMANDS
+        .into_iter()
+        .find(|name| installed(name))
+        .unwrap_or(CURSOR_COMMANDS[0])
+}
+
 impl Default for Config {
     fn default() -> Self {
         let mut backends = HashMap::new();
@@ -319,7 +329,8 @@ impl Default for Config {
             "cursor".into(),
             BackendConfig {
                 protocol: None,
-                command: "cursor-agent".into(),
+                command: cursor_command(|name| crate::pty::resolve_spawn_command(name) != name)
+                    .into(),
                 args: vec![],
                 default_model: None,
                 model_flag: Some("--model".into()),
@@ -437,7 +448,10 @@ impl Config {
                                     existing.permission_mode_flag = v.permission_mode_flag.clone();
                                 }
                             }
-                            if existing.command == v.command {
+                            if existing.command == v.command
+                                || (k == "cursor"
+                                    && CURSOR_COMMANDS.contains(&existing.command.as_str()))
+                            {
                                 if existing.mcp_setup.is_none() {
                                     existing.mcp_setup = v.mcp_setup;
                                 }
@@ -742,6 +756,13 @@ permission_mode_flag = "--custom-permission"
         }
     }
 
+    #[test]
+    fn cursor_prefers_agent_and_supports_legacy_installs() {
+        assert_eq!(cursor_command(|_| true), "agent");
+        assert_eq!(cursor_command(|name| name == "cursor-agent"), "cursor-agent");
+        assert_eq!(cursor_command(|_| false), "agent");
+    }
+
     /// 回归:2026-06 预置的一批常见 AI CLI 都在默认列表里,且出厂 enabled == None
     /// (留给 GUI 首次启动按 PATH 探测落地)。command 必须是预期的二进制名。
     #[test]
@@ -767,7 +788,7 @@ permission_mode_flag = "--custom-permission"
             assert!(b.mcp_setup.is_none(), "{key} should have no mcp_setup");
         }
         let cursor = cfg.backend("cursor").expect("cursor");
-        assert_eq!(cursor.command, "cursor-agent");
+        assert!(CURSOR_COMMANDS.contains(&cursor.command.as_str()));
         assert_eq!(cursor.enabled, None);
         let antigravity = cfg.backend("antigravity").expect("antigravity");
         assert_eq!(antigravity.command, "agy");

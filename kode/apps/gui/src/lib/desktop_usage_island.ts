@@ -12,6 +12,7 @@ export { nativeIslandStyle }
 export interface WindowControls {
   open: boolean
   present: boolean
+  isNotched?: boolean
   setOpen: (open: boolean) => void
   panelRef: (panel: HTMLElement | null) => void
   onPanelAnimationEnd: (event: AnimationEvent) => void

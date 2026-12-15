@@ -169,10 +169,11 @@ pub async fn backend_catalog(state: State<AppState>) -> Result<Vec<CatalogEntry>
                 Ok(recipe) => (Some(recipe.script.to_string()), Vec::new()),
                 Err(missing) => (None, missing.into_iter().map(String::from).collect()),
             };
+            let detected = c.detect(locate_quick);
             CatalogEntry {
                 key: c.key.into(),
-                command: c.command.into(),
-                command_path: locate_quick(c.command).map(|p| p.display().to_string()),
+                command: detected.as_ref().map_or(c.command, |row| row.0).into(),
+                command_path: detected.map(|(_, p)| p.display().to_string()),
                 configured: existing.is_some(),
                 enabled: existing.is_some_and(|b| b.is_enabled()),
                 read_only: catalog.read_only.contains(c.key),
@@ -223,7 +224,7 @@ pub async fn backend_install(
     }
     let _guard = RunningGuard(key.clone());
 
-    if locate(known.command).await.is_none() {
+    if locate_backend(known).await.is_none() {
         let recipe = pick_recipe(&key, tool_available).map_err(|missing| {
             if missing.is_empty() {
                 format!("No automatic installer for {key} on this platform; install it manually.")
@@ -403,13 +404,22 @@ fn prepend_path(dir: &Path) {
     }
 }
 
+async fn locate_backend(known: &KnownBackend) -> Option<(&'static str, PathBuf)> {
+    for &name in known.commands() {
+        if let Some(path) = locate(name).await {
+            return Some((name, path));
+        }
+    }
+    None
+}
+
 async fn configure(
     key: &str,
     app: &AppHandle,
     state: &State<AppState>,
 ) -> Result<ConfigureOutcome, String> {
     let known = candidate(key)?;
-    let path = locate(known.command).await.ok_or_else(|| {
+    let (command, path) = locate_backend(known).await.ok_or_else(|| {
         format!(
             "{} was not found after installation. Restart Kode or add it to PATH.",
             known.command
@@ -430,6 +440,7 @@ async fn configure(
             .backend(key)
             .cloned()
             .ok_or_else(|| format!("no default definition for '{key}'"))?;
+        backend.command = command.into();
         backend.enabled = Some(true);
         crate::shared_agents::change(
             state,

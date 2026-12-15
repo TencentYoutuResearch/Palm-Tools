@@ -320,7 +320,7 @@
     const onlineOthers = otherDevices.filter(d => d.online).length
 
     const items = [
-      { id: 'settings', label: '设置', icon: h(IconAgentPresetOutlineRegular, { size: 14 }) },
+      { id: 'settings', label: '设置', icon: h(IconSettingsOutlineRegular, { size: 14 }) },
       { id: 'kode-account', label: 'Kode 账号管理', icon: h(IconUsersOutlineRegular, { size: 14 }) },
     ]
 

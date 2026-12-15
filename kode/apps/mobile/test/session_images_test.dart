@@ -133,6 +133,78 @@ void main() {
     expect(second.path, first.path);
     expect(hits, 1);
   });
+
+  test('SessionImageRef distinguishes supported raster mimes and tolerates malformed mime', () {
+    final png = SessionImageRef.tryParse({'id': _id, 'mime': 'IMAGE/PNG', 'size': 4});
+    expect(png?.isSupportedRaster, isTrue);
+    expect(png?.extension, 'png');
+
+    final jpg = SessionImageRef.tryParse({'id': _id, 'mime': 'image/jpeg'});
+    expect(jpg?.isSupportedRaster, isTrue);
+    expect(jpg?.extension, 'jpg');
+
+    final svg = SessionImageRef.tryParse({'id': _id, 'mime': 'image/svg+xml', 'size': 42});
+    expect(svg, isNotNull);
+    expect(svg!.isSupportedRaster, isFalse);
+
+    final unknown = SessionImageRef.tryParse({'id': _id, 'mime': 'application/octet-stream'});
+    expect(unknown, isNotNull);
+    expect(unknown!.isSupportedRaster, isFalse);
+
+    final nonStringMime = SessionImageRef.tryParse({'id': _id, 'mime': 123, 'size': 10});
+    expect(nonStringMime?.mime, 'image/png');
+    expect(nonStringMime?.isSupportedRaster, isTrue);
+  });
+
+  test('SessionImageStore rejects empty downloads and heals empty or evicted cache files', () async {
+    final tmp = Directory.systemTemp.createTempSync('kode-session-images-heal-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final store = SessionImageStore.withCacheDirectory(tmp);
+
+    final validBytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    var returnEmpty = true;
+    var hits = 0;
+    final (_, api) = await _serve((req) async {
+      hits++;
+      final payload = returnEmpty ? const <int>[] : validBytes;
+      await _json(req, 200, {
+        'id': _id,
+        'mime': 'image/png',
+        'size': payload.length,
+        'offset': 0,
+        'data': base64Encode(payload),
+        'complete': true,
+      });
+    });
+
+    const ref = SessionImageRef(id: _id, mime: 'image/png', size: 8);
+
+    // 1. Empty payload is rejected and never cached.
+    await expectLater(
+      store.fetch(ref, api),
+      throwsA(isA<ApiException>().having((e) => e.error, 'error', 'bad_image')),
+    );
+    expect(hits, 1);
+
+    // 2. Subsequent healthy payload downloads and caches cleanly.
+    returnEmpty = false;
+    final downloaded = await store.fetch(ref, api);
+    expect(downloaded.readAsBytesSync(), validBytes);
+    expect(hits, 2);
+
+    // 3. A 0-byte file left on disk is treated as corrupt and re-downloaded.
+    downloaded.writeAsBytesSync(const <int>[]);
+    final healed = await store.fetch(ref, api);
+    expect(healed.readAsBytesSync(), validBytes);
+    expect(hits, 3);
+
+    // 4. evict removes the cached file so the next fetch downloads again.
+    await store.evict(ref);
+    expect(healed.existsSync(), isFalse);
+    final refetched = await store.fetch(ref, api);
+    expect(refetched.readAsBytesSync(), validBytes);
+    expect(hits, 4);
+  });
 }
 
 class _CollectSink implements IOSink {

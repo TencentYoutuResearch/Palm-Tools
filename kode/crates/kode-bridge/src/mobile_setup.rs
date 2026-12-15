@@ -227,13 +227,13 @@ fn resolve_backend_route(
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
     if kind == kode_relay_protocol::SETUP_KIND_FILE_PREVIEW {
-        return crate::file_preview::read(&ctx, payload, true).await;
+        return crate::file_preview::remote::file(&ctx, payload).await;
     }
     if kind == kode_relay_protocol::SETUP_KIND_ATTACHMENT {
         return crate::attachments::receive(payload).await;
     }
     if kind == kode_relay_protocol::SETUP_KIND_IMAGE {
-        return crate::session_images::read(payload).await;
+        return crate::file_preview::remote::image(&ctx, payload).await;
     }
     match execute_inner(ctx, kind, payload).await {
         Ok(value) => (200, value),
@@ -254,8 +254,10 @@ pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) 
 /// Cloud creation must go to an attached frontend runtime. A standalone Kode
 /// service must not silently spawn a second CLI that neither frontend owns.
 pub async fn execute_hosted(ctx:Arc<Ctx>,kind:&str,mut payload:Value)->(u16,Value){
-    if kind==kode_relay_protocol::SETUP_KIND_HISTORY{
-        return history(&ctx,&payload);
+    if kind == kode_relay_protocol::SETUP_KIND_HISTORY {
+        return tokio::task::spawn_blocking(move || history(&ctx, &payload))
+            .await
+            .unwrap_or_else(|_| (500, json!({"error":"history_unavailable"})));
     }
     if kind=="backends"{
         let routes=match backend_routes(&ctx).await{
@@ -289,7 +291,7 @@ pub async fn execute_hosted(ctx:Arc<Ctx>,kind:&str,mut payload:Value)->(u16,Valu
     execute(ctx,kind,payload).await
 }
 
-/// One history page for the account relay, which keeps no timeline of its own.
+/// One history page for the account relay or self-hosted sync server.
 /// `from == 0` asks for the newest window, as the sync server's history does.
 /// Terminal frames and status projections never enter the mobile timeline.
 fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
@@ -316,14 +318,14 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
                 ctx.runtimes.resolve_live("", primary, &aliases)
             })
             .unwrap_or(id);
-        match ctx.runtimes.history(target_id, from, 10000) {
+        match ctx.runtimes.mobile_history(target_id, from, limit) {
             Ok(events) => events,
             Err(error) => {
                 return (503, json!({"error":"runtime_unavailable","detail":error.to_string()}))
             }
         }
     } else {
-        ctx.bus.history_for(id, from, usize::MAX, None)
+        ctx.bus.history_for(id, from, usize::MAX, payload["after_seq"].as_u64())
     };
     let mut events: Vec<EventEnvelope> = events
         .into_iter()
@@ -338,6 +340,10 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
         events.drain(..events.len() - limit);
     } else {
         events.truncate(limit);
+    }
+    // A retired runtime alias still belongs to the requested conversation.
+    for event in &mut events {
+        event.session_id = id;
     }
     (200, json!({ "events": events }))
 }
@@ -394,6 +400,13 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
         kode_relay_protocol::SETUP_KIND_MEMORY_RECENT => {
             let query = serde_json::from_value(payload).map_err(decode)?;
             memory_recent(Extension(ctx), Query(query)).await.map(|Json(value)| value)
+        }
+        kode_relay_protocol::SETUP_KIND_BOT_ROSTER => {
+            let hub = require_messaging_hub(&ctx)?;
+            tokio::task::spawn_blocking(move || crate::messaging::mobile_bot_roster(&hub))
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .map_err(|e| ApiError::Internal(e.to_string()))
         }
         kode_relay_protocol::SETUP_KIND_BOT_WATCHES => {
             let hub = require_messaging_hub(&ctx)?;
@@ -895,6 +908,40 @@ fi
             Some("bypassPermissions")
         );
         kill_session(Extension(ctx), Path(id)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bot_roster_serves_avatar_without_a_session_or_desktop_private_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = build_test_ctx(Config::default(), "test-bot-roster".into());
+        let kind = kode_relay_protocol::SETUP_KIND_BOT_ROSTER;
+        assert_eq!(execute(ctx.clone(), kind, json!({})).await.0, 503);
+        let hub = crate::messaging::Hub::open(
+            crate::messaging::Config {
+                node_id: "test-node".into(),
+                database: dir.path().join("roster.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+        hub.store.save_document("bots", 0, json!({"bots":[
+            {"id":"fox","name":"Fox","backend_key":"claude","persona":"private",
+             "avatar":"data:image/png;base64,iVBORw0KGgo="},
+            {"id":"kit","name":"Kit","backend_key":"claude"}
+        ]})).unwrap();
+        let (status, body) = execute(ctx, kind, json!({})).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["revision"], 1);
+        let bot = &body["bots"][0];
+        assert_eq!(bot["id"], "fox");
+        assert!(bot.get("persona").is_none());
+        assert!(bot["avatar"].is_null());
+        assert_eq!(body["bots"][1].get("avatar_image"), Some(&Value::Null));
+        let image = &bot["avatar_image"];
+        assert_eq!(image["mime"], "image/png");
+        let (status, chunk) = crate::session_images::read(json!({"id": image["id"]})).await;
+        assert_eq!(status, 200);
+        assert_eq!(chunk["data"], "iVBORw0KGgo=");
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 /** Launch parameters supplied by Kode's backend-owned extension catalog. */
 import { isAbsolute, join, normalize } from 'node:path'
 
-const nativeEnv = { claude: 'CLAUDE_CONFIG_DIR', codebuddy: 'CODEBUDDY_CONFIG_DIR', cursor: '' }
+const nativeEnv = { claude: 'CLAUDE_CONFIG_DIR', codebuddy: 'CODEBUDDY_CONFIG_DIR', cursor: 'CURSOR_CONFIG_DIR' }
 export const usesNativePluginArgs = profile => Object.hasOwn(nativeEnv, profile.type)
 
 export function withNativePlugins(profile, sources, profileTargets, targets) {

@@ -52,6 +52,7 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
 
   Future<void> _refresh() async {
     ref.invalidate(botRosterProvider);
+    ref.read(syncedImageRetryEpochProvider.notifier).state++;
     await ref.read(botTasksProvider.notifier).refresh();
   }
 

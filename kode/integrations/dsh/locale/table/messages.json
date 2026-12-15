@@ -17541,6 +17541,321 @@
       "ru": "Не удалось отобразить удалённый сеанс.",
       "pt": "Não foi possível exibir a conversa remota."
     },
+    "{n} 连接器": {
+      "en": "{n} connectors",
+      "ja": "{n} 件のコネクタ",
+      "es": "{n} conectores",
+      "fr": "{n} connecteurs",
+      "de": "{n} Konnektoren",
+      "ru": "Коннекторов: {n}",
+      "pt": "{n} conectores"
+    },
+    "{n} 技能": {
+      "en": "{n} skills",
+      "ja": "{n} 件のスキル",
+      "es": "{n} habilidades",
+      "fr": "{n} compétences",
+      "de": "{n} Skills",
+      "ru": "Навыков: {n}",
+      "pt": "{n} habilidades"
+    },
+    "{n} 待处理": {
+      "en": "{n} pending",
+      "ja": "{n} 件待ち",
+      "es": "{n} pendientes",
+      "fr": "{n} en attente",
+      "de": "{n} ausstehend",
+      "ru": "Ожидает: {n}",
+      "pt": "{n} pendentes"
+    },
+    "{n} 未读": {
+      "en": "{n} unread",
+      "ja": "{n} 件未読",
+      "es": "{n} sin leer",
+      "fr": "{n} non lus",
+      "de": "{n} ungelesen",
+      "ru": "Непрочитано: {n}",
+      "pt": "{n} não lidas"
+    },
+    "{n} 任务": {
+      "en": "{n} tasks",
+      "ja": "{n} 件のタスク",
+      "es": "{n} tareas",
+      "fr": "{n} tâches",
+      "de": "{n} Aufgaben",
+      "ru": "Задач: {n}",
+      "pt": "{n} tarefas"
+    },
+    "创建伙伴": {
+      "en": "Create Partner",
+      "ja": "パートナーを作成",
+      "es": "Crear socio",
+      "fr": "Créer un partenaire",
+      "de": "Partner erstellen",
+      "ru": "Создать партнёра",
+      "pt": "Criar parceiro"
+    },
+    "发消息": {
+      "en": "Message",
+      "ja": "メッセージ",
+      "es": "Mensaje",
+      "fr": "Message",
+      "de": "Nachricht",
+      "ru": "Написать",
+      "pt": "Mensagem"
+    },
+    "伙伴视图": {
+      "en": "Partner views",
+      "ja": "パートナービュー",
+      "es": "Vistas de socios",
+      "fr": "Vues des partenaires",
+      "de": "Partneransichten",
+      "ru": "Виды партнёров",
+      "pt": "Visualizações de parceiros"
+    },
+    "新建方式": {
+      "en": "Creation methods",
+      "ja": "作成方法",
+      "es": "Métodos de creación",
+      "fr": "Méthodes de création",
+      "de": "Erstellungsoptionen",
+      "ru": "Способы создания",
+      "pt": "Métodos de criação"
+    },
+    "表单快速创建": {
+      "en": "Quick form setup",
+      "ja": "フォームでクイック作成",
+      "es": "Formulario rápido",
+      "fr": "Création rapide par formulaire",
+      "de": "Schnellformular",
+      "ru": "Быстрая форма",
+      "pt": "Formulário rápido"
+    },
+    "收起表单": {
+      "en": "Hide form",
+      "ja": "フォームを閉じる",
+      "es": "Ocultar formulario",
+      "fr": "Masquer le formulaire",
+      "de": "Formular ausblenden",
+      "ru": "Скрыть форму",
+      "pt": "Ocultar formulário"
+    },
+    "打开表单": {
+      "en": "Open form",
+      "ja": "フォームを開く",
+      "es": "Abrir formulario",
+      "fr": "Ouvrir le formulaire",
+      "de": "Formular öffnen",
+      "ru": "Открыть форму",
+      "pt": "Abrir formulário"
+    },
+    "查看推荐模板": {
+      "en": "Browse templates",
+      "ja": "テンプレートを見る",
+      "es": "Ver plantillas",
+      "fr": "Voir les modèles",
+      "de": "Vorlagen ansehen",
+      "ru": "Смотреть шаблоны",
+      "pt": "Ver modelos"
+    },
+    "还没有伙伴": {
+      "en": "No partners yet",
+      "ja": "パートナーがまだいません",
+      "es": "Aún no hay socios",
+      "fr": "Aucun partenaire pour le moment",
+      "de": "Noch keine Partner",
+      "ru": "Партнёров пока нет",
+      "pt": "Ainda não há parceiros"
+    },
+    "长期协作伙伴": {
+      "en": "Long-term collaborative partner",
+      "ja": "長期的な協働パートナー",
+      "es": "Socio de colaboración continua",
+      "fr": "Partenaire de collaboration durable",
+      "de": "Langfristiger Arbeitspartner",
+      "ru": "Долгосрочный партнёр",
+      "pt": "Parceiro de colaboração contínua"
+    },
+    "未绑定 Agent": {
+      "en": "No Agent bound",
+      "ja": "Agent 未設定",
+      "es": "Sin Agent asignado",
+      "fr": "Aucun Agent lié",
+      "de": "Kein Agent verknüpft",
+      "ru": "Agent не привязан",
+      "pt": "Nenhum Agent vinculado"
+    },
+    "查看待你处理事项": {
+      "en": "View items needing your attention",
+      "ja": "対応待ち項目を見る",
+      "es": "Ver elementos pendientes",
+      "fr": "Voir les éléments en attente",
+      "de": "Ausstehende Punkte ansehen",
+      "ru": "Открыть ожидающие задачи",
+      "pt": "Ver itens pendentes"
+    },
+    "打开对话并查看未读通知": {
+      "en": "Open chat and view unread notifications",
+      "ja": "会話を開いて未読通知を確認",
+      "es": "Abrir chat y ver notificaciones",
+      "fr": "Ouvrir le chat et voir les non-lus",
+      "de": "Chat öffnen und ungelesene Hinweise ansehen",
+      "ru": "Открыть чат и непрочитанные уведомления",
+      "pt": "Abrir chat e ver notificações não lidas"
+    },
+    "打开该伙伴的任务看板": {
+      "en": "Open this partner's task board",
+      "ja": "このパートナーのタスクボードを開く",
+      "es": "Abrir el tablero de este socio",
+      "fr": "Ouvrir le tableau de ce partenaire",
+      "de": "Aufgabenboard dieses Partners öffnen",
+      "ru": "Открыть доску задач этого партнёра",
+      "pt": "Abrir quadro de tarefas deste parceiro"
+    },
+    "推荐": {
+      "en": "Recommended",
+      "ja": "おすすめ",
+      "es": "Recomendado",
+      "fr": "Recommandé",
+      "de": "Empfohlen",
+      "ru": "Рекомендуем",
+      "pt": "Recomendado"
+    },
+    "有名字、角色、连接器和专属看板的长期助手；配好后会立刻向你打招呼。": {
+      "en": "Long-term assistants with a name, role, connectors, and a dedicated board; they greet you right after setup.",
+      "ja": "名前・役割・コネクタ・専用ボードを持つ長期パートナー。設定後すぐに挨拶が届きます。",
+      "es": "Asistentes persistentes con nombre, rol, conectores y tablero propio; te saludarán en cuanto los configures.",
+      "fr": "Des assistants durables avec nom, rôle, connecteurs et tableau dédié ; ils vous saluent dès la configuration.",
+      "de": "Dauerhafte Assistenten mit Name, Rolle, Konnektoren und eigenem Board; sie begrüßen dich direkt nach der Einrichtung.",
+      "ru": "Постоянные помощники с именем, ролью, коннекторами и своей доской; поздороваются сразу после настройки.",
+      "pt": "Assistentes contínuos com nome, papel, conectores e quadro próprio; eles cumprimentam você logo após a configuração."
+    },
+    "点击「发消息」直达主对话，或点击未读/待办提示与「设置」查看专属看板与配置。": {
+      "en": "Click Message to jump to the main chat, or click badges and Settings to open the partner's board and preferences.",
+      "ja": "「メッセージ」でメイン会話へ、バッジや「設定」で専用ボードと各種設定を開けます。",
+      "es": "Pulsa Mensaje para ir al chat principal, o pulsa los avisos y Ajustes para abrir su tablero y configuración.",
+      "fr": "Cliquez sur Message pour ouvrir le chat principal, ou sur les badges et Paramètres pour accéder au tableau et aux réglages.",
+      "de": "Klicke auf Nachricht für den Hauptchat oder auf Hinweise und Einstellungen für Board und Optionen.",
+      "ru": "Нажмите «Написать» для перехода в основной чат или на счётчики и «Настройки», чтобы открыть доску и параметры.",
+      "pt": "Clique em Mensagem para ir ao chat principal, ou nos avisos e Ajustes para abrir o quadro e as configurações."
+    },
+    "通过对话引导逐步配置，或用表单快速创建一位新伙伴。": {
+      "en": "Configure step by step through chat, or create a new partner quickly with a form.",
+      "ja": "対話ガイドで順番に設定するか、フォームから素早く新しいパートナーを作成します。",
+      "es": "Configura paso a paso mediante conversación o crea un nuevo socio rápidamente con un formulario.",
+      "fr": "Configurez étape par étape par discussion ou créez rapidement un partenaire via le formulaire.",
+      "de": "Schrittweise im Gespräch einrichten oder schnell per Formular einen neuen Partner erstellen.",
+      "ru": "Настройте шаг за шагом в диалоге или быстро создайте партнёра через форму.",
+      "pt": "Configure passo a passo por conversa ou crie um novo parceiro rapidamente pelo formulário."
+    },
+    "从预设角色与技能出发，可先配置细节、对话定制或直接启用。": {
+      "en": "Start from preset roles and skills—customize via form, refine in chat, or launch directly.",
+      "ja": "定義済みの役割とスキルから始めて、詳細設定・対話カスタマイズ・即時利用を選べます。",
+      "es": "Parte de roles y habilidades predefinidos: ajusta detalles, personaliza en chat o úsalo directamente.",
+      "fr": "Partez de rôles et compétences prédéfinis : ajustez les détails, personnalisez en discussion ou utilisez directement.",
+      "de": "Starte mit vordefinierten Rollen und Skills – per Formular anpassen, im Chat verfeinern oder direkt nutzen.",
+      "ru": "Начните с готовых ролей и навыков: настройте детали, уточните в диалоге или запустите сразу.",
+      "pt": "Comece com papéis e habilidades predefinidos: ajuste detalhes, personalize no chat ou use diretamente."
+    },
+    "创建一个长期协助你的伙伴；配好角色、连接器与日常节奏后会主动向你打招呼。": {
+      "en": "Create a long-term partner to work alongside you; once role, connectors, and routines are set, it will greet you proactively.",
+      "ja": "長期的に伴走するパートナーを作成しましょう。役割・コネクタ・スケジュールを設定すると自動で挨拶します。",
+      "es": "Crea un socio duradero que trabaje contigo; al configurar su rol, conectores y rutinas te saludará.",
+      "fr": "Créez un partenaire durable pour vous accompagner ; une fois son rôle, ses connecteurs et ses routines prêts, il vous saluera.",
+      "de": "Erstelle einen langfristigen Partner für deine Aufgaben; nach Einrichtung von Rolle, Konnektoren und Routinen meldet er sich direkt.",
+      "ru": "Создайте постоянного партнёра; после настройки роли, коннекторов и ритма он сам поприветствует вас.",
+      "pt": "Crie um parceiro contínuo para trabalhar com você; após configurar papel, conectores e rotinas, ele irá cumprimentá-lo."
+    },
+    "填写核心身份与能力配置，创建后会立即发送首轮问候。": {
+      "en": "Fill in core identity and capability settings; it will send an opening greeting right after creation.",
+      "ja": "基本プロフィールと機能を設定すると、作成直後に最初の挨拶が届きます。",
+      "es": "Completa la identidad y capacidades principales; enviará un saludo inicial tras crearse.",
+      "fr": "Renseignez l'identité et les capacités principales ; il enverra un premier message dès sa création.",
+      "de": "Lege Identität und Fähigkeiten fest; direkt nach der Erstellung sendet der Partner eine Begrüßung.",
+      "ru": "Заполните профиль и возможности; сразу после создания партнёр отправит первое приветствие.",
+      "pt": "Preencha identidade e capacidades principais; ele enviará uma saudação assim que for criado."
+    },
+    "直接配置名字、定位、语气风格、Agent、权限、工作区与常用连接器，保存后立即打招呼。": {
+      "en": "Set name, tagline, tone, Agent, permissions, workspaces, and connectors directly, then greet right away.",
+      "ja": "名前・肩書き・口調・Agent・権限・ワークスペース・コネクタをまとめて設定し、すぐ挨拶を開始します。",
+      "es": "Configura nombre, resumen, tono, Agent, permisos, espacios y conectores directamente y saluda al instante.",
+      "fr": "Configurez nom, rôle, ton, Agent, permissions, espaces et connecteurs directement, puis lancez le premier échange.",
+      "de": "Name, Kurzbeschreibung, Ton, Agent, Rechte, Arbeitsbereiche und Konnektoren direkt einstellen und sofort starten.",
+      "ru": "Задайте имя, описание, тон, Agent, права, рабочие области и коннекторы и сразу начните знакомство.",
+      "pt": "Defina nome, resumo, tom, Agent, permissões, espaços e conectores diretamente e inicie a conversa."
+    },
+    "按偏好选择向导式对话或表单快速上手。": {
+      "en": "Choose guided conversation or quick form setup according to your preference.",
+      "ja": "好みに合わせて対話ガイドまたはクイックフォームから作成を始められます。",
+      "es": "Elige entre creación guiada por chat o formulario rápido según prefieras.",
+      "fr": "Choisissez la création guidée par discussion ou le formulaire rapide selon votre préférence.",
+      "de": "Wähle je nach Vorliebe die geführte Einrichtung im Chat oder das Schnellformular.",
+      "ru": "Выберите пошаговый диалог или быструю форму в зависимости от того, как удобнее.",
+      "pt": "Escolha entre criação guiada por conversa ou formulário rápido como preferir."
+    },
+    "处理 ›": {
+      "en": "Handle ›",
+      "ja": "対応 ›",
+      "es": "Gestionar ›",
+      "fr": "Traiter ›",
+      "de": "Bearbeiten ›",
+      "ru": "Обработать ›",
+      "pt": "Tratar ›"
+    },
+    "存在待处理的 Worktree": {
+      "en": "Has Worktrees needing attention",
+      "ja": "対応が必要な Worktree があります",
+      "es": "Hay Worktrees que requieren atención",
+      "fr": "Des Worktrees nécessitent votre attention",
+      "de": "Es gibt Worktrees, die Aufmerksamkeit erfordern",
+      "ru": "Есть Worktree, требующие внимания",
+      "pt": "Há Worktrees que precisam de atenção"
+    },
+    "有运行中会话": {
+      "en": "Has running session",
+      "ja": "実行中のセッションがあります",
+      "es": "Hay una sesión en ejecución",
+      "fr": "Une session est en cours",
+      "de": "Aktive Session läuft",
+      "ru": "Есть активная сессия",
+      "pt": "Há uma sessão em execução"
+    },
+    "操作失败": {
+      "en": "Action failed"
+    },
+    "同步 {name} 主目录": {
+      "en": "Sync {name} primary branch"
+    },
+    "清理 {n} 项已合入 Worktree": {
+      "en": "Clean up {n} merged Worktrees"
+    },
+    "清理 {name} 已合入 Worktree": {
+      "en": "Clean up merged Worktrees in {name}"
+    },
+    "管理 {name} Worktree": {
+      "en": "Manage {name} Worktrees"
+    },
+    "进入会话 {name}": {
+      "en": "Open session {name}"
+    },
+    "安全清理 {name}": {
+      "en": "Clean up {name}"
+    },
+    "查看 {name} 详情": {
+      "en": "Inspect {name}"
+    },
+    "展开 Worktree": {
+      "en": "Expand Worktree"
+    },
+    "折叠 Worktree": {
+      "en": "Collapse Worktree"
+    },
+    "一键安全清理 {n} 个已同步 Worktree": {
+      "en": "Safely clean up {n} synced Worktrees"
+    },
+    "一键清理 {n} 个 Worktree": {
+      "en": "Clean up {n} Worktrees"
+    },
     "加载更早": {
       "en": "Load earlier",
       "ja": "さらに前を読み込む",

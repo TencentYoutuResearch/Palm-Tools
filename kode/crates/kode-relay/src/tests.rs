@@ -373,6 +373,7 @@ async fn every_device_route_hides_foreign_devices() {
         ),
         (Method::GET, "/api/v1/backends", None),
         (Method::GET, "/api/v1/backends/claude/models", None),
+        (Method::GET, "/api/v1/messaging/workbench/bots", None),
         (Method::GET, "/api/v1/fs/list", None),
         (Method::GET, "/api/v1/images/0123456789abcdef0123456789abcdef", None),
         (
@@ -603,6 +604,32 @@ async fn directory_archive_streams_as_an_owner_download() {
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["content-disposition"], "attachment; filename*=UTF-8''folder.zip");
     assert_eq!(response.bytes().await.unwrap(), &b"abc"[..]);
+}
+
+#[tokio::test]
+async fn node_archive_chunk_keeps_session_scope_offset_and_archive_handle() {
+    let h = harness().await;
+    let mut agent = h.agent(ALICE, "desk").await;
+    let mut phone = h.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(4, "files")])).await;
+    let _ = next_json(&mut phone).await;
+
+    let archive_id = uuid::Uuid::new_v4();
+    let request = h.http.get(format!(
+        "{}/api/v1/sessions/1/fs-archive?path=folder&chunk=true&offset=7&archive_id={archive_id}&node_id=ignored",
+        h.base
+    )).bearer_auth(ALICE_PHONE).header(DEVICE_HEADER, "desk");
+    let reply = tokio::spawn(async move { request.send().await.unwrap() });
+    let frame = agent.frame().await;
+    assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_FILE_PREVIEW);
+    assert_eq!(frame["payload"], json!({
+        "local_session_id":4,"path":"folder","offset":7,"media":true,
+        "archive_id":archive_id.to_string(),"operation":"archive","local_only":true
+    }));
+    let body = json!({"size":8,"offset":7,"data":"YQ==","complete":true,"mime":"application/octet-stream"});
+    agent.send(json!({"type":"setup.result","request_id":frame["request_id"],
+        "boot_id":"boot-1","status":200,"body":body})).await;
+    assert_eq!(reply.await.unwrap().json::<Value>().await.unwrap(), body);
 }
 
 #[tokio::test]
@@ -1525,6 +1552,27 @@ async fn memory_review_tunnels_to_the_selected_device_and_updates_its_viewer() {
     assert_eq!(event["type"], "memory.pending");
     assert_eq!(event["session_id"], 0);
     assert_eq!(event["payload"]["count"], 0);
+}
+
+#[tokio::test]
+async fn bot_roster_tunnels_avatar_refs_to_the_selected_device() {
+    let relay = harness().await;
+    let mut desktop = relay.agent(ALICE, "desk").await;
+    let _phone = relay.phone(ALICE_PHONE, "desk").await;
+    desktop.expect_gate(true, json!([])).await;
+    let call = tokio::spawn(async move {
+        relay.get("/api/v1/messaging/workbench/bots", ALICE_PHONE, "desk").await
+    });
+    let req = desktop.frame().await;
+    assert_eq!(req["type"], "setup.request");
+    assert_eq!(req["kind"], "bot_roster");
+    assert_eq!(req["payload"], json!({}));
+    let body = json!({"revision":2,"bots":[{"id":"fox","avatar_image":{
+        "id":"0123456789abcdef0123456789abcdef","mime":"image/png","size":68
+    }}]});
+    desktop.send(json!({"type":"setup.result","request_id":req["request_id"],
+        "boot_id":"boot-1","status":200,"body":body})).await;
+    assert_eq!(call.await.unwrap(), (200, body));
 }
 
 #[tokio::test]

@@ -311,10 +311,15 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
 
   const renderSection = () => scope.BotsSidebarSection({ wide: true, openSession: id => opened.push(id) })
   const headerActions = () => findAll(renderSection(), n => n.props?.className === 'kode-bots-header-actions')[0]
+  const sectionNode = renderSection()
+  const headerNode = findAll(sectionNode, n => n.props?.className === 'kode-bots-section-header')[0]
   const actions = headerActions()
   assert.equal(actions.props.className, 'kode-bots-header-actions')
-  assert.equal(actions.children.length, 4)
-  const [toggleBtn, allBotsBtn, createBtn, collapseBtn] = actions.children
+  assert.equal(actions.children.length, 3)
+  const [toggleBtn, allBotsBtn, createBtn] = actions.children
+  const collapseBtn = findAll(headerNode, n => n.props?.className?.includes?.('kode-bots-collapse-btn'))[0]
+  assert.equal(headerNode.children[0].props.className, 'kode-bots-section-label')
+  assert.equal(headerNode.children[1], collapseBtn, 'collapse button sits directly to the right of Bots title')
   assert.equal(toggleBtn.props['aria-pressed'], false)
   assert.equal(allBotsBtn.props['aria-label'], '全部伙伴')
   assert.equal(createBtn.props['aria-label'], '新建伙伴')
@@ -324,6 +329,14 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   assert.equal(botsPageOpens.length, 1)
   createBtn.props.onClick({ stopPropagation() {} })
   assert.deepEqual(starts, [null])
+
+  // Whole-header click outside icon buttons toggles collapse; clicking icon button does not double-toggle
+  headerNode.props.onClick({ target: { closest: () => null } })
+  assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
+  headerNode.props.onClick({ target: { closest: sel => sel.includes('header-actions') ? actions : null } })
+  assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
+  headerNode.props.onClick({ target: { closest: () => null } })
+  assert.equal(storage.get('kode.dsh.botsCollapsed'), '0')
 
   // Default: sections card layout
   const renderNest = () => scope.BotsNest({ collapsed: false, data: { bots }, watches, statuses, openSession: id => opened.push(id) })

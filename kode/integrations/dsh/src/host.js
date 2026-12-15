@@ -45,6 +45,7 @@ import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-age
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { previewSessionLineage, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from './attachment-preview-api.js'
+import { expandWorktreeRoot } from './worktree-api.js'
 import { registerBotDispatchApi } from './bot-dispatch-api.js'
 import { announceDesktopHost } from './desktop-host.mjs'
 
@@ -171,10 +172,10 @@ export async function apply(ctx, config = {}) {
       const session = ctx.sessions?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
       const row = session ? null : await readNativeSessionSummary(ctx, id).catch(() => null)
       const runtime = session || row ? null : await previewRuntimeSession(id)
-      const node = row?.nodeId ?? row?.node_id ?? runtime?.node_id
+      const node = session?.header?.nodeId ?? session?.header?.node_id ?? row?.nodeId ?? row?.node_id ?? runtime?.node_id
       if (node) {
         const localNode = await admin.call(PREFIX + 'node').catch(() => null)
-        if (node !== 'local' && node !== localNode?.node_id) return {}
+        if (node !== 'local' && node !== localNode?.node_id) return { remote: true }
       }
       return {
         cwd: session?.header?.cwd ?? row?.cwd ?? runtime?.cwd,
@@ -184,8 +185,8 @@ export async function apply(ctx, config = {}) {
           /^\d+$/.test(id) ? 'kode:runtime:gui:' + id : null].filter(Boolean),
       }
     }
-    webCtx.effect(() => registerWorkspacePreviewApi(webCtx,
-      async id => (await previewSession(id)).cwd, admin, async (sessionId, cwd) => {
+    webCtx.effect(() => registerWorkspacePreviewApi(webCtx, previewSession, admin,
+      async (sessionId, cwd) => {
         const local = ctx.get?.('workspaceRegistry')?.list?.() ?? []
         const [catalog, settings, tree] = await Promise.all([
           admin.call(PREFIX + 'workbench/workspaces').catch(() => null),
@@ -210,6 +211,7 @@ export async function apply(ctx, config = {}) {
         const projects = bot ? [...local, ...(catalog?.workspaces ?? [])] : registered
         return {
           localPartner: Boolean(bot),
+          worktreeRoot: expandWorktreeRoot(settings?.worktree_root_dir, null),
           roots: [...new Set([bot?.default_cwd, ...(bot?.workspaces ?? []), ...relatedRoots,
             ...projects.map(row => row.path)].filter(Boolean))],
         }
