@@ -259,12 +259,13 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-subagents-live{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-state-business-primary);animation:kode-subagents-pulse 1.4s ease-in-out infinite}
 @keyframes kode-subagents-pulse{50%{opacity:.35}}
 .kode-subagents-panel{position:absolute;bottom:calc(100% + 2px);left:50%;transform:translateX(-50%);z-index:5;box-sizing:border-box;width:min(520px,calc(100vw - 48px));max-height:min(360px,50vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 28px color-mix(in srgb,#000 18%,transparent)}
-.kode-subagents-group h4{margin:6px 8px 4px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
-.kode-subagents-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.kode-subagents-group h4{margin:6px 10px 4px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+.kode-subagents-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;align-items:center;gap:12px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .kode-subagents-row:hover{background:var(--dsw-alias-bg-layer-2,color-mix(in srgb,currentColor 6%,transparent))}
-.kode-subagents-icon{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:7px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);color:var(--dsw-alias-state-business-primary)}
-.kode-subagents-icon[data-avatar]{border-radius:0;background:none;color:var(--dsw-alias-label-primary)}
+.kode-subagents-icon{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);color:var(--dsw-alias-state-business-primary)}
+.kode-subagents-icon[data-avatar]{border-radius:0;background:none;color:var(--dsw-alias-label-primary);overflow:visible}
 .kode-subagents-icon .kode-agent-avatar{position:relative;overflow:visible}
+.kode-subagents-icon .kode-agent-avatar-monogram{font-size:11px}
 .kode-subagents-row[data-status=failed] .kode-subagents-icon:not([data-avatar]){background:color-mix(in srgb,var(--dsw-alias-state-danger-primary,#d14) 12%,transparent);color:var(--dsw-alias-state-danger-primary,#d14)}
 .kode-subagents-text{display:grid;gap:2px;min-width:0}
 .kode-subagents-text strong{overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}

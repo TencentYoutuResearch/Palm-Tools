@@ -106,15 +106,14 @@
         isAvatar: true,
         node: h(AgentAvatar, {
           profile: agentInfo.profile,
-          size: 18,
+          size: 32,
           status: subagentRowAvatarState(entry),
-          compact: true,
         }),
       }
     }
     return {
       isAvatar: false,
-      node: h(IconUsersOutlineRegular, { size: 14 }),
+      node: h(IconUsersOutlineRegular, { size: 16 }),
     }
   }
   /** Single pill and panel that clearly distinguishes child sessions (`子会话`) from CLI subagents (`Subagent`). */

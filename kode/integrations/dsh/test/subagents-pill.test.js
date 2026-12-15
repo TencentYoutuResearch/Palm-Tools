@@ -624,8 +624,12 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   const catalogAvatar = findAll(catalogRow, n => className(n) === 'kode-agent-avatar')[0]
   assert.ok(catalogAvatar, 'child session renders AgentAvatar')
   assert.equal(catalogAvatar.props['data-avatar-state'], 'running')
-  assert.equal(catalogAvatar.props['data-avatar-compact'], '')
-  assert.equal(catalogAvatar.props.style.width, 18)
+  assert.equal(catalogAvatar.props['data-avatar-compact'], undefined, 'subagent rows render full non-compact avatars')
+  assert.equal(catalogAvatar.props.style.width, 32)
+  assert.equal(catalogAvatar.props.style.height, 32)
+  assert.equal(catalogAvatar.props.style['--kode-avatar-dot'], '9px')
+  assert.equal(findAll(catalogAvatar, n => className(n) === 'kode-agent-avatar-face').length, 1)
+  assert.equal(findAll(catalogAvatar, n => className(n) === 'kode-agent-avatar-dot').length, 1)
   const catalogTag = findAll(catalogRow, n => className(n).includes('kode-subagents-model'))[0]
   assert.equal(collectText(catalogTag).trim(), 'opus-4.6')
   assert.equal(catalogTag.props.title, 'claude-opus-4-6')
@@ -633,6 +637,8 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   const dirRow = byTitle('Directory child')
   const dirAvatar = findAll(dirRow, n => className(n) === 'kode-agent-avatar')[0]
   assert.equal(dirAvatar.props['data-avatar-state'], 'awaiting')
+  assert.equal(dirAvatar.props['data-avatar-compact'], undefined)
+  assert.equal(dirAvatar.props.style.width, 32)
   const dirTag = findAll(dirRow, n => className(n).includes('kode-subagents-model'))[0]
   assert.equal(collectText(dirTag).trim(), 'sonnet-4.6')
   assert.equal(dirTag.props.title, 'claude-sonnet-4-6-20260514')
@@ -640,6 +646,8 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   const failedRow = byTitle('Failed child')
   const failedAvatar = findAll(failedRow, n => className(n) === 'kode-agent-avatar')[0]
   assert.equal(failedAvatar.props['data-avatar-state'], 'failed')
+  assert.equal(failedAvatar.props['data-avatar-compact'], undefined)
+  assert.equal(failedAvatar.props.style.width, 32)
   assert.equal(failedAvatar.props['data-avatar-artwork'], 'monogram')
   assert.equal(collectText(failedAvatar).trim(), 'OP')
   const failedTag = findAll(failedRow, n => className(n).includes('kode-subagents-model'))[0]
@@ -649,9 +657,18 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   const doneRow = byTitle('Done child')
   const doneAvatar = findAll(doneRow, n => className(n) === 'kode-agent-avatar')[0]
   assert.equal(doneAvatar.props['data-avatar-state'], 'done')
+  assert.equal(doneAvatar.props['data-avatar-compact'], undefined)
+  assert.equal(doneAvatar.props.style.width, 32)
+  assert.equal(doneAvatar.props.style['--kode-avatar-dot'], '9px')
   const doneTag = findAll(doneRow, n => className(n).includes('kode-subagents-model'))[0]
   assert.equal(collectText(doneTag).trim(), 'deepseek-r1')
   assert.equal(doneTag.props.title, 'deepseek-reasoner')
+
+  // Styles keep the 32px icon slot unclipped and aligned across avatar and fallback rows.
+  assert.match(source, /\.kode-subagents-row\{[^}]*gap:12px;[^}]*padding:8px 10px/)
+  assert.match(source, /\.kode-subagents-icon\{[^}]*width:32px;height:32px;/)
+  assert.match(source, /\.kode-subagents-icon\[data-avatar\]\{[^}]*overflow:visible/)
+  assert.match(source, /\.kode-subagents-icon \.kode-agent-avatar-monogram\{font-size:11px\}/)
 })
 
 test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no agent info is available, or AgentAvatar when agent info exists', async () => {
@@ -675,12 +692,18 @@ test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no a
 
   const unknownRow = rows.find(r => collectText(r).includes('Unknown Agent'))
   assert.equal(findAll(unknownRow, n => className(n) === 'kode-agent-avatar').length, 0)
-  assert.ok(findAll(unknownRow, n => n.type === 'IconUsersOutlineRegular').length > 0, 'unknown CLI subagent falls back to IconUsersOutlineRegular')
+  const fallbackIcons = findAll(unknownRow, n => n.type === 'IconUsersOutlineRegular')
+  assert.ok(fallbackIcons.length > 0, 'unknown CLI subagent falls back to IconUsersOutlineRegular')
+  assert.equal(fallbackIcons[0].props.size, 16)
   assert.equal(collectText(findAll(unknownRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'sonnet-4.6')
 
   const codexRow = rows.find(r => collectText(r).includes('Codex Helper'))
   const codexAvatar = findAll(codexRow, n => className(n) === 'kode-agent-avatar')[0]
   assert.ok(codexAvatar, 'CLI subagent with agent info renders AgentAvatar')
   assert.equal(codexAvatar.props['data-avatar-state'], 'done')
+  assert.equal(codexAvatar.props['data-avatar-compact'], undefined)
+  assert.equal(codexAvatar.props.style.width, 32)
+  assert.equal(codexAvatar.props.style.height, 32)
+  assert.equal(codexAvatar.props.style['--kode-avatar-dot'], '9px')
   assert.equal(collectText(findAll(codexRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'gpt-5.4')
 })
