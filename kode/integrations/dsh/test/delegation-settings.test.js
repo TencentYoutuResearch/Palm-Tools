@@ -266,3 +266,79 @@ test('delegation editor supports Cursor fastCapability, modelConfigOptions and l
     model: 'plain-model',
   })
 })
+
+test('delegation role rows and editor header render 32px AgentAvatar matched by global avatarRules with native fallback', async () => {
+  const states = [], effects = []
+  let cursor = 0
+  const profiles = [
+    { id: 'claude', name: 'Claude Code', type: 'claude' },
+    { id: 'tcodex', name: 'TCodex', type: 'codex' },
+  ]
+  const avatarRules = [
+    { id: 'r-opus', enabled: true, agents: ['*'], models: { families: ['claude-opus'], custom: [] }, avatarId: 'gallery/opus-nebula' },
+  ]
+  const avatars = [{ id: 'gallery/opus-nebula', name: 'Opus Nebula', url: '/avatars/opus.png' }]
+  const directory = () => ({
+    subscribe: () => () => {},
+    getSnapshot: () => ({ data: { profiles, models: [{ id: 'tclaude-opus-4.6[1m]', reasoningEfforts: [] }, { id: 'gpt-5.4-sol', reasoningEfforts: [] }] } }),
+    load: async () => {},
+  })
+  const scope = {
+    React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
+    useState: value => {
+      const i = cursor++
+      if (!(i in states)) states[i] = typeof value === 'function' ? value() : value
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next }]
+    },
+    useRef: value => { const i = cursor++; return states[i] ??= { current: value } },
+    useEffect: (fn, deps) => {
+      const i = cursor++, old = states[i]
+      if (!old || deps.some((value, index) => value !== old[index])) { states[i] = deps; effects.push(fn) }
+    },
+    useSyncExternalStore: (_sub, get) => get(),
+    useAvatarRules: () => ({ rules: avatarRules, loaded: true }),
+    useAvatarLibrary: () => ({ loaded: true, avatars }),
+    useBotsData: () => ({ bots: [], agents: [] }),
+    resolveProfileWithAvatarRules: ({ profile, model, rules, avatars: lib }) => {
+      const hit = (rules || []).find(r => r.enabled && String(model || '').includes('opus'))
+      return { ...profile, avatar: hit ? lib.find(a => a.id === hit.avatarId) : null }
+    },
+    AgentAvatar: 'AgentAvatar',
+    parseHostJson: res => res.json(),
+    fetchHost: async () => Response.json({
+      revision: 1,
+      roles: [
+        { id: 'r1', name: '架构评审', description: '深度分析', profileId: 'claude', model: 'tclaude-opus-4.6[1m]', enabled: true },
+        { id: 'r2', name: '构建脚本', description: '执行构建', profileId: 'tcodex', model: 'gpt-5.4-sol', enabled: true },
+      ],
+    }),
+  }
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'FastSwitch']) scope[type] = type
+  vm.runInNewContext(roles, scope)
+  const render = (fn, props = {}) => { cursor = 0; const tree = fn(props); effects.splice(0).forEach(effect => effect()); return tree }
+
+  render(scope.DelegationSettingsBody); await settle()
+  const listTree = render(scope.DelegationSettingsBody)
+  const rowHeads = nodes(listTree).filter(n => n.props?.className === 'kode-agent-row-head')
+  assert.equal(rowHeads.length, 2)
+  assert.equal(rowHeads[0].children[0].props.className, 'kode-delegation-avatar', 'avatar sits left of .kode-delegation-identity')
+  const rowAvatars = nodes(listTree).filter(n => n.type === 'AgentAvatar')
+  assert.equal(rowAvatars.length, 2)
+  assert.equal(rowAvatars[0].props.size, 32)
+  assert.equal(rowAvatars[0].props.profile.avatar.id, 'gallery/opus-nebula', 'role matching opus rule shows gallery avatar')
+  assert.equal(rowAvatars[1].props.size, 32)
+  assert.equal(rowAvatars[1].props.profile.avatar, null, 'unmatched role falls back to native CLI avatar')
+  assert.equal(rowAvatars[1].props.profile.type, 'codex')
+
+  states.length = 0
+  const editorTree = render(scope.DelegationRoleEditor, {
+    profiles,
+    role: { id: 'r1', name: '架构评审', description: '深度分析', profileId: 'claude', model: 'tclaude-opus-4.6[1m]', enabled: true },
+    onSave: () => {},
+  })
+  const preview = nodes(editorTree).find(n => n.props?.className === 'kode-delegation-editor-preview')
+  assert.ok(preview, 'editor header shows live avatar preview')
+  const previewAvatar = nodes(preview).find(n => n.type === 'AgentAvatar')
+  assert.equal(previewAvatar.props.size, 32)
+  assert.equal(previewAvatar.props.profile.avatar.id, 'gallery/opus-nebula')
+})

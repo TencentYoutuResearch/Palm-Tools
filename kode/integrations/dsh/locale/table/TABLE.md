@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2117 / 2117 | 100.0% |
-| en | English | 2117 / 2117 | 100.0% |
-| ja | 日本語 | 2024 / 2117 | 95.6% |
-| es | Español | 2016 / 2117 | 95.2% |
-| fr | Français | 2016 / 2117 | 95.2% |
-| de | Deutsch | 2016 / 2117 | 95.2% |
-| ru | Русский | 2016 / 2117 | 95.2% |
-| pt | Português (Brasil) | 2016 / 2117 | 95.2% |
+| zh | 中文 | 2118 / 2118 | 100.0% |
+| en | English | 2118 / 2118 | 100.0% |
+| ja | 日本語 | 2025 / 2118 | 95.6% |
+| es | Español | 2017 / 2118 | 95.2% |
+| fr | Français | 2017 / 2118 | 95.2% |
+| de | Deutsch | 2017 / 2118 | 95.2% |
+| ru | Русский | 2017 / 2118 | 95.2% |
+| pt | Português (Brasil) | 2017 / 2118 | 95.2% |
 
-源文案 2117 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2118 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2145,3 +2145,4 @@
 | 设置全局会话背景展示偏好，或为当前会话单独覆盖头像与背景。 | Set the global session background preference or override the current session's avatar and background. | セッション背景の全体表示設定や、現在セッションのアバター・背景の個別上書きを行います。 | Configura la preferencia global del fondo de sesión o sobrescribe el avatar y fondo de la sesión actual. | Définissez la préférence globale d'arrière-plan ou remplacez l'avatar et le fond de la session active. | Globale Hintergrund-Anzeige festlegen oder Avatar und Hintergrund der aktuellen Sitzung überschreiben. | Настройте глобальное отображение фона или переопределите аватар и фон текущей сессии. | Defina a preferência global de plano de fundo ou substitua o avatar e o fundo da sessão atual. |
 | 去个性化配置头像 ↗ | Configure avatars in Personalization ↗ | パーソナライズでアバターを設定 ↗ | Configurar avatares en Personalización ↗ | Configurer les avatars dans Personnalisation ↗ | Avatare unter Personalisierung konfigurieren ↗ | Настроить аватары в «Персонализация» ↗ | Configurar avatares em Personalização ↗ |
 | 会话自定义头像已统一迁至「个性化 · 会话头像规则」，此处保留只读原生图标。 | Custom session avatars are now unified under Personalization · Session Avatar Rules; native icons here are read-only. | カスタムセッションアバターは「パーソナライズ · セッションアバタールール」に統合されました。ここは読み取り専用のネイティブアイコンを表示します。 | Los avatares personalizados de sesión se han unificado en Personalización · Reglas de avatar de sesión; los iconos nativos aquí son de solo lectura. | Les avatars personnalisés de session sont désormais unifiés dans Personnalisation · Règles d'avatar de session ; les icônes natives ici sont en lecture seule. | Benutzerdefinierte Sitzungs-Avatare sind jetzt unter Personalisierung · Sitzungs-Avatar-Regeln gebündelt; die nativen Symbole hier sind schreibgeschützt. | Пользовательские аватары сессий перенесены в «Персонализация · Правила аватаров сессий»; здесь отображаются только встроенные значки. | Os avatares personalizados de sessão agora ficam unificados em Personalização · Regras de avatar da sessão; os ícones nativos aqui são somente leitura. |
+| 职责头像预览 | Role avatar preview | 役割アバターのプレビュー | Vista previa del avatar del rol | Aperçu de l'avatar du rôle | Vorschau des Rollen-Avatars | Предпросмотр аватара роли | Prévia do avatar da função |

@@ -515,14 +515,16 @@
     )
   }
 
-  function RemoteRelayRow({ row, senderName }) {
+  function RemoteRelayRow({ row, senderName, senderAvatar }) {
     const [open, setOpen] = useState(false)
     const sender = senderName(row.relay.address)
+    const avatar = typeof senderAvatar === 'function' ? senderAvatar(row.relay.address) : null
     const kind = row.relay.replyTo ? 'reply' : 'incoming'
     return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-open': open ? '' : undefined },
       h(RelayToggle, {
         // Remote event timestamps are not a verified wall clock here, so this card shows no time.
         peer: { direction: 'from', name: sender },
+        peerAvatar: avatar,
         title: relayTitle(row.relay),
         open,
         onToggle: () => setOpen(v => !v),
@@ -717,6 +719,9 @@
     const sessionBusy = session.status === 'busy'
     const transcript = useMemo(() => buildRemoteTranscript(rows, { running: sessionBusy }), [rows, sessionBusy])
     const names = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
+    const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const hasRelay = rows.some(row => row.kind === 'relay')
     useEffect(() => { if (hasRelay) void refreshNames() }, [hasRelay])
     // Envelope addresses are routing identities; show a session title or a neutral label.
@@ -724,6 +729,20 @@
       const slash = address.indexOf('/')
       const title = names.sessions.find(s => s.address.node_id === address.slice(0, slash) && s.address.session_id === address.slice(slash + 1))?.title
       return title && !/^session-[0-9a-f-]+$/i.test(title) ? title : '另一个会话'
+    }
+    const senderAvatar = address => {
+      if (typeof resolveRelayPeerAvatar !== 'function') return null
+      const slash = address.indexOf('/')
+      if (slash < 0) return null
+      return resolveRelayPeerAvatar({
+        nodeId: address.slice(0, slash),
+        sessionId: address.slice(slash + 1),
+        names,
+        workspaceDirectory,
+        roster,
+        avatarRules: avatarRules?.rules,
+        avatars: library?.avatars,
+      })
     }
 
     useEffect(() => {
@@ -770,7 +789,7 @@
     const renderRowBody = row => {
       const p = row.event.payload ?? {}
       if (row.kind === 'relay') {
-        return h(RemoteRelayRow, { key: row.key, row, senderName })
+        return h(RemoteRelayRow, { key: row.key, row, senderName, senderAvatar })
       }
       if (row.kind === 'report') {
         return h('div', { className: 'kode-internal-stack', key: row.key }, h(InternalDisclosure, { section: row.sections[0] }))

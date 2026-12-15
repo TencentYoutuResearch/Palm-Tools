@@ -684,13 +684,37 @@
     if (!avatarId || !Array.isArray(avatars)) return null
     return avatars.find(row => row.id === avatarId || row.aliases?.includes(avatarId)) ?? null
   }
+  function avatarObjectForId(avatars, avatarId) {
+    if (!avatarId) return null
+    const artwork = avatarArtworkById(avatars, avatarId)
+    if (artwork) return artwork
+    return { id: avatarId, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(avatarId)}&state=idle` }
+  }
+  function resolveProfileWithAvatarRules({ profile, agentId, agentType, model, rules, avatars, explicitAvatar } = {}) {
+    const base = profile && typeof profile === 'object' ? profile : { type: agentType || 'custom' }
+    if (explicitAvatar?.id) {
+      const artwork = avatarArtworkById(avatars, explicitAvatar.id)
+      return { ...base, avatar: artwork ?? (explicitAvatar.url ? explicitAvatar : avatarObjectForId(avatars, explicitAvatar.id)) }
+    }
+    if (explicitAvatar?.url) {
+      return { ...base, avatar: explicitAvatar }
+    }
+    const effectiveAgent = String(agentId || base.id || agentType || base.type || '').trim()
+    const ruleList = Array.isArray(rules) ? rules : avatarRulesState.rules
+    if (ruleList?.length) {
+      const { winner } = resolveAvatarRules(ruleList, effectiveAgent, model)
+      if (winner?.rule?.avatarId) {
+        return { ...base, avatar: avatarObjectForId(avatars, winner.rule.avatarId) }
+      }
+    }
+    return { ...base, avatar: null }
+  }
   function avatarRulePreviewProfile(rule, agentMap, avatars) {
     const firstAgentId = (rule?.agents ?? []).find(id => id && id !== '*')
     const agent = (firstAgentId && agentMap.get(firstAgentId)) ?? { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh' }
-    const artwork = avatarArtworkById(avatars, rule?.avatarId)
     return {
       ...agent,
-      avatar: rule?.avatarId ? (artwork ?? { id: rule.avatarId }) : null,
+      avatar: avatarObjectForId(avatars, rule?.avatarId),
     }
   }
   function avatarRuleCustomModeLabel(mode) {
@@ -824,7 +848,7 @@
     const testerAgent = agentMap.get(effectiveTesterAgent) ?? { id: effectiveTesterAgent, name: effectiveTesterAgent, type: effectiveTesterAgent }
     const winnerArtwork = sandboxEval.winner?.rule?.avatarId ? avatarArtworkById(library.avatars, sandboxEval.winner.rule.avatarId) : null
     const sandboxPreviewProfile = sandboxEval.winner?.rule?.avatarId
-      ? { ...testerAgent, avatar: winnerArtwork ?? { id: sandboxEval.winner.rule.avatarId } }
+      ? { ...testerAgent, avatar: avatarObjectForId(library.avatars, sandboxEval.winner.rule.avatarId) }
       : { ...testerAgent, avatar: null }
     const sandboxMatchDetail = sandboxEval.winner
       ? `${sandboxEval.winner.agentAll ? kodeT('全部 CLI') : testerAgent.name} × ${

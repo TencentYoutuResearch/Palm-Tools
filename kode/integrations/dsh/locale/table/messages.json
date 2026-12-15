@@ -18476,6 +18476,15 @@
       "de": "Benutzerdefinierte Sitzungs-Avatare sind jetzt unter Personalisierung · Sitzungs-Avatar-Regeln gebündelt; die nativen Symbole hier sind schreibgeschützt.",
       "ru": "Пользовательские аватары сессий перенесены в «Персонализация · Правила аватаров сессий»; здесь отображаются только встроенные значки.",
       "pt": "Os avatares personalizados de sessão agora ficam unificados em Personalização · Regras de avatar da sessão; os ícones nativos aqui são somente leitura."
+    },
+    "职责头像预览": {
+      "en": "Role avatar preview",
+      "ja": "役割アバターのプレビュー",
+      "es": "Vista previa del avatar del rol",
+      "fr": "Aperçu de l'avatar du rôle",
+      "de": "Vorschau des Rollen-Avatars",
+      "ru": "Предпросмотр аватара роли",
+      "pt": "Prévia do avatar da função"
     }
   }
 }

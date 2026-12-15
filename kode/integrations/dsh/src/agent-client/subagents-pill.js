@@ -101,7 +101,7 @@
     if (agentInfo?.type && agentInfo?.name && agentInfo.name !== 'Agent') return agentInfo.name
     return String(resolvedType || '').trim()
   }
-  function subagentRowLeading(entry, { directorySessions, rosterAgents }) {
+  function subagentRowLeading(entry, { directorySessions, rosterAgents, rosterBots, avatarRules, avatars }) {
     const directoryRow = entry.childSessionId != null
       ? directorySessions?.find(item => String(item.id) === String(entry.childSessionId))
       : undefined
@@ -109,13 +109,31 @@
       ? panelAgentProfile(entry, { directoryRow, agents: rosterAgents })
       : { type: entry.agent_type ?? null, name: entry.agent ?? 'Agent', profile: entry.agent_type ? { type: entry.agent_type } : { type: 'custom' } }
     const agentLabel = subagentRowAgentLabel(entry, { directoryRow, rosterAgents, agentInfo })
-    const hasAgentIdentity = Boolean(agentInfo.type || agentInfo.profile?.monogram || directoryRow?.agent?.avatar?.id)
+    const ownerBot = entry.childSessionId != null && rosterBots && typeof botOfSession === 'function'
+      ? botOfSession({ bots: rosterBots }, entry.childSessionId)
+      : undefined
+    const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(entry.childSessionId) && ownerBot.avatar
+      ? { id: ownerBot.avatar }
+      : null
+    const explicitAvatar = partnerMainAvatar ?? (directoryRow?.agent?.avatar?.id ? directoryRow.agent.avatar : null)
+    const resolvedProfile = typeof resolveProfileWithAvatarRules === 'function'
+      ? resolveProfileWithAvatarRules({
+        profile: agentInfo.profile,
+        agentId: entry.agent_id || directoryRow?.agent?.id || entry.agent || agentInfo.type,
+        agentType: agentInfo.type || entry.agent_type || directoryRow?.agent?.type,
+        model: entry.model || directoryRow?.model,
+        rules: avatarRules,
+        avatars,
+        explicitAvatar,
+      })
+      : (explicitAvatar ? { ...agentInfo.profile, avatar: explicitAvatar } : agentInfo.profile)
+    const hasAgentIdentity = Boolean(agentInfo.type || agentInfo.profile?.monogram || resolvedProfile?.avatar?.id)
     if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar === 'function') {
       return {
         isAvatar: true,
         agentLabel,
         node: h(AgentAvatar, {
-          profile: agentInfo.profile,
+          profile: resolvedProfile,
           size: 32,
           status: subagentRowAvatarState(entry),
         }),
@@ -140,8 +158,11 @@
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const isRemoteHost = Boolean(typeof devicesSnapshot === 'object' && devicesSnapshot?.activeDeviceId)
     const host = directory?.current ?? 'local'
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host, !isRemoteHost) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(!isRemoteHost && Boolean(avatarRules?.rules?.length)) : null
     const directorySessions = isRemoteHost ? [] : (directory?.hosts?.find(item => item.id === host)?.sessions ?? [])
     const rosterAgents = isRemoteHost ? undefined : roster?.agents
+    const rosterBots = isRemoteHost ? undefined : roster?.bots
     const sessionEntries = entries.filter(entry => entry.type === 'session')
     const cliSubagentEntries = entries.filter(entry => entry.type === 'subagent')
     const runningSessions = sessionEntries.filter(isActiveEntry).length
@@ -174,7 +195,13 @@
         ...groups.map(([title, rows]) => h('section', { key: title, className: 'kode-subagents-group' },
           h('h4', null, title),
           ...rows.map(entry => {
-            const leading = subagentRowLeading(entry, { directorySessions, rosterAgents })
+            const leading = subagentRowLeading(entry, {
+              directorySessions,
+              rosterAgents,
+              rosterBots,
+              avatarRules: isRemoteHost ? undefined : avatarRules?.rules,
+              avatars: avatarLibrary?.avatars,
+            })
             const agentLabel = leading.agentLabel
             const modelLabel = entry.model ? (typeof shortModelLabel === 'function' ? shortModelLabel(entry.model) : entry.model) : ''
             return h('button', { key: entry.key, type: 'button', role: 'listitem', className: 'kode-subagents-row', 'data-status': entry.status, onClick: () => choose(entry) },

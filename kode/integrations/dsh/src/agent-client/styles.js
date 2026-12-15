@@ -87,8 +87,9 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 [data-kode-panel-row][data-kode-compact] [data-row-part=detail]{width:100%;min-width:0;max-width:none;justify-self:end;text-align:right}
 [data-kode-panel-row][data-kode-compact] [data-row-part=detail]:has(>.kode-relay-peer){min-width:min(7em,45%);font-size:12px;color:var(--dsw-alias-label-secondary)}
 /* B: a quiet From / To label keeps the direction readable next to the peer; the name alone truncates. */
-.kode-relay-peer{display:flex;justify-content:flex-end;align-items:baseline;gap:4px;min-width:0}
+.kode-relay-peer{display:flex;justify-content:flex-end;align-items:center;gap:4px;min-width:0}
 .kode-relay-dir{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.kode-relay-peer-avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;border-radius:50%;overflow:hidden}
 .kode-relay-peer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* U1, shared with Palm's device details: no fill; a hairline under the row icon's centre; text starts at the row title's edge (6 + 16 + 8 = 30px). */
 .kode-panel-detail{display:grid;gap:6px;min-width:0;margin:0 0 6px 13px;padding:2px 8px 4px 16px;border-left:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere;animation:kode-detail-open 140ms cubic-bezier(.2,0,0,1)}
@@ -335,7 +336,7 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-relay-toggle>.kode-relay-title{grid-area:1/2;min-width:0;font-weight:600;overflow-wrap:anywhere}
 .kode-relay-toggle>.kode-relay-time{grid-area:1/3}
 .kode-relay-toggle>svg{grid-area:1/4;margin-top:4px;color:var(--dsw-alias-label-tertiary);transition:transform 160ms ease}
-.kode-relay-peer-line{grid-area:2/2/3/-1;display:flex;align-items:baseline;gap:4px;min-width:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.kode-relay-peer-line{grid-area:2/2/3/-1;display:flex;align-items:center;gap:5px;min-width:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .kode-relay-peer-label{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary)}
 .kode-relay-peer-line>strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}
 .kode-relay-time{font-size:12px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -1219,8 +1220,13 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-settings-page .kode-personalization .kode-avatar-preview{width:100%;min-width:0;box-sizing:border-box}
 .kode-settings-page .kode-personalization .kode-avatar-preview>img,.kode-settings-page .kode-personalization .kode-avatar-preview>video{max-width:100%}
 .kode-agent-version-identity{flex:1 1 120px;min-width:0;display:flex;flex-direction:column;gap:4px}
-.kode-delegation-identity{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;overflow-wrap:anywhere}
+.kode-delegation-identity{flex:1 1 120px;display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;overflow-wrap:anywhere}
 .kode-delegation-identity .kode-agent-version-line{row-gap:4px}
+.kode-delegation-avatar{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.kode-delegation-editor-preview{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform)}
+.kode-delegation-editor-preview-copy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.kode-delegation-editor-preview-copy>strong{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-delegation-editor-preview-copy>.kode-config-note{margin:0}
 .kode-agent-version-line{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}
 .kode-agent-row-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-inline-start:auto;justify-content:flex-end}
 .kode-agent-row-actions>button{flex:0 0 auto;inline-size:auto;min-inline-size:72px;max-inline-size:100%;white-space:nowrap}
