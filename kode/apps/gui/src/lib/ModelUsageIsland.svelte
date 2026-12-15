@@ -54,8 +54,8 @@
   }
 
   function onMetrics({ width, wing }: { width: number; wing: number }) {
-    const nextWidth = Math.max(250, Math.round(width))
-    const nextWing = Math.max(116, Math.round(wing))
+    const nextWidth = Math.max(96, Math.round(width))
+    const nextWing = Math.max(96, Math.round(wing))
     if (nextWidth === lastReportedWidth && nextWing === lastReportedWing) return
     lastReportedWidth = nextWidth
     lastReportedWing = nextWing
@@ -97,6 +97,7 @@
       mountUsageIsland(islandContent, {
         open,
         present: panelMounted,
+        isNotched: monitorLayout.isNotched,
         setOpen,
         panelRef,
         onPanelAnimationEnd,

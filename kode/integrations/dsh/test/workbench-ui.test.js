@@ -160,8 +160,9 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   const hostWing = find(tree, node => node.props.className === 'kode-island-host')
   const usageWing = find(tree, node => node.props.className === 'kode-island-usage')
   const agyHalo = find(hostWing, node => node.props.className === 'kode-c2-halo' && node.props['data-backend'] === 'antigravity')
-  const codexHalo = find(usageWing, node => node.props.className === 'kode-c2-halo' && node.props['data-backend'] === 'codex')
-  assert.ok(agyHalo && codexHalo, 'C2 concentric halo avatars split symmetrically across left and right wings')
+  const codexHalo = find(hostWing, node => node.props.className === 'kode-c2-halo' && node.props['data-backend'] === 'codex')
+  assert.ok(agyHalo && codexHalo, 'non-camera pill keeps all C2 halo avatars in one compact row after the status dot')
+  assert.equal(find(usageWing, node => node.props.className === 'kode-c2-halo'), undefined, 'non-camera pill never splits halos across a nonexistent camera gap')
   assert.equal(find(agyHalo, node => node.type === 'strong'), undefined, 'collapsed C2 halos use rings without inline text')
   assert.equal(find(agyHalo, node => node.type === 'img').props.src, '/api/kode/avatars/media?avatar=gallery/owl', 'custom DSH gallery avatar is used inside C2 halo')
   assert.match(agyHalo.props['aria-label'], /Antigravity · AGY · Gemini · 5h剩余 52%，AGY · Gemini · 周剩余 80%，AGY · Claude \/ GPT · 5h剩余 100%/)
@@ -169,7 +170,7 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.equal(tokStack.children[0].type, 'strong')
   assert.equal(tokStack.children[1].props.className, 'kode-island-period-label')
   assert.ok(requests.some(row => row.path === '/api/kode/model-quota?force=0'), 'collapsed DSH still loads the local quota')
-  assert.equal(resizes.at(-1).width, 250)
+  assert.equal(resizes.at(-1).width, 136, 'collapsed non-camera window reports compact content width instead of 250px')
   assert.equal(resizes.at(-1).wing, 116)
   assert.equal(resizes.at(-1).height, 28)
   assert.equal(resizes.at(-1).hudHeight, 0, 'a closed HUD keeps the collapsed window at its exact height')
@@ -635,7 +636,7 @@ test('collapsed hover HUD reports its measured bottom to the native hosts and re
   let tree = run()
   await new Promise(resolve => setImmediate(resolve))
   tree = run()
-  assert.equal(hudReports.at(-1).width, 250)
+  assert.equal(hudReports.at(-1).width, 114)
   assert.equal(hudReports.at(-1).height, 0, 'a closed HUD reports zero so the host restores the collapsed window')
 
   // Hovering a `[data-kode-hud]` target opens the tooltip below the collapsed bar.
@@ -648,7 +649,7 @@ test('collapsed hover HUD reports its measured bottom to the native hosts and re
   hud.props.ref.current = { getBoundingClientRect: () => ({ bottom: 96.4 }) }
   hover(); tree = run(); tree = run()
   assert.equal(hudReports.at(-1).height, 105, 'HUD height is the measured bottom plus the shadow gutter')
-  assert.equal(hudReports.at(-1).width, 250)
+  assert.equal(hudReports.at(-1).width, 114)
 
   // Expanded state keeps its own native height, so the HUD must not grow it further.
   isOpen = true; tree = run()
@@ -661,9 +662,100 @@ test('collapsed hover HUD reports its measured bottom to the native hosts and re
   for (const value of state) value?.cleanup?.()
 })
 
-test('the collapsed bar fills its host-sized window instead of clamping to a 250px min-width', () => {
-  const style = vm.runInNewContext(source + '\nnativeIslandStyle')
-  assert.doesNotMatch(style, /max-width:calc\(100vw - 8px\)/, 'the viewport-relative clamp no longer conflicts with min-width:250px on narrow windows')
-  assert.match(style, /max-width:100%;height:min\(var\(--kode-menu-height,28px\),100dvh\)/, 'the native bar is clamped by its own window instead')
-  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\)[^{]*\.kode-token-notch\[aria-expanded=false\][^{]*\{width:100%;max-width:100%\}/, 'a collapsed non-camera bar spans the exact host window width so 6+ rings no longer render 250px inside a 256px window')
+test('non-camera notch pill shrinks compactly without a center gap while physical camera mode keeps split wings', async () => {
+  const { nativeIslandStyle: style, usageIslandStyle } = vm.runInNewContext(source + '\n({ nativeIslandStyle, usageIslandStyle })')
+  assert.doesNotMatch(style, /min-width:250px/, 'native island style no longer forces a 250px floor')
+  assert.doesNotMatch(usageIslandStyle, /min-width:250px/, 'DSH island CSS no longer forces a 250px floor')
+  assert.doesNotMatch(usageIslandStyle, /\.kode-island-usage\{[^}]*margin-left:auto/, 'non-camera usage block no longer pushes away from the host block')
+  assert.doesNotMatch(usageIslandStyle, /\.kode-token-notch-grid\{[^}]*justify-content:space-between/, 'non-camera notch grid no longer spreads content to opposite ends')
+  assert.doesNotMatch(style, /\.kode-token-notch-grid\{[^}]*justify-content:space-between/, 'native non-camera notch grid no longer spreads content to opposite ends')
+  assert.match(style, /max-width:100%;height:min\(var\(--kode-menu-height,28px\),100dvh\)/, 'the native bar is clamped by its own window')
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\)[^{]*\.kode-token-notch\[aria-expanded=false\][^{]*\{min-width:0;width:max-content;max-width:100%\}/, 'collapsed non-camera pill fits content instead of stretching to 100%')
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\) \.kode-token-notch-grid\{justify-content:center;gap:6px\}/, 'non-camera pill centers items with a compact 6px gap')
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage\{margin-left:0\}/)
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage:empty\{display:none\}/)
+  assert.match(style, /html\[data-kode-menu-camera=true\] \.kode-token-notch-grid\{display:grid;grid-template-columns:var\(--kode-wing-width,116px\) var\(--kode-camera-gap,185px\) var\(--kode-wing-width,116px\)/, 'physical camera mode preserves the 3-column grid')
+
+  const makeHarness = ({ isNotched, tokenMetric = 'tokens', backends = [] }) => {
+    const state = [], effects = [], metricsReports = []
+    let cursor = 0
+    const react = {
+      Fragment: 'fragment',
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) }),
+      useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }] },
+      useEffect(fn, deps) { const i = cursor++, prior = state[i]; if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } }) },
+      useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+      useId: () => 'notch-layout-panel',
+      useSyncExternalStore: (_sub, get) => get(),
+    }
+    const scope = {
+      react,
+      react_dom: { createPortal: c => c },
+      document: { documentElement: { dataset: { kodeMenuCamera: String(isNotched) } }, querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} },
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl,
+    }
+    const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
+    const desktopControls = {
+      open: false,
+      present: false,
+      isNotched,
+      setOpen() {},
+      panelRef() {},
+      onPanelAnimationEnd() {},
+      onMetrics(m) { metricsReports.push(m) },
+      readUsage: async () => ({ totals: { total_tokens: 1800 }, devices: [], rows: [], timeline: [] }),
+      readQuota: async () => ({ fetched_at_ms: Date.now(), backends }),
+    }
+    const appearance = { subscribe: () => () => {}, getSnapshot: () => ({ tokenIsland: true, tokenPeriod: 'today', tokenMetric }) }
+    const run = () => { cursor = 0; const t = renderUsageIsland(react, scope.react_dom, {}, { appearance, desktop: desktopControls }); effects.splice(0).forEach(fn => fn()); return t }
+    return { run, metricsReports, cleanup: () => { for (const value of state) value?.cleanup?.() } }
+  }
+  const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) findAll(child, pred, out)
+    return out
+  }
+  const twoBackends = [
+    { backend: 'antigravity', source: 'local', windows: [{ label: '5h', window_minutes: 300, remaining_percent: 80 }] },
+    { backend: 'codex', source: 'local', windows: [{ label: 'Monthly', window_minutes: 43200, remaining_percent: 90 }] },
+  ]
+
+  // 1. Non-camera mode: all halos stay in .kode-island-host and width is compact.
+  const plain = makeHarness({ isNotched: false, backends: twoBackends })
+  let tree = plain.run(); await new Promise(resolve => setImmediate(resolve)); tree = plain.run()
+  const plainHost = find(tree, n => n.props?.className === 'kode-island-host')
+  const plainUsage = find(tree, n => n.props?.className === 'kode-island-usage')
+  assert.deepEqual(findAll(plainHost, n => n.props?.className === 'kode-c2-halo').map(n => n.props['data-backend']), ['antigravity', 'codex'])
+  assert.deepEqual(findAll(plainUsage, n => n.props?.className === 'kode-c2-halo'), [])
+  assert.equal(plain.metricsReports.at(-1).width, 136)
+  plain.cleanup()
+
+  // 1b. When real DOM boxes are available, collapsedWidth tightens to measured content width.
+  const measured = makeHarness({ isNotched: false, backends: twoBackends })
+  tree = measured.run()
+  find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+    querySelector: sel => sel === '.kode-island-host' ? { getBoundingClientRect: () => ({ width: 62 }) } : { getBoundingClientRect: () => ({ width: 24 }) },
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  measured.run(); measured.run()
+  assert.equal(measured.metricsReports.at(-1).width, 116, 'measured host + usage + padding tightens collapsedWidth beyond the analytical estimate')
+  measured.cleanup()
+
+  // 2. Non-camera halo-only mode (0 halos, metric=none) shrinks down to the 96px floor.
+  const minimal = makeHarness({ isNotched: false, tokenMetric: 'none', backends: [] })
+  minimal.run(); await new Promise(resolve => setImmediate(resolve)); minimal.run()
+  assert.equal(minimal.metricsReports.at(-1).width, 96)
+  minimal.cleanup()
+
+  // 3. Physical camera notch mode preserves symmetrical left/right wing split around camera gap.
+  const notched = makeHarness({ isNotched: true, backends: twoBackends })
+  tree = notched.run(); await new Promise(resolve => setImmediate(resolve)); tree = notched.run()
+  const notchedHost = find(tree, n => n.props?.className === 'kode-island-host')
+  const notchedUsage = find(tree, n => n.props?.className === 'kode-island-usage')
+  assert.deepEqual(findAll(notchedHost, n => n.props?.className === 'kode-c2-halo').map(n => n.props['data-backend']), ['antigravity'])
+  assert.deepEqual(findAll(notchedUsage, n => n.props?.className === 'kode-c2-halo').map(n => n.props['data-backend']), ['codex'])
+  assert.equal(notched.metricsReports.at(-1).wing, 116)
+  notched.cleanup()
 })

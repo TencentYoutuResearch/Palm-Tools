@@ -10,16 +10,19 @@ const hudGutter = 8
 // Paint through the camera clearance, so the real cutout and wings form one bar.
 // The notch button never becomes the 3-column grid itself: WebKit degrades a
 // `<button>` grid container, so an inner `.kode-token-notch-grid` owns the layout.
-// Collapsed non-camera windows are sized by the host, so the bar must fill them
-// exactly instead of being clamped by a viewport-relative max-width.
+// Non-camera windows size compactly to their content so the pill never stretches
+// into an empty black gap in the middle.
 export const nativeIslandStyle = `
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
-.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
-html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{width:100%;max-width:100%}
+.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
+html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{min-width:0;width:max-content;max-width:100%}
 .kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0}
-.kode-token-notch-grid{display:flex;align-items:center;justify-content:space-between;width:100%;height:100%;gap:inherit}
+.kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
+html:not([data-kode-menu-camera=true]) .kode-token-notch-grid{justify-content:center;gap:6px}
+html:not([data-kode-menu-camera=true]) .kode-island-usage{margin-left:0}
+html:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}
 .kode-island-camera-gap{display:none}
 .kode-token-panel{max-height:calc(100dvh - 4px);box-shadow:none}
 button,input{font:inherit}
@@ -883,17 +886,54 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     } catch { popup.close(); return }
     return () => popup.close()
   }, [enabled])
+  const cameraDocument = nativeWindow?.document ?? (typeof document !== 'undefined' ? document : null)
+  const readMenuCamera = () => {
+    if (typeof desktop?.isNotched === 'boolean') return desktop.isNotched
+    const rootEl = cameraDocument?.documentElement
+    return rootEl?.dataset?.kodeMenuCamera === 'true' || rootEl?.getAttribute?.('data-kode-menu-camera') === 'true'
+  }
+  const [, setCameraSync] = react.useState(0)
+  const hasCamera = readMenuCamera()
+  react.useEffect(() => {
+    const rootEl = cameraDocument?.documentElement
+    const Observer = nativeWindow?.MutationObserver ?? globalThis.MutationObserver
+    if (!rootEl || typeof Observer !== 'function') return
+    const observer = new Observer(() => setCameraSync(value => value + 1))
+    observer.observe(rootEl, { attributes: true, attributeFilter: ['data-kode-menu-camera'] })
+    return () => observer.disconnect()
+  }, [cameraDocument, nativeWindow])
   const bucketPeriod = usagePeriod(period, range?.since, range?.until)
   const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
   const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
   const snapshot = result?.period === period && result?.range === range ? result.snapshot : null
   const allHaloItems = buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? [])
   const haloItems = allHaloItems.filter(item => isQuotaBackendVisible(item.backend, preferences))
-  const leftCount = Math.ceil(haloItems.length / 2)
-  const leftHalos = haloItems.slice(0, leftCount), rightHalos = haloItems.slice(leftCount)
+  const cameraLeftCount = Math.ceil(haloItems.length / 2)
+  const cameraRightCount = haloItems.length - cameraLeftCount
+  const leftHalos = hasCamera ? haloItems.slice(0, cameraLeftCount) : haloItems
+  const rightHalos = hasCamera ? haloItems.slice(cameraLeftCount) : []
   const metricExtra = tokenMetric === 'none' ? 22 : tokenMetric === 'tokens_cost' ? 76 : 66
-  const collapsedWidth = Math.max(tokenMetric === 'none' ? 200 : 250, (tokenMetric === 'none' ? 46 : 88) + haloItems.length * 28)
-  const collapsedWing = Math.max(tokenMetric === 'none' ? 96 : 116, 24 + leftHalos.length * 28, metricExtra + rightHalos.length * 28)
+  const compactMetricWidth = tokenMetric === 'none' ? 0 : tokenMetric === 'tokens_cost' ? 78 : tokenMetric === 'cost' ? 56 : 52
+  const compactContentWidth = 28 + (haloItems.length === 0 ? 34 : haloItems.length * 28) + compactMetricWidth
+  const estimatedCollapsedWidth = Math.max(96, compactContentWidth)
+  const [measuredNotchWidth, setMeasuredNotchWidth] = react.useState(0)
+  react.useEffect(() => {
+    if (hasCamera || open) {
+      if (measuredNotchWidth !== 0) setMeasuredNotchWidth(0)
+      return
+    }
+    const notchEl = trigger.current
+    if (!notchEl || typeof notchEl.querySelector !== 'function') return
+    const hostEl = notchEl.querySelector('.kode-island-host')
+    const usageEl = notchEl.querySelector('.kode-island-usage')
+    const hostWidth = hostEl?.getBoundingClientRect?.()?.width ?? 0
+    const usageWidth = usageEl?.getBoundingClientRect?.()?.width ?? 0
+    if (hostWidth <= 0) return
+    const nextWidth = Math.max(96, Math.ceil(hostWidth + (usageWidth > 0 ? 6 + usageWidth : 0) + 24))
+    if (Number.isFinite(nextWidth) && nextWidth !== measuredNotchWidth) setMeasuredNotchWidth(nextWidth)
+  }, [hasCamera, open, haloItems.length, tokenMetric, tokenPeriodLabel, meter])
+  const collapsedWidth = !hasCamera && measuredNotchWidth > 0 ? measuredNotchWidth : estimatedCollapsedWidth
+  const collapsedWing = Math.max(tokenMetric === 'none' ? 96 : 116, 24 + cameraLeftCount * 28, metricExtra + cameraRightCount * 28)
   // The native window is sized by its host, so the collapsed HUD must be measured
   // from the window top edge and reported back before it gets clipped away.
   const hudNode = react.useRef(null)

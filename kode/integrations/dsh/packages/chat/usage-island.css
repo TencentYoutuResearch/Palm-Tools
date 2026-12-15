@@ -1,6 +1,6 @@
 .kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(400px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}
-.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:18px;width:min(250px,calc(100vw - 152px));height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms;-webkit-appearance:none;appearance:none;margin:0}
-.kode-token-notch-grid{display:flex;align-items:center;justify-content:space-between;width:100%;height:100%;gap:inherit}
+.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:center;gap:6px;width:max-content;max-width:calc(100vw - 20px);height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms;-webkit-appearance:none;appearance:none;margin:0}
+.kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
 .kode-island-camera-gap{display:none}
 .kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}
 .kode-island-host>i{position:relative;width:6px;height:6px;border-radius:50%;corner-shape:round;flex-shrink:0;background:#858c98}
@@ -9,7 +9,8 @@
 .kode-island-host>i[data-state=awaiting]{background:#f0bd55}
 .kode-island-host>i[data-state=delegating]{background:#a78bfa;display:grid;place-items:center}
 .kode-island-host>i[data-state=delegating]::before{content:"";width:2.2px;height:2.2px;border-radius:50%;corner-shape:round;background:#ede9fe}
-.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;margin-left:auto;white-space:nowrap}
+.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;white-space:nowrap}
+html:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}
 .kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}
 .kode-island-usage>span{color:var(--island-muted);font-size:9px}
 .kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}
@@ -80,7 +81,7 @@ to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}
 @media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}
 .kode-token-notch{transition:none}
 }
-@media(max-width:480px){.kode-token-notch{width:200px;height:32px}
+@media(max-width:480px){.kode-token-notch{height:32px}
 .kode-token-panel{padding-inline:12px}
 .kode-token-days{justify-content:start;gap:3px}
 .kode-token-panel th:first-child{max-width:130px}
@@ -155,7 +156,7 @@ to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}
 
 /* DSH's high-density panel: C2 symmetrical notch + N1 avatar quota tabs + large 4-dim summary + top filters + smooth dual chart + pull-down table */
 .kode-token-rail[data-dsh=true]{width:min(640px,calc(100vw - 16px))}
-.kode-token-rail[data-dsh=true] .kode-token-notch{min-width:250px;width:max-content;max-width:calc(100vw - 20px);gap:6px;padding:0 11px}
+.kode-token-rail[data-dsh=true] .kode-token-notch{min-width:0;width:max-content;max-width:calc(100vw - 20px);gap:6px;padding:0 11px}
 .kode-token-rail[data-dsh=true] .kode-island-host{gap:5px}
 .kode-token-rail[data-dsh=true] .kode-island-usage{align-items:center;gap:5px}
 .kode-token-rail[data-dsh=true] .kode-token-panel{left:0;translate:none;width:100%;max-height:calc(100dvh - 20px);padding:44px 10px 14px;font-size:12.5px;line-height:1.35}
