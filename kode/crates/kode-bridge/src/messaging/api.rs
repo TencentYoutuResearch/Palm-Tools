@@ -964,7 +964,7 @@ async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut inp
         let archived = workspace_document["value"]["global"]["archivedSessionIds"]
             .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
         ctx.runtimes.retire_archived(&ctx, &archived)?;
-        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&mut input); }
+        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&ctx, &mut input); }
         let runtime=input.runtime.clone();
         let result=ctx.runtimes.publish(&ctx,input)?;
         if runtime=="gui" && result["sessions"].as_array().is_some_and(|rows| !rows.is_empty()) {

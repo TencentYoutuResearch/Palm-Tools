@@ -14,9 +14,6 @@
 library;
 
 import 'dart:async';
-import 'dart:io';
-
-import 'package:path_provider/path_provider.dart';
 
 import 'acp_form_card.dart';
 import 'session_model_sheet.dart';
@@ -37,6 +34,7 @@ import '../../state/providers.dart';
 import '../theme.dart';
 import '../glass.dart';
 import 'attachment_views.dart';
+import 'markdown_image.dart';
 import 'session_images_view.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
@@ -1519,7 +1517,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
   Future<void> _openMessageLink(String raw) async {
     final id = widget.sessionId;
-    Directory? directory;
     try {
       final link = MessageLink.parse(raw);
       if (link is WebsiteLink) {
@@ -1535,67 +1532,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         );
       }
       final file = link as WorkspaceFileLink;
-      final api = ref.read(apiClientProvider);
-      if (api == null) {
-        throw const FormatException(
-          'Connect to the desktop to preview this file.',
-        );
-      }
-      final path = file.path;
-      final name = file.name;
-      Future<String> download() async {
-        final temp = await (await getTemporaryDirectory()).createTemp(
-          'kode-preview-',
-        );
-        directory = temp;
-        final copy = File('${temp.path}/$name');
-        final sink = copy.openWrite();
-        try {
-          await api.downloadPreview(id, path, sink);
-        } finally {
-          await sink.close();
-        }
-        return copy.path;
-      }
-
-      if (attachmentKindOf(name) == AttachmentKind.video) {
-        if (!mounted ||
-            widget.sessionId != id ||
-            !identical(ref.read(apiClientProvider), api)) {
-          return;
-        }
-        Future<String>? fallback;
-        try {
-          await openNetworkVideo(
-            context,
-            name: name,
-            uri: api.mediaUri(id, path),
-            headers: api.mediaHeaders,
-            localFallback: () => fallback ??= download(),
-          );
-        } finally {
-          // A dismissed player may still have a legacy transfer in progress.
-          await fallback?.then<void>(
-            (_) {},
-            onError: (Object _, StackTrace _) {},
-          );
-        }
-        return;
-      }
-      final copy = File(await download());
-      final size = await copy.length();
-      if (mounted &&
-          widget.sessionId == id &&
-          identical(ref.read(apiClientProvider), api)) {
-        await openLocalAttachment(
-          context,
-          path: copy.path,
-          name: name,
-          size: size,
-          documentPreview: true,
-          lines: file.lines,
-        );
-      }
+      await _openWorkspaceFile(
+        id,
+        path: file.path,
+        name: file.name,
+        lines: file.lines,
+        isDirectoryHint: file.isDirectoryHint,
+      );
     } catch (e) {
       if (mounted) {
         final message = switch (e) {
@@ -1607,11 +1550,136 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           context,
         ).showSnackBar(SnackBar(content: Text(message)));
       }
-    } finally {
-      if (directory case final temp?) {
-        await temp.delete(recursive: true).catchError((_) => temp);
-      }
     }
+  }
+
+  Future<void> _openWorkspaceFile(
+    int id, {
+    required String path,
+    required String name,
+    PreviewLines? lines,
+    bool isDirectoryHint = false,
+  }) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      throw const FormatException(
+        'Connect to the desktop to preview this file.',
+      );
+    }
+
+    SessionFsEntry? stat;
+    try {
+      stat = await api.statSessionFile(id, path);
+    } on ApiException catch (error) {
+      if (error.error != 'unsupported') rethrow;
+    }
+
+    if (!mounted ||
+        widget.sessionId != id ||
+        !identical(ref.read(apiClientProvider), api)) {
+      return;
+    }
+
+    if (stat?.isDirectory == true || (stat == null && isDirectoryHint)) {
+      await openSessionDirectoryBrowser(
+        context,
+        initialPath: path,
+        loadDirectory: (dirPath) => api.listSessionFiles(id, dirPath),
+        onOpenFile: (childPath) async {
+          final childName = childPath.split(RegExp(r'[\\/]')).last;
+          try {
+            await _openWorkspaceFile(
+              id,
+              path: childPath,
+              name: childName.isEmpty ? childPath : childName,
+            );
+          } catch (e) {
+            if (!mounted) return;
+            final message = switch (e) {
+              ApiException() when e.detail.trim().isNotEmpty => e.detail,
+              FormatException() => e.message,
+              _ => 'Could not download or open this file.',
+            };
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(message)));
+          }
+        },
+      );
+      return;
+    }
+
+    final displayName = (stat != null && stat.name.isNotEmpty)
+        ? stat.name
+        : name;
+    final cache = ref.read(sessionArtifactCacheProvider);
+    final isVideo =
+        stat?.isVideo == true ||
+        attachmentKindOf(displayName) == AttachmentKind.video;
+    if (isVideo) {
+      Future<String>? fallback;
+      try {
+        await openNetworkVideo(
+          context,
+          name: displayName,
+          uri: api.mediaUri(id, path),
+          headers: api.mediaHeaders,
+          localFallback: () => fallback ??= cache
+              .fetch(
+                api,
+                sessionId: id,
+                remotePath: path,
+                preferredName: displayName,
+                preferPreview: false,
+                previewMedia: true,
+                forceRefresh: true,
+              )
+              .then((res) => res.file.path),
+        );
+      } finally {
+        // A dismissed player may still have a legacy transfer in progress.
+        await fallback?.then<void>(
+          (_) {},
+          onError: (Object _, StackTrace _) {},
+        );
+      }
+      return;
+    }
+
+    final isImage =
+        stat?.isImage == true ||
+        attachmentKindOf(displayName) == AttachmentKind.image;
+    final isHtml = isHtmlFileName(displayName);
+    final wantsTextPreview =
+        !isImage &&
+        !isHtml &&
+        (lines != null || isPreviewableDocumentName(displayName));
+
+    final result = await cache.fetch(
+      api,
+      sessionId: id,
+      remotePath: path,
+      preferredName: displayName,
+      preferPreview: wantsTextPreview,
+      previewMedia: isImage,
+      forceRefresh: true,
+    );
+    final size = await result.file.length();
+    if (!mounted ||
+        widget.sessionId != id ||
+        !identical(ref.read(apiClientProvider), api)) {
+      return;
+    }
+    await openLocalAttachment(
+      context,
+      path: result.file.path,
+      name: displayName,
+      size: size,
+      documentPreview: wantsTextPreview && !result.usedBinaryDownload,
+      lines: lines,
+      sessionId: id,
+      remoteBaseDirectory: parentRemotePath(path),
+    );
   }
 
   Widget _buildItem(
@@ -1657,6 +1725,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               }).firstOrNull
             : null;
         return _MessageBubble(
+          sessionId: widget.sessionId,
           openFile: _openMessageLink,
           role: role,
           text: text,
@@ -2310,6 +2379,7 @@ class _ScrollToBottomButton extends StatelessWidget {
 /// the agent's reply as full-width markdown with a quiet tail (time, turn
 /// duration, copy). No avatars or role labels.
 class _MessageBubble extends StatelessWidget {
+  final int sessionId;
   final ValueChanged<String>? openFile;
   final MessageMarkdownCache markdownCache;
   final String role;
@@ -2323,6 +2393,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onDiscard;
 
   const _MessageBubble({
+    required this.sessionId,
     this.openFile,
     required this.markdownCache,
     required this.role,
@@ -2429,6 +2500,12 @@ class _MessageBubble extends StatelessWidget {
               onTapLink: (_, href, _) {
                 if (href != null) openFile?.call(href);
               },
+              imageBuilder: (uri, title, alt) => SessionMarkdownImage(
+                uri: uri,
+                sessionId: sessionId,
+                title: title,
+                alt: alt,
+              ),
               selectable: true,
               styleSheet: _markdown(colors, identity.accent),
             ),
@@ -2494,6 +2571,12 @@ class _MessageBubble extends StatelessWidget {
                   onTapLink: (_, href, _) {
                     if (href != null) openFile?.call(href);
                   },
+                  imageBuilder: (uri, title, alt) => SessionMarkdownImage(
+                    uri: uri,
+                    sessionId: sessionId,
+                    title: title,
+                    alt: alt,
+                  ),
                   selectable: true,
                   styleSheet: _markdown(colors, colors.primary),
                 ),
@@ -2918,6 +3001,12 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
           const SizedBox(height: 10),
           MarkdownBody(
             data: planMd,
+            imageBuilder: (uri, title, alt) => SessionMarkdownImage(
+              uri: uri,
+              sessionId: widget.sessionId,
+              title: title,
+              alt: alt,
+            ),
             selectable: true,
             styleSheet: MarkdownStyleSheet(
               p: TextStyle(fontSize: 14, color: colors.onSurface, height: 1.5),

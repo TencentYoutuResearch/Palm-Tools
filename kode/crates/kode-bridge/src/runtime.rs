@@ -218,6 +218,9 @@ impl Registry {
             CREATE INDEX IF NOT EXISTS runtime_events_session_ts ON runtime_events(session_id,ts);
             DROP INDEX IF EXISTS runtime_events_session_cursor;
             CREATE INDEX IF NOT EXISTS runtime_events_session_kind_ts ON runtime_events(session_id,kind,ts);
+            CREATE TABLE IF NOT EXISTS runtime_image_sources(
+                image_id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, node_id TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS runtime_dsh_replay_clock(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), ts INTEGER NOT NULL
             );
@@ -545,6 +548,17 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             .unwrap_or(0)
     }
 
+    /// Mobile image requests carry a content id but no session id. Only
+    /// route to a host that still owns the publishing session.
+    pub(crate) fn image_node(&self, image: &str) -> Option<String> {
+        self.db.lock().as_ref()?.query_row(
+            "SELECT i.node_id FROM runtime_image_sources i JOIN runtime_sessions s
+             ON s.id=i.session_id AND json_extract(s.dto,'$.node_id')=i.node_id
+             WHERE i.image_id=?1",
+            [image], |row| row.get(0),
+        ).ok()
+    }
+
     /// One published session DTO, without scanning the whole directory.
     pub fn snapshot(&self, id: u64) -> Option<Value> {
         let guard = self.db.lock();
@@ -811,6 +825,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     obj.remove("exited_at");
                 }
                 let encoded = serde_json::to_string(&dto)?;
+                let image_node = dto["node_id"].as_str().map(str::to_owned);
                 tx.execute(
                     "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
                     params![id, encoded],
@@ -832,6 +847,16 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         || !EVENT_KINDS.contains(&event.kind.as_str())
                     {
                         bail!("invalid runtime event")
+                    }
+                    if let (Some(node), Some(images)) = (&image_node, event.payload["images"].as_array()) {
+                        for image in images {
+                            if let Some(image_id) = image["id"].as_str().filter(|id| crate::session_images::valid_id(id)) {
+                                tx.execute(
+                                    "INSERT OR REPLACE INTO runtime_image_sources(image_id,session_id,node_id) VALUES(?1,?2,?3)",
+                                    params![image_id, id, node],
+                                )?;
+                            }
+                        }
                     }
                     // Runtimes publish plain chat; clients read the same
                     // relay/report annotations as on transcript sessions.
