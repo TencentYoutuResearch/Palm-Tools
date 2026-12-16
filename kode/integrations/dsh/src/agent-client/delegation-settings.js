@@ -299,13 +299,23 @@
         || (normalized.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === normalized.reasoningEffort))
         || configMissing)
       const avatarProfile = delegationRoleAvatarProfile(role.profileId, normalized.model, profiles, avatarRules?.rules, avatarLibrary?.avatars)
+      const matchedAvatarName = avatarProfile?.avatar?.name || (typeof avatarProfile?.avatar?.id === 'string' && avatarProfile.avatar.id.startsWith('gallery/') ? avatarProfile.avatar.id.slice('gallery/'.length) : '')
       return h('li', { key: role.id, className: 'kode-agent-row' },
-        h('div', { className: 'kode-agent-row-head' },
-          typeof AgentAvatar !== 'undefined' && AgentAvatar && h('span', { className: 'kode-delegation-avatar', 'aria-hidden': true },
-            h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 32 })),
+        h('div', { className: 'kode-delegation-row' },
+          h('div', { className: 'kode-agent-row-head kode-delegation-header-row' },
+            h('div', { className: 'kode-delegation-title-group' },
+              typeof AgentAvatar !== 'undefined' && AgentAvatar && h('span', { className: 'kode-delegation-avatar kode-delegation-avatar--inline', 'aria-hidden': true },
+                h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 24 })),
+              h('strong', { className: 'kode-agent-name' }, role.name),
+              matchedAvatarName && h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName)),
+            h('div', { className: 'kode-agent-row-actions' },
+              h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled, disabled: blocked,
+                onChange: enabled => save(roles.map(item => item.id === role.id ? { ...item, enabled } : item)) }),
+              h(Button, { size: 'sm', variant: 'outline', 'aria-label': (editingRole ? '收起' : '编辑') + role.name,
+                'aria-expanded': editingRole, disabled: blocked,
+                onClick: () => { setDraft(null); setEditing(editingRole ? null : role.id) } }, editingRole ? '收起' : '编辑'))),
           h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
-            h('strong', { className: 'kode-agent-name' }, role.name),
-            h('span', { className: 'kode-config-note' }, role.description),
+            role.description && h('span', { className: 'kode-config-note' }, role.description),
             h('span', { className: 'kode-agent-version-line' },
               h(SettingsTag, null, cliName(role.profileId)),
               normalized.model && h(SettingsTag, { tone: 'version' }, normalized.model),
@@ -316,13 +326,7 @@
                 const option = parameter?.options?.find(opt => opt.value === value)
                 return h(SettingsTag, { key: 'cfg:' + key }, option?.name ?? value)
               }),
-              (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复'))),
-          h('div', { className: 'kode-agent-row-actions' },
-            h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled, disabled: blocked,
-              onChange: enabled => save(roles.map(item => item.id === role.id ? { ...item, enabled } : item)) }),
-            h(Button, { size: 'sm', variant: 'outline', 'aria-label': (editingRole ? '收起' : '编辑') + role.name,
-              'aria-expanded': editingRole, disabled: blocked,
-              onClick: () => { setDraft(null); setEditing(editingRole ? null : role.id) } }, editingRole ? '收起' : '编辑'))),
+              (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复')))),
         editingRole && h(DelegationRoleEditor, {
           key: role.id, role, profiles, busy: blocked, isNew: false,
           onSave: upsert, onRemove: () => remove(role.id), onCancel: () => setEditing(null),

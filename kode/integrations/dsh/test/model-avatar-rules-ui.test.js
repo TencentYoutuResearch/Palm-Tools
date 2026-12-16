@@ -363,3 +363,47 @@ test('PersonalizationSettings preserves global session background display prefer
   buttons[2].props.onClick()
   assert.deepEqual(updates, ['motion'])
 })
+
+test('resolveProfileWithAvatarRules matches builtin-* profiles against agentType without conflating distinct agents', () => {
+  const { scope } = createRulesScope()
+  const rules = [
+    { id: 'r-cursor', enabled: true, agents: ['cursor'], models: { families: ['grok'], custom: [] }, avatarId: 'gallery/Grok娘' },
+    { id: 'r-agy', enabled: true, agents: ['antigravity'], models: { families: ['gemini'], custom: [] }, avatarId: 'gallery/Gemini娘' },
+    { id: 'r-codex', enabled: true, agents: ['tcodex'], models: { families: ['gpt-astra'], custom: [] }, avatarId: 'gallery/GPT娘' },
+  ]
+  const avatars = [
+    { id: 'gallery/Grok娘', name: 'Grok娘' },
+    { id: 'gallery/Gemini娘', name: 'Gemini娘' },
+    { id: 'gallery/GPT娘', name: 'GPT娘' },
+  ]
+
+  const cursorHit = scope.resolveProfileWithAvatarRules({
+    profile: { id: 'builtin-cursor', type: 'cursor', avatar: null },
+    agentId: 'builtin-cursor',
+    agentType: 'cursor',
+    model: 'grok-4.7',
+    rules,
+    avatars,
+  })
+  assert.equal(cursorHit.avatar?.id, 'gallery/Grok娘')
+
+  const agyHit = scope.resolveProfileWithAvatarRules({
+    profile: { id: 'builtin-antigravity', type: 'antigravity', avatar: null },
+    agentId: 'builtin-antigravity',
+    agentType: 'antigravity',
+    model: 'gemini-4-neon',
+    rules,
+    avatars,
+  })
+  assert.equal(agyHit.avatar?.id, 'gallery/Gemini娘')
+
+  const strictMismatch = scope.resolveProfileWithAvatarRules({
+    profile: { id: 'codex', type: 'codex', avatar: null },
+    agentId: 'codex',
+    agentType: 'codex',
+    model: 'gpt-6.3-astra[context=272k,reasoning=high,fast=false]',
+    rules,
+    avatars,
+  })
+  assert.equal(strictMismatch.avatar, null, 'codex stays distinct from tcodex-only rules')
+})

@@ -521,12 +521,13 @@
   function serializeAvatarRules(rules) {
     return (Array.isArray(rules) ? rules : []).map((rule, index) => normalizeAvatarRule(rule, index)).filter(Boolean)
   }
-  function evaluateAvatarRule(rule, agentId, rawModelId) {
+  function evaluateAvatarRule(rule, agentTarget, rawModelId) {
     if (!rule || rule.enabled === false) return { matched: false, reasonKind: 'disabled' }
     const agents = Array.isArray(rule.agents) ? rule.agents : []
     const agentAll = agents.length === 0 || agents.some(item => item === '*' || String(item).trim().toLowerCase() === 'all')
-    const targetAgent = String(agentId ?? '').trim().toLowerCase()
-    const agentHit = agentAll || agents.some(item => String(item ?? '').trim().toLowerCase() === targetAgent)
+    const rawTargets = Array.isArray(agentTarget) ? agentTarget : [agentTarget]
+    const targetCandidates = new Set(rawTargets.map(item => String(item ?? '').trim().toLowerCase()).filter(Boolean))
+    const agentHit = agentAll || agents.some(item => targetCandidates.has(String(item ?? '').trim().toLowerCase()))
     if (!agentHit) return { matched: false, reasonKind: 'agent' }
     const families = Array.isArray(rule.models?.families) ? rule.models.families : []
     const custom = Array.isArray(rule.models?.custom) ? rule.models.custom : []
@@ -702,10 +703,12 @@
     if (explicitAvatar?.url) {
       return { ...base, avatar: explicitAvatar }
     }
-    const effectiveAgent = String(agentId || base.id || agentType || base.type || '').trim()
+    const agentCandidates = [agentId, base.id, agentType, base.type, base.backend]
+      .map(value => String(value ?? '').trim())
+      .filter(Boolean)
     const ruleList = Array.isArray(rules) ? rules : avatarRulesState.rules
-    if (ruleList?.length) {
-      const { winner } = resolveAvatarRules(ruleList, effectiveAgent, model)
+    if (ruleList?.length && agentCandidates.length) {
+      const { winner } = resolveAvatarRules(ruleList, agentCandidates, model)
       if (winner?.rule?.avatarId) {
         return { ...base, avatar: avatarObjectForId(avatars, winner.rule.avatarId) }
       }
