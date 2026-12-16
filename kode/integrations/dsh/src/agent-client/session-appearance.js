@@ -105,14 +105,69 @@
     return [display, setBackgroundDisplay]
   }
   const emptyAvatarStatuses = new Map(), emptyAvatarSnapshot = () => emptyAvatarStatuses, emptyAvatarSubscribe = () => () => {}
+  function sessionEntryWorking(id, statuses, byId, directorySessions) {
+    const live = statuses?.get?.(id)
+    if (live?.pendingInteraction) return true
+    if (live && typeof live.running === 'boolean') return live.running
+    const catalogRow = byId?.[id]
+    if (catalogRow?.pendingInteraction) return true
+    if (typeof catalogRow?.running === 'boolean') return catalogRow.running
+    const dirRow = Array.isArray(directorySessions)
+      ? directorySessions.find(row => row?.id === id)
+      : directorySessions?.[id]
+    if (dirRow?.pendingInteraction) return true
+    return dirRow?.running === true
+  }
+  function sessionHasWorkingDescendant(sessionId, statuses, byId, links, directorySessions) {
+    if (!sessionId || !Array.isArray(links) || !links.length) return false
+    const byParent = new Map()
+    for (const link of links) {
+      const parent = link?.parent, child = link?.child
+      if (!parent || !child || parent === child || link.archived) continue
+      const key = String(parent)
+      if (!byParent.has(key)) byParent.set(key, [])
+      byParent.get(key).push(child)
+    }
+    const start = String(sessionId)
+    const seen = new Set([start])
+    const queue = [start]
+    for (const parent of queue) {
+      for (const child of byParent.get(parent) ?? []) {
+        const key = String(child)
+        if (seen.has(key)) continue
+        seen.add(key)
+        if (sessionEntryWorking(child, statuses, byId, directorySessions)) return true
+        queue.push(key)
+      }
+    }
+    return false
+  }
   function useAvatarStatus(sessionId, useSessionStatus) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId))
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
-    const status = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, () => (source?.getSnapshot?.() ?? emptyAvatarStatuses).get(sessionId))
     const catalog = avatarContext?.sessions?.list
-    const catalogRunning = useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, () => catalog?.getSnapshot().byId[sessionId]?.running)
-    const running = rendered?.running ?? catalogRunning ?? status?.running
-    return (rendered?.pendingInteraction ?? status?.pendingInteraction) ? 'awaiting' : running === true ? 'running' : running === false ? 'idle' : undefined
+    const subscribe = listener => {
+      const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
+      const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
+      tree?.add?.(listener)
+      const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
+      return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
+    }
+    return useSyncExternalStore(subscribe, () => {
+      const statuses = source?.getSnapshot?.() ?? emptyAvatarStatuses
+      const status = statuses.get(sessionId)
+      const byId = catalog?.getSnapshot?.()?.byId
+      const catalogRunning = byId?.[sessionId]?.running
+      const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+      const dirSessions = dirSnap?.hosts?.find?.(host => host.id === dirSnap.current)?.sessions
+      const dirRunning = dirSessions?.find?.(row => row?.id === sessionId)?.running
+      if (rendered?.pendingInteraction ?? status?.pendingInteraction) return 'awaiting'
+      const running = rendered?.running ?? catalogRunning ?? status?.running ?? dirRunning
+      if (running === true) return 'running'
+      const links = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : undefined
+      if (links?.length && sessionHasWorkingDescendant(sessionId, statuses, byId, links, dirSessions)) return 'delegating'
+      return running === false ? 'idle' : undefined
+    })
   }
   // Map component states to gallery animation buckets (Scheme B):
   // running -> running[0..4] (focused work), delegating -> running[8..12] (tea/listening standby at 360ms),
@@ -216,8 +271,9 @@
     // so switching state (or rounding the ring's stroke to device pixels) never moves or resizes the picture.
     const marked = status === 'running' || status === 'awaiting' || status === 'done' || status === 'delegating' || status === 'failed'
     const artworkKind = profile?.avatar?.id && !usingTypeFallback ? 'gallery' : profile?.monogram ? 'monogram' : 'icon'
-    // Compact rows unify their corner badge to 8px in CSS; every other avatar keeps the size-derived dot.
-    return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, ...(compact ? {} : { '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : 11}px` }) }, 'data-avatar-state': status, 'data-avatar-compact': compact ? '' : undefined, 'data-avatar-artwork': artworkKind, 'aria-hidden': true },
+    // Compact rows unify their corner badge to 8px in CSS; large nameplate avatars scale up proportionally.
+    const large = !compact && size >= 56
+    return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, ...(compact ? {} : { '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : large ? 16 : 11}px` }) }, 'data-avatar-state': status, 'data-avatar-compact': compact ? '' : undefined, 'data-avatar-size': large ? 'lg' : undefined, 'data-avatar-artwork': artworkKind, 'aria-hidden': true },
       h('span', { className: 'kode-agent-avatar-art' }, art), marked && h('span', { className: 'kode-agent-avatar-face' }), marked && h('span', { className: 'kode-agent-avatar-dot' }))
   }
   async function stageAvatarPrompt(sessionId, host, backgroundOnly, avatarId, forBot) {
