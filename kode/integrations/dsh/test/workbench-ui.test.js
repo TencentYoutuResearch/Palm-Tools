@@ -773,3 +773,151 @@ test('non-camera notch pill shrinks compactly without a center gap while physica
   assert.equal(notched.metricsReports.at(-1).wing, 116)
   notched.cleanup()
 })
+
+test('non-camera cold-start notch resists narrow-viewport flex squashing and remeasures on portal mount', async () => {
+  const { nativeIslandStyle: style } = vm.runInNewContext(source + '\n({ nativeIslandStyle })')
+  assert.match(
+    style,
+    /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-host,html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage\{flex-shrink:0;min-width:auto\}/,
+    'non-camera host and usage flex items opt out of shrinking inside a narrow cold-start window',
+  )
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage\{margin-left:0\}/)
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage:empty\{display:none\}/)
+  assert.match(style, /html\[data-kode-menu-camera=true\] \.kode-island-host,[^{]*\{[^}]*min-width:0;overflow:hidden/)
+  assert.match(style, /html\[data-kode-menu-camera=true\] \.kode-island-usage,[^{]*\{[^}]*min-width:0;overflow:hidden/)
+
+  const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
+
+  // 1. Narrow 96px viewport where getBoundingClientRect().width is squashed to 0px or 6px
+  //    must still report full intrinsic scrollWidth in one shot without locking.
+  for (const scenario of [
+    { name: 'usage squashed to 0px', hostRect: 68, hostScroll: 68, usageRect: 0, usageScroll: 42, expectedWidth: 140 },
+    { name: 'host & usage squashed to 64px/6px', hostRect: 64, hostScroll: 90, usageRect: 6, usageScroll: 58, expectedWidth: 178 },
+  ]) {
+    const state = [], effects = [], metricsReports = []
+    let cursor = 0
+    const react = {
+      Fragment: 'fragment',
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) }),
+      useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }] },
+      useEffect(fn, deps) { const i = cursor++, prior = state[i]; if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } }) },
+      useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+      useId: () => 'narrow-cold-start',
+      useSyncExternalStore: (_sub, get) => get(),
+    }
+    const scope = {
+      react,
+      react_dom: { createPortal: c => c },
+      document: { documentElement: { dataset: { kodeMenuCamera: 'false' } }, querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} },
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl,
+    }
+    const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
+    const desktopControls = {
+      open: false, present: false, isNotched: false,
+      setOpen() {}, panelRef() {}, onPanelAnimationEnd() {},
+      onMetrics(m) { metricsReports.push(m) },
+      readUsage: async () => ({ totals: { total_tokens: 1850000, cost_usd: 12.4 }, devices: [], rows: [], timeline: [] }),
+      readQuota: async () => ({ fetched_at_ms: Date.now(), backends: [
+        { backend: 'antigravity', source: 'local', windows: [{ label: '5h', window_minutes: 300, remaining_percent: 80 }] },
+        { backend: 'codex', source: 'local', windows: [{ label: 'Monthly', window_minutes: 43200, remaining_percent: 90 }] },
+      ] }),
+    }
+    const appearance = { subscribe: () => () => {}, getSnapshot: () => ({ tokenIsland: true, tokenPeriod: 'today', tokenMetric: 'tokens' }) }
+    const run = onBeforeEffects => {
+      cursor = 0
+      const tree = renderUsageIsland(react, scope.react_dom, {}, { appearance, desktop: desktopControls })
+      onBeforeEffects?.(tree)
+      effects.splice(0).forEach(fn => fn())
+      return tree
+    }
+    run(tree => {
+      find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+        querySelector: sel => sel === '.kode-island-host'
+          ? { getBoundingClientRect: () => ({ width: scenario.hostRect }), scrollWidth: scenario.hostScroll }
+          : { getBoundingClientRect: () => ({ width: scenario.usageRect }), scrollWidth: scenario.usageScroll },
+      }
+    })
+    run()
+    assert.equal(metricsReports.at(-1).width, scenario.expectedWidth, `${scenario.name}: reports full width from scrollWidth on first pass`)
+    for (const value of state) value?.cleanup?.()
+  }
+
+  // 2. When nativeWindow transitions from null to the real popup window (portal mount),
+  //    measurement re-runs even if usage/quota deps have not changed yet, and toggling enabled re-measures.
+  const state = [], effects = [], resizes = []
+  let cursor = 0, enabled = true
+  const react = {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) }),
+    useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }] },
+    useEffect(fn, deps) { const i = cursor++, prior = state[i]; if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } }) },
+    useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+    useId: () => 'portal-remeasure',
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const createPopup = () => ({
+    closed: false,
+    close() { this.closed = true },
+    screen: { availHeight: 1000 },
+    addEventListener() {}, removeEventListener() {},
+    document: {
+      hidden: false,
+      documentElement: { dataset: { kodeMenuCamera: 'false' }, getAttribute: () => 'false' },
+      addEventListener() {}, removeEventListener() {},
+      body: {},
+    },
+  })
+  const scope = {
+    kodeDesktop: { island: true, resizeIsland(size) { resizes.push(size) } },
+    window: { open: () => createPopup() },
+    react,
+    react_dom: { createPortal: (content, target) => ({ portalTarget: target, children: [content] }) },
+    document: { querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} },
+    fetch: () => new Promise(() => {}),
+    AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl,
+  }
+  const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
+  const appearance = { subscribe: () => () => {}, getSnapshot: () => ({ tokenIsland: enabled, tokenPeriod: 'today', tokenMetric: 'tokens' }) }
+  const run = onBeforeEffects => {
+    cursor = 0
+    const tree = renderUsageIsland(react, scope.react_dom, {}, { appearance })
+    onBeforeEffects?.(tree)
+    effects.splice(0).forEach(fn => fn())
+    return tree
+  }
+
+  // Render 1: nativeWindow is null; trigger ref is not attached in popup yet.
+  run()
+  assert.equal(resizes.length, 0, 'no resizeIsland before nativeWindow exists')
+
+  // Render 2: nativeWindow switched null -> popup; portal mounts the notch inside a 96px popup window.
+  let usageScrollWidth = 44
+  run(tree => {
+    assert.ok(tree?.portalTarget, 'island renders into the popup portal once nativeWindow is set')
+    find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+      querySelector: sel => sel === '.kode-island-host'
+        ? { getBoundingClientRect: () => ({ width: 62 }), scrollWidth: 62 }
+        : { getBoundingClientRect: () => ({ width: 6 }), scrollWidth: usageScrollWidth },
+    }
+  })
+  // Render 3: applies measuredNotchWidth from the portal mount effect without expanding or changing data.
+  run()
+  assert.equal(resizes.at(-1).width, 136, 'null -> popup transition triggers remeasure and reports full width (62 + 6 + 44 + 24)')
+
+  // Toggling enabled false -> true clears stale measurement and re-measures cleanly on remount.
+  enabled = false
+  run()
+  enabled = true
+  usageScrollWidth = 56
+  run()
+  run(tree => {
+    find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+      querySelector: sel => sel === '.kode-island-host'
+        ? { getBoundingClientRect: () => ({ width: 62 }), scrollWidth: 62 }
+        : { getBoundingClientRect: () => ({ width: 0 }), scrollWidth: usageScrollWidth },
+    }
+  })
+  run()
+  assert.equal(resizes.at(-1).width, 148, 're-enabling island remeasures fresh portal width (62 + 6 + 56 + 24)')
+  for (const value of state) value?.cleanup?.()
+})

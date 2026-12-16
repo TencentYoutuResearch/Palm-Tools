@@ -21,6 +21,7 @@ html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-e
 .kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0}
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
 html:not([data-kode-menu-camera=true]) .kode-token-notch-grid{justify-content:center;gap:6px}
+html:not([data-kode-menu-camera=true]) .kode-island-host,html:not([data-kode-menu-camera=true]) .kode-island-usage{flex-shrink:0;min-width:auto}
 html:not([data-kode-menu-camera=true]) .kode-island-usage{margin-left:0}
 html:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}
 .kode-island-camera-gap{display:none}
@@ -918,7 +919,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const estimatedCollapsedWidth = Math.max(96, compactContentWidth)
   const [measuredNotchWidth, setMeasuredNotchWidth] = react.useState(0)
   react.useEffect(() => {
-    if (hasCamera || open) {
+    if (!enabled || hasCamera || open) {
       if (measuredNotchWidth !== 0) setMeasuredNotchWidth(0)
       return
     }
@@ -926,12 +927,13 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     if (!notchEl || typeof notchEl.querySelector !== 'function') return
     const hostEl = notchEl.querySelector('.kode-island-host')
     const usageEl = notchEl.querySelector('.kode-island-usage')
-    const hostWidth = hostEl?.getBoundingClientRect?.()?.width ?? 0
-    const usageWidth = usageEl?.getBoundingClientRect?.()?.width ?? 0
+    const measureElWidth = el => Math.max(el?.getBoundingClientRect?.()?.width ?? 0, el?.scrollWidth ?? 0)
+    const hostWidth = measureElWidth(hostEl)
+    const usageWidth = measureElWidth(usageEl)
     if (hostWidth <= 0) return
     const nextWidth = Math.max(96, Math.ceil(hostWidth + (usageWidth > 0 ? 6 + usageWidth : 0) + 24))
     if (Number.isFinite(nextWidth) && nextWidth !== measuredNotchWidth) setMeasuredNotchWidth(nextWidth)
-  }, [hasCamera, open, haloItems.length, tokenMetric, tokenPeriodLabel, meter])
+  }, [enabled, nativeWindow, hasCamera, open, haloItems.length, tokenMetric, tokenPeriodLabel, meter])
   const collapsedWidth = !hasCamera && measuredNotchWidth > 0 ? measuredNotchWidth : estimatedCollapsedWidth
   const collapsedWing = Math.max(tokenMetric === 'none' ? 96 : 116, 24 + cameraLeftCount * 28, metricExtra + cameraRightCount * 28)
   // The native window is sized by its host, so the collapsed HUD must be measured
