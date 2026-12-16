@@ -96,6 +96,7 @@ test('invalid patches are rejected before any local, host or remote write', asyn
   assert.throws(() => h.service.update({ autoIncludeNew: 'yes' }), /无效/)
   assert.throws(() => h.service.update({ excluded: 'codex' }), /无效/)
   assert.throws(() => h.service.update({ included: [123] }), /无效/)
+  assert.throws(() => h.service.update({ avatarBackground: 'video' }), /无效/)
   assert.deepEqual(h.service.getSnapshot(), { tokenIsland: true, tokenPeriod: 'today' })
   assert.equal(h.notifications.length, 0)
   assert.equal(h.requests.length, before, 'a rejected patch issues no PUT')
@@ -132,4 +133,30 @@ test('notch CLI filter and tokenMetric fields round-trip through localStorage, h
   assert.deepEqual(putBody.excluded, ['antigravity', 'cursor'])
   assert.equal(putBody.tokenMetric, 'cost')
   h.cleanup()
+})
+
+test('avatarBackground survives port change via remote GET/PUT and window focus refresh', async () => {
+  let remoteState = { tokenIsland: true, tokenPeriod: 'today', avatarBackground: 'motion' }
+  const first = harness({ stored: null, remote: remoteState })
+  assert.equal(first.service.getSnapshot().avatarBackground, undefined, 'fresh --port 0 origin starts without localStorage')
+  let updates = 0
+  first.service.subscribe(() => updates++)
+  await settle(); await settle()
+  assert.equal(first.service.getSnapshot().avatarBackground, 'motion', 'remote GET hydrates avatarBackground across port changes')
+  assert.equal(JSON.parse(first.stored).avatarBackground, 'motion')
+  assert.equal(updates, 1)
+
+  first.service.update({ avatarBackground: 'off' })
+  assert.equal(first.service.getSnapshot().avatarBackground, 'off')
+  const put = first.requests.at(-1)
+  assert.equal(put.options.method, 'PUT')
+  assert.equal(JSON.parse(put.options.body).avatarBackground, 'off')
+  assert.equal(updates, 2)
+
+  // Another window updates the shared backend back to motion; focusing refreshes it.
+  remoteState.avatarBackground = 'motion'
+  first.focus(); await settle(); await settle()
+  assert.equal(first.service.getSnapshot().avatarBackground, 'motion')
+  assert.equal(updates, 3)
+  first.cleanup()
 })

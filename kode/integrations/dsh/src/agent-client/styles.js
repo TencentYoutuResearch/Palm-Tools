@@ -895,7 +895,7 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-
   & > [class$="_centerCol"] [data-phase] > [data-conversation-content],
   & > [class$="_centerCol"] [data-global-panel] {
     box-sizing:border-box;
-    background:var(--dsw-alias-bg-base);
+    background-color:var(--dsw-alias-bg-base);
     border:1px solid var(--dsw-alias-border-l3);
     border-right:0;
     border-radius:16px 0 0 16px;
@@ -935,7 +935,7 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sideb
   & > [class$="_centerCol"] [data-phase] > [data-conversation-content],
   & > [class$="_centerCol"] [data-global-panel] {
     box-sizing:border-box;
-    background:var(--dsw-alias-bg-base);
+    background-color:var(--dsw-alias-bg-base);
     border-top:1px solid var(--dsw-alias-border-l3);
     overflow:clip;
     isolation:isolate;

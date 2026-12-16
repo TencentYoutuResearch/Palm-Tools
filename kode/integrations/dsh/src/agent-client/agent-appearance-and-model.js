@@ -5,6 +5,7 @@
     const [renaming, setRenaming] = useState(false), [nameDraft, setNameDraft] = useState('')
     const [clip, setClip] = useState(null), [failedVideo, setFailedVideo] = useState(null), picker = useRef(null)
     useEffect(() => { void loadAvatars(true) }, [])
+    useEffect(() => { setDisplay(background) }, [background])
     useEffect(() => () => { if (clip) URL.revokeObjectURL(clip.url) }, [clip])
     const apply = async () => {
       if (busy || clipFailed) return

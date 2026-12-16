@@ -4,6 +4,7 @@ export function installInterfacePreferences(ctx, env = globalThis) {
   const periods = ['today', 'month', 'all', 'follow']
   const metrics = ['tokens', 'tokens_cost', 'cost', 'none']
   const quotaModes = ['auto', 'custom']
+  const backgroundModes = ['off', 'still', 'motion']
   const validIds = value => Array.isArray(value) && value.every(id => typeof id === 'string')
   const canonicalId = id => {
     const key = String(id ?? '').trim().toLowerCase()
@@ -18,6 +19,7 @@ export function installInterfacePreferences(ctx, env = globalThis) {
     autoIncludeNew: value => typeof value === 'boolean',
     excluded: validIds,
     included: validIds,
+    avatarBackground: value => backgroundModes.includes(value),
   }
   const normalize = value => {
     const result = {
@@ -29,12 +31,14 @@ export function installInterfacePreferences(ctx, env = globalThis) {
     if (typeof value?.autoIncludeNew === 'boolean') result.autoIncludeNew = value.autoIncludeNew
     if (validIds(value?.excluded)) result.excluded = normalizeIds(value.excluded)
     if (validIds(value?.included)) result.included = normalizeIds(value.included)
+    if (backgroundModes.includes(value?.avatarBackground)) result.avatarBackground = value.avatarBackground
     return result
   }
   const sameArray = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => item === b[index]))
   const sameSnapshot = (a, b) => a.tokenIsland === b.tokenIsland && a.tokenPeriod === b.tokenPeriod
     && a.tokenMetric === b.tokenMetric && a.quotaMode === b.quotaMode && a.autoIncludeNew === b.autoIncludeNew
     && sameArray(a.excluded, b.excluded) && sameArray(a.included, b.included)
+    && a.avatarBackground === b.avatarBackground
   const read = () => {
     try { return normalize(JSON.parse(env.localStorage?.getItem(key) ?? '{}')) }
     catch { return { tokenIsland: true, tokenPeriod: 'today' } }

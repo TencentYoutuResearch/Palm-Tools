@@ -1311,12 +1311,21 @@
         .finally(() => setSaving(''))
     }
     const working = Boolean(busy || saving)
+    const backgroundTag = !video && !still
+      ? { tone: 'kind', label: kodeT('无配套背景') }
+      : mode === 'off'
+        ? { tone: 'kind', label: kodeT('背景已关闭') }
+        : mode === 'motion'
+          ? { tone: 'info', label: kodeT('动态背景已启用') }
+          : video
+            ? { tone: 'kind', label: kodeT('已设为静态') }
+            : { tone: 'kind', label: kodeT('静态背景') }
     return h('div', { className: 'kode-avatar-editor kode-bot-appearance-inline' },
       h('div', { className: 'kode-avatar-content' },
         h('div', { className: 'kode-avatar-preview-identity' },
           h(AgentAvatar, { profile: selected ? { ...profile, avatar: selected } : profile, host: 'local', size: 48, preview: true }),
           h('span', { className: 'kode-avatar-preview-name' }, h('span', null, selected?.name ?? 'Agent 图标')),
-          h(SettingsTag, { tone: video ? 'info' : 'kind' }, video ? '动态背景' : still ? '静态背景' : '无配套背景')),
+          h(SettingsTag, { tone: backgroundTag.tone }, backgroundTag.label)),
         h('div', { className: 'kode-avatar-preview', role: 'img', 'aria-label': kodeT('{name} 的对话背景预览', { name: selected?.name ?? 'Agent 图标' }), 'data-has-background': Boolean(mode !== 'off' && (still || video)) },
           mode !== 'off' && video ? h(BackgroundVideo, { key: video, src: video, poster: still, animate: mode === 'motion' })
             : mode !== 'off' && still ? h('img', { src: still, alt: '', 'aria-hidden': true })

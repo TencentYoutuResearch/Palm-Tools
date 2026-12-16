@@ -18485,6 +18485,51 @@
       "de": "Vorschau des Rollen-Avatars",
       "ru": "Предпросмотр аватара роли",
       "pt": "Prévia do avatar da função"
+    },
+    "动态背景已启用": {
+      "en": "Dynamic background enabled",
+      "ja": "動的背景が有効",
+      "es": "Fondo dinámico activado",
+      "fr": "Fond dynamique activé",
+      "de": "Dynamischer Hintergrund aktiv",
+      "ru": "Динамический фон включён",
+      "pt": "Fundo dinâmico ativado"
+    },
+    "已设为静态": {
+      "en": "Set to static",
+      "ja": "静的に設定済み",
+      "es": "Configurado como estático",
+      "fr": "Défini sur statique",
+      "de": "Auf statisch gestellt",
+      "ru": "Выбран статичный режим",
+      "pt": "Definido como estático"
+    },
+    "背景已关闭": {
+      "en": "Background off",
+      "ja": "背景オフ",
+      "es": "Fondo desactivado",
+      "fr": "Fond désactivé",
+      "de": "Hintergrund aus",
+      "ru": "Фон отключён",
+      "pt": "Fundo desativado"
+    },
+    "静态背景": {
+      "en": "Static background",
+      "ja": "静的背景",
+      "es": "Fondo estático",
+      "fr": "Fond statique",
+      "de": "Statischer Hintergrund",
+      "ru": "Статичный фон",
+      "pt": "Fundo estático"
+    },
+    "无配套背景": {
+      "en": "No background",
+      "ja": "背景なし",
+      "es": "Sin fondo",
+      "fr": "Sans fond",
+      "de": "Kein Hintergrund",
+      "ru": "Без фона",
+      "pt": "Sem fundo"
     }
   }
 }

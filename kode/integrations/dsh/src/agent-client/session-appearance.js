@@ -21,29 +21,50 @@
     useEffect(() => { if (enabled) void loadAvatars() }, [enabled])
     return value
   }
-  function backgroundDisplay() {
+  function kodeInterfaceService() {
+    return typeof avatarContext !== 'undefined' ? (avatarContext?.get?.('kodeInterface') ?? avatarContext?.kodeInterface) : undefined
+  }
+  function normalizeBackgroundMode(value) {
+    if (value === 'off' || value === 'still' || value === 'motion') return value
+    if (value === 'on') return 'still'
+    return undefined
+  }
+  function legacyBackgroundDisplay() {
     try {
-      const value = localStorage.getItem('kode.avatar-background')
-      if (value === 'off' || value === 'motion') return value
+      return normalizeBackgroundMode(localStorage.getItem('kode.avatar-background'))
     } catch {}
-    return 'still'
+    return undefined
+  }
+  function backgroundDisplay() {
+    const shared = normalizeBackgroundMode(kodeInterfaceService()?.getSnapshot?.()?.avatarBackground)
+    if (shared) return shared
+    return legacyBackgroundDisplay() ?? 'still'
+  }
+  function setBackgroundDisplay(value) {
+    const next = normalizeBackgroundMode(value) ?? 'still'
+    try { localStorage.setItem('kode.avatar-background', next) } catch {}
+    const service = kodeInterfaceService()
+    try { service?.update?.({ avatarBackground: next }) } catch {}
+    try { window.dispatchEvent?.(new Event('kode-avatar-background')) } catch {}
+    return next
   }
   function useBackgroundPreference() {
-    const [display, setDisplay] = useState(backgroundDisplay)
-    useEffect(() => {
-      const update = () => setDisplay(backgroundDisplay())
-      window.addEventListener('kode-avatar-background', update)
-      window.addEventListener('storage', update)
-      return () => {
-        window.removeEventListener('kode-avatar-background', update)
-        window.removeEventListener('storage', update)
+    const service = kodeInterfaceService()
+    const subscribe = useCallback(listener => {
+      const unsubscribe = service?.subscribe?.(listener)
+      const onStorage = event => {
+        if (!event || event.key === null || event.key === 'kode.avatar-background' || event.key === 'kode.interface.v1') listener()
       }
-    }, [])
-    return [display, value => {
-      try { localStorage.setItem('kode.avatar-background', value === 'still' ? 'on' : value) } catch {}
-      setDisplay(value)
-      window.dispatchEvent(new Event('kode-avatar-background'))
-    }]
+      window.addEventListener?.('kode-avatar-background', listener)
+      window.addEventListener?.('storage', onStorage)
+      return () => {
+        unsubscribe?.()
+        window.removeEventListener?.('kode-avatar-background', listener)
+        window.removeEventListener?.('storage', onStorage)
+      }
+    }, [service])
+    const display = useSyncExternalStore(subscribe, backgroundDisplay)
+    return [display, setBackgroundDisplay]
   }
   const emptyAvatarStatuses = new Map(), emptyAvatarSnapshot = () => emptyAvatarStatuses, emptyAvatarSubscribe = () => () => {}
   function useAvatarStatus(sessionId, useSessionStatus) {
@@ -220,32 +241,45 @@
     input.for(binding.ctx).focus()
   }
   function BackgroundVideo({ src, poster, animate, onFailure }) {
-    const ref = React.useRef(null), [ready, setReady] = useState(false)
+    const ref = React.useRef(null), syncRef = React.useRef(null), [ready, setReady] = useState(false)
     useEffect(() => {
       const video = ref.current
+      if (!video) return
+      if (video.readyState >= 2) setReady(true)
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
       let visible = true
       const update = () => {
-        if (animate && visible && !document.hidden && !reduced.matches) void video.play().catch(() => {})
-        else video.pause()
+        if (animate && visible && !document.hidden && !reduced.matches) {
+          try { void Promise.resolve(video.play?.()).catch(() => {}) } catch {}
+        } else {
+          video.pause?.()
+        }
       }
+      syncRef.current = update
       const observer = typeof IntersectionObserver === 'function' && new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting
         update()
       })
       observer && observer.observe(video)
       document.addEventListener('visibilitychange', update)
+      window.addEventListener?.('focus', update)
       reduced.addEventListener('change', update)
       update()
       return () => {
+        if (syncRef.current === update) syncRef.current = null
         observer && observer.disconnect()
         document.removeEventListener('visibilitychange', update)
+        window.removeEventListener?.('focus', update)
         reduced.removeEventListener('change', update)
-        video.pause()
+        video.pause?.()
       }
     }, [src, animate])
+    const revealAndSync = () => {
+      setReady(true)
+      if (typeof syncRef.current === 'function') syncRef.current()
+    }
     return h('video', { ref, src, poster, muted: true, loop: true, playsInline: true, preload: poster ? 'metadata' : 'auto', 'aria-hidden': true, 'data-frame-ready': ready || undefined,
-      onLoadedData: () => setReady(true), onError: () => { setReady(false); onFailure?.() } })
+      onLoadedData: revealAndSync, onCanPlay: revealAndSync, onError: () => { setReady(false); onFailure?.() } })
   }
   function localArtworkUrl(url) { return url && (transport ? transport.path(url, 'local') : url) }
   function ConversationBackground({ sessionId, sessions }) {

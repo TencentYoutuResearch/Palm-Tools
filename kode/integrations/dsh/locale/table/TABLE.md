@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2118 / 2118 | 100.0% |
-| en | English | 2118 / 2118 | 100.0% |
-| ja | 日本語 | 2025 / 2118 | 95.6% |
-| es | Español | 2017 / 2118 | 95.2% |
-| fr | Français | 2017 / 2118 | 95.2% |
-| de | Deutsch | 2017 / 2118 | 95.2% |
-| ru | Русский | 2017 / 2118 | 95.2% |
-| pt | Português (Brasil) | 2017 / 2118 | 95.2% |
+| zh | 中文 | 2123 / 2123 | 100.0% |
+| en | English | 2123 / 2123 | 100.0% |
+| ja | 日本語 | 2030 / 2123 | 95.6% |
+| es | Español | 2022 / 2123 | 95.2% |
+| fr | Français | 2022 / 2123 | 95.2% |
+| de | Deutsch | 2022 / 2123 | 95.2% |
+| ru | Русский | 2022 / 2123 | 95.2% |
+| pt | Português (Brasil) | 2022 / 2123 | 95.2% |
 
-源文案 2118 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2123 条；Client 源码中尚未收录的中文文案 224 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2146,3 +2146,8 @@
 | 去个性化配置头像 ↗ | Configure avatars in Personalization ↗ | パーソナライズでアバターを設定 ↗ | Configurar avatares en Personalización ↗ | Configurer les avatars dans Personnalisation ↗ | Avatare unter Personalisierung konfigurieren ↗ | Настроить аватары в «Персонализация» ↗ | Configurar avatares em Personalização ↗ |
 | 会话自定义头像已统一迁至「个性化 · 会话头像规则」，此处保留只读原生图标。 | Custom session avatars are now unified under Personalization · Session Avatar Rules; native icons here are read-only. | カスタムセッションアバターは「パーソナライズ · セッションアバタールール」に統合されました。ここは読み取り専用のネイティブアイコンを表示します。 | Los avatares personalizados de sesión se han unificado en Personalización · Reglas de avatar de sesión; los iconos nativos aquí son de solo lectura. | Les avatars personnalisés de session sont désormais unifiés dans Personnalisation · Règles d'avatar de session ; les icônes natives ici sont en lecture seule. | Benutzerdefinierte Sitzungs-Avatare sind jetzt unter Personalisierung · Sitzungs-Avatar-Regeln gebündelt; die nativen Symbole hier sind schreibgeschützt. | Пользовательские аватары сессий перенесены в «Персонализация · Правила аватаров сессий»; здесь отображаются только встроенные значки. | Os avatares personalizados de sessão agora ficam unificados em Personalização · Regras de avatar da sessão; os ícones nativos aqui são somente leitura. |
 | 职责头像预览 | Role avatar preview | 役割アバターのプレビュー | Vista previa del avatar del rol | Aperçu de l'avatar du rôle | Vorschau des Rollen-Avatars | Предпросмотр аватара роли | Prévia do avatar da função |
+| 动态背景已启用 | Dynamic background enabled | 動的背景が有効 | Fondo dinámico activado | Fond dynamique activé | Dynamischer Hintergrund aktiv | Динамический фон включён | Fundo dinâmico ativado |
+| 已设为静态 | Set to static | 静的に設定済み | Configurado como estático | Défini sur statique | Auf statisch gestellt | Выбран статичный режим | Definido como estático |
+| 背景已关闭 | Background off | 背景オフ | Fondo desactivado | Fond désactivé | Hintergrund aus | Фон отключён | Fundo desativado |
+| 静态背景 | Static background | 静的背景 | Fondo estático | Fond statique | Statischer Hintergrund | Статичный фон | Fundo estático |
+| 无配套背景 | No background | 背景なし | Sin fondo | Sans fond | Kein Hintergrund | Без фона | Sem fundo |
