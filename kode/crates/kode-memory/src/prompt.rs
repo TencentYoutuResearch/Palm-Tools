@@ -4,14 +4,6 @@
 
 use std::path::Path;
 
-/// Human-readable hint only. Never use it to authorize or filter a tool call.
-fn project_slug(cwd: &Path) -> Option<String> {
-    cwd.file_name()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-}
-
 /// 构建注入到子进程 system prompt 的指令段。
 ///
 /// 参数全部用上 —— `backend_key` 替换 `{{BACKEND}}`,`cwd` 推 slug 替换 `{{SCOPE}}`。
@@ -29,8 +21,9 @@ pub fn build(cwd: &Path, backend_key: &str) -> String {
     if !is_supported_backend(backend_key) {
         return String::new();
     }
-    let (scope, scope_note) = match project_slug(cwd) {
-        Some(s) => (format!("project:{s}"), String::new()),
+    let root = crate::runtime_context::project_scope_root();
+    let (scope, scope_note) = match crate::runtime_context::project_identity::project_hint(&root, cwd) {
+        Some(scope) => (scope, String::new()),
         None => (
             "shared".to_string(),
             "(本次未能从 cwd 识别出项目名，作用域以服务端返回为准)\n".to_string(),
@@ -72,7 +65,7 @@ const PROMPT_TEMPLATE: &str = r#"
 记忆只作参考，先核对它与当前任务和代码是否一致。MCP 不可用时告知用户并继续，不反复尝试。
 
 ## 先搜后答
-- 修改模块、调试报错、解释设计、询问偏好或规范时，用 `memory_search(query=模块或报错关键词, current_path=项目相对路径)`。按需调用 `memory_read(id=..., from_id=...)` 追查关联。
+- 修改模块、调试报错、解释设计、询问偏好或规范时，用 `memory_search(query=模块或报错关键词, current_path=项目相对路径, compact=true, top_k=5)`。结果不足时扩大到 10 条。按需调用 `memory_read(id=..., from_id=...)` 追查关联。
 - 实际采纳或验证有误后，用 `memory_feedback(id=..., useful=true/false)` 反馈。不要给启动快照批量反馈。
 - 用户明确要求「记住」、拍板长期决策、验证了值得复用的经验时，先查重，再用 `memory_propose(body=结论和原因, evidence=[依据], applies_to=[路径通配符], tags=[...])` 提交待审。可选 subsystem、ttl_days。不要包含凭据、临时状态或无关的原文。
 - duplicate 返回 pending=true 则已有待审提议。否则查看 candidates，同义跳过，已审核的旧结论失效时用 supersedes 指定旧 ID，确认是不同规则的词汇撞车才用 force=true。out_of_energy 则停止提议。

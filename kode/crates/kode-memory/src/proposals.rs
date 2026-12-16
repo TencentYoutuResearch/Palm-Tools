@@ -1,5 +1,6 @@
 //! Serialize duplicate detection and creation across all writers in this vault.
 use super::*;
+use crate::runtime_context::project_identity::read_scopes;
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -67,13 +68,13 @@ impl MemoryStore {
         }
         let scope_str = scope.as_str();
         validate_content(body, confidence.unwrap_or(0.8), &tags)?;
-        // Provenance is optional for callers, but path metadata must not stay
-        // empty: derive it from evidence and backticked paths so the new fact
-        // joins the same weighted pools as backfilled historical facts.
+        // A path cited as evidence may describe where a rule was discovered.
+        // Only explicitly supplied patterns can restrict its applicability.
+        let mut paths_inferred = false;
         if details.applies_to.is_empty() || details.subsystem.is_none() {
-            let (patterns, subsystem) =
-                crate::store::derive_path_metadata(body, &details.evidence);
+            let (patterns, subsystem) = crate::store::derive_path_metadata(body, &details.evidence);
             if details.applies_to.is_empty() {
+                paths_inferred = !patterns.is_empty();
                 details.applies_to = patterns;
             }
             if details.subsystem.is_none() {
@@ -83,23 +84,34 @@ impl MemoryStore {
         details.validate()?;
         let _lock = self.lock_vault()?;
         self.validate_replacement(supersedes.as_deref(), &scope_str)?;
+        // Verified aliases only participate in duplicate checks. Replacements,
+        // evidence merges and new drafts stay in the authorized write scope.
+        let duplicate_scopes = read_scopes(&self.root, std::slice::from_ref(&scope_str));
         let normalized = normalize_body(body);
-        if let Some(found) =
-            self.exact_duplicate(&scope_str, &normalized, &details.applies_to, None)?
-        {
-            return Ok(duplicate(found, false));
+        let restrictions = explicit_paths(&details.applies_to, paths_inferred);
+        for candidate_scope in &duplicate_scopes {
+            if let Some(found) =
+                self.exact_duplicate(candidate_scope, &normalized, restrictions, None)?
+            {
+                return Ok(duplicate(found, false));
+            }
         }
         // Do not expose an unreviewed body to another session. Preserve the first
         // proposal's wording, scope, replacement target, budget owner and rationale.
-        for mut p in self.list_pending()? {
-            if p.meta.scope != scope_str
+        let mut pending = self.list_pending()?;
+        if duplicate_scopes.len() > 1 {
+            pending.sort_by_key(|p| p.meta.scope != scope_str);
+        }
+        for mut p in pending {
+            if !duplicate_scopes.contains(&p.meta.scope)
                 || normalize_body(&p.body) != normalized
-                || normalized_paths(&p.meta.applies_to) != details.applies_to
+                || normalized_paths(explicit_paths(&p.meta.applies_to, p.meta.paths_inferred))
+                    != restrictions
             {
                 continue;
             }
             let id = &p.meta.id;
-            if p.meta.supersedes == supersedes {
+            if p.meta.scope == scope_str && p.meta.supersedes == supersedes {
                 if author != p.meta.author
                     && p.meta.contributors.len() < 16
                     && !p.meta.contributors.iter().any(|s| s == author)
@@ -110,6 +122,12 @@ impl MemoryStore {
                     if p.meta.evidence.len() < 12 && !p.meta.evidence.contains(item) {
                         p.meta.evidence.push(item.clone());
                     }
+                }
+                if restrictions.is_empty() {
+                    let (patterns, subsystem) = derive_path_metadata(&p.body, &p.meta.evidence);
+                    p.meta.paths_inferred = !patterns.is_empty();
+                    p.meta.applies_to = normalized_paths(&patterns);
+                    p.meta.subsystem = p.meta.subsystem.or(subsystem);
                 }
                 atomic_write(
                     &tmp_path(&self.root, id),
@@ -122,27 +140,35 @@ impl MemoryStore {
                     id: id.clone(),
                     similarity: 1.,
                     snippet: String::new(),
-                    scope: scope_str,
+                    scope: p.meta.scope,
                     tags: vec![],
                 },
                 true,
             ));
         }
-        let hits = self.search_active_unlogged(&SearchOpts {
-            query: body,
-            scope: Some(&scope_str),
-            top_k: DUP_CANDIDATES_K,
-            ..Default::default()
-        })?;
+        let search_scope = |scope: &str| {
+            self.search_active_unlogged(&SearchOpts {
+                query: body,
+                scope: Some(scope),
+                top_k: DUP_CANDIDATES_K,
+                ..Default::default()
+            })
+        };
+        let hits = search_scope(&scope_str)?;
         if supersedes.is_none() && !force {
             let mut candidates = Vec::new();
-            for hit in &hits {
+            let mut alias_hits = Vec::new();
+            for alias in duplicate_scopes.iter().filter(|scope| **scope != scope_str) {
+                alias_hits.extend(search_scope(alias)?);
+            }
+            for hit in hits.iter().chain(&alias_hits) {
                 let (existing, paths): (String, String) = self.conn.query_row(
-                    "SELECT body,applies_to FROM facts WHERE id=?1",
+                    "SELECT body, CASE WHEN paths_inferred THEN '[]' ELSE applies_to END
+                     FROM facts WHERE id=?1",
                     [&hit.id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                if !same_paths(&paths, &details.applies_to)? {
+                if !same_paths(&paths, restrictions)? {
                     continue;
                 }
                 let similarity = text_overlap(&normalized, &normalize_body(&existing));
@@ -151,12 +177,13 @@ impl MemoryStore {
                         id: hit.id.clone(),
                         similarity,
                         snippet: hit.snippet.clone(),
-                        scope: scope_str.clone(),
+                        scope: hit.scope.clone(),
                         tags: hit.tags.clone(),
                     });
                 }
             }
             candidates.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
+            candidates.truncate(DUP_CANDIDATES_K);
             if let Some(top) = candidates.first() {
                 return Ok(ProposeResult::Duplicate(DuplicateInfo {
                     pending: false,
@@ -191,6 +218,7 @@ impl MemoryStore {
             kind: kind.unwrap_or_else(|| suggest_kind(body)),
             subsystem: details.subsystem,
             applies_to: details.applies_to,
+            paths_inferred,
             links: vec![],
             related: auto_related,
             contradicts: vec![],
@@ -248,16 +276,17 @@ impl MemoryStore {
         let m = &f.meta;
         validate_content(&f.body, m.confidence, &m.tags)?;
         self.validate_replacement(m.supersedes.as_deref(), &m.scope)?;
-        if let Some(found) = self.exact_duplicate(
-            &m.scope,
-            &normalize_body(&f.body),
-            &normalized_paths(&m.applies_to),
-            Some(&m.id),
-        )? {
-            anyhow::bail!(
-                "Already approved as {}. Reject or edit this proposal.",
-                found.id
-            );
+        let normalized = normalize_body(&f.body);
+        let restrictions = normalized_paths(explicit_paths(&m.applies_to, m.paths_inferred));
+        for scope in read_scopes(&self.root, std::slice::from_ref(&m.scope)) {
+            if let Some(found) =
+                self.exact_duplicate(&scope, &normalized, &restrictions, Some(&m.id))?
+            {
+                anyhow::bail!(
+                    "Already approved as {}. Reject or edit this proposal.",
+                    found.id
+                );
+            }
         }
         for id in m.related.iter().chain(&m.contradicts) {
             anyhow::ensure!(
@@ -277,7 +306,8 @@ impl MemoryStore {
         except: Option<&str>,
     ) -> Result<Option<DuplicateCandidate>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id,body,applies_to FROM facts WHERE scope=?1 AND deprecated=0",
+            "SELECT id,body,CASE WHEN paths_inferred THEN '[]' ELSE applies_to END
+             FROM facts WHERE scope=?1 AND deprecated=0",
         )?;
         let mut rows = stmt.query([scope])?;
         while let Some(row) = rows.next()? {
@@ -302,6 +332,14 @@ impl MemoryStore {
             }
         }
         Ok(None)
+    }
+}
+
+fn explicit_paths(paths: &[String], inferred: bool) -> &[String] {
+    if inferred {
+        &[]
+    } else {
+        paths
     }
 }
 

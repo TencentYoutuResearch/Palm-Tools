@@ -104,7 +104,8 @@ kode v0.2 已经把 PTY / session / config 抽到 `kode-core`,从 TUI 切到独�
 ### 3.3 项目和会话身份
 
 - 由宿主绑定作者、会话及项目。默认读当前工作区、关联 Bot（若有）和 shared。显式 scope 只能缩小范围。提议默认进入首选作用域。
-- 主仓和关联 worktree 按主检出目录的相对位置归一。已绑定的上级项目可供子目录使用，遇到独立仓库或工作区边界停止。项目路径和名称映射仅存入本机 `.kode/projects.sqlite`。
+- 主仓和关联 worktree 按 Git 公共目录归一。独立仓库、子模块和显式 `.kode-memory-scope` 是边界，仓内 Cargo 等工作区文件不另建作用域。项目路径和名称映射仅存入本机 `.kode/projects.sqlite`。
+- 路径可验证的旧项目作用域参与读取和查重。提议与替换仍在会话授权的写入范围内。缺少归属证据的旧作用域保留原状。所有者可以通过 `migrate-scopes --dry-run` 检查映射、待审数量和冲突，使用 `--alias` 明确指定项目间的映射。迁移及元数据回填预览均不执行索引恢复。
 - 同名工作区首次绑定沿用原名称，后续冲突追加稳定路径摘要。旧库中混在一起的事实须由用户区分。在多台机器上共享同名的多个项目时，应先核对作用域。
 - Agent 的详情、关系、反链、反馈和最近列表均校验作用域。stdio 重启后优先复用宿主生成的用量会话 ID，旧入口缺失时使用本次进程的唯一标识。
 - Git 同步的 Markdown 对仓库读者可见。`sync_pending` 默认关闭。详细规则见 [Git 同步说明](./memory-git-sync.md)。
@@ -160,6 +161,7 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 - `scope` 可为 `project:<slug>`、`bot:<id>` 或 `shared`。
 - `confidence` 范围为 0 到 1。检索结合正文、标题、标签、适用路径、时效与帮助反馈。
 - `supersedes` 指向同作用域内仍有效的旧条目。审核通过后原文保留并标记废弃。
+- `paths_inferred: true` 表示由正文或证据推断的路径，仅用于排序。显式声明和缺少该标志的历史路径仍限制自动注入。主动搜索可返回范围外条目供检查。
 - `evidence`、`contributors`、`applies_to`、`subsystem`、`ttl_days`、`last_verified_at` 都兼容缺失。证据和贡献者可随正式条目进入 Git，需要用户审阅。
 
 ### 关系闭环与升级迁移（2026-09）
@@ -171,11 +173,11 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 - 指标闭环使用 `relation_suggested`、`relation_accepted`、`relation_followed`，用于分别衡量曝光、确认和真实沿边访问。状态卡的 7 天 relation usage = followed / accepted；重复访问会重复计数，因此它是使用强度信号而非唯一用户转化率，允许超过 100%。
 - 升级不批量改写 vault：启动 reconcile 会从所有现有 frontmatter 幂等重建 `links`，旧 `links:` 字段按既有兼容逻辑迁到 `related`。无关系的历史 fact 保持原样，由详情 picker 按需补链，避免自动生成错误知识边。
 - Kode Memory 的 MCP/hook 仅在 Kode 启动 CLI 时注入的 `KODE_HOST` 运行上下文中启用；用户在外部直接启动相同 CLI 不会隐式启动或写入 Kode Memory。
-- `ttl_days` 在查询和读取时计算，复核后从最近复核时间起算。
+- `ttl_days` 在查询和读取时计算。新提议从批准时起算，复核后从最近复核时间起算。旧记录缺少验证时间时按创建时间计算。
 
 ### 4.3 存储与恢复
 
-`MemoryStore::open` 和拉取后的 reconcile 从 Markdown 更新索引。以 ID 识别内容和文件名变更，刷新全文与关系，保留近 30 天用量。重复 ID 中断重建，普通无 frontmatter 笔记跳过。文件先原子替换，索引统一提交。进程异常退出后依靠持久化记录和 `supersedes` 恢复，避免同一个提议重复审批。
+`MemoryStore::open` 和拉取后的 reconcile 从 Markdown 更新索引。以 ID 识别内容和文件名变更，刷新全文与关系，保留近 30 天用量。重复 ID 或无法解析的已知事实会中断重建，报告相关文件并保留上次完整索引。普通无 frontmatter 笔记跳过。文件先原子替换，索引统一提交。进程异常退出后依靠持久化记录和 `supersedes` 恢复，避免同一个提议重复审批。
 
 `facts_fts` 用 FTS5 trigram 覆盖正文、标签、标题和适用路径。短词和中文混排有独立候选逻辑。私有表 `recall_seen` 和 `usage_feedback` 负责会话去重。指标流可恢复历史用量，项目绑定和预算独立备份。
 
@@ -191,8 +193,8 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 
 | 工具 | 行为 |
 |---|---|
-| `memory_context` | 默认 6 条，最多 8 条。按摘要、ID、类型和范围预留 1400 字节预算，不含完整 JSON 编码开销。支持 query 与 current_path |
-| `memory_search` | 主动检索，可选项目相对路径，限制最多 100 条 |
+| `memory_context` | 默认 6 条，最多 8 条。优先保留任务与文件命中。按摘要、ID、类型和范围预留 2400 字节预算，不含完整 JSON 编码开销。支持 query 与 current_path |
+| `memory_search` | 主动检索可选项目相对路径，默认 10 条，最多 100 条。建议先用 `compact=true, top_k=5` 取摘要。精简视图按需标记 `needs_review` 和 `outside_path`，完整关系通过详情查看 |
 | `memory_read` | 按 ID 读正文及可见关系，支持从 from_id 跟进 |
 | `memory_list_recent` | 可见范围的最近条目 |
 | `memory_propose` | 新建待审提议，先校验权限与预算 |
@@ -236,7 +238,7 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 - **入口**为托管 MCP 的 Agent 主动搜索与读取。管理端浏览、查重、启动上下文及最近列表均不增加命中。`memory_search` 另记录独立搜索事件。
 - **去重**:同一 `session × fact` 只计一次,由私有索引表 `recall_seen` 保证;
   一次调用里重复的 hit id 也只算一次。
-- **排除启动预加载**。新入口调用 `memory_context`。兼容旧版 `preload=true` 以及 `query == scope && top_k == 20`。
+- **排除启动预加载**。新入口调用 `memory_context`。兼容旧版 `preload=true` 以及 `query == scope && top_k == 20`。候选预取附带 `auto_eligible`，不计主动搜索与召回。DSH 按原生线程跳过已展示的快照 ID，终端 hook 对实际注入的 ID 计数。自动块含标签最多 900 个 UTF-8 字节，最多 3 条。
 - **30 天窗口**:写路径同事务批量 `+1` 并更新 `last_recalled_at`,同时 append
   一条 `{"kind":"recall","session_id":...,"hit_ids":[...]}` 事件;
   `aggregate_recall_30d()`(GUI 启动 + 每小时)把两个 30 天计数列清 0 后从
@@ -345,7 +347,7 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 **stdio MCP 模型下"生命周期一起"的真实含义**:server 由调用方(codebuddy)spawn 子进程,kode 进程层面 spawn 一个 server 给所有 tab 用 = 不可行(stdin/stdout 已被独占)。所以"生命周期一起" = kode 退 → tab 退 → codebuddy 退 → 它各自的 `kode-memory-mcp` child 自然退;不需要 kode 层主动 spawn / kill。
 
 **数据共享**:所有 child 都指 `KODE_MEMORY_ROOT=~/.kode-memory`(由 `memory::resolve_memory_root` 统一)。
-**工程隔离**:agent 在调用时传 `scope: project:<cwd-slug>`(系统约定 + prompt 提示)。
+宿主根据会话和私有注册表校验工程范围，Agent 默认省略 `scope`。
 
 **自动检测流程**:
 1. 启动后 800ms `spawn_startup_probe` 探测:

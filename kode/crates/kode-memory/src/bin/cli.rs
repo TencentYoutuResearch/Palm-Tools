@@ -382,8 +382,8 @@ fn print_migration_report(
         return Ok(());
     }
     let mode = if report.dry_run { "dry-run 预览" } else { "已应用" };
-    println!("{}: facts 迁移 {} / 重复退役 {} / 注册表清理 {} / 元数据回填 {}",
-        mode, report.facts_moved, report.facts_deprecated,
+    println!("{}: facts 迁移 {} / 待审迁移 {} / 重复退役 {} / 注册表清理 {} / 元数据回填 {}",
+        mode, report.facts_moved, report.pending_moved, report.facts_deprecated,
         report.registry_removals.len(), report.metadata.len());
     for alias in &report.aliases {
         println!("  scope {} -> {} ({} facts, {})", alias.from_scope, alias.to_scope, alias.facts, alias.reason);

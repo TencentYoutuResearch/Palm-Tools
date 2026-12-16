@@ -29,7 +29,7 @@ import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
 import { memoryPromptInput } from './memory-prompt.js'
-import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall } from './memory-keywords.js'
+import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -512,6 +512,7 @@ export class AgentRuntimeAdapter {
         signal.throwIfAborted()
         const attachments = agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments')
         const contentItems = await nativeToolContent(result.content, attachments, signal)
+        rememberToolHits(runtime.autoRecallSeen, request.tool, result)
         this.logResult(agent, callId, result.content, result.isError)
         nativeCalls.delete(callId)
         return { success: !result.isError, contentItems }
@@ -766,17 +767,23 @@ export class AgentRuntimeAdapter {
         hasContext, backend: profile.type || 'dsh', codex,
       })
       if (memoryPrompt) input.push(memoryPrompt)
-      // Silent per-turn recall: high-confidence rules only, deduplicated for
-      // this DSH session, never more than three compact lines.
+      // Native threads can be cleared, forked or replaced under one DSH id.
+      // Keep dedupe state with the runtime, including the displayed snapshot.
+      if (hasMemoryTool && binding.threadId) {
+        if (runtime.autoRecallThreadId !== binding.threadId) {
+          runtime.autoRecallThreadId = binding.threadId
+          runtime.autoRecallSeen = new Set()
+        }
+        if (memoryPrompt && bootstrap) {
+          for (const hit of bootstrap.hits.slice(0, 6)) runtime.autoRecallSeen.add(hit.id)
+        }
+      }
       const autoRecallEnabled = !command && !options.nativeContinuation && hasMemoryTool
         && settings?.memory_enabled !== false && Boolean(binding.threadId) && Boolean(keywords)
       if (autoRecallEnabled) {
-        this.autoRecallSeen ??= new Map()
-        if (!this.autoRecallSeen.has(agent.id)) this.autoRecallSeen.set(agent.id, new Set())
-        const seen = this.autoRecallSeen.get(agent.id)
         const recall = await maybeAutoRecall({
           execute: executeNativeTool, agent, signal,
-          seen, query: keywords, currentPath,
+          seen: runtime.autoRecallSeen, query: keywords, currentPath,
         })
         if (recall) input.push(recall)
       }

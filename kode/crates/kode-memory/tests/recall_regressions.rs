@@ -94,7 +94,8 @@ fn applies_to_and_subsystem_weight_active_paths() {
     let boot = store
         .memory_context(&scopes(), None, Some("crates/kode-memory/src/context.rs"), 6)
         .unwrap();
-    assert!(boot.iter().any(|hit| hit.id == other) == false || boot.len() <= 6);
+    assert!(boot.iter().any(|hit| hit.id == matching));
+    assert!(!boot.iter().any(|hit| hit.id == other));
     assert!(boot.iter().map(|h| h.snippet.len() + h.scope.len() + 64).sum::<usize>() <= STARTUP_CONTEXT_BUDGET_BYTES);
 }
 
@@ -165,6 +166,8 @@ fn proposal_auto_derives_metadata_and_backfill_is_idempotent() {
     );
     let first = backfill_metadata(tmp.path(), false).unwrap();
     assert!(first.metadata.iter().any(|item| item.id == legacy));
+    assert!(store.read(&legacy).unwrap().meta.paths_inferred);
+    assert!(store.memory_context(&scopes(), Some("旧事实引用"), None, 6).unwrap().iter().any(|h| h.id == legacy));
     let conn = rusqlite::Connection::open(tmp.path().join(".kode/index.sqlite")).unwrap();
     let covered: (i64, i64) = conn
         .query_row(
@@ -239,4 +242,32 @@ fn scope_migration_merges_worktree_and_subdirectory_scopes_idempotently() {
         Some("project:mono")
     );
     let _ = Path::new("");
+}
+
+#[test]
+fn task_and_file_hits_precede_general_invariants_even_with_one_slot() {
+    let tmp = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(tmp.path()).unwrap();
+    let project = Scope::Project("desk".into());
+    let target = store.write_for_test_full(
+        "tester", None, project.clone(), "UniqueScheduler crashes on restart",
+        vec![], Some(0.9), Kind::Gotcha, None, vec![], vec![],
+    ).unwrap();
+    let path_only = store.write_for_test_full(
+        "tester", None, project.clone(), "Special file rule", vec![], Some(0.8),
+        Kind::Gotcha, None, vec!["apps/gui/**".into()], vec![],
+    ).unwrap();
+    for i in 0..50 {
+        seed(&mut store, project.clone(), &format!("Generic invariant {i}"), None, vec![]);
+    }
+    for limit in [1, 2] {
+        let task = store.memory_context(&scopes(), Some("UniqueScheduler"), None, limit).unwrap();
+        assert_eq!(task[0].id, target);
+        let path = store.memory_context(&scopes(), None, Some(r".\apps\gui\file.rs"), limit).unwrap();
+        assert_eq!(path[0].id, path_only);
+    }
+    let unsafe_path = store.memory_context(&scopes(), None, Some("apps/gui/../other/a.rs"), 8).unwrap();
+    assert!(!unsafe_path.iter().any(|h| h.id == path_only));
+    let general = store.memory_context(&scopes(), None, None, 6).unwrap();
+    assert!(general.iter().any(|h| h.id == target));
 }

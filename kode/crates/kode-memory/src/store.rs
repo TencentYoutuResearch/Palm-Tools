@@ -8,7 +8,7 @@
 //! 5. FTS5 必须用 trigram tokenizer(unicode61 不分词中文)
 //! 6. `vault/` 下的 markdown 是 source of truth;`.kode/` 下是私有索引(可重建)
 //! 7. Obsidian-compat 布局:Obsidian 在 root/vault/ 打开,看不到 SQLite / budget
-//! 8. reconcile 跳过任何无 frontmatter `id` 的 .md 文件(用户随手放的笔记不污染索引)
+//! 8. reconcile 跳过普通笔记，已知事实损坏时保留上次完整索引并报告错误
 
 mod browse;
 mod persistence;
@@ -303,6 +303,7 @@ impl MemoryStore {
                 kind        TEXT NOT NULL DEFAULT 'gotcha',
                 subsystem   TEXT,
                 applies_to  TEXT NOT NULL DEFAULT '[]',
+                paths_inferred INTEGER NOT NULL DEFAULT 0,
                 links       TEXT NOT NULL DEFAULT '[]',
                 title       TEXT,
                 evidence    TEXT NOT NULL DEFAULT '[]',
@@ -359,6 +360,12 @@ impl MemoryStore {
         if !cols.iter().any(|c| c == "applies_to") {
             conn.execute(
                 "ALTER TABLE facts ADD COLUMN applies_to TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !cols.iter().any(|c| c == "paths_inferred") {
+            conn.execute(
+                "ALTER TABLE facts ADD COLUMN paths_inferred INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }
@@ -492,6 +499,13 @@ impl MemoryStore {
         route: impl Fn(&str, Option<&str>, &str) -> (String, String),
     ) -> Result<()> {
         let _lock = self.lock_vault()?;
+        self.route_ownership_locked(route)
+    }
+
+    fn route_ownership_locked(
+        &mut self,
+        route: impl Fn(&str, Option<&str>, &str) -> (String, String),
+    ) -> Result<()> {
         let rows = {
             let mut stmt = self
                 .conn
@@ -546,9 +560,12 @@ impl MemoryStore {
 
     /// 列待审提议(给 UI / 用户工具用,agent 不应调)。
     pub fn list_pending(&self) -> Result<Vec<PendingFact>> {
-        let dir = pending_dir(&self.root);
+        Self::pending_in(&pending_dir(&self.root))
+    }
+
+    fn pending_in(dir: &Path) -> Result<Vec<PendingFact>> {
         let mut out = Vec::new();
-        for entry in std::fs::read_dir(&dir)? {
+        for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
             if !entry.file_type()?.is_file() || path.extension().and_then(|s| s.to_str()) != Some("md") {
@@ -559,7 +576,7 @@ impl MemoryStore {
                 result => result?,
             };
             if let Ok(p) = pending_from_markdown(&text) {
-                if persistence::check_id(&p.meta.id).is_ok() && path == pending_path(&self.root, &p.meta.id) {
+                if persistence::check_id(&p.meta.id).is_ok() && path == dir.join(format!("{}.md", p.meta.id)) {
                     out.push(p);
                 }
             }
@@ -583,9 +600,17 @@ impl MemoryStore {
     /// 用户审核一条 pending。返回判决结果(给上层联动 budget 用)。
     pub fn review(&mut self, id: &str, verdict: Verdict) -> Result<ReviewOutcome> {
         let _lock = self.begin_review(id)?;
-        let pending = self.read_pending(id)?;
+        let mut pending = self.read_pending(id)?;
         let author = pending.meta.author.clone();
         let scope = pending.meta.scope.clone();
+        // Waiting in the review queue must not consume an explicit lifetime.
+        // Keep the proposal timestamp as provenance and persist the owner's
+        // first verification using the same clock as subsequent renewals.
+        if pending.meta.ttl_days.is_some()
+            && matches!(verdict, Verdict::Approve | Verdict::EditThenApprove { .. })
+        {
+            pending.meta.last_verified_at = Some(format_rfc3339(now_secs()));
+        }
 
         match verdict {
             Verdict::Approve => {
@@ -875,12 +900,32 @@ impl MemoryStore {
         _query: Option<&str>,
         scope: Option<&str>,
     ) -> Result<usize> {
+        Ok(self.record_recall_once(session_id, ids, scope, None)?.len())
+    }
+
+    /// Claim a rendered prompt and its newly seen facts in one transaction.
+    /// Concurrent hooks may have selected the same rows before either wrote.
+    fn record_recall_once(
+        &mut self,
+        session_id: &str,
+        ids: &[String],
+        scope: Option<&str>,
+        prompt_key: Option<&str>,
+    ) -> Result<Vec<String>> {
         if ids.is_empty() || session_id.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let now = now_secs() as i64;
         let counted: Vec<String> = {
             let tx = self.conn.transaction()?;
+            if let Some(key) = prompt_key {
+                if tx.execute(
+                    "INSERT OR IGNORE INTO auto_recall_prompts(session_id, query_key, ts) VALUES (?1, ?2, ?3)",
+                    params![session_id, key, now],
+                )? == 0 {
+                    return Ok(Vec::new());
+                }
+            }
             let mut counted = Vec::new();
             for id in ids {
                 let inserted = tx.execute(
@@ -891,36 +936,35 @@ impl MemoryStore {
                     counted.push(id.clone());
                 }
             }
-            if !counted.is_empty() {
-                let placeholders = (1..=counted.len())
-                    .map(|i| format!("?{}", i + 1))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let mut bindings: Vec<&dyn rusqlite::ToSql> = vec![&now];
-                bindings.extend(counted.iter().map(|id| id as &dyn rusqlite::ToSql));
-                tx.execute(
-                    &format!(
-                        "UPDATE facts SET recall_count_30d = recall_count_30d + 1,
-                                          last_recalled_at = ?1
-                         WHERE id IN ({placeholders})"
-                    ),
-                    bindings.as_slice(),
-                )?;
+            // Roll back the prompt claim if another caller took all its rows.
+            if counted.is_empty() {
+                return Ok(counted);
             }
+            let placeholders = (1..=counted.len())
+                .map(|i| format!("?{}", i + 1))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut bindings: Vec<&dyn rusqlite::ToSql> = vec![&now];
+            bindings.extend(counted.iter().map(|id| id as &dyn rusqlite::ToSql));
+            tx.execute(
+                &format!(
+                    "UPDATE facts SET recall_count_30d = recall_count_30d + 1,
+                                      last_recalled_at = ?1
+                     WHERE id IN ({placeholders})"
+                ),
+                bindings.as_slice(),
+            )?;
             tx.commit()?;
             counted
         };
-        let counted_n = counted.len();
-        if !counted.is_empty() {
-            let mut ev = MetricsEvent::new(EventKind::Recall)
-                .session_id(session_id)
-                .hit_ids(counted);
-            if let Some(sc) = scope {
-                ev = ev.scope(sc);
-            }
-            self.metrics.append(&ev);
+        let mut ev = MetricsEvent::new(EventKind::Recall)
+            .session_id(session_id)
+            .hit_ids(counted);
+        if let Some(sc) = scope {
+            ev = ev.scope(sc);
         }
-        Ok(counted_n)
+        self.metrics.append(&ev);
+        Ok(ev.hit_ids.unwrap_or_default())
     }
 
     /// Phase 10.13:用户在 GUI 点击了某条搜索结果 = 反馈"这条有用"。
@@ -1198,6 +1242,7 @@ impl MemoryStore {
                 kind,
                 subsystem,
                 applies_to,
+                paths_inferred: false,
                 links,
                 related: vec![],
                 contradicts: vec![],
@@ -1438,7 +1483,7 @@ pub(crate) fn atomic_write(tmp: &Path, final_path: &Path, content: &str) -> Resu
 #[path = "auto_recall.rs"]
 mod auto_recall;
 pub use auto_recall::{
-    active_paths, auto_recall_for_prompt, auto_recall_text, AUTO_RECALL_MAX_ITEMS,
+    active_paths, auto_recall_for_prompt, auto_recall_text, startup_snapshot_ids, AUTO_RECALL_MAX_ITEMS,
     AUTO_RECALL_MIN_SCORE,
 };
 

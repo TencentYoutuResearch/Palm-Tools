@@ -370,3 +370,43 @@ test('injects kode-memory prompt once per native thread when memory_search is en
     assert.equal(prompts[3].some(part => part.text?.includes('<kode-memory>')), false, 'disabled memory_enabled skips <kode-memory>')
   } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })
+
+test('DSH recalls only additions to the startup snapshot and resets dedupe with the native thread', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-thread-recall-')), log = join(root, 'wire.jsonl')
+  const acp = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'cursor-fixture', name: 'Cursor fixture', type: 'cursor', executable: process.execPath, args: [acp], env: { KODE_ACP_FIXTURE_LOG: log, CURSOR_CONFIG_DIR: root } },
+  ])
+  const events = [], calls = []
+  const session = { header: { cwd: root }, snapshotEvents: () => events, append: (type, data) => { const event = { type, data, seq: events.length }; events.push(event); return event } }
+  const hits = Array.from({ length: 6 }, (_, i) => ({
+    id: 'fixture-' + i, scope: 'project:desk', kind: 'gotcha', score: 0.55, confidence: 0.9, snippet: 'rule ' + i,
+  }))
+  const execute = async ({ name }) => {
+    calls.push(name)
+    return { content: [{ type: 'text', text: JSON.stringify({ scope: 'project:desk', hits: name === 'memory_context' ? hits.slice(0, 2) : hits }) }] }
+  }
+  const agent = { id: 'thread-recall', session, ctx: { parallel: async () => {}, get: () => undefined, tools: { execute } } }
+  const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: (s, key) => key === 'kodeTurnBoundary' ? { lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } } : undefined } }
+  const adapter = new AgentRuntimeAdapter(ctx, profiles, { recordNative: () => {}, integrationSettings: async () => ({ memory_enabled: true }) })
+  const run = id => consume(adapter.stream({
+    sessionId: agent.id, provider: profileRoute('cursor-fixture'), model: 'fixture-fast',
+    messages: [{ id, role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text: 'review IPC channels' }] }],
+    tools: ['memory_search', 'memory_context'].map(name => ({ name, description: name, parameters: { type: 'object' } })),
+    signal: AbortSignal.timeout(5000),
+  }))
+  try {
+    await run('one')
+    await run('two')
+    await adapter.closeSession(agent.id)
+    await profiles.resetContext(agent.id, 'clear-1')
+    await run('three')
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    const prompts = rows.filter(row => row.method === 'session/prompt').map(row => row.params.prompt.map(block => block.text).join('\n'))
+    assert.deepEqual(calls, ['memory_context', 'memory_search', 'memory_context', 'memory_search'])
+    for (const turn of [0, 2]) {
+      assert.deepEqual(prompts[turn].match(/fixture-\d/g), ['fixture-0', 'fixture-1', 'fixture-2', 'fixture-3', 'fixture-4'])
+    }
+    assert.doesNotMatch(prompts[1], /fixture-\d|kode-memory/)
+  } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})

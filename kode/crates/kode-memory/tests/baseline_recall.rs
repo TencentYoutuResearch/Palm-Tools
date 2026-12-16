@@ -95,6 +95,8 @@ fn measure(extra_facts: usize) {
     let mut top5 = 0;
     let mut empty_positive = 0;
     let mut correct_empty = 0;
+    let mut prefixed_top5 = 0;
+    let preamble = "今天我们在排查线上用户有时出现的一些偶现问题，经过很多次重复尝试之后，发现只有使用四个或更多连续页面时，才能够观察到这种情况，能帮忙定位下 ";
     let mut timings = Vec::new();
     for q in &queries {
         let start = Instant::now();
@@ -110,6 +112,11 @@ fn measure(extra_facts: usize) {
             continue;
         };
         let id = ids.get(expected).expect("query references an unknown seed");
+        if extra_facts == 0 {
+            let query = format!("{preamble}{}", q.query);
+            let prefixed = store.agent_search(&scopes, &query, None, 5).unwrap();
+            prefixed_top5 += usize::from(prefixed.iter().any(|h| &h.id == id));
+        }
         let position = hits.iter().position(|h| &h.id == id);
         top1 += usize::from(position == Some(0));
         top5 += usize::from(position.is_some());
@@ -124,9 +131,15 @@ fn measure(extra_facts: usize) {
         store.count().unwrap(), 100. * top1 as f64 / total as f64, 100. * top5 as f64 / total as f64,
         timings[timings.len()/2], timings[timings.len()*95/100],
     );
-    assert!(top1 * 100 >= total * 80);
-    assert!(top5 * 100 >= total * 90);
-    assert!(correct_empty * 100 >= unanswered * 90);
+    // Allow small tie-breaking variations, but catch the observed 104/119
+    // Top-1, 117/119 Top-5 and 19/20 correct-empty regression.
+    assert!(top1 * 100 >= total * 92);
+    assert!(top5 * 100 >= total * 99);
+    assert_eq!(correct_empty, unanswered);
+    if extra_facts == 0 {
+        println!("long Chinese preamble: Top-5 {prefixed_top5}/{total}");
+        assert!(prefixed_top5 * 100 >= total * 98);
+    }
 }
 
 #[test]

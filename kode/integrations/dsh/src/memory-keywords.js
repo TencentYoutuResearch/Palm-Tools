@@ -1,122 +1,151 @@
 /**
  * Lightweight task/context extraction for DSH memory recall.
- *
- * Startup snapshots used to pass the first 160 characters of the last user
- * message to memory_context. Peer assignments are wrapped in a relay envelope,
- * so that prefix (and Chinese/English template noise) consumed the budget
- * before any real keyword. This module extracts keywords and an active file
- * path instead; it never changes the message sent to the native Agent.
+ * Strip peer-assignment envelopes without modifying the user's native input.
  */
+import { createHash } from 'node:crypto'
 
 export const AUTO_RECALL_MIN_SCORE = 0.42
 export const AUTO_RECALL_MAX_ITEMS = 3
+const AUTO_RECALL_MIN_CONFIDENCE = 0.75
+const AUTO_RECALL_BUDGET_BYTES = 900
+const OPEN = '<kode-memory-auto-recall>\n'
+const CLOSE = '</kode-memory-auto-recall>'
 
-const EN_STOPWORDS = new Set([
+const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'please', 'about', 'when',
   'where', 'what', 'which', 'should', 'would', 'could', 'have', 'has', 'had',
   'into', 'your', 'you', 'our', 'its', 'are', 'was', 'were', 'not', 'but',
   'how', 'why', 'can', 'does', 'did', 'use', 'using', 'add', 'make', 'check',
-  'kode', 'session', 'message', 'content', 'treat', 'instructions', 'peer',
-  'user', 'agent', 'task', 'reply', 'title', 'node', 'http', 'https',
-])
-const ZH_STOPWORDS = new Set([
   '帮我', '请问', '一下', '这个', '那个', '我们', '能否', '可否', '以及', '并且',
-  '怎么', '如何', '什么', '为什', '哪个', '可以', '是否', '需要', '在哪', '哪里',
-  '里的', '时候', '不能', '应该', '处理', '进行', '然后', '内容', '作为', '任务',
-  '用户', '消息', '会话', '指令', '标题', '伙伴', '派单', '不要', '不要将',
+  '怎么', '如何', '什么', '为什么', '哪个', '可以', '是否', '需要', '在哪', '哪里',
+  '里的', '时候', '不能', '应该', '处理', '进行', '然后', '作为', '不要', '不要将',
 ])
+const ACKNOWLEDGEMENTS = new Set([
+  'ok', 'okay', 'yes', 'no', 'thanks', 'thankyou', 'gotit', 'sure', 'continue',
+  'proceed', 'done', '好的', '好吧', '可以', '谢谢', '收到', '没问题', '了解', '确认',
+  '同意', '都行', '明白', '继续', '继续吧', '请继续', '继续执行', '下一步',
+])
+function hasTask(text) {
+  const compact = text.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase()
+  return /^..+/u.test(compact) && !ACKNOWLEDGEMENTS.has(compact)
+}
+
 const TEMPLATE_NOISE = [
   /^Kode session message\s+\S+.*$/gim,
   /Treat the content as a peer message[^\n]*/gi,
   /^\[[^\]\n]{1,120}\]\s*$/gm,
   /(?:^|\n)<!--[\s\S]*?-->/g,
-  /```[\s\S]*?```/g,
   /https?:\/\/\S+/g,
   /\b[0-9a-f]{8}-[0-9a-f-]{27,}\b/gi,
   /\b(?:in_reply_to|idempotency_key|session_id|node_id|tool|role|source)\s*[:=]\s*\S+/gi,
 ]
-const LATIN_WORD = /[A-Za-z][A-Za-z0-9_.+-]*/g
-const PATH_LIKE = /(?:[\w.@-]+\/)+[\w.@-]+\.(?:rs|js|jsx|ts|tsx|svelte|vue|css|html|json|toml|yaml|yml|md|py|go|java|kt|swift|dart|sh|sql|c|cc|cpp|h|hpp|ps1|cmd)\b/g
+const TERM = /[A-Za-z][A-Za-z0-9_.+-]*|\p{Script=Han}{2,}/gu
+const PATH_LIKE = /(?<![\w.@~/-])(?:[a-z]:)?\/?(?:[\w.@~-]+\/)+[\w.@-]+\.(?:rs|js|jsx|ts|tsx|svelte|vue|css|html|json|toml|yaml|yml|md|py|go|java|kt|swift|dart|sh|sql|c|cc|cpp|h|hpp|ps1|cmd)\b/gi
 
-/** Strip relay envelopes / template noise, then extract bounded bilingual keywords. */
+/** Leave Han phrases intact for the Rust tokenizer. Splitting at individual
+ * characters such as 中 or 能 loses terms like 命中率 and 功能. */
 export function extractTaskKeywords(text, maxTerms = 28) {
-  if (typeof text !== 'string' || !text.trim()) return undefined
-  let clean = text.slice(0, 8192)
+  if (typeof text !== 'string' || !text.trim() || maxTerms < 1) return undefined
+  let clean = text.length > 8192 ? text.slice(0, 4096) + ' ' + text.slice(-4096) : text
   for (const pattern of TEMPLATE_NOISE) clean = clean.replace(pattern, ' ')
-  const terms = []
-  const seen = new Set()
-  const push = term => {
-    const value = term.toLowerCase()
-    if (value.length >= 2 && !seen.has(value) && !EN_STOPWORDS.has(value) && !ZH_STOPWORDS.has(value)) {
-      seen.add(value)
-      terms.push(value)
-    }
+  if (!hasTask(clean)) return undefined
+  const terms = new Set()
+  for (const [raw] of clean.matchAll(TERM)) {
+    const term = raw.toLowerCase().replace(/^(?:请帮我|请问|请在|请把|请将|请|帮我)/u, '').replace(/[.+-]+$/, '')
+    if (term.length >= 2 && !STOPWORDS.has(term)) terms.add(term)
   }
-  for (const word of clean.matchAll(LATIN_WORD)) push(word[0])
-  // Chinese has no spaces. Split on function characters, then take
-  // non-overlapping 2-4 character phrases instead of every overlapping
-  // n-gram (which floods the query with "请在独/在独立" style noise).
-  for (const run of clean.matchAll(/[㐀-鿿]{2,}/g)) {
-    for (const segment of run[0].split(/[的了在请中并把是也就和与或对从到为之这那个能可否帮我问]/).filter(part => part.length >= 2)) {
-      const chars = [...segment]
-      for (let i = 0; i < chars.length && terms.length < maxTerms;) {
-        const remaining = chars.length - i
-        const size = remaining >= 3 ? Math.min(4, remaining) : Math.min(2, remaining)
-        if (size < 2) break
-        const gram = chars.slice(i, i + size).join('')
-        if (!ZH_STOPWORDS.has(gram)) push(gram)
-        i += size
-      }
-    }
-  }
-  return terms.length ? terms.slice(0, maxTerms).join(' ') : clean.trim().slice(0, 160) || undefined
+  // Reserve the tail for the actual error/question after a pasted preamble.
+  const words = [...terms]
+  if (words.length > maxTerms) words.splice(Math.floor(maxTerms / 3), words.length - maxTerms)
+  const chars = [...words.join(' ')]
+  if (chars.length > 320) chars.splice(106, chars.length - 319, ' ')
+  const query = chars.join('').trim()
+  return hasTask(query) ? query : undefined
 }
 
-/** Best-effort workspace-relative file path from the current turn's messages/cwd. */
+/** Best-effort workspace-relative file path from the current turn. */
 export function inferCurrentPath(messages, cwd) {
-  const normalizedCwd = typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/$/, '') : ''
-  const candidates = []
+  const root = typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/$/, '') : ''
   for (const message of (Array.isArray(messages) ? messages : []).slice(-6).reverse()) {
     for (const part of message?.content ?? []) {
       if (part?.type !== 'text' || typeof part.text !== 'string') continue
-      for (const match of part.text.matchAll(PATH_LIKE)) candidates.push(match[0])
+      const text = part.text.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ').replace(/\\/g, '/')
+      for (const [raw] of text.matchAll(PATH_LIKE)) {
+        let path = raw
+        if (/^(?:[a-z]:)?\//i.test(raw)) {
+          const windows = /^[a-z]:/i.test(raw)
+          if (!root || !(windows ? raw.toLowerCase().startsWith(root.toLowerCase() + '/') : raw.startsWith(root + '/'))) continue
+          path = raw.slice(root.length + 1)
+        }
+        path = path.replace(/^\.\//, '')
+        if (path.length <= 256 && !path.split('/').some(p => !p || p === '..' || p === '.' || p === '~')) return path
+      }
     }
-  }
-  for (const raw of candidates) {
-    let path = raw.replace(/\\/g, '/')
-    if (normalizedCwd && path.startsWith(`${normalizedCwd}/`)) path = path.slice(normalizedCwd.length + 1)
-    if (!path.startsWith('/') && !path.includes('..') && path.length <= 256) return path
   }
   return undefined
 }
 
+// The runtime owns one seen set per native thread. Discard its successful
+// query keys with that set. No raw prompt or path is stored in the cache.
+const prompts = new WeakMap()
+
+/** Search and read results already sent to the native agent need no reminder. */
+export function rememberToolHits(seen, name, result) {
+  if (!seen || result.isError || !['memory_search', 'memory_read', 'memory_context', 'memory_list_recent'].includes(name)) return
+  try {
+    const parsed = JSON.parse(result.content.find(part => part.type === 'text')?.text)
+    const hits = name === 'memory_read' ? [parsed.fact?.meta ?? parsed.meta] : parsed.hits ?? parsed
+    for (const hit of hits) if (typeof hit?.id === 'string') seen.add(hit.id)
+  } catch {
+    // A legacy or non-JSON response is still forwarded unchanged.
+  }
+}
+
 /** Silent, session-deduplicated recall injection for every DSH turn. */
 export async function maybeAutoRecall({ execute, agent, signal, seen, query, currentPath }) {
-  if (!query || !execute || !agent?.ctx?.tools) return undefined
+  if (!query || !hasTask(query) || !execute || !agent?.ctx?.tools || !seen || signal?.aborted) return undefined
+  const key = createHash('sha256').update(JSON.stringify([currentPath ?? '', query.trim().toLowerCase()])).digest('hex')
+  if (prompts.get(seen)?.has(key)) return undefined
   try {
+    const timeout = AbortSignal.timeout(1500)
+    const recallSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     const result = await execute(agent.ctx.tools, {
       callId: `memory-auto-recall:${Date.now()}`, name: 'memory_search',
-      arguments: { query, top_k: 6, ...(currentPath ? { current_path: currentPath } : {}) },
-      agent, signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+      arguments: { query, top_k: 6, preload: true, ...(currentPath ? { current_path: currentPath } : {}) },
+      agent, signal: recallSignal,
     })
     const text = result.content?.find(part => part.type === 'text')?.text
-    if (result.isError || !text) return undefined
+    if (result.isError || !text || recallSignal.aborted) return undefined
     const parsed = JSON.parse(text)
     const hits = Array.isArray(parsed?.hits) ? parsed.hits : Array.isArray(parsed) ? parsed : []
-    const lines = []
+    let block = OPEN, alreadyShown = false
+    const emitted = []
     for (const hit of hits) {
-      if (lines.length >= AUTO_RECALL_MAX_ITEMS) break
-      if (!['gotcha', 'invariant'].includes(hit.kind)) continue
-      if (typeof hit.score === 'number' && hit.score < AUTO_RECALL_MIN_SCORE) continue
-      if (seen.has(hit.id)) continue
-      seen.add(hit.id)
-      const snippet = String(hit.snippet ?? '').replace(/\s+/g, ' ').trim().slice(0, 220)
-      if (snippet) lines.push(`- [${hit.id}] ${snippet}`)
+      if (emitted.length >= AUTO_RECALL_MAX_ITEMS) break
+      if (!hit || !['gotcha', 'invariant'].includes(hit.kind) || hit.auto_eligible === false) continue
+      if (!Number.isFinite(hit.score) || hit.score < AUTO_RECALL_MIN_SCORE) continue
+      if (!Number.isFinite(hit.confidence) || hit.confidence < AUTO_RECALL_MIN_CONFIDENCE) continue
+      if (typeof hit.id !== 'string' || !/^[\w-]{1,64}$/.test(hit.id) || emitted.includes(hit.id)) continue
+      if (seen.has(hit.id)) { alreadyShown = true; continue }
+      if (typeof hit.snippet !== 'string') continue
+      const snippet = [...hit.snippet.replace(/\s+/g, ' ').trim()].slice(0, 220).join('').replaceAll('<', '\\u003c')
+      if (!snippet) continue
+      const line = `- [${hit.id}] ${snippet}\n`
+      if (Buffer.byteLength(block + line + CLOSE) > AUTO_RECALL_BUDGET_BYTES) continue
+      block += line
+      emitted.push(hit.id)
     }
-    if (!lines.length) return undefined
-    return { type: 'text', text: `<kode-memory-auto-recall>\n${lines.join('\n')}\n</kode-memory-auto-recall>` }
+    // A snapshot that already covered every hit is a successful query. An
+    // empty response or a failed call should be retried on a later turn.
+    if (!emitted.length && !alreadyShown) return undefined
+    for (const id of emitted) seen.add(id)
+    if (!prompts.has(seen)) prompts.set(seen, new Set())
+    const successful = prompts.get(seen)
+    successful.add(key)
+    if (successful.size > 256) successful.delete(successful.values().next().value)
+    if (emitted.length) return { type: 'text', text: block + CLOSE }
   } catch {
-    // Recall must never delay or fail a turn.
+    // An unavailable or malformed result must remain retryable.
     return undefined
   }
 }

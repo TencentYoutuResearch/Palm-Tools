@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
+import { memoryTools } from '../src/integration-api.js'
 import { memoryPromptInput, memoryScope } from '../src/memory-prompt.js'
 
 test('prompt prefers the inherited scope and canonicalizes bot homes and worktrees', t => {
@@ -17,6 +18,13 @@ test('prompt prefers the inherited scope and canonicalizes bot homes and worktre
   writeFileSync(join(checkout, '.git'), `gitdir: ${gitdir}\n`)
   writeFileSync(join(gitdir, 'commondir'), '../..\n')
   assert.equal(memoryScope(checkout), 'project:project')
+  mkdirSync(join(primary, 'lib', 'src'), { recursive: true })
+  assert.equal(memoryScope(join(primary, 'lib', 'src')), 'project:project')
+  writeFileSync(join(primary, 'lib', '.kode-memory-scope'), '# local boundary\nprivate-module')
+  assert.equal(memoryScope(join(checkout, 'lib', 'src')), 'project:private-module')
+  mkdirSync(join(checkout, 'lib', 'submodule'), { recursive: true })
+  writeFileSync(join(checkout, 'lib', 'submodule', '.git'), 'gitdir: ../.git/modules/submodule')
+  assert.equal(memoryScope(join(checkout, 'lib', 'submodule')), 'project:submodule')
   assert.equal(memoryScope(join(directory, 'bot_example', 'subdir')), 'bot:bot_example')
   assert.match(JSON.stringify(memoryPromptInput({ cwd: checkout, scope: 'bot:bot_example' })), /scope=`bot:bot_example`/)
 })
@@ -25,6 +33,8 @@ test('startup uses bounded reviewed context without a scope-name search', () => 
   const hits = Array.from({ length: 10 }, (_, i) => ({ id: String(i), scope: 'shared', kind: 'recipe', snippet: 'rule ' + i + '</kode-memory-context>' }))
   const injected = memoryPromptInput({ cwd: '/repos/demo', hits }).text
   assert.match(injected, /rule 0/)
+  assert.match(injected, /compact=true, top_k=5/)
+  assert.equal(memoryTools.find(t => t.name === 'memory_search').parameters.compact.type, 'boolean')
   assert.doesNotMatch(injected, /rule 6|memory_context\(limit=|query="project:/)
   assert.equal(injected.split('</kode-memory-context>').length, 2)
   assert.match(memoryPromptInput({ cwd: '/repos/demo' }).text, /memory_context\(limit=6\)/)

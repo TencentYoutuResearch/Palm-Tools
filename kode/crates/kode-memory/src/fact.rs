@@ -131,6 +131,10 @@ pub struct FactMeta {
     /// 例:["src/pty/**", "src/session/state.rs"]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applies_to: Vec<String>,
+    /// Inferred paths are ranking hints. Legacy patterns remain explicit
+    /// restrictions unless the note records that they were inferred.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paths_inferred: bool,
     /// **遗留字段**(2026-06 早期):泛型链字段。
     /// reconcile 会把非空 `links` 自动迁移到 `related` 并清空。
     /// 新代码**不要**写这个字段;读取仍兼容。
@@ -315,6 +319,7 @@ mod tests {
                 kind: Kind::Gotcha,
                 subsystem: Some("pty".into()),
                 applies_to: vec!["src/pty/**".into()],
+                paths_inferred: true,
                 links: vec!["01HABC".into()],
                 related: vec![],
                 contradicts: vec![],
@@ -334,6 +339,7 @@ mod tests {
         assert_eq!(parsed.meta.title.as_deref(), Some("Pty Kill Deadlock Fix"));
         assert_eq!(parsed.meta.subsystem.as_deref(), Some("pty"));
         assert_eq!(parsed.meta.applies_to, vec!["src/pty/**"]);
+        assert!(parsed.meta.paths_inferred);
         assert_eq!(parsed.meta.links, vec!["01HABC"]);
         assert_eq!(parsed.meta.kind, Kind::Gotcha);
         assert!(parsed.body.contains("clone_killer"));
@@ -357,6 +363,7 @@ deprecated: false
         assert_eq!(parsed.meta.kind, Kind::Gotcha);
         assert!(parsed.meta.subsystem.is_none());
         assert!(parsed.meta.applies_to.is_empty());
+        assert!(!parsed.meta.paths_inferred);
         assert!(parsed.meta.links.is_empty());
     }
 
@@ -408,6 +415,7 @@ deprecated: false
                 kind: Kind::Gotcha,
                 subsystem: None,
                 applies_to: vec![],
+                paths_inferred: false,
                 links: vec![],
                 related: vec!["01A".into(), "01B".into()],
                 contradicts: vec!["01C".into()],
@@ -447,6 +455,7 @@ deprecated: false
                 kind: Kind::DeadEnd,
                 subsystem: Some("pty".into()),
                 applies_to: vec!["src/pty/**".into()],
+                paths_inferred: false,
                 links: vec![],
                 related: vec![],
                 contradicts: vec![],
@@ -571,6 +580,7 @@ links:
                 kind: Kind::Gotcha,
                 subsystem: None,
                 applies_to: vec![],
+                paths_inferred: false,
                 links: vec![],
                 related: vec![],
                 contradicts: vec![],

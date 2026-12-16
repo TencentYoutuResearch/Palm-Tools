@@ -34,6 +34,90 @@ fn mark_deprecated(fact: &mut Fact, reason: &str) {
     }
 }
 
+/// A failed YAML parse must not look like deletion. In particular, Git's
+/// union merge can succeed while producing duplicate frontmatter fields.
+/// Recognize a new or renamed fact even before a local index exists.
+fn looks_like_fact(path: &Path, text: &str) -> bool {
+    let prefix = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split('-').next());
+    if prefix.is_some_and(|id| ulid::Ulid::from_string(id).is_ok()) {
+        return true;
+    }
+    let mut lines = text.trim_start().lines();
+    if lines.next() != Some("---") {
+        return false;
+    }
+    let mut id = false;
+    let mut scope = false;
+    for line in lines.take_while(|line| *line != "---") {
+        id |= line.starts_with("id:");
+        scope |= line.starts_with("scope:");
+    }
+    id && scope
+}
+
+/// Read the durable facts without writing notes, creating a vault or migrating
+/// a legacy layout. A dry run can use this without opening an index.
+pub(super) fn read_notes(
+    root: &Path,
+    index: Option<&Connection>,
+) -> Result<BTreeMap<String, (PathBuf, Fact)>> {
+    let mut notes = BTreeMap::new();
+    let dir = if index.is_none() && !vault_dir(root).try_exists()? {
+        root.join("facts")
+    } else {
+        facts_dir(root)
+    };
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if index.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(notes);
+        }
+        Err(error) => return Err(error).with_context(|| format!("read {}", dir.display())),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file() || path.extension().and_then(|s| s.to_str()) != Some("md")
+        {
+            continue;
+        }
+        let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let fact = match Fact::from_markdown(&text) {
+            Ok(fact) => fact,
+            Err(error) => {
+                let indexed = match index {
+                    Some(db) => db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM facts WHERE source_file = ?1)",
+                        [path.file_name().and_then(|name| name.to_str())],
+                        |row| row.get::<_, bool>(0),
+                    )?,
+                    None => false,
+                };
+                if indexed || looks_like_fact(&path, &text) {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "invalid memory fact {}, repair it before retrying",
+                            path.display()
+                        )
+                    });
+                }
+                // Unrelated Obsidian notes can coexist with facts.
+                continue;
+            }
+        };
+        let id = fact.meta.id.clone();
+        check_id(&id).with_context(|| format!("invalid fact ID in {}", path.display()))?;
+        anyhow::ensure!(
+            notes.insert(id.clone(), (path, fact)).is_none(),
+            "duplicate memory id {id}"
+        );
+    }
+    Ok(notes)
+}
+
 impl MemoryStore {
     pub(crate) fn lock_vault(&self) -> Result<File> {
         exclusive_lock(&private_dir(&self.root).join("vault.lock"))
@@ -47,31 +131,11 @@ impl MemoryStore {
     /// Lock held by open(), reconcile() or the local merge step. Parse first
     /// and commit a consistent snapshot of facts, FTS and edges in one transaction.
     pub(crate) fn reconcile_locked(&mut self) -> Result<usize> {
-        let mut notes = BTreeMap::new();
-        let mut superseded = HashSet::new();
-        for entry in fs::read_dir(facts_dir(&self.root))? {
-            let entry = entry?;
-            let path = entry.path();
-            if !entry.file_type()?.is_file()
-                || path.extension().and_then(|s| s.to_str()) != Some("md")
-            {
-                continue;
-            }
-            let text = fs::read_to_string(&path)?;
-            let Ok(fact) = Fact::from_markdown(&text) else {
-                // Obsidian users can keep unrelated notes alongside facts.
-                continue;
-            };
-            check_id(&fact.meta.id)?;
-            if let Some(id) = &fact.meta.supersedes {
-                superseded.insert(id.clone());
-            }
-            let id = fact.meta.id.clone();
-            anyhow::ensure!(
-                notes.insert(id.clone(), (path, fact)).is_none(),
-                "duplicate memory id {id}"
-            );
-        }
+        let mut notes = read_notes(&self.root, Some(&self.conn))?;
+        let superseded: HashSet<_> = notes
+            .values()
+            .filter_map(|(_, fact)| fact.meta.supersedes.clone())
+            .collect();
         for (id, (path, fact)) in &mut notes {
             let migrate = !fact.meta.links.is_empty() && fact.meta.related.is_empty();
             if migrate {
@@ -198,6 +262,10 @@ impl MemoryStore {
 
     pub fn deprecate(&mut self, id: &str, reason: &str) -> Result<()> {
         let _lock = self.lock_vault()?;
+        self.deprecate_locked(id, reason)
+    }
+
+    pub(super) fn deprecate_locked(&mut self, id: &str, reason: &str) -> Result<()> {
         let mut fact = self.read(id)?;
         if !fact.meta.deprecated {
             mark_deprecated(&mut fact, reason);
@@ -230,8 +298,8 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
     // (reconcile / review 改 title 等)会把召回计数清零。UPSERT 只改
     // 文件里真正存在的字段,索引里的召回反馈列保持原值。
     let changed = tx.prepare_cached(
-            "INSERT INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title, last_verified_ts, source_file, evidence, contributors)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+            "INSERT INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title, last_verified_ts, source_file, evidence, contributors, paths_inferred)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(id) DO UPDATE SET
                author = excluded.author, session = excluded.session, scope = excluded.scope,
                created = excluded.created, created_ts = excluded.created_ts,
@@ -240,6 +308,7 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                deprecated = excluded.deprecated, body = excluded.body,
                kind = excluded.kind, subsystem = excluded.subsystem,
                applies_to = excluded.applies_to, links = excluded.links,
+               paths_inferred = excluded.paths_inferred,
                title = excluded.title, last_verified_ts = excluded.last_verified_ts,
                source_file = excluded.source_file,
                evidence = excluded.evidence, contributors = excluded.contributors
@@ -256,6 +325,7 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                  OR facts.kind IS NOT excluded.kind
                  OR facts.subsystem IS NOT excluded.subsystem
                  OR facts.applies_to IS NOT excluded.applies_to
+                 OR facts.paths_inferred IS NOT excluded.paths_inferred
                  OR facts.links IS NOT excluded.links
                  OR facts.title IS NOT excluded.title
                  OR facts.last_verified_ts IS NOT excluded.last_verified_ts
@@ -284,6 +354,7 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                 path.file_name().and_then(|name|name.to_str()),
                 serde_json::to_string(&fact.meta.evidence)?,
                 serde_json::to_string(&fact.meta.contributors)?,
+                fact.meta.paths_inferred,
         ])?;
     if rebuild || changed > 0 {
         if !rebuild {

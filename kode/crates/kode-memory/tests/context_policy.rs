@@ -182,6 +182,7 @@ fn expired_items_are_owner_visible_and_only_owner_verification_renews_them() {
         .path();
     let mut f = store.read(&id).unwrap();
     f.meta.created = "2020-01-01T00:00:00Z".into();
+    f.meta.last_verified_at = Some(f.meta.created.clone());
     std::fs::write(&note, f.to_markdown().unwrap()).unwrap();
     store.reconcile().unwrap();
     assert!(store.fact_health(&id).unwrap().expired);

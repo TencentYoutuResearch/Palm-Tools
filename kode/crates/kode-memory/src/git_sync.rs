@@ -503,6 +503,8 @@ fn sync_inner(
                 "fetch"
             } else if reason.starts_with("git push ") {
                 "push"
+            } else if reason.starts_with("invalid memory fact ") {
+                "reconcile"
             } else if reason.contains("merge") {
                 "merge"
             } else {
@@ -780,6 +782,58 @@ mod tests {
             .search("fromalice", None, 5, false)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn union_merge_with_invalid_yaml_preserves_index_until_repaired() {
+        if !has_git() {
+            return;
+        }
+        let bare = bare_remote();
+        let a = init_test_root();
+        let b = init_test_root();
+        for root in [a.path(), b.path()] {
+            init_repo(root, bare.path().to_str().unwrap(), DEFAULT_BRANCH).unwrap();
+        }
+        let mut writer = MemoryStore::open(a.path()).unwrap();
+        let id = writer
+            .write_for_test(
+                "a",
+                None,
+                crate::Scope::Shared,
+                "cachevalidation",
+                vec![],
+                None,
+            )
+            .unwrap();
+        automatic_sync(a.path()).unwrap();
+        automatic_sync(b.path()).unwrap();
+        let reader = MemoryStore::open(b.path()).unwrap();
+        let path = |root: &Path| vault_dir(root).join(format!("facts/{id}.md"));
+        let original = writer.read(&id).unwrap();
+        for (root, confidence) in [(a.path(), 0.9), (b.path(), 0.7)] {
+            let mut fact = original.clone();
+            fact.meta.confidence = confidence;
+            std::fs::write(path(root), fact.to_markdown().unwrap()).unwrap();
+        }
+        automatic_sync(a.path()).unwrap();
+        let error = automatic_sync(b.path()).unwrap_err();
+        assert!(error.to_string().contains(&id));
+        assert_eq!(last_error(b.path()).as_deref(), Some("reconcile"));
+        let marker = private_dir(b.path()).join("sync-needs-reconcile");
+        assert!(marker.exists());
+        let hits = reader.search("cachevalidation", None, 1, false).unwrap();
+        assert_eq!(hits[0].id, id);
+
+        // The next sync retries reconciliation even if there is no new commit upstream.
+        std::fs::write(path(b.path()), original.to_markdown().unwrap()).unwrap();
+        automatic_sync(b.path()).unwrap();
+        assert!(!marker.exists());
+        assert!(last_error(b.path()).is_none());
+        assert_eq!(
+            reader.read(&id).unwrap().meta.confidence,
+            original.meta.confidence
+        );
     }
 
     #[test]

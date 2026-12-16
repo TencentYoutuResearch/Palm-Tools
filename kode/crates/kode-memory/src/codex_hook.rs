@@ -50,6 +50,8 @@ struct HookInput {
     prompt: Option<String>,
     #[serde(default)]
     user_message: Option<String>,
+    #[serde(default)]
+    session_id: Value,
 }
 
 /// Run from the `kode-memory codex-hook` CLI subcommand.
@@ -92,7 +94,7 @@ fn handle_json_with_policy(input: &str, backend: &str, enabled: bool) -> Result<
         },
         "UserPromptSubmit" => {
             relay_to_kode(input)?;
-            if enabled { auto_recall_output(&hook, input) } else { Ok(None) }
+            if enabled { auto_recall_output(&hook) } else { Ok(None) }
         }
         "PermissionRequest" | "PreToolUse" => {
             relay_to_kode(input)?;
@@ -121,29 +123,28 @@ fn session_start_output(hook: &HookInput, backend: &str) -> Result<Option<String
 
 /// Silent, deduplicated prompt-time recall for the TUI/PTY Codex family.
 /// Any failure stays invisible: hooks must never slow down or block a prompt.
-fn auto_recall_output(hook: &HookInput, input: &str) -> Result<Option<String>> {
+fn auto_recall_output(hook: &HookInput) -> Result<Option<String>> {
+    if std::env::var("KODE_MEMORY_AUTO_RECALL").as_deref() == Ok("0") {
+        return Ok(None);
+    }
     let query = hook
         .prompt
         .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .or(hook.user_message.as_deref())
-        .map(str::to_owned)
-        .or_else(|| {
-            serde_json::from_str::<Value>(input)
-                .ok()
-                .and_then(|value| {
-                    value["prompt"]
-                        .as_str()
-                        .or_else(|| value["user_message"].as_str())
-                        .map(str::to_owned)
-                })
-        })
         .unwrap_or_default();
-    let session = std::env::var("KODE_MEMORY_SESSION")
-        .or_else(|_| std::env::var("KODE_SESSION_ID"))
-        .unwrap_or_default();
+    let session = crate::mcp_server::standalone_usage_session(
+        std::env::var("KODE_MEMORY_SESSION")
+            .ok()
+            .filter(|s| !s.trim().is_empty() && !s.starts_with("${"))
+            .or_else(|| hook.session_id.as_str().map(str::to_owned)),
+    );
     let root = crate::runtime_context::project_scope_root();
-    let cwd = hook.cwd.as_deref().unwrap_or_else(|| Path::new(""));
-    let text = crate::store::auto_recall_for_prompt(&root, cwd, &query, &session)
+    let cwd = hook.cwd.clone()
+        .filter(|cwd| !cwd.as_os_str().is_empty())
+        .or_else(|| std::env::var_os("KODE_MEMORY_CWD").map(PathBuf::from))
+        .unwrap_or_default();
+    let text = crate::store::auto_recall_for_prompt(&root, &cwd, query, &session)
         .unwrap_or(None);
     Ok(text.map(|text| {
         json!({

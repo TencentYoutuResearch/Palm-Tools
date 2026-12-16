@@ -11,14 +11,10 @@
 //! rebuildable search index and never synced.
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Opt-in marker for an explicitly isolated subproject inside a repository.
 pub const SCOPE_MARKER: &str = ".kode-memory-scope";
-
-/// Kode-managed and conventional `git worktree` layouts keep every linked
-/// checkout below `<base>/worktrees/<repo>/<worktree>`.
-const WORKTREE_GROUP: &str = "worktrees";
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
@@ -30,99 +26,95 @@ fn canonical(path: &Path) -> PathBuf {
 fn linked_primary(checkout: &Path, dotgit: &Path) -> Option<PathBuf> {
     let pointer = std::fs::read_to_string(dotgit).ok()?;
     let admin = checkout.join(pointer.trim().strip_prefix("gitdir:")?.trim());
-    let admin = canonical(&admin);
-    let common = std::fs::read_to_string(admin.join("commondir"))
-        .ok()
-        .map(|text| admin.join(text.trim()))
-        // A worktree admin dir without commondir still lives in <common>/worktrees.
-        .or_else(|| admin.parent().and_then(Path::parent).map(Path::to_owned))
-        .unwrap_or_else(|| admin.clone());
-    let common = canonical(&common);
-    if common.file_name()? != ".git"
-        && !admin
-            .parent()
-            .is_some_and(|worktrees| worktrees == common.join("worktrees"))
-    {
+    let admin = admin.canonicalize().ok()?;
+    let common = admin
+        .join(
+            std::fs::read_to_string(admin.join("commondir"))
+                .ok()?
+                .trim(),
+        )
+        .canonicalize()
+        .ok()?;
+    if common.file_name()? != ".git" || admin.parent()? != common.join("worktrees") {
         return None;
+    }
+    // A copied .git file must not silently join a different checkout.
+    if let Ok(backlink) = std::fs::read_to_string(admin.join("gitdir")) {
+        if admin.join(backlink.trim()).canonicalize().ok()? != dotgit {
+            return None;
+        }
     }
     common.parent().map(Path::to_owned)
 }
 
-/// Nearest Git common root (the primary checkout) for `cwd`. The first `.git`
-/// boundary wins so nested repositories never inherit a parent's identity.
-pub fn git_common_root(cwd: &Path) -> Option<PathBuf> {
-    for ancestor in canonical(cwd).ancestors() {
-        let dotgit = ancestor.join(".git");
-        if dotgit.is_file() {
-            return linked_primary(ancestor, &dotgit);
-        }
-        if dotgit.is_dir() {
-            return Some(ancestor.to_owned());
+fn checkout(cwd: &Path) -> Option<(&Path, PathBuf)> {
+    for dir in cwd.ancestors() {
+        let dotgit = dir.join(".git");
+        if dotgit.symlink_metadata().is_ok() {
+            // A submodule or a broken gitfile is still an isolation boundary.
+            let primary = if dotgit.is_file() {
+                linked_primary(dir, &dotgit)
+            } else {
+                None
+            };
+            return Some((dir, primary.unwrap_or_else(|| dir.to_owned())));
         }
     }
     None
 }
 
-/// Map a linked checkout to the same relative location in its primary repo.
-/// Stop at the first Git boundary so nested repos do not inherit a parent's
-/// identity. No shell or network access is needed for this resolution.
-fn checkout_location(cwd: &Path) -> (PathBuf, Option<PathBuf>) {
-    let cwd = canonical(cwd);
-    for ancestor in cwd.ancestors() {
-        let dotgit = ancestor.join(".git");
-        if !dotgit.exists() {
-            continue;
-        }
-        if dotgit.is_file() {
-            if let Some(primary) = linked_primary(ancestor, &dotgit) {
-                let path = primary.join(cwd.strip_prefix(ancestor).expect("ancestor"));
-                return (path, Some(primary));
-            }
-        }
-        break;
-    }
-    (cwd, None)
+pub fn git_common_root(cwd: &Path) -> Option<PathBuf> {
+    checkout(&canonical(cwd)).map(|(_, root)| root)
 }
 
-/// Detect `<base>/worktrees/<repo>/<worktree>[/...]` even when the `.git` file
-/// was removed by a worktree lifecycle (Kode-managed worktrees) or is stale.
-/// Returns the stable group path and the repository slug.
+/// Resolve the nearest boundary in either checkout. A worktree-only marker
+/// stays local until a corresponding marker exists in the primary checkout.
+fn scope_anchor(location: &Path) -> Option<PathBuf> {
+    let git = checkout(location);
+    for dir in location.ancestors() {
+        if let Some((root, primary)) = &git {
+            let mapped = if dir == *root {
+                primary.clone()
+            } else {
+                primary.join(dir.strip_prefix(root).ok()?)
+            };
+            if mapped.join(SCOPE_MARKER).is_file() {
+                return Some(mapped);
+            }
+            if dir == *root && !dir.join(SCOPE_MARKER).is_file() {
+                return Some(primary.clone());
+            }
+        }
+        if dir.join(SCOPE_MARKER).is_file() {
+            return Some(dir.to_owned());
+        }
+    }
+    None
+}
+
+/// Only recognize the Kode-managed layout for a checkout missing its gitfile.
+/// Codex worktrees use an opaque ID in the parent directory.
 pub fn worktree_group(cwd: &Path) -> Option<(PathBuf, String)> {
-    let absolute = canonical(cwd);
-    let components: Vec<Component<'_>> = absolute.components().collect();
-    for (i, component) in components.iter().enumerate() {
-        if component.as_os_str() != WORKTREE_GROUP || i + 2 >= components.len() {
-            continue;
+    for dir in cwd.ancestors() {
+        let group = dir.parent()?;
+        let Some(base) = group.parent() else { continue };
+        if base.ends_with("kode/worktrees") && managed_name(dir.file_name()?.to_str()?) {
+            return Some((group.to_owned(), group.file_name()?.to_str()?.to_owned()));
         }
-        let repo = components[i + 1].as_os_str().to_str()?.to_owned();
-        if repo.is_empty() {
-            continue;
-        }
-        let mut group = PathBuf::new();
-        for part in &components[..=i + 1] {
-            group.push(part.as_os_str());
-        }
-        return Some((group, repo));
     }
     None
 }
 
 pub fn path_has_worktree_group(path: &Path) -> bool {
-    path.components()
-        .any(|component| component.as_os_str() == WORKTREE_GROUP)
+    worktree_group(path).is_some()
 }
 
-/// Nearest ancestor with an explicit isolation marker, bounded by the Git root.
-fn explicit_scope_root(location: &Path, git_root: Option<&Path>) -> Option<PathBuf> {
-    for ancestor in location.ancestors() {
-        if ancestor.join(SCOPE_MARKER).is_file() {
-            return Some(ancestor.to_owned());
-        }
-        if Some(ancestor) == git_root {
-            break;
-        }
-    }
-    None
+pub(crate) fn managed_name(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(purpose, hash)| {
+        purpose.starts_with("kode-")
+            && hash.len() >= 6
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })
 }
 
 /// Optional slug inside the marker file; otherwise the directory basename is used.
@@ -150,88 +142,132 @@ fn lookup(db: &Connection, key: &str) -> Result<Option<String>> {
     .map_err(Into::into)
 }
 
-fn registry_rows(db: &Connection) -> Result<Vec<(String, String)>> {
-    let mut stmt = db.prepare("SELECT path, scope FROM projects")?;
+pub(crate) fn registry_rows(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = db.prepare("SELECT path, scope FROM projects ORDER BY path")?;
     let rows = stmt
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
-/// Canonical scope already bound to a regular checkout of `repo`.
-fn canonical_scope_for_repo(db: &Connection, repo: &str) -> Result<Option<String>> {
-    let wanted = format!("project:{repo}");
-    let mut best: Option<(bool, usize, String)> = None;
-    for (path, scope) in registry_rows(db)? {
-        let p = Path::new(&path);
-        if path_has_worktree_group(p)
-            || p.file_name().and_then(|s| s.to_str()) != Some(repo)
-        {
-            continue;
-        }
-        let candidate = (scope == wanted, path.len(), scope);
-        if best
-            .as_ref()
-            .is_none_or(|(exact, len, _)| candidate.0 > *exact || (candidate.0 == *exact && candidate.1 < *len))
-        {
-            best = Some(candidate);
-        }
+pub(crate) fn read_registry(root: &Path) -> Result<Vec<(String, String)>> {
+    let path = root.join(".kode/projects.sqlite");
+    if !path.try_exists()? {
+        return Ok(Vec::new());
     }
-    Ok(best.map(|(_, _, scope)| scope))
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='projects')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(Vec::new());
+    }
+    registry_rows(&db)
 }
 
-/// Scope bound to a worktree *group* path (one stable row for all worktrees).
-fn worktree_group_scope_for_repo(db: &Connection, repo: &str) -> Result<Option<String>> {
-    let wanted = format!("project:{repo}");
-    for (path, scope) in registry_rows(db)? {
-        if !path_has_worktree_group(Path::new(&path)) {
-            continue;
-        }
-        if let Some((_, slug)) = worktree_group(Path::new(&path).parent().unwrap_or(Path::new(""))) {
-            if slug == repo && scope == wanted {
-                return Ok(Some(scope));
-            }
-        }
-        let p = Path::new(&path);
-        if p.file_name().and_then(|s| s.to_str()) == Some(repo) && scope == wanted {
-            return Ok(Some(scope));
-        }
-    }
-    Ok(None)
+fn managed_target<'a>(rows: &'a [(String, String)], repo: &str) -> Option<&'a str> {
+    let mut candidates = rows.iter().filter(|(path, scope)| {
+        let p = Path::new(path);
+        scope.starts_with("project:")
+            && p.file_name().is_some_and(|s| s == repo)
+            && p.join(".git").is_dir()
+    });
+    let (_, scope) = candidates.next()?;
+    candidates.next().is_none().then_some(scope.as_str())
 }
 
-/// Legacy inner bindings (from the old Cargo workspace split) and per-worktree
-/// bindings must never win over the Git common root. Only a marker-backed
-/// subproject, the root itself, or a non-Git cwd may short-circuit.
-fn existing_binding(
-    db: &Connection,
-    location: &Path,
-    git_root: Option<&Path>,
-    anchor: &Path,
-) -> Result<Option<String>> {
-    for ancestor in location.ancestors() {
-        let key = ancestor.to_str().context("non-UTF8 project path")?;
-        if let Some(scope) = lookup(db, key)? {
-            if ancestor == anchor
-                || ancestor.join(SCOPE_MARKER).is_file()
-                || (git_root.is_none() && ancestor == location)
-            {
-                return Ok(Some(scope));
+/// A legacy binding can follow an existing Git checkout, never a name match.
+/// Only owner maintenance may also consider a cleaned Kode-managed worktree.
+pub(crate) fn alias_target<'a>(
+    rows: &'a [(String, String)],
+    path: &Path,
+    allow_cleaned: bool,
+) -> Option<&'a str> {
+    if !path.is_absolute() || !path.is_dir() || path.canonicalize().ok()? != path {
+        return None;
+    }
+    if let Some(anchor) = scope_anchor(path) {
+        if anchor == path || !anchor.join(".git").is_dir() || anchor.join(SCOPE_MARKER).is_file() {
+            return None;
+        }
+        return rows
+            .iter()
+            .find(|(key, scope)| Path::new(key) == anchor && scope.starts_with("project:"))
+            .map(|(_, scope)| scope.as_str());
+    }
+    if allow_cleaned {
+        let (_, repo) = worktree_group(path)?;
+        return managed_target(rows, &repo);
+    }
+    None
+}
+
+/// The bridge may know a checkout name from session metadata or its worktree
+/// ledger. Only the private path binding can establish ownership of its facts.
+pub fn verified_project_aliases(root: &Path) -> Result<Vec<(String, String)>> {
+    let rows = read_registry(root)?;
+    let mut aliases = Vec::new();
+    for (path, alias) in &rows {
+        if alias.starts_with("project:") {
+            if let Some(target) = alias_target(&rows, Path::new(path), false) {
+                if alias != target {
+                    aliases.push((alias.clone(), target.to_owned()));
+                }
             }
         }
-        if Some(ancestor) == git_root || (git_root.is_none() && ancestor == location) {
-            break;
+    }
+    Ok(aliases)
+}
+
+/// Include legacy subdirectory facts for read access until an owner migrates.
+/// Never expand shared/bot scopes or infer aliases from the public fact text.
+pub(crate) fn read_scopes(root: &Path, scopes: &[String]) -> Vec<String> {
+    if !scopes.iter().any(|s| s.starts_with("project:")) {
+        return scopes.to_owned();
+    }
+    let mut visible = Vec::new();
+    let aliases = verified_project_aliases(root).unwrap_or_default();
+    for scope in scopes {
+        visible.push(scope.clone());
+        for (alias, target) in &aliases {
+            if target == scope && !scopes.contains(alias) {
+                visible.push(alias.clone());
+            }
         }
     }
-    Ok(None)
+    visible
+}
+
+fn project_slug(anchor: &Path) -> Option<String> {
+    marker_slug(anchor)
+        .or_else(|| anchor.file_name()?.to_str().map(str::to_owned))
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Read-only display hint. Rendering a prompt should not itself claim a name.
+pub(crate) fn project_hint(memory_root: &Path, cwd: &Path) -> Option<String> {
+    cwd.file_name()?;
+    let location = canonical(cwd);
+    let rows = read_registry(memory_root).unwrap_or_default();
+    let anchor = match scope_anchor(&location) {
+        Some(anchor) => anchor,
+        None => {
+            if let Some((_, repo)) = worktree_group(&location) {
+                return managed_target(&rows, &repo).map(str::to_owned);
+            }
+            location
+        }
+    };
+    if let Some((_, scope)) = rows.iter().find(|(path, _)| Path::new(path) == anchor) {
+        return Some(scope.clone());
+    }
+    Some(format!("project:{}", project_slug(&anchor)?))
 }
 
 fn bind(db: &Connection, path: &Path, slug: &str) -> Result<String> {
     let key = path.to_str().context("non-UTF8 project path")?;
     if let Some(scope) = lookup(db, key)? {
-        return Ok(scope);
-    }
-    if let Some(scope) = worktree_group_scope_for_repo(db, slug)? {
         return Ok(scope);
     }
     // The UNIQUE constraint, not the suffix, arbitrates concurrent claims.
@@ -260,9 +296,7 @@ pub fn project_scope(memory_root: &Path, cwd: &Path) -> Result<Option<String>> {
     if !cwd.is_absolute() || cwd.file_name().is_none() {
         return Ok(None);
     }
-    let (location, primary) = checkout_location(cwd);
-    let git_root = primary.or_else(|| git_common_root(&location));
-    let group = worktree_group(cwd);
+    let location = canonical(cwd);
     let private = memory_root.join(".kode");
     std::fs::create_dir_all(&private)?;
     let db = Connection::open(private.join("projects.sqlite"))?;
@@ -272,42 +306,16 @@ pub fn project_scope(memory_root: &Path, cwd: &Path) -> Result<Option<String>> {
          )",
     )?;
 
-    let marker = explicit_scope_root(&location, git_root.as_deref());
-    let anchor = marker
-        .as_deref()
-        .or(git_root.as_deref())
-        .unwrap_or(&location)
-        .to_owned();
-    if let Some(scope) = existing_binding(&db, &location, git_root.as_deref(), &anchor)? {
-        return Ok(Some(scope));
-    }
-
-    // A worktree whose `.git` file was cleaned still belongs to its primary
-    // repository. Prefer the canonical checkout's scope and never create a
-    // per-worktree scope row.
-    if let Some((group_path, repo)) = &group {
-        if let Some(scope) = canonical_scope_for_repo(&db, repo)? {
-            return Ok(Some(scope));
-        }
-        if let Some(root) = git_root.as_deref() {
-            if let Some(scope) = lookup(&db, root.to_str().context("non-UTF8 project path")?)? {
-                return Ok(Some(scope));
+    let anchor = match scope_anchor(&location) {
+        Some(anchor) => anchor,
+        None => {
+            if let Some((_, repo)) = worktree_group(&location) {
+                return Ok(managed_target(&registry_rows(&db)?, &repo).map(str::to_owned));
             }
+            location
         }
-        return Ok(Some(bind(&db, group_path, repo)?));
-    }
-
-    let slug = marker
-        .as_deref()
-        .and_then(marker_slug)
-        .or_else(|| {
-            anchor
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-        })
-        .context("no project name")?;
+    };
+    let slug = project_slug(&anchor).context("no project name")?;
     Ok(Some(bind(&db, &anchor, &slug)?))
 }
 
@@ -437,9 +445,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("vault-root");
         let primary = tmp.path().join("repo/mono");
-        let worktree = tmp
-            .path()
-            .join("cache/kode/worktrees/mono/kode-old-ffeedd");
+        let worktree = tmp.path().join("cache/kode/worktrees/mono/kode-old-ffeedd");
         std::fs::create_dir_all(primary.join(".git")).unwrap();
         std::fs::create_dir_all(&worktree).unwrap();
         assert_eq!(
@@ -449,10 +455,7 @@ mod tests {
         let db = Connection::open(root.join(".kode/projects.sqlite")).unwrap();
         db.execute(
             "INSERT INTO projects(path, scope) VALUES (?1, ?2)",
-            params![
-                worktree.to_str().unwrap(),
-                "project:kode-old-ffeedd"
-            ],
+            params![worktree.to_str().unwrap(), "project:kode-old-ffeedd"],
         )
         .unwrap();
         assert_eq!(

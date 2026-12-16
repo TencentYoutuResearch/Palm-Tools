@@ -11,6 +11,7 @@ use std::collections::HashSet;
 const MAX_TERMS: usize = 48;
 const MAX_SHORT: usize = 12;
 const MAX_EXPANSIONS: usize = 24;
+const MAX_QUERY_CHARS: usize = 1024;
 // Cap overlapping trigrams in long questions.
 const MAX_TERM_WEIGHT: usize = 12;
 
@@ -19,6 +20,7 @@ enum PassKind<'a> {
     PrimaryFts,
     ShortScan(&'a [String]),
     ExpansionFts { min_matches: usize },
+    ExpansionScan,
 }
 
 fn whole_word(text: &str, term: &str) -> bool {
@@ -26,6 +28,29 @@ fn whole_word(text: &str, term: &str) -> bool {
         !text[..i].ends_with(|c: char| c.is_ascii_alphanumeric())
             && !text[i + term.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
     })
+}
+
+/// Keep path boosts and automatic applicability on the same workspace-relative
+/// path. Interpret both separator styles regardless of the host operating system.
+pub(crate) fn normalize_project_path(path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.starts_with(['/', '\\']) || path.chars().any(char::is_control) {
+        return None;
+    }
+    let mut relative = String::with_capacity(path.len());
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => return None,
+            _ if relative.is_empty() && (part == "~" || part.contains(':')) => return None,
+            _ => {}
+        }
+        if !relative.is_empty() {
+            relative.push('/');
+        }
+        relative.push_str(part);
+    }
+    (!relative.is_empty()).then_some(relative)
 }
 
 /// Bidirectional Chinese/English engineering aliases. New rows can be added
@@ -76,6 +101,8 @@ struct Query {
     /// Bidirectional aliases / phrase fragments: widen FTS recall without
     /// diluting lexical coverage or letting a generic alias dominate ranking.
     expansions: Vec<String>,
+    // Two-character translations cannot go through FTS5's trigram tokenizer.
+    short_expansions: Vec<String>,
 }
 
 fn is_han(c: char) -> bool {
@@ -88,6 +115,35 @@ fn push_unique(list: &mut Vec<String>, term: String, limit: usize) {
     }
 }
 
+// Keep the start of the request and leave room for the actual question after
+// a pasted preamble. Apply the limit after deduplication, before building SQL.
+fn retain_edges(items: &mut Vec<String>, limit: usize) {
+    if items.len() > limit {
+        let head = limit / 3;
+        items.drain(head..items.len() - (limit - head));
+    }
+}
+
+// Prefer full identifiers or known dictionary terms, but reserve some slots
+// for other phrases when both pools overflow.
+fn retain_priority(
+    items: &mut Vec<String>,
+    limit: usize,
+    reserve: usize,
+    important: impl Fn(&str) -> bool,
+) {
+    if items.len() <= limit {
+        return;
+    }
+    let (mut priority, mut rest): (Vec<_>, Vec<_>) = std::mem::take(items)
+        .into_iter()
+        .partition(|t| important(t));
+    retain_edges(&mut priority, limit - rest.len().min(reserve));
+    retain_edges(&mut rest, limit - priority.len());
+    priority.extend(rest);
+    *items = priority;
+}
+
 impl Query {
     fn parse(raw: &str) -> Self {
         let mut q = Self::default();
@@ -97,13 +153,23 @@ impl Query {
         }
         if raw.chars().take(3).count() < 3 {
             q.short.push(raw.to_lowercase());
+            q.expand(raw);
             return q;
         }
 
+        // Split very large logs at a token boundary between the two samples.
+        let half = MAX_QUERY_CHARS / 2;
+        let (head, tail) = match (
+            raw.char_indices().nth(half),
+            raw.char_indices().rev().nth(half - 1),
+        ) {
+            (Some((a, _)), Some((b, _))) if a < b => (&raw[..a], &raw[b..]),
+            _ => (raw, ""),
+        };
         let mut token = String::new();
         let mut han = false;
         // "xterm切换窗口" needs a boundary even though all characters are alphanumeric.
-        for c in raw.chars().take(1024).chain([' ']) {
+        for c in head.chars().chain([' ']).chain(tail.chars()).chain([' ']) {
             if !token.is_empty() && (!c.is_alphanumeric() || han != is_han(c)) {
                 q.add_token(&token, han);
                 token.clear();
@@ -113,25 +179,37 @@ impl Query {
                 token.push(c);
             }
         }
-        q.expand();
+        // Each list is bounded by the input character limit. Deduplicate in
+        // insertion order before allocating the much smaller SQL term budgets.
+        for list in [&mut q.terms, &mut q.short, &mut q.pairs] {
+            let mut seen = HashSet::new();
+            list.retain(|term| seen.insert(term.clone()));
+        }
+        retain_priority(&mut q.terms, MAX_TERMS, MAX_TERMS / 3, str::is_ascii);
+        retain_edges(&mut q.short, MAX_SHORT);
+        retain_priority(&mut q.pairs, MAX_SHORT, MAX_SHORT / 2, |p| {
+            SYNONYMS.iter().any(|group| group.contains(&p))
+        });
+        q.expand(raw);
         q
     }
 
-    fn expand(&mut self) {
+    fn expand(&mut self, raw: &str) {
         // Bidirectional Chinese/English engineering aliases.
-        let seeds: Vec<String> = self
-            .terms
-            .iter()
-            .chain(&self.short)
-            .chain(&self.pairs)
-            .cloned()
-            .collect();
-        for seed in seeds {
+        for seed in self.terms.iter().chain(&self.short).chain(&self.pairs) {
             for group in SYNONYMS {
-                if group.iter().any(|alias| alias.eq_ignore_ascii_case(&seed)) {
+                if group.contains(&seed.as_str()) {
                     for alias in *group {
-                        if !alias.eq_ignore_ascii_case(&seed) && alias.chars().count() >= 3 {
+                        if *alias == seed {
+                            continue;
+                        }
+                        if alias.chars().count() >= 3 {
                             push_unique(&mut self.expansions, alias.to_lowercase(), MAX_EXPANSIONS);
+                        } else if seed.is_ascii() && seed.eq_ignore_ascii_case(raw) {
+                            // Only a standalone dictionary word may trigger
+                            // a short translation. "UnknownDB config" must
+                            // not fall back to an unrelated scan for 配置.
+                            push_unique(&mut self.short_expansions, alias.to_string(), MAX_SHORT);
                         }
                     }
                 }
@@ -167,20 +245,20 @@ impl Query {
         }
         if len == 2 {
             if !filler(&term) {
-                push_unique(&mut self.short, term, MAX_SHORT);
+                self.short.push(term);
             }
             return;
         }
-        push_unique(&mut self.terms, term, MAX_TERMS);
+        self.terms.push(term);
         if han {
             let chars: Vec<_> = token.chars().collect();
             for window in chars.windows(3) {
-                push_unique(&mut self.terms, window.iter().collect(), MAX_TERMS);
+                self.terms.push(window.iter().collect());
             }
             for window in chars.windows(2) {
                 let pair: String = window.iter().collect();
                 if !filler(&pair) {
-                    push_unique(&mut self.pairs, pair, MAX_SHORT);
+                    self.pairs.push(pair);
                 }
             }
         }
@@ -261,7 +339,20 @@ impl MemoryStore {
             )?;
         }
 
-        if !query.expansions.is_empty() {
+        // For a standalone alias, prefer literal hits and only translate
+        // on a miss. Keep expansion evidence separate from literal scoring.
+        let single_term = query.terms.len() + query.short.len() == 1 && query.pairs.is_empty();
+        let expand = !single_term || hits.is_empty();
+        if expand && !query.short_expansions.is_empty() {
+            self.candidates(
+                opts,
+                &query,
+                PassKind::ExpansionScan,
+                active_only,
+                &mut hits,
+            )?;
+        }
+        if expand && !query.expansions.is_empty() {
             let mut known = false;
             let mut unknown = false;
             for term in query.terms.iter().filter(|t| t.is_ascii()) {
@@ -312,6 +403,7 @@ impl MemoryStore {
         let mut args: Vec<Value> = Vec::new();
         let short = match pass {
             PassKind::ShortScan(terms) => terms,
+            PassKind::ExpansionScan => query.short_expansions.as_slice(),
             _ => &[][..],
         };
         if short.is_empty() {
@@ -380,7 +472,7 @@ impl MemoryStore {
         args.push((limit as i64).into());
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let now = now_secs() as i64;
-        let path = opts.current_path.map(|p| p.replace('\\', "/"));
+        let path = opts.current_path.and_then(normalize_project_path);
         for row in stmt.query_map(params_from_iter(args), |r| {
             query.rank(r, path.as_deref(), now, pass)
         })? {
@@ -394,8 +486,13 @@ impl MemoryStore {
 
 impl Query {
     fn coverage(&self, matched: f32) -> f32 {
-        let denominator =
-            self.terms.len().min(MAX_TERM_WEIGHT) + self.short.len() + self.pairs.len();
+        // After truncation the retained pairs and trigrams are overlapping
+        // samples of the same text. Don't charge for a second full set.
+        let pair_weight = self
+            .pairs
+            .len()
+            .min(MAX_TERMS.saturating_sub(self.terms.len()));
+        let denominator = self.terms.len().min(MAX_TERM_WEIGHT) + self.short.len() + pair_weight;
         (matched / denominator.max(1) as f32).min(1.0)
     }
 
@@ -416,7 +513,7 @@ impl Query {
 
         let patterns: Vec<String> =
             serde_json::from_str(row.get_ref(10)?.as_str()?).unwrap_or_default();
-        let path_match = if let Some(path) = path.filter(|p| !p.is_empty()) {
+        let path_match = if let Some(path) = path {
             patterns.iter().any(|pattern| {
                 globset::Glob::new(&pattern.replace('\\', "/"))
                     .is_ok_and(|glob| glob.compile_matcher().is_match(path))
@@ -449,8 +546,15 @@ impl Query {
                 matched += 1.0;
             }
         }
-        if let PassKind::ExpansionFts { min_matches } = pass {
-            for term in &self.expansions {
+        let expansions = match pass {
+            PassKind::ExpansionFts { min_matches } => {
+                Some((self.expansions.as_slice(), min_matches))
+            }
+            PassKind::ExpansionScan => Some((self.short_expansions.as_slice(), 1)),
+            _ => None,
+        };
+        if let Some((terms, min_matches)) = expansions {
+            for term in terms {
                 let matches = |text: &str| {
                     if term.is_ascii() {
                         whole_word(text, term)
@@ -507,6 +611,7 @@ impl Query {
             PassKind::ShortScan(_) => rank / (rank + 2.0),
             PassKind::PrimaryFts => rank / (rank + 3.0),
             PassKind::ExpansionFts { .. } => 0.55 * rank / (rank + 3.0),
+            PassKind::ExpansionScan => 0.55 * rank / (rank + 2.0),
         };
         let coverage = self.coverage(matched);
         let age_days = now.saturating_sub(created).max(0) as f32 / 86400.0;
@@ -543,6 +648,90 @@ mod tests {
     use crate::store::{ProposalDetails, ProposeResult, Verdict};
     use crate::{Kind, Scope};
     use tempfile::TempDir;
+
+    #[test]
+    fn standalone_dictionary_queries_translate_in_both_directions_on_a_miss() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        for (zh, en) in [
+            ("召回", "recall"),
+            ("配置", "config"),
+            ("记忆", "memory"),
+            ("路径", "path"),
+            ("构建", "build"),
+            ("同步", "sync"),
+            ("鉴权", "auth"),
+            ("索引", "index"),
+        ] {
+            for (query, body) in [(zh, en), (en, zh)] {
+                let scope = Scope::Project(format!("test-{query}"));
+                let scopes = [scope.as_str()];
+                let id = store
+                    .write_for_test("a", None, scope.clone(), body, vec![], None)
+                    .unwrap();
+                let hits = store.agent_search(&scopes, query, None, 5).unwrap();
+                assert_eq!(hits.len(), 1, "{query}");
+                assert_eq!(hits[0].id, id);
+
+                let literal = store
+                    .write_for_test("a", None, scope, query, vec![], None)
+                    .unwrap();
+                let hits = store.agent_search(&scopes, query, None, 5).unwrap();
+                assert_eq!(hits.len(), 1, "{query}");
+                assert_eq!(hits[0].id, literal);
+            }
+        }
+    }
+
+    #[test]
+    fn translations_reject_ascii_infixes_and_unknown_products() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        store
+            .write_for_test("a", None, Scope::Shared, "research", vec![], None)
+            .unwrap();
+        store
+            .write_for_test("a", None, Scope::Shared, "配置与认证", vec![], None)
+            .unwrap();
+        for query in ["召回", "QuartzDB config", "QuartzDB auth"] {
+            assert!(
+                store
+                    .agent_search(&["shared".into()], query, None, 5)
+                    .unwrap()
+                    .is_empty(),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_preambles_keep_identifiers_and_chinese_at_the_end() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let scopes = ["shared".into()];
+        let prefix = "最近我们在多个环境反复尝试，只有连续打开四五个不同页面之后再连接外接屏幕才能观察到异常现象，之前短时间内也没有遇到类似情况，请帮忙检查";
+        for (question, body) in [
+            ("QuartzMarker", "QuartzMarker"),
+            ("图层抖动", "图层渲染抖动"),
+            ("音频设备异常", "音频设备异常"),
+        ] {
+            let id = store
+                .write_for_test("a", None, Scope::Shared, body, vec![], None)
+                .unwrap();
+            for copies in [1, 20] {
+                let raw = format!("{} {question}", prefix.repeat(copies));
+                let query = Query::parse(&raw);
+                assert_eq!(query.terms.len(), MAX_TERMS);
+                assert_eq!(query.pairs.len(), MAX_SHORT);
+                let hits = store.agent_search(&scopes, &raw, None, 5).unwrap();
+                assert_eq!(hits.first().map(|h| &h.id), Some(&id), "{question}");
+            }
+        }
+        let query = Query::parse(&format!("{prefix} QuartzMarker {prefix} RenderError"));
+        for term in ["quartzmarker", "rendererror"] {
+            assert!(query.terms.iter().any(|t| t == term));
+        }
+    }
 
     #[test]
     fn literal_pairs_survive_synonym_hits_and_rank_first() {
@@ -781,6 +970,31 @@ mod tests {
     }
 
     #[test]
+    fn project_paths_accept_relative_components_only() {
+        assert_eq!(
+            normalize_project_path(r".\src//界面/./app.ts").as_deref(),
+            Some("src/界面/app.ts")
+        );
+        assert_eq!(normalize_project_path(".env").as_deref(), Some(".env"));
+        for path in [
+            "",
+            ".",
+            "./",
+            "../src",
+            "src/../app.ts",
+            r"src\..\app.ts",
+            "/src/app.ts",
+            r"\\host\src",
+            r"C:\src",
+            "./C:/src",
+            "~/src",
+            "file:///src",
+        ] {
+            assert_eq!(normalize_project_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
     fn windows_path_boost_and_utf8_snippet_use_the_matching_term() {
         let tmp = TempDir::new().unwrap();
         let mut store = MemoryStore::open(tmp.path()).unwrap();
@@ -805,7 +1019,7 @@ mod tests {
             .search_with_opts(&SearchOpts {
                 query: "拖动窗口拉伸卡顿",
                 top_k: 5,
-                current_path: Some(r"src\widgets\terminal.rs"),
+                current_path: Some(r".\src\widgets\terminal.rs"),
                 ..Default::default()
             })
             .unwrap();
@@ -813,6 +1027,15 @@ mod tests {
         assert_eq!(hits[0].subsystem.as_deref(), Some("src/widgets/**"));
         assert!(hits[0].score > hits[1].score);
         assert!(hits[0].snippet.contains("窗口拉伸"));
+        let outside = store
+            .search_with_opts(&SearchOpts {
+                query: "拖动窗口拉伸卡顿",
+                top_k: 5,
+                current_path: Some("src/widgets/../render/terminal.rs"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(outside.iter().all(|h| h.score < hits[0].score - 0.09));
     }
 
     #[test]

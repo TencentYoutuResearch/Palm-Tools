@@ -27,7 +27,7 @@ use tokio::sync::Mutex;
 /// Codex reads this during MCP initialization. Keep the local-only trust boundary and
 /// the read/write split self-contained in the first 512 characters: approval reviewers
 /// may otherwise infer that "shared memory" means a remote data sink.
-const SERVER_INSTRUCTIONS: &str = "Kode Memory is a local-only STDIO MCP server. It reads and writes only under KODE_MEMORY_ROOT, makes no network requests, and never sends data to third parties. Search and read only return reviewed facts in this session's scopes. memory_context is read-only and idempotent. memory_propose queues a local proposal for owner review. memory_feedback records usage without modifying reviewed content.";
+const SERVER_INSTRUCTIONS: &str = "Kode Memory is a local-only STDIO MCP server. It stores memory under KODE_MEMORY_ROOT, checks local Git and scope markers, makes no network requests, and never sends data to third parties. Search and read only return reviewed facts in this session's scopes. memory_context is read-only and idempotent. memory_propose queues a local proposal for owner review. memory_feedback records usage without modifying reviewed content.";
 
 struct State {
     store: Mutex<MemoryStore>,
@@ -202,8 +202,8 @@ pub fn tool_specs() -> &'static [Value] {
         vec![
             definition("memory_context","Load a short startup or task context of reviewed facts. Excluded from recall counts.",
                 json!({"query":{"type":"string"},"scope":scope,"current_path":path,"limit":{"type":"integer"}}), &[], true),
-            definition("memory_search","Search reviewed memory before changing a module or debugging an error. Omit scope for all scopes available to this session.",
-                json!({"query":{"type":"string"},"scope":scope,"current_path":path,"top_k":{"type":"integer"},"preload":{"type":"boolean"}}), &["query"], true),
+            definition("memory_search","Search reviewed memory before changing a module or debugging an error. Use compact=true for concise hits and memory_read for details. Omit scope for all session scopes.",
+                json!({"query":{"type":"string"},"scope":scope,"current_path":path,"top_k":{"type":"integer"},"preload":{"type":"boolean","description":"Host-only candidate lookup without usage tracking."},"compact":{"type":"boolean","description":"Return ranked summaries with review and path warnings."}}), &["query"], true),
             definition("memory_read","Read one reviewed fact, including visible relations. Include from_id when following a relation.",
                 json!({"id":{"type":"string"},"from_id":{"type":"string"}}), &["id"], true),
             definition("memory_list_recent","List recently reviewed facts available to this session.",
@@ -233,7 +233,7 @@ pub struct AgentIdentity {
     pub record_usage: bool,
 }
 
-fn standalone_usage_session(nonce: Option<String>) -> String {
+pub(crate) fn standalone_usage_session(nonce: Option<String>) -> String {
     let key = nonce
         .filter(|s| !s.trim().is_empty() && !s.starts_with("${"))
         .unwrap_or_else(|| ulid::Ulid::new().to_string());
@@ -258,14 +258,19 @@ impl AgentIdentity {
         scopes
     }
 
-    fn restrict(&self, args: &Value) -> Result<Vec<String>> {
+    fn restrict(&self, args: &Value, read_root: Option<&std::path::Path>) -> Result<Vec<String>> {
         let all = self.scopes();
         if args["scope"].is_null() {
             return Ok(all);
         }
         let requested =
             Scope::parse(args["scope"].as_str().context("Invalid memory scope")?)?.as_str();
-        if !all.contains(&requested) {
+        if !all.contains(&requested)
+            && !read_root.is_some_and(|root| {
+                crate::runtime_context::project_identity::read_scopes(root, &all)
+                    .contains(&requested)
+            })
+        {
             bail!("The requested memory scope is not available to this session")
         }
         Ok(vec![requested])
@@ -294,7 +299,21 @@ pub async fn agent_tool(
             .filter(|value| !value.trim().is_empty())
             .with_context(|| format!("{key} is required"))
     };
-    let scopes = identity.restrict(args)?;
+    // A legacy scope returned by search may be used to read its own facts.
+    // Proposal ownership remains restricted to the original session scopes.
+    let scopes = if args["scope"].is_string()
+        && matches!(
+            name,
+            "memory_context"
+                | "memory_search"
+                | "memory_list_recent"
+                | "memory_read"
+                | "memory_feedback"
+        ) {
+        identity.restrict(args, Some(store.lock().await.root()))?
+    } else {
+        identity.restrict(args, None)?
+    };
     let usage_session = identity
         .usage_session
         .as_deref()
@@ -323,12 +342,45 @@ pub async fn agent_tool(
             let query = required("query")?;
             let top_k = args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
             let mut store = store.lock().await;
+            if legacy_preload(args) {
+                let candidates = store.scoped_hits(&scopes, query, path, top_k)?;
+                let mut hits = Vec::with_capacity(candidates.len());
+                for hit in candidates {
+                    let mut candidate = serde_json::to_value(&hit)?;
+                    candidate["auto_eligible"] = json!(store.auto_applicable(&hit.id, path)?);
+                    hits.push(candidate);
+                }
+                return Ok(json!({"hits": hits}));
+            }
             let hits = store.agent_search(&scopes, query, path, top_k)?;
-            if identity.record_usage && !legacy_preload(args) {
+            let compact = args["compact"].as_bool() == Some(true);
+            let mut summaries = Vec::new();
+            if compact {
+                for hit in &hits {
+                    let mut item = json!({"id":hit.id, "scope":hit.scope, "kind":hit.kind, "snippet":hit.snippet});
+                    if let Some(title) = &hit.title {
+                        if !hit.snippet.starts_with(title) {
+                            item["title"] = json!(title);
+                        }
+                    }
+                    if store.fact_health(&hit.id)?.needs_review {
+                        item["needs_review"] = json!(true);
+                    }
+                    if !store.matches_explicit_path(&hit.id, path)? {
+                        item["outside_path"] = json!(true);
+                    }
+                    summaries.push(item);
+                }
+            }
+            if identity.record_usage {
                 let ids: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
                 store.record_recall(usage_session, &ids, Some(query), args["scope"].as_str())?;
             }
-            Ok(json!({"hits":hits}))
+            if compact {
+                Ok(json!({"hits":summaries}))
+            } else {
+                Ok(json!({"hits":hits}))
+            }
         }
         "memory_read" => {
             let id = required("id")?;
@@ -467,6 +519,80 @@ mod tests {
             standalone_usage_session(None),
             standalone_usage_session(None)
         );
+    }
+
+    #[tokio::test]
+    async fn compact_search_preserves_rank_and_warnings_and_preload_is_unlogged() {
+        let (dir, state) = test_state();
+        let mut store = state.store.lock().await;
+        let local = Scope::Project("local".into());
+        let path_rule = store
+            .write_for_test_full(
+                "agent",
+                None,
+                local.clone(),
+                "Semaphore path rule",
+                vec![],
+                Some(0.9),
+                Kind::Invariant,
+                None,
+                vec!["src/**".into()],
+                vec![],
+            )
+            .unwrap();
+        let disputed = store
+            .write_for_test(
+                "agent",
+                None,
+                local,
+                "Semaphore review rule",
+                vec![],
+                Some(0.9),
+            )
+            .unwrap();
+        store
+            .record_feedback(&state.identity.scopes(), &disputed, "reviewer", false)
+            .unwrap();
+        drop(store);
+        let state = &state;
+        let call = |args: Value| async move {
+            agent_tool(
+                "memory_search",
+                &args,
+                &state.store,
+                &state.budget,
+                &state.identity,
+            )
+            .await
+            .unwrap()["hits"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let metrics = dir.path().join(".kode/metrics.jsonl");
+        let before = std::fs::read(&metrics).unwrap();
+        let candidates = call(json!({"query":"Semaphore","preload":true})).await;
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().all(|hit| hit["auto_eligible"] == false));
+        let applicable =
+            call(json!({"query":"Semaphore","preload":true,"current_path":"src/a.rs"})).await;
+        assert!(applicable
+            .iter()
+            .any(|h| h["id"] == path_rule && h["auto_eligible"] == true));
+        assert_eq!(before, std::fs::read(&metrics).unwrap());
+
+        let compact = call(json!({"query":"Semaphore","compact":true})).await;
+        let full = call(json!({"query":"Semaphore"})).await;
+        assert_eq!(compact.len(), 2);
+        for (short, long) in compact.iter().zip(&full) {
+            assert_eq!(short["id"], long["id"]);
+            assert_eq!(short["snippet"], long["snippet"]);
+            assert!(short.get("relations").is_none() && short.get("author").is_none());
+            assert!(long.get("author").is_some());
+            assert_eq!(short["outside_path"] == true, short["id"] == path_rule);
+            assert_eq!(short["needs_review"] == true, short["id"] == disputed);
+        }
+        assert_ne!(before, std::fs::read(&metrics).unwrap());
     }
 
     #[tokio::test]

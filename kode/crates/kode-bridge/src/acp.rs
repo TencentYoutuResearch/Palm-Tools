@@ -177,6 +177,7 @@ impl Client {
             .env("KODE_HOST", "1")
             .env("KODE_MEMORY_ROOT", crate::resolve_memory_root())
             .env("KODE_MEMORY_SESSION", uuid::Uuid::new_v4().to_string())
+            .env("KODE_MEMORY_SNAPSHOT_IDS", kode_memory::store::startup_snapshot_ids(&backend.args))
             .env("KODE_MEMORY_CWD", cwd)
             .env("KODE_MEMORY_ENABLED", u8::from(memory_enabled).to_string())
             .env("KODE_MEMORY_PROMPT_ENABLED", u8::from(memory_enabled && prompt_enabled).to_string())

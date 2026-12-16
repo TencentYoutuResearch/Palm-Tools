@@ -2,6 +2,7 @@
 //! The caller resolves the allowed scopes from the session, in precedence order.
 //! Owner browse stays unfiltered so expired items can be reviewed and renewed.
 use super::*;
+use crate::runtime_context::project_identity::read_scopes;
 use std::collections::{HashMap, HashSet};
 
 /// Host startup snapshot byte budget (IDs, scope and kind reserved per row).
@@ -150,6 +151,7 @@ impl MemoryStore {
     ) -> Result<bool> {
         anyhow::ensure!(!session_id.trim().is_empty(), "missing memory session");
         let _lock = self.lock_vault()?;
+        let scopes = &read_scopes(&self.root, scopes);
         self.allowed(scopes, id)?.context("memory unavailable")?;
         let event = if useful {
             EventKind::Useful
@@ -175,6 +177,7 @@ impl MemoryStore {
     }
 
     pub fn agent_read(&self, scopes: &[String], id: &str) -> Result<FactWithBacklinks> {
+        let scopes = &read_scopes(&self.root, scopes);
         self.allowed(scopes, id)?.context("memory unavailable")?;
         let mut detail = self.read_with_backlinks(id)?;
         let m = &mut detail.fact.meta;
@@ -192,7 +195,43 @@ impl MemoryStore {
         Ok(detail)
     }
 
-    pub(super) fn scoped_hits(
+    /// Shared path and review gate for automatic use. Explicit search remains
+    /// available for inspection, including disputed or path-specific facts.
+    pub(crate) fn auto_applicable(&self, id: &str, current_path: Option<&str>) -> Result<bool> {
+        let Some(row) = self.eligibility(id)? else {
+            return Ok(false);
+        };
+        if row.health.needs_review || row.health.expired {
+            return Ok(false);
+        }
+        self.matches_explicit_path(id, current_path)
+    }
+
+    pub(crate) fn matches_explicit_path(
+        &self,
+        id: &str,
+        current_path: Option<&str>,
+    ) -> Result<bool> {
+        let (patterns, inferred): (String, bool) = self.conn.query_row(
+            "SELECT applies_to, paths_inferred FROM facts WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let path = current_path.and_then(super::retrieval::normalize_project_path);
+        Ok(inferred || matches_path(&patterns, path.as_deref())?)
+    }
+
+    pub(crate) fn scoped_hits(
+        &self,
+        scopes: &[String],
+        query: &str,
+        path: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        self.rank_visible(&read_scopes(&self.root, scopes), query, path, limit)
+    }
+
+    fn rank_visible(
         &self,
         scopes: &[String],
         query: &str,
@@ -258,6 +297,7 @@ impl MemoryStore {
         hours: u64,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        let scopes = &read_scopes(&self.root, scopes);
         let mut hits = vec![];
         let mut seen = HashSet::new();
         for scope in scopes {
@@ -282,23 +322,17 @@ impl MemoryStore {
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
         let limit = limit.clamp(1, 8);
+        let scopes = &read_scopes(&self.root, scopes);
         let mut hits = HashMap::new();
-        let path = current_path.map(|p| p.replace('\\', "/"));
-        if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
-            for mut h in self.scoped_hits(scopes, q, current_path, limit * 4)? {
-                // Explicit search can surface disputed facts for correction.
-                // They must never be injected as trusted startup/task context.
-                if self.fact_health(&h.id)?.needs_review {
+        let mut relevant = HashSet::new();
+        let query = query.filter(|s| !s.trim().is_empty());
+        let path = current_path.and_then(super::retrieval::normalize_project_path);
+        if let Some(q) = query {
+            for mut h in self.rank_visible(scopes, q, path.as_deref(), (limit * 4).max(12))? {
+                if !self.auto_applicable(&h.id, path.as_deref())? {
                     continue;
                 }
-                let patterns: String = self.conn.query_row(
-                    "SELECT applies_to FROM facts WHERE id=?1",
-                    [&h.id],
-                    |row| row.get(0),
-                )?;
-                if !matches_path(&patterns, path.as_deref())? {
-                    continue;
-                }
+                relevant.insert(h.id.clone());
                 h.score += 2.;
                 hits.insert(h.id.clone(), h);
             }
@@ -310,16 +344,17 @@ impl MemoryStore {
             "SELECT id,author,scope,created,confidence,tags,body,kind,subsystem,title,recall_count_30d,applies_to
              FROM facts WHERE scope=? AND deprecated=0
                 AND (ttl_days IS NULL OR coalesce(last_verified_ts,created_ts)+ttl_days*86400>unixepoch())
-                AND (applies_to <> '[]') = ?
+                AND ((?2 AND applies_to <> '[]') OR (NOT ?2 AND (applies_to = '[]' OR paths_inferred)))
+                AND (kind = 'invariant') = ?3
              ORDER BY CASE kind WHEN 'invariant' THEN 0 WHEN 'preference' THEN 1 ELSE 2 END,
                 confidence DESC,created_ts DESC,id DESC",
         )?;
         for (priority, scope) in scopes.iter().enumerate() {
-            for matched in [false, true] {
+            for (matched, core) in [(true, true), (true, false), (false, true), (false, false)] {
                 if matched && path.is_none() {
                     continue;
                 }
-                let mut rows = stmt.query(params![scope, matched])?;
+                let mut rows = stmt.query(params![scope, matched, core])?;
                 let mut eligible = 0;
                 while let Some(row) = rows.next()? {
                     let id: String = row.get(0)?;
@@ -328,7 +363,7 @@ impl MemoryStore {
                     }
                     let kind: String = row.get(7)?;
                     let patterns: String = row.get(11)?;
-                    if !matches_path(&patterns, path.as_deref())? {
+                    if matched && !matches_path(&patterns, path.as_deref())? {
                         continue;
                     }
                     let health = self.fact_health(&id)?;
@@ -342,9 +377,17 @@ impl MemoryStore {
                     let subsystem_bonus = path
                         .as_deref()
                         .zip(subsystem.as_deref())
-                        .filter(|(p, sub)| !sub.is_empty() && (p.starts_with(*sub) || p.contains(&format!("/{sub}/"))))
+                        .filter(|(p, sub)| {
+                            !sub.is_empty()
+                                && (*p == *sub
+                                    || p.starts_with(&format!("{sub}/"))
+                                    || p.contains(&format!("/{sub}/")))
+                        })
                         .map(|_| 0.35_f32)
                         .unwrap_or(0.0);
+                    if matched || subsystem_bonus > 0. {
+                        relevant.insert(id.clone());
+                    }
                     let weight = match kind.as_str() {
                         "invariant" => 0.65,
                         "preference" => 0.55,
@@ -386,7 +429,7 @@ impl MemoryStore {
         }
         let mut rows: Vec<_> = hits.into_values().collect();
         rows.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.id.cmp(&a.id)));
-        rows = diversify_context(rows, limit, query.is_none(), path.as_deref());
+        rows = diversify_context(rows, limit, query.is_none() && path.is_none(), &relevant);
         // Reserve space for IDs, scope and kind in the compact host rendering.
         // A UTF-8 byte cap also bounds CJK without shipping a model tokenizer.
         let mut remaining: usize = STARTUP_CONTEXT_BUDGET_BYTES;
@@ -418,14 +461,21 @@ fn diversify_context(
     rows: Vec<SearchHit>,
     limit: usize,
     startup: bool,
-    path: Option<&str>,
+    relevant: &HashSet<String>,
 ) -> Vec<SearchHit> {
+    // Preserve ranked task and file hits, then diversify only the filler.
+    let mut out = Vec::new();
     let core_quota = (limit / 3).max(1).min(2).min(limit);
     let mut core = Vec::new();
     let mut tasks = Vec::new();
     let mut extra_invariants = Vec::new();
     for hit in rows {
-        if hit.kind == "invariant" {
+        if relevant.contains(&hit.id) {
+            out.push(hit);
+            if out.len() == limit {
+                return out;
+            }
+        } else if hit.kind == "invariant" {
             if core.len() < core_quota {
                 core.push(hit);
             } else {
@@ -443,13 +493,10 @@ fn diversify_context(
         let offset = (now_secs() / 86400) as usize % tasks.len();
         tasks.rotate_left(offset);
     }
-    let mut out = core;
+    out.extend(core);
     out.extend(tasks);
     out.extend(extra_invariants);
     out.truncate(limit);
-    // Keep the highest-scoring path-specific rules near the front when a file is
-    // active, without displacing the core invariants.
-    let _ = path;
     out
 }
 

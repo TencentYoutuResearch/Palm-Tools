@@ -16,7 +16,7 @@
 //! (source 分别为 resume / clear),是 kode 权威跟踪 tab↔session 绑定的信号。
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -55,13 +55,22 @@ fn auto_recall_output(input: &str) -> Option<String> {
     }
     let query = payload["prompt"]
         .as_str()
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| payload["user_message"].as_str())?;
-    let cwd = payload["cwd"].as_str().unwrap_or("");
-    let session = std::env::var("KODE_MEMORY_SESSION")
-        .or_else(|_| std::env::var("KODE_SESSION_ID"))
+    let cwd = payload["cwd"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("KODE_MEMORY_CWD").map(PathBuf::from))
         .unwrap_or_default();
+    let session = crate::mcp_server::standalone_usage_session(
+        std::env::var("KODE_MEMORY_SESSION")
+            .ok()
+            .filter(|s| !s.trim().is_empty() && !s.starts_with("${"))
+            .or_else(|| payload["session_id"].as_str().map(str::to_owned)),
+    );
     let root = crate::runtime_context::project_scope_root();
-    let text = crate::store::auto_recall_for_prompt(&root, Path::new(cwd), query, &session)
+    let text = crate::store::auto_recall_for_prompt(&root, &cwd, query, &session)
         .ok()
         .flatten()?;
     Some(
