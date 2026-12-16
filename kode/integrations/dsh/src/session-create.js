@@ -250,12 +250,18 @@ export function installSessionCreator(ctx, backend, nodeId) {
       }
       const controller = ctx.get('sessionController')
       if (registry.archivedSessionIds?.includes(record.sessionId)) throw new Error('The partial session was archived; inspect it before retrying')
+      // Keep local delegated sessions out of the workspace's blank-session
+      // pool until the assignment is accepted by the messaging service.
+      if (source && !record.awaitingWorkspaceAttach) {
+        await update(state => { state.creations[key].awaitingWorkspaceAttach = true })
+      }
+      const location = source ? { cwd: launchWorkspace.path } : { workspaceId: launchWorkspace.id }
       // Reuse partial sessions directly: controller.create may mint another ID
       // when an existing session is no longer considered a blank composition.
       const existing = ctx.get('agents')?.get(record.sessionId)
         ?? (await controller.list?.({}))?.items?.find(row => row.sessionId === record.sessionId)
       const result = existing ? { sessionId: record.sessionId }
-        : await controller.create({ sessionId: record.sessionId, agentPreset: 'kode-native', workspaceId: launchWorkspace.id })
+        : await controller.create({ sessionId: record.sessionId, agentPreset: 'kode-native', ...location })
       if (result.sessionId !== record.sessionId) throw new Error('Session identity changed; refusing to start an unrelated conversation')
       const { agent: resolved, error } = await controller.resolveAgent(result.sessionId)
       if (error) throw new Error(error.message)
@@ -303,6 +309,15 @@ export function installSessionCreator(ctx, backend, nodeId) {
     })().finally(() => jobs.delete(key))
     jobs.set(key, { operation, fingerprint }); return operation
   }
-  ctx.provide('kodeSessionCreator', { create, catalog, roleForRemote })
+  const attachAssigned = async created => {
+    const workspace = ctx.get('workspaceRegistry')?.get(created.workspace.id)
+    if (!workspace) throw new Error('Assigned session workspace is unavailable')
+    await workspace.attachSession(created.address.session_id)
+    await update(state => {
+      const record = Object.values(state.creations).find(row => row.sessionId === created.address.session_id)
+      if (record) delete record.awaitingWorkspaceAttach
+    })
+  }
+  ctx.provide('kodeSessionCreator', { create, catalog, roleForRemote, attachAssigned })
   ctx.effect(() => () => Promise.allSettled([...jobs.values()].map(job => job.operation)), 'kode.session-create')
 }

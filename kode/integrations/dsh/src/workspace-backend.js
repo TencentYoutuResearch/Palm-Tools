@@ -75,6 +75,9 @@ export class KodeWorkspaceBackend {
     if (this.stopped) throw new Error('Kode workspace storage is closed')
     if (!groups.size) return
     const document = new BackendDocument(this.client, 'workspaces')
+    const index = await new BackendDocument(this.client, 'session-index').read()
+    const pendingAssignments = new Set(Object.values(index?.creations ?? {})
+      .filter(row => row.awaitingWorkspaceAttach).map(row => row.sessionId))
     for (let attempt = 0; attempt < 6; attempt++) {
       const state = await document.read()
       if (state?.version !== 2) throw new Error('Unsupported Kode workspace catalog; upgrade the backend')
@@ -87,7 +90,7 @@ export class KodeWorkspaceBackend {
         if (!candidates) continue
         const missing = []
         for (const id of candidates) {
-          if (accounted.has(id) || archived.has(id)) continue
+          if (accounted.has(id) || archived.has(id) || pendingAssignments.has(id)) continue
           accounted.add(id)
           missing.push(id)
         }

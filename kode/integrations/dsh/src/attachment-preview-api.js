@@ -1,3 +1,4 @@
+import { matchesPublicSessionId } from './session-tree-link.js'
 /** Serve phone attachments for inline chat previews, confined to the upload root. */
 import { constants } from 'node:fs'
 import { open, opendir, readdir, realpath, stat } from 'node:fs/promises'
@@ -123,17 +124,21 @@ export async function previewSessionLineage(sessionId, links, readSession, nodeI
   const start = await read(sessionId)
   if (!start) return { ancestry: [], related: [] }
   const keys = row => new Set([row.id, ...(row.aliases ?? [])])
+  const stableKeys = names => [...names].filter(key => !/^kode:runtime:gui:\d+$/.test(key))
   const ancestry = [start], descendants = [start]
   for (let row = start; row;) {
     const names = keys(row)
-    const link = localLinks.find(([child, link]) => names.has(child) || names.has(String(link.child_id ?? '')))?.[1]
+    const link = (localLinks.find(([child]) => names.has(child))
+      ?? localLinks.find(([child, link]) => names.has(String(link.child_id ?? ''))
+        && matchesPublicSessionId(child, link.child_id, stableKeys(names))))?.[1]
     row = await read(String(link?.parent ?? link?.parent_id ?? row.parent ?? '').replace(/^kode:runtime:gui:/, ''))
     if (row) ancestry.push(row)
   }
   for (const row of descendants) {
     const names = keys(row)
     for (const [child, link] of localLinks) {
-      if (!names.has(link.parent) && !names.has(String(link.parent_id ?? ''))) continue
+      if (!names.has(link.parent) && !(names.has(String(link.parent_id ?? ''))
+        && matchesPublicSessionId(link.parent, link.parent_id, stableKeys(names)))) continue
       const descendant = await read(String(child).replace(/^kode:runtime:gui:/, ''))
       if (descendant) descendants.push(descendant)
     }

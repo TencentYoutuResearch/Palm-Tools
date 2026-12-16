@@ -28,7 +28,7 @@ import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
 import { sessionMessagePreview } from './session-message-preview.js'
-import { installSessionCleanup } from './session-archive.js'
+import { archiveDshSession, installSessionCleanup } from './session-archive.js'
 import { appendPluginRecord } from './session-store-compat.js'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
@@ -42,7 +42,7 @@ import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { createKodeTapdBridge } from './tapd-public.js'
 import { botTools, draftOutbound, ownerOf, sessionBot, taskAssignment } from './bot-tools.js'
-import { linkCreatedSession } from './session-tree-link.js'
+import { assignCreatedSession, linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
@@ -489,16 +489,19 @@ export async function apply(ctx, config = {}) {
         created = await creator.create(args, agent)
       }
       const linked = Boolean(args.task_id) && created.address.node_id === node.node_id
-      await linkCreatedSession({ admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id,
-        created, taskId: linked ? args.task_id : undefined, signal })
-      if (linked) await admin.call(`${PREFIX}workbench/bot-tasks`, { action: 'upsert', task: { id: args.task_id, session: { runtime: 'dsh', session_id: created.address.session_id } } }, signal)
       const assignmentClient = node.session_archive === true ? admin : client
-      const assignment = await assignmentClient.call(`${PREFIX}messages`, {
-        ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
-        target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
-        idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
-        ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
-      }, signal)
+      const assignment = await assignCreatedSession({
+        admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id, created,
+        taskId: linked ? args.task_id : undefined, signal,
+        archive: id => archiveDshSession(ctx, id),
+        attach: isRemoteHost ? undefined : () => creator.attachAssigned?.(created),
+        send: () => assignmentClient.call(`${PREFIX}messages`, {
+          ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
+          target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
+          idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
+          ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
+        }, signal),
+      })
       entry.delegatedTo.set(`${created.address.node_id}/${created.address.session_id}`, {
         assignmentId: assignment.id,
         title: created.title,

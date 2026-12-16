@@ -65,18 +65,21 @@ test('opening a workspace catalog persists the repair before the registry reads 
   await backend.close()
 })
 
-test('startup accounts stored sessions in one write without moving existing or archived memberships', async () => {
+test('startup restores stored sessions without reattaching pending delegates or moving existing memberships', async () => {
   let writes = 0
   let value = { version: 2, tables: { workspaces: {
     a: { path: '/a', sessionIds: ['stays'] },
     b: { path: '/b', sessionIds: ['other'] },
     pending: { path: '/pending', sessionIds: [] },
   } }, global: { archivedSessionIds: ['retired'], pendingMutation: { workspaceId: 'pending' } } }
-  const backend = new KodeWorkspaceBackend({ call: async (_path, update) => {
+  const backend = new KodeWorkspaceBackend({ call: async (path, update) => {
+    if (path.endsWith('/session-index')) return { value: { creations: {
+      pending: { sessionId: 'delegate', awaitingWorkspaceAttach: true },
+    } } }
     if (update) { assert.equal(update.expected_revision, writes); writes++; value = structuredClone(update.value) }
     return { value: structuredClone(value), revision: writes }
   } })
-  const groups = new Map([['/a', ['new', 'new', 'newer', 'other', 'retired']], ['/b', ['another']],
+  const groups = new Map([['/a', ['new', 'new', 'newer', 'other', 'retired', 'delegate']], ['/b', ['another']],
     ['/pending', ['pending-session']], ['/missing', ['unassigned']]])
   await backend.restoreSessionMembership(groups)
   await backend.restoreSessionMembership(groups)
