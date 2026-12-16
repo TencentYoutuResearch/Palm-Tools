@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kode_bridge::avatar_assets::{avatar_root_dir, bundled_avatar_dir, MODEL_ARTWORK};
+use kode_bridge::avatar_assets::{avatar_root_dir, bundled_avatar_dir, model_gallery_id, MODEL_ARTWORK};
 use kode_core::{config::BackendConfig, EndpointId, SessionId, SessionTransport, SpawnSpec};
 use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
@@ -373,8 +373,42 @@ pub fn list_avatar_library() -> AvatarLibrary {
     avatar_library_from(avatar_root_dir().as_deref(), bundled_avatar_dir().as_deref())
 }
 
+const MIB: u64 = 1024 * 1024;
+
+/// Notifications need one still, even when the full library exceeds its budget.
+pub fn resolve_bot_notification_avatar(avatar: &str) -> Option<String> {
+    notification_avatar_from(avatar, avatar_root_dir().as_deref(), bundled_avatar_dir().as_deref())
+}
+
+fn notification_avatar_from(avatar: &str, root: Option<&Path>, bundled: Option<&Path>) -> Option<String> {
+    let (renamed, hidden) = root.map(read_dsh_gallery_catalog).unwrap_or_default();
+    let id = resolve_gallery_alias(avatar.trim(), &renamed)?;
+    if hidden.contains(id) {
+        return None;
+    }
+    let fallback = bundled.filter(|_| model_gallery_id(id));
+    root.into_iter().chain(fallback).find_map(|root| {
+        let dir = root.join(id);
+        if root.join("gallery").is_symlink() || dir.is_symlink() || !dir.is_dir() {
+            return None;
+        }
+        // Keep the URL below the desktop's 2,000,000 character limit.
+        gallery_preview_dirs(&dir)
+            .find_map(|folder| read_avatar_frame(&folder, 1, MIB))
+            .map(|(url, _)| url)
+    })
+}
+
 fn avatar_library_from(root: Option<&Path>, bundled: Option<&Path>) -> AvatarLibrary {
-    let category = |state| root.and_then(|dir| list_avatar_category(dir, state).ok()).unwrap_or_default();
+    // Raw bytes before base64 (~64 MiB total encoded). Reserve picker stills
+    // separately so large animations and scene artwork cannot crowd them out.
+    let mut previews = 16 * MIB;
+    let mut animations = 24 * MIB;
+    let mut media = 8 * MIB;
+    let mut category = |state| {
+        root.and_then(|dir| list_avatar_category(dir, state, &mut animations).ok())
+            .unwrap_or_default()
+    };
     let mut library = AvatarLibrary {
         running: category("running"),
         awaiting: category("awaiting"),
@@ -404,9 +438,13 @@ fn avatar_library_from(root: Option<&Path>, bundled: Option<&Path>) -> AvatarLib
         }
     }
     for (id, dirs) in sources {
-        let preview = dirs.iter().enumerate().find_map(|(i, dir)| {
-            read_gallery_preview(dir, &id).map(|set| (i, set))
-        });
+        let preview = if hidden.contains(&id) {
+            None
+        } else {
+            dirs.iter().enumerate().find_map(|(i, dir)| {
+                read_gallery_preview(dir, &id, &mut previews, &mut animations).map(|set| (i, set))
+            })
+        };
         for (state, target) in [
             ("running", &mut library.running),
             ("idle", &mut library.idle),
@@ -422,32 +460,29 @@ fn avatar_library_from(root: Option<&Path>, bundled: Option<&Path>) -> AvatarLib
                 if !state_dir.is_dir() {
                     continue;
                 }
-                let sets = read_avatar_sets(&state_dir, &id);
+                let sets = read_avatar_sets(&state_dir, &id, &mut animations);
                 if !sets.is_empty() {
                     target.extend(sets);
                     break;
                 }
             }
         }
-        if hidden.contains(&id) {
-            continue;
-        }
         if let Some((_, mut set)) = preview {
             set.aliases = aliases_for_gallery_id(&id, &renamed);
-            set.background = dirs.iter().find_map(|dir| read_gallery_media(dir, "background", 16 * 1024 * 1024));
-            set.banner = dirs.iter().find_map(|dir| read_gallery_media(dir, "banner", 8 * 1024 * 1024));
+            set.background = dirs.iter().find_map(|dir| read_gallery_media(dir, "background", &mut media));
+            set.banner = dirs.iter().find_map(|dir| read_gallery_media(dir, "banner", &mut media));
             library.gallery.push(set);
         }
     }
     library
 }
 
-fn list_avatar_category(root: &Path, category: &str) -> Result<Vec<AvatarSet>, String> {
+fn list_avatar_category(root: &Path, category: &str, budget: &mut u64) -> Result<Vec<AvatarSet>, String> {
     let dir = root.join(category);
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
-    if let Some(set) = read_avatar_set(&dir, category) {
+    if let Some(set) = read_avatar_set(&dir, category, budget) {
         return Ok(vec![set]);
     }
 
@@ -461,7 +496,7 @@ fn list_avatar_category(root: &Path, category: &str) -> Result<Vec<AvatarSet>, S
     let mut sets = Vec::new();
     for entry in dirs {
         let name = format!("{category}/{}", entry.file_name().to_string_lossy());
-        if let Some(set) = read_avatar_set(&entry.path(), &name) {
+        if let Some(set) = read_avatar_set(&entry.path(), &name, budget) {
             sets.push(set);
         }
     }
@@ -475,10 +510,10 @@ fn read_dsh_gallery_catalog(
     std::collections::HashMap<String, String>,
     std::collections::HashSet<String>,
 ) {
-    let Ok(raw) = std::fs::read_to_string(root.join(".dsh-gallery.json")) else {
+    let Some(raw) = read_avatar_bytes(&root.join(".dsh-gallery.json"), 2 * MIB) else {
         return Default::default();
     };
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&raw) else {
         return Default::default();
     };
     let renamed = parsed
@@ -502,22 +537,35 @@ fn read_dsh_gallery_catalog(
     (renamed, hidden)
 }
 
+fn resolve_gallery_alias<'a>(
+    mut id: &'a str,
+    renamed: &'a std::collections::HashMap<String, String>,
+) -> Option<&'a str> {
+    // A bounded walk also rejects cycles. Validate catalog targets just like input.
+    for _ in 0..32 {
+        let name = id.strip_prefix("gallery/")?;
+        if name.is_empty()
+            || name.starts_with('.')
+            || name.contains(".backup-")
+            || name.contains(['/', '\\', '\0', ':'])
+        {
+            return None;
+        }
+        match renamed.get(id) {
+            Some(next) => id = next,
+            None => return Some(id),
+        }
+    }
+    None
+}
+
 fn aliases_for_gallery_id(
     target_id: &str,
     renamed: &std::collections::HashMap<String, String>,
 ) -> Vec<String> {
     let mut out = Vec::new();
     for alias in renamed.keys() {
-        let mut cur = alias.as_str();
-        let mut seen = std::collections::HashSet::new();
-        while let Some(next) = renamed.get(cur) {
-            if !seen.insert(cur) || seen.len() >= 32 {
-                cur = "";
-                break;
-            }
-            cur = next.as_str();
-        }
-        if cur == target_id && alias != target_id {
+        if resolve_gallery_alias(alias, renamed) == Some(target_id) && alias != target_id {
             out.push(alias.clone());
         }
     }
@@ -525,7 +573,21 @@ fn aliases_for_gallery_id(
     out
 }
 
-fn read_gallery_media(dir: &Path, stem: &str, max_bytes: u64) -> Option<String> {
+fn read_avatar_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if max_bytes == 0 {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || !(1..=max_bytes).contains(&meta.len()) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path).ok()?.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty() && bytes.len() as u64 <= max_bytes).then_some(bytes)
+}
+
+fn read_gallery_media(dir: &Path, stem: &str, budget: &mut u64) -> Option<String> {
     use base64::Engine;
     for (ext, mime) in [
         ("png", "image/png"),
@@ -534,13 +596,8 @@ fn read_gallery_media(dir: &Path, stem: &str, max_bytes: u64) -> Option<String> 
         ("webp", "image/webp"),
     ] {
         let path = dir.join(format!("{stem}.{ext}"));
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
-            continue;
-        }
-        if let Ok(bytes) = std::fs::read(&path) {
+        if let Some(bytes) = read_avatar_bytes(&path, (*budget).min(MIB)) {
+            *budget -= bytes.len() as u64;
             let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
             return Some(format!("data:{mime};base64,{encoded}"));
         }
@@ -552,8 +609,8 @@ fn read_gallery_media(dir: &Path, stem: &str, max_bytes: u64) -> Option<String> 
 /// 否则遍历子目录(01/02/...)收集每个含 frame-XX.png 的变体。用于
 /// gallery/<id>/<state>/ 下可能有多个变体子目录时 —— 全部返回,前端随机遍历切换。
 /// 同一状态下的多套变体共用同一个 `name`(=avatarId),前端按 name 归组后随机切。
-fn read_avatar_sets(dir: &Path, name: &str) -> Vec<AvatarSet> {
-    if let Some(set) = read_avatar_set(dir, name) {
+fn read_avatar_sets(dir: &Path, name: &str, budget: &mut u64) -> Vec<AvatarSet> {
+    if let Some(set) = read_avatar_set(dir, name, budget) {
         return vec![set];
     }
     let mut entries: Vec<_> = match std::fs::read_dir(dir) {
@@ -566,13 +623,16 @@ fn read_avatar_sets(dir: &Path, name: &str) -> Vec<AvatarSet> {
     entries.sort_by_key(|e| e.file_name());
     entries
         .iter()
-        .filter_map(|entry| read_avatar_set(&entry.path(), name))
+        .filter_map(|entry| read_avatar_set(&entry.path(), name, budget))
         .collect()
 }
 
 /// Gallery artwork can be static. Match DSH's idle-first preview order.
-fn read_gallery_preview(dir: &Path, name: &str) -> Option<AvatarSet> {
+fn gallery_preview_dirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
     let idle = dir.join("idle");
+    if idle.is_symlink() {
+        return vec![dir.to_owned()].into_iter();
+    }
     let mut variants: Vec<_> = std::fs::read_dir(&idle)
         .into_iter()
         .flatten()
@@ -581,33 +641,53 @@ fn read_gallery_preview(dir: &Path, name: &str) -> Option<AvatarSet> {
         .map(|entry| entry.path())
         .collect();
     variants.sort();
-    std::iter::once(idle)
-        .chain(variants)
-        .chain(std::iter::once(dir.to_owned()))
-        .find_map(|folder| read_avatar_frames(&folder, name, 1))
+    variants.insert(0, idle);
+    variants.push(dir.to_owned());
+    variants.into_iter()
 }
 
-fn read_avatar_set(dir: &Path, name: &str) -> Option<AvatarSet> {
-    read_avatar_frames(dir, name, 4)
+fn read_gallery_preview(dir: &Path, name: &str, previews: &mut u64, animations: &mut u64) -> Option<AvatarSet> {
+    gallery_preview_dirs(dir).find_map(|folder| read_avatar_frames(&folder, name, Some(previews), animations))
 }
 
-fn read_avatar_frames(dir: &Path, name: &str, minimum: usize) -> Option<AvatarSet> {
+fn read_avatar_set(dir: &Path, name: &str, budget: &mut u64) -> Option<AvatarSet> {
+    read_avatar_frames(dir, name, None, budget)
+}
+
+fn read_avatar_frame(dir: &Path, idx: usize, max_bytes: u64) -> Option<(String, u64)> {
+    use base64::Engine;
+    [("png", "png"), ("svg", "svg+xml"), ("webp", "webp")].into_iter().find_map(|(ext, mime)| {
+        let path = dir.join(format!("frame-{idx:02}.{ext}"));
+        let bytes = read_avatar_bytes(&path, max_bytes.min(2 * MIB))?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Some((format!("data:image/{mime};base64,{encoded}"), bytes.len() as u64))
+    })
+}
+
+fn read_avatar_frames(
+    dir: &Path,
+    name: &str,
+    mut preview: Option<&mut u64>,
+    animations: &mut u64,
+) -> Option<AvatarSet> {
     let mut frames = Vec::with_capacity(4);
+    // Incomplete animation sets are discarded without spending the budget.
+    let mut remaining = *animations;
     for idx in 1..=4 {
-        let image = [("png", "png"), ("svg", "svg+xml"), ("webp", "webp")].into_iter().find_map(|(ext, mime)| {
-            let path = dir.join(format!("frame-{idx:02}.{ext}"));
-            let meta = path.metadata().ok()?;
-            if !meta.is_file() || meta.len() == 0 {
-                return None;
-            }
-            Some((std::fs::read(path).ok()?, mime))
-        });
-        let Some((bytes, mime)) = image else { continue };
-        use base64::Engine;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        frames.push(format!("data:image/{mime};base64,{encoded}"));
+        let budget = if frames.is_empty() {
+            preview.as_deref_mut().unwrap_or(&mut remaining)
+        } else {
+            &mut remaining
+        };
+        if let Some((url, size)) = read_avatar_frame(dir, idx, *budget) {
+            *budget -= size;
+            frames.push(url);
+        } else if preview.is_none() {
+            return None;
+        }
     }
-    (frames.len() >= minimum).then(|| AvatarSet {
+    *animations = remaining;
+    (!frames.is_empty()).then(|| AvatarSet {
         name: name.to_string(),
         frames,
         aliases: Vec::new(),
@@ -1897,6 +1977,58 @@ mod avatar_generation_tests {
     use std::path::PathBuf;
 
     use super::{avatar_library_from, avatar_skill_path, avatar_splitter_path, build_avatar_generation_prompt};
+
+    #[test]
+    fn notification_resolves_only_the_requested_still_with_user_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/resources/avatars");
+        let resolve = |id| super::notification_avatar_from(id, Some(root.path()), Some(&bundled));
+        let catalog = root.path().join(".dsh-gallery.json");
+        std::fs::write(&catalog, r#"{"renamed":{"gallery/old":"gallery/older","gallery/older":"gallery/GPT娘"}}"#).unwrap();
+        let url = resolve("gallery/old").unwrap();
+        assert!(url.starts_with("data:image/webp;base64,UklGR"));
+        assert_eq!(Some(url), resolve("gallery/GPT娘"));
+        let dir = root.path().join("gallery/GPT娘");
+        std::fs::create_dir_all(dir.join("idle/01")).unwrap();
+        std::fs::write(dir.join("frame-01.svg"), b"<svg/>").unwrap();
+        std::fs::write(dir.join("idle/01/frame-01.png"), b"png").unwrap();
+        std::fs::write(dir.join("idle/01/frame-02.png"), b"other").unwrap();
+        assert_eq!(resolve("gallery/old").as_deref(), Some("data:image/png;base64,cG5n"));
+        std::fs::write(&catalog, r#"{"hidden":["gallery/GPT娘"]}"#).unwrap();
+        assert_eq!(resolve("gallery/GPT娘"), None);
+    }
+
+    #[test]
+    fn notification_rejects_invalid_paths_alias_cycles_and_oversized_frames() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("gallery/kit/idle");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.path().join("frame-01.png"), b"outside").unwrap();
+        std::fs::write(root.path().join(".dsh-gallery.json"),
+            r#"{"renamed":{"gallery/a":"gallery/b","gallery/b":"gallery/a","gallery/bad":"gallery/.."}}"#).unwrap();
+        std::fs::File::create(dir.join("frame-01.png")).unwrap().set_len(4 * super::MIB).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.path().join("frame-01.png"), dir.join("frame-01.webp")).unwrap();
+        for id in ["", "kit", "gallery/..", "gallery/kit/idle", "gallery/bad", "gallery/a", "gallery/kit", "gallery/unknown"] {
+            assert_eq!(super::notification_avatar_from(id, Some(root.path()), None), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn library_keeps_picker_stills_when_artwork_exceeds_budget() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..10 {
+            let dir = root.path().join(format!("gallery/bot{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("frame-01.png"), b"png").unwrap();
+            std::fs::File::create(dir.join("background.png")).unwrap()
+                .set_len(if i == 0 { 16 * super::MIB } else { super::MIB }).unwrap();
+        }
+        let gallery = avatar_library_from(Some(root.path()), None).gallery;
+        assert_eq!(gallery.len(), 10);
+        assert!(gallery[0].background.is_none());
+        assert_eq!(gallery.iter().filter(|set| set.background.is_some()).count(), 8);
+    }
 
     #[test]
     fn bundled_gallery_is_complete_small_and_overridden_per_state() {

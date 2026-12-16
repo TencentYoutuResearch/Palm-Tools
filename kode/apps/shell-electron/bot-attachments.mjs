@@ -39,7 +39,7 @@ export function createBotAttachments(addon) {
       }
       try {
         directory = mkdtempSync(join(tmpdir(), 'kode-notification-'))
-        const path = join(directory, 'avatar.png')
+        const path = join(directory, `${id}.png`)
         writeFileSync(path, png, { mode: 0o600 })
         pending.set(id, { cleanup, click, fallback })
         if (addon.show(id, title, body, path)) {

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { app, Menu, nativeImage, Notification, screen, shell } from 'electron'
 import { loadBotAttachments } from './bot-attachments.mjs'
+import { showBotNotice } from './bot-notifications.mjs'
 import { islandLayout } from './island-layout.mjs'
 
 const MIN_ISLAND_WIDTH = 96
@@ -46,10 +47,7 @@ export class Desktop {
     new Notification({ title: 'Kode' })
     return shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
   }
-  notifyBot({ title, body, avatar, sessionId }, onClick) {
-    if (process.platform !== 'darwin' || this.window.isFocused()) return
-    if (typeof title !== 'string' || typeof body !== 'string') return
-    let icon
+  botIcon(avatar) {
     if (typeof avatar === 'string' && avatar.length < 2_000_000) {
       try {
         const image = avatar.startsWith('data:image/')
@@ -57,13 +55,17 @@ export class Desktop {
           : avatar.startsWith('/') && /\.(png|jpe?g|webp)$/i.test(avatar)
             ? nativeImage.createFromPath(avatar)
             : null
-        if (image && !image.isEmpty()) icon = image.resize({ width: 128, height: 128 })
+        if (image && !image.isEmpty()) return image.resize({ width: 128, height: 128 })
       } catch { /* An invalid avatar still allows a text notification. */ }
     }
+  }
+  notifyBot({ title, body, avatar, sessionId }, onClick) {
+    if (process.platform !== 'darwin' || this.window.isFocused()) return
+    if (typeof title !== 'string' || typeof body !== 'string') return
     const content = {
       title: Array.from(title).slice(0, 120).join(''),
       body: Array.from(body).slice(0, 220).join(''),
-      icon,
+      icon: this.botIcon(avatar),
     }
     const click = () => {
       if (this.window.isDestroyed()) return
@@ -73,8 +75,7 @@ export class Desktop {
       if (Number.isSafeInteger(sessionId)) onClick(sessionId)
     }
     const fallback = () => this.showBotFallback(content, click)
-    if (icon && this.botAttachments?.show(content.title, content.body, icon.toPNG(), click, fallback)) return
-    fallback()
+    showBotNotice(content, this.botAttachments, click, fallback)
   }
   showBotFallback(content, click) {
     if (this.window.isDestroyed() || !Notification.isSupported()) return

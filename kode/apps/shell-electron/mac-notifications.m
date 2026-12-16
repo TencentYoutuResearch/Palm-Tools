@@ -90,7 +90,7 @@ static napi_value Show(napi_env env, napi_callback_info info) {
 
   @try {
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    UNNotificationAttachment *attachment = [UNNotificationAttachment attachmentWithIdentifier:@"avatar"
+    UNNotificationAttachment *attachment = [UNNotificationAttachment attachmentWithIdentifier:identifier
       URL:[NSURL fileURLWithPath:path] options:nil error:NULL];
     if (!center || !attachment) return result;
     if (!delegate) delegate = [KodeNotificationDelegate new];

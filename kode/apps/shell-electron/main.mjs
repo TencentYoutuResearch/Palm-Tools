@@ -12,7 +12,7 @@ import { Desktop } from './native-desktop.mjs'
 import { capturePalm } from './palm-capture.mjs'
 import { workspaceFileAction } from './workspace-file.mjs'
 import { nativeCommands, notifySpecops } from './native.mjs'
-import { createBotNotifications } from './bot-notifications.mjs'
+import { createBotNotifications, keyedAvatar, rasterizeBotIcon } from './bot-notifications.mjs'
 
 const shellDir = dirname(fileURLToPath(import.meta.url))
 const root = resolve(shellDir, '../..')
@@ -85,6 +85,7 @@ async function start() {
     headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'")
     return new Response(response.body, { status: response.status, headers })
   })
+  const guiReady = Promise.withResolvers()
   const botNotices = createBotNotifications(
     options => process.platform === 'darwin' && Notification.isSupported() ? new Notification(options) : null,
     route => {
@@ -94,13 +95,19 @@ async function start() {
       window.focus()
       send('bot-notification-clicked', route)
     },
+    async message => {
+      const host = await guiReady.promise
+      const avatar = await keyedAvatar(message,
+        avatar => engine.invoke('resolve_bot_notification_avatar', { avatar }),
+        (source, fallback) => rasterizeBotIcon(window.webContents, source, fallback))
+      return { icon: host.botIcon(avatar), attachments: host.botAttachments }
+    },
   )
   engine = new EngineClient((event, payload) => {
     if (event === 'extension-views-close') views?.closeExtension(payload)
     if (event === 'locale-changed' || event === 'theme-changed') notifySpecops(event, payload)
-    if (event === 'extension-ui') {
-      try { botNotices.show(payload) }
-      catch (error) { console.warn('Could not show partner notification:', error.message) }
+    if (event === 'extension-ui' && process.platform === 'darwin') {
+      void botNotices.show(payload).catch(error => console.warn('Could not show partner notification:', error.message))
     }
     send(event, payload)
   }, (id, bytes) => {
@@ -227,6 +234,7 @@ async function start() {
   ipcMain.on('kode-desktop:island-size', (event, size) => { try { desktop.resizeIsland(own(event), size) } catch {} })
   ipcMain.handle('kode-browser:request', (event, action, data) => browser.command(own(event), action, data))
   await window.loadURL('kode-app://gui/')
+  guiReady.resolve(desktop)
   const style = '[data-tauri-drag-region] { -webkit-app-region: drag; } button, a, input, textarea, select, [role=button], .no-drag { -webkit-app-region: no-drag; }'
   await contents.insertCSS(style)
   if (process.env.KODE_ELECTRON_SMOKE !== '1') window.show()
