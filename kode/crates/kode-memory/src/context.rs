@@ -16,6 +16,38 @@ pub struct FactHealth {
     pub needs_review: bool,
 }
 
+impl FactHealth {
+    // Both eligibility and the owner page project kind, created/verified timestamps,
+    // TTL, useful/invalid counts, last use and last unresolved dispute in columns 1..=8.
+    pub(super) fn from_row(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Self> {
+        let verified: Option<u64> = r.get(3)?;
+        let since = verified.unwrap_or(r.get(2)?);
+        let age_days = now.saturating_sub(since) / 86400;
+        let ttl: Option<u32> = r.get(4)?;
+        let expired = ttl.is_some_and(|days| age_days >= u64::from(days));
+        let disputed: Option<u64> = r.get(8)?;
+        let kind: String = r.get(1)?;
+        // A default review date is only a reminder. Only explicit TTL
+        // suppresses automated use. An owner can always inspect the source.
+        let review_due = match kind.as_str() {
+            "recipe" => age_days >= 90,
+            "dead_end" => age_days >= 60,
+            "gotcha" => age_days >= 180,
+            _ => false,
+        };
+        Ok(Self {
+            last_verified_at: verified.map(format_rfc3339),
+            last_used_at: r.get::<_, Option<u64>>(7)?.map(format_rfc3339),
+            useful_count: r.get(5)?,
+            invalid_count: r.get(6)?,
+            expired,
+            needs_review: expired
+                || review_due
+                || disputed.is_some_and(|v| verified.is_none_or(|t| v >= t)),
+        })
+    }
+}
+
 struct Eligibility {
     scope: String,
     health: FactHealth,
@@ -77,33 +109,9 @@ impl MemoryStore {
         )?;
         let now = now_secs();
         stmt.query_row([id], |r| {
-            let verified: Option<u64> = r.get(3)?;
-            let since = verified.unwrap_or(r.get(2)?);
-            let age_days = now.saturating_sub(since) / 86400;
-            let ttl: Option<u32> = r.get(4)?;
-            let expired = ttl.is_some_and(|days| age_days >= u64::from(days));
-            let disputed: Option<u64> = r.get(8)?;
-            let kind: String = r.get(1)?;
-            // A default review date is only a reminder. Only explicit TTL
-            // suppresses automated use. An owner can always inspect the source.
-            let review_due = match kind.as_str() {
-                "recipe" => age_days >= 90,
-                "dead_end" => age_days >= 60,
-                "gotcha" => age_days >= 180,
-                _ => false,
-            };
             Ok(Eligibility {
                 scope: r.get(0)?,
-                health: FactHealth {
-                    last_verified_at: verified.map(format_rfc3339),
-                    last_used_at: r.get::<_, Option<u64>>(7)?.map(format_rfc3339),
-                    useful_count: r.get(5)?,
-                    invalid_count: r.get(6)?,
-                    expired,
-                    needs_review: expired
-                        || review_due
-                        || disputed.is_some_and(|v| verified.is_none_or(|t| v >= t)),
-                },
+                health: FactHealth::from_row(r, now)?,
             })
         })
         .optional()

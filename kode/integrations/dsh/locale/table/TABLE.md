@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2130 / 2130 | 100.0% |
-| en | English | 2130 / 2130 | 100.0% |
-| ja | 日本語 | 2025 / 2130 | 95.1% |
-| es | Español | 2017 / 2130 | 94.7% |
-| fr | Français | 2017 / 2130 | 94.7% |
-| de | Deutsch | 2017 / 2130 | 94.7% |
-| ru | Русский | 2017 / 2130 | 94.7% |
-| pt | Português (Brasil) | 2017 / 2130 | 94.7% |
+| zh | 中文 | 2158 / 2158 | 100.0% |
+| en | English | 2158 / 2158 | 100.0% |
+| ja | 日本語 | 2053 / 2158 | 95.1% |
+| es | Español | 2045 / 2158 | 94.8% |
+| fr | Français | 2045 / 2158 | 94.8% |
+| de | Deutsch | 2045 / 2158 | 94.8% |
+| ru | Русский | 2045 / 2158 | 94.8% |
+| pt | Português (Brasil) | 2045 / 2158 | 94.8% |
 
-源文案 2130 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2158 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2158,3 +2158,31 @@
 | 去个性化配置头像 ↗ | Configure avatars in Personalization ↗ | パーソナライズでアバターを設定 ↗ | Configurar avatares en Personalización ↗ | Configurer les avatars dans Personnalisation ↗ | Avatare unter Personalisierung konfigurieren ↗ | Настроить аватары в «Персонализация» ↗ | Configurar avatares em Personalização ↗ |
 | 会话自定义头像已统一迁至「个性化 · 会话头像规则」，此处保留只读原生图标。 | Custom session avatars are now unified under Personalization · Session Avatar Rules; native icons here are read-only. | カスタムセッションアバターは「パーソナライズ · セッションアバタールール」に統合されました。ここは読み取り専用のネイティブアイコンを表示します。 | Los avatares personalizados de sesión se han unificado en Personalización · Reglas de avatar de sesión; los iconos nativos aquí son de solo lectura. | Les avatars personnalisés de session sont désormais unifiés dans Personnalisation · Règles d'avatar de session ; les icônes natives ici sont en lecture seule. | Benutzerdefinierte Sitzungs-Avatare sind jetzt unter Personalisierung · Sitzungs-Avatar-Regeln gebündelt; die nativen Symbole hier sind schreibgeschützt. | Пользовательские аватары сессий перенесены в «Персонализация · Правила аватаров сессий»; здесь отображаются только встроенные значки. | Os avatares personalizados de sessão agora ficam unificados em Personalização · Regras de avatar da sessão; os ícones nativos aqui são somente leitura. |
 | 职责头像预览 | Role avatar preview | 役割アバターのプレビュー | Vista previa del avatar del rol | Aperçu de l'avatar du rôle | Vorschau des Rollen-Avatars | Предпросмотр аватара роли | Prévia do avatar da função |
+| 记忆展示方式 | Memory view | メモリの表示方法 | Vista de memorias | Affichage des mémoires | Erinnerungsansicht | Вид записей памяти | Visualização das memórias |
+| 图谱 | Graph | グラフ | Grafo | Graphe | Graph | Граф | Grafo |
+| 列表 | List | リスト | Lista | Liste | Liste | Список | Lista |
+| 关联 | Related | 関連 | Relación | Lien | Verwandt | Связь | Relação |
+| 冲突 | Conflict | 矛盾 | Conflicto | Conflit | Konflikt | Конфликт | Conflito |
+| 替代 | Replaces | 置き換える | Reemplaza a | Remplace | Ersetzt | Заменяет | Substitui |
+| 同标签 | Shared tag | 共通タグ | Etiqueta común | Tag commun | Gemeinsames Tag | Общий тег | Tag em comum |
+| 图谱暂不可用，切换到列表 | Graph unavailable. Switch to list | グラフを表示できません。リストに切り替える | Grafo no disponible. Ver lista | Graphe indisponible. Afficher la liste | Graph nicht verfügbar. Zur Liste wechseln | Граф недоступен. Перейти к списку | Grafo indisponível. Ver lista |
+| 记忆图谱 | Memory graph | メモリグラフ | Grafo de memorias | Graphe des mémoires | Erinnerungsgraph | Граф памяти | Grafo de memórias |
+| {n} 条记忆 | Memories ({n}) | メモリ {n} 件 | Memorias ({n}) | Mémoires ({n}) | Einträge ({n}) | Записи ({n}) | Memórias ({n}) |
+| {n} 条连线 | Links ({n}) | リンク {n} 本 | Enlaces ({n}) | Liens ({n}) | Verbindungen ({n}) | Связи ({n}) | Conexões ({n}) |
+| 缩小 | Zoom out | 縮小 | Alejar | Zoom arrière | Verkleinern | Уменьшить | Diminuir zoom |
+| 放大 | Zoom in | 拡大 | Acercar | Zoom avant | Vergrößern | Увеличить | Aumentar zoom |
+| 重置视角 | Reset view | 視点をリセット | Restablecer vista | Réinitialiser la vue | Ansicht zurücksetzen | Сбросить вид | Redefinir visualização |
+| 退出大图 | Exit expanded view | 拡大表示を終了 | Salir de la vista ampliada | Quitter la vue agrandie | Vergrößerte Ansicht schließen | Свернуть граф | Sair da visualização ampliada |
+| 放大查看 | Expand graph | グラフを大きく表示 | Ampliar grafo | Agrandir le graphe | Graphansicht erweitern | Развернуть граф | Expandir grafo |
+| 记忆图谱，方向键切换节点，回车查看详情，按 0 重置 | Memory graph. Use the arrow keys to move between nodes, Enter to view details and 0 to reset the view. | メモリグラフ。矢印キーでノードを移動し、Enter キーで詳細を表示します。0 キーで視点をリセットします。 | Grafo de memorias. Usa las flechas para cambiar de nodo, Intro para ver los detalles y 0 para restablecer la vista. | Graphe des mémoires. Utilisez les flèches pour changer de nœud, Entrée pour voir les détails et 0 pour réinitialiser la vue. | Erinnerungsgraph. Mit den Pfeiltasten zwischen Knoten wechseln, mit der Eingabetaste Details anzeigen und mit 0 die Ansicht zurücksetzen. | Граф памяти. Перемещайтесь между узлами стрелками, нажмите Enter для просмотра сведений или 0 для сброса вида. | Grafo de memórias. Use as setas para mudar de nó, Enter para ver os detalhes e 0 para redefinir a visualização. |
+| 同一作用域的共同标签，仅用于图谱预览 | Shared tags within the same scope. These links only appear in the graph. | 同じスコープ内の共通タグによるリンクです。グラフにのみ表示されます。 | Etiquetas comunes del mismo ámbito. Estos enlaces solo aparecen en el grafo. | Tags communs au sein d’un même périmètre. Ces liens apparaissent uniquement dans le graphe. | Gemeinsame Tags im selben Bereich. Diese Verbindungen erscheinen nur im Graphen. | Общие теги в одной области. Эти связи видны только на графе. | Tags em comum no mesmo escopo. Essas conexões só aparecem no grafo. |
+| 拖动旋转 · 滚轮缩放 · 点击查看 | Drag to rotate · Scroll to zoom · Click for details | ドラッグで回転 · ホイールで拡大縮小 · クリックで詳細 | Arrastra para girar · Rueda para el zoom · Clic para ver detalles | Glisser pour pivoter · Molette pour zoomer · Clic pour les détails | Ziehen zum Drehen · Scrollen zum Zoomen · Klick für Details | Перетаскивание вращает граф · Колесо меняет масштаб · Щелчок открывает сведения | Arraste para girar · Role para ajustar o zoom · Clique para ver detalhes |
+| 仅显示部分记忆，可缩小搜索范围 | Only some memories are shown. Try narrowing your search. | 一部のメモリのみ表示しています。検索範囲を絞り込んでください。 | Solo se muestran algunas memorias. Acota la búsqueda. | Seules certaines mémoires sont affichées. Affinez la recherche. | Nur ein Teil der Erinnerungen wird angezeigt. Grenzen Sie die Suche ein. | Показана только часть записей. Сузьте область поиска. | Apenas algumas memórias são exibidas. Refine a busca. |
+| 主机版本较旧，关联可能不完整 | This host runs an older version. Some links may be missing. | ホストが旧バージョンのため、一部のリンクが表示されない場合があります。 | El host usa una versión anterior. Es posible que falten enlaces. | L’hôte utilise une ancienne version. Certains liens peuvent manquer. | Dieser Host nutzt eine ältere Version. Einige Verbindungen fehlen möglicherweise. | На хосте установлена старая версия. Некоторые связи могут отсутствовать. | O host usa uma versão anterior. Algumas conexões podem não aparecer. |
+| 当前范围内没有连线 | No links in this scope | このスコープにはリンクがありません | No hay enlaces en este ámbito | Aucun lien dans ce périmètre | Keine Verbindungen in diesem Bereich | В этой области нет связей | Nenhuma conexão neste escopo |
+| 记忆详情 | Memory details | メモリの詳細 | Detalles de la memoria | Détails de la mémoire | Details zur Erinnerung | Сведения о записи | Detalhes da memória |
+| 关闭详情 | Close details | 詳細を閉じる | Cerrar detalles | Fermer les détails | Details schließen | Закрыть сведения | Fechar detalhes |
+| 关联记忆 ({n}) | Linked memories ({n}) | 関連メモリ ({n}) | Memorias vinculadas ({n}) | Mémoires liées ({n}) | Verknüpfte Erinnerungen ({n}) | Связанные записи ({n}) | Memórias vinculadas ({n}) |
+| 被替代 | Replaced by | 置き換えられた | Reemplazada por | Remplacée par | Ersetzt durch | Заменена на | Substituída por |
+| 在图谱中查看 | View in graph | グラフで表示 | Ver en el grafo | Voir dans le graphe | Im Graphen anzeigen | Показать на графе | Ver no grafo |
+| 加载更多 | Load more | さらに読み込む | Cargar más | Charger la suite | Mehr laden | Загрузить ещё | Carregar mais |

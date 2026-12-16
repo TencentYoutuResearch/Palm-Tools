@@ -10,7 +10,9 @@
 //! 7. Obsidian-compat 布局:Obsidian 在 root/vault/ 打开,看不到 SQLite / budget
 //! 8. reconcile 跳过任何无 frontmatter `id` 的 .md 文件(用户随手放的笔记不污染索引)
 
+mod browse;
 mod persistence;
+pub use browse::{FactEdge, FactPage, OwnerFact};
 pub(crate) use persistence::exclusive_lock;
 
 use anyhow::{Context, Result};
@@ -291,7 +293,9 @@ impl MemoryStore {
                 subsystem   TEXT,
                 applies_to  TEXT NOT NULL DEFAULT '[]',
                 links       TEXT NOT NULL DEFAULT '[]',
-                title       TEXT
+                title       TEXT,
+                evidence    TEXT NOT NULL DEFAULT '[]',
+                contributors TEXT NOT NULL DEFAULT '[]'
             );
             CREATE INDEX IF NOT EXISTS idx_facts_scope ON facts(scope, deprecated);
             CREATE INDEX IF NOT EXISTS idx_facts_created ON facts(created_ts DESC);
@@ -371,6 +375,15 @@ impl MemoryStore {
         }
         if !cols.iter().any(|c| c == "title") {
             conn.execute("ALTER TABLE facts ADD COLUMN title TEXT", [])?;
+        }
+        // Reconciliation below backfills owner-only details from approved notes.
+        for column in ["evidence", "contributors"] {
+            if !cols.iter().any(|c| c == column) {
+                conn.execute(
+                    &format!("ALTER TABLE facts ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"),
+                    [],
+                )?;
+            }
         }
 
         // 现在 kind/subsystem 列一定存在,可以建索引了
@@ -984,16 +997,20 @@ impl MemoryStore {
     /// Public searches count once. Do not persist prompts, paths or error text.
     pub fn search_with_opts(&self, opts: &SearchOpts<'_>) -> Result<Vec<SearchHit>> {
         let hits = self.search_unlogged(opts)?;
-        let mut event = MetricsEvent::new(EventKind::Search).top_k(hits.len());
-        if let Some(scope) = opts.scope {
-            event = event.scope(scope);
-        }
-        self.metrics.append(&event);
+        self.record_search(opts.scope, hits.len());
         Ok(hits)
     }
 
+    fn record_search(&self, scope: Option<&str>, count: usize) {
+        let mut event = MetricsEvent::new(EventKind::Search).top_k(count);
+        if let Some(scope) = scope {
+            event = event.scope(scope);
+        }
+        self.metrics.append(&event);
+    }
+
     pub fn list_recent(&self, scope: Option<&str>, since_hours: u64) -> Result<Vec<SearchHit>> {
-        self.recent(scope, since_hours, false)
+        self.recent(scope, since_hours, false, 100)
     }
 
     pub(crate) fn list_active_recent(
@@ -1001,7 +1018,7 @@ impl MemoryStore {
         scope: Option<&str>,
         since_hours: u64,
     ) -> Result<Vec<SearchHit>> {
-        self.recent(scope, since_hours, true)
+        self.recent(scope, since_hours, true, 100)
     }
 
     fn recent(
@@ -1009,6 +1026,7 @@ impl MemoryStore {
         scope: Option<&str>,
         since_hours: u64,
         active_only: bool,
+        limit: usize,
     ) -> Result<Vec<SearchHit>> {
         let cutoff = now_secs().saturating_sub(since_hours.saturating_mul(3600));
         let mut sql = String::from(
@@ -1024,7 +1042,8 @@ impl MemoryStore {
         if active_only {
             sql.push_str(retrieval::ACTIVE_TTL);
         }
-        sql.push_str(" ORDER BY f.created_ts DESC, f.id DESC LIMIT 100");
+        sql.push_str(" ORDER BY f.created_ts DESC, f.id DESC LIMIT ?");
+        args.push((limit as i64).into());
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(args), |row| {
@@ -1068,6 +1087,16 @@ impl MemoryStore {
             .conn
             .query_row("SELECT COUNT(*) FROM facts", [], |row| row.get(0))?;
         Ok(n)
+    }
+
+    /// (Owner-visible, total) in one covering-index scan. Expired facts
+    /// remain visible to the owner for renewal, just as in browse_facts.
+    pub fn fact_counts(&self) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FILTER (WHERE deprecated = 0), COUNT(*) FROM facts",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
     }
 
     pub fn count_pending(&self) -> Result<usize> {

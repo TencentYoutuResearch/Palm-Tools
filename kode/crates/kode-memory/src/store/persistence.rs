@@ -230,8 +230,8 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
     // (reconcile / review 改 title 等)会把召回计数清零。UPSERT 只改
     // 文件里真正存在的字段,索引里的召回反馈列保持原值。
     let changed = tx.prepare_cached(
-            "INSERT INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title, last_verified_ts, source_file)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            "INSERT INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title, last_verified_ts, source_file, evidence, contributors)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
              ON CONFLICT(id) DO UPDATE SET
                author = excluded.author, session = excluded.session, scope = excluded.scope,
                created = excluded.created, created_ts = excluded.created_ts,
@@ -241,7 +241,8 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                kind = excluded.kind, subsystem = excluded.subsystem,
                applies_to = excluded.applies_to, links = excluded.links,
                title = excluded.title, last_verified_ts = excluded.last_verified_ts,
-               source_file = excluded.source_file
+               source_file = excluded.source_file,
+               evidence = excluded.evidence, contributors = excluded.contributors
               WHERE facts.author IS NOT excluded.author
                  OR facts.session IS NOT excluded.session
                  OR facts.scope IS NOT excluded.scope
@@ -258,7 +259,9 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                  OR facts.links IS NOT excluded.links
                  OR facts.title IS NOT excluded.title
                  OR facts.last_verified_ts IS NOT excluded.last_verified_ts
-                 OR facts.source_file IS NOT excluded.source_file")?
+                 OR facts.source_file IS NOT excluded.source_file
+                 OR facts.evidence IS NOT excluded.evidence
+                 OR facts.contributors IS NOT excluded.contributors")?
         .execute(params![
                 fact.meta.id,
                 fact.meta.author,
@@ -279,6 +282,8 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                 fact.meta.title,
                 fact.meta.last_verified_at.as_deref().and_then(parse_rfc3339_secs).map(|v| v as i64),
                 path.file_name().and_then(|name|name.to_str()),
+                serde_json::to_string(&fact.meta.evidence)?,
+                serde_json::to_string(&fact.meta.contributors)?,
         ])?;
     if rebuild || changed > 0 {
         if !rebuild {

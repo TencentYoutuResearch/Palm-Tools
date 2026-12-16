@@ -1,4 +1,6 @@
 //! Real HTTP/WS tests use isolated stores and loopback listeners, never user configuration.
+mod memory_graph;
+
 use super::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;

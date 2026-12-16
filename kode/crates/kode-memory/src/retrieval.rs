@@ -132,6 +132,19 @@ impl MemoryStore {
     }
 
     fn retrieve(&self, opts: &SearchOpts<'_>, active_only: bool) -> Result<Vec<SearchHit>> {
+        let mut hits = self.ranked_hits(opts, active_only)?;
+        for hit in &mut hits {
+            hit.relations = self.relations(&hit.id, 2)?;
+        }
+        Ok(hits)
+    }
+
+    // The owner browser loads the complete visible graph in one separate query.
+    pub(super) fn ranked_hits(
+        &self,
+        opts: &SearchOpts<'_>,
+        active_only: bool,
+    ) -> Result<Vec<SearchHit>> {
         if opts.top_k == 0 {
             return Ok(Vec::new());
         }
@@ -182,9 +195,6 @@ impl MemoryStore {
         let mut seen = HashSet::new();
         hits.retain(|hit| seen.insert(hit.id.clone()));
         hits.truncate(opts.top_k);
-        for hit in &mut hits {
-            hit.relations = self.relations(&hit.id, 2)?;
-        }
         Ok(hits)
     }
 

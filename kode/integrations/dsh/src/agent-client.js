@@ -34,6 +34,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bots-page.js
   // @include wecom-settings.js
   // @include tapd-settings.js
+  // @include memory-graph-model.js
+  // @include memory-sphere.js
+  // @include memory-graph.js
   // @include memory-page.js
   // @include desktop-panels.js
   // @include delegation-settings.js
@@ -300,6 +303,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     })
     ctx.effect(() => { const timer = setInterval(() => { if (nameListeners.size && !document.hidden) void refreshNames() }, 10000); return () => clearInterval(timer) }, 'kode.session-names')
     // @include styles.js
+    // @include memory-graph-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))
     ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, SidebarBrandMark))

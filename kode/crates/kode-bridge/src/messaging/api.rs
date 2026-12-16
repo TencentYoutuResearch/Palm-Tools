@@ -1455,6 +1455,7 @@ struct MemoryFactsQuery {
     q: Option<String>,
     scope: Option<String>,
     limit: Option<usize>,
+    graph: Option<String>,
 }
 async fn memory_facts_list(
     State(hub): State<Arc<Hub>>,
@@ -1462,12 +1463,17 @@ async fn memory_facts_list(
     Query(query): Query<MemoryFactsQuery>,
 ) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
+    let max_limit = if query.graph.as_deref() == Some("1") {
+        1000
+    } else {
+        100
+    };
     Ok(Json(
         super::integrations::memory_facts(
             &hub,
             query.q.as_deref(),
             query.scope.as_deref(),
-            query.limit.unwrap_or(50),
+            query.limit.unwrap_or(50).clamp(1, max_limit),
         )
         .await?,
     ))

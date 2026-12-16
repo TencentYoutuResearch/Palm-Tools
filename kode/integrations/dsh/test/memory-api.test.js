@@ -37,6 +37,7 @@ test('memory api is owner-only and validates ids and actions before contacting b
 
   api.setOwner(false)
   assert.equal((await api.request()).status, 403)
+  assert.equal((await api.request({ query: '?view=facts&graph=1&limit=1000' })).status, 403)
   assert.equal((await api.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })).status, 403)
   assert.equal(calls.length, 0)
 
@@ -47,6 +48,32 @@ test('memory api is owner-only and validates ids and actions before contacting b
   assert.equal((await api.request({ method: 'POST', body: { action: 'deprecate', id: 'bad/id', reason: 'x' } })).status, 400)
   assert.equal((await api.request({ method: 'POST', body: { action: 'unknown' } })).status, 400)
   assert.equal(calls.length, 0)
+})
+
+test('owner graph opt-in passes filters and keeps the backend edge set in both views', async () => {
+  const calls = []
+  const page = {
+    facts: [{ id: 'a' }, { id: 'b' }],
+    edges: [{ source: 'a', target: 'b', kind: 'related' }],
+    scopes: ['shared'], scope_subjects: { shared: { type: 'project' } },
+    total: 3, truncated: true,
+  }
+  const api = fixture(async path => { calls.push(path); return page })
+  const graph = await api.request({ query: '?view=facts&graph=1&limit=1000&q=%20UART%20&scope=shared' })
+  assert.equal(graph.status, 200)
+  assert.deepEqual(graph.body, page)
+  assert.equal(calls[0], '/api/v1/messaging/memory/facts?q=UART&scope=shared&limit=1000&graph=1')
+  const list = await api.request({ query: '?view=facts&graph=0&limit=100' })
+  assert.deepEqual(list.body, page)
+  assert.equal(calls[1], '/api/v1/messaging/memory/facts?limit=100')
+})
+
+test('a host without graph support still returns its facts without inventing edges', async () => {
+  const legacy = { facts: [{ id: 'a' }], scopes: ['shared'], total: 1 }
+  const api = fixture(async () => legacy)
+  const graph = await api.request({ query: '?view=facts&graph=1&limit=1000' })
+  assert.equal(graph.status, 200)
+  assert.deepEqual(graph.body, legacy)
 })
 
 test('memory api proxies pending, facts, review, and deprecate requests to backend', async () => {

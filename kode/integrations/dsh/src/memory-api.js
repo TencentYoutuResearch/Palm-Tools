@@ -28,6 +28,8 @@ export function registerMemoryApi(ctx, backend) {
           if (q && q.trim()) qs.set('q', q.trim())
           if (scope && scope.trim()) qs.set('scope', scope.trim())
           if (limit && /^\d+$/.test(limit)) qs.set('limit', limit)
+          // Older hosts ignore this opt-in and return their normal list without edges.
+          if (url.searchParams.get('graph') === '1') qs.set('graph', '1')
           const suffix = qs.toString() ? `?${qs.toString()}` : ''
           return send(200, await backend.call(`/api/v1/messaging/memory/facts${suffix}`))
         }

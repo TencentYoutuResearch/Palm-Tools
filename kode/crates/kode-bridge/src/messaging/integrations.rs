@@ -354,13 +354,13 @@ async fn route_memory(
 pub async fn memory_pending(hub: &Hub) -> Result<Value> {
     let mem = memory_vault(hub)?;
     let routing = route_memory(hub, &mem).await?;
-    let (mut pending, facts_count) = {
+    let (mut pending, (active_facts, facts_count)) = {
         let store = mem.store.lock().await;
         let rows = store.list_pending()?.into_iter().map(|pending| {
             let old_body = pending.meta.supersedes.as_deref().and_then(|id| store.read(id).ok()).map(|f| f.body);
             (pending, old_body)
         }).collect::<Vec<_>>();
-        (rows, store.count()?)
+        (rows, store.fact_counts()?)
     };
     pending.sort_by(|a, b| b.0.meta.created.cmp(&a.0.meta.created));
     let max_energy = kode_memory::budget::MAX_ENERGY;
@@ -410,6 +410,7 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
         "stats": {
             "pending": items.len(),
             "facts": facts_count,
+            "active_facts": active_facts,
             "root": mem.root.display().to_string(),
         },
         "max_energy": max_energy,
@@ -480,59 +481,29 @@ pub async fn memory_facts(
 ) -> Result<Value> {
     let mem = memory_vault(hub)?;
     let routing = route_memory(hub, &mem).await?;
-    let store = mem.store.lock().await;
-    let limit = limit.clamp(1, 100);
-    let q = query.map(str::trim).filter(|s| !s.is_empty());
     let scope = scope
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|scope| routing.scope(scope));
-    let scope = scope.as_deref();
-    let hits = if let Some(q) = q {
-        store.search_with_opts(&kode_memory::store::SearchOpts {
-            query: q,
-            top_k: limit,
-            scope,
-            kinds: vec![],
-            subsystem: None,
-            include_deprecated: false,
-            current_path: None,
-        })?
-    } else {
-        // Owner browsing is limited by result count, not the age of a fact.
-        let mut rows = store.list_recent(scope, u64::MAX)?;
-        rows.truncate(limit);
-        rows
-    };
-    let facts = hits
-        .into_iter()
-        .map(|hit| {
-            let mut row = serde_json::to_value(&hit)?;
-            row["health"] = serde_json::to_value(store.fact_health(&hit.id)?)?;
-            if let Ok(fact) = store.read(&hit.id) {
-                row["body"] = json!(fact.body);
-                row["evidence"] = json!(fact.meta.evidence);
-                row["applies_to"] = json!(fact.meta.applies_to);
-                row["contributors"] = json!(fact.meta.contributors);
-                row["ttl_days"] = json!(fact.meta.ttl_days);
-            }
-            row["subject"] = routing.presentation(&hit.author);
-            row["scope_subject"] = routing.presentation(&hit.scope);
-            Ok(row)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let scopes = store.distinct_scopes()?;
-    let scope_subjects: std::collections::BTreeMap<_, _> = scopes
+    let page = mem
+        .store
+        .lock()
+        .await
+        .browse_facts(query, scope.as_deref(), limit)?;
+    // Release the store before serializing a potentially large owner graph.
+    let mut result = serde_json::to_value(&page)?;
+    let rows = result["facts"].as_array_mut().context("invalid memory fact page")?;
+    for (row, fact) in rows.iter_mut().zip(&page.facts) {
+        row["subject"] = routing.presentation(&fact.hit.author);
+        row["scope_subject"] = routing.presentation(&fact.hit.scope);
+    }
+    let scope_subjects: std::collections::BTreeMap<_, _> = page
+        .scopes
         .iter()
         .map(|scope| (scope, routing.presentation(scope)))
         .collect();
-    let total = store.count()?;
-    Ok(json!({
-        "facts": facts,
-        "scope_subjects": scope_subjects,
-        "scopes": scopes,
-        "total": total,
-    }))
+    result["scope_subjects"] = serde_json::to_value(scope_subjects)?;
+    Ok(result)
 }
 
 pub async fn memory_verify(hub: &Hub, id: &str) -> Result<Value> {
