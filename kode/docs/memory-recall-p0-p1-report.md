@@ -58,8 +58,15 @@
 | cmd+w 不要直接把应用退出…跟 VSCode 一样 | `01KVD9SD…` 0.362 / `01KWM55Z…` 0.331 / `01M88XTE…` 0.281 |
 | 加个入口配置，让别人也能处理 | `01KWKEMC…` 0.429 / `01KVX8S0…` 0.320 / `01M4FAYD…` 0.282 |
 
-离线基准补充：`tests/baseline/real_world_queries.jsonl`（20 条长自然语言/中英混用/同义词问题）
-在新版检索上 **Top-1 20/20、Top-5 20/20、零命中 0**；原 119+20 条基准仍为 Top-1 86.6% / Top-5 97.5%。
+修复后用 `baseline_recall` 重放 190 条事实、119 条正样本和 20 条负样本。正样本零命中 0 条，负样本「部署 Kubernetes ingress 需要哪些配置」已正确返回空结果。
+
+| 指标 | `0ca6472e` | 修复后 |
+|---|---:|---:|
+| Top-1 | 104/119（87.4%） | 113/119（95.0%） |
+| Top-5 | 117/119（98.3%） | 119/119（100.0%） |
+| 负样本正确返回空结果 | 19/20（95.0%） | 20/20（100.0%） |
+
+`tests/baseline/real_world_queries.jsonl` 的 20 条长句、中英混用和同义词问题实测 **Top-1 20/20、Top-5 20/20、零命中 0**。
 
 ## 4. 启动快照与静默自动推送（TUI + DSH）
 
@@ -123,7 +130,7 @@ kode-memory backfill-metadata --dry-run
 
 ## 7. 验收与已知环境问题
 
-- `cargo test -p kode-memory`：229 单测 + 8 context_policy + 8 e2e + 4 proposal_paths + 5 recall_regressions + 2 baseline（1 ignored）+ 2 concurrent，全绿。
+- `cargo test -p kode-memory`：233 单测 + 8 context_policy + 8 e2e + 4 proposal_paths + 5 recall_regressions + 2 baseline（1 ignored）+ 2 concurrent，全绿。
 - `cargo test -p kode-engine memory -- --test-threads=1`：25 passed（含新增 config/prompt/hook 一致性用例）。
 - `cargo test -p kode-bridge -- --test-threads=1`（`env -u KODE_GUI_RUNTIME`）：634 passed / 1 个并发锁竞争用例，单独复跑通过；未加 `env -u` 时 6 个用例因 Kode GUI 会话继承 `KODE_GUI_RUNTIME=1` 触发已知的 runtime lease 冲突（仓库测试注释已记录此环境泄漏）。
 - DSH `node --test` memory 套件：28 项（26 pass / 2 skip）；全量 1421 项中 3 项失败：2 项因测试机缺可选依赖 `@deepseek-ai/dsh-session-persistence-jsonl`，1 项为未改动 CSS 断言（`:has([data-device-scope="remote"])…footArea`），与本次改动无关。
