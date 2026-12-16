@@ -30,6 +30,10 @@ async function fixture(t, initial = null) {
       return { value: structuredClone(value), revision }
     },
   }
+  return { backend, request: await startApi(t, backend), value: () => value }
+}
+
+async function startApi(t, backend) {
   let route
   const appearance = new SessionAppearance(backend, {})
   const dispose = () => {}
@@ -61,8 +65,23 @@ async function fixture(t, initial = null) {
     assert.equal(response.headers.get('cache-control'), 'no-store')
     return { status: response.status, body: await response.json() }
   }
-  return { backend, request, value: () => value }
+  return request
 }
+
+test('avatar background round-trips through session-index across different Host ports', async t => {
+  const options = {
+    tokenIsland: false, tokenPeriod: 'month', tokenMetric: 'cost', quotaMode: 'custom',
+    autoIncludeNew: false, excluded: ['codex'], included: ['cursor'],
+  }
+  const { backend, request, value } = await fixture(t, { presentation: { interface: options } })
+  const otherPort = await startApi(t, backend)
+  for (const avatarBackground of ['motion', 'still', 'off']) {
+    const expected = { ...options, avatarBackground }
+    assert.deepEqual(await request('PUT', JSON.stringify({ avatarBackground })), { status: 200, body: expected })
+    assert.deepEqual(value().presentation.interface, expected)
+    assert.deepEqual(await otherPort(), { status: 200, body: expected })
+  }
+})
 
 test('monitor options round-trip independently of legacy fields and preserve concurrent edits', async t => {
   const options = { tokenMetric: 'tokens_cost', quotaMode: 'custom', autoIncludeNew: false, excluded: ['codex'], included: ['cursor'] }
@@ -155,6 +174,7 @@ test('PUT and POST merge partial preferences alongside existing session data', a
 test('writes validate JSON fields and bound both fixed-length and streamed bodies', async t => {
   const { backend, request } = await fixture(t)
   for (const body of ['', '{', 'null', '[]', '{"tokenIsland":null}', '{"tokenIsland":"false"}',
+    '{"avatarBackground":"auto"}', '{"avatarBackground":null}', '{"avatarBackground":true,"tokenIsland":false}',
     '{"tokenPeriod":null}', '{"tokenPeriod":"week"}', '{"other":true}']) {
     assert.equal((await request('PUT', body)).status, 400, body)
   }

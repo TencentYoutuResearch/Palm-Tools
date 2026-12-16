@@ -26,6 +26,7 @@ const interfaceFields = {
   autoIncludeNew: value => typeof value === 'boolean',
   excluded: preferenceIds,
   included: preferenceIds,
+  avatarBackground: value => value === 'off' || value === 'still' || value === 'motion',
 }
 const MAX_INTERFACE_PREFERENCES_BYTES = 4096
 const icons = { brand: 'kode-logo.png', 'brand-ink': 'kode-wordmark-ink.png', 'brand-red': 'kode-wordmark-red.png', dsh: 'kode.png', kode: 'kode.png', codex: 'codex.png', claude: 'claudecode.png', codebuddy: 'codebuddy.png', cursor: 'cursor.png', antigravity: 'antigravity.png' }
