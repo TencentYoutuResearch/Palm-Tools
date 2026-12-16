@@ -41,6 +41,7 @@ pub fn run(event: Option<&str>) -> Result<()> {
     if inferred == "sessionStart" {
         let cwd = if crate::runtime_context::is_active(Some("cursor"))
             && memory_prompt_enabled(std::env::var("KODE_MEMORY_PROMPT_ENABLED").ok().as_deref())
+            && std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("0")
         {
             resolve_cursor_project_dir(
                 std::env::var("CURSOR_PROJECT_DIR").ok().as_deref(),

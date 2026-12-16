@@ -62,7 +62,7 @@ pub const STOP_HOOK_PROMPT: &str = r#"你是 kode-memory 的沉淀守门员。ko
 - 用户表达了稳定的偏好（不是一次性的「这次先 X」）
 
 ## 绝对不要拦（命中任一就放行）
-- transcript 中存在真实的 `mcp__memory__memory_propose` MCP 工具调用，或共享后端的 `mcp__kode-shared-services__memory_propose` MCP 工具调用 → 已经记了，放行。只有该工具调用才算写入 kode-memory；写入 CodeBuddy file-based memory、CODEBUDDY.md/AGENTS.md/项目文档、通过 Write/Edit 修改文件，或仅在文字中声称/提到 memory_propose，均不算已沉淀
+- transcript 中存在真实的 `mcp__memory__memory_propose` MCP 工具调用，共享后端的 `mcp__kode-shared-services__memory_propose` MCP 工具调用，或 `kode` 聚合 MCP 的 `mcp__kode__memory_propose` 调用（以及任何 `mcp__kode__*` 聚合工具名对应的 memory_propose）→ 已经记了，放行。只有该工具调用才算写入 kode-memory；写入 CodeBuddy file-based memory、CODEBUDDY.md/AGENTS.md/项目文档、通过 Write/Edit 修改文件，或仅在文字中声称/提到 memory_propose，均不算已沉淀
 - 纯一次性指令、闲聊、简单问答、只读探查、跑测试看结果
 - 结论能从代码或 git log 直接看出来（不算"非显而易见"）
 - 本轮没有任何决策/坑/偏好沉淀价值
@@ -1004,6 +1004,333 @@ fn shell_quote(s: &str) -> String {
 // tests
 // ============================================================================
 
+// ============================================================================
+// Runtime configuration self-healing (shared by GUI engine and headless bridge)
+// ============================================================================
+
+/// Dynamic pass-through variables a memory MCP config must declare. Fixed
+/// values here would activate memory for externally launched CLI sessions.
+pub const ISOLATED_MCP_ENV: &[&str] = &[
+    "KODE_HOST",
+    "KODE_SESSION_ID",
+    "KODE_BACKEND_KEY",
+    "KODE_MEMORY_CWD",
+    "KODE_MEMORY_SESSION",
+    "KODE_MEMORY_ENABLED",
+    "KODE_GUI_PROCESS_ID",
+];
+
+pub const MCP_SIDECAR_BINARY: &str = "kode-memory-mcp";
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RuntimeHealItem {
+    pub backend: String,
+    pub path: String,
+    pub issue: String,
+    pub action: String,
+}
+
+/// Upgrade residue (`/Applications/.kode-update.*/previous.app/...`), a removed
+/// bundle or a stale `~/.local/bin` install. Normal current paths return false,
+/// so Codex `trusted_hash` stays stable across restarts.
+pub fn is_stale_binary_path(path: &Path, expected: Option<&Path>) -> bool {
+    let text = path.to_string_lossy();
+    let upgrade_residue = path
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .any(|part| part.starts_with(".kode-update.") || part == "previous.app")
+        || text.contains("/.kode-update.");
+    if upgrade_residue {
+        return true;
+    }
+    if expected.is_some_and(|expected| path == expected) {
+        return false;
+    }
+    // A different but working hook command is kept byte-identical on purpose
+    // (Codex hashes hook entries). Only a dead/obsolete binary is refreshed.
+    !path.is_file() || !is_executable(path) || !supports_subcommand(path, "codex-hook")
+}
+
+/// MCP configs must follow the currently running bundle; a working old
+/// `~/.local/bin/kode-memory-mcp` is still stale and must be refreshed.
+pub fn is_outdated_mcp_binary(path: &Path, expected: &Path) -> bool {
+    path != expected
+        || is_stale_binary_path(path, Some(expected))
+        || !path.is_file()
+}
+
+fn hook_command_binary(command: &str) -> Option<PathBuf> {
+    let trimmed = command.trim();
+    let rest = trimmed
+        .find("codebuddy-hook")
+        .or_else(|| trimmed.find("codex-hook"))
+        .or_else(|| trimmed.find("cursor-hook"))
+        .map(|index| trimmed[..index].trim())?;
+    let rest = rest.strip_prefix('&').map(str::trim).unwrap_or(rest);
+    let raw = rest
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .map(|inner| inner.replace(r#"'\''"#, "'").replace("''", "'"))
+        .or_else(|| rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')).map(str::to_owned))
+        .unwrap_or_else(|| rest.to_owned());
+    let path = PathBuf::from(&raw);
+    (path.file_name().and_then(|name| name.to_str()) == Some(HOOK_BINARY_NAME)
+        || raw.contains("kode-memory"))
+    .then_some(path)
+}
+
+fn refreshed_hook_command(command: &str, expected: &Path) -> Option<String> {
+    let binary = hook_command_binary(command)?;
+    if !is_stale_binary_path(&binary, Some(expected)) {
+        return None;
+    }
+    let quoted = codex_hook_quote(expected);
+    let suffix = command.trim().find("codebuddy-hook").map(|_| "codebuddy-hook")
+        .or_else(|| command.trim().find("codex-hook").map(|_| "codex-hook"))
+        .or_else(|| command.trim().find("cursor-hook").map(|_| "cursor-hook"))?;
+    let rest = &command.trim()[..command.trim().find(suffix).unwrap_or(command.len())];
+    let prefix = if rest.trim_start().starts_with('&') && !quoted.starts_with('&') { "& " } else { "" };
+    Some(format!("{prefix}{quoted} {suffix}"))
+}
+
+/// Replace stale kode-memory binary paths in installed hook commands, leaving
+/// valid commands byte-identical (Codex `trusted_hash` stability).
+pub fn refresh_stale_hook_commands(path: &Path, expected: &Path) -> Result<usize, String> {
+    let mut doc = read_hook_config(path)?;
+    let mut changed = 0;
+    fn walk(value: &mut serde_json::Value, expected: &Path, changed: &mut usize) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(command) = map.get("command").and_then(|v| v.as_str()) {
+                    if let Some(updated) = refreshed_hook_command(command, expected) {
+                        map.insert("command".into(), serde_json::Value::String(updated));
+                        *changed += 1;
+                    }
+                }
+                for child in map.values_mut() {
+                    walk(child, expected, changed);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for child in items {
+                    walk(child, expected, changed);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(&mut doc, expected, &mut changed);
+    if changed > 0 {
+        write_json_atomic(path, &doc)?;
+    }
+    Ok(changed)
+}
+
+/// Well-known user-scope MCP config paths, derived from the home directory.
+/// No machine-specific absolute path is baked in.
+fn mcp_config_paths() -> Vec<(String, PathBuf)> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let claude_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.clone());
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    vec![
+        ("claude".into(), claude_dir.join(".claude.json")),
+        ("codebuddy".into(), home.join(".codebuddy/mcp.json")),
+        ("codebuddy".into(), home.join(".codebuddy.json")),
+        ("cursor".into(), home.join(".cursor/mcp.json")),
+        ("antigravity".into(), home.join(".gemini/config/mcp_config.json")),
+        ("tclaude".into(), home.join(".tclaude/.claude.json")),
+        ("codex".into(), codex_home.join("config.toml")),
+        ("tcodex".into(), home.join(".tcodex/config.toml")),
+    ]
+}
+
+fn json_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
+    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return Vec::new() };
+    let Some(memory) = doc.get_mut("mcpServers").and_then(|v| v.get_mut("memory")) else {
+        return Vec::new();
+    };
+    let Some(command) = memory.get("command").and_then(|v| v.as_str()) else {
+        return Vec::new();
+    };
+    if Path::new(command).file_name().and_then(|name| name.to_str()) != Some(MCP_SIDECAR_BINARY) {
+        return Vec::new(); // user-owned foreign server: never touch
+    }
+    let mut issues = Vec::new();
+    let stale = is_outdated_mcp_binary(Path::new(command), expected);
+    if stale {
+        issues.push((
+            format!("stale MCP binary {command}"),
+            format!("refresh command to {}", expected.display()),
+        ));
+    }
+    let env = memory.get("env").and_then(|v| v.as_object());
+    // Only hosts that use `${env:NAME}` interpolation need the full isolated
+    // set. CLI hosts that inherit process env need no static declarations.
+    let interpolating = env.is_some_and(|map| {
+        map.values()
+            .any(|value| value.as_str().is_some_and(|text| text.contains("${env:")))
+    });
+    if !interpolating {
+        return issues;
+    }
+    for name in ISOLATED_MCP_ENV {
+        let isolated = env
+            .and_then(|map| map.get(*name))
+            .and_then(|v| v.as_str())
+            == Some(format!("${{env:{name}}}").as_str());
+        if !isolated {
+            issues.push((
+                format!("missing isolated env {name}"),
+                "add ${env:NAME} pass-through".into(),
+            ));
+        }
+    }
+    issues
+}
+
+fn toml_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Some(section) = text.lines().position(|line| line.trim() == "[mcp_servers.memory]") else {
+        return Vec::new();
+    };
+    let body: Vec<&str> = text.lines().skip(section + 1).take_while(|line| !line.trim().starts_with('[')).collect();
+    let command = body.iter().find_map(|line| {
+        line.trim().strip_prefix("command")?.trim().strip_prefix('=')?.trim().trim_matches(['\'', '"']).to_string().into()
+    });
+    let mut issues = Vec::new();
+    if let Some(command) = command {
+        let current = Path::new(command.trim());
+        if is_outdated_mcp_binary(current, expected) {
+            issues.push((
+                format!("stale MCP binary {command}"),
+                format!("refresh command to {}", expected.display()),
+            ));
+        }
+    }
+    let env_vars = body.iter().find(|line| line.trim().starts_with("env_vars")).map(|line| line.to_string()).unwrap_or_default();
+    if !env_vars.is_empty() && !env_vars.contains("env_vars") {
+        return issues;
+    }
+    if env_vars.is_empty() {
+        issues.push((
+            "missing env_vars array".into(),
+            "add dynamic KODE_* pass-through".into(),
+        ));
+        return issues;
+    }
+    for name in ISOLATED_MCP_ENV {
+        if !env_vars.contains(name) {
+            issues.push((
+                format!("missing isolated env_vars {name}"),
+                "add dynamic env_vars entry".into(),
+            ));
+        }
+    }
+    issues
+}
+
+/// Read-only drift checklist for MCP/Hook configs of every backend family.
+pub fn runtime_config_report() -> Vec<RuntimeHealItem> {
+    let hook_binary = resolve_named_binary(HOOK_BINARY_NAME);
+    let mcp_binary = resolve_named_binary(MCP_SIDECAR_BINARY);
+    let mut out = Vec::new();
+    let mut targets: Vec<(String, PathBuf)> = target_settings()
+        .into_iter()
+        .chain(codex_hook_targets())
+        .map(|(label, path)| (label.to_owned(), path))
+        .collect();
+    if let Some(path) = cursor_hooks_path() {
+        targets.push(("cursor".into(), path));
+    }
+    if let Some(expected) = &hook_binary {
+        for (backend, path) in targets {
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            let mut count = 0;
+            fn count_stale(value: &serde_json::Value, expected: &Path, count: &mut usize) {
+                match value {
+                    serde_json::Value::Object(map) => {
+                        if let Some(command) = map.get("command").and_then(|v| v.as_str()) {
+                            if refreshed_hook_command(command, expected).is_some() {
+                                *count += 1;
+                            }
+                        }
+                        for child in map.values() { count_stale(child, expected, count); }
+                    }
+                    serde_json::Value::Array(items) => {
+                        for child in items { count_stale(child, expected, count); }
+                    }
+                    _ => {}
+                }
+            }
+            count_stale(&doc, expected, &mut count);
+            if count > 0 {
+                out.push(RuntimeHealItem {
+                    backend: backend.clone(),
+                    path: path.display().to_string(),
+                    issue: format!("{count} stale hook command(s)"),
+                    action: format!("refresh to {}", expected.display()),
+                });
+            }
+        }
+    }
+    if let Some(expected) = &mcp_binary {
+        for (backend, path) in mcp_config_paths() {
+            let issues = if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                toml_mcp_env_issues(&path, expected)
+            } else {
+                json_mcp_env_issues(&path, expected)
+            };
+            for (issue, action) in issues {
+                out.push(RuntimeHealItem {
+                    backend: backend.clone(),
+                    path: path.display().to_string(),
+                    issue,
+                    action,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Apply the safe subset in place; MCP config refresh itself is owned by the
+/// GUI/headless setup paths so that backend-specific CLIs stay authoritative.
+pub fn heal_hook_commands() -> Vec<RuntimeHealItem> {
+    let Some(expected) = resolve_named_binary(HOOK_BINARY_NAME) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut targets: Vec<(String, PathBuf)> = target_settings()
+        .into_iter()
+        .chain(codex_hook_targets())
+        .map(|(label, path)| (label.to_owned(), path))
+        .collect();
+    if let Some(path) = cursor_hooks_path() {
+        targets.push(("cursor".into(), path));
+    }
+    for (backend, path) in targets {
+        if let Ok(count) = refresh_stale_hook_commands(&path, &expected) {
+            if count > 0 {
+                out.push(RuntimeHealItem {
+                    backend,
+                    path: path.display().to_string(),
+                    issue: format!("{count} stale hook command(s)"),
+                    action: "refreshed".into(),
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1922,6 +2249,22 @@ mod tests {
         std::fs::write(&path, "// stale").unwrap();
         super::install_opencode_plugin(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+    }
+
+    #[test]
+    fn stop_gatekeeper_accepts_kode_aggregate_memory_propose() {
+        assert!(STOP_HOOK_PROMPT.contains("mcp__kode__memory_propose"));
+        assert!(STOP_HOOK_PROMPT.contains("mcp__kode-shared-services__memory_propose"));
+        assert!(STOP_HOOK_PROMPT.contains("mcp__memory__memory_propose"));
+    }
+
+    #[test]
+    fn injection_targets_do_not_duplicate_tcodex() {
+        let paths: Vec<_> = codex_hook_targets().into_iter().map(|(_, path)| path).collect();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().any(|p| p.ends_with(".codex/hooks.json")));
+        assert!(paths.iter().any(|p| p.ends_with(".tcodex/hooks.json")));
+        assert_eq!(tcodex_hooks_path(), paths.last().cloned());
     }
 
     #[test]

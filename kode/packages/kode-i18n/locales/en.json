@@ -569,7 +569,7 @@
     "description": "Auto sync setting"
   },
   "memory.sync.autoSyncHint": {
-    "message": "Periodically pull and push every 5 minutes",
+    "message": "Pull and commit local changes every 5 minutes. Push when automatic push is enabled.",
     "description": "Auto sync hint"
   },
   "memory.sync.autoPush": {
@@ -577,8 +577,24 @@
     "description": "Auto push setting"
   },
   "memory.sync.autoPushHint": {
-    "message": "Push to remote after each memory approval",
+    "message": "Push after approval and retry pending commits during automatic sync.",
     "description": "Auto push hint"
+  },
+  "memory.sync.pending": {
+    "message": "Include pending proposals",
+    "description": "Explicitly opt into pending proposal sync"
+  },
+  "memory.sync.pendingHint": {
+    "message": "Off by default. Enabling this adds unreviewed drafts and their rationale to Git history. Turning it off keeps local drafts and does not erase past commits.",
+    "description": "Pending proposal sync visibility"
+  },
+  "memory.sync.pendingHistory": {
+    "message": "Push paused. Unpublished commits contain pending proposals. Review local Git history or opt into pending sync if you want to share those drafts.",
+    "description": "Privacy safeguard for unpublished proposals"
+  },
+  "memory.sync.lastFailure": {
+    "message": "The last Git {operation} failed. Check the remote and repository, then sync now to retry and see details.",
+    "description": "Last background sync failure"
   },
   "memory.sync.saving": {
     "message": "Saving...",
@@ -633,11 +649,11 @@
     "description": "Sync no changes result"
   },
   "memory.sync.summary": {
-    "message": "Pulled: {pulled}, Pushed: {pushed}, Reconciled: {reconciled}",
+    "message": "Local commit {committed} · Pulled {pulled} · Pushed {pushed} · Indexed changes {reconciled}",
     "description": "Sync summary result"
   },
   "memory.sync.initializedSummary": {
-    "message": "Initialized git repo; Pulled: {pulled}, Pushed: {pushed}, Reconciled: {reconciled}",
+    "message": "Git initialized · Local commit {committed} · Pulled {pulled} · Pushed {pushed} · Indexed changes {reconciled}",
     "description": "Initial sync summary result"
   },
   "memory.mcp.dismiss": {
@@ -785,7 +801,7 @@
     "description": "Toggle one proposal in the bulk review selection"
   },
   "memory.review.bulkRejectPlaceholder": {
-    "message": "Optional — tell the agents what to improve",
+    "message": "Optional reason for rejection",
     "description": "Bulk memory rejection reason input placeholder"
   },
   "memory.review.bulkRejectReason": {
@@ -805,7 +821,7 @@
     "description": "Consequence of bulk approving memory proposals"
   },
   "memory.review.bulkRejectConsequence": {
-    "message": "They will be archived and receive the same feedback.",
+    "message": "Each proposal will be archived with the same reason.",
     "description": "Consequence of bulk rejecting memory proposals"
   },
   "memory.review.confirmBulkApproveAction": {
@@ -861,8 +877,12 @@
     "description": "All memory kinds filter"
   },
   "memory.browse.includeDeprecated": {
-    "message": "Include deprecated facts",
+    "message": "Include deprecated",
     "description": "Include deprecated memory facts filter"
+  },
+  "memory.browse.deprecatedHint": {
+    "message": "Enter a search term to include deprecated local memories.",
+    "description": "Deprecated memories are available only in local keyword searches"
   },
   "memory.browse.searching": {
     "message": "Searching...",
@@ -920,6 +940,22 @@
     "message": "Select a result to view detail",
     "description": "No selected memory fact"
   },
+  "memory.history.evidence": {"message": "Evidence", "description": "Memory provenance and review"},
+  "memory.history.paths": {"message": "Paths", "description": "Memory provenance and review"},
+  "memory.history.contributors": {"message": "Also proposed by", "description": "Memory provenance and review"},
+  "memory.history.validity": {"message": "Validity", "description": "Memory provenance and review"},
+  "memory.history.days": {"message": "{n} days", "description": "Memory provenance and review"},
+  "memory.history.previous": {"message": "Previous memory", "description": "Memory provenance and review"},
+  "memory.history.replacement": {"message": "Proposed replacement", "description": "Memory provenance and review"},
+  "memory.history.expired": {"message": "Expired", "description": "Memory provenance and review"},
+  "memory.history.review": {"message": "Review due", "description": "Memory provenance and review"},
+  "memory.history.usage": {"message": "Usage and review", "description": "Memory provenance and review"},
+  "memory.history.feedback": {"message": "Used {used} times · Flagged {flagged} times", "description": "Memory provenance and review"},
+  "memory.history.lastUsed": {"message": "Last used", "description": "Memory provenance and review"},
+  "memory.history.verified": {"message": "Last verified", "description": "Memory provenance and review"},
+  "memory.history.verify": {"message": "Confirm still valid", "description": "Memory provenance and review"},
+  "memory.history.expiredHint": {"message": "Expired. Hidden from agents until verified.", "description": "Memory provenance and review"},
+  "memory.history.reviewHint": {"message": "Review this memory for accuracy before relying on it.", "description": "Memory provenance and review"},
   "memory.detail.loadFailed": {
     "message": "Failed to load fact",
     "description": "Memory fact load failure"

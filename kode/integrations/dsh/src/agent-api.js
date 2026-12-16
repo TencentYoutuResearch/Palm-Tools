@@ -381,7 +381,7 @@ export function registerAgentApi(ctx, service) {
         if (typeof input.isolated !== 'boolean') throw new Error('独立会话存储开关必须是布尔值。')
         const profile = profiles.get(input.profileId)
         if (!supportsSessionIsolation(profile)) throw new Error('此 Agent 不支持独立会话存储。')
-        if (input.isolated) ensureIsolatedAgentHome(profile)
+        if (input.isolated) ensureIsolatedAgentHome(profile, { aggregateMemoryMcp: true })
         const result = await profiles.setSessionIsolation(profile.id, input.isolated)
         json(res, 200, { ...result, sessionIsolation: profiles.sessionIsolation ?? {} }); return
       }

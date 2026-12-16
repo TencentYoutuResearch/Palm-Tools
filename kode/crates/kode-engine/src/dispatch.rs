@@ -51,6 +51,7 @@ pub async fn invoke(
         | "memory_deprecate"
         | "memory_update_scope"
         | "memory_update_relations"
+        | "memory_verify_fact"
         | "memory_bump_recall"
         | "memory_record_relation_followed"
         | "memory_list_recent"
@@ -528,6 +529,9 @@ mod memory_rpc {
                     arg(&args, "contradicts")?,
                 )
                 .await?,
+            ),
+            "memory_verify_fact" => value(
+                memory_verify_fact(host.require::<Arc<MemoryHandle>>()?, arg(&args, "id")?).await?,
             ),
             "memory_bump_recall" => value(
                 memory_bump_recall(

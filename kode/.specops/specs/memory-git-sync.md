@@ -8,358 +8,121 @@ verifies:
   - rust
 paths:
   - crates/kode-memory/src/git_sync.rs
+  - crates/kode-memory/src/store/persistence.rs
+  - crates/kode-engine/src/memory.rs
+  - apps/gui/src/lib/MemorySyncPanel.svelte
 ---
 
-# kode-memory git 同步 — 设计文档
+# Kode Memory 的 Git 同步
 
-> **目标读者**:接手实现 git sync 的人（包括未来的你或 LLM）。
-> **本文是设计共识**。实现前先 review 这一份,有疑问改这里。
-> **状态**:设计完成(2026-06-13),待实现。
-> **依赖**:本方案建立在 MEMORY_DESIGN.md §3.3 的预言之上——facts/ git-friendly、sqlite 不同步、reconcile 重建。这三条性质是 git sync 的直接基础。
+**默认只提交已审核的事实。** 启用同步的机器用系统 Git 管理 `vault/`，每台机器有独立的配置和本地索引。审核成功即在本机生效。远端不可达、合并冲突或推送失败时，审核结论依然保留。
 
-## 0. TL;DR
+## 1. 同步范围与信任边界
 
-git 同步 `vault/{facts,pending}/`,走系统 `git` CLI,union-merge 自动合并,approve 后 best-effort push,启动 pull→reconcile 重建索引。**绝不阻塞核心 memory 操作。**
+| 内容 | 默认行为 |
+|---|---|
+| `vault/facts/` | 作为已审核记忆整目录提交，包含正文、元数据、引用及已废弃事实。只应放置可以进入 Git 历史的文件。 |
+| `vault/pending/` | 保留在本机。开启 `sync_pending` 后才主动收录，包含待审正文、提议理由和证据。 |
+| `vault/.gitattributes`、`vault/.gitignore` | 初始化仓库时提交。 |
+| `.kode/` | 位于仓库外。索引、能量账本、指标、拒绝归档、锁和配置均在本机。 |
 
-## 1. 决策摘要(用户 2026-06-13 拍板)
+Git 仓库会汇集各项目的记忆。项目作用域控制检索，无法限制仓库读者。仅连接自己信任的私有仓库。其他有写权限的机器提交的 `facts/` 会被视为已审核，拉取后无需再次确认。已在远端版本中的待审文件仍可能随 Git 合并下载，它们仍需审核才能被检索。
 
-| 决策项 | 选择 | 否决项与理由 |
+## 2. 首次设置与开关
+
+桌面端在启动约 2 秒后执行首次检查，此后每次同步结束后等待 5 分钟。若从未配置，检测到 Git 后会自动初始化本地仓库，写入 `.kode/sync.json`。空仓库默认开启 `auto_sync` 和 `auto_push`，关闭 `sync_pending`，分支为 `main`。**未指定远端且仓库没有 origin 时只在本地提交。** 已有的 `origin` 可自动识别。
+
+| 设置 | 影响 |
+|---|---|
+| `auto_sync=false` | 暂停定时任务及审核后自动提交和推送。仍可手动同步一次。 |
+| `auto_sync=true`、`auto_push=false` | 批准后仅提交到本地。定时同步会提交本地变更并拉取远端内容。 |
+| 两者均为 `true` | 批准后提交，拉取并尝试推送。定时同步也会重试尚未推送的提交。 |
+| `sync_pending=true` | 明确允许将未审核草稿纳入本机的 Git 提交和推送历史。这个选项与两个自动开关独立。 |
+
+桌面端的 Memory 同步设置支持保存远端和三个开关。清空远端地址并保存会移除本地仓库的 `origin`，不会删除远端仓库或历史。手动“立即同步”可绕过自动开关，仍遵守待审稿选项。关闭自动同步不会中断已经开始的 Git 命令。
+
+## 3. CLI 操作
+
+以下例子使用保留域名。所有命令操作当前 `KODE_MEMORY_ROOT`，默认值为 `~/.kode-memory`。初始化和修改选项只保存配置，另执行一次 `sync` 才开始手动传输。
+
+```sh
+kode-memory sync --init --remote git@example.com:team/kode-memory.git --branch main
+kode-memory sync
+kode-memory sync --no-push
+kode-memory sync --disable
+kode-memory sync --enable
+kode-memory sync --sync-pending true
+kode-memory sync --sync-pending false
+```
+
+- `sync --init` 默认启用自动同步及自动推送，待审稿默认关闭。可一起指定 `--sync-pending true`。已有本地仓库须使用当前分支，程序不会切换分支。
+- `sync` 会提交本地变更并同步一次，即使自动同步或自动推送已关闭。手动同步不永久改变两个自动开关。
+- `sync --no-push` 仅拉取和重建索引。它不提交本地修改，也不推送。
+- `--enable` 和 `--disable` 只切换自动同步总开关。自动推送可在桌面设置中单独配置。
+- `--sync-pending true|false` 独立使用只保存选项。关闭后在下次有提交步骤的同步中停止跟踪旧草稿。
+
+## 4. 旧版本迁移与待审稿保护
+
+旧配置缺少 `sync_pending` 时按关闭处理。新初始化的仓库将 `/pending/` 放进本机的 `.git/info/exclude`。开启选项时同步器显式加入待审目录。关闭时通过 `git rm --cached` 取消已有跟踪，保留本机文件。取消跟踪会产生删除记录，其他旧客户端执行普通 Git 拉取时可能移除对应的已跟踪副本，因此升级前应备份重要待审稿。
+
+**取消跟踪不会抹掉历史。** 已推送过的草稿仍可通过旧提交查看。请检查仓库权限，需要清理时单独管理远端历史。同步器不会自动改写历史或强制推送。
+
+若本机旧提交曾收录草稿且尚未推送，即使当前工作树已经干净，推送这些提交仍可能泄露草稿。关闭待审稿同步时，程序会检查即将发布的提交并暂停这样的推送。可以在 `vault/` 运行以下只读检查。远端尚未创建分支时，将 `origin/main..HEAD` 换成 `HEAD`。
+
+```sh
+git status --short
+git log --oneline --full-history origin/main..HEAD -- pending/
+```
+
+可根据希望分享的范围选择处理方式。
+
+- 希望保留私密草稿时，保持选项关闭。备份原库，在独立的新记忆根目录只复制已经核对的 `vault/facts/`，用新的空私有仓库初始化并同步。不要复制原 `.git/` 或 `pending/`。也可以请仓库维护者处理尚未发布的历史，再重试。
+- 确认可共享历史和当前所有草稿时，显式开启待审稿同步并执行手动同步。之后关闭该选项可以停止后续草稿上传，已经分享的历史仍然存在。
+
+## 5. 执行顺序与故障恢复
+
+1. 每个记忆根目录用 `.kode/sync.lock` 串行执行本机 Git 操作。检查未解决的合并，无法安全继续时返回错误。
+2. 有提交步骤时短暂持有 `.kode/vault.lock`，提交事实和允许的待审变更。已有无关暂存内容时停止，避免夹带其他文件。
+3. 在记忆写锁外执行 `git fetch`。需要合并时写入 `.kode/sync-needs-reconcile` 标记，持有记忆写锁合并，并在同一进程调用 `reconcile_locked()`。审核引发的后台推送也走这一流程。
+4. 以 Markdown 为准更新 SQLite。已存在 ID 的正文、标题、标签、路径、作用域、验证时间和废弃状态也会更新。事实、全文索引及关系在同一事务内提交，保留本地召回统计。索引完成后清除标记。若中途退出，下次同步即使分支没有新的远端提交，也会重试索引恢复。
+5. 推送在记忆写锁外运行。检查实际远端分支和本地提交差异，工作树干净也会重试以前未成功推送的提交。启用保护时先检查待审稿历史。
+
+不同 ID 的文件可独立合并。仓库默认对 Markdown 使用 Git 的 `merge=union` 驱动。同一事实的并发修改仍需留意语义冲突和元数据格式。Git 报告合并冲突时，处理 `vault/` 里的冲突后再同步。程序不会自动选边或覆盖冲突。
+
+## 6. 结果与诊断
+
+`SyncReport` 的 `committed` 表示本次提交了本地变更，`pulled` 表示合入了远端更新，`pushed` 只在远端推送命令成功时为真。`reconciled` 统计新增、更新或移除的事实索引行。`initialized` 表示本次进行了仓库初始化或远端设置，`skipped_reason` 给出跳过原因。
+
+手动同步失败会向调用者返回错误。后台失败保留简短的本机错误类别，重新打开同步设置可以看到上次失败提示。状态文件不存原始 Git 错误输出。网络恢复后可点击“立即同步”或等待下次自动重试。
+
+## 7. 存储一致性
+
+- 写入方跨 GUI、CLI、MCP、bridge 共享 `.kode/vault.lock`。只有一个审核者可对同一份待审稿写入最终结论。
+- 审核后的事实、拒绝归档和已有事实更新采用临时文件、刷新和原子替换。Markdown 与 SQLite 无法跨介质处于同一事务，启动时通过重建索引恢复。若审核结果已落盘但待审文件未清理，恢复时移除剩余的同 ID 待审项。
+- 预算账本使用独立的 `.kode/budget.lock`。写操作持锁重读最新值并原子替换，不会用旧进程的缓存覆盖其他进程的扣款。账本损坏会报错。
+- 桌面端和 bridge 将 Git 任务交给阻塞工作线程，网络等待不持有 GUI 的 `MemoryStore` 互斥锁。
+
+## 8. 验证
+
+```sh
+cargo test -p kode-memory --lib git_sync::tests -- --test-threads=1
+cargo test -p kode-memory --lib store::persistence::tests -- --test-threads=1
+cargo test -p kode-memory --lib budget::tests -- --test-threads=1
+```
+
+Git 测试使用本地临时裸仓库，覆盖离线提交后的重试、从审核路径合入远端变更并刷新索引、待审稿开关和旧历史保护。存储测试覆盖独立句柄争用、审核中断恢复、原子替换失败、旧索引迁移及保留召回统计。
+
+<a id="11-远端-memory-审核remote-review协议侧-设计完成待实现"></a>
+
+## 11. 远端 Memory 审核
+
+远端审核和 Git 同步是独立操作。桌面端经本地 bridge 的节点代理调用远端 Rust bridge，在远端运行同一套 `MemoryStore::review`。远端审核无需先用 Git 传输待审稿。
+
+| 方法 | 路径 | 用途 |
 |---|---|---|
-| git 操作方式 | 外部 `git` CLI | git2 引入新依赖、凭证/SSH 需自己接 |
-| 同步时机 | approve 后 commit+push + 启动 pull(一次) | 定时轮询(不做);D2 git 自动 hook(不够无感) |
-| 冲突策略 | union merge 自动合并 | ours/theirs 静默丢数据;人工介入 overkill |
-| 配置位置 | `.kode/sync.json` | `.git/config`(不够显式);`config.toml`(没这机制) |
-| 中心化 vs 去中心化 | 去中心化(git) | 中心 server(单点/离线不可用);Syncthing(无版本历史) |
-
-## 2. 模块边界 — `crates/kode-memory/src/git_sync.rs`
-
-`pub mod git_sync;` 加进 `lib.rs`。复用 `store.rs` 已有的 `pub(crate)` 路径函数(`vault_dir` / `private_dir`),工作目录恒为 `vault_dir(root)`——git repo 根就是 vault/ 这一层,`.kode/` 物理在仓库外。
-
-```rust
-pub struct SyncReport {
-    pub pulled: bool,
-    pub pushed: bool,
-    pub reconciled: usize,          // reconcile 补了几条
-    pub skipped_reason: Option<String>,  // "git not found" / "auto_sync disabled" / ...
-}
-
-/// git --version 探测。ENOENT → 返回带平台安装引导的 error。
-pub fn ensure_git_available() -> Result<()>;
-
-/// sync.json 存在且 auto_sync = true。
-pub fn is_enabled(root: &Path) -> bool;
-
-/// git init(vault/) + 写 .gitattributes/.gitignore + add remote + 写 sync.json。
-pub fn init_repo(root: &Path, remote: &str, branch: &str) -> Result<()>;
-
-/// git add facts/ pending/ → commit → (auto_push 时 push)。无变更返回 Ok(false)。
-/// 这是 **best-effort**:push 失败已 commit 成功,仅打 warn,不返回 Err。
-pub fn commit_and_push(root: &Path, message: &str) -> Result<bool>;
-
-/// git fetch → merge -X union。返回是否有更新(有新 commit 进本地)。
-pub fn pull_union(root: &Path) -> Result<bool>;
-
-/// 顶层编排:ensure_git → pull_union → 若有更新 store.reconcile() → 返回 SyncReport。
-/// 这是 **唯一依赖 store 的公共函数**(调 reconcile)。
-pub fn sync(store: &mut MemoryStore, root: &Path, opts: SyncOpts) -> Result<SyncReport>;
-
-pub struct SyncOpts {
-    pub do_pull: bool,
-    pub do_push: bool,
-    pub message: Option<String>,
-}
-```
-
-`init_repo` / `commit_and_push` / `pull_union` 是纯路径函数,可独立测试。只有 `sync()` 需要 `&mut MemoryStore`(为 pull 后调 `reconcile()`)。
-
-## 3. SyncConfig — `.kode/sync.json`
-
-路径 `private_dir(root).join("sync.json")`。`.kode/` 在 git repo 根(`vault/`)之外,天然不被追踪。配置是机器本地的——每台机配自己的 `auto_sync` 开关,`remote`/`branch` 可以相同也可以不同(比如一台指向 GitHub,一台指向 Gitee mirror)。
-
-```rust
-#[derive(Serialize, Deserialize, Default)]
-pub struct SyncConfig {
-    /// git remote url。None = 未初始化,commit_and_push 只本地 commit 不 push。
-    pub remote: Option<String>,
-
-    /// 默认 main。
-    #[serde(default = "default_branch")]
-    pub branch: String,
-
-    /// 总开关。false 时 is_enabled 返回 false,所有同步操作跳过。
-    #[serde(default)]
-    pub auto_sync: bool,
-
-    /// approve 后是否自动 push。关掉只本地 commit(之后手动 kode-memory sync push)。
-    #[serde(default)]
-    pub auto_push: bool,
-}
-
-fn default_branch() -> String { "main".into() }
-```
-
-`load_config(root)` — 缺文件返回 `Default`(全 false/None),不报错。
-`save_config(root, &cfg)` — 原子写(`private_dir` 已确保目录存在)。
-
-## 4. git CLI 封装
-
-### 4.1 基础 helper
-
-```rust
-fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
-    let out = std::process::Command::new("git")
-        .current_dir(vault_dir(root))
-        .args(args)
-        .output()?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("git {}: {}", args.join(" "), stderr.trim());
-    }
-    Ok(out)
-}
-```
-
-`current_dir` 设到 `vault/`——此后所有路径都相对于 vault 根,不用手动拼子目录。
-
-### 4.2 git 缺失检测 + 平台引导
-
-`ensure_git_available()` 先跑 `git --version`。捕获 `ENOENT`(命令不存在)时,返回 error 里带平台安装文案:
-
-```
-macOS:   brew install git   (或 xcode-select --install)
-Linux:   sudo apt install git  /  sudo yum install git
-其他:    https://git-scm.com/downloads
-```
-
-CLI/GUI 调用点收到这个 error 后,把文案展示给用户一次即可,不反复弹。
-
-### 4.3 .gitattributes + .gitignore
-
-`init_repo` 在 vault/ 下写两个文件并 commit:
-
-**.gitattributes**:
-```
-facts/*.md merge=union
-pending/*.md merge=union
-```
-
-`merge=union` 是 git 内置 driver,无需额外注册。含义:冲突时保留双方内容(各追加在后面)。因为 ULID 文件名全局唯一,不同机器几乎不可能改同一个文件;真正冲突仅发生在同一 fact 被两台机编辑(罕见),union 保留两个版本,用户看到后手动处理。
-
-**.gitignore**:
-```
-# .obsidian/ 配置是用户私有的,不同步
-.obsidian/
-```
-
-`.kode/` 不需要列——它在 vault/ 父目录,物理上就在 git repo 之外。
-
-### 4.4 pull_union
-
-```rust
-pub fn pull_union(root: &Path) -> Result<bool> {
-    let before = git(root, &["rev-parse", "HEAD"])?.stdout;
-    git(root, &["fetch", "origin"])?;
-    let _ = git(root, &["merge", "-X", "union", "origin/main"]);
-    // merge 可能非 0(冲突残留),但不抛 Err —— 由上层检测
-    let after = git(root, &["rev-parse", "HEAD"])?.stdout;
-    Ok(before != after)
-}
-```
-
-返回 `true` = 有更新被拉下来(HEAD 变了),上层据此决定是否 `reconcile()`。
-
-### 4.5 commit_and_push
-
-```rust
-pub fn commit_and_push(root: &Path, message: &str) -> Result<bool> {
-    let cfg = load_config(root)?;
-    // 无变更 → 不提交
-    let status = git(root, &["status", "--porcelain", "facts/", "pending/"])?.stdout;
-    if status.is_empty() { return Ok(false); }
-    git(root, &["add", "facts/", "pending/"])?;
-    git(root, &["commit", "-m", message])?;
-    if cfg.auto_push && cfg.remote.is_some() {
-        let _ = git(root, &["push", "origin", &cfg.branch]);  // best-effort,失败不致命
-    }
-    Ok(true)
-}
-```
-
-## 5. 接入点
-
-### 5.1 approve 后 push — 由上层触发,store 不碰 git
-
-**理由**:store.rs 顶部不变量"MemoryStore 是唯一可变状态,用 tokio::Mutex 串行化"。push 阻塞会卡住所有 review;store 不该知道 remote/网络。所以:
-
-- **CLI** `cmd_review`:在 `ReviewOutcome::Approved` 分支后,若 `is_enabled(root)` → `let _ = commit_and_push(...)`(失败仅 eprintln 警告,不改退出码)。
-- **GUI** `memory_review` Tauri 命令:approve 后释放 store 锁 → `tauri::async_runtime::spawn` 后台 task 调 `commit_and_push`,不阻塞前端返回。
-
-### 5.2 启动 pull — 仅一次,不做 interval
-
-- **CLI** `Sync` 子命令(见 §7):用户手动触发 `sync()`。
-- **GUI** `MemoryHandle::open` 后,仿 `spawn_recall_aggregator` 起 `spawn_sync_task`:启动 ~2s 后跑**一次** `sync()`(pull+reconcile)。task 内拿 `store.lock().await` 调 `pull_union` + 若有更新调 `reconcile`。
-
-### 5.3 pull→reconcile 串联(支点,不可省)
-
-固化在 `sync()` 内——`pull_union` 返回 true(有更新)才调 `store.reconcile()`。reconcile 把 facts/ 当 source of truth 重建 sqlite 索引 + links 表,删除孤儿。union 合并后的新文件、被 supersede 改过的老文件全部对齐。
-
-## 6. best-effort 降级铁律
-
-| 场景 | 行为 |
-|---|---|
-| push 失败(网络断) | commit 已成功,push 仅 warn。approve 返回成功 |
-| git 没装 | is_enabled 即便 true,sync/commit_and_push 先 ensure_git_available → 失败 → no-op + 一次性提示 |
-| remote 没配 | sync.json.remote == None → pull/push 跳过,仅本地 commit |
-| merge 冲突残留 | union 理论不冲突,老仓库漏配 .gitattributes 可能出现 → 不 reconcile、不自动 resolve,返回 error 交用户手工处理 |
-| auto_sync = false | is_enabled 返回 false,所有同步操作跳过(memory 照常使用) |
-
-**核心铁律:approve 永不因 sync 失败而失败。sync 失败绝不破坏本地 vault。**
-
-## 7. CLI Sync 子命令(加进 cli.rs `Cmd`)
-
-```
-kode-memory sync [--init] [--remote <url>] [--branch <name>] [--no-push] [--enable | --disable]
-```
-
-- `--init --remote <url>`:调 `init_repo` + `save_config`,在 vault/ 下 git init 并写 .gitattributes/.gitignore,然后 commit 初始内容。
-- 无参数:调 `sync()`,打印 `SyncReport`(pulled/pushed/reconciled/skipped)。
-- `--no-push`:仅 pull,不 push。
-- `--enable / --disable`:翻 `sync.json::auto_sync` 开关。
-
-## 8. 测试策略
-
-用 `tempfile` + 真 `git`(测试开头 `ensure_git_available`,缺失则 `eprintln + return` 跳过,不让 CI 无 git 时红):
-
-1. **`init_repo` 基本检查**:`.gitattributes` 含 `facts/*.md merge=union`、`.git` 存在、remote 已设。
-2. **`SyncConfig` 往返**:`save_config` → `load_config` 字段一致;缺文件返回 `Default`;`.kode/sync.json` 不在 vault/ 下(不被 git 追踪)。
-3. **两仓互推 union 合并**(主场景):bare repo 当 remote;clone A、B;A approve 写 `facts/x.md` push;B approve 写 `facts/y.md`;B pull→两文件并存无冲突;B `reconcile()` 后索引含 x、y 两条。
-4. **同文件 union 保留两边**:A、B 各对同一 supersede 老文件追加不同行 → union 保留两行(验证 `.gitattributes` 生效)。
-5. **降级路径**:remote=None 时 `commit_and_push` 仅本地 commit 返回 Ok(false);PATH 抹掉 git 时 `sync` 返回降级不 panic;push 失败(假 remote)只 warn 不 Err。
-6. **回归锁**:`sync` 永远在 pull 有更新后调 `reconcile`(pull 后 facts/ 多一个文件 → 断言 store 索引计数增加)。
-
-## 9. 关键不变量(改代码前必读)
-
-1. **`.kode/` 永不进 git** — git repo 根 = `vault/`,`.kode/`(sqlite / budget / metrics / archive / sync.json)物理在仓库外。`init_repo` 不在 `.kode/` 里 git init。
-2. **每次成功 pull 后必须 reconcile** — 否则 sqlite 与 facts/ 漂移。固化在 `sync()` 内,不暴露"只 pull 不 reconcile"的公共路径。
-3. **sync 失败绝不破坏本地 vault** — 任何 git 错误只返回 Err/warn,不删、不改本地文件;冲突残留时停手交用户。
-4. **agent 不能触发 push** — `git_sync` **不进 MCP server 工具列表**(`mcp_server.rs` 不暴露)。仅 CLI + GUI 后台调用。
-5. **approve 永不因 sync 失败而失败** — 调用点全部 best-effort;fact 落盘(`commit_to_facts`)与 git push 完全解耦。
-6. **pending/ 不强制同步语义** — 即便被 git 带过去,各机各审;`reconcile` 只重建 facts/ 索引,不动 pending 池。
-7. **store 不依赖 git** — `store.rs` 零改动;`git_sync` 单向依赖 store(仅调 `reconcile`)。
-
-## 10. 改动文件清单(实现阶段)
-
-| 文件 | 改动 |
-|---|---|
-| `crates/kode-memory/src/git_sync.rs` | **新建**:全部 pub 函数 + 私有 helper + SyncConfig + 测试 |
-| `crates/kode-memory/src/lib.rs` | 加 `pub mod git_sync;` |
-| `crates/kode-memory/src/bin/cli.rs` | 加 `Cmd::Sync` 子命令 + `cmd_review` 中 approve 后 best-effort push |
-| `apps/gui/src-tauri/src/memory.rs` | 加 `spawn_sync_task` + `memory_review` approve 后异步 push |
-| `crates/kode-memory/Cargo.toml` | **无新依赖**(std::process::Command + 测试已有 tempfile) |
-
-## 11. 远端 memory 审核(remote review,协议侧)— 设计完成,待实现
-
-> **定位**:git sync(§0-10)解决"已审核 facts 怎么跨机"。远端审核解决"远端 agent 的
-> pending 怎么在本地 GUI 审"—— remote 模式下 codebuddy 跑远端宿主,`memory_propose`
-> 落到远端 `~/.kode-memory/vault/pending/`,本地 GUI 当前看不到。git sync 同步的是
-> **已审核的 facts/**,但 pending 审核需要实时通道 → 走 Phase 9 协议。
-
-### 11.1 决策摘要(用户 2026-06-13 拍板)
-
-| 决策项 | 选择 | 否决项 |
-|---|---|---|
-| 远端写入策略 | 远端写、本地审 | 远端只读(丢沉淀);远端自己审(需 SSH) |
-| Go server 拿数据 | exec `kode-memory` CLI | Go 重写 memory 逻辑(双实现漂移) |
-| CLI 输出 | 加 `--json` flag | 另建 gRPC/其他 IPC(overkill) |
-| 传输通道 | Phase 9 协议 REST + 现有 bearer | 新协议 / WS 长连(不需要实时推送) |
-| GUI 远端模式 | 复用 endpoint_fs_list 的 reqwest+SSH 隧道 | 复用 RemoteTransport(它已绑 session 语义) |
-
-### 11.2 数据流
-
-```
-本地 GUI                远端 kode-server-go            远端宿主
-MemoryPanel.svelte      GET  /api/v1/memory/pending    kode-memory pending --json --root R
- └ memory_*_remote ───► POST /api/v1/memory/pending/   ─exec─► kode-memory review <id> --json
-   (Tauri cmd)               {id}/review                       kode-memory search --json
-   reqwest+bearer       GET  /api/v1/memory/search
-```
-
-Go **只转发不重写** memory 逻辑;所有规则(提议门槛 / 查重 / 能量 / git sync)在 Rust CLI 复用。
-
-### 11.3 与 git sync 的关系(闭环)
-
-- **审核走协议(实时)**:本地 GUI 通过远端 REST 审核远端 pending,approve 即时生效。
-- **数据落地仍走 git(去中心化)**:远端 CLI 在 `review --json` 的 approve 分支里,
-  `commit_and_push` 仍触发,把新 fact 推 git;本地下次 `kode-memory sync` 或
-  GUI 启动 pull 时拿到,reconcile 进本地索引。
-- **不冲突**:git 管"已审核的 facts 文件",协议管"pending 的审核操作"。
-
-### 11.4 CLI `--json`(底座,阶段 A)
-
-`crates/kode-memory/src/bin/cli.rs`:给 `Pending` / `Review` / `Search` 三个子命令各加
-`#[arg(long)] json: bool`(非 global)。cmd 函数顶部 `if json { emit_json(...); return }`。
-定义 CLI 专用扁平 DTO,对齐 GUI 已有 `PendingDto` / `SearchHitDto`。
-
-- `pending --json` → `{"pending":[{id,author,session,scope,created,confidence,tags,kind,subsystem,supersedes,body,rationale,author_energy}]}`。**author_energy 需 BudgetStore::open + current_energy 补上**。
-- `search --json` → `{"hits":[{id,author,scope,kind,subsystem,created,confidence,tags,snippet,score}]}`。
-- `review --json` → `{"outcome":"approved|rejected|blacklisted","author_energy":f32,"id":"..."}`。review 后联动 budget,取最新能量塞进 JSON;git sync best-effort push 不变。
-
-错误:JSON 模式下错误**不**包 JSON,走非 0 退出 + stderr(Go 用退出码判失败)。
-
-### 11.5 Go server 端点(阶段 B)
-
-新建 `services/kode-server-go/internal/server/memory.go`。三端点全挂 `guard()`(复用 bearer authMiddleware):
-
-```
-GET  /api/v1/memory/pending?limit=N
-POST /api/v1/memory/pending/{id}/review   body:{verdict,reason?,edited_*?}
-GET  /api/v1/memory/search?q=&scope=&top_k=
-```
-
-统一 `runMemoryCLI(ctx, args...)`:exec.CommandContext(CLIPath, args + `--json` + `--root`),
-捕获 stdout/stderr/exit。CLI 输出已是 JSON → 透传 body 不重 Marshal。
-
-**Go config**:`MemoryConfig{CLIPath:"kode-memory", RootPath:""}` + `KODE_SERVER_MEMORY_CLI_PATH` / `KODE_SERVER_MEMORY_ROOT` env。CLI 未配/不存在 → 503 `memory_unavailable`;非 0 退出 → 422/500 `memory_exec_failed`(detail=stderr);坏 JSON → 500。`connection.hello` 的 `protocol_features` 追加 `"memory"`(配了 CLIPath 就声明),GUI 提前探测隐藏远端入口。
-
-### 11.6 本地 GUI 远端审核(阶段 C)
-
-`memory.rs` 新增 3 个 `*_remote` Tauri 命令(入参 `endpoint_id`,复用 `endpoint_fs_list` 的
-"读 PersistedEndpoint → reqwest+bearer+SSH 隧道"模式):
-`memory_list_pending_remote` / `memory_review_remote` / `memory_search_remote`,
-反序列化回**已有的** `PendingDto` / `SearchHitDto` / `ReviewResult`(前端类型零改动)。
-
-前端 `MemoryPanel.svelte`:加 endpoint 下拉(`"Local"` + endpoint 列表),
-默认跟随当前活跃 tab 的 `endpoint_id`;远端池不走 1.5s watcher,打开面板拉一次 + 手动刷新。
-
-### 11.7 实现顺序
-
-A(CLI `--json`,底座,独立可测) → B(Go 端点,依赖 A,curl 验) → C(GUI 远端命令,依赖 B,真机验)
-→ D(PROTOCOL.md,可并行)。
-
-### 11.8 测试策略
-
-- **A**:CLI 集成测试,init tmp root → propose → `pending --json` 解析断言;`review --json` 断言 outcome+energy 随 verdict 变。
-- **B**:`memory_test.go` httptest + 假 CLI stub,验 flag 传递 / 透传 / 错误分档;CLIPath 不存在 → 503。
-- **C**:`*_remote` 对 unreachable endpoint 返 Err(仿现有 `endpoint_test_connection` 测试)。
-
-### 11.9 不变量
-
-1. **提议+审核门槛不变**:远端仍 propose→review,approve 才进 facts/,联动能量。
-2. **Go 只转发不重写**:零 memory 业务逻辑进 Go;规则变更只改 Rust,Go 自动跟随。
-3. **CLI 不可用优雅降级**:503 + hello 不声明 `memory`,server 不崩不阻塞。
-4. **鉴权复用 bearer**:三端点全挂 `guard()`;`--root` 只来自 server 配置,不接受客户端传值(防越权)。
-5. **exec 无 shell 注入**:全走 `exec.Command` args 数组,用户输入永不进 shell。
-6. **复用既有 DTO**:前端 `PendingDto`/`SearchHitDto`/`ReviewResult` 零改动,本地/远端共用同一套渲染。
-
-### 11.10 改动文件清单(实现阶段)
-
-| 文件 | 改动 |
-|---|---|
-| `crates/kode-memory/src/bin/cli.rs` | 加 `--json` flag + CLI DTO + 单测 |
-| `services/kode-server-go/internal/config/config.go` | `MemoryConfig` + env override |
-| `services/kode-server-go/internal/server/memory.go` | **新建**:handler + runMemoryCLI + 测试 |
-| `services/kode-server-go/internal/server/server.go` | Routes() 注册 3 路由 + hello 能力位 |
-| `apps/gui/src-tauri/src/memory.rs` | 3 个 `*_remote` Tauri 命令 |
-| `apps/gui/src-tauri/src/lib.rs` | `generate_handler!` 追加 |
-| `apps/gui/src/.../MemoryPanel.svelte` + `ipc.ts` | endpoint 下拉 + invoke |
-| `.specops/specs/remote-protocol.md` | §4.12-4.14 + hello `memory` 能力 |
+| GET | `/api/v1/memory/pending` | 查询远端待审队列 |
+| POST | `/api/v1/memory/pending/{id}/review` | 在远端执行审核 |
+| GET | `/api/v1/memory/search` | 搜索远端事实 |
+| GET | `/api/v1/memory/recent` | 浏览远端近期事实 |
+
+审核成功后根据远端机器的同步配置决定是否尝试提交和推送。本机要在本地检索这些结果，还需从对应仓库合入事实。实现见 `crates/kode-engine/src/memory.rs` 的 `memory_*_remote` 和 `crates/kode-bridge/src/lib.rs` 的路由。

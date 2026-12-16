@@ -11,6 +11,9 @@
 //!   deprecate <id> --reason     标 deprecated
 //!   budget [author]             看能量
 //!   dashboard                   总览
+//!   migrate-scopes [--dry-run]   预览/幂等合并历史子目录、worktree 分裂 Scope
+//!   backfill-metadata [--dry-run] 预览/幂等回填 applies_to 与 subsystem
+//!   heal-runtime [--dry-run]     预览/自愈 MCP 与 Hook 配置漂移
 //!
 //! 路径默认 ~/.kode-memory,可用 --root 或 env KODE_MEMORY_ROOT 覆盖。
 
@@ -142,7 +145,7 @@ enum Cmd {
     },
     /// 总览
     Dashboard,
-    /// git 同步:vault/(facts/+pending/)的跨机同步
+    /// Git 同步已审核记忆。待审稿需显式开启。
     Sync {
         /// 初始化:git init + 写 .gitattributes/.gitignore + add remote + 写 sync.json
         #[arg(long)]
@@ -156,6 +159,9 @@ enum Cmd {
         /// 本次只 pull 不 push
         #[arg(long)]
         no_push: bool,
+        /// 是否同步待审提议和审核理由到 Git 历史。默认 false。单独指定只保存设置。
+        #[arg(long, value_name = "true|false")]
+        sync_pending: Option<bool>,
         /// 启用 auto_sync
         #[arg(long, conflicts_with = "disable")]
         enable: bool,
@@ -175,6 +181,36 @@ enum Cmd {
     CursorHook {
         /// sessionStart / afterAgentResponse / stop
         event: Option<String>,
+    },
+    /// Preview or apply an idempotent merge of historical split project scopes.
+    /// Derives aliases from the private path registry; never hardcodes a checkout.
+    MigrateScopes {
+        /// Read-only preview of facts, aliases, conflicts and registry repairs.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        /// Also backfill applies_to/subsystem while migrating.
+        #[arg(long, default_value_t = false)]
+        with_metadata: bool,
+        /// Machine-readable plan/report.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+        /// Explicit FROM=TO scope remap (repeatable), for operator-confirmed orphans.
+        #[arg(long = "alias", value_name = "FROM=TO")]
+        aliases: Vec<String>,
+    },
+    /// Read-only drift checklist (or safe in-place repair) of managed MCP/Hook config.
+    HealRuntime {
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Preview or apply an idempotent backfill of applies_to / subsystem.
+    BackfillMetadata {
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
 }
 
@@ -263,7 +299,8 @@ fn main() -> Result<()> {
             no_push,
             enable,
             disable,
-        } => cmd_sync(&root, init, remote, branch, no_push, enable, disable),
+            sync_pending,
+        } => cmd_sync(&root, init, remote, branch, no_push, enable, disable, sync_pending),
         Cmd::CodexHook => kode_memory::codex_hook::run(),
         Cmd::RepairHooks { paths } => {
             let paths = if paths.is_empty() {
@@ -286,7 +323,87 @@ fn main() -> Result<()> {
         }
         Cmd::CodebuddyHook => kode_memory::codebuddy_hook::run(),
         Cmd::CursorHook { event } => kode_memory::cursor_hook::run(event.as_deref()),
+        Cmd::MigrateScopes {
+            dry_run,
+            with_metadata,
+            json,
+            aliases,
+        } => {
+            let mut explicit = Vec::new();
+            for alias in &aliases {
+                let (from, to) = alias.split_once('=').context("--alias expects FROM=TO")?;
+                explicit.push((from.trim().to_owned(), to.trim().to_owned()));
+            }
+            let report =
+                kode_memory::store::migrate_scopes(&root, dry_run, with_metadata, &explicit)?;
+            print_migration_report(&report, json)
+        }
+        Cmd::HealRuntime { dry_run, json } => cmd_heal_runtime(dry_run, json),
+        Cmd::BackfillMetadata { dry_run, json } => {
+            let report = kode_memory::store::backfill_metadata(&root, dry_run)?;
+            print_migration_report(&report, json)
+        }
     }
+}
+
+fn cmd_heal_runtime(dry_run: bool, json: bool) -> Result<()> {
+    use kode_memory::hook_setup::{heal_hook_commands, runtime_config_report, RuntimeHealItem};
+    let report: Vec<RuntimeHealItem> = if dry_run {
+        runtime_config_report()
+    } else {
+        let mut items = heal_hook_commands();
+        // MCP config repair belongs to the GUI/headless setup paths; the CLI
+        // reports what remains so an operator can see the exact backlog.
+        items.extend(runtime_config_report());
+        items
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "{}运行态配置自愈检查:{} 项待修复 ({})",
+            if dry_run { "dry-run " } else { "" },
+            report.len(),
+            if dry_run { "只读预览" } else { "已尝试安全修复,余项由宿主启动流程处理" }
+        );
+        for item in &report {
+            println!("  [{}] {} :: {} -> {}", item.backend, item.path, item.issue, item.action);
+        }
+    }
+    Ok(())
+}
+
+fn print_migration_report(
+    report: &kode_memory::store::MigrationReport,
+    json: bool,
+) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(report)?);
+        return Ok(());
+    }
+    let mode = if report.dry_run { "dry-run 预览" } else { "已应用" };
+    println!("{}: facts 迁移 {} / 待审迁移 {} / 重复退役 {} / 注册表清理 {} / 元数据回填 {}",
+        mode, report.facts_moved, report.pending_moved, report.facts_deprecated,
+        report.registry_removals.len(), report.metadata.len());
+    for alias in &report.aliases {
+        println!("  scope {} -> {} ({} facts, {})", alias.from_scope, alias.to_scope, alias.facts, alias.reason);
+    }
+    for conflict in &report.conflicts {
+        println!("  conflict {}", conflict);
+    }
+    for scope in &report.ambiguous_scopes {
+        println!("  needs --alias {scope}=<target-scope> (cannot prove repository)");
+    }
+    for removal in &report.registry_removals {
+        println!("  registry {}", removal);
+    }
+    for item in report.metadata.iter().take(20) {
+        println!("  metadata {} applies_to={:?} subsystem={:?}", item.id, item.applies_to, item.subsystem);
+    }
+    if report.metadata.len() > 20 {
+        println!("  ... {} more metadata entries", report.metadata.len() - 20);
+    }
+    Ok(())
 }
 
 fn resolve_root(arg: Option<PathBuf>) -> Result<PathBuf> {
@@ -433,9 +550,15 @@ fn cmd_propose(
         Err(e) => return Err(anyhow::anyhow!("{}", e)),
     };
 
-    let r = store.propose(
+    let r = match store.propose(
         author, session, scope, body, tags, supersedes, confidence, rationale, force, kind, None,
-    )?;
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            budget.add(author, COST_PROPOSE)?;
+            return Err(error);
+        }
+    };
     match r {
         ProposeResult::Accepted { id } => {
             println!(
@@ -458,6 +581,10 @@ fn cmd_propose(
                 info.similarity,
                 info.existing_id
             );
+            if info.pending {
+                println!("  已在待审队列，未重复扣费");
+                return Ok(());
+            }
             println!("  老 fact 摘要:{}", info.snippet);
             if info.candidates.len() > 1 {
                 println!("  其他相似候选:");
@@ -625,7 +752,7 @@ fn cmd_review(
             if git_sync::is_enabled(root) {
                 let msg = format!("kode-memory: approve {}", id);
                 match git_sync::commit_and_push(root, &msg) {
-                    Ok(true) if !json => println!("{}  ✓ git synced{}", c_dim(), c_reset()),
+                    Ok(true) if !json => println!("{}  ✓ git committed locally{}", c_dim(), c_reset()),
                     Ok(true) => {} // json 模式不打印
                     Ok(false) => {}
                     Err(e) => eprintln!("{}  ⚠ git sync failed: {}{}", c_yellow(), e, c_reset()),
@@ -928,12 +1055,12 @@ fn cmd_sync(
     no_push: bool,
     enable: bool,
     disable: bool,
+    sync_pending: Option<bool>,
 ) -> Result<()> {
-    if enable || disable {
-        let mut cfg = git_sync::load_config(root)?;
-        cfg.auto_sync = enable;
-        git_sync::save_config(root, &cfg)?;
-        println!("{}auto_sync = {}{}", c_green(), cfg.auto_sync, c_reset());
+    if !init && (enable || disable || sync_pending.is_some()) {
+        git_sync::configure(root, None, None, (enable || disable).then_some(enable), sync_pending)?;
+        let cfg = git_sync::load_config(root)?;
+        println!("auto_sync = {}, sync_pending = {}", cfg.auto_sync, cfg.sync_pending);
         return Ok(());
     }
 
@@ -941,6 +1068,9 @@ fn cmd_sync(
         let remote = remote.context("--init 需要 --remote <url>")?;
         let branch = branch.unwrap_or_else(|| "main".into());
         git_sync::init_repo(root, &remote, &branch)?;
+        if sync_pending.is_some() || disable {
+            git_sync::configure(root, None, None, Some(!disable), sync_pending)?;
+        }
         println!(
             "{}✓ git repo initialized{}:{} branch={} remote={}",
             c_green(),
@@ -949,7 +1079,7 @@ fn cmd_sync(
             branch,
             remote,
         );
-        println!("  auto_sync = true, auto_push = true");
+        println!("  auto_sync = {}, auto_push = true, sync_pending = {}", !disable, sync_pending.unwrap_or(false));
         return Ok(());
     }
 
@@ -972,6 +1102,7 @@ fn cmd_sync(
     }
 
     println!("{}sync report{}", c_bold(), c_reset());
+    println!("  committed : {}", report.committed);
     println!(
         "  initialized : {}",
         if report.initialized {

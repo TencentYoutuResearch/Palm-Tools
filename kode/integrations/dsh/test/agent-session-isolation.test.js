@@ -230,3 +230,60 @@ test('agent API exposes sessionIsolation on GET and accepts set-session-isolatio
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('aggregate memory MCP sessions get a filtered isolated MCP config without touching global files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-aggregated-mcp-'))
+  try {
+    const sourceHome = join(root, 'src')
+    const isolatedHome = join(root, 'iso')
+    await mkdir(sourceHome, { recursive: true })
+    const codexConfig = [
+      '[mcp_servers.memory]',
+      'command = "/Applications/Kode.app/Contents/Resources/bin/kode-memory-mcp"',
+      '',
+      '[mcp_servers.memory.env]',
+      'KODE_MEMORY_ROOT = "/tmp/vault"',
+      '',
+      '[mcp_servers.other]',
+      'command = "third-party"',
+      '',
+      '[projects."/tmp"]',
+      'trust_level = "trusted"',
+      '',
+    ].join('\n')
+    const cursorConfig = JSON.stringify({ mcpServers: {
+      memory: { command: '/Applications/Kode.app/Contents/Resources/bin/kode-memory-mcp', env: { KODE_MEMORY_ROOT: '/tmp/vault' } },
+      other: { command: 'third-party' },
+    } }, null, 2)
+    await writeFile(join(sourceHome, 'config.toml'), codexConfig)
+    await writeFile(join(sourceHome, 'mcp.json'), cursorConfig)
+    await writeFile(join(sourceHome, 'auth.json'), 'secret')
+
+    for (const kind of ['codex', 'cursor']) {
+      ensureIsolatedAgentHome(kind, { sourceHome, isolatedHome, aggregateMemoryMcp: true })
+    }
+    const filtered = await readFile(join(isolatedHome, 'config.toml'), 'utf8')
+    assert.match(filtered, /mcp_servers\.other/)
+    assert.match(filtered, /trust_level/)
+    assert.doesNotMatch(filtered, /kode-memory-mcp/)
+    assert.doesNotMatch(filtered, /mcp_servers\.memory/)
+    const cursor = JSON.parse(await readFile(join(isolatedHome, 'mcp.json'), 'utf8'))
+    assert.equal(cursor.mcpServers.memory, undefined)
+    assert.equal(cursor.mcpServers.other.command, 'third-party')
+    assert.equal((await lstat(join(isolatedHome, 'auth.json'))).isSymbolicLink(), true)
+    // Global configuration is never rewritten.
+    assert.equal(await readFile(join(sourceHome, 'config.toml'), 'utf8'), codexConfig)
+    assert.equal(await readFile(join(sourceHome, 'mcp.json'), 'utf8'), cursorConfig)
+
+    const profile = { id: 'builtin-codex', type: 'codex', executable: 'codex', args: [], env: {} }
+    const bound = applySessionIsolation(profile, true, { sourceHome, isolatedHome, aggregateMemoryMcp: true })
+    assert.equal(bound.env.KODE_AGGREGATED_MEMORY_MCP, '1')
+    assert.equal(bound.env.CODEX_HOME, isolatedHome)
+
+    // Idempotent in both directions: disabling aggregation restores symlinks.
+    ensureIsolatedAgentHome('codex', { sourceHome, isolatedHome })
+    assert.equal((await lstat(join(isolatedHome, 'config.toml'))).isSymbolicLink(), true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
