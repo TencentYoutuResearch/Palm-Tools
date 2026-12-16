@@ -234,16 +234,21 @@
 
   function GitTreeSection({ title, scope, items, viewMode, selectedKey, collapsedDirs, onToggleDir, onSelect, onAction, busy, headerAction }) {
     const [open, setOpen] = useState(true)
+    const [confirmDiscardKey, setConfirmDiscardKey] = useState('')
     const tree = useMemo(() => (viewMode === 'tree' ? buildGitTree(items) : null), [items, viewMode])
 
     const renderFileRow = (item, displayName, depth) => {
       const key = `${item.scope}:${item.path}`
       const active = selectedKey === key
+      const confirming = confirmDiscardKey === key
       const dirPart = viewMode === 'list' && item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : ''
       const badge = item.status || 'M'
+      const discardMsg = item.scope === 'untracked'
+        ? kodeT('确定删除未跟踪文件「{path}」？此操作无法撤销。', { path: item.path })
+        : kodeT('确定放弃「{path}」的未暂存修改？此操作无法撤销。', { path: item.path })
       return h('div', {
         key,
-        className: `kode-git-row is-file${active ? ' is-selected' : ''}`,
+        className: `kode-git-row is-file${active ? ' is-selected' : ''}${confirming ? ' is-confirming' : ''}`,
         style: { '--kode-git-depth': depth },
         role: 'treeitem',
         'aria-selected': active,
@@ -265,19 +270,25 @@
                 type: 'button', className: 'kode-git-mini-btn', title: '取消暂存', disabled: busy,
                 onClick: event => { event.stopPropagation(); void onAction({ action: 'unstage', path: item.path }) },
               }, '−')
-            : h(React.Fragment, null,
-                h('button', {
-                  type: 'button', className: 'kode-git-mini-btn', title: '暂存更改', disabled: busy,
-                  onClick: event => { event.stopPropagation(); void onAction({ action: 'stage', path: item.path }) },
-                }, '+'),
-                h('button', {
-                  type: 'button', className: 'kode-git-mini-btn is-danger', title: item.scope === 'untracked' ? '删除未跟踪文件' : '放弃更改', disabled: busy,
-                  onClick: event => {
-                    event.stopPropagation()
-                    const msg = item.scope === 'untracked' ? kodeT('确定删除未跟踪文件「{path}」？此操作无法撤销。', { path: item.path }) : kodeT('确定放弃「{path}」的未暂存修改？此操作无法撤销。', { path: item.path })
-                    if (confirm(msg)) void onAction({ action: 'discard', path: item.path, scope: item.scope })
-                  },
-                }, '↩'))),
+            : confirming
+              ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': discardMsg },
+                  h('button', {
+                    type: 'button', className: 'kode-git-mini-btn', title: '取消', disabled: busy,
+                    onClick: event => { event.stopPropagation(); setConfirmDiscardKey('') },
+                  }, '取消'),
+                  h('button', {
+                    type: 'button', className: 'kode-git-mini-btn is-danger', title: discardMsg, disabled: busy,
+                    onClick: event => { event.stopPropagation(); setConfirmDiscardKey(''); void onAction({ action: 'discard', path: item.path, scope: item.scope }) },
+                  }, item.scope === 'untracked' ? '确认删除' : '确认放弃'))
+              : h(React.Fragment, null,
+                  h('button', {
+                    type: 'button', className: 'kode-git-mini-btn', title: '暂存更改', disabled: busy,
+                    onClick: event => { event.stopPropagation(); void onAction({ action: 'stage', path: item.path }) },
+                  }, '+'),
+                  h('button', {
+                    type: 'button', className: 'kode-git-mini-btn is-danger', title: item.scope === 'untracked' ? '删除未跟踪文件' : '放弃更改', disabled: busy,
+                    onClick: event => { event.stopPropagation(); setConfirmDiscardKey(key) },
+                  }, '↩'))),
         h('span', { className: `kode-git-badge is-${badge}`, title: GIT_STATUS_LABELS[badge] ?? badge }, badge))
     }
 

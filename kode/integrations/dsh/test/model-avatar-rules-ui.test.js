@@ -216,17 +216,17 @@ test('AvatarRulesSettings implements Interaction 1: add, expand, dual-dim edit, 
   const apiCalls = []
   const dialogOpens = []
   let serverRules = [
-    { id: 'r1', enabled: true, agents: ['*'], models: { families: ['claude-opus'], custom: [] }, avatarId: 'gallery/opus' },
+    { id: 'r1', enabled: true, agents: ['all'], models: { families: ['claude-opus'], custom: [] }, avatarId: 'gallery/opus' },
     { id: 'r2', enabled: true, agents: ['codex'], models: { families: ['gpt-astra'], custom: [] }, avatarId: 'gallery/astra' },
   ]
   const { scope, resetCursors } = createRulesScope({
     call: async (body, _sid, _refresh, host) => {
       apiCalls.push({ body, host })
-      if (body.action === 'avatar-rules-get') return { avatarRules: serverRules }
-      if (body.action === 'avatar-rules-save') { serverRules = body.avatarRules; return { avatarRules: serverRules } }
+      if (body.action === 'avatar-rules-get') return { rules: serverRules, avatarRulesVersion: 1 }
+      if (body.action === 'avatar-rules-save') { serverRules = body.rules; return { ok: true, rules: serverRules } }
       if (body.action === 'avatar-rules-reset') {
-        serverRules = [{ id: 'reset-1', enabled: true, agents: ['*'], models: { families: ['deepseek'], custom: [] }, avatarId: 'gallery/whale' }]
-        return { avatarRules: serverRules }
+        serverRules = [{ id: 'reset-1', enabled: true, agents: ['all'], models: { families: ['deepseek'], custom: [] }, avatarId: 'gallery/whale' }]
+        return { ok: true, rules: serverRules }
       }
       throw new Error('unexpected')
     },
@@ -250,9 +250,16 @@ test('AvatarRulesSettings implements Interaction 1: add, expand, dual-dim edit, 
   // Default sandbox input is tclaude-opus-4.6[1m], which hits r1
   assert.match(rows[0].props.className, /is-hit/)
   assert.match(text(collapsed), /命中第 #1 条规则/)
+  assert.doesNotMatch(text(collapsed), /\ball\b/, 'agents: ["all"] renders as 全部 CLI without stray "all" pill')
+
+  // Expand rule #1 inline to verify "all" does not create a synthetic custom "all" agent chip
+  const expandButtons = nodes(collapsed).filter(n => n.props?.className === 'kode-avatar-rule-summary')
+  expandButtons[0].props.onClick()
+  const firstExpanded = render()
+  const firstAgentChips = nodes(firstExpanded).filter(n => n.props?.className?.includes?.('kode-rule-pick-chip is-agent'))
+  assert.equal(firstAgentChips.some(chip => /\ball\b/i.test(text(chip))), false, 'no synthetic custom "all" agent option')
 
   // Expand rule #2 inline
-  const expandButtons = nodes(collapsed).filter(n => n.props?.className === 'kode-avatar-rule-summary')
   expandButtons[1].props.onClick()
   const expandedTree = render()
   const drawers = nodes(expandedTree).filter(n => n.props?.className === 'kode-avatar-rule-drawer')
@@ -271,13 +278,13 @@ test('AvatarRulesSettings implements Interaction 1: add, expand, dual-dim edit, 
   await dialogOpens[0].onPick('gallery/whale')
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(apiCalls.at(-1).body.action, 'avatar-rules-save')
-  assert.equal(apiCalls.at(-1).body.avatarRules[1].avatarId, 'gallery/whale')
+  assert.equal(apiCalls.at(-1).body.rules[1].avatarId, 'gallery/whale')
 
   // Toggle Agent chip (add TClaude to rule #2)
   const tclaudeChip = nodes(render()).find(n => n.props?.className?.includes?.('kode-rule-pick-chip is-agent') && text(n).includes('TClaude'))
   tclaudeChip.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(structuredClone(apiCalls.at(-1).body.avatarRules[1].agents), ['codex', 'tclaude'])
+  assert.deepEqual(structuredClone(apiCalls.at(-1).body.rules[1].agents), ['codex', 'tclaude'])
 
   // Add custom model condition
   const customInput = nodes(render()).find(n => n.props?.['aria-label'] === '自定义模型关键字或 ID')
@@ -285,19 +292,21 @@ test('AvatarRulesSettings implements Interaction 1: add, expand, dual-dim edit, 
   const addCustomBtn = nodes(render()).find(n => n.type === 'Button' && text(n) === '添加')
   addCustomBtn.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(structuredClone(apiCalls.at(-1).body.avatarRules[1].models.custom), [{ mode: 'contains', value: 'kimi-k2' }])
+  assert.deepEqual(structuredClone(apiCalls.at(-1).body.rules[1].models.custom), [{ mode: 'contains', value: 'kimi-k2' }])
 
   // Move rule #2 up to #1
   const moveUpBtns = nodes(render()).filter(n => n.props?.['aria-label'] === '上移规则')
   moveUpBtns[1].props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(apiCalls.at(-1).body.avatarRules[0].id, 'r2')
+  assert.equal(apiCalls.at(-1).body.rules[0].id, 'r2')
 
   // Add a new rule
   const addRuleBtn = nodes(render()).find(n => n.type === 'Button' && text(n).includes('新增规则'))
   addRuleBtn.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(apiCalls.at(-1).body.avatarRules.length, 3)
+  assert.equal(apiCalls.at(-1).body.rules.length, 3)
+  assert.deepEqual(structuredClone(apiCalls.at(-1).body.rules[0].agents), ['all'])
+  assert.deepEqual(structuredClone(apiCalls.at(-1).body.rules[0].models.families), ['all'])
 
   // Reset to recommended defaults
   const resetBtn = nodes(render()).find(n => n.type === 'Button' && text(n) === '恢复默认（按模型推荐）')
@@ -353,4 +362,48 @@ test('PersonalizationSettings preserves global session background display prefer
   assert.equal(buttons[1].props['aria-pressed'], true)
   buttons[2].props.onClick()
   assert.deepEqual(updates, ['motion'])
+})
+
+test('resolveProfileWithAvatarRules matches builtin-* profiles against agentType without conflating distinct agents', () => {
+  const { scope } = createRulesScope()
+  const rules = [
+    { id: 'r-cursor', enabled: true, agents: ['cursor'], models: { families: ['grok'], custom: [] }, avatarId: 'gallery/Grok娘' },
+    { id: 'r-agy', enabled: true, agents: ['antigravity'], models: { families: ['gemini'], custom: [] }, avatarId: 'gallery/Gemini娘' },
+    { id: 'r-codex', enabled: true, agents: ['tcodex'], models: { families: ['gpt-astra'], custom: [] }, avatarId: 'gallery/GPT娘' },
+  ]
+  const avatars = [
+    { id: 'gallery/Grok娘', name: 'Grok娘' },
+    { id: 'gallery/Gemini娘', name: 'Gemini娘' },
+    { id: 'gallery/GPT娘', name: 'GPT娘' },
+  ]
+
+  const cursorHit = scope.resolveProfileWithAvatarRules({
+    profile: { id: 'builtin-cursor', type: 'cursor', avatar: null },
+    agentId: 'builtin-cursor',
+    agentType: 'cursor',
+    model: 'grok-4.7',
+    rules,
+    avatars,
+  })
+  assert.equal(cursorHit.avatar?.id, 'gallery/Grok娘')
+
+  const agyHit = scope.resolveProfileWithAvatarRules({
+    profile: { id: 'builtin-antigravity', type: 'antigravity', avatar: null },
+    agentId: 'builtin-antigravity',
+    agentType: 'antigravity',
+    model: 'gemini-4-neon',
+    rules,
+    avatars,
+  })
+  assert.equal(agyHit.avatar?.id, 'gallery/Gemini娘')
+
+  const strictMismatch = scope.resolveProfileWithAvatarRules({
+    profile: { id: 'codex', type: 'codex', avatar: null },
+    agentId: 'codex',
+    agentType: 'codex',
+    model: 'gpt-6.3-astra[context=272k,reasoning=high,fast=false]',
+    rules,
+    avatars,
+  })
+  assert.equal(strictMismatch.avatar, null, 'codex stays distinct from tcodex-only rules')
 })

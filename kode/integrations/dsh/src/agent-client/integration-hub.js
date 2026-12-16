@@ -282,7 +282,7 @@
         unavailable.length > 0 && h('p', { className: 'kode-config-note' },
           `${unavailable.join('、')} 暂不可选。${targetHelp}`)),
       h('div', { className: 'kode-source-editor-actions' },
-        h(Button, { variant: 'outline', disabled: busy, onClick: () => setDraft(null) }, '取消'),
+        h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setDraft(null) }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.targets.length }, busy ? '保存中…' : draft.editing ? '保存修改' : '添加来源')))
     const hostTag = host !== 'local' && h(SettingsTag, { 'aria-label': '配置主机 ' + (hosts.find(row => row.id === host)?.name ?? host) }, hosts.find(row => row.id === host)?.name ?? host)
     return h('div', { className: embedded ? 'kode-hub-settings kode-hub-embedded' : 'kode-settings-group kode-hub-settings' },

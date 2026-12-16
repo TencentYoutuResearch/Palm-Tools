@@ -1,20 +1,49 @@
 /** Stage and package the native shell using the same resource contract on
  * macOS and Windows. Rust and frontend builds are completed by build.sh/ps1. */
-import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { packager } from '@electron/packager'
+
+// deploy/resources is copied once, outside app.asar and the DSH tarball.
+// Reject extra variants, original artwork, links and incomplete sets before signing.
+async function checkAvatars(resources) {
+  const avatars = join(resources, 'avatars')
+  const expected = new Set()
+  for (const name of ['Claude', 'DeepSeek', 'GLM', 'GPT', 'Gemini', 'Grok', 'Kimi', 'MiniMax', 'Qwen', '混元', '豆包']) {
+    const dir = join(avatars, 'gallery', name + '娘')
+    for (const state of ['idle', 'running', 'awaiting', 'error']) {
+      for (let i = 1; i <= 4; i++) expected.add(join(dir, state, `frame-0${i}.webp`))
+    }
+    expected.add(join(dir, 'background.webp'))
+    expected.add(join(dir, 'background.mp4'))
+  }
+  let bytes = 0
+  for (const entry of await readdir(avatars, { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory()) continue
+    const path = join(entry.parentPath, entry.name)
+    if (!entry.isFile() || !expected.delete(path)) throw new Error('Unexpected bundled avatar resource: ' + path)
+    const { size } = await stat(path)
+    if (!size) throw new Error('Empty bundled avatar resource: ' + path)
+    bytes += size
+  }
+  if (expected.size) throw new Error('Missing bundled avatar resource: ' + [...expected][0])
+  if (bytes > 16 * 1024 * 1024) throw new Error('Bundled avatars exceed 16 MiB: ' + bytes)
+  console.log(`Bundled avatars: 11 models, ${bytes} bytes`)
+}
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../..')
+const resources = join(root, 'deploy/resources')
+await checkAvatars(resources)
+if (process.argv[2] === '--check-avatars') process.exit(0)
+const { packager } = await import('@electron/packager')
 const profile = process.argv[2] ?? 'release'
 if (!['release', 'debug'].includes(profile)) throw new Error('Expected release or debug profile')
 const win = process.platform === 'win32'
 const mac = process.platform === 'darwin'
 const suffix = win ? '.exe' : ''
 const stage = join(root, 'target/electron-resources')
-const resources = join(root, 'deploy/resources')
 const gui = join(root, 'apps/gui/dist')
 await rm(stage, { recursive: true, force: true })
 await mkdir(join(stage, 'bin'), { recursive: true })
@@ -56,6 +85,7 @@ const [output] = await packager(options)
 if (!output) throw new Error('Electron packager produced no application')
 const app = mac ? join(output, 'Kode.app') : output
 const packagedResources = mac ? join(app, 'Contents/Resources') : join(app, 'resources')
+await checkAvatars(join(packagedResources, 'resources'))
 const required = ['app.asar', 'gui/index.html', 'embed.js', ...['kode', 'kode-memory', 'kode-memory-mcp', 'specops'].map(name => 'bin/' + name + suffix),
   'resources/extensions/kode-new-ui/kode-extension.json', 'resources/extensions/kode-new-ui/bin/start.mjs',
   'resources/extensions/kode-new-ui/package.json', 'resources/extensions/kode-new-ui/vendor/kode-dsh.tgz',

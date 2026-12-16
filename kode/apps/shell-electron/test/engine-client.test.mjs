@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EngineClient, validateConnection } from '../engine-client.mjs'
 
+test('successful HTTP responses surface JSON decode errors instead of returning undefined', async t => {
+  const engine = new EngineClient()
+  engine.connectionId = 'test'
+  let response
+  t.mock.method(globalThis, 'fetch', async () => response)
+  for (const cause of [new SyntaxError('Invalid JSON'), new RangeError('Invalid string length')]) {
+    response = { ok: true, json: async () => { throw cause } }
+    await assert.rejects(engine.invoke('list_avatar_library'), { message: /list_avatar_library.*JSON/, cause })
+  }
+  response = new Response('unavailable', { status: 503 })
+  await assert.rejects(engine.invoke('list_avatar_library'), /HTTP 503/)
+  response = Response.json({ result: null })
+  assert.equal(await engine.invoke('resolve_bot_notification_avatar'), null)
+})
+
 test('bootstrap accepts only an authenticated IPv4 loopback endpoint', () => {
   const token = 'a'.repeat(64)
   assert.deepEqual(validateConnection({ version: 1, origin: 'http://127.0.0.1:12345', token }), { origin: 'http://127.0.0.1:12345', token })

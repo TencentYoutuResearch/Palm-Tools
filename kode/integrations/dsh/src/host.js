@@ -130,18 +130,20 @@ export async function apply(ctx, config = {}) {
   ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerAttachmentPreviewApi(scope), 'kode.attachment-preview-api'))
   if (node.session_archive === true) ctx.effect(() => installSessionCleanup(ctx, admin, id => active.get(id)), 'kode.session-cleanup')
   const installing = new Map()
+  const installRetryAt = new Map()
   const stop = new AbortController()
   let wakeTask
   let runtimeReady = !(runtimeConfig.agentRuntime !== false && ctx.inject && ctx.get?.('llm'))
   let saving = Promise.resolve()
   const persist = () => {
-    saving = saving.then(async () => {
+    const write = saving.catch(() => {}).then(async () => {
       await mkdir(dirname(stateFile), { recursive: true, mode: 0o700 })
       const temporary = `${stateFile}.${process.pid}.tmp`
       await writeFile(temporary, JSON.stringify(tokens), { mode: 0o600 })
       await rename(temporary, stateFile)
     })
-    return saving
+    saving = write
+    return write
   }
   function sessionTitle(agent) {
     const projections = ctx.get?.('sessionProjections')
@@ -270,16 +272,32 @@ export async function apply(ctx, config = {}) {
     }
     return hintRead
   }
-  function install(agent) {
+  const shouldInstall = agent => Boolean(agent && (!agent.options || agent.isKodeNativeAgent || agent.options.provider?.startsWith('kode-agent-')))
+  function disposeEntry(entry) {
+    entry.stop.abort()
+    for (const dispose of entry.tools) dispose()
+  }
+  async function install(agent) {
     // Third-party model sessions retain their own tools and execution context.
-    if (agent.options && !agent.isKodeNativeAgent && !agent.options.provider?.startsWith('kode-agent-')) return Promise.resolve()
-    if (installing.has(agent.id)) return installing.get(agent.id)
-    const task = performInstall(agent).finally(() => installing.delete(agent.id))
-    installing.set(agent.id, task)
+    if (!shouldInstall(agent)) return
+    while (installing.has(agent.id)) {
+      const pending = installing.get(agent.id)
+      if (pending.agent === agent) return pending.task
+      await pending.task.catch(() => {})
+    }
+    const task = performInstall(agent).finally(() => {
+      if (installing.get(agent.id)?.task === task) installing.delete(agent.id)
+    })
+    installing.set(agent.id, { agent, task })
     return task
   }
   async function performInstall(agent) {
-    if (active.has(agent.id) || stop.signal.aborted) return
+    const existing = active.get(agent.id)
+    if (existing?.agent === agent || stop.signal.aborted || agent.disposed) return
+    if (existing) {
+      active.delete(agent.id)
+      disposeEntry(existing)
+    }
     const registration = await admin.call(`${PREFIX}sessions`, {
       session_id: String(agent.id), title: sessionTitle(agent),
       runtime: 'dsh', owner_token: tokens[agent.id] ?? null,
@@ -290,10 +308,21 @@ export async function apply(ctx, config = {}) {
     // All sessions attached at startup can share the initial hint. A subsequent
     // directory lookup or creation always uses the current registry.
     const roleHint = await initialRoleHint()
-    if (stop.signal.aborted) {
-      await client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {})
+    if (stop.signal.aborted || agent.disposed) {
+      await client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {}).catch(() => {})
       return
     }
+    const current = ctx.agents.get?.(agent.id)
+    if (current && current !== agent) {
+      await client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {}).catch(() => {})
+      return
+    }
+    const stale = active.get(agent.id)
+    if (stale && stale.agent !== agent) {
+      active.delete(agent.id)
+      disposeEntry(stale)
+    }
+    if (active.get(agent.id)?.agent === agent) return
     const entry = { agent, client, registration, stop: new AbortController(), task: undefined, tools: [], receipts: [], readReplies: new Set(), cleanupReads: new Map(), cleanupReadOffsets: new Map(), queuedReplies: new Map(), unansweredInbound: new Map(), delegatedTo: new Map(), activeWaits: 0, title: registration.session.title, titleRetryAt: 0 }
     if (node.delivery_tracking) entry.delivery = createDeliveryTracker(agent, client)
     entry.inputCancellation = node.input_cancellation === true
@@ -759,22 +788,42 @@ export async function apply(ctx, config = {}) {
   }
   ctx.effect(() => async () => {
     stop.abort()
-    await Promise.allSettled([...installing.values()])
+    await Promise.allSettled([...installing.values()].map(entry => entry.task))
     await wakeTask
-    const entries = [...active.values()]; active.clear()
-    for (const entry of entries) { entry.stop.abort(); for (const dispose of entry.tools) dispose() }
+    const entries = [...active.values()]; active.clear(); installRetryAt.clear()
+    for (const entry of entries) disposeEntry(entry)
     await Promise.allSettled(entries.map(async entry => { await Promise.allSettled([entry.task, entry.controlTask]); await entry.client.call(`${PREFIX}sessions/${encodeURIComponent(entry.agent.id)}/offline`, {}) }))
-    await saving
+    await saving.catch(() => {})
   }, 'kode.lifetime')
-  const safeInstall = agent => install(agent).catch(error => {
-    if (!stop.signal.aborted) ctx.logger?.warn?.('Kode session messaging install failed for %s: %s', agent.id, error.message)
+  const safeInstall = agent => install(agent).then(
+    () => { installRetryAt.delete(agent.id) },
+    error => {
+      if (!stop.signal.aborted) {
+        installRetryAt.set(agent.id, Date.now() + 5000)
+        ctx.logger?.warn?.('Kode session messaging install failed for %s: %s', agent.id, error.message)
+      }
+    },
+  )
+  ctx.provide?.('kodeMessagingTools', {
+    ensure: async (agent, { signal } = {}) => {
+      if (!shouldInstall(agent) || stop.signal.aborted || agent.disposed) return
+      if (active.get(agent.id)?.agent === agent) return
+      const guard = signal ? AbortSignal.any([signal, AbortSignal.timeout(4000)]) : AbortSignal.timeout(4000)
+      await Promise.race([
+        safeInstall(agent),
+        new Promise(resolve => {
+          if (guard.aborted) return resolve()
+          guard.addEventListener('abort', resolve, { once: true })
+        }),
+      ])
+    },
   })
   ctx.on('agent/created', async ({ agent }) => { await safeInstall(agent) })
   ctx.on('agent/disposed', ({ agent }) => {
+    installRetryAt.delete(agent.id)
     const entry = active.get(agent.id)
     if (!entry || entry.agent !== agent) return
-    active.delete(agent.id); entry.stop.abort()
-    for (const dispose of entry.tools) dispose()
+    active.delete(agent.id); disposeEntry(entry)
     void entry.client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {}).catch(() => {})
   })
   for (const agent of ctx.agents.list()) await safeInstall(agent)
@@ -838,6 +887,13 @@ export async function apply(ctx, config = {}) {
   async function wakeInactive() {
     const retryAfter = new Map()
     while (!stop.signal.aborted) {
+      for (const liveAgent of ctx.agents.list()) {
+        if (stop.signal.aborted) return
+        if (!shouldInstall(liveAgent) || liveAgent.disposed) continue
+        if (active.get(liveAgent.id)?.agent === liveAgent) continue
+        if (Date.now() < (installRetryAt.get(liveAgent.id) ?? 0)) continue
+        await safeInstall(liveAgent)
+      }
       // Services mount independently; the Web Session controller can become
       // available after this plugin has finished starting.
       const controller = ctx.get('sessionController')

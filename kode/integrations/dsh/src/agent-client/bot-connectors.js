@@ -574,6 +574,7 @@
 
   function WeComMembers({ conn, busy, act }) {
     const [adding, setAdding] = useState('')
+    const [confirmRemoveId, setConfirmRemoveId] = useState('')
     const allowed = conn.config.allowed_senders ?? []
     const phase = kodeT(WECOM_PHASES[conn.wecom.phase] ?? '未连接')
     const members = (body, text) => act(`members:${conn.id}`, { action: 'connector_wecom_members', id: conn.id, ...body }, text)
@@ -586,7 +587,11 @@
         allowed.length
           ? h('span', { className: 'kode-memory-tags' }, ...allowed.map((id, index) => h('span', { key: id, className: 'kode-agent-tag kode-wecom-chat-chip' },
             index === 0 ? kodeT('{id}（管理员）', { id }) : id,
-            index > 0 && h('button', { type: 'button', className: 'kode-bot-release', title: '移除', disabled: busy, onClick: () => { if (confirm(kodeT('移除成员 {id}？', { id }))) void members({ remove: [id] }, kodeT('已移除 {id}。', { id })) } }, '×'))))
+            index > 0 && (confirmRemoveId === id
+              ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('移除成员 {id}？', { id }) },
+                  h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmRemoveId('') }, '取消'),
+                  h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmRemoveId(''); void members({ remove: [id] }, kodeT('已移除 {id}。', { id })) } }, '确认移除'))
+              : h('button', { type: 'button', className: 'kode-bot-release', title: '移除', 'aria-label': kodeT('移除成员 {id}', { id }), disabled: busy, onClick: () => setConfirmRemoveId(id) }, '×')))))
           : h('span', { className: 'kode-secondary' }, '还没有。第一个单聊或 @ 机器人的人会自动成为管理员')),
       ...(conn.wecom.pending ?? []).map(item => h('div', { key: item.sender, className: 'kode-connector-secret-row' },
         h('span', { className: 'kode-secondary' }, kodeT('待授权：{sender} 在{scope}呼叫了 {count} 次（最近 {time}）{preview}', {
@@ -615,6 +620,7 @@
     const [error, setError] = useState('')
     const [notice, setNotice] = useState('')
     const [copied, setCopied] = useState('')
+    const [confirmAction, setConfirmAction] = useState(null)
     const editorRef = useRef(null)
     useEffect(() => {
       if (adding || editing) {
@@ -710,7 +716,12 @@
               conn.secret && h('div', { className: 'kode-connector-secret-row' },
                 h('span', { className: 'kode-secondary' }, kodeT('Bearer 密钥：{prefix}••••••{suffix}', { prefix: conn.secret.slice(0, 6), suffix: conn.secret.slice(-4) })),
                 h(Button, { size: 'sm', variant: 'ghost', onClick: () => void copy(`sec:${conn.id}`, conn.secret) }, copied === `sec:${conn.id}` ? '已复制' : '复制密钥'),
-                h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => { if (confirm('轮换后旧密钥会立即失效，确定轮换？')) void act(`rot:${conn.id}`, { action: 'connector_rotate', id: conn.id }, '已生成新密钥，请同步更新调用方。') } }, '轮换密钥'))),
+                confirmAction?.kind === 'rotate' && confirmAction.id === conn.id
+                  ? h('span', { className: 'kode-inline-confirm', role: 'group', 'aria-label': '轮换后旧密钥会立即失效，确定轮换？' },
+                      h('span', { className: 'kode-inline-confirm-hint' }, '旧密钥将立即失效'),
+                      h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy), onClick: () => setConfirmAction(null) }, '取消'),
+                      h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busy), onClick: () => { setConfirmAction(null); void act(`rot:${conn.id}`, { action: 'connector_rotate', id: conn.id }, '已生成新密钥，请同步更新调用方。') } }, '确认轮换'))
+                  : h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => setConfirmAction({ kind: 'rotate', id: conn.id }) }, '轮换密钥'))),
             h('div', { className: 'kode-connector-card-foot' },
               h('span', { className: 'kode-secondary' }, conn.type === 'mcp'
                 ? (conn.config?.notes || 'MCP 应用已绑定到此伙伴')
@@ -718,7 +729,11 @@
               h('div', { className: 'kode-connector-card-actions' },
                 conn.type !== 'mcp' && h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || !conn.enabled, onClick: () => void act(`test:${conn.id}`, { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy === `test:${conn.id}` ? '触发中…' : '测试触发'),
                 h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => { setError(''); setAdding(null); setEditing(conn) } }, '编辑'),
-                h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: async () => { if (confirm(kodeT('移除连接器「{name}」？', { name: conn.name }))) { const deleted = await act(`del:${conn.id}`, { action: 'connector_delete', id: conn.id }, '已移除连接器。'); if (deleted && editing?.id === conn.id) setEditing(null) } } }, '移除'))))
+                confirmAction?.kind === 'delete' && confirmAction.id === conn.id
+                  ? h('span', { className: 'kode-inline-confirm', role: 'group', 'aria-label': kodeT('移除连接器「{name}」？', { name: conn.name }) },
+                      h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy), onClick: () => setConfirmAction(null) }, '取消'),
+                      h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busy), onClick: async () => { setConfirmAction(null); const deleted = await act(`del:${conn.id}`, { action: 'connector_delete', id: conn.id }, '已移除连接器。'); if (deleted && editing?.id === conn.id) setEditing(null) } }, '确认移除'))
+                  : h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => setConfirmAction({ kind: 'delete', id: conn.id }) }, '移除'))))
         }))),
       h('section', { className: 'kode-connectors-catalog' },
         h('div', { className: 'kode-connector-catalog-head' },

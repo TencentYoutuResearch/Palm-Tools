@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2158 / 2158 | 100.0% |
-| en | English | 2158 / 2158 | 100.0% |
-| ja | 日本語 | 2053 / 2158 | 95.1% |
-| es | Español | 2045 / 2158 | 94.8% |
-| fr | Français | 2045 / 2158 | 94.8% |
-| de | Deutsch | 2045 / 2158 | 94.8% |
-| ru | Русский | 2045 / 2158 | 94.8% |
-| pt | Português (Brasil) | 2045 / 2158 | 94.8% |
+| zh | 中文 | 2195 / 2195 | 100.0% |
+| en | English | 2195 / 2195 | 100.0% |
+| ja | 日本語 | 2090 / 2195 | 95.2% |
+| es | Español | 2082 / 2195 | 94.9% |
+| fr | Français | 2082 / 2195 | 94.9% |
+| de | Deutsch | 2082 / 2195 | 94.9% |
+| ru | Русский | 2082 / 2195 | 94.9% |
+| pt | Português (Brasil) | 2082 / 2195 | 94.9% |
 
-源文案 2158 条；Client 源码中尚未收录的中文文案 227 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2195 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2186,3 +2186,40 @@
 | 被替代 | Replaced by | 置き換えられた | Reemplazada por | Remplacée par | Ersetzt durch | Заменена на | Substituída por |
 | 在图谱中查看 | View in graph | グラフで表示 | Ver en el grafo | Voir dans le graphe | Im Graphen anzeigen | Показать на графе | Ver no grafo |
 | 加载更多 | Load more | さらに読み込む | Cargar más | Charger la suite | Mehr laden | Загрузить ещё | Carregar mais |
+| 记忆库还是空的 | Memory store is still empty | メモリはまだ空です | El almacén de memoria sigue vacío | La base de mémoires est encore vide | Der Erinnerungsspeicher ist noch leer | Хранилище памяти пока пусто | O banco de memórias ainda está vazio |
+| 批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。 | After you approve a pending proposal, the memory appears here and can be searched by all Agents. | 保留中の提案を承認すると、メモリがここに表示され、すべての Agent から検索できるようになります。 | Cuando apruebes una propuesta pendiente, la memoria aparecerá aquí y todos los Agent podrán buscarla. | Après approbation d’une proposition en attente, la mémoire apparaît ici et peut être recherchée par tous les Agents. | Nach der Genehmigung eines ausstehenden Vorschlags erscheint die Erinnerung hier und kann von allen Agents durchsucht werden. | После одобрения ожидающего предложения запись памяти появится здесь, и её смогут искать все Agent. | Depois de aprovar uma proposta pendente, a memória aparece aqui e pode ser buscada por todos os Agents. |
+| 动态背景已启用 | Dynamic background enabled | 動的背景が有効 | Fondo dinámico activado | Fond dynamique activé | Dynamischer Hintergrund aktiv | Динамический фон включён | Fundo dinâmico ativado |
+| 已设为静态 | Set to static | 静的に設定済み | Configurado como estático | Défini sur statique | Auf statisch gestellt | Выбран статичный режим | Definido como estático |
+| 背景已关闭 | Background off | 背景オフ | Fondo desactivado | Fond désactivé | Hintergrund aus | Фон отключён | Fundo desativado |
+| 静态背景 | Static background | 静的背景 | Fondo estático | Fond statique | Statischer Hintergrund | Статичный фон | Fundo estático |
+| 无配套背景 | No background | 背景なし | Sin fondo | Sans fond | Kein Hintergrund | Без фона | Sem fundo |
+| 确认删除 | Confirm delete | 削除を確認 | Confirmar eliminación | Confirmer la suppression | Löschen bestätigen | Подтвердить удаление | Confirmar exclusão |
+| 确认移除 | Confirm remove | 削除を確認 | Confirmar retirada | Confirmer le retrait | Entfernen bestätigen | Подтвердить удаление | Confirmar remoção |
+| 确认轮换 | Confirm rotate | ローテーションを確認 | Confirmar rotación | Confirmer la rotation | Rotation bestätigen | Подтвердить ротацию | Confirmar rotação |
+| 确认放弃 | Confirm discard | 破棄を確認 | Confirmar descarte | Confirmer l'abandon | Verwerfen bestätigen | Подтвердить отмену | Confirmar descarte |
+| 前往管理页 | Open management | 管理ページへ | Ir a gestión | Ouvrir la gestion | Zur Verwaltung | Открыть управление | Abrir gerenciamento |
+| 旧密钥将立即失效 | The old secret will be invalidated immediately | 古いシークレットは直ちに無効になります | El secreto anterior quedará invalidado de inmediato | L'ancien secret sera immédiatement invalidé | Der alte Schlüssel wird sofort ungültig | Старый ключ сразу станет недействительным | A chave antiga será invalidada imediatamente |
+| 存在未清理的子工作树 | Has uncleaned child worktrees | 未整理の子ワークツリーがあります | Tiene worktrees secundarios sin limpiar | Contient des worktrees enfants non nettoyés | Hat noch nicht bereinigte Unter-Worktrees | Есть неочищенные дочерние worktree | Possui worktrees filhos não limpos |
+| 移除目录失败 | Failed to remove directory | ディレクトリの削除に失敗しました | No se pudo eliminar el directorio | Échec de la suppression du dossier | Verzeichnis konnte nicht entfernt werden | Не удалось удалить каталог | Falha ao remover o diretório |
+| 移除目录失败：{detail} | Failed to remove directory: {detail} | ディレクトリの削除に失敗しました：{detail} | No se pudo eliminar el directorio: {detail} | Échec de la suppression du dossier : {detail} | Verzeichnis konnte nicht entfernt werden: {detail} | Не удалось удалить каталог: {detail} | Falha ao remover o diretório: {detail} |
+| 无法移除工作树：{reason} | Unable to remove worktree: {reason} | ワークツリーを削除できません：{reason} | No se puede eliminar el worktree: {reason} | Impossible de supprimer le worktree : {reason} | Worktree konnte nicht entfernt werden: {reason} | Не удалось удалить worktree: {reason} | Não foi possível remover a worktree: {reason} |
+| 有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。 | {n} worktree(s) were not deleted because they contain ignored files. Confirm force cleanup on the management page. | 無視されたファイルが含まれているため {n} 件のワークツリーが削除されませんでした。管理ページで強制クリーンアップを確認してください。 | {n} worktree(s) no se eliminaron porque contienen archivos ignorados. Confirma la limpieza forzada en la página de gestión. | {n} worktree(s) n'ont pas été supprimés car ils contiennent des fichiers ignorés. Confirmez le nettoyage forcé sur la page de gestion. | {n} Worktree(s) wurden wegen ignorierter Dateien nicht gelöscht. Bestätige die erzwungene Bereinigung auf der Verwaltungsseite. | {n} worktree не удалены, так как содержат игнорируемые файлы. Подтвердите принудительную очистку на странице управления. | {n} worktree(s) não foram removidas porque contêm arquivos ignorados. Confirme a limpeza forçada na página de gerenciamento. |
+| 移出会话失败，请重试。 | Failed to remove session. Please try again. | セッションの除外に失敗しました。もう一度お試しください。 | No se pudo quitar la sesión. Inténtalo de nuevo. | Échec du retrait de la session. Veuillez réessayer. | Sitzung konnte nicht entfernt werden. Bitte erneut versuchen. | Не удалось убрать сессию. Повторите попытку. | Falha ao remover a sessão. Tente novamente. |
+| 移除成员 {id} | Remove member {id} | メンバー {id} を削除 | Quitar miembro {id} | Retirer le membre {id} | Mitglied {id} entfernen | Удалить участника {id} | Remover membro {id} |
+| 展开消息：{title} | Expand message: {title} | メッセージを展開：{title} | Expandir mensaje: {title} | Développer le message : {title} | Nachricht erweitern: {title} | Развернуть сообщение: {title} | Expandir mensagem: {title} |
+| 收起消息：{title} | Collapse message: {title} | メッセージを折りたたむ：{title} | Contraer mensaje: {title} | Réduire le message : {title} | Nachricht einklappen: {title} | Свернуть сообщение: {title} | Recolher mensagem: {title} |
+| 返回母会话：{name} | Return to parent session: {name} | 親セッションに戻る：{name} | Volver a la sesión principal: {name} | Revenir à la session parente : {name} | Zur übergeordneten Sitzung zurückkehren: {name} | Вернуться к родительской сессии: {name} | Voltar à sessão principal: {name} |
+| 点击返回母会话 | Click to return to parent session | クリックして親セッションに戻る | Haz clic para volver a la sesión principal | Cliquer pour revenir à la session parente | Klicken, um zur übergeordneten Sitzung zurückzukehren | Нажмите, чтобы вернуться к родительской сессии | Clique para voltar à sessão principal |
+| ↩ 返回 | ↩ Back | ↩ 戻る | ↩ Volver | ↩ Retour | ↩ Zurück | ↩ Назад | ↩ Voltar |
+| 所属项目 | Project | 対象プロジェクト | Proyecto | Projet | Projekt | Проект | Projeto |
+| 目录或记录不存在 | Directory or record not found | ディレクトリまたは記録が見つかりません | No se encontró el directorio o registro | Répertoire ou enregistrement introuvable | Verzeichnis oder Eintrag nicht gefunden | Каталог или запись не найдены | Diretório ou registro não encontrado |
+| 检查忽略文件失败：{detail} | Failed to inspect ignored files: {detail} | 無視ファイルの確認に失敗しました：{detail} | Error al comprobar los archivos ignorados: {detail} | Échec de la vérification des fichiers ignorés : {detail} | Prüfung ignorierter Dateien fehlgeschlagen: {detail} | Не удалось проверить игнорируемые файлы: {detail} | Falha ao verificar arquivos ignorados: {detail} |
+| 检查忽略文件失败 | Failed to inspect ignored files | 無視ファイルの確認に失敗しました | Error al comprobar los archivos ignorados | Échec de la vérification des fichiers ignorés | Prüfung ignorierter Dateien fehlgeschlagen | Не удалось проверить игнорируемые файлы | Falha ao verificar arquivos ignorados |
+| 仓库异常：{detail} | Repository error: {detail} | リポジトリ異常：{detail} | Error de repositorio: {detail} | Erreur du dépôt : {detail} | Repository-Fehler: {detail} | Ошибка репозитория: {detail} | Erro no repositório: {detail} |
+| 仓库异常或路径无效 | Repository error or invalid path | リポジトリ異常または無効なパス | Error de repositorio o ruta no válida | Erreur du dépôt ou chemin invalide | Repository-Fehler oder ungültiger Pfad | Ошибка репозитория или некорректный путь | Erro no repositório ou caminho inválido |
+| {summary}（含 {n} 个被忽略文件拦下的工作树，可在管理页确认强制清理） | {summary} ({n} worktree(s) held back by ignored files; confirm force cleanup on the management page) | {summary}（無視ファイルにより保留されたワークツリーが {n} 件あります。管理ページで強制クリーンアップを確認できます） | {summary} ({n} worktree(s) retenidos por archivos ignorados; confirma la limpieza forzada en la página de gestión) | {summary} ({n} worktree(s) retenus par des fichiers ignorés ; confirmez le nettoyage forcé sur la page de gestion) | {summary} ({n} Worktree(s) wegen ignorierter Dateien zurückgehalten; erzwungene Bereinigung auf der Verwaltungsseite bestätigen) | {summary} ({n} worktree задержаны из-за игнорируемых файлов; подтвердите принудительную очистку на странице управления) | {summary} ({n} worktree(s) retidas por arquivos ignorados; confirme a limpeza forçada na página de gerenciamento) |
+| 当前暂无可创建 Worktree 的项目，请先添加 Git 项目后再创建。 | No projects available for creating a Worktree yet. Add a Git project first. | Worktree を作成できるプロジェクトがありません。先に Git プロジェクトを追加してください。 | No hay proyectos disponibles para crear un Worktree. Añade primero un proyecto Git. | Aucun projet disponible pour créer un Worktree. Ajoutez d'abord un projet Git. | Derzeit sind keine Projekte zum Erstellen eines Worktrees verfügbar. Fügen Sie zuerst ein Git-Projekt hinzu. | Пока нет проектов для создания Worktree. Сначала добавьте Git-проект. | Ainda não há projetos disponíveis para criar uma Worktree. Adicione um projeto Git primeiro. |
+| 当前暂无可创建 Worktree 的项目 | No projects available for creating a Worktree | Worktree を作成できるプロジェクトがありません | No hay proyectos disponibles para crear un Worktree | Aucun projet disponible pour créer un Worktree | Keine Projekte zum Erstellen eines Worktrees verfügbar | Нет проектов для создания Worktree | Nenhum projeto disponível para criar uma Worktree |
+| 请先切换到目标执行主机后再新建 Worktree。 | Switch to the target host before creating a Worktree. | Worktree を作成する前に、対象の実行ホストへ切り替えてください。 | Cambia al host de destino antes de crear un Worktree. | Basculez vers l'hôte cible avant de créer un Worktree. | Wechseln Sie zuerst zum Ziel-Host, bevor Sie einen Worktree erstellen. | Переключитесь на целевой хост перед созданием Worktree. | Alterne para o host de destino antes de criar uma Worktree. |
+| 内部 Bare 仓库 | Internal bare repo | 内部ベアリポジトリ | Repo bare interno | Dépôt nu interne | Internes Bare-Repo | Внутренний bare-репозиторий | Repositório bare interno |
+| 内部 Git 裸仓库（仅供查看与清理，不参与主目录同步） | Internal bare Git store (for inspection and cleanup only; excluded from primary branch sync) | 内部 Git ベアリポジトリ（閲覧・クリーンアップ専用、メインディレクトリ同期の対象外） | Almacén Git bare interno (solo para inspección y limpieza; excluido de la sincronización principal) | Dépôt Git nu interne (inspection et nettoyage uniquement ; exclu de la synchronisation principale) | Internes Git-Bare-Repository (nur zur Ansicht und Bereinigung; von der Hauptverzeichnis-Synchronisierung ausgeschlossen) | Внутренний bare-репозиторий Git (только для просмотра и очистки; не участвует в синхронизации основного каталога) | Repositório Git bare interno (apenas para inspeção e limpeza; excluído da sincronização principal) |

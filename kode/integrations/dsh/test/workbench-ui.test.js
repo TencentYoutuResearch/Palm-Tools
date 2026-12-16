@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { readFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
 const source = await readWorkbenchUi()
@@ -596,12 +600,26 @@ test('all icon and avatar status dots opt into corner-shape:round so global supe
     '\\.kode-account-device-icon>i',
     '\\.kode-account-dot',
     '\\.kode-wt-dot',
-    '\\.kode-session-bot-item-dot',
+    '\\.kode-panel-symbol-dot',
     '\\.kode-bot-session-unread',
     '\\.kode-bot-busy',
+    '\\.kode-bot-nameplate-avatar',
+    '\\.kode-bot-avatar',
+    '\\.kode-bot-template-glyph',
+    '\\.kode-fast-switch-thumb',
+    ':is\\(\\.kode-integration-row,\\.kode-package-toggle\\) input\\[type="checkbox"\\]\\[role="switch"\\]::before',
+    '\\.kode-skeleton-avatar',
+    '\\.kode-notch-cli-radio\\[aria-checked=true\\] \\.kode-notch-cli-radio-dot::after',
+    '\\.kode-banner-color input\\[type=color\\]',
   ]) {
     assert.match(client, new RegExp(`${selector}\\{[^}]*border-radius:50%[^}]*corner-shape:round`), `${selector} must use circular corner-shape:round`)
   }
+  const nameplateAvatarMatch = client.match(/\.kode-bot-nameplate-avatar\{([^}]*)\}/)
+  assert.ok(nameplateAvatarMatch, '.kode-bot-nameplate-avatar rule must exist')
+  const nameplateAvatarBody = nameplateAvatarMatch[1]
+  assert.match(nameplateAvatarBody, /display:inline-flex;align-items:center;justify-content:center/, '.kode-bot-nameplate-avatar must center its inline-flex avatar without baseline whitespace')
+  assert.match(nameplateAvatarBody, /border-radius:50%;corner-shape:round/, '.kode-bot-nameplate-avatar must opt into a round circle')
+  assert.doesNotMatch(nameplateAvatarBody, /overflow\s*:\s*hidden/, '.kode-bot-nameplate-avatar must keep overflow visible so the status dot is not clipped')
 })
 
 test('collapsed hover HUD reports its measured bottom to the native hosts and restores them when it closes', async () => {
@@ -758,4 +776,398 @@ test('non-camera notch pill shrinks compactly without a center gap while physica
   assert.deepEqual(findAll(notchedUsage, n => n.props?.className === 'kode-c2-halo').map(n => n.props['data-backend']), ['codex'])
   assert.equal(notched.metricsReports.at(-1).wing, 116)
   notched.cleanup()
+})
+
+test('non-camera cold-start notch resists narrow-viewport flex squashing and remeasures on portal mount', async () => {
+  const { nativeIslandStyle: style } = vm.runInNewContext(source + '\n({ nativeIslandStyle })')
+  assert.match(
+    style,
+    /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-host,html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage\{flex-shrink:0;min-width:auto\}/,
+    'non-camera host and usage flex items opt out of shrinking inside a narrow cold-start window',
+  )
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage\{margin-left:0\}/)
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\) \.kode-island-usage:empty\{display:none\}/)
+  assert.match(style, /html\[data-kode-menu-camera=true\] \.kode-island-host,[^{]*\{[^}]*min-width:0;overflow:hidden/)
+  assert.match(style, /html\[data-kode-menu-camera=true\] \.kode-island-usage,[^{]*\{[^}]*min-width:0;overflow:hidden/)
+
+  const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
+
+  // 1. Narrow 96px viewport where getBoundingClientRect().width is squashed to 0px or 6px
+  //    must still report full intrinsic scrollWidth in one shot without locking.
+  for (const scenario of [
+    { name: 'usage squashed to 0px', hostRect: 68, hostScroll: 68, usageRect: 0, usageScroll: 42, expectedWidth: 140 },
+    { name: 'host & usage squashed to 64px/6px', hostRect: 64, hostScroll: 90, usageRect: 6, usageScroll: 58, expectedWidth: 178 },
+  ]) {
+    const state = [], effects = [], metricsReports = []
+    let cursor = 0
+    const react = {
+      Fragment: 'fragment',
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) }),
+      useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }] },
+      useEffect(fn, deps) { const i = cursor++, prior = state[i]; if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } }) },
+      useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+      useId: () => 'narrow-cold-start',
+      useSyncExternalStore: (_sub, get) => get(),
+    }
+    const scope = {
+      react,
+      react_dom: { createPortal: c => c },
+      document: { documentElement: { dataset: { kodeMenuCamera: 'false' } }, querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} },
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl,
+    }
+    const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
+    const desktopControls = {
+      open: false, present: false, isNotched: false,
+      setOpen() {}, panelRef() {}, onPanelAnimationEnd() {},
+      onMetrics(m) { metricsReports.push(m) },
+      readUsage: async () => ({ totals: { total_tokens: 1850000, cost_usd: 12.4 }, devices: [], rows: [], timeline: [] }),
+      readQuota: async () => ({ fetched_at_ms: Date.now(), backends: [
+        { backend: 'antigravity', source: 'local', windows: [{ label: '5h', window_minutes: 300, remaining_percent: 80 }] },
+        { backend: 'codex', source: 'local', windows: [{ label: 'Monthly', window_minutes: 43200, remaining_percent: 90 }] },
+      ] }),
+    }
+    const appearance = { subscribe: () => () => {}, getSnapshot: () => ({ tokenIsland: true, tokenPeriod: 'today', tokenMetric: 'tokens' }) }
+    const run = onBeforeEffects => {
+      cursor = 0
+      const tree = renderUsageIsland(react, scope.react_dom, {}, { appearance, desktop: desktopControls })
+      onBeforeEffects?.(tree)
+      effects.splice(0).forEach(fn => fn())
+      return tree
+    }
+    run(tree => {
+      find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+        querySelector: sel => sel === '.kode-island-host'
+          ? { getBoundingClientRect: () => ({ width: scenario.hostRect }), scrollWidth: scenario.hostScroll }
+          : { getBoundingClientRect: () => ({ width: scenario.usageRect }), scrollWidth: scenario.usageScroll },
+      }
+    })
+    run()
+    assert.equal(metricsReports.at(-1).width, scenario.expectedWidth, `${scenario.name}: reports full width from scrollWidth on first pass`)
+    for (const value of state) value?.cleanup?.()
+  }
+
+  // 2. When nativeWindow transitions from null to the real popup window (portal mount),
+  //    measurement re-runs even if usage/quota deps have not changed yet, and toggling enabled re-measures.
+  const state = [], effects = [], resizes = []
+  let cursor = 0, enabled = true
+  const react = {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) }),
+    useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }] },
+    useEffect(fn, deps) { const i = cursor++, prior = state[i]; if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } }) },
+    useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+    useId: () => 'portal-remeasure',
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const createPopup = () => ({
+    closed: false,
+    close() { this.closed = true },
+    screen: { availHeight: 1000 },
+    addEventListener() {}, removeEventListener() {},
+    document: {
+      hidden: false,
+      documentElement: { dataset: { kodeMenuCamera: 'false' }, getAttribute: () => 'false' },
+      addEventListener() {}, removeEventListener() {},
+      body: {},
+    },
+  })
+  const scope = {
+    kodeDesktop: { island: true, resizeIsland(size) { resizes.push(size) } },
+    window: { open: () => createPopup() },
+    react,
+    react_dom: { createPortal: (content, target) => ({ portalTarget: target, children: [content] }) },
+    document: { querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} },
+    fetch: () => new Promise(() => {}),
+    AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl,
+  }
+  const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
+  const appearance = { subscribe: () => () => {}, getSnapshot: () => ({ tokenIsland: enabled, tokenPeriod: 'today', tokenMetric: 'tokens' }) }
+  const run = onBeforeEffects => {
+    cursor = 0
+    const tree = renderUsageIsland(react, scope.react_dom, {}, { appearance })
+    onBeforeEffects?.(tree)
+    effects.splice(0).forEach(fn => fn())
+    return tree
+  }
+
+  // Render 1: nativeWindow is null; trigger ref is not attached in popup yet.
+  run()
+  assert.equal(resizes.length, 0, 'no resizeIsland before nativeWindow exists')
+
+  // Render 2: nativeWindow switched null -> popup; portal mounts the notch inside a 96px popup window.
+  let usageScrollWidth = 44
+  run(tree => {
+    assert.ok(tree?.portalTarget, 'island renders into the popup portal once nativeWindow is set')
+    find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+      querySelector: sel => sel === '.kode-island-host'
+        ? { getBoundingClientRect: () => ({ width: 62 }), scrollWidth: 62 }
+        : { getBoundingClientRect: () => ({ width: 6 }), scrollWidth: usageScrollWidth },
+    }
+  })
+  // Render 3: applies measuredNotchWidth from the portal mount effect without expanding or changing data.
+  run()
+  assert.equal(resizes.at(-1).width, 136, 'null -> popup transition triggers remeasure and reports full width (62 + 6 + 44 + 24)')
+
+  // Toggling enabled false -> true clears stale measurement and re-measures cleanly on remount.
+  enabled = false
+  run()
+  enabled = true
+  usageScrollWidth = 56
+  run()
+  run(tree => {
+    find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+      querySelector: sel => sel === '.kode-island-host'
+        ? { getBoundingClientRect: () => ({ width: 62 }), scrollWidth: 62 }
+        : { getBoundingClientRect: () => ({ width: 0 }), scrollWidth: usageScrollWidth },
+    }
+  })
+  run()
+  assert.equal(resizes.at(-1).width, 148, 're-enabling island remeasures fresh portal width (62 + 6 + 56 + 24)')
+  for (const value of state) value?.cleanup?.()
+})
+
+test('usage breakdown and detail tables preserve dark-mode text colors and tabular numerals in Quirks Mode about:blank', async () => {
+  const { nativeIslandStyle: style, usageIslandStyle } = vm.runInNewContext(source + '\n({ nativeIslandStyle, usageIslandStyle })')
+
+  // 1. Static CSS contract checks (also verify rebuilt client bundle stays in sync).
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel table\{[^}]*line-height:1\.35;color:var\(--island-text\);font-variant-numeric:tabular-nums\}/,
+    '.kode-token-panel table explicitly sets line-height, --island-text color, and tabular-nums against Quirks Mode table resets',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel th:first-child\{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis\}/,
+    '.kode-token-panel th:first-child keeps alignment/truncation without forcing bright color onto thead first column',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel tbody th:first-child\{color:var\(--island-text\)\}/,
+    'row headers inside tbody keep --island-text',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel tbody td\{color:var\(--island-text\)\}/,
+    'middle data cells inside tbody explicitly declare --island-text',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel tbody td:last-child\{color:var\(--island-green\);font-weight:550\}/,
+    'last column keeps green highlight with higher specificity than tbody td',
+  )
+  assert.match(
+    style,
+    /html,body\{[^}]*color-scheme:dark;color:#f5f5f7;/,
+    'nativeIslandStyle declares dark color-scheme and light text on html,body',
+  )
+
+  const builtClient = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  assert.ok(
+    builtClient.includes('line-height:1.35;color:var(--island-text);font-variant-numeric:tabular-nums'),
+    'rebuilt packages/chat/client.js contains updated usageIslandStyle table rules',
+  )
+  assert.ok(
+    builtClient.includes('.kode-token-panel tbody td{color:var(--island-text)}'),
+    'rebuilt packages/chat/client.js contains tbody td color rule',
+  )
+  assert.ok(
+    builtClient.includes('color-scheme:dark;color:#f5f5f7;'),
+    'rebuilt packages/chat/client.js contains nativeIslandStyle html,body dark defaults',
+  )
+
+  // 2. Real headless Chrome Quirks Mode (about:blank BackCompat) computed-style verification.
+  const chromeCandidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ].filter(Boolean)
+  const chrome = chromeCandidates.find(path => existsSync(path))
+  if (!chrome) return
+
+  const dir = await mkdtemp(join(tmpdir(), 'kode-usage-table-quirks-'))
+  try {
+    const htmlPath = join(dir, 'quirks.html')
+    const fixtureMarkup = `
+      <div class="kode-token-rail" data-dsh="true">
+        <div class="kode-token-panel">
+          <div class="kode-token-table-scroll">
+            <table id="summary-table">
+              <thead>
+                <tr>
+                  <th scope="col">Agent</th>
+                  <th scope="col">输入</th>
+                  <th scope="col">输出</th>
+                  <th scope="col">缓存</th>
+                  <th scope="col">费用</th>
+                  <th scope="col">请求</th>
+                  <th scope="col">总计</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Codex<small>62%</small></th>
+                  <td>1.2M</td>
+                  <td>340K</td>
+                  <td>800K</td>
+                  <td>$12.34</td>
+                  <td>42</td>
+                  <td>2.3M</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <details class="kode-token-disclosure" open>
+            <summary>用量明细</summary>
+            <div class="kode-token-table-scroll">
+              <table id="details-table">
+                <thead>
+                  <tr>
+                    <th scope="col">模型 / 设备</th>
+                    <th scope="col">输入</th>
+                    <th scope="col">输出</th>
+                    <th scope="col">缓存</th>
+                    <th scope="col">费用</th>
+                    <th scope="col">请求</th>
+                    <th scope="col">Token 总计</th>
+                    <th scope="col">组内占比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="kode-token-detail-group">
+                    <th scope="rowgroup" colspan="8">Codex · 1 个模型 · 42 次请求 · 2.3M tokens · $12.34 · 100%</th>
+                  </tr>
+                  <tr class="detail-row">
+                    <th scope="row">gpt-5<small>Codex · 此计算机</small></th>
+                    <td>1.2M</td>
+                    <td>340K</td>
+                    <td>800K</td>
+                    <td>$12.34</td>
+                    <td>42</td>
+                    <td>2.3M</td>
+                    <td>100%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>`
+    const payload = JSON.stringify({
+      usageCss: usageIslandStyle,
+      nativeCss: style,
+      markup: fixtureMarkup,
+    }).replace(/<\//g, '<\\/')
+    // Intentionally omit <!doctype html> and also mount into an about:blank iframe
+    // to match window.open('about:blank') BackCompat Quirks Mode in Electron/Blink.
+    const html = `<html><head><meta charset="utf-8"></head><body>
+<iframe id="popup-frame" src="about:blank"></iframe>
+<iframe id="css-only-frame" src="about:blank"></iframe>
+<pre id="out"></pre>
+<script>
+const payload = ${payload};
+function mountAndMeasure(iframe, cssText) {
+  const doc = iframe.contentDocument;
+  const win = iframe.contentWindow;
+  const styleEl = doc.createElement('style');
+  styleEl.textContent = cssText;
+  doc.body.appendChild(styleEl);
+  const host = doc.createElement('div');
+  host.innerHTML = payload.markup;
+  doc.body.appendChild(host);
+  const cs = el => win.getComputedStyle(el);
+  const summary = doc.getElementById('summary-table');
+  const details = doc.getElementById('details-table');
+  const summaryTds = [...summary.querySelectorAll('tbody td')];
+  const detailTds = [...details.querySelectorAll('tbody tr.detail-row td')];
+  return {
+    compatMode: doc.compatMode,
+    bodyColor: cs(doc.body).color,
+    bodyColorScheme: cs(doc.body).colorScheme,
+    summaryTable: {
+      color: cs(summary).color,
+      fontVariantNumeric: cs(summary).fontVariantNumeric,
+      lineHeight: cs(summary).lineHeight,
+    },
+    summaryTheadFirstTh: cs(summary.querySelector('thead th:first-child')).color,
+    summaryTheadSecondTh: cs(summary.querySelector('thead th:nth-child(2)')).color,
+    summaryTbodyTh: cs(summary.querySelector('tbody th:first-child')).color,
+    summaryTbodySmall: cs(summary.querySelector('tbody th:first-child small')).color,
+    summaryMiddleTds: summaryTds.slice(0, -1).map(td => ({
+      color: cs(td).color,
+      fontVariantNumeric: cs(td).fontVariantNumeric,
+    })),
+    summaryLastTd: {
+      color: cs(summaryTds.at(-1)).color,
+      fontVariantNumeric: cs(summaryTds.at(-1)).fontVariantNumeric,
+    },
+    detailsTheadFirstTh: cs(details.querySelector('thead th:first-child')).color,
+    detailsGroupTh: cs(details.querySelector('tr.kode-token-detail-group th')).color,
+    detailsTbodyTh: cs(details.querySelector('tr.detail-row th:first-child')).color,
+    detailsMiddleTds: detailTds.slice(0, -1).map(td => ({
+      color: cs(td).color,
+      fontVariantNumeric: cs(td).fontVariantNumeric,
+    })),
+    detailsLastTd: {
+      color: cs(detailTds.at(-1)).color,
+      fontVariantNumeric: cs(detailTds.at(-1)).fontVariantNumeric,
+    },
+  };
+}
+document.getElementById('out').textContent = JSON.stringify({
+  nativePopup: mountAndMeasure(document.getElementById('popup-frame'), payload.usageCss + payload.nativeCss),
+  usageCssOnly: mountAndMeasure(document.getElementById('css-only-frame'), payload.usageCss),
+});
+</script>
+</body></html>`
+    await writeFile(htmlPath, html, 'utf8')
+    const dumped = execFileSync(chrome, [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--dump-dom',
+      `file://${htmlPath}`,
+    ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const match = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+    assert.ok(match, 'headless Chrome dumped computed style JSON for Quirks Mode tables')
+    const decoded = match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+    const result = JSON.parse(decoded)
+
+    const lightText = 'rgb(245, 245, 247)'
+    const mutedText = 'rgb(164, 168, 176)'
+    const greenText = 'rgb(136, 229, 178)'
+
+    assert.equal(result.nativePopup.compatMode, 'BackCompat')
+    assert.equal(result.nativePopup.bodyColor, lightText)
+    assert.equal(result.nativePopup.bodyColorScheme, 'dark')
+
+    for (const [label, sample] of Object.entries(result)) {
+      assert.equal(sample.compatMode, 'BackCompat', `${label}: runs in Quirks Mode`)
+      assert.equal(sample.summaryTable.color, lightText, `${label}: table color is #f5f5f7`)
+      assert.equal(sample.summaryTable.fontVariantNumeric, 'tabular-nums', `${label}: table preserves tabular-nums`)
+      assert.notEqual(sample.summaryTable.lineHeight, 'normal', `${label}: table sets explicit line-height`)
+      assert.equal(sample.summaryTheadFirstTh, mutedText, `${label}: summary thead first col matches muted header color`)
+      assert.equal(sample.summaryTheadSecondTh, mutedText, `${label}: summary thead numeric col is muted`)
+      assert.equal(sample.summaryTbodyTh, lightText, `${label}: summary tbody row header is #f5f5f7`)
+      assert.equal(sample.summaryTbodySmall, mutedText, `${label}: summary tbody row percentage stays muted`)
+      assert.equal(sample.summaryMiddleTds.length, 5, `${label}: summary has 5 middle numeric columns`)
+      for (const cell of sample.summaryMiddleTds) {
+        assert.equal(cell.color, lightText, `${label}: summary middle td color is #f5f5f7`)
+        assert.equal(cell.fontVariantNumeric, 'tabular-nums', `${label}: summary middle td keeps tabular-nums`)
+      }
+      assert.equal(sample.summaryLastTd.color, greenText, `${label}: summary last td keeps #88e5b2 green`)
+      assert.equal(sample.summaryLastTd.fontVariantNumeric, 'tabular-nums', `${label}: summary last td keeps tabular-nums`)
+
+      assert.equal(sample.detailsTheadFirstTh, mutedText, `${label}: details thead first col matches muted header color`)
+      assert.equal(sample.detailsGroupTh, lightText, `${label}: details group header row is #f5f5f7`)
+      assert.equal(sample.detailsTbodyTh, lightText, `${label}: details tbody row header is #f5f5f7`)
+      assert.equal(sample.detailsMiddleTds.length, 6, `${label}: details has 6 middle numeric columns`)
+      for (const cell of sample.detailsMiddleTds) {
+        assert.equal(cell.color, lightText, `${label}: details middle td color is #f5f5f7`)
+        assert.equal(cell.fontVariantNumeric, 'tabular-nums', `${label}: details middle td keeps tabular-nums`)
+      }
+      assert.equal(sample.detailsLastTd.color, greenText, `${label}: details last td keeps #88e5b2 green`)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

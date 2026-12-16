@@ -81,6 +81,7 @@ pub async fn invoke(
         | "specops_close"
         | "get_avatar_generation_prompt"
         | "list_avatar_library"
+        | "resolve_bot_notification_avatar"
         | "list_backends"
         | "discover_backend_models"
         | "list_all_backends"
@@ -721,6 +722,10 @@ mod commands_rpc {
                 value(get_avatar_generation_prompt(arg(&args, "locale")?)?)
             }
             "list_avatar_library" => value(list_avatar_library()),
+            "resolve_bot_notification_avatar" => {
+                let avatar = args["avatar"].as_str().or_else(|| args["id"].as_str());
+                value(avatar.and_then(resolve_bot_notification_avatar))
+            }
             "list_backends" => value(list_backends(host.require::<AppState>()?).await?),
             "discover_backend_models" => value(
                 discover_backend_models(

@@ -929,12 +929,20 @@ fn reconcile_identities(ledger: &mut Value, configs: &mut HashMap<PathBuf, (bool
 }
 
 fn read_config(dir: &Path, enabled: bool) -> Meta {
-    // Without the extension `--worktree` reads the shared config, which
-    // would give every worktree the same metadata.
-    if !enabled || !dir.is_dir() {
+    if !dir.is_dir() {
         return Meta::default();
     }
-    Meta::from_config(&git(dir, &["config", "--worktree", "--get-regexp", r"^kode\."]).unwrap_or_default())
+    // Without the extension `--worktree` can read the shared config. Only
+    // consult the linked checkout's own file in that case.
+    let scope = if enabled {
+        "--worktree".to_owned()
+    } else {
+        let Some(file) = removal::gitdir(dir).map(|d| PathBuf::from(d).join("config.worktree")).filter(|f| f.is_file()) else {
+            return Meta::default();
+        };
+        format!("--file={}", file.display())
+    };
+    Meta::from_config(&git(dir, &["config", &scope, "--get-regexp", r"^kode\."]).unwrap_or_default())
 }
 
 fn write_config(dir: &Path, meta: &Meta) -> Result<()> {
@@ -942,10 +950,20 @@ fn write_config(dir: &Path, meta: &Meta) -> Result<()> {
 }
 
 fn write_config_with_existing(dir: &Path, meta: &Meta, existing: Option<&Meta>) -> Result<()> {
-    git(dir, &["config", "extensions.worktreeConfig", "true"])?;
+    // Enabling the extension makes a shared core.worktree apply to *every*
+    // linked checkout. Keep it disabled in such stores and access the same
+    // per-checkout metadata file directly, without migrating user config.
+    let direct = git_ok(dir, &["config", "--local", "--get", "core.worktree"]) && !has_worktree_config(dir);
+    let scope = if direct {
+        let gitdir = removal::gitdir(dir).context("shared core.worktree requires a linked checkout for Kode metadata")?;
+        format!("--file={}", Path::new(&gitdir).join("config.worktree").display())
+    } else {
+        git(dir, &["config", "extensions.worktreeConfig", "true"])?;
+        "--worktree".to_owned()
+    };
     // `--unset-all` is only worth a Git process when the key is actually set;
     // scans and creations otherwise spawn one process per unset field.
-    let before = existing.map(Meta::pairs).unwrap_or_else(|| read_config(dir, true).pairs());
+    let before = existing.map(Meta::pairs).unwrap_or_else(|| read_config(dir, !direct).pairs());
     for ((name, value), (_, before)) in meta.pairs().into_iter().zip(before) {
         if value.is_none() && before.is_none() {
             continue;
@@ -953,11 +971,11 @@ fn write_config_with_existing(dir: &Path, meta: &Meta, existing: Option<&Meta>) 
         let name = format!("kode.{name}");
         match value {
             Some(value) if Some(&value) != before.as_ref() => {
-                git(dir, &["config", "--worktree", &name, &value])?;
+                git(dir, &["config", &scope, &name, &value])?;
             }
             Some(_) => {}
             None => {
-                let _ = run(dir, &["config", "--worktree", "--unset-all", &name]);
+                let _ = run(dir, &["config", &scope, "--unset-all", &name]);
             }
         }
     }
@@ -1003,31 +1021,75 @@ fn parse_list(text: &str) -> Vec<Listed> {
     rows
 }
 
+/// Commands that must survive moving the last usable linked checkout aside.
+/// Override the stale worktree only for this process, never for checkout I/O.
+fn store_git(common: &Path, args: &[&str]) -> Result<String> {
+    let mut command = vec!["--git-dir=.", "--work-tree=."];
+    command.extend_from_slice(args);
+    git(common, &command).map_err(|error| anyhow::anyhow!("{} in '{}': {error}", args.join(" "), common.display()))
+}
+
 #[derive(Clone)]
 struct Repo {
     common_dir: PathBuf,
     primary_path: PathBuf,
+    command_dir: PathBuf,
+    primary_error: Option<String>,
     listed: Vec<Listed>,
     worktree_config: bool,
 }
 impl Repo {
     fn open(path: &Path) -> Result<Self> {
-        let common_dir = Self::common_dir(path)?;
-        Self::open_known(path, common_dir)
+        let (common_dir, dir) = Self::identify(path)?;
+        Self::open_known(&dir, common_dir)
     }
     fn common_dir(path: &Path) -> Result<PathBuf> {
         let common = git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         Ok(normal(Path::new(common.trim())))
     }
+    fn identify(path: &Path) -> Result<(PathBuf, PathBuf)> {
+        let error = match Self::common_dir(path) {
+            Ok(common) => return Ok((common, path.to_owned())),
+            Err(error) => error,
+        };
+        // The UI and the ledger use primary_path. Even if Git cannot
+        // start there, the store can still name its linked checkouts.
+        let dot_git = path.join(".git");
+        let common = normal(if dot_git.is_dir() { &dot_git } else { path });
+        if !common.join("worktrees").is_dir() {
+            return Err(error);
+        }
+        let list = store_git(&common, &["worktree", "list", "--porcelain"])
+            .map_err(|fallback| anyhow::anyhow!("{error}; fallback failed: {fallback}"))?;
+        // A stale registration can point at a checkout of another repository.
+        for entry in parse_list(&list).into_iter().skip(1) {
+            if entry.path.join(".git").is_file() && Self::common_dir(&entry.path).is_ok_and(|dir| dir == common) {
+                return Ok((common, entry.path));
+            }
+        }
+        Err(error)
+    }
     fn open_known(path: &Path, common_dir: PathBuf) -> Result<Self> {
         let listed = parse_list(&git(path, &["worktree", "list", "--porcelain"])?);
         let primary_path = listed.first().map(|l| l.path.clone()).context("repository lists no worktree")?;
+        // Prefer a stable primary for cache sharing and removals, but a
+        // directory existing does not mean Git can start in it.
+        let primary_error = if primary_path == path {
+            None
+        } else {
+            match Self::common_dir(&primary_path) {
+                Ok(dir) if dir == common_dir => None,
+                Ok(_) => Some("primary path belongs to a different repository".to_owned()),
+                Err(error) => Some(error.to_string()),
+            }
+        };
+        let command_dir = if primary_error.is_some() { path.to_owned() } else { primary_path.clone() };
         let worktree_config = has_worktree_config(path);
-        Ok(Self { common_dir, primary_path, listed, worktree_config })
+        Ok(Self { common_dir, primary_path, command_dir, primary_error, listed, worktree_config })
     }
     /// Where repository-wide git commands run.
     fn dir(&self) -> &Path {
-        if self.primary_path.is_dir() && !self.listed.first().is_some_and(|l| l.bare) { &self.primary_path } else { &self.common_dir }
+        &self.command_dir
     }
 }
 
@@ -1092,7 +1154,8 @@ fn candidates(hub: &Hub, ledger: &Value) -> Vec<PathBuf> {
             continue;
         }
         // The checkout a path is in, found without spawning git.
-        let Some(top) = path.ancestors().find(|dir| dir.join(".git").exists()) else { continue };
+        let Some(top) = path.ancestors().find(|dir| dir.join(".git").exists()
+            || (dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("worktrees").is_dir())) else { continue };
         let top = normal(top);
         if !tops.contains(&top) {
             tops.push(top);
@@ -1237,7 +1300,7 @@ struct View {
 impl View {
     fn json(&self) -> Value {
         let count = |test: &dyn Fn(&Worktree) -> bool| self.worktrees.iter().filter(|w| test(w)).count();
-        json!({
+        let mut value = json!({
             "common_dir": self.repo.common_dir,
             "primary_path": self.repo.primary_path,
             "default_branch": self.default_branch,
@@ -1253,7 +1316,11 @@ impl View {
                 "orphan_attention": count(&|w| w.orphan_attention),
             },
             "worktrees": self.worktrees,
-        })
+        });
+        if let Some(error) = &self.repo.primary_error {
+            value["primary_error"] = json!(error);
+        }
+        value
     }
     fn find(&self, path: &Path) -> Option<&Worktree> {
         let path = key(path);
@@ -1267,6 +1334,9 @@ impl View {
     }
     /// Why the primary checkout cannot fast-forward to `target` now.
     fn sync_blocker(&self, base: &str, target: &str) -> Option<(&'static str, Vec<String>)> {
+        if self.repo.primary_error.is_some() {
+            return Some(("primary_unavailable", vec![]));
+        }
         if self.primary.branch.as_deref() != Some(base) {
             return Some(("branch_drifted", vec![]));
         }
@@ -1450,7 +1520,7 @@ fn prepare_view(repo: Repo, ledger: &Value, cache: Option<&ScanCaches>) -> (View
     let first = repo.listed.first().cloned().unwrap_or_default();
     let default_branch = refs.default_branch(&dir, first.branch.as_deref());
     let expected_branch = ledger["repos"][&common]["expected_primary_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned).unwrap_or_else(|| default_branch.clone());
-    let primary_dirty = if first.bare || !repo.primary_path.is_dir() { Arc::default() } else { scan_status(cache, &first) };
+    let primary_dirty = if first.bare || repo.primary_error.is_some() { Arc::default() } else { scan_status(cache, &first) };
     let (behind_upstream, ahead_upstream) = refs.upstream_of(first.branch.as_deref())
         .map(|up| divergence(cache, &dir, refs.oids.get(&up).unwrap_or(&up), &first.head)).unwrap_or((0, 0));
     let primary = Primary {
@@ -1676,7 +1746,25 @@ fn record_seen(hub: &Hub, views: &mut [View]) -> Result<()> {
     Ok(())
 }
 
+/// Explicit requests must surface the Git failure. A global pass records it
+/// instead, keeping `path` and `reason` for existing worktree skip consumers.
+fn repo_step<T>(result: Result<T>, path: &Path, reason: &str, strict: bool, skipped: &mut Vec<Value>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if strict => bail!("repository '{}': {error:#}", path.display()),
+        Err(error) => {
+            tracing::debug!(repo_path = %path.display(), reason, %error, "worktree repository skipped");
+            skipped.push(json!({"path": path, "repo_path": path, "reason": reason, "error": format!("{error:#}")}));
+            Ok(None)
+        }
+    }
+}
+
 fn read_views(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>) -> Result<Vec<View>> {
+    read_views_reporting(hub, only, cache, &mut vec![])
+}
+
+fn read_views_reporting(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>, skipped: &mut Vec<Value>) -> Result<Vec<View>> {
     let started = Instant::now();
     let env = Env { temps: temp_roots(), live: Live::collect(hub) };
     let (revision, ledger) = read_ledger(hub)?;
@@ -1688,40 +1776,31 @@ fn read_views(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>) -> Res
     // Resolve common dirs first: many historical session cwds are linked
     // checkouts of the same repo. Listing all worktrees for each of them
     // repeats identical Git subprocesses and filesystem traversal.
-    let identified = parallel_map(paths, |_, path| Repo::common_dir(&path).map(|common| (common, path)));
+    let identified = parallel_map(paths, |_, path| (Repo::identify(&path), path));
     let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
     let mut group_indices = HashMap::new();
-    for res in identified {
-        match res {
-            Ok((common, path)) => {
-                let index = *group_indices.entry(common.clone()).or_insert(groups.len());
-                if index == groups.len() {
-                    groups.push((common, vec![path]));
-                } else {
-                    groups[index].1.push(path);
-                }
-            }
-            Err(error) if only.is_some() => return Err(error),
-            Err(_) => {}
+    for (result, candidate) in identified {
+        let Some((common, path)) = repo_step(result, &candidate, "discovery_failed", only.is_some(), skipped)? else { continue };
+        let index = *group_indices.entry(common.clone()).or_insert(groups.len());
+        if index == groups.len() {
+            groups.push((common, vec![path]));
+        } else if !groups[index].1.contains(&path) {
+            groups[index].1.push(path);
         }
     }
     let opened = parallel_map(groups, |_, (common, paths)| {
         // A checkout may disappear during discovery; try another in the same repo.
-        let mut last_error = None;
-        for path in paths {
-            match Repo::open_known(&path, common.clone()) {
-                Ok(repo) => return Ok(repo),
-                Err(error) => last_error = Some(error),
-            }
+        let mut result = Repo::open_known(&paths[0], common.clone());
+        for path in paths.iter().skip(1) {
+            if result.is_ok() { break; }
+            result = Repo::open_known(path, common.clone());
         }
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("repository has no candidate checkout")))
+        (result, paths[0].clone())
     });
     let mut repos = vec![];
-    for res in opened {
-        match res {
-            Ok(repo) => repos.push(repo),
-            Err(error) if only.is_some() => return Err(error),
-            Err(_) => {}
+    for (result, path) in opened {
+        if let Some(repo) = repo_step(result, &path, "open_failed", only.is_some(), skipped)? {
+            repos.push(repo);
         }
     }
     let discovery_ms = started.elapsed().as_millis() as u64;
@@ -1978,6 +2057,9 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
         bail!("repo_path must be an absolute path");
     }
     let first = view_of(hub, &repo_path)?;
+    if let Some(error) = &first.repo.primary_error {
+        bail!("cannot sync primary '{}': {error}", first.repo.primary_path.display());
+    }
     let dir = first.repo.dir().to_path_buf();
     if let Some(remote) = default_remote(&dir) {
         // Offline or credential-less remotes just keep the refs we have.
@@ -2041,6 +2123,10 @@ pub struct CleanupInput {
 fn prune(hub: &Hub, view: &View) -> Result<Vec<String>> {
     let repo = &view.repo;
     let dir = repo.dir();
+    #[cfg(test)]
+    if tests::FAIL_PRUNE_AT.with(|path| path.borrow().as_deref() == Some(dir)) {
+        bail!("injected git worktree prune failure");
+    }
     for worktree in view.worktrees.iter().filter(|w| w.prunable && !w.session_online && w.lock_reason.as_deref().is_some_and(|r| r.starts_with("kode:"))) {
         let _ = run(dir, &["worktree", "unlock", &worktree.path]);
     }
@@ -2076,23 +2162,25 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
         (false, true) => Force::Ignored,
         (false, false) => Force::None,
     };
-    let targets = match &anchor {
-        Some(path) => read_views(hub, Some(path), None)?,
-        None => read_views(hub, None, None)?,
-    };
+    let strict = anchor.is_some();
+    let mut skipped = vec![];
+    let targets = read_views_reporting(hub, anchor.as_deref(), None, &mut skipped)?;
     let mut pruned = vec![];
-    for view in &targets {
-        pruned.extend(prune(hub, view)?);
+    let mut ready = vec![];
+    for view in targets {
+        if let Some(forgot) = repo_step(prune(hub, &view), &view.repo.primary_path, "prune_failed", strict, &mut skipped)? {
+            pruned.extend(forgot);
+            ready.push(view.repo);
+        }
     }
     let root = effective_root_dir(&integrations::settings(hub)?);
     super::workspaces::unregister_missing_worktrees(hub, &root, &pruned)?;
     if input.prune_only {
-        return Ok(json!({"pruned": pruned, "removed": [], "skipped": []}));
+        return Ok(json!({"pruned": pruned, "removed": [], "skipped": skipped}));
     }
     let mut removed = vec![];
-    let mut skipped = vec![];
-    for view in &targets {
-        let view = view_of(hub, view.repo.dir())?;
+    for repo in ready {
+        let Some(view) = repo_step(view_of(hub, repo.dir()), &repo.primary_path, "refresh_failed", strict, &mut skipped)? else { continue };
         let chosen: Vec<&Worktree> = match &single {
             Some(path) => {
                 let found = view.find(path);
@@ -2184,24 +2272,27 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let root = normal(&effective_root_dir(&settings));
     let removal = removal::maintain(hub, &root);
     if !settings.worktree_auto_prune && !settings.worktree_auto_cleanup {
-        return Ok(json!({"pruned": [], "removed": [], "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}));
+        return Ok(json!({"pruned": [], "removed": [], "skipped": [], "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}));
     }
     let mut pruned = vec![];
     let mut removed = vec![];
     let ttl = settings.worktree_cleanup_ttl_hours.saturating_mul(3_600_000);
     let finished = finished_owners(hub);
-    for view in read_views(hub, None, None)? {
-        let dir = view.repo.dir().to_path_buf();
+    let mut skipped = vec![];
+    for view in read_views_reporting(hub, None, None, &mut skipped)? {
         let mut changed = false;
         if settings.worktree_auto_prune && view.worktrees.iter().any(|w| w.prunable) {
-            let forgot = prune(hub, &view)?;
+            let Some(forgot) = repo_step(prune(hub, &view), &view.repo.primary_path, "prune_failed", false, &mut skipped)? else { continue };
             changed = !forgot.is_empty();
             pruned.extend(forgot);
         }
         if !settings.worktree_auto_cleanup {
             continue;
         }
-        let view = if changed { view_of(hub, &dir)? } else { view };
+        let view = if changed {
+            let Some(fresh) = repo_step(view_of(hub, view.repo.dir()), &view.repo.primary_path, "refresh_failed", false, &mut skipped)? else { continue };
+            fresh
+        } else { view };
         // A parent with children is never reclaimed by the automatic pass.
         // Only ignored files (build artifacts, dependencies) may be thrown
         // away here: `auto_cleanup_ready` guarantees no uncommitted or
@@ -2213,7 +2304,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
             }
         }
     }
-    Ok(json!({"pruned": pruned, "removed": removed, "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}))
+    Ok(json!({"pruned": pruned, "removed": removed, "skipped": skipped, "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}))
 }
 
 // ---- reminders and session wiring -------------------------------------------

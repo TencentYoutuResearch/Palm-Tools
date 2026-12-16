@@ -21,29 +21,50 @@
     useEffect(() => { if (enabled) void loadAvatars() }, [enabled])
     return value
   }
-  function backgroundDisplay() {
+  function kodeInterfaceService() {
+    return typeof avatarContext !== 'undefined' ? (avatarContext?.get?.('kodeInterface') ?? avatarContext?.kodeInterface) : undefined
+  }
+  function normalizeBackgroundMode(value) {
+    if (value === 'off' || value === 'still' || value === 'motion') return value
+    if (value === 'on') return 'still'
+    return undefined
+  }
+  function legacyBackgroundDisplay() {
     try {
-      const value = localStorage.getItem('kode.avatar-background')
-      if (value === 'off' || value === 'motion') return value
+      return normalizeBackgroundMode(localStorage.getItem('kode.avatar-background'))
     } catch {}
-    return 'still'
+    return undefined
+  }
+  function backgroundDisplay() {
+    const shared = normalizeBackgroundMode(kodeInterfaceService()?.getSnapshot?.()?.avatarBackground)
+    if (shared) return shared
+    return legacyBackgroundDisplay() ?? 'still'
+  }
+  function setBackgroundDisplay(value) {
+    const next = normalizeBackgroundMode(value) ?? 'still'
+    try { localStorage.setItem('kode.avatar-background', next) } catch {}
+    const service = kodeInterfaceService()
+    try { service?.update?.({ avatarBackground: next }) } catch {}
+    try { window.dispatchEvent?.(new Event('kode-avatar-background')) } catch {}
+    return next
   }
   function useBackgroundPreference() {
-    const [display, setDisplay] = useState(backgroundDisplay)
-    useEffect(() => {
-      const update = () => setDisplay(backgroundDisplay())
-      window.addEventListener('kode-avatar-background', update)
-      window.addEventListener('storage', update)
-      return () => {
-        window.removeEventListener('kode-avatar-background', update)
-        window.removeEventListener('storage', update)
+    const service = kodeInterfaceService()
+    const subscribe = useCallback(listener => {
+      const unsubscribe = service?.subscribe?.(listener)
+      const onStorage = event => {
+        if (!event || event.key === null || event.key === 'kode.avatar-background' || event.key === 'kode.interface.v1') listener()
       }
-    }, [])
-    return [display, value => {
-      try { localStorage.setItem('kode.avatar-background', value === 'still' ? 'on' : value) } catch {}
-      setDisplay(value)
-      window.dispatchEvent(new Event('kode-avatar-background'))
-    }]
+      window.addEventListener?.('kode-avatar-background', listener)
+      window.addEventListener?.('storage', onStorage)
+      return () => {
+        unsubscribe?.()
+        window.removeEventListener?.('kode-avatar-background', listener)
+        window.removeEventListener?.('storage', onStorage)
+      }
+    }, [service])
+    const display = useSyncExternalStore(subscribe, backgroundDisplay)
+    return [display, setBackgroundDisplay]
   }
   const emptyAvatarStatuses = new Map(), emptyAvatarSnapshot = () => emptyAvatarStatuses, emptyAvatarSubscribe = () => () => {}
   function useAvatarStatus(sessionId, useSessionStatus) {
@@ -220,42 +241,70 @@
     input.for(binding.ctx).focus()
   }
   function BackgroundVideo({ src, poster, animate, onFailure }) {
-    const ref = React.useRef(null), [ready, setReady] = useState(false)
+    const ref = React.useRef(null), syncRef = React.useRef(null), [ready, setReady] = useState(false)
     useEffect(() => {
       const video = ref.current
+      if (!video) return
+      if (video.readyState >= 2) setReady(true)
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
       let visible = true
       const update = () => {
-        if (animate && visible && !document.hidden && !reduced.matches) void video.play().catch(() => {})
-        else video.pause()
+        if (animate && visible && !document.hidden && !reduced.matches) {
+          try { void Promise.resolve(video.play?.()).catch(() => {}) } catch {}
+        } else {
+          video.pause?.()
+        }
       }
+      syncRef.current = update
       const observer = typeof IntersectionObserver === 'function' && new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting
         update()
       })
       observer && observer.observe(video)
       document.addEventListener('visibilitychange', update)
+      window.addEventListener?.('focus', update)
       reduced.addEventListener('change', update)
       update()
       return () => {
+        if (syncRef.current === update) syncRef.current = null
         observer && observer.disconnect()
         document.removeEventListener('visibilitychange', update)
+        window.removeEventListener?.('focus', update)
         reduced.removeEventListener('change', update)
-        video.pause()
+        video.pause?.()
       }
     }, [src, animate])
+    const revealAndSync = () => {
+      setReady(true)
+      if (typeof syncRef.current === 'function') syncRef.current()
+    }
     return h('video', { ref, src, poster, muted: true, loop: true, playsInline: true, preload: poster ? 'metadata' : 'auto', 'aria-hidden': true, 'data-frame-ready': ready || undefined,
-      onLoadedData: () => setReady(true), onError: () => { setReady(false); onFailure?.() } })
+      onLoadedData: revealAndSync, onCanPlay: revealAndSync, onError: () => { setReady(false); onFailure?.() } })
   }
   function localArtworkUrl(url) { return url && (transport ? transport.path(url, 'local') : url) }
   function ConversationBackground({ sessionId, sessions }) {
     const { data } = useDirectory(sessionId, sessions), library = useAvatarLibrary(), [display] = useBackgroundPreference(), directory = useWorkspaceDirectory()
+    const host = directory.current ?? 'local'
+    const roster = useBotsData()
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
+    const treeLinks = typeof useSessionTreeLinks === 'function'
+      ? useSessionTreeLinks()
+      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
     const [root, setRoot] = useState(null)
-    const row = directory.hosts.find(host => host.id === directory.current)?.sessions?.find(row => row.id === sessionId)
-    // Every session of a bot wears the bot's scene.
-    const bot = botOfSession(useBotsData(), sessionId)
-    const avatarId = bot?.avatar ?? (row?.agent?.avatar ?? data?.currentProfile?.avatar)?.id
-    const artwork = display !== 'off' && library.avatars.find(row => row.id === avatarId || row.aliases?.includes(avatarId))
+    const row = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === sessionId)
+    const catalogById = sessions?.list?.getSnapshot?.()?.byId
+    const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId, catalogById, treeLinks) : undefined
+    const avatarId = resolveSessionAvatarId({
+      sessionId,
+      host,
+      row,
+      data,
+      bot,
+      treeLinks,
+      avatarRules: avatarRules?.rules,
+      avatars: library.avatars,
+    })
+    const artwork = display !== 'off' && avatarId ? library.avatars.find(item => item.id === avatarId || item.aliases?.includes(avatarId)) : null
     const background = localArtworkUrl(artwork?.background), video = localArtworkUrl(artwork?.backgroundVideo)
     const anchorRef = useCallback(node => setRoot(node?.closest('[data-conversation-content]') ?? null), [])
     useEffect(() => {
@@ -269,4 +318,40 @@
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
       showVideo && createPortal(h('div', { className: 'kode-scene-video', 'aria-hidden': true },
         h(BackgroundVideo, { key: video, src: video, poster: background, animate: display === 'motion' })), root))
+  }
+  function resolveSessionAvatarId({ sessionId, host = 'local', row, data, bot, treeLinks, avatarRules, avatars } = {}) {
+    const nonEmptyId = value => (typeof value === 'string' && value.trim() ? value.trim() : null)
+    const isPartnerMain = Boolean(
+      host === 'local' && bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId),
+    )
+    if (isPartnerMain) {
+      const partnerAvatarId = nonEmptyId(bot.avatar)
+      if (partnerAvatarId) return partnerAvatarId
+    }
+    const base = data?.currentProfile
+    const explicitAvatarId = nonEmptyId(row?.agent?.avatar?.id) ?? nonEmptyId(base?.avatar?.id)
+    if (explicitAvatarId) return explicitAvatarId
+    const botSession = host === 'local' && bot && !isPartnerMain
+      ? bot.sessions?.find(item => String(item?.id) === String(sessionId))
+      : undefined
+    const treeLink = (treeLinks ?? []).find(item => String(item?.child) === String(sessionId) && item.parent && String(item.parent) !== String(sessionId))
+    const resolvedModel = data?.selection?.model ?? row?.model ?? botSession?.model ?? treeLink?.model ?? base?.defaultModel
+    if (typeof resolveProfileWithAvatarRules === 'function') {
+      const profileBase = base ?? row?.agent ?? {
+        id: botSession?.agent_id ?? botSession?.agent ?? treeLink?.agent_id ?? treeLink?.agent,
+        type: botSession?.agent_type ?? row?.agent_type ?? treeLink?.agent_type ?? 'custom',
+      }
+      const ruleProfile = resolveProfileWithAvatarRules({
+        profile: profileBase,
+        agentId: base?.id ?? row?.agent?.id ?? row?.agent_id ?? botSession?.agent_id ?? botSession?.agent ?? treeLink?.agent_id ?? treeLink?.agent ?? base?.name ?? row?.agent?.name,
+        agentType: base?.type ?? row?.agent?.type ?? row?.agent_type ?? botSession?.agent_type ?? treeLink?.agent_type,
+        model: resolvedModel,
+        rules: avatarRules,
+        avatars,
+        explicitAvatar: null,
+      })
+      const ruleAvatarId = nonEmptyId(ruleProfile?.avatar?.id)
+      if (ruleAvatarId) return ruleAvatarId
+    }
+    return null
   }

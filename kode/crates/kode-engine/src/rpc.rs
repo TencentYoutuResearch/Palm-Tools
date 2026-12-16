@@ -356,6 +356,25 @@ mod tests {
             .await
             .unwrap();
         assert!(response.status().is_success());
+        let avatar = "gallery/GPT娘";
+        let expected = crate::commands::resolve_bot_notification_avatar(avatar);
+        for (args, result) in [
+            (json!({ "avatar": avatar }), json!(expected)),
+            (json!({ "id": avatar }), json!(expected)),
+            (json!({ "avatar": "gallery/.." }), Value::Null),
+            (json!({ "avatar": 42 }), Value::Null),
+        ] {
+            let response = http
+                .post(rpc(id, "resolve_bot_notification_avatar"))
+                .bearer_auth(&token)
+                .json(&args)
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            let payload: Value = response.json().await.unwrap();
+            assert_eq!(payload.get("result"), Some(&result));
+        }
         let response = http
             .post(rpc(id, "unknown_command"))
             .bearer_auth(&token)

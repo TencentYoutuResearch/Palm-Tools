@@ -189,7 +189,31 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       { name: 'sidebar.session.action', id: 'kode-device-switcher' }, SidebarSessionActions))
     wrapSlot(ctx, 'shell.overlay', entry => entry.options.id === 'workspace.session-rename', native => props => h(RoutedRenameDialog, { ...props, native }))
     wrapSlot(ctx, 'conversation.session.header.actions', entry => entry.options.id === 'subagent-catalog', native => props => h(FilteredSubagentCatalog, { ...props, native }))
-    wrapSlot(ctx, 'conversation.session.header.lineage', entry => typeof entry.component === 'function', native => props => h(FilteredSubagentCatalog, { ...props, native }))
+    const fallbackHeaderLineage = props => h(HeaderChildParentLineage, { ...props, sessions: ctx.sessions })
+    wrapSlot(ctx, 'conversation.session.header.lineage',
+      entry => typeof entry.component === 'function' && entry.component !== fallbackHeaderLineage,
+      native => props => h(HeaderChildParentLineage, { ...props, sessions: ctx.sessions, native }))
+    ctx.slots.inject('conversation.session.header.lineage', () => {
+      let dispose, syncing = false
+      const sync = () => {
+        if (syncing) return
+        syncing = true
+        try {
+          const hasNative = ctx.slots.entries('conversation.session.header.lineage')
+            .some(entry => typeof entry.component === 'function' && entry.component !== fallbackHeaderLineage)
+          if (hasNative) {
+            dispose?.(); dispose = undefined
+          } else if (!dispose) {
+            dispose = ctx.slots.register({ name: 'conversation.session.header.lineage', priority: 100 }, fallbackHeaderLineage)
+          }
+        } finally {
+          syncing = false
+        }
+      }
+      const unsubscribe = ctx.slots.subscribe('conversation.session.header.lineage', sync)
+      sync()
+      return () => { unsubscribe(); dispose?.(); dispose = undefined }
+    })
     ctx.slots.inject('sidebar.session.row.hover', () => ctx.slots.register({ name: 'sidebar.session.row.hover', id: 'kode-saved-time' }, SavedSessionHover))
     ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'kode-agent-avatar' }, SidebarAgentAvatar))
     ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({ name: 'sidebar.session.row.trailing', id: 'kode-pending-badge' }, SessionPendingBadge))

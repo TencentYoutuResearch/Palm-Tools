@@ -374,6 +374,8 @@ export const ipc = {
   /** Settings 面板用:返回全部 backend(含 disabled),带 enabled 字段 */
   listAllBackends: () => invoke<BackendListItem[]>('list_all_backends'),
   listAvatarLibrary: () => invoke<AvatarLibrary>('list_avatar_library'),
+  resolveBotNotificationAvatar: (avatar: string) =>
+    invoke<string | null>('resolve_bot_notification_avatar', { avatar }),
   listBots: () => invoke<BotRoster>('list_bots'),
   mutateBots: (change: BotChange) => invoke<BotRoster>('mutate_bots', { change }),
   /** Clicks queued by the native notification centre, including ones from before this webview loaded. */

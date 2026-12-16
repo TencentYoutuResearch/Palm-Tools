@@ -252,11 +252,15 @@ test('collapsed communication rows name the peer without repeating direction or 
   assert.equal(sent.detailTitle, '发往 Bug-SSH Workspace Resume')
   assert.equal(sent.actionLabel, '请复核登录修复，等待对方回复，发往 Bug-SSH Workspace Resume')
   assert.equal(incoming.detailTitle, '来自 GPU 训练机上的发布值班会话（SSH）')
-  // B: a quiet From / To label precedes the peer's name; the label is decorative for screen readers (actionLabel says it).
+  // B: a quiet From / To label precedes the peer's avatar+name; local peers link directly without expanding.
   assert.equal(text(incoming.detail), 'FromGPU 训练机上的发布值班会话（SSH）')
   assert.equal(text(sent.detail), 'ToBug-SSH Workspace Resume')
   assert.equal(sent.detail.children[0].props['aria-hidden'], true)
-  assert.equal(sent.detail.children[1].props.className, 'kode-relay-peer-name')
+  assert.equal(sent.detail.children[1].props.className, 'kode-relay-peer-link')
+  assert.equal(sent.detail.children[1].children[0].props.className, 'kode-relay-peer-name')
+  assert.equal(incoming.detailInteractive, false)
+  assert.equal(sent.detailInteractive, true)
+  assert.equal(incoming.detail.children[1].props.className, 'kode-relay-peer-name')
   // Old rows without an address and without a title stay generic.
   assert.equal(legacy.detailTitle, '来自 对端会话'); assert.equal(legacy.label, '会话消息')
   for (const row of [sent, incoming, legacy]) assert.ok(!JSON.stringify(row).includes('SECRET-BODY'))
@@ -495,26 +499,59 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
     { id: 'm2', direction: 'received', nodeId: 'local', sessionId: 'rule-sess', title: '回复结果', content: 'body' },
     { id: 'm3', direction: 'received', nodeId: 'n3', sessionId: 'remote-plain', title: '纯文本消息', content: 'body' },
   ]
+  // CommunicationRows: To/From -> clickable [16px peer avatar + peer.name] link for local peers; plain non-clickable text when non-jumpable
+  const opened = []
+  scope.avatarContext = new Map([['uiWorkspace', { openSession: id => opened.push(id) }]])
   const captured = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages }).props
   const [partnerRow, ruleRow, plainRow] = messages.map(captured.rowProps)
 
-  // CommunicationRows: To/From -> 16px peer avatar -> peer.name when available; clean without placeholder when absent
-  assert.equal(partnerRow.detail.children.length, 3)
-  assert.equal(partnerRow.detail.children[1].props.className, 'kode-relay-peer-avatar')
-  assert.equal(partnerRow.detail.children[1].children[0].type, 'BotAvatar')
-  assert.equal(partnerRow.detail.children[1].children[0].props.size, 16)
-  assert.equal(partnerRow.detail.children[1].children[0].props.bot.id, 'b1')
+  assert.equal(partnerRow.detailInteractive, true)
+  assert.equal(partnerRow.detail.children.length, 2)
+  assert.equal(partnerRow.detail.children[1].type, 'button')
+  assert.equal(partnerRow.detail.children[1].props.className, 'kode-relay-peer-link')
+  assert.equal(partnerRow.detail.children[1].children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].type, 'BotAvatar')
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].props.size, 16)
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].props.bot.id, 'b1')
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].props.showStatus, false)
+  assert.equal(partnerRow.detail.children[1].children[1].props.className, 'kode-relay-peer-name')
+  let stopped = false
+  partnerRow.detail.children[1].props.onClick({ stopPropagation() { stopped = true } })
+  assert.equal(stopped, true)
+  assert.deepEqual(opened, ['partner-sess'])
 
-  assert.equal(ruleRow.detail.children.length, 3)
-  assert.equal(ruleRow.detail.children[1].props.className, 'kode-relay-peer-avatar')
-  assert.equal(ruleRow.detail.children[1].children[0].type, 'AgentAvatar')
-  assert.equal(ruleRow.detail.children[1].children[0].props.size, 16)
-  assert.equal(ruleRow.detail.children[1].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+  assert.equal(ruleRow.detailInteractive, true)
+  assert.equal(ruleRow.detail.children.length, 2)
+  assert.equal(ruleRow.detail.children[1].props.className, 'kode-relay-peer-link')
+  assert.equal(ruleRow.detail.children[1].children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(ruleRow.detail.children[1].children[0].children[0].type, 'AgentAvatar')
+  assert.equal(ruleRow.detail.children[1].children[0].children[0].props.size, 16)
+  assert.equal(ruleRow.detail.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+  assert.equal(ruleRow.detail.children[1].children[1].props.className, 'kode-relay-peer-name')
 
+  assert.equal(plainRow.detailInteractive, false)
   assert.equal(plainRow.detail.children.length, 2, 'no empty avatar placeholder when peer metadata is absent')
   assert.equal(plainRow.detail.children[1].props.className, 'kode-relay-peer-name')
 
-  // RelayCard / RelayToggle renders 16px peer avatar left of <strong>peer.name</strong> inside .kode-relay-peer-line
+  // Expanded CommunicationRows content no longer renders a separate bottom jump button, and split SessionPanelRow avoids nested buttons
+  assert.equal(nodes(captured.content(messages[0])).find(n => /跳转对端会话/.test(text(n))), undefined)
+  scope.Tooltip = 'tooltip'
+  vm.runInNewContext(between('  function SessionPanelRow(', '  function SessionGitLocation('), scope)
+  let rowToggled = 0
+  const splitRow = scope.SessionPanelRow({ ...partnerRow, expanded: false, onClick: () => { rowToggled++ } })
+  const splitBody = nodes(splitRow).find(n => n.props?.className === 'kode-panel-split-body')
+  assert.equal(splitBody.type, 'span')
+  const toggleBtn = nodes(splitBody).find(n => n.props?.className === 'kode-panel-split-toggle')
+  assert.equal(toggleBtn.type, 'button')
+  const jumpBtn = nodes(splitBody).find(n => n.props?.className === 'kode-relay-peer-link')
+  assert.equal(nodes(toggleBtn).find(n => n.props?.className === 'kode-relay-peer-link'), undefined, 'jump button is never nested inside toggle button')
+  jumpBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(opened, ['partner-sess', 'partner-sess'])
+  assert.equal(rowToggled, 0)
+  toggleBtn.props.onClick({})
+  assert.equal(rowToggled, 1)
+
+  // RelayCard / RelayToggle renders 16px peer avatar left of <strong>peer.name</strong> inside clickable .kode-relay-peer-link for local peers
   const nameOf = scope.useNames({ list: { subscribe() {}, getSnapshot: () => local } })
   const card = scope.RelayCard({
     relay: { id: 'r-in', address: 'local/rule-sess', title: '进展同步', content: 'done' },
@@ -523,12 +560,261 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   })
   const toggleProps = nodes(card).find(n => n.type === scope.RelayToggle).props
   const toggleTree = scope.RelayToggle(toggleProps)
+  assert.equal(toggleTree.type, 'div', 'RelayToggle uses non-button container to avoid nested buttons')
   const peerLine = nodes(toggleTree).find(n => n.props?.className === 'kode-relay-peer-line')
   assert.equal(peerLine.children[0].props.className, 'kode-relay-peer-label')
-  assert.equal(peerLine.children[1].props.className, 'kode-relay-peer-avatar')
-  assert.equal(peerLine.children[1].children[0].type, 'AgentAvatar')
-  assert.equal(peerLine.children[1].children[0].props.size, 16)
-  assert.equal(peerLine.children[1].children[0].props.profile.avatar.id, 'gallery/opus-rule')
-  assert.equal(peerLine.children[2].type, 'strong')
-  assert.equal(text(peerLine.children[2]), 'Opus 协助')
+  const inlineLink = peerLine.children[1]
+  assert.equal(inlineLink.type, 'button')
+  assert.equal(inlineLink.props.className, 'kode-relay-peer-link is-inline')
+  assert.equal(inlineLink.children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(inlineLink.children[0].children[0].type, 'AgentAvatar')
+  assert.equal(inlineLink.children[0].children[0].props.size, 16)
+  assert.equal(inlineLink.children[0].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+  assert.equal(inlineLink.children[1].type, 'strong')
+  assert.equal(text(inlineLink.children[1]), 'Opus 协助')
+  assert.equal(inlineLink.children[2].props.className, 'kode-relay-peer-ext')
+
+  // Bot sender in RelayCard suppresses status dot so the 16px circular peer avatar is never clipped
+  const botCard = scope.RelayCard({
+    relay: { id: 'r-bot', address: 'local/partner-sess', title: '伙伴推送', content: 'hi' },
+    nameOf,
+    sessionId: 'here',
+  })
+  const botToggleProps = nodes(botCard).find(n => n.type === scope.RelayToggle).props
+  const botPeerLine = nodes(scope.RelayToggle(botToggleProps)).find(n => n.props?.className === 'kode-relay-peer-line')
+  const botInlineLink = botPeerLine.children[1]
+  assert.equal(botInlineLink.type, 'button')
+  assert.equal(botInlineLink.children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(botInlineLink.children[0].children[0].type, 'BotAvatar')
+  assert.equal(botInlineLink.children[0].children[0].props.size, 16)
+  assert.equal(botInlineLink.children[0].children[0].props.showStatus, false)
+})
+
+test('relay peer avatar and compact kanban bot avatars omit the status dot while default BotAvatar keeps live status', () => {
+  let statuses = new Map([['main-1', { running: true }]])
+  let statusSubscribeCount = 0
+  const bot = { id: 'b1', name: 'MR 审查伙伴', agent_type: 'claude', avatar: 'gallery/partner-bot', main_session_id: 'main-1', sessions: [{ id: 'main-1' }, { id: 'child-1' }] }
+  const scope = {
+    h, kodeT, React: { Fragment: 'fragment', useRef: () => ({ current: null }) },
+    useState: val => [typeof val === 'function' ? val() : val, () => {}],
+    useEffect() {},
+    useSyncExternalStore: (sub, get) => { const unsub = sub(() => {}); unsub?.(); return get() },
+    useAvatarLibrary: () => ({ loaded: true, avatars: [{ id: 'gallery/partner-bot', name: 'Partner' }] }),
+    avatarAnimationStatus: status => status,
+    avatarAnimationFrames: () => [],
+    transport: { current: 'local', path: url => url },
+    FishLogo: 'FishLogo', IconAgentPresetOutlineRegular: 'PresetIcon',
+    IconSearchOutlineRegular: 'search', IconPlusOutlineRegular: 'plus',
+    Button: 'Button', SelectField: 'SelectField', Failure: 'Failure', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
+    WorkspaceAccessDetails: 'WorkspaceAccessDetails',
+    TASK_STATUS_OPTIONS: [], shortTime: () => '12:00',
+    botsSnapshot: { data: { workspaces: [] } },
+    useWatches: () => ({ data: { tasks: [{ id: 't1', bot: 'b1', status: 'in_progress', title: '跟进 MR' }], runs: [], watches: [] } }),
+    taskAct: async () => {},
+    botLinkedSessionIds: row => [row.main_session_id, ...(row.sessions ?? []).map(s => s.id)].filter(Boolean),
+    avatarContext: {
+      get: name => name === 'uiSession' ? {
+        sessionStatus: {
+          subscribe: () => { statusSubscribeCount += 1; return () => {} },
+          getSnapshot: () => statuses,
+        },
+      } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    },
+  }
+  vm.runInNewContext([
+    between('  function AgentAvatar(', '  async function stageAvatarPrompt('),
+    between('  function botProfile(', '  /** The session currently shown'),
+    between('  function renderRelayPeerAvatar(', '  // Presentation only'),
+    between('  const KANBAN_COLUMNS = [', '  const BOT_SLUG = '),
+  ].join('\n'), scope)
+
+  // Relay peer avatar (16px): passes showStatus=false, does not subscribe to live status, and renders no dot/ring
+  const relayWrap = scope.renderRelayPeerAvatar({ kind: 'bot', bot }, 16)
+  assert.equal(relayWrap.props.className, 'kode-relay-peer-avatar')
+  const relayBotEl = relayWrap.children[0]
+  assert.equal(relayBotEl.type, scope.BotAvatar)
+  assert.equal(relayBotEl.props.showStatus, false)
+  const relayAgentEl = scope.BotAvatar(relayBotEl.props)
+  assert.equal(relayAgentEl.type, scope.AgentAvatar)
+  assert.equal(relayAgentEl.props.status, 'idle')
+  assert.equal(statusSubscribeCount, 0, 'showStatus=false avoids subscribing to session status updates')
+  const relayRendered = scope.AgentAvatar(relayAgentEl.props)
+  assert.equal(relayRendered.props['data-avatar-state'], 'idle')
+  assert.equal(nodes(relayRendered).some(n => n.props?.className === 'kode-agent-avatar-dot'), false)
+  assert.equal(nodes(relayRendered).some(n => n.props?.className === 'kode-agent-avatar-face'), false)
+
+  // Defensive AgentAvatar fallback branches in renderRelayPeerAvatar also pass explicit status='idle'
+  const agentRelayWrap = scope.renderRelayPeerAvatar({ kind: 'agent', profile: { type: 'claude' }, host: 'local' }, 16)
+  assert.equal(agentRelayWrap.props.className, 'kode-relay-peer-avatar')
+  assert.equal(agentRelayWrap.children[0].type, scope.AgentAvatar)
+  assert.equal(agentRelayWrap.children[0].props.status, 'idle')
+
+  const savedBotAvatar = scope.BotAvatar
+  scope.BotAvatar = undefined
+  try {
+    const fallbackBotWrap = scope.renderRelayPeerAvatar({ kind: 'bot', bot }, 16)
+    assert.equal(fallbackBotWrap.props.className, 'kode-relay-peer-avatar')
+    assert.equal(fallbackBotWrap.children[0].type, scope.AgentAvatar)
+    assert.equal(fallbackBotWrap.children[0].props.status, 'idle')
+  } finally {
+    scope.BotAvatar = savedBotAvatar
+  }
+
+  // Also stays dot-free under awaiting and delegating states
+  for (const next of [
+    new Map([['main-1', { pendingInteraction: { kind: 'approval' } }]]),
+    new Map([['child-1', { running: true }]]),
+  ]) {
+    statuses = next
+    const rendered = scope.AgentAvatar(scope.BotAvatar({ bot, size: 16, showStatus: false }).props)
+    assert.equal(rendered.props['data-avatar-state'], 'idle')
+    assert.equal(nodes(rendered).some(n => n.props?.className === 'kode-agent-avatar-dot'), false)
+  }
+
+  // Default BotAvatar (sidebar / partner card) still shows live status dot and ring
+  statuses = new Map([['main-1', { running: true }]])
+  const liveAgentEl = scope.BotAvatar({ bot, size: 32 })
+  assert.equal(liveAgentEl.props.status, 'running')
+  assert.ok(statusSubscribeCount > 0)
+  const liveRendered = scope.AgentAvatar(liveAgentEl.props)
+  assert.equal(liveRendered.props['data-avatar-state'], 'running')
+  assert.equal(nodes(liveRendered).some(n => n.props?.className === 'kode-agent-avatar-dot'), true)
+  assert.equal(nodes(liveRendered).some(n => n.props?.className === 'kode-agent-avatar-face'), true)
+
+  // Compact KanbanCard header (18px) and BotsKanbanBoard filter chip (16px) also disable status dot
+  const kanbanCard = scope.KanbanCard({ item: { kind: 'task', task: { id: 't1', status: 'in_progress', title: 'T' }, time: 1 }, bot, showBot: true, ui: () => null, busy: false, onAct: async () => {} })
+  const kanbanCardAvatar = nodes(kanbanCard).find(n => n.type === scope.BotAvatar)
+  assert.equal(kanbanCardAvatar.props.size, 18)
+  assert.equal(kanbanCardAvatar.props.showStatus, false)
+
+  const board = scope.BotsKanbanBoard({ data: { bots: [bot, { ...bot, id: 'b2', name: '助手 B' }] }, ui: () => null })
+  const chipAvatars = nodes(board).filter(n => n.type === scope.BotAvatar)
+  assert.equal(chipAvatars.length, 2)
+  assert.ok(chipAvatars.every(node => node.props.size === 16 && node.props.showStatus === false))
+  assert.match(source, /\.kode-kanban-who>span:not\(\.kode-agent-avatar\)\{overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/)
+})
+
+test('adopted partner child session s-child uses its own avatarRules avatar (DeepSeek娘) in resolveRelayPeerAvatar, RelayToggle, MessagingTool, and CommunicationRows instead of parent partner avatar', () => {
+  const partnerBot = {
+    id: 'bot-kanade',
+    name: '小奏-Kode',
+    avatar: 'gallery/立华奏',
+    main_session_id: 's-main',
+    sessions: [
+      { id: 's-main', kind: 'main', title: '小奏-Kode' },
+      { id: 's-child', kind: 'adopted', title: '子会话：修复头像', agent: 'tcodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
+    ],
+  }
+  const directory = {
+    nodeId: 'local',
+    sessions: [
+      { address: { node_id: 'local', session_id: 's-main' }, title: '小奏-Kode', avatar: { id: 'gallery/立华奏', url: '/api/kode/avatars/media?avatar=gallery%2F%E7%AB%8B%E5%8D%8E%E5%A5%8F&state=idle' } },
+      { address: { node_id: 'local', session_id: 's-child' }, title: '子会话：修复头像', agent: 'tcodex', agent_type: 'codex', model: 'deepseek-v4.1-flash', avatar: { id: null, url: '/api/kode/avatars/media?type=codex&state=idle' } },
+    ],
+    error: '',
+  }
+  const local = { byId: { 's-main': { title: '小奏-Kode' }, 's-child': { title: '子会话：修复头像' } } }
+  const rules = [
+    { id: 'r-deepseek', enabled: true, agents: ['all'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: 'gallery/DeepSeek娘' },
+  ]
+  const avatars = [
+    { id: 'gallery/立华奏', name: '立华奏' },
+    { id: 'gallery/DeepSeek娘', name: 'DeepSeek娘' },
+  ]
+  const scope = {
+    kodeT, h, React: { Fragment: 'fragment' }, ...icons,
+    IconClockOutlineRegular: 'clock', IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'read', IconMailUnreadOutlineRegular: 'unread',
+    useSyncExternalStore: (_sub, get) => get(), useEffect() {}, useState: v => [v, () => {}], refreshNames() {},
+    namesStore: { subscribe() {}, getSnapshot: () => directory },
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    useBotsData: () => ({ bots: [partnerBot], agents: [] }),
+    botOfSession: (roster, sid) => roster?.bots?.find(b => b.main_session_id === sid || b.sessions?.some(s => s.id === sid)),
+    useAvatarRules: () => ({ rules, loaded: true }),
+    useAvatarLibrary: () => ({ loaded: true, avatars }),
+    AgentAvatar: 'AgentAvatar',
+    BotAvatar: 'BotAvatar',
+    Failure: 'Failure',
+    textContent: v => typeof v === 'string' ? v : '',
+    relayTime: () => undefined,
+    DisclosurePanelRows: 'disclosure', PanelMarkdown: 'markdown', cardKey: id => id,
+    avatarContext: new Map([['uiWorkspace', { openSession() {} }]]),
+  }
+  vm.runInNewContext([
+    between('  function normalizeModelForAvatarRules(', '  let avatarRulesState ='),
+    '  const avatarRulesState = { rules: [] }\n',
+    between('  function avatarArtworkById(', '  function avatarRulePreviewProfile('),
+    between('  // ── Profile-card child rows', '  function shortModelLabel('),
+    between('  function relayTitlePrefix(', '  let namesSnapshot ='),
+    between('  function useNames(', '  // Presentation only'),
+    between('  const relayKinds = {', '  // Agent prose reads'),
+    between('  function RelayToggle(', '  function HistoricalRelay('),
+    between('  const deliveryStatusLabels =', '\n') + '\n',
+    between('  function relayKind(', '  function KodeCommunication('),
+    between('  function MessagingTool(', '  function SessionWorktreeStatus('),
+  ].join('\n'), scope)
+
+  // 1. resolveRelayPeerAvatar: s-main -> partner bot (立华奏); s-child -> kind:'agent' (DeepSeek娘)
+  const mainPeer = scope.resolveRelayPeerAvatar({ nodeId: 'local', sessionId: 's-main', names: directory, local, workspaceDirectory: { current: 'local', hosts: [] }, roster: { bots: [partnerBot], agents: [] }, avatarRules: rules, avatars })
+  assert.equal(mainPeer.kind, 'bot')
+  assert.equal(mainPeer.bot.id, 'bot-kanade')
+  assert.equal(mainPeer.bot.avatar, 'gallery/立华奏')
+
+  const childPeer = scope.resolveRelayPeerAvatar({ nodeId: 'local', sessionId: 's-child', names: directory, local, workspaceDirectory: { current: 'local', hosts: [] }, roster: { bots: [partnerBot], agents: [] }, avatarRules: rules, avatars })
+  assert.equal(childPeer.kind, 'agent')
+  assert.equal(childPeer.profile.avatar.id, 'gallery/DeepSeek娘')
+
+  // 2. CommunicationRows: s-main sending "To s-child" renders DeepSeek娘 AgentAvatar, not 小奏-Kode BotAvatar
+  const sessionsApi = { list: { subscribe() {}, getSnapshot: () => local } }
+  const sentToChild = [{ id: 'm1', direction: 'sent', nodeId: 'local', sessionId: 's-child', title: '派发任务', content: '请修复' }]
+  const mainComm = scope.CommunicationRows({ sessionId: 's-main', sessions: sessionsApi, messages: sentToChild }).props
+  const toChildRow = mainComm.rowProps(sentToChild[0])
+  assert.equal(text(toChildRow.detail.children[0]), 'To')
+  assert.equal(toChildRow.detail.children[1].children[0].children[0].type, 'AgentAvatar')
+  assert.equal(toChildRow.detail.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(text(toChildRow.detail.children[1].children[1]), '子会话：修复头像')
+
+  // Inbound "From s-main" inside s-child still renders 小奏-Kode BotAvatar
+  const fromMain = [{ id: 'm2', direction: 'received', nodeId: 'local', sessionId: 's-main', title: '派发任务', content: '请修复' }]
+  const childComm = scope.CommunicationRows({ sessionId: 's-child', sessions: sessionsApi, messages: fromMain }).props
+  const fromMainRow = childComm.rowProps(fromMain[0])
+  assert.equal(text(fromMainRow.detail.children[0]), 'From')
+  assert.equal(fromMainRow.detail.children[1].children[0].children[0].type, 'BotAvatar')
+  assert.equal(fromMainRow.detail.children[1].children[0].children[0].props.bot.id, 'bot-kanade')
+
+  // 3. Inline MessagingTool (kode_sessions_send from s-main to s-child) -> RelayToggle shows To + DeepSeek娘
+  const argsMap = { node_id: 'local', session_id: 's-child', title: '派发任务', content: '请修复' }
+  const toolTree = scope.MessagingTool({
+    toolName: 'kode_sessions_send',
+    block: { args: { text: k => argsMap[k] }, content: JSON.stringify({ message: { id: 'm1', status: 'accepted' } }) },
+    phase: 'result',
+    useDisclosure: () => ({ expanded: false, setExpanded() {} }),
+    sessions: sessionsApi,
+    sessionId: 's-main',
+    useProjection: () => sentToChild,
+  })
+  const sendToggleProps = nodes(toolTree).find(n => n.type === scope.RelayToggle).props
+  const sendPeerLine = nodes(scope.RelayToggle(sendToggleProps)).find(n => n.props?.className === 'kode-relay-peer-line')
+  assert.equal(text(sendPeerLine.children[0]), 'To')
+  assert.equal(sendPeerLine.children[1].type, 'button')
+  assert.equal(sendPeerLine.children[1].props.className, 'kode-relay-peer-link is-inline')
+  assert.equal(sendPeerLine.children[1].children[0].children[0].type, 'AgentAvatar')
+  assert.equal(sendPeerLine.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(text(sendPeerLine.children[1].children[1]), '子会话：修复头像')
+
+  // 4. Inline RelayCard (From s-child into s-main) -> RelayToggle shows From + DeepSeek娘
+  const nameOf = scope.useNames(sessionsApi)
+  const fromChildCard = scope.RelayCard({
+    relay: { id: 'm3', address: 'local/s-child', title: '完成汇报', content: '已修复' },
+    nameOf,
+    sessionId: 's-main',
+  })
+  const recvToggleProps = nodes(fromChildCard).find(n => n.type === scope.RelayToggle).props
+  const recvPeerLine = nodes(scope.RelayToggle(recvToggleProps)).find(n => n.props?.className === 'kode-relay-peer-line')
+  assert.equal(text(recvPeerLine.children[0]), 'From')
+  assert.equal(recvPeerLine.children[1].type, 'button')
+  assert.equal(recvPeerLine.children[1].props.className, 'kode-relay-peer-link is-inline')
+  assert.equal(recvPeerLine.children[1].children[0].children[0].type, 'AgentAvatar')
+  assert.equal(recvPeerLine.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(text(recvPeerLine.children[1].children[1]), '子会话：修复头像')
 })

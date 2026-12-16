@@ -614,10 +614,11 @@
     const url = value?.startsWith('data:image/') ? value : value ? `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle` : null
     return { type, avatar: url ? { id: value, url } : null }
   }
-  function useBotAvatarStatus(bot) {
+  function useBotAvatarStatus(bot, enabled = true) {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
     const subscribe = listener => {
+      if (!enabled) return () => {}
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
@@ -626,6 +627,7 @@
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
+      if (!enabled) return 'idle'
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
       const ids = botLinkedSessionIds(bot, byId)
       const running = id => {
@@ -641,9 +643,9 @@
       return 'idle'
     })
   }
-  function BotAvatar({ bot, size = 32, preview = false }) {
-    const status = useBotAvatarStatus(bot)
-    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: status ?? 'idle', preview })
+  function BotAvatar({ bot, size = 32, preview = false, showStatus = true }) {
+    const status = useBotAvatarStatus(bot, showStatus)
+    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: showStatus ? (status ?? 'idle') : 'idle', preview })
   }
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {
@@ -802,14 +804,17 @@
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
     },
-      h('button', {
-        type: 'button',
+      h('div', {
         className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
         style: row.bannerStyle,
-        'aria-label': row.bot.name,
-        'aria-current': row.selected ? 'page' : undefined,
-        onClick: () => openBot(row.bot),
       },
+        h('button', {
+          type: 'button',
+          className: 'kode-bot-open',
+          'aria-label': row.bot.name,
+          'aria-current': row.selected ? 'page' : undefined,
+          onClick: () => openBot(row.bot),
+        }),
         h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
         h('span', { className: 'kode-bot-meta' },
           h('span', { className: 'kode-bot-meta-top' },
@@ -832,11 +837,10 @@
       h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
         h('span', { className: 'kode-bot-avatar-frame' },
           h(BotAvatar, { bot: row.bot, size: 36 }),
-          row.pending.length > 0
-            ? h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } })
-            : row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
+          row.pending.length === 0 && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
           row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
-        h('span', { className: 'kode-bot-rail-name' }, row.bot.name)))
+        h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
+      row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }))
     const body = style === 'rail'
       ? (ordered.length > 0 ? [h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'list', 'aria-label': '伙伴头像视图' }, ...ordered.map(railItem))] : [])
       : ordered.map(card)
@@ -1097,6 +1101,7 @@
     const [tab, setTab] = useState('installed'), [query, setQuery] = useState(''), [category, setCategory] = useState('')
     const [categories, setCategories] = useState([]), [results, setResults] = useState(null), [local, setLocal] = useState(null)
     const [working, setWorking] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('')
+    const [confirmRemove, setConfirmRemove] = useState('')
     const installed = new Set((bot.skills ?? []).map(row => row.slug))
     const load = async (task, set) => { setError(''); try { set(await task) } catch (failure) { setError(failure.message) } }
     useEffect(() => {
@@ -1137,7 +1142,11 @@
         source === 'skillhub' && h('span', { className: 'kode-skill-stats' }, kodeT('★ {stars} · 下载 {downloads}', { stars: row.stars, downloads: row.downloads.toLocaleString() })),
         source === 'local' && h('span', { className: 'kode-skill-stats', title: row.path }, row.path)),
       source === 'installed'
-        ? h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(working), onClick: () => { if (confirm(kodeT('从「{name}」移除技能「{skill}」？', { name: bot.name, skill: row.name }))) void act(row.slug, { action: 'skill_remove' }) } }, working === row.slug ? '移除中…' : '移除')
+        ? (confirmRemove === row.slug
+          ? h('span', { className: 'kode-inline-confirm', role: 'group', 'aria-label': kodeT('从「{name}」移除技能「{skill}」？', { name: bot.name, skill: row.name }) },
+              h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(working), onClick: () => setConfirmRemove('') }, '取消'),
+              h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(working), onClick: () => { setConfirmRemove(''); void act(row.slug, { action: 'skill_remove' }) } }, working === row.slug ? '移除中…' : '确认移除'))
+          : h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(working), onClick: () => setConfirmRemove(row.slug) }, working === row.slug ? '移除中…' : '移除'))
         : h(Button, { size: 'sm', variant: installed.has(row.slug) ? 'ghost' : 'outline', disabled: Boolean(working) || installed.has(row.slug), onClick: () => void install(source, row) }, installed.has(row.slug) ? '已安装' : working === row.slug ? '安装中…' : '安装'))
     const tabs = [['installed', kodeT('已安装 {n}', { n: installed.size })], ['skillhub', 'SkillHub'], ['local', '这台电脑']]
     return h('div', { className: 'kode-bot-skills' },
@@ -1178,7 +1187,7 @@
   // A bot's task board: what it tracks for you, grouped by status.
   function BotTaskBoard({ bot, ui }) {
     const { data, error: loadError } = useWatches()
-    const [title, setTitle] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('')
+    const [title, setTitle] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [confirmDeleteId, setConfirmDeleteId] = useState('')
     const act = async body => { setBusy(true); setError(''); try { await taskAct(body); return true } catch (failure) { setError(failure.message); return false } finally { setBusy(false) } }
     if (!data) return h('div', null, h('p', { className: 'kode-secondary', role: 'status' }, '正在读取任务…'), h(Failure, { text: loadError }))
     if (!data.tasks) return h('p', { className: 'kode-config-note' }, 'Kode 服务版本较旧，更新后才能使用任务板。')
@@ -1187,7 +1196,11 @@
     const card = task => h('li', { key: task.id, className: 'kode-task-card', 'data-status': task.status },
       h('div', { className: 'kode-task-head' },
         h('span', { className: 'kode-agent-name' }, task.title),
-        h('button', { type: 'button', className: 'kode-task-remove', title: '删除任务', disabled: busy, onClick: () => { if (confirm(kodeT('删除任务「{name}」？', { name: task.title }))) void act({ action: 'task_delete', id: task.id }) } }, '×')),
+        confirmDeleteId === task.id
+          ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('删除任务「{name}」？', { name: task.title }) },
+              h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmDeleteId('') }, '取消'),
+              h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmDeleteId(''); void act({ action: 'task_delete', id: task.id }) } }, '确认删除'))
+          : h('button', { type: 'button', className: 'kode-task-remove', title: '删除任务', 'aria-label': '删除任务', disabled: busy, onClick: () => setConfirmDeleteId(task.id) }, '×')),
       task.reason && h('span', { className: 'kode-secondary kode-task-reason' }, task.reason),
       h('div', { className: 'kode-task-meta' },
         h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void act({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
@@ -1309,12 +1322,21 @@
         .finally(() => setSaving(''))
     }
     const working = Boolean(busy || saving)
+    const backgroundTag = !video && !still
+      ? { tone: 'kind', label: kodeT('无配套背景') }
+      : mode === 'off'
+        ? { tone: 'kind', label: kodeT('背景已关闭') }
+        : mode === 'motion'
+          ? { tone: 'info', label: kodeT('动态背景已启用') }
+          : video
+            ? { tone: 'kind', label: kodeT('已设为静态') }
+            : { tone: 'kind', label: kodeT('静态背景') }
     return h('div', { className: 'kode-avatar-editor kode-bot-appearance-inline' },
       h('div', { className: 'kode-avatar-content' },
         h('div', { className: 'kode-avatar-preview-identity' },
           h(AgentAvatar, { profile: selected ? { ...profile, avatar: selected } : profile, host: 'local', size: 48, preview: true }),
           h('span', { className: 'kode-avatar-preview-name' }, h('span', null, selected?.name ?? 'Agent 图标')),
-          h(SettingsTag, { tone: video ? 'info' : 'kind' }, video ? '动态背景' : still ? '静态背景' : '无配套背景')),
+          h(SettingsTag, { tone: backgroundTag.tone }, backgroundTag.label)),
         h('div', { className: 'kode-avatar-preview', role: 'img', 'aria-label': kodeT('{name} 的对话背景预览', { name: selected?.name ?? 'Agent 图标' }), 'data-has-background': Boolean(mode !== 'off' && (still || video)) },
           mode !== 'off' && video ? h(BackgroundVideo, { key: video, src: video, poster: still, animate: mode === 'motion' })
             : mode !== 'off' && still ? h('img', { src: still, alt: '', 'aria-hidden': true })
@@ -1363,12 +1385,12 @@
   function BotSettingsPage({ bot, data, initialTab = 'identity', requestSeq = 0, ui, onClose, onDeleted, slots, renderFactorySlot }) {
     const requestedTab = normalizeBotSettingsTab(initialTab)
     const [tab, setTab] = useState(requestedTab)
-    const [draft, setDraft] = useState(() => ({ ...bot })), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
+    const [draft, setDraft] = useState(() => ({ ...bot })), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState(''), [confirmDelete, setConfirmDelete] = useState(false)
     const errorScope = useRef(0)
     const clearError = () => { errorScope.current += 1; setError('') }
-    const selectTab = id => { setTab(id); clearError(); setNotice('') }
+    const selectTab = id => { setTab(id); clearError(); setNotice(''); setConfirmDelete(false) }
     const closeSettings = () => { clearError(); onClose?.() }
-    useEffect(() => { setDraft({ ...bot }) }, [bot.id])
+    useEffect(() => { setDraft({ ...bot }); setConfirmDelete(false) }, [bot.id])
     useEffect(() => { selectTab(requestedTab) }, [bot.id, requestedTab, requestSeq])
     const editable = ['identity', 'appearance', 'runtime'].includes(tab)
     const workspaceBaseline = useRef(bot.workspaces)
@@ -1586,7 +1608,11 @@
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, `删除伙伴「${bot.name}」`),
                 h('span', { className: 'kode-config-note' }, '它的会话、伙伴空间里的文件和记忆都会保留。')),
-              h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: async () => { if (confirm(kodeT('删除「{name}」？', { name: bot.name })) && await run({ action: 'delete', id: bot.id })) { onDeleted?.(); closeSettings() } } }, '删除伙伴')))))
+              confirmDelete
+                ? h('div', { className: 'kode-bot-actions kode-inline-confirm', role: 'group', 'aria-label': kodeT('删除「{name}」？', { name: bot.name }) },
+                    h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmDelete(false) }, '取消'),
+                    h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: async () => { if (await run({ action: 'delete', id: bot.id })) { setConfirmDelete(false); onDeleted?.(); closeSettings() } } }, busy ? '删除中…' : '确认删除'))
+                : h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setConfirmDelete(true) }, '删除伙伴')))))
     const settingsLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(draft.avatar)) : null
     const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft) : null
     const topbarStyle = topbarBanner?.kind === 'image'

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import { get } from 'svelte/store'
+import { avatarLibrary, loadAvatarLibrary } from '../src/lib/avatars.ts'
 import { notificationAvatar } from '../src/lib/bot_notification_avatar.ts'
+import { notifyBotOnDesktop } from '../src/lib/bot_report_notification.ts'
+import { ipc } from '../src/lib/ipc.ts'
 import {
   applyBotNotificationUi,
   botMainSessionTab,
@@ -205,5 +209,299 @@ test('rasterizes agent icons and custom SVGs with a rounded clip', async () => {
   } finally {
     delete globals.Image
     delete globals.document
+  }
+})
+
+type InvokeHandler = (command: string, args?: Record<string, unknown>) => Promise<unknown>
+let activeInvokeHandler: InvokeHandler = async () => null
+const testKodeShell = {
+  invoke: (command: string, args?: Record<string, unknown>) => activeInvokeHandler(command, args),
+  onEvent: () => () => {},
+  onChannel: () => () => {},
+  filePath: () => '',
+}
+
+async function withMockHost<T>(handler: InvokeHandler, run: () => Promise<T>): Promise<T> {
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  activeInvokeHandler = handler
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { kodeShell: testKodeShell },
+  })
+  try {
+    return await run()
+  } finally {
+    activeInvokeHandler = async () => null
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+}
+
+async function withMockDesktopDom<T>(
+  run: (observed: {
+    decodedSources: string[]
+    canvasSizes: Array<{ width: number; height: number }>
+    toDataUrlTypes: string[]
+  }) => Promise<T>,
+): Promise<T> {
+  const observed = {
+    decodedSources: [] as string[],
+    canvasSizes: [] as Array<{ width: number; height: number }>,
+    toDataUrlTypes: [] as string[],
+  }
+  const globals = globalThis as unknown as Record<string, unknown>
+  const prevImage = Object.getOwnPropertyDescriptor(globalThis, 'Image')
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+
+  class MockImage {
+    src = ''
+    naturalWidth = 256
+    naturalHeight = 256
+    async decode() {
+      observed.decodedSources.push(this.src)
+    }
+  }
+
+  globals.Image = MockImage
+  globals.document = {
+    hasFocus: () => false,
+    createElement: (tag: string) => {
+      if (tag === 'template') {
+        let html = ''
+        return {
+          set innerHTML(value: string) { html = value },
+          get innerHTML() { return html },
+          content: {
+            querySelectorAll: () => [],
+            get textContent() { return html.replace(/<[^>]+>/g, ' ') },
+          },
+        }
+      }
+      let drawnSource = ''
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          roundRect() {},
+          clip() {},
+          drawImage(image: { src: string }) { drawnSource = image.src },
+        }),
+        toDataURL(type: string) {
+          observed.canvasSizes.push({ width: canvas.width, height: canvas.height })
+          observed.toDataUrlTypes.push(type)
+          return `data:image/png;base64,rasterized(${drawnSource})`
+        },
+      }
+      return canvas
+    },
+  }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { platform: 'MacIntel' },
+  })
+
+  try {
+    return await run(observed)
+  } finally {
+    if (prevImage) Object.defineProperty(globalThis, 'Image', prevImage)
+    else delete globals.Image
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument)
+    else delete globals.document
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else Reflect.deleteProperty(globalThis, 'navigator')
+  }
+}
+
+test('notifyBotOnDesktop resolves gallery avatars via resolve_bot_notification_avatar without list_avatar_library', async () => {
+  avatarLibrary.set({ running: [], awaiting: [], idle: [], error: [], gallery: [] })
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+  const webpDataUrl = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4'
+  const pngDataUrl = 'data:image/png;base64,iVBORw0KGgo='
+
+  await withMockHost(async (command, args) => {
+    calls.push({ command, args })
+    if (command === 'resolve_bot_notification_avatar') {
+      if (args?.avatar === 'gallery/kit') return webpDataUrl
+      if (args?.avatar === 'gallery/rex') return pngDataUrl
+      return null
+    }
+    return null
+  }, async () => {
+    await withMockDesktopDom(async (observed) => {
+      await notifyBotOnDesktop({
+        type: 'notify',
+        extension: 'kode',
+        title: 'Kit',
+        body: 'Task finished',
+        avatar: 'gallery/kit',
+        bot_id: 'bot_kit',
+        bot_name: 'Kit',
+        bot_agent_type: 'codex',
+        session_id: 42,
+      })
+
+      await notifyBotOnDesktop({
+        type: 'notify',
+        extension: 'kode',
+        title: 'Rex',
+        body: 'Report ready',
+        avatar: 'gallery/rex',
+        bot_id: 'bot_rex',
+        bot_name: 'Rex',
+        bot_agent_type: 'claude',
+        session_id: 43,
+      })
+
+      assert.equal(calls.some((c) => c.command === 'list_avatar_library'), false)
+      assert.deepEqual(
+        calls.filter((c) => c.command === 'resolve_bot_notification_avatar'),
+        [
+          { command: 'resolve_bot_notification_avatar', args: { avatar: 'gallery/kit' } },
+          { command: 'resolve_bot_notification_avatar', args: { avatar: 'gallery/rex' } },
+        ],
+      )
+      assert.deepEqual(observed.decodedSources, [webpDataUrl, pngDataUrl])
+      assert.deepEqual(observed.canvasSizes, [
+        { width: 128, height: 128 },
+        { width: 128, height: 128 },
+      ])
+      assert.deepEqual(observed.toDataUrlTypes, ['image/png', 'image/png'])
+      assert.deepEqual(
+        calls.filter((c) => c.command === 'bot_notification').map((c) => c.args?.avatar),
+        [
+          `data:image/png;base64,rasterized(${webpDataUrl})`,
+          `data:image/png;base64,rasterized(${pngDataUrl})`,
+        ],
+      )
+
+      // Typed IPC wrapper uses the exact same RPC command and argument shape.
+      assert.equal(await ipc.resolveBotNotificationAvatar('gallery/kit'), webpDataUrl)
+      assert.equal(await ipc.resolveBotNotificationAvatar('gallery/missing'), null)
+    })
+  })
+})
+
+test('notifyBotOnDesktop falls back to in-memory cache or agentIcon when resolve_bot_notification_avatar returns null or throws', async () => {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+  let shouldThrow = false
+
+  await withMockHost(async (command, args) => {
+    calls.push({ command, args })
+    if (command === 'resolve_bot_notification_avatar') {
+      if (shouldThrow) throw new Error('rpc failed')
+      return null
+    }
+    return null
+  }, async () => {
+    await withMockDesktopDom(async (observed) => {
+      // 1. Empty in-memory library + null RPC response -> falls back to agentIcon without calling list_avatar_library.
+      avatarLibrary.set({ running: [], awaiting: [], idle: [], error: [], gallery: [] })
+      await notifyBotOnDesktop({
+        type: 'notify',
+        extension: 'kode',
+        title: 'Kit',
+        body: 'Fallback to agent icon',
+        avatar: 'gallery/missing',
+        bot_id: 'bot_kit',
+        bot_name: 'Kit',
+        bot_agent_type: 'codex',
+        session_id: 1,
+      })
+
+      // 2. Empty in-memory library + RPC rejection -> still falls back cleanly to agentIcon.
+      shouldThrow = true
+      await notifyBotOnDesktop({
+        type: 'notify',
+        extension: 'kode',
+        title: 'Kit',
+        body: 'Fallback on error',
+        avatar: 'gallery/missing',
+        bot_id: 'bot_kit',
+        bot_name: 'Kit',
+        bot_agent_type: 'claude',
+        session_id: 2,
+      })
+
+      // 3. Populated in-memory library + null RPC response -> uses cached gallery frame without calling list_avatar_library.
+      shouldThrow = false
+      const cachedFrame = 'data:image/webp;base64,cached-memory-frame'
+      avatarLibrary.set({
+        running: [],
+        awaiting: [],
+        idle: [],
+        error: [],
+        gallery: [{ name: 'gallery/cached', frames: [cachedFrame] }],
+      })
+      await notifyBotOnDesktop({
+        type: 'notify',
+        extension: 'kode',
+        title: 'Cached',
+        body: 'From memory',
+        avatar: 'gallery/cached',
+        bot_id: 'bot_cached',
+        bot_name: 'Cached',
+        bot_agent_type: 'codex',
+        session_id: 3,
+      })
+
+      assert.equal(calls.some((c) => c.command === 'list_avatar_library'), false)
+      assert.deepEqual(observed.decodedSources, [
+        '/backend-icons/codex.png',
+        '/backend-icons/claudecode.png',
+        cachedFrame,
+      ])
+      assert.deepEqual(
+        calls.filter((c) => c.command === 'bot_notification').map((c) => c.args?.avatar),
+        [
+          'data:image/png;base64,rasterized(/backend-icons/codex.png)',
+          'data:image/png;base64,rasterized(/backend-icons/claudecode.png)',
+          `data:image/png;base64,rasterized(${cachedFrame})`,
+        ],
+      )
+    })
+  })
+  avatarLibrary.set({ running: [], awaiting: [], idle: [], error: [], gallery: [] })
+})
+
+test('loadAvatarLibrary retries after failure instead of permanently caching the failed promise', async () => {
+  avatarLibrary.set({ running: [], awaiting: [], idle: [], error: [], gallery: [] })
+  let attempts = 0
+  const warnings: unknown[] = []
+  const origWarn = console.warn
+  console.warn = (...args: unknown[]) => { warnings.push(args) }
+
+  try {
+    await withMockHost(async (command) => {
+      if (command !== 'list_avatar_library') return null
+      attempts += 1
+      if (attempts === 1) throw new Error('temporary rpc failure')
+      return {
+        running: [],
+        awaiting: [],
+        idle: [],
+        error: [],
+        gallery: [{ name: 'gallery/recovered', frames: ['data:image/webp;base64,ok'] }],
+      }
+    }, async () => {
+      // First attempt fails (force=true ensures clean start regardless of prior tests).
+      await loadAvatarLibrary(true)
+      assert.equal(attempts, 1)
+      assert.equal(warnings.length, 1)
+      assert.deepEqual(get(avatarLibrary).gallery, [])
+
+      // Next normal call (force=false) must re-invoke list_avatar_library and recover.
+      await loadAvatarLibrary()
+      assert.equal(attempts, 2)
+      assert.equal(get(avatarLibrary).gallery.length, 1)
+      assert.equal(get(avatarLibrary).gallery[0].name, 'gallery/recovered')
+
+      // Subsequent normal call reuses the successful cached promise.
+      await loadAvatarLibrary()
+      assert.equal(attempts, 2)
+    })
+  } finally {
+    console.warn = origWarn
+    avatarLibrary.set({ running: [], awaiting: [], idle: [], error: [], gallery: [] })
   }
 })

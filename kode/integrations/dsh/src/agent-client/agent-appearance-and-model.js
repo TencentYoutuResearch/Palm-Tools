@@ -5,6 +5,7 @@
     const [renaming, setRenaming] = useState(false), [nameDraft, setNameDraft] = useState('')
     const [clip, setClip] = useState(null), [failedVideo, setFailedVideo] = useState(null), picker = useRef(null)
     useEffect(() => { void loadAvatars(true) }, [])
+    useEffect(() => { setDisplay(background) }, [background])
     useEffect(() => () => { if (clip) URL.revokeObjectURL(clip.url) }, [clip])
     const apply = async () => {
       if (busy || clipFailed) return
@@ -61,7 +62,7 @@
     }
     return h('div', { className: 'kode-avatar-editor' },
       h('div', { className: 'kode-avatar-content' },
-        h('div', { className: 'kode-avatar-preview-identity' }, h(AgentAvatar, { profile: previewProfile, host, size: 48, preview: true }), renaming ? h('form', { className: 'kode-avatar-rename', onSubmit: event => void renameSelected(event) }, h('input', { autoFocus: true, required: true, maxLength: 80, 'aria-label': '头像名称', value: nameDraft, disabled: busy, onChange: event => setNameDraft(event.target.value), onKeyDown: event => { if (event.key === 'Escape') { event.stopPropagation(); setRenaming(false) } } }), h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !nameDraft.trim() }, '保存'), h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setRenaming(false) }, '取消')) : h('span', { className: 'kode-avatar-preview-name' }, h('span', null, selected?.name ?? '默认图标'), selected && library.canRename && h('button', { type: 'button', className: 'kode-avatar-name-edit', 'aria-label': '重命名头像', title: '重命名头像文件夹', disabled: busy, onClick: () => { setNameDraft(selected.name); setRenaming(true) } }, h(IconEditOutlineRegular, { size: 14 })))),
+        h('div', { className: 'kode-avatar-preview-identity' }, h(AgentAvatar, { profile: previewProfile, host, size: 48, preview: true }), renaming ? h('form', { className: 'kode-avatar-rename', onSubmit: event => void renameSelected(event) }, h('input', { autoFocus: true, required: true, maxLength: 80, 'aria-label': '头像名称', value: nameDraft, disabled: busy, onChange: event => setNameDraft(event.target.value), onKeyDown: event => { if (event.key === 'Escape') { event.stopPropagation(); setRenaming(false) } } }), h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !nameDraft.trim() }, '保存'), h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setRenaming(false) }, '取消')) : h('span', { className: 'kode-avatar-preview-name' }, h('span', null, selected?.name ?? '默认图标'), selected && !selected.readOnly && library.canRename && h('button', { type: 'button', className: 'kode-avatar-name-edit', 'aria-label': '重命名头像', title: '重命名头像文件夹', disabled: busy, onClick: () => { setNameDraft(selected.name); setRenaming(true) } }, h(IconEditOutlineRegular, { size: 14 })))),
         h('div', { className: 'kode-avatar-preview', role: 'img', 'aria-label': `${selected?.name ?? '默认图标'}的背景预览`, 'data-has-background': Boolean(previewVideo || previewStill) },
           previewVideo ? h(BackgroundVideo, { key: video, src: video, poster: still, animate: mode === 'motion', onFailure: reportClipFailure })
             : previewStill ? h('img', { src: still, alt: '', 'aria-hidden': true })
@@ -164,13 +165,35 @@
       current && !profile && !state.error && h(AvatarChoicesPlaceholder),
       (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
   }
-  function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay }) {
+  function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay, childOnly = false }) {
     const { data } = useDirectory(sessionId, sessions), status = useAvatarStatus(sessionId, useSessionStatus)
     const workspaceDirectory = useWorkspaceDirectory(), currentSession = workspaceDirectory.hosts.find(host => host.id === workspaceDirectory.current)?.sessions?.find(row => row.id === sessionId)
     const host = workspaceDirectory.current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const treeLinks = typeof useSessionTreeLinks === 'function'
+      ? useSessionTreeLinks()
+      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
     const base = data?.currentProfile
     if (catalogBlank(sessions, sessionId)) return null
+    const catalogById = sessions?.list?.getSnapshot?.()?.byId
+    const parentInfo = !panel
+      ? resolveChildParentSession({
+        sessionId,
+        host,
+        bot,
+        isPartnerMain,
+        links: treeLinks,
+        workspaceDirectory,
+        catalogById,
+        roster,
+        avatarRules: avatarRules?.rules,
+        avatars: avatarLibrary?.avatars,
+      })
+      : null
+    if (childOnly && !parentInfo) return null
     // The card reserves the identity block while this session's profile loads; it never borrows the previous session's.
     if (!base) return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
       h(LoadingStatus, { label: '正在读取会话身份' }),
@@ -179,12 +202,62 @@
         h('span', { className: 'kode-identity-name' }, h('strong', null, h(SkeletonBar, { width: '7em' }))),
         h('span', { className: 'kode-identity-type' }, h(SkeletonBar, { width: '4em' }))),
       h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))) : null
-    const sessionAvatar = currentSession?.agent?.avatar ?? base.avatar
-    const profile = { ...base, name: bot?.name ?? base.name, avatar: bot?.avatar ? { id: bot.avatar } : sessionAvatar }
+    const catalogRow = catalogById?.[sessionId]
+    const botSession = bot && !isPartnerMain ? bot.sessions?.find(row => String(row?.id) === String(sessionId)) : undefined
+    const treeLink = (treeLinks ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
+    const rawSessionAvatar = currentSession?.agent?.avatar ?? base.avatar
+    const explicitAvatar = currentSession?.agent?.avatar?.id ? currentSession.agent.avatar : base.avatar?.id ? base.avatar : null
+    const resolvedModel = data?.selection?.model ?? currentSession?.model ?? botSession?.model ?? treeLink?.model ?? base.defaultModel
+    let resolvedAvatar
+    if (typeof resolveSessionAvatarId === 'function') {
+      const avatarId = resolveSessionAvatarId({
+        sessionId,
+        host,
+        row: currentSession,
+        data,
+        bot,
+        treeLinks,
+        avatarRules: avatarRules?.rules,
+        avatars: avatarLibrary?.avatars,
+      })
+      if (avatarId) {
+        resolvedAvatar = isPartnerMain && bot?.avatar === avatarId
+          ? { id: avatarId }
+          : (explicitAvatar?.id === avatarId ? explicitAvatar : (typeof avatarObjectForId === 'function' ? avatarObjectForId(avatarLibrary?.avatars, avatarId) : { id: avatarId }))
+      } else {
+        resolvedAvatar = rawSessionAvatar
+      }
+    } else {
+      const ruleProfile = !isPartnerMain && typeof resolveProfileWithAvatarRules === 'function'
+        ? resolveProfileWithAvatarRules({
+          profile: base,
+          agentId: base.id ?? currentSession?.agent?.id ?? botSession?.agent_id ?? base.name,
+          agentType: base.type ?? currentSession?.agent?.type ?? botSession?.agent_type,
+          model: resolvedModel,
+          rules: avatarRules?.rules,
+          avatars: avatarLibrary?.avatars,
+          explicitAvatar,
+        })
+        : null
+      const sessionAvatar = ruleProfile?.avatar ?? rawSessionAvatar
+      resolvedAvatar = isPartnerMain && bot.avatar ? { id: bot.avatar } : sessionAvatar
+    }
+    const sessionTitle = !isPartnerMain && (bot || parentInfo)
+      ? [currentSession?.title, catalogRow?.title, catalogRow?.displayTitle, botSession?.title, treeLink?.title].find(value => typeof value === 'string' && value.trim())?.trim()
+      : undefined
+    const profile = {
+      ...base,
+      name: isPartnerMain ? (bot.name ?? base.name) : (sessionTitle || base.name),
+      avatar: resolvedAvatar,
+    }
     const type = data.types?.[profile.type]?.name ?? profile.type
+    const openPartnerSettings = () => {
+      dismissOverlay?.()
+      if (bot) void openBotSettings(bot, 'identity')
+    }
     const choose = () => {
       dismissOverlay?.()
-      if (bot) {
+      if (isPartnerMain) {
         void openBotSettings(bot, 'identity')
       } else {
         openAvatarDialog({ sessionId, host, profile })
@@ -194,24 +267,34 @@
     if (panel) {
       // Two lines beside a 32px avatar: the name with its edit pencil right after it, then the Agent type.
       // Partner cards also expose an explicit ⚙ 设置 capsule on the identity header bar.
-      const editLabel = bot ? `打开伙伴 ${bot.name} 设置` : `设置 ${profile.name} 的头像与背景`
+      const partnerSettingsLabel = bot ? `打开伙伴 ${bot.name} 设置` : undefined
+      const editLabel = isPartnerMain ? partnerSettingsLabel : `设置 ${profile.name} 的头像与背景`
       return h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity' },
         h('span', { className: 'kode-identity-avatar' }, avatar),
         h('span', { className: 'kode-identity-lines' },
           h('span', { className: 'kode-identity-name' },
             h('strong', { title: profile.name }, profile.name),
-            h(Tooltip, { label: bot ? '伙伴设置' : '头像与背景', side: 'bottom', delayMs: 350, portal: true },
+            h(Tooltip, { label: isPartnerMain ? '伙伴设置' : '头像与背景', side: 'bottom', delayMs: 350, portal: true },
               h('button', { type: 'button', className: 'kode-identity-edit', 'aria-label': editLabel, onClick: choose }, h(IconEditOutlineRegular, { size: 14, 'aria-hidden': true })))),
           h('span', { className: 'kode-identity-type', title: type }, type)),
         bot
           ? h('span', { className: 'kode-identity-actions' },
-            h(Button, { className: 'kode-identity-settings-btn', variant: 'ghost', size: 'sm', 'aria-label': editLabel, title: '伙伴设置', onClick: choose },
+            h(Button, { className: 'kode-identity-settings-btn', variant: 'ghost', size: 'sm', 'aria-label': partnerSettingsLabel, title: '伙伴设置', onClick: openPartnerSettings },
               h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }), h('span', null, '设置')),
             h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))
           : h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
     }
-    return h('span', { className: 'kode-agent-identity', title: bot ? `${bot.name} · 伙伴（${base.name}）` : `${profile.name} · ${type}` },
-      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': bot ? '编辑伙伴' : '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
+    if (parentInfo) {
+      const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+      const shortModel = typeof shortModelLabel === 'function' ? shortModelLabel(resolvedModel) : (resolvedModel ? String(resolvedModel).split('[')[0].trim() : '')
+      const modelTag = shortModel || type || t('子会话')
+      return h('span', { className: 'kode-agent-identity is-child-nav', 'data-kode-child-nav': '', title: [profile.name, type, resolvedModel].filter(Boolean).join(' · ') },
+        h('span', { className: 'kode-child-self' },
+          h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar),
+          modelTag && h('span', { className: 'kode-child-model-pill', title: [type, resolvedModel].filter(Boolean).join(' · ') || undefined }, modelTag)))
+    }
+    return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base.name}）` : `${profile.name} · ${type}` },
+      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': isPartnerMain ? '编辑伙伴' : '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
   }
   // DSH only offers rows inside 环境, but identity belongs to the session, not its environment.
   // Lift it into a sibling just before that section of this panel instance; stay inline in hosts of another shape.
@@ -230,6 +313,141 @@
     }, [])
     return h(React.Fragment, null, h('span', { ref: anchor, hidden: true }), seat ? createPortal(children, seat) : children)
   }
+  function resolveChildParentSession({ sessionId, host, bot, isPartnerMain, links, workspaceDirectory, catalogById, roster, avatarRules, avatars }) {
+    if (!sessionId || (host && host !== 'local')) return null
+    const treeLink = (links ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
+    let parentId = treeLink?.parent
+    if (!parentId && bot && !isPartnerMain && bot.main_session_id && String(bot.main_session_id) !== String(sessionId)) {
+      parentId = bot.main_session_id
+    }
+    if (!parentId) return null
+    const parentBot = typeof botOfSession === 'function'
+      ? botOfSession(roster, parentId)
+      : (bot && String(bot.main_session_id) === String(parentId) ? bot : undefined)
+    const parentIsPartnerMain = Boolean(parentBot && parentBot.main_session_id != null && String(parentBot.main_session_id) === String(parentId))
+    const localHost = host ?? workspaceDirectory?.current ?? 'local'
+    const parentDirRow = workspaceDirectory?.hosts?.find(item => item.id === localHost)?.sessions?.find(row => String(row.id) === String(parentId))
+    const parentCatalogRow = catalogById?.[parentId]
+    const parentBotSession = parentBot?.sessions?.find(row => String(row?.id) === String(parentId))
+    const parentName = parentIsPartnerMain && typeof parentBot?.name === 'string' && parentBot.name.trim()
+      ? parentBot.name.trim()
+      : ([
+        parentCatalogRow?.title,
+        parentCatalogRow?.displayTitle,
+        parentCatalogRow?.projections?.values?.title,
+        parentDirRow?.title,
+        parentBotSession?.title,
+      ].find(value => typeof value === 'string' && value.trim())?.trim() || '未命名会话')
+    let profile
+    if (parentIsPartnerMain) {
+      profile = parentBot.avatar
+        ? { type: parentBot.agent_type || 'custom', name: parentName, avatar: { id: parentBot.avatar } }
+        : (typeof botProfile === 'function' ? botProfile(parentBot) : { type: parentBot.agent_type || 'custom', name: parentName })
+    } else {
+      const explicitAvatar = parentDirRow?.agent?.avatar?.id
+        ? parentDirRow.agent.avatar
+        : (typeof parentCatalogRow?.agent === 'object' && parentCatalogRow.agent?.avatar?.id ? parentCatalogRow.agent.avatar : null)
+      const agentName = parentDirRow?.agent?.name
+        ?? (typeof parentCatalogRow?.agent === 'string' ? parentCatalogRow.agent : parentCatalogRow?.agent?.name)
+        ?? parentBotSession?.agent
+      const agentId = parentDirRow?.agent?.id
+        ?? parentCatalogRow?.agent_id
+        ?? (typeof parentCatalogRow?.agent === 'object' ? parentCatalogRow.agent?.id : undefined)
+        ?? parentBotSession?.agent_id
+      const agentType = parentDirRow?.agent?.type
+        ?? parentCatalogRow?.agent_type
+        ?? (typeof parentCatalogRow?.agent === 'object' ? parentCatalogRow.agent?.type : undefined)
+        ?? parentBotSession?.agent_type
+      const model = parentDirRow?.model ?? parentCatalogRow?.model ?? parentBotSession?.model
+      const agentInfo = typeof panelAgentProfile === 'function'
+        ? panelAgentProfile({ agent: agentName, agent_id: agentId, agent_type: agentType }, { directoryRow: parentDirRow, agents: roster?.agents })
+        : { type: agentType ?? null, name: agentName ?? 'Agent', profile: { ...(explicitAvatar ? { avatar: explicitAvatar } : {}), type: agentType || 'custom' } }
+      profile = typeof resolveProfileWithAvatarRules === 'function'
+        ? resolveProfileWithAvatarRules({
+          profile: agentInfo.profile,
+          agentId: agentId || agentName || agentInfo.type,
+          agentType: agentType || agentInfo.type,
+          model,
+          rules: avatarRules,
+          avatars,
+          explicitAvatar,
+        })
+        : (explicitAvatar ? { ...agentInfo.profile, avatar: explicitAvatar } : agentInfo.profile)
+    }
+    return {
+      id: parentId,
+      name: parentName,
+      isPartnerMain: parentIsPartnerMain,
+      bot: parentIsPartnerMain ? parentBot : null,
+      profile,
+    }
+  }
+  function HeaderChildParentLineage({ native, sessions, sessionId, lineageSessionId, openTitle, useSessions, useSession, ...props }) {
+    const workspaceDirectory = useWorkspaceDirectory()
+    const host = workspaceDirectory.current ?? 'local'
+    const roster = useBotsData()
+    const treeLinks = typeof useSessionTreeLinks === 'function'
+      ? useSessionTreeLinks()
+      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const targetSessionId = lineageSessionId ?? sessionId
+    const catalogById = typeof useSessions === 'function'
+      ? useSessions(state => state?.byId)
+      : (sessions?.list?.getSnapshot?.()?.byId ?? avatarContext?.sessions?.list?.getSnapshot?.()?.byId)
+    const nativeSubagentAddress = typeof useSession === 'function'
+      ? useSession(session => session?.subagent?.address)
+      : undefined
+    const nativeNode = native
+      ? (typeof useSessions === 'function' && typeof FilteredSubagentCatalog === 'function'
+        ? h(FilteredSubagentCatalog, { ...props, sessionId, lineageSessionId, openTitle, useSessions, useSession, native })
+        : h(native, { ...props, sessionId, lineageSessionId, openTitle, useSessions, useSession }))
+      : null
+    const summary = targetSessionId ? catalogById?.[targetSessionId] : undefined
+    const isNativeSubagent = Boolean(
+      summary?.origin === 'subagent'
+      || (nativeSubagentAddress && (!targetSessionId || String(nativeSubagentAddress.childSessionId) === String(targetSessionId))),
+    )
+    const isCurrentSegment = openTitle === undefined && (!sessionId || !lineageSessionId || String(lineageSessionId) === String(sessionId))
+    const blank = typeof catalogBlank === 'function' && sessions?.list?.getSnapshot ? catalogBlank(sessions, targetSessionId) : Boolean(summary?.blank)
+    const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, targetSessionId, catalogById, treeLinks) : undefined
+    const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(targetSessionId))
+    const parentInfo = !isNativeSubagent && isCurrentSegment && !blank
+      ? resolveChildParentSession({
+        sessionId: targetSessionId,
+        host,
+        bot,
+        isPartnerMain,
+        links: treeLinks,
+        workspaceDirectory,
+        catalogById,
+        roster,
+        avatarRules: avatarRules?.rules,
+        avatars: avatarLibrary?.avatars,
+      })
+      : null
+    if (!parentInfo) return nativeNode
+    const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+    const backLabel = t('返回母会话：{name}', { name: parentInfo.name })
+    const parentAvatar = parentInfo.isPartnerMain && parentInfo.bot && typeof BotAvatar !== 'undefined' && BotAvatar
+      ? h(BotAvatar, { bot: parentInfo.bot, size: 16, showStatus: false })
+      : h(AgentAvatar, { profile: parentInfo.profile, host: 'local', size: 16, status: 'idle' })
+    const stopContextMenu = event => { event?.stopPropagation?.() }
+    const parentCrumb = h('span', { className: 'kode-lineage-parent', 'data-kode-lineage-parent': '', onContextMenu: stopContextMenu },
+      h('button', {
+        type: 'button',
+        className: 'kode-parent-crumb',
+        title: backLabel,
+        'aria-label': backLabel,
+        onClick: () => { void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id) },
+        onContextMenu: stopContextMenu,
+      },
+        h('span', { className: 'kode-parent-crumb-arrow', 'aria-hidden': true }, '←'),
+        h('span', { className: 'kode-parent-crumb-avatar', 'aria-hidden': true }, parentAvatar),
+        h('span', { className: 'kode-parent-crumb-name' }, parentInfo.name)),
+      h('span', { className: 'kode-parent-crumb-sep', 'aria-hidden': true }, '/'))
+    return nativeNode ? h(React.Fragment, null, parentCrumb, nativeNode) : parentCrumb
+  }
   function SessionAvatarMenuItem({ sessionId, useMenuOpenState }) {
     const [, setOpen] = useMenuOpenState()
     return h(MenuItemButton, { icon: h(IconPersonalizationOutlineRegular, { size: 16 }), onSelect: () => { setOpen(false); window.dispatchEvent(new CustomEvent('kode-session-avatar', { detail: { sessionId } })) } }, '设置会话头像')
@@ -242,10 +460,46 @@
   function SidebarAgentAvatar({ sessionId, useSessionStatus }) {
     const data = useWorkspaceDirectory(), status = useAvatarStatus(sessionId, useSessionStatus)
     const roster = useBotsData(), bot = data.current === 'local' ? botOfSession(roster, sessionId) : undefined
-    if (bot) return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size: 20, status: status ?? 'idle' })
-    for (const host of data.hosts) {
+    const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
+    const hostId = data.current ?? 'local'
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(hostId) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    if (isPartnerMain) return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size: 20, status: status ?? 'idle' })
+    const botSession = bot ? bot.sessions?.find(item => String(item?.id) === String(sessionId)) : undefined
+    for (const host of data.hosts ?? []) {
       const row = host.sessions?.find(row => (host.id === data.current ? row.id : foreignId(host.id, row.id)) === sessionId)
-      if (row?.agent) return h(AgentAvatar, { profile: row.agent, host: host.id, size: 20, status: status ?? (row.running ? 'running' : 'idle') })
+      if (row?.agent) {
+        const explicitAvatar = row.agent.avatar?.id ? row.agent.avatar : null
+        const profile = typeof resolveProfileWithAvatarRules === 'function'
+          ? resolveProfileWithAvatarRules({
+            profile: row.agent,
+            agentId: row.agent.id ?? row.agent_id ?? botSession?.agent_id ?? row.agent.name,
+            agentType: row.agent.type ?? row.agent_type ?? botSession?.agent_type,
+            model: row.model ?? botSession?.model,
+            rules: avatarRules?.rules,
+            avatars: avatarLibrary?.avatars,
+            explicitAvatar,
+          })
+          : row.agent
+        const resolved = profile?.avatar ? profile : (row.agent.avatar ? { ...profile, avatar: row.agent.avatar } : profile)
+        return h(AgentAvatar, { profile: resolved, host: host.id, size: 20, status: status ?? (row.running ? 'running' : 'idle') })
+      }
+    }
+    if (botSession && (botSession.agent || botSession.agent_id || botSession.agent_type || botSession.model)) {
+      const agentInfo = typeof panelAgentProfile === 'function'
+        ? panelAgentProfile(botSession, { agents: roster?.agents })
+        : { type: botSession.agent_type ?? null, name: botSession.agent ?? 'Agent', profile: botSession.agent_type ? { type: botSession.agent_type } : { type: 'custom' } }
+      const profile = typeof resolveProfileWithAvatarRules === 'function'
+        ? resolveProfileWithAvatarRules({
+          profile: agentInfo.profile,
+          agentId: botSession.agent_id ?? botSession.agent ?? agentInfo.type,
+          agentType: botSession.agent_type ?? agentInfo.type,
+          model: botSession.model,
+          rules: avatarRules?.rules,
+          avatars: avatarLibrary?.avatars,
+        })
+        : agentInfo.profile
+      return h(AgentAvatar, { profile, host: 'local', size: 20, status: status ?? 'idle' })
     }
     return null
   }
@@ -498,8 +752,10 @@
     if (!raw || typeof raw !== 'object') return null
     const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `rule-${index + 1}`
     const enabled = raw.enabled !== false
-    const rawAgents = Array.isArray(raw.agents) ? raw.agents.map(item => String(item ?? '').trim()).filter(Boolean) : []
-    const agents = rawAgents.length === 0 || rawAgents.includes('*') ? ['*'] : [...new Set(rawAgents)]
+    const rawAgents = Array.isArray(raw.agents)
+      ? raw.agents.map(item => String(item ?? '').trim()).filter(Boolean).map(item => (item === '*' || item.toLowerCase() === 'all' ? 'all' : item))
+      : []
+    const agents = rawAgents.length === 0 || rawAgents.includes('all') ? ['all'] : [...new Set(rawAgents)]
     let families = []
     let custom = []
     if (Array.isArray(raw.models)) {
@@ -511,23 +767,25 @@
     if (Array.isArray(raw.customPatterns)) {
       custom = [...custom, ...raw.customPatterns.map(normalizeCustomModelEntry).filter(Boolean)]
     }
-    families = families.includes('*') || (families.length === 0 && custom.length === 0) ? ['*'] : [...new Set(families)]
+    families = families.map(item => (item === '*' || item.toLowerCase() === 'all' ? 'all' : item))
+    families = families.includes('all') || (families.length === 0 && custom.length === 0) ? ['all'] : [...new Set(families)]
     const avatarId = typeof raw.avatarId === 'string' && raw.avatarId.trim() ? raw.avatarId.trim() : null
     return { id, enabled, agents, models: { families, custom }, avatarId }
   }
   function serializeAvatarRules(rules) {
     return (Array.isArray(rules) ? rules : []).map((rule, index) => normalizeAvatarRule(rule, index)).filter(Boolean)
   }
-  function evaluateAvatarRule(rule, agentId, rawModelId) {
+  function evaluateAvatarRule(rule, agentTarget, rawModelId) {
     if (!rule || rule.enabled === false) return { matched: false, reasonKind: 'disabled' }
     const agents = Array.isArray(rule.agents) ? rule.agents : []
-    const agentAll = agents.length === 0 || agents.includes('*')
-    const targetAgent = String(agentId ?? '').trim().toLowerCase()
-    const agentHit = agentAll || agents.some(item => String(item ?? '').trim().toLowerCase() === targetAgent)
+    const agentAll = agents.length === 0 || agents.some(item => item === '*' || String(item).trim().toLowerCase() === 'all')
+    const rawTargets = Array.isArray(agentTarget) ? agentTarget : [agentTarget]
+    const targetCandidates = new Set(rawTargets.map(item => String(item ?? '').trim().toLowerCase()).filter(Boolean))
+    const agentHit = agentAll || agents.some(item => targetCandidates.has(String(item ?? '').trim().toLowerCase()))
     if (!agentHit) return { matched: false, reasonKind: 'agent' }
     const families = Array.isArray(rule.models?.families) ? rule.models.families : []
     const custom = Array.isArray(rule.models?.custom) ? rule.models.custom : []
-    const modelAll = families.includes('*') || (families.length === 0 && custom.length === 0)
+    const modelAll = families.some(item => item === '*' || String(item).trim().toLowerCase() === 'all') || (families.length === 0 && custom.length === 0)
     if (modelAll) return { matched: true, agentAll, matchKind: 'all-models' }
     const norm = normalizeModelForAvatarRules(rawModelId)
     const rawLower = String(rawModelId ?? '').trim().toLowerCase()
@@ -574,11 +832,11 @@
   function defaultRecommendedAvatarRules(avatars = []) {
     const pick = index => avatars[index]?.id ?? null
     return [
-      { id: 'rule-claude-opus', enabled: true, agents: ['*'], models: { families: ['claude-opus'], custom: [] }, avatarId: pick(0) },
-      { id: 'rule-claude-sonnet', enabled: true, agents: ['*'], models: { families: ['claude-sonnet'], custom: [] }, avatarId: pick(1) },
-      { id: 'rule-gpt-astra', enabled: true, agents: ['*'], models: { families: ['gpt-astra', 'gpt-codex'], custom: [] }, avatarId: pick(2) },
-      { id: 'rule-deepseek', enabled: true, agents: ['*'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: pick(3) },
-      { id: 'rule-gemini', enabled: true, agents: ['*'], models: { families: ['gemini-neon', 'gemini-hydrogen'], custom: [] }, avatarId: pick(4) },
+      { id: 'rule-claude-opus', enabled: true, agents: ['all'], models: { families: ['claude-opus'], custom: [] }, avatarId: pick(0) },
+      { id: 'rule-claude-sonnet', enabled: true, agents: ['all'], models: { families: ['claude-sonnet'], custom: [] }, avatarId: pick(1) },
+      { id: 'rule-gpt-astra', enabled: true, agents: ['all'], models: { families: ['gpt-astra', 'gpt-codex'], custom: [] }, avatarId: pick(2) },
+      { id: 'rule-deepseek', enabled: true, agents: ['all'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: pick(3) },
+      { id: 'rule-gemini', enabled: true, agents: ['all'], models: { families: ['gemini-neon', 'gemini-hydrogen'], custom: [] }, avatarId: pick(4) },
     ]
   }
   function readPreviewAvatarRules(avatars) {
@@ -627,7 +885,7 @@
       return payload
     }
     try {
-      const value = await call({ action: 'avatar-rules-save', avatarRules: payload }, undefined, false, host)
+      const value = await call({ action: 'avatar-rules-save', rules: payload }, undefined, false, host)
       const saved = value && (Array.isArray(value.avatarRules) || Array.isArray(value.rules))
         ? serializeAvatarRules(value.avatarRules ?? value.rules)
         : payload
@@ -699,10 +957,12 @@
     if (explicitAvatar?.url) {
       return { ...base, avatar: explicitAvatar }
     }
-    const effectiveAgent = String(agentId || base.id || agentType || base.type || '').trim()
+    const agentCandidates = [agentId, base.id, agentType, base.type, base.backend]
+      .map(value => String(value ?? '').trim())
+      .filter(Boolean)
     const ruleList = Array.isArray(rules) ? rules : avatarRulesState.rules
-    if (ruleList?.length) {
-      const { winner } = resolveAvatarRules(ruleList, effectiveAgent, model)
+    if (ruleList?.length && agentCandidates.length) {
+      const { winner } = resolveAvatarRules(ruleList, agentCandidates, model)
       if (winner?.rule?.avatarId) {
         return { ...base, avatar: avatarObjectForId(avatars, winner.rule.avatarId) }
       }
@@ -710,7 +970,7 @@
     return { ...base, avatar: null }
   }
   function avatarRulePreviewProfile(rule, agentMap, avatars) {
-    const firstAgentId = (rule?.agents ?? []).find(id => id && id !== '*')
+    const firstAgentId = (rule?.agents ?? []).find(id => id && id !== 'all' && id !== '*')
     const agent = (firstAgentId && agentMap.get(firstAgentId)) ?? { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh' }
     return {
       ...agent,
@@ -733,7 +993,7 @@
       const seen = new Set(list.map(row => row.id))
       for (const rule of rulesState.rules) {
         for (const id of rule.agents ?? []) {
-          if (id && id !== '*' && !seen.has(id)) {
+          if (id && id !== 'all' && id !== '*' && !seen.has(id)) {
             seen.add(id)
             list.push({ id, name: id, type: 'custom', origin: 'custom' })
           }
@@ -756,7 +1016,7 @@
     const commit = nextRules => { void saveAvatarRules(nextRules, host) }
     const addRule = () => {
       const id = `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-      const next = { id, enabled: true, agents: ['*'], models: { families: ['*'], custom: [] }, avatarId: null }
+      const next = { id, enabled: true, agents: ['all'], models: { families: ['all'], custom: [] }, avatarId: null }
       setExpandedId(id)
       commit([next, ...rulesState.rules])
     }
@@ -775,25 +1035,26 @@
       if (expandedId === id) setExpandedId(null)
       commit(rulesState.rules.filter(rule => rule.id !== id))
     }
+    const isWildcardToken = value => value === 'all' || value === '*'
     const toggleAgent = (rule, agentId) => {
-      if (agentId === '*') { updateRule(rule.id, { agents: ['*'] }); return }
-      const current = (rule.agents ?? []).filter(item => item !== '*')
+      if (isWildcardToken(agentId)) { updateRule(rule.id, { agents: ['all'] }); return }
+      const current = (rule.agents ?? []).filter(item => !isWildcardToken(item))
       const index = current.indexOf(agentId)
       if (index >= 0) current.splice(index, 1)
       else current.push(agentId)
-      updateRule(rule.id, { agents: current.length ? current : ['*'] })
+      updateRule(rule.id, { agents: current.length ? current : ['all'] })
     }
     const toggleFamily = (rule, familyId) => {
-      if (familyId === '*') {
-        updateRule(rule.id, { models: { families: ['*'], custom: [] } })
+      if (isWildcardToken(familyId)) {
+        updateRule(rule.id, { models: { families: ['all'], custom: [] } })
         return
       }
-      const current = (rule.models?.families ?? []).filter(item => item !== '*')
+      const current = (rule.models?.families ?? []).filter(item => !isWildcardToken(item))
       const custom = rule.models?.custom ?? []
       const index = current.indexOf(familyId)
       if (index >= 0) current.splice(index, 1)
       else current.push(familyId)
-      updateRule(rule.id, { models: { families: current.length || custom.length ? current : ['*'], custom } })
+      updateRule(rule.id, { models: { families: current.length || custom.length ? current : ['all'], custom } })
     }
     const draftFor = ruleId => customDrafts[ruleId] ?? { mode: 'contains', value: '' }
     const setDraftFor = (ruleId, patch) => setCustomDrafts(prev => ({ ...prev, [ruleId]: { ...(prev[ruleId] ?? { mode: 'contains', value: '' }), ...patch } }))
@@ -804,15 +1065,15 @@
       const mode = ['contains', 'prefix', 'exact'].includes(draft.mode) ? draft.mode : 'contains'
       const existing = rule.models?.custom ?? []
       if (!existing.some(item => item.mode === mode && item.value.toLowerCase() === value.toLowerCase())) {
-        const families = (rule.models?.families ?? []).filter(item => item !== '*')
+        const families = (rule.models?.families ?? []).filter(item => !isWildcardToken(item))
         updateRule(rule.id, { models: { families, custom: [...existing, { mode, value }] } })
       }
       setDraftFor(rule.id, { value: '' })
     }
     const removeCustomPattern = (rule, idx) => {
       const custom = (rule.models?.custom ?? []).filter((_, index) => index !== idx)
-      const families = (rule.models?.families ?? []).filter(item => item !== '*')
-      updateRule(rule.id, { models: { families: families.length || custom.length ? families : ['*'], custom } })
+      const families = (rule.models?.families ?? []).filter(item => !isWildcardToken(item))
+      updateRule(rule.id, { models: { families: families.length || custom.length ? families : ['all'], custom } })
     }
     const openRuleAvatarPicker = rule => {
       openAvatarDialog({
@@ -829,18 +1090,18 @@
       })
     }
     const renderAgentPills = rule => {
-      const isAll = !rule.agents?.length || rule.agents.includes('*')
-      if (isAll) return [h('span', { key: '*', className: 'kode-rule-pill is-agent is-all' }, '全部 CLI')]
+      const isAll = !rule.agents?.length || rule.agents.some(isWildcardToken)
+      if (isAll) return [h('span', { key: 'all', className: 'kode-rule-pill is-agent is-all' }, '全部 CLI')]
       return rule.agents.map(id => h('span', { key: id, className: 'kode-rule-pill is-agent' }, agentMap.get(id)?.name ?? id))
     }
     const renderModelPills = rule => {
       const families = rule.models?.families ?? []
       const custom = rule.models?.custom ?? []
-      if ((families.includes('*') || families.length === 0) && custom.length === 0) {
-        return [h('span', { key: '*', className: 'kode-rule-pill is-model is-all' }, '全部模型')]
+      if ((families.some(isWildcardToken) || families.length === 0) && custom.length === 0) {
+        return [h('span', { key: 'all', className: 'kode-rule-pill is-model is-all' }, '全部模型')]
       }
       return [
-        ...families.filter(f => f !== '*').map(family => h('span', { key: `f:${family}`, className: 'kode-rule-pill is-model' }, family)),
+        ...families.filter(f => !isWildcardToken(f)).map(family => h('span', { key: `f:${family}`, className: 'kode-rule-pill is-model' }, family)),
         ...custom.map((entry, idx) => h('span', { key: `c:${idx}:${entry.mode}:${entry.value}`, className: 'kode-rule-pill is-custom' },
           `${kodeT(avatarRuleCustomModeLabel(entry.mode))}:${entry.value}`)),
       ]
@@ -874,8 +1135,8 @@
         ...rulesState.rules.map((rule, index) => {
           const expanded = expandedId === rule.id
           const isHit = hitRuleId === rule.id
-          const isAllAgents = !rule.agents?.length || rule.agents.includes('*')
-          const isAllModels = (rule.models?.families ?? []).includes('*') && !(rule.models?.custom?.length)
+          const isAllAgents = !rule.agents?.length || rule.agents.some(isWildcardToken)
+          const isAllModels = (rule.models?.families ?? []).some(isWildcardToken) && !(rule.models?.custom?.length)
           const previewProfile = avatarRulePreviewProfile(rule, agentMap, library.avatars)
           const artwork = avatarArtworkById(library.avatars, rule.avatarId)
           const draft = draftFor(rule.id)
@@ -950,7 +1211,7 @@
                 h('strong', null, '维度一 · Agent'),
                 h('span', { className: 'kode-config-note' }, isAllAgents ? '当前匹配全部 CLI' : kodeT('已选 {count} 个 Agent', { count: rule.agents.length }))),
               h('div', { className: 'kode-rule-chip-picker' },
-                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllAgents, onClick: () => toggleAgent(rule, '*') }, '全部 CLI'),
+                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllAgents, onClick: () => toggleAgent(rule, 'all') }, '全部 CLI'),
                 ...agentOptions.map(agent => {
                   const pressed = !isAllAgents && (rule.agents ?? []).includes(agent.id)
                   return h('button', {
@@ -966,7 +1227,7 @@
                 h('strong', null, '维度二 · 模型'),
                 h('span', { className: 'kode-config-note' }, '无编号/无日期家族，自动忽略 tclaude-、tcodex/、[272k]、(high) 与日期快照')),
               h('div', { className: 'kode-rule-chip-picker' },
-                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllModels, onClick: () => toggleFamily(rule, '*') }, '全部模型')),
+                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllModels, onClick: () => toggleFamily(rule, 'all') }, '全部模型')),
               h('div', { className: 'kode-rule-family-grid' },
                 ...AVATAR_RULE_FAMILY_GROUPS.map(group =>
                   h('div', { key: group.vendor, className: 'kode-rule-family-group' },

@@ -1506,11 +1506,50 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
 }
 
 #[tokio::test]
+async fn quiet_hours_desktop_reports_preserve_each_partner_and_latest_click_target() {
+    let s = server().await;
+    let mut partners = std::collections::HashMap::new();
+    for (name, session) in [("Kit", 42), ("Rex", 77)] {
+        let saved = bots(&s, json!({"action":"upsert","bot":{
+            "name":name,"backend_key":"claude","avatar":format!("gallery/{name}")
+        }})).await;
+        partners.insert(saved["saved_id"].as_str().unwrap().to_owned(), (name, session));
+    }
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let start = format!("{:02}:{:02}", (now.hour() + 23) % 24, now.minute());
+    let end = format!("{:02}:{:02}", (now.hour() + 1) % 24, now.minute());
+    bots(&s, json!({"action":"set_quiet_hours","quiet_hours":{"start":start,"end":end}})).await;
+    let mut feed = s.hub.ext.ui.subscribe();
+    for (id, (_, session)) in &partners {
+        super::attention::notify_report(&s.hub, id, "first", 1);
+        super::attention::notify_report(&s.hub, id, "second", *session);
+    }
+    assert!(feed.try_recv().is_err());
+    bots(&s, json!({"action":"set_quiet_hours","quiet_hours":null})).await;
+    super::attention::release_held(&s.hub);
+    for _ in 0..2 {
+        let report = feed.try_recv().unwrap();
+        let (name, session) = partners.remove(report["bot_id"].as_str().unwrap()).unwrap();
+        assert_eq!(report["bot_name"], name);
+        assert_eq!(report["avatar"], format!("gallery/{name}"));
+        assert_eq!(report["bot_agent_type"], "claude");
+        assert_eq!(report["session_id"], session);
+        assert_eq!(report["desktop_only"], true);
+        assert!(report["notification_id"].is_null());
+        assert_eq!(report["body"], "免打扰期间有 2 条完成报告");
+    }
+    assert!(super::attention::unread(&s.hub).unwrap().is_empty());
+    super::attention::release_held(&s.hub);
+    assert!(feed.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn quiet_hours_release_a_complete_digest_for_each_partner() {
     let s = server().await;
     let mut partners = Vec::new();
     for (name, main, total) in [("Kit", "session-kit", 9), ("Rex", "session-rex", 2), ("Mia", "session-mia", 2)] {
-        let saved = bots(&s, json!({"action":"upsert","bot":{"name":name,"backend_key":"claude"}})).await;
+        let saved = bots(&s, json!({"action":"upsert","bot":{"name":name,"backend_key":"claude","avatar":format!("gallery/{name}")}})).await;
         let id = saved["saved_id"].as_str().unwrap().to_owned();
         bots(&s, json!({"action":"set_main_session","id":id,"session":{"runtime":"dsh","session_id":main}})).await;
         partners.push((name, id, main, total));
@@ -1553,6 +1592,10 @@ async fn quiet_hours_release_a_complete_digest_for_each_partner() {
     }
     for (name, id, main, total) in partners {
         let digest = &digests[&id];
+        assert_eq!(digest["bot_id"], id);
+        assert_eq!(digest["bot_name"], name);
+        assert_eq!(digest["avatar"], format!("gallery/{name}"));
+        assert_eq!(digest["bot_agent_type"], "claude");
         assert_eq!(digest["session_id"], main);
         assert_eq!(digest["title"], format!("免打扰期间伙伴有 {total} 条消息"));
         assert_eq!(digest["severity"], if name == "Kit" { "warning" } else { "info" });
@@ -1571,7 +1614,7 @@ async fn quiet_hours_release_a_complete_digest_for_each_partner() {
 #[tokio::test]
 async fn bot_notice_unread_is_owner_only_and_clears_every_notice_for_that_bot() {
     let s = server().await;
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","avatar":"gallery/kit"}})).await;
     let kit = kit["saved_id"].as_str().unwrap();
     let rex = bots(&s, json!({"action":"upsert","bot":{"name":"Rex","backend_key":"codex"}})).await;
     let rex = rex["saved_id"].as_str().unwrap();
@@ -1585,6 +1628,10 @@ async fn bot_notice_unread_is_owner_only_and_clears_every_notice_for_that_bot() 
     let alert = feed.try_recv().unwrap();
     assert_eq!(alert["type"], "notify");
     assert!(alert["notification_id"].as_str().unwrap().starts_with("bn_"));
+    assert_eq!(alert["bot_id"], kit);
+    assert_eq!(alert["bot_name"], "Kit");
+    assert_eq!(alert["avatar"], "gallery/kit");
+    assert_eq!(alert["bot_agent_type"], "claude");
     assert_eq!(alert["session_id"], "main", "routes to the main conversation");
     assert_eq!(alert["source_session_id"], 42);
     notify(kit, "first");

@@ -1,4 +1,5 @@
 //! Archive visibility and mobile/remote session projection.
+use crate::avatar_assets::{avatar_root_dir, bundled_avatar_dir, model_gallery_id, MODEL_ARTWORK};
 use crate::messaging::bots::Roster;
 use serde_json::{json, Value};
 use std::{
@@ -75,22 +76,6 @@ pub(crate) fn project_mobile_workspaces(
     }
 }
 
-/// Shared gallery root matching GUI (`list_avatar_library`) and DSH (`SessionAppearance`).
-pub(crate) fn avatar_root_dir() -> Option<PathBuf> {
-    if let Ok(env_dir) = std::env::var("KODE_AVATAR_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            if let Some(rest) = trimmed.strip_prefix("~/") {
-                if let Some(home) = dirs::home_dir() {
-                    return Some(home.join(rest));
-                }
-            }
-            return Some(PathBuf::from(trimmed));
-        }
-    }
-    dirs::config_dir().map(|base| base.join("kode").join("avatars"))
-}
-
 fn valid_gallery_id(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("gallery/") else {
         return false;
@@ -130,9 +115,11 @@ fn resolve_gallery_id(id: &str, renamed: &HashMap<String, String>) -> Option<Str
 const STILL_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 fn first_frame_in_dir(dir: &Path, depth: usize) -> Option<(u8, PathBuf)> {
-    let direct = dir.join("frame-01.png");
-    if direct.is_file() {
-        return Some((0, direct));
+    for name in ["frame-01.png", "frame-01.webp"] {
+        let direct = dir.join(name);
+        if direct.is_file() {
+            return Some((0, direct));
+        }
     }
     let mut stills = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
@@ -190,6 +177,7 @@ fn gallery_avatar_still_path(avatar_root: &Path, gallery_id: &str) -> Option<Pat
 /// as identifiers; absolute paths and inline bytes stay on the host.
 pub(super) struct AvatarImages {
     root: Option<PathBuf>,
+    bundled: Option<PathBuf>,
     catalog: GalleryCatalog,
 }
 
@@ -199,55 +187,72 @@ impl AvatarImages {
     }
 
     pub(super) fn new(root: Option<&Path>) -> Self {
+        Self::with_roots(root, bundled_avatar_dir().as_deref())
+    }
+
+    fn with_roots(root: Option<&Path>, bundled: Option<&Path>) -> Self {
         Self {
             root: root.and_then(|path| path.canonicalize().ok()),
+            bundled: bundled.and_then(|path| path.canonicalize().ok()),
             catalog: root.and_then(|dir| std::fs::read(dir.join(".dsh-gallery.json")).ok())
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default(),
         }
     }
 
+    fn roots(&self, id: &str) -> impl Iterator<Item = &Path> {
+        let fallback = self.bundled.as_deref().filter(|_| model_gallery_id(id));
+        self.root.as_deref().into_iter().chain(fallback)
+    }
+
     // Read-only equivalent of DSH initialization, once per uninitialized batch.
     fn model_seed(&self) -> Vec<(&'static str, String)> {
-        let Some(root) = &self.root else { return Vec::new() };
         MODEL_ARTWORK.iter().filter_map(|&(family, name)| {
             let id = resolve_gallery_id(&format!("gallery/{name}"), &self.catalog.renamed)?;
-            let base = root.join(&id);
-            if self.catalog.hidden.contains(&id) || base.is_symlink() || !base.is_dir() {
+            if self.catalog.hidden.contains(&id) {
                 return None;
             }
-            let frame = gallery_avatar_still_path(root, &id)?;
-            let folder = frame.strip_prefix(&base).ok()?.parent()?;
-            if matches!(folder.to_str(), Some("running" | "awaiting" | "error")) {
-                return None;
-            }
-            let metadata = frame.metadata().ok()?;
-            (matches!(frame.file_name()?.to_str()?, "frame-01.png" | "frame-02.png" | "frame-03.png" | "frame-04.png")
-                && (1..=4 * 1024 * 1024).contains(&metadata.len()))
-                .then_some((family, id))
+            self.roots(&id).find_map(|root| {
+                let base = root.join(&id);
+                if base.is_symlink() || !base.is_dir() {
+                    return None;
+                }
+                let frame = gallery_avatar_still_path(root, &id)?.canonicalize().ok()?;
+                let folder = frame.strip_prefix(&base).ok()?.parent()?;
+                if matches!(folder.to_str(), Some("running" | "awaiting" | "error")) {
+                    return None;
+                }
+                (matches!(frame.extension()?.to_str()?, "png" | "webp")
+                    && matches!(frame.file_stem()?.to_str()?, "frame-01" | "frame-02" | "frame-03" | "frame-04")
+                    && (1..=4 * 1024 * 1024).contains(&frame.metadata().ok()?.len()))
+                    .then_some(())
+            })?;
+            Some((family, id))
         }).collect()
     }
 
-    fn gallery_image(&self, path: &Path) -> Option<Value> {
+    fn gallery_image(root: &Path, path: &Path) -> Option<Value> {
         let path = path.canonicalize().ok()?;
-        if !path.starts_with(self.root.as_ref()?.join("gallery")) {
+        if !path.starts_with(root.join("gallery")) {
             return None;
         }
         cached_image_ref(&path)
     }
 
     fn named_image(&self, id: &str, stem: &str) -> Option<Value> {
-        let base = self.root.as_ref()?.join(id);
-        STILL_EXTENSIONS.iter().find_map(|ext| {
-            self.gallery_image(&base.join(format!("{stem}.{ext}")))
+        self.roots(id).find_map(|root| {
+            let base = root.join(id);
+            STILL_EXTENSIONS.iter().find_map(|ext| {
+                Self::gallery_image(root, &base.join(format!("{stem}.{ext}")))
+            })
         })
     }
 
     pub(super) fn resolve(&self, avatar: &str) -> (Option<String>, Option<Value>) {
         let avatar = avatar.trim();
         if let Some(id) = resolve_gallery_id(avatar, &self.catalog.renamed) {
-            let image = self.root.as_deref()
-                .and_then(|root| gallery_avatar_still_path(root, &id))
-                .and_then(|path| self.gallery_image(&path));
+            let image = self.roots(&id).find_map(|root| {
+                Self::gallery_image(root, &gallery_avatar_still_path(root, &id)?)
+            });
             (Some(id), image)
         } else if avatar.starts_with("data:image/") {
             (None, crate::session_images::from_data_url(avatar))
@@ -322,15 +327,6 @@ fn imported_session_id(row: &Value) -> Option<String> {
     }
     Some(format!("{backend}:{session}"))
 }
-
-// Keep in sync with DSH's session-appearance.js. Match custom selectors against
-// both the original identifier and the same normalized form on either side.
-const MODEL_ARTWORK: [(&str, &str); 11] = [
-    ("claude", "Claude娘"), ("gpt", "GPT娘"), ("deepseek", "DeepSeek娘"),
-    ("gemini", "Gemini娘"), ("glm", "GLM娘"), ("grok", "Grok娘"),
-    ("kimi", "Kimi娘"), ("minimax", "MiniMax娘"), ("qwen", "Qwen娘"),
-    ("hunyuan", "混元娘"), ("doubao", "豆包娘"),
-];
 
 fn strip_model_suffix(value: &str) -> Option<&str> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -762,6 +758,7 @@ pub(crate) fn project_session_identity(
         // 2. Only local configuration may name a host file. A runtime-supplied
         // avatar_id can select gallery artwork, never a path on this host.
         let raw_avatar = matched_bot
+            .filter(|(_, kind)| *kind == "main")
             .and_then(|(bot, _)| bot.avatar.as_deref().filter(|a| !a.trim().is_empty()))
             .map(str::to_string)
             .or_else(|| {
@@ -1056,7 +1053,48 @@ mod tests {
     }
 
     #[test]
-    fn projects_model_artwork_before_and_after_migration_without_overriding_partners() {
+    fn bundled_models_seed_and_sync_without_user_gallery() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("missing");
+        let avatars = AvatarImages::new(Some(&root));
+        let seed = avatars.model_seed();
+        assert_eq!(seed.len(), 11);
+        for (family, name) in MODEL_ARTWORK {
+            let id = format!("gallery/{name}");
+            assert!(seed.contains(&(family, id.clone())));
+            let (resolved, image) = avatars.resolve(&id);
+            assert_eq!(resolved.as_ref(), Some(&id));
+            assert_eq!(image.unwrap()["mime"], "image/webp");
+            assert_eq!(avatars.named_image(&id, "background").unwrap()["mime"], "image/webp");
+        }
+        let dto = json!({"runtime":"dsh","runtime_session_id":"s","model":"gpt-6-astra"});
+        let project = |presentation| {
+            let mut batch = [json!({"dto":dto})];
+            project_session_identity(&mut batch, &Value::Null, &json!({"presentation":presentation}),
+                                     &Value::Null, Some(&root), &HashMap::new());
+            batch[0]["dto"].clone()
+        };
+        let fresh = project(json!({}));
+        assert_eq!(fresh["avatar_id"], "gallery/GPT娘");
+        assert_eq!(fresh["avatar_image"]["mime"], "image/webp");
+        assert_eq!(fresh["background_image"]["mime"], "image/webp");
+        assert!(project(json!({"avatarRulesVersion":1,"avatarRules":[]}))["avatar_id"].is_null());
+        assert!(!root.exists());
+
+        let gallery = root.join("gallery/GPT娘");
+        std::fs::create_dir_all(gallery.join("idle")).unwrap();
+        std::fs::write(gallery.join("idle/frame-01.png"), b"\x89PNG\r\n\x1a\nmine").unwrap();
+        let partial = project(json!({}));
+        assert_eq!(partial["avatar_image"]["mime"], "image/png");
+        assert_eq!(partial["background_image"], fresh["background_image"]);
+        std::fs::write(gallery.join("background.jpg"), b"\xff\xd8\xff").unwrap();
+        assert_eq!(project(json!({}))["background_image"]["mime"], "image/jpeg");
+        std::fs::write(root.join(".dsh-gallery.json"), r#"{"hidden":["gallery/GPT娘"]}"#).unwrap();
+        assert_eq!(AvatarImages::new(Some(&root)).model_seed().len(), 10);
+    }
+
+    #[test]
+    fn projects_model_artwork_before_and_after_migration() {
         let dir = tempfile::tempdir().unwrap();
         let idle = dir.path().join("gallery/desk/idle");
         std::fs::create_dir_all(&idle).unwrap();
@@ -1075,10 +1113,39 @@ mod tests {
             assert_eq!(snapshots[0]["dto"]["avatar_id"], "gallery/desk");
             assert!(snapshots[0]["dto"]["avatar_image"]["id"].is_string());
         }
-        let bots = json!({"value":{"bots":[{"id":"bot","name":"Bot","backend_key":"worker","avatar":"gallery/partner"}],"adopted":{"s":"bot"}}});
-        batch[0]["dto"]["avatar_id"] = json!("gallery/manual");
-        project_session_identity(&mut batch, &bots, &rules, &Value::Null, Some(dir.path()), &HashMap::new());
-        assert_eq!(batch[0]["dto"]["avatar_id"], "gallery/partner");
+    }
+
+    #[test]
+    fn only_main_uses_partner_avatar_while_children_keep_session_and_model_artwork() {
+        let dir = tempfile::tempdir().unwrap();
+        let bots = json!({"value":{
+            "root":dir.path(),
+            "bots":[{"id":"bot","name":"Bot","backend_key":"claude","avatar":"gallery/partner",
+                     "main_session":{"runtime":"dsh","session_id":"main"}}],
+            "adopted":{"adopted":"bot","manual":"bot"}
+        }});
+        let index = json!({"value":{"presentation":{"avatarRules":[
+            {"enabled":true,"agents":["all"],"models":{"families":["deepseek"]},"avatarId":"gallery/DeepSeek娘"},
+            {"enabled":true,"agents":["all"],"models":{"families":["gemini"]},"avatarId":"gallery/Gemini娘"}
+        ]}}});
+        let mut batch = vec![
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"main","avatar_id":"gallery/manual"}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"adopted","model":"deepseek-v3"}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"sub","model":"gemini-pro","cwd":dir.path().join("bot/task")}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"manual","avatar_id":"gallery/manual","model":"gemini-pro"}}),
+        ];
+        let aliases = test_main_aliases(&bots, &index, &batch);
+        project_session_identity(&mut batch, &bots, &index, &Value::Null, Some(dir.path()), &aliases);
+        for (snapshot, (kind, avatar)) in batch.iter().zip([
+            ("main", "gallery/partner"),
+            ("adopted", "gallery/DeepSeek娘"),
+            ("subtask", "gallery/Gemini娘"),
+            ("adopted", "gallery/manual"),
+        ]) {
+            assert_eq!(snapshot["dto"]["bot_id"], "bot");
+            assert_eq!(snapshot["dto"]["bot_kind"], kind);
+            assert_eq!(snapshot["dto"]["avatar_id"], avatar);
+        }
     }
 
     #[test]

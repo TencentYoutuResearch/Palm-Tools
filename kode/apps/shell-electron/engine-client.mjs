@@ -128,8 +128,14 @@ export class EngineClient {
       method: 'POST', headers: { ...this.headers, 'content-type': 'application/json' },
       body: JSON.stringify(args), redirect: 'error',
     })
-    const payload = await response.json().catch(() => ({}))
-    if (!response.ok) throw new Error(payload.error ?? `Engine RPC failed (HTTP ${response.status})`)
+    let payload
+    try {
+      payload = await response.json()
+    } catch (cause) {
+      if (!response.ok) throw new Error(`Engine RPC failed (HTTP ${response.status})`, { cause })
+      throw new Error(`Engine RPC ${command}: failed to parse JSON response (${cause.message})`, { cause })
+    }
+    if (!response.ok) throw new Error(payload?.error ?? `Engine RPC failed (HTTP ${response.status})`)
     return payload.result
   }
   async stop() {

@@ -18773,6 +18773,339 @@
       "de": "Mehr laden",
       "ru": "Загрузить ещё",
       "pt": "Carregar mais"
+    },
+    "记忆库还是空的": {
+      "en": "Memory store is still empty",
+      "de": "Der Erinnerungsspeicher ist noch leer",
+      "es": "El almacén de memoria sigue vacío",
+      "fr": "La base de mémoires est encore vide",
+      "ja": "メモリはまだ空です",
+      "pt": "O banco de memórias ainda está vazio",
+      "ru": "Хранилище памяти пока пусто"
+    },
+    "批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。": {
+      "en": "After you approve a pending proposal, the memory appears here and can be searched by all Agents.",
+      "de": "Nach der Genehmigung eines ausstehenden Vorschlags erscheint die Erinnerung hier und kann von allen Agents durchsucht werden.",
+      "es": "Cuando apruebes una propuesta pendiente, la memoria aparecerá aquí y todos los Agent podrán buscarla.",
+      "fr": "Après approbation d’une proposition en attente, la mémoire apparaît ici et peut être recherchée par tous les Agents.",
+      "ja": "保留中の提案を承認すると、メモリがここに表示され、すべての Agent から検索できるようになります。",
+      "pt": "Depois de aprovar uma proposta pendente, a memória aparece aqui e pode ser buscada por todos os Agents.",
+      "ru": "После одобрения ожидающего предложения запись памяти появится здесь, и её смогут искать все Agent."
+    },
+    "动态背景已启用": {
+      "en": "Dynamic background enabled",
+      "ja": "動的背景が有効",
+      "es": "Fondo dinámico activado",
+      "fr": "Fond dynamique activé",
+      "de": "Dynamischer Hintergrund aktiv",
+      "ru": "Динамический фон включён",
+      "pt": "Fundo dinâmico ativado"
+    },
+    "已设为静态": {
+      "en": "Set to static",
+      "ja": "静的に設定済み",
+      "es": "Configurado como estático",
+      "fr": "Défini sur statique",
+      "de": "Auf statisch gestellt",
+      "ru": "Выбран статичный режим",
+      "pt": "Definido como estático"
+    },
+    "背景已关闭": {
+      "en": "Background off",
+      "ja": "背景オフ",
+      "es": "Fondo desactivado",
+      "fr": "Fond désactivé",
+      "de": "Hintergrund aus",
+      "ru": "Фон отключён",
+      "pt": "Fundo desativado"
+    },
+    "静态背景": {
+      "en": "Static background",
+      "ja": "静的背景",
+      "es": "Fondo estático",
+      "fr": "Fond statique",
+      "de": "Statischer Hintergrund",
+      "ru": "Статичный фон",
+      "pt": "Fundo estático"
+    },
+    "无配套背景": {
+      "en": "No background",
+      "ja": "背景なし",
+      "es": "Sin fondo",
+      "fr": "Sans fond",
+      "de": "Kein Hintergrund",
+      "ru": "Без фона",
+      "pt": "Sem fundo"
+    },
+    "确认删除": {
+      "en": "Confirm delete",
+      "ja": "削除を確認",
+      "es": "Confirmar eliminación",
+      "fr": "Confirmer la suppression",
+      "de": "Löschen bestätigen",
+      "ru": "Подтвердить удаление",
+      "pt": "Confirmar exclusão"
+    },
+    "确认移除": {
+      "en": "Confirm remove",
+      "ja": "削除を確認",
+      "es": "Confirmar retirada",
+      "fr": "Confirmer le retrait",
+      "de": "Entfernen bestätigen",
+      "ru": "Подтвердить удаление",
+      "pt": "Confirmar remoção"
+    },
+    "确认轮换": {
+      "en": "Confirm rotate",
+      "ja": "ローテーションを確認",
+      "es": "Confirmar rotación",
+      "fr": "Confirmer la rotation",
+      "de": "Rotation bestätigen",
+      "ru": "Подтвердить ротацию",
+      "pt": "Confirmar rotação"
+    },
+    "确认放弃": {
+      "en": "Confirm discard",
+      "ja": "破棄を確認",
+      "es": "Confirmar descarte",
+      "fr": "Confirmer l'abandon",
+      "de": "Verwerfen bestätigen",
+      "ru": "Подтвердить отмену",
+      "pt": "Confirmar descarte"
+    },
+    "前往管理页": {
+      "en": "Open management",
+      "ja": "管理ページへ",
+      "es": "Ir a gestión",
+      "fr": "Ouvrir la gestion",
+      "de": "Zur Verwaltung",
+      "ru": "Открыть управление",
+      "pt": "Abrir gerenciamento"
+    },
+    "旧密钥将立即失效": {
+      "en": "The old secret will be invalidated immediately",
+      "ja": "古いシークレットは直ちに無効になります",
+      "es": "El secreto anterior quedará invalidado de inmediato",
+      "fr": "L'ancien secret sera immédiatement invalidé",
+      "de": "Der alte Schlüssel wird sofort ungültig",
+      "ru": "Старый ключ сразу станет недействительным",
+      "pt": "A chave antiga será invalidada imediatamente"
+    },
+    "存在未清理的子工作树": {
+      "en": "Has uncleaned child worktrees",
+      "ja": "未整理の子ワークツリーがあります",
+      "es": "Tiene worktrees secundarios sin limpiar",
+      "fr": "Contient des worktrees enfants non nettoyés",
+      "de": "Hat noch nicht bereinigte Unter-Worktrees",
+      "ru": "Есть неочищенные дочерние worktree",
+      "pt": "Possui worktrees filhos não limpos"
+    },
+    "移除目录失败": {
+      "en": "Failed to remove directory",
+      "ja": "ディレクトリの削除に失敗しました",
+      "es": "No se pudo eliminar el directorio",
+      "fr": "Échec de la suppression du dossier",
+      "de": "Verzeichnis konnte nicht entfernt werden",
+      "ru": "Не удалось удалить каталог",
+      "pt": "Falha ao remover o diretório"
+    },
+    "移除目录失败：{detail}": {
+      "en": "Failed to remove directory: {detail}",
+      "ja": "ディレクトリの削除に失敗しました：{detail}",
+      "es": "No se pudo eliminar el directorio: {detail}",
+      "fr": "Échec de la suppression du dossier : {detail}",
+      "de": "Verzeichnis konnte nicht entfernt werden: {detail}",
+      "ru": "Не удалось удалить каталог: {detail}",
+      "pt": "Falha ao remover o diretório: {detail}"
+    },
+    "无法移除工作树：{reason}": {
+      "en": "Unable to remove worktree: {reason}",
+      "ja": "ワークツリーを削除できません：{reason}",
+      "es": "No se puede eliminar el worktree: {reason}",
+      "fr": "Impossible de supprimer le worktree : {reason}",
+      "de": "Worktree konnte nicht entfernt werden: {reason}",
+      "ru": "Не удалось удалить worktree: {reason}",
+      "pt": "Não foi possível remover a worktree: {reason}"
+    },
+    "有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。": {
+      "en": "{n} worktree(s) were not deleted because they contain ignored files. Confirm force cleanup on the management page.",
+      "ja": "無視されたファイルが含まれているため {n} 件のワークツリーが削除されませんでした。管理ページで強制クリーンアップを確認してください。",
+      "es": "{n} worktree(s) no se eliminaron porque contienen archivos ignorados. Confirma la limpieza forzada en la página de gestión.",
+      "fr": "{n} worktree(s) n'ont pas été supprimés car ils contiennent des fichiers ignorés. Confirmez le nettoyage forcé sur la page de gestion.",
+      "de": "{n} Worktree(s) wurden wegen ignorierter Dateien nicht gelöscht. Bestätige die erzwungene Bereinigung auf der Verwaltungsseite.",
+      "ru": "{n} worktree не удалены, так как содержат игнорируемые файлы. Подтвердите принудительную очистку на странице управления.",
+      "pt": "{n} worktree(s) não foram removidas porque contêm arquivos ignorados. Confirme a limpeza forçada na página de gerenciamento."
+    },
+    "移出会话失败，请重试。": {
+      "en": "Failed to remove session. Please try again.",
+      "ja": "セッションの除外に失敗しました。もう一度お試しください。",
+      "es": "No se pudo quitar la sesión. Inténtalo de nuevo.",
+      "fr": "Échec du retrait de la session. Veuillez réessayer.",
+      "de": "Sitzung konnte nicht entfernt werden. Bitte erneut versuchen.",
+      "ru": "Не удалось убрать сессию. Повторите попытку.",
+      "pt": "Falha ao remover a sessão. Tente novamente."
+    },
+    "移除成员 {id}": {
+      "en": "Remove member {id}",
+      "ja": "メンバー {id} を削除",
+      "es": "Quitar miembro {id}",
+      "fr": "Retirer le membre {id}",
+      "de": "Mitglied {id} entfernen",
+      "ru": "Удалить участника {id}",
+      "pt": "Remover membro {id}"
+    },
+    "展开消息：{title}": {
+      "en": "Expand message: {title}",
+      "ja": "メッセージを展開：{title}",
+      "es": "Expandir mensaje: {title}",
+      "fr": "Développer le message : {title}",
+      "de": "Nachricht erweitern: {title}",
+      "ru": "Развернуть сообщение: {title}",
+      "pt": "Expandir mensagem: {title}"
+    },
+    "收起消息：{title}": {
+      "en": "Collapse message: {title}",
+      "ja": "メッセージを折りたたむ：{title}",
+      "es": "Contraer mensaje: {title}",
+      "fr": "Réduire le message : {title}",
+      "de": "Nachricht einklappen: {title}",
+      "ru": "Свернуть сообщение: {title}",
+      "pt": "Recolher mensagem: {title}"
+    },
+    "返回母会话：{name}": {
+      "en": "Return to parent session: {name}",
+      "ja": "親セッションに戻る：{name}",
+      "es": "Volver a la sesión principal: {name}",
+      "fr": "Revenir à la session parente : {name}",
+      "de": "Zur übergeordneten Sitzung zurückkehren: {name}",
+      "ru": "Вернуться к родительской сессии: {name}",
+      "pt": "Voltar à sessão principal: {name}"
+    },
+    "点击返回母会话": {
+      "en": "Click to return to parent session",
+      "ja": "クリックして親セッションに戻る",
+      "es": "Haz clic para volver a la sesión principal",
+      "fr": "Cliquer pour revenir à la session parente",
+      "de": "Klicken, um zur übergeordneten Sitzung zurückzukehren",
+      "ru": "Нажмите, чтобы вернуться к родительской сессии",
+      "pt": "Clique para voltar à sessão principal"
+    },
+    "↩ 返回": {
+      "en": "↩ Back",
+      "ja": "↩ 戻る",
+      "es": "↩ Volver",
+      "fr": "↩ Retour",
+      "de": "↩ Zurück",
+      "ru": "↩ Назад",
+      "pt": "↩ Voltar"
+    },
+    "所属项目": {
+      "en": "Project",
+      "ja": "対象プロジェクト",
+      "es": "Proyecto",
+      "fr": "Projet",
+      "de": "Projekt",
+      "ru": "Проект",
+      "pt": "Projeto"
+    },
+    "目录或记录不存在": {
+      "en": "Directory or record not found",
+      "ja": "ディレクトリまたは記録が見つかりません",
+      "es": "No se encontró el directorio o registro",
+      "fr": "Répertoire ou enregistrement introuvable",
+      "de": "Verzeichnis oder Eintrag nicht gefunden",
+      "ru": "Каталог или запись не найдены",
+      "pt": "Diretório ou registro não encontrado"
+    },
+    "检查忽略文件失败：{detail}": {
+      "en": "Failed to inspect ignored files: {detail}",
+      "ja": "無視ファイルの確認に失敗しました：{detail}",
+      "es": "Error al comprobar los archivos ignorados: {detail}",
+      "fr": "Échec de la vérification des fichiers ignorés : {detail}",
+      "de": "Prüfung ignorierter Dateien fehlgeschlagen: {detail}",
+      "ru": "Не удалось проверить игнорируемые файлы: {detail}",
+      "pt": "Falha ao verificar arquivos ignorados: {detail}"
+    },
+    "检查忽略文件失败": {
+      "en": "Failed to inspect ignored files",
+      "ja": "無視ファイルの確認に失敗しました",
+      "es": "Error al comprobar los archivos ignorados",
+      "fr": "Échec de la vérification des fichiers ignorés",
+      "de": "Prüfung ignorierter Dateien fehlgeschlagen",
+      "ru": "Не удалось проверить игнорируемые файлы",
+      "pt": "Falha ao verificar arquivos ignorados"
+    },
+    "仓库异常：{detail}": {
+      "en": "Repository error: {detail}",
+      "ja": "リポジトリ異常：{detail}",
+      "es": "Error de repositorio: {detail}",
+      "fr": "Erreur du dépôt : {detail}",
+      "de": "Repository-Fehler: {detail}",
+      "ru": "Ошибка репозитория: {detail}",
+      "pt": "Erro no repositório: {detail}"
+    },
+    "仓库异常或路径无效": {
+      "en": "Repository error or invalid path",
+      "ja": "リポジトリ異常または無効なパス",
+      "es": "Error de repositorio o ruta no válida",
+      "fr": "Erreur du dépôt ou chemin invalide",
+      "de": "Repository-Fehler oder ungültiger Pfad",
+      "ru": "Ошибка репозитория или некорректный путь",
+      "pt": "Erro no repositório ou caminho inválido"
+    },
+    "{summary}（含 {n} 个被忽略文件拦下的工作树，可在管理页确认强制清理）": {
+      "en": "{summary} ({n} worktree(s) held back by ignored files; confirm force cleanup on the management page)",
+      "ja": "{summary}（無視ファイルにより保留されたワークツリーが {n} 件あります。管理ページで強制クリーンアップを確認できます）",
+      "es": "{summary} ({n} worktree(s) retenidos por archivos ignorados; confirma la limpieza forzada en la página de gestión)",
+      "fr": "{summary} ({n} worktree(s) retenus par des fichiers ignorés ; confirmez le nettoyage forcé sur la page de gestion)",
+      "de": "{summary} ({n} Worktree(s) wegen ignorierter Dateien zurückgehalten; erzwungene Bereinigung auf der Verwaltungsseite bestätigen)",
+      "ru": "{summary} ({n} worktree задержаны из-за игнорируемых файлов; подтвердите принудительную очистку на странице управления)",
+      "pt": "{summary} ({n} worktree(s) retidas por arquivos ignorados; confirme a limpeza forçada na página de gerenciamento)"
+    },
+    "当前暂无可创建 Worktree 的项目，请先添加 Git 项目后再创建。": {
+      "en": "No projects available for creating a Worktree yet. Add a Git project first.",
+      "ja": "Worktree を作成できるプロジェクトがありません。先に Git プロジェクトを追加してください。",
+      "es": "No hay proyectos disponibles para crear un Worktree. Añade primero un proyecto Git.",
+      "fr": "Aucun projet disponible pour créer un Worktree. Ajoutez d'abord un projet Git.",
+      "de": "Derzeit sind keine Projekte zum Erstellen eines Worktrees verfügbar. Fügen Sie zuerst ein Git-Projekt hinzu.",
+      "ru": "Пока нет проектов для создания Worktree. Сначала добавьте Git-проект.",
+      "pt": "Ainda não há projetos disponíveis para criar uma Worktree. Adicione um projeto Git primeiro."
+    },
+    "当前暂无可创建 Worktree 的项目": {
+      "en": "No projects available for creating a Worktree",
+      "ja": "Worktree を作成できるプロジェクトがありません",
+      "es": "No hay proyectos disponibles para crear un Worktree",
+      "fr": "Aucun projet disponible pour créer un Worktree",
+      "de": "Keine Projekte zum Erstellen eines Worktrees verfügbar",
+      "ru": "Нет проектов для создания Worktree",
+      "pt": "Nenhum projeto disponível para criar uma Worktree"
+    },
+    "请先切换到目标执行主机后再新建 Worktree。": {
+      "en": "Switch to the target host before creating a Worktree.",
+      "ja": "Worktree を作成する前に、対象の実行ホストへ切り替えてください。",
+      "es": "Cambia al host de destino antes de crear un Worktree.",
+      "fr": "Basculez vers l'hôte cible avant de créer un Worktree.",
+      "de": "Wechseln Sie zuerst zum Ziel-Host, bevor Sie einen Worktree erstellen.",
+      "ru": "Переключитесь на целевой хост перед созданием Worktree.",
+      "pt": "Alterne para o host de destino antes de criar uma Worktree."
+    },
+    "内部 Bare 仓库": {
+      "en": "Internal bare repo",
+      "ja": "内部ベアリポジトリ",
+      "es": "Repo bare interno",
+      "fr": "Dépôt nu interne",
+      "de": "Internes Bare-Repo",
+      "ru": "Внутренний bare-репозиторий",
+      "pt": "Repositório bare interno"
+    },
+    "内部 Git 裸仓库（仅供查看与清理，不参与主目录同步）": {
+      "en": "Internal bare Git store (for inspection and cleanup only; excluded from primary branch sync)",
+      "ja": "内部 Git ベアリポジトリ（閲覧・クリーンアップ専用、メインディレクトリ同期の対象外）",
+      "es": "Almacén Git bare interno (solo para inspección y limpieza; excluido de la sincronización principal)",
+      "fr": "Dépôt Git nu interne (inspection et nettoyage uniquement ; exclu de la synchronisation principale)",
+      "de": "Internes Git-Bare-Repository (nur zur Ansicht und Bereinigung; von der Hauptverzeichnis-Synchronisierung ausgeschlossen)",
+      "ru": "Внутренний bare-репозиторий Git (только для просмотра и очистки; не участвует в синхронизации основного каталога)",
+      "pt": "Repositório Git bare interno (apenas para inspeção e limpeza; excluído da sincronização principal)"
     }
   }
 }

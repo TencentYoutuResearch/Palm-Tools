@@ -1,7 +1,27 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { basename } from 'node:path'
 import { test } from 'node:test'
 import { createBotAttachments } from '../bot-attachments.mjs'
+
+test('overlapping partners have distinct attachment names and independent click handlers', () => {
+  let receive
+  const files = [], clicked = []
+  const carrier = createBotAttachments({
+    configure(callback) { receive = callback },
+    show(id, _title, _body, path) { files.push({ id, path }); return true },
+  })
+  for (const bot of ['kit', 'rex']) {
+    assert.ok(carrier.show(bot, '', Buffer.from(bot), () => clicked.push(bot), assert.fail))
+  }
+  assert.notEqual(files[0].id, files[1].id)
+  for (const { id, path } of files.reverse()) {
+    assert.equal(basename(path), `${id}.png`)
+    receive(id, 'submitted')
+    receive(id, 'click')
+  }
+  assert.deepEqual(clicked, ['rex', 'kit'])
+})
 
 test('writes PNG for native delivery, cleans it on submission and routes clicks', () => {
   let receive, file, id

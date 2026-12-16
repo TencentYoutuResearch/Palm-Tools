@@ -34,7 +34,7 @@ async function fixture(t, presentation = {}) {
   }
   const profile = { id: 'work', name: 'Work', type: 'codex', defaultModel: 'gemini-4-neon' }
   const profiles = { list: () => [profile], binding: () => ({ profile, model: 'gpt-6-astra' }) }
-  const instance = () => new SessionAppearance(client, profiles, { avatarDirectory: root })
+  const instance = () => new SessionAppearance(client, profiles, { avatarDirectory: root, bundledAvatarDirectory: '' })
   const frame = async (name, state = 'idle') => {
     const dir = join(root, 'gallery', name, state)
     await mkdir(dir, { recursive: true })
@@ -42,6 +42,30 @@ async function fixture(t, presentation = {}) {
   }
   return { root, client, instance, appearance: instance(), profiles, frame }
 }
+
+test('packaged models seed clean profiles once; explicit v1 choices require a reset', async t => {
+  const { root, client, profiles } = await fixture(t)
+  const instance = () => new SessionAppearance(client, profiles, { avatarDirectory: join(root, 'missing') })
+  const appearance = instance()
+  const defaults = await appearance.modelSeed()
+  assert.deepEqual(defaults.map(rule => rule.models.families[0]).sort(),
+    ['claude', 'deepseek', 'doubao', 'gemini', 'glm', 'gpt', 'grok', 'hunyuan', 'kimi', 'minimax', 'qwen'])
+  assert.deepEqual((await appearance.projectionIndex(client.value)).presentation.avatarRules, defaults)
+  assert.equal(client.revision, 0)
+  assert.deepEqual((await appearance.load()).presentation.avatarRules, defaults)
+  assert.equal(appearance.avatarForSession('s', 'codex', undefined, 'work', 'gpt-6-astra').id, 'gallery/GPT娘')
+  await instance().load()
+  assert.equal(client.revision, 1)
+  for (const rules of [[], [rule('only-agent', 'all', ['work'])]]) {
+    client.value.presentation = { avatarRulesVersion: 1, avatarRules: rules }
+    assert.deepEqual((await instance().load()).presentation.avatarRules, rules)
+    assert.deepEqual((await instance().projectionIndex(client.value)).presentation.avatarRules, rules)
+  }
+  assert.equal(client.revision, 1)
+  assert.deepEqual((await instance().resetRules()).presentation.avatarRules, defaults)
+  await appearance.saveRules([])
+  assert.deepEqual((await instance().load()).presentation.avatarRules, [])
+})
 
 test('shared model fixtures match the specific family, its parent and no unrelated parent', () => {
   const appearance = new SessionAppearance({}, {})
@@ -200,10 +224,15 @@ test('owner API validates before writing, saves and resets from current assets o
   await post('avatar-rules-save', { rules: [valid, valid] }, 400)
   assert.equal(client.revision, 1)
   assert.deepEqual(await post('avatar-rules-save', { rules: [valid] }, 200, 'agents'), { ok: true, rules: [valid] })
+  assert.deepEqual(
+    await post('avatar-rules-save', { avatarRules: [{ id: 'wild', enabled: true, agents: ['*'], models: { families: ['*'], custom: [] }, avatarId: null }] }, 200),
+    { ok: true, rules: [{ id: 'wild', enabled: true, agents: ['all'], models: { families: ['all'], custom: [] }, avatarId: null }] },
+  )
+  assert.deepEqual(await post('avatar-rules-save', { rules: [valid] }, 200, 'agents'), { ok: true, rules: [valid] })
   assert.deepEqual((await post('avatar-rules-get')).rules, [valid])
   await frame('GPT娘')
   const reset = await post('avatar-rules-reset', { preserveAgentFallback: false })
   assert.deepEqual(reset, { ok: true, rules: [{ ...rule('rule-default-gpt', 'gpt'), avatarId: 'gallery/GPT娘' }] })
   assert.deepEqual((await post('avatar-rules-reset', { preserveAgentFallback: true })).rules, [...reset.rules, ...initial.rules])
-  assert.deepEqual(events, Array(3).fill('kode/runtimes-changed'))
+  assert.deepEqual(events, Array(5).fill('kode/runtimes-changed'))
 })

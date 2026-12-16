@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store'
-import { ipc, type AvatarLibrary } from './ipc'
+import { ipc, type AvatarLibrary } from './ipc.ts'
 
 export type AvatarStatus = 'running' | 'awaiting' | 'idle' | 'error'
 
@@ -92,6 +92,7 @@ export function loadAvatarLibrary(force = false): Promise<void> {
       if (version !== loadVersion) return
       console.warn('loadAvatarLibrary failed:', e)
       avatarLibrary.set(EMPTY_LIBRARY)
+      loadPromise = null
     })
   return loadPromise
 }

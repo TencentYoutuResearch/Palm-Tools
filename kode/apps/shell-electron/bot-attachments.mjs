@@ -20,13 +20,22 @@ export function createBotAttachments(addon) {
     const item = pending.get(id)
     if (!item) return
     item.cleanup()
-    if (kind === 'submitted') return
+    if (kind === 'submitted' && !item.closed) {
+      item.submitted = true
+      item.onSubmitted?.()
+      return
+    }
     pending.delete(id)
+    if (item.closed) {
+      if (kind === 'submitted') addon.close?.(id)
+      return
+    }
     if (kind === 'click') item.click()
     if (kind === 'failed') item.fallback()
   })
   return {
-    show(title, body, png, click, fallback) {
+    show(...args) { return !!this.submit(...args) },
+    submit(title, body, png, click, fallback, onSubmitted) {
       const id = 'kode-bot-' + randomUUID()
       let directory
       let timer
@@ -39,9 +48,10 @@ export function createBotAttachments(addon) {
       }
       try {
         directory = mkdtempSync(join(tmpdir(), 'kode-notification-'))
-        const path = join(directory, 'avatar.png')
+        const path = join(directory, `${id}.png`)
         writeFileSync(path, png, { mode: 0o600 })
-        pending.set(id, { cleanup, click, fallback })
+        const item = { cleanup, click, fallback, onSubmitted }
+        pending.set(id, item)
         if (addon.show(id, title, body, path)) {
           timer = setTimeout(cleanup, 60_000)
           timer.unref()
@@ -50,12 +60,22 @@ export function createBotAttachments(addon) {
             pending.get(oldest).cleanup()
             pending.delete(oldest)
           }
-          return true
+          return {
+            close() {
+              // A resolved approval may race macOS authorization/submission.
+              item.closed = true
+              cleanup()
+              if (item.submitted) {
+                pending.delete(id)
+                addon.close?.(id)
+              }
+            },
+          }
         }
       } catch { /* Electron can still deliver the text notification. */ }
       cleanup()
       pending.delete(id)
-      return false
+      return null
     },
   }
 }

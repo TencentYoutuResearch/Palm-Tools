@@ -7,6 +7,7 @@ export async function avatarGenerationPrompt(appearance, { avatarId, backgroundO
   const skill = fileURLToPath(new URL('../assets/skills/kode-generate-avatar/SKILL.md', import.meta.url))
   const splitter = join(skill, '../scripts/split_avatar_sheets.py')
   await access(skill); await access(splitter)
+  await appearance.checkWritableGallery()
   const gallery = join(appearance.root, 'gallery')
   await mkdir(gallery, { recursive: true })
   const botContext = botName

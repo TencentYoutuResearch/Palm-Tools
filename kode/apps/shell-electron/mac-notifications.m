@@ -90,7 +90,7 @@ static napi_value Show(napi_env env, napi_callback_info info) {
 
   @try {
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    UNNotificationAttachment *attachment = [UNNotificationAttachment attachmentWithIdentifier:@"avatar"
+    UNNotificationAttachment *attachment = [UNNotificationAttachment attachmentWithIdentifier:identifier
       URL:[NSURL fileURLWithPath:path] options:nil error:NULL];
     if (!center || !attachment) return result;
     if (!delegate) delegate = [KodeNotificationDelegate new];
@@ -119,10 +119,24 @@ static napi_value Show(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value Close(napi_env env, napi_callback_info info) {
+  napi_value arg;
+  size_t argc = 1;
+  napi_get_cb_info(env, info, &argc, &arg, NULL, NULL);
+  NSString *identifier = argc == 1 ? ReadString(env, arg) : nil;
+  if ([identifier hasPrefix:prefix]) {
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center removePendingNotificationRequestsWithIdentifiers:@[identifier]];
+    [center removeDeliveredNotificationsWithIdentifiers:@[identifier]];
+  }
+  return NULL;
+}
+
 NAPI_MODULE_INIT() {
   napi_property_descriptor methods[] = {
     { .utf8name = "configure", .method = Configure },
     { .utf8name = "show", .method = Show },
+    { .utf8name = "close", .method = Close },
   };
   napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
   return exports;
