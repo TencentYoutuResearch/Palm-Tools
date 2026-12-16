@@ -11,44 +11,56 @@ use std::collections::HashSet;
 const MAX_TERMS: usize = 48;
 const MAX_SHORT: usize = 12;
 const MAX_EXPANSIONS: usize = 24;
-/// Chinese bigrams from a long sentence must not dominate the coverage
-/// denominator: a paragraph-long question otherwise scores every hit near zero.
-const MAX_PAIR_WEIGHT: usize = 12;
+// Cap overlapping trigrams in long questions.
+const MAX_TERM_WEIGHT: usize = 12;
+
+#[derive(Clone, Copy)]
+enum PassKind<'a> {
+    PrimaryFts,
+    ShortScan(&'a [String]),
+    ExpansionFts { min_matches: usize },
+}
+
+fn whole_word(text: &str, term: &str) -> bool {
+    text.match_indices(term).any(|(i, _)| {
+        !text[..i].ends_with(|c: char| c.is_ascii_alphanumeric())
+            && !text[i + term.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
+    })
+}
 
 /// Bidirectional Chinese/English engineering aliases. New rows can be added
 /// without touching the scoring code; never map a generic word to a narrow one.
 const SYNONYMS: &[&[&str]] = &[
     &["召回", "recall", "检索", "search"],
-    &["热启动", "启动快照", "冷启动", "startup", "snapshot", "bootstrap"],
+    &["热启动", "启动快照", "冷启动", "startup", "bootstrap"],
     &["鉴权", "认证", "auth", "authentication", "authorization"],
     &["工作树", "worktree", "worktrees"],
     &["记忆", "memory", "mem"],
-    &["零命中", "无命中", "miss", "zero hit", "no hit"],
+    &["零命中", "无命中", "zero hit", "no hit"],
     &["打包", "构建", "出包", "build", "package", "compile"],
     &["配置", "config", "settings"],
-    &["会话", "session", "会话态"],
-    &["路径", "path", "路径加权"],
+    &["会话", "session"],
+    &["路径", "path"],
     &["回归", "regression", "测试", "test", "tests"],
     &["索引", "index", "fts"],
-    &["同步", "sync", "git sync"],
+    &["同步", "sync"],
     &["钩子", "hook", "hooks", "守门员"],
-    &["快照", "snapshot", "context"],
-    &["去重", "deduplicate", "dedup", "去重表"],
+    &["快照", "snapshot"],
+    &["去重", "deduplicate", "dedup"],
     &["迁移", "migrate", "migration"],
     &["隔离", "isolation", "scope", "作用域"],
-    &["后端", "backend", "backend_key"],
-    &["终端", "terminal", "pty", "tui"],
-    &["推送", "push", "自动推送", "inject"],
+    &["后端", "backend"],
+    &["终端", "terminal"],
+    &["推送", "push", "inject"],
 ];
 
 const STOPWORDS: &[&str] = &[
-    "and", "or", "the", "how", "why", "to", "is", "are", "was", "were", "for", "with",
-    "that", "this", "from", "into", "about", "please", "what", "when", "where", "does",
-    "did", "can", "could", "should", "would", "have", "has", "had", "not", "but", "you",
-    "your", "our", "its", "in", "on", "at", "by", "of", "a", "an", "it", "as", "be",
-    "帮我", "请问", "一下", "这个", "那个", "我们", "能否", "可否", "以及", "并且",
-    "怎么", "如何", "什么", "为什", "哪个", "可以", "是否", "需要", "在哪", "哪里",
-    "里的", "时候", "不能", "应该",
+    "and", "or", "the", "how", "why", "to", "is", "are", "was", "were", "for", "with", "that",
+    "this", "from", "into", "about", "please", "what", "when", "where", "does", "did", "can",
+    "could", "should", "would", "have", "has", "had", "not", "but", "you", "your", "our", "its",
+    "in", "on", "at", "by", "of", "a", "an", "it", "as", "be", "帮我", "请问", "一下", "这个",
+    "那个", "我们", "能否", "可否", "以及", "并且", "怎么", "如何", "什么", "为什", "哪个", "可以",
+    "是否", "需要", "在哪", "哪里", "里的", "时候", "不能", "应该",
 ];
 
 /// Apply before LIMIT. Otherwise a run of expired hits could hide every live result.
@@ -176,25 +188,7 @@ impl Query {
 }
 
 fn filler(pair: &str) -> bool {
-    matches!(
-        pair,
-        "怎么"
-            | "如何"
-            | "什么"
-            | "为什"
-            | "哪个"
-            | "可以"
-            | "是否"
-            | "需要"
-            | "在哪"
-            | "哪里"
-            | "为何"
-            | "有什"
-            | "里的"
-            | "时候"
-            | "不能"
-            | "应该"
-    )
+    STOPWORDS.contains(&pair) || matches!(pair, "为何" | "有什")
 }
 
 impl MemoryStore {
@@ -225,10 +219,11 @@ impl MemoryStore {
         }
         let query = Query::parse(opts.query);
         let mut hits = Vec::new();
-        if !query.terms.is_empty() || !query.expansions.is_empty() {
-            self.candidates(opts, &query, &[], active_only, &mut hits)?;
+        if !query.terms.is_empty() {
+            self.candidates(opts, &query, PassKind::PrimaryFts, active_only, &mut hits)?;
         }
 
+        let primary_had_hits = !hits.is_empty();
         let mut short = query.short.clone();
         // A miss for a technical name should not turn into unrelated matches
         // for the surrounding words, such as "默认端口" after an unknown product.
@@ -238,7 +233,7 @@ impl MemoryStore {
         // Require a real FTS match in this scope before widening a mixed
         // query, and let rank() reject single-pair coincidences.
         let mixed = has_identifier
-            && !hits.is_empty()
+            && primary_had_hits
             && query.pairs.len() >= 2
             && !hits.iter().take(opts.top_k).any(|hit| {
                 query
@@ -251,13 +246,41 @@ impl MemoryStore {
                             || hit.tags.iter().any(|t| t.contains(term))
                     })
             });
-        if mixed || (hits.is_empty() && !has_identifier) {
+        if mixed || (!primary_had_hits && !has_identifier) {
             for pair in &query.pairs {
                 push_unique(&mut short, pair.clone(), MAX_SHORT);
             }
         }
         if !short.is_empty() {
-            self.candidates(opts, &query, &short, active_only, &mut hits)?;
+            self.candidates(
+                opts,
+                &query,
+                PassKind::ShortScan(&short),
+                active_only,
+                &mut hits,
+            )?;
+        }
+
+        if !query.expansions.is_empty() {
+            let mut known = false;
+            let mut unknown = false;
+            for term in query.terms.iter().filter(|t| t.is_ascii()) {
+                if SYNONYMS.iter().any(|group| group.contains(&term.as_str())) {
+                    known = true;
+                } else {
+                    unknown = true;
+                }
+            }
+            if primary_had_hits || !has_identifier || known {
+                let min_matches = if unknown && !primary_had_hits { 2 } else { 1 };
+                self.candidates(
+                    opts,
+                    &query,
+                    PassKind::ExpansionFts { min_matches },
+                    active_only,
+                    &mut hits,
+                )?;
+            }
         }
 
         hits.sort_unstable_by(|a, b| {
@@ -277,7 +300,7 @@ impl MemoryStore {
         &self,
         opts: &SearchOpts<'_>,
         query: &Query,
-        short: &[String],
+        pass: PassKind<'_>,
         active_only: bool,
         hits: &mut Vec<SearchHit>,
     ) -> Result<()> {
@@ -287,13 +310,19 @@ impl MemoryStore {
                     f.title, f.recall_count_30d, ",
         );
         let mut args: Vec<Value> = Vec::new();
+        let short = match pass {
+            PassKind::ShortScan(terms) => terms,
+            _ => &[][..],
+        };
         if short.is_empty() {
             // Columns: id (unindexed), body, tags, title, applies_to. Quoting
             // keeps tokens literal even for user input such as a SQL keyword.
-            let expression = query
-                .terms
+            let terms = match pass {
+                PassKind::ExpansionFts { .. } => &query.expansions,
+                _ => &query.terms,
+            };
+            let expression = terms
                 .iter()
-                .chain(&query.expansions)
                 .map(|t| format!("\"{t}\""))
                 .collect::<Vec<_>>()
                 .join(" OR ");
@@ -353,7 +382,7 @@ impl MemoryStore {
         let now = now_secs() as i64;
         let path = opts.current_path.map(|p| p.replace('\\', "/"));
         for row in stmt.query_map(params_from_iter(args), |r| {
-            query.rank(r, path.as_deref(), now, !short.is_empty())
+            query.rank(r, path.as_deref(), now, pass)
         })? {
             if let Some(hit) = row? {
                 hits.push(hit);
@@ -364,12 +393,18 @@ impl MemoryStore {
 }
 
 impl Query {
+    fn coverage(&self, matched: f32) -> f32 {
+        let denominator =
+            self.terms.len().min(MAX_TERM_WEIGHT) + self.short.len() + self.pairs.len();
+        (matched / denominator.max(1) as f32).min(1.0)
+    }
+
     fn rank(
         &self,
         row: &Row<'_>,
         path: Option<&str>,
         now: i64,
-        short: bool,
+        pass: PassKind<'_>,
     ) -> rusqlite::Result<Option<SearchHit>> {
         let tags: Vec<String> = serde_json::from_str(row.get_ref(6)?.as_str()?).unwrap_or_default();
         let body: String = row.get(7)?;
@@ -399,16 +434,10 @@ impl Query {
         let paths = patterns.join(" ").to_lowercase();
         let mut anchor = "";
         let mut matched = 0.0_f32;
-        let mut only_match = "";
+        let mut only_match = None;
         let mut metadata = false;
-        for (weight, term) in self
-            .terms
-            .iter()
-            .chain(&self.short)
-            .map(|t| (1.0_f32, t))
-            .chain(self.pairs.iter().map(|t| (0.5_f32, t)))
-            .chain(self.expansions.iter().map(|t| (0.35_f32, t)))
-        {
+        let mut exp_matches = 0;
+        for term in self.terms.iter().chain(&self.short).chain(&self.pairs) {
             let in_body = body_lower.contains(term);
             let in_meta = title_lower.contains(term) || labels.contains(term);
             if in_body && term.len() > anchor.len() {
@@ -416,9 +445,31 @@ impl Query {
             }
             metadata |= in_meta;
             if in_body || in_meta || paths.contains(term) {
-                matched += weight;
-                only_match = term;
+                only_match = (matched == 0.0).then_some(term.as_str());
+                matched += 1.0;
             }
+        }
+        if let PassKind::ExpansionFts { min_matches } = pass {
+            for term in &self.expansions {
+                let matches = |text: &str| {
+                    if term.is_ascii() {
+                        whole_word(text, term)
+                    } else {
+                        text.contains(term)
+                    }
+                };
+                let in_body = matches(&body_lower);
+                if in_body && term.len() > anchor.len() {
+                    anchor = term;
+                }
+                if in_body || matches(&title_lower) || matches(&labels) || matches(&paths) {
+                    exp_matches += 1;
+                }
+            }
+            if exp_matches < min_matches {
+                return Ok(None);
+            }
+            matched += 0.35 * exp_matches as f32;
         }
         // A fact whose declared subsystem is named in the question is a much
         // stronger signal than one incidental matching bigram.
@@ -434,46 +485,39 @@ impl Query {
         // Reject accidental matches when a longer question shares only one
         // bigram, or one ASCII infix ("tree" in "worktree"). A user searching
         // by a single substring can still intentionally match it.
-        if short
-            && (matched <= 0.0
-                || (matched < 1.0
-                    && (self.pairs.len() > 2 || self.terms.iter().any(|t| t.is_ascii()))))
-        {
-            return Ok(None);
-        }
-        if !short
+        if matches!(pass, PassKind::ShortScan(_))
             && matched <= 1.0
-            && self.terms.len() > 1
-            && only_match.is_ascii()
-            && ![&body_lower, &labels, &title_lower, &paths]
-                .iter()
-                .any(|s| {
-                    s.split(|c: char| !c.is_ascii_alphanumeric())
-                        .any(|word| word == only_match)
-                })
+            && (self.pairs.len() > 2 || self.terms.iter().any(|t| t.is_ascii()))
+            && !self.short.iter().any(|t| Some(t.as_str()) == only_match)
         {
             return Ok(None);
         }
-        let lexical = if short {
-            rank / (rank + 2.0)
-        } else {
-            rank / (rank + 3.0)
+        if matches!(pass, PassKind::PrimaryFts)
+            && self.terms.len() > 1
+            && only_match.is_some_and(|term| {
+                term.is_ascii()
+                    && ![&body_lower, &labels, &title_lower, &paths]
+                        .iter()
+                        .any(|s| whole_word(s, term))
+            })
+        {
+            return Ok(None);
+        }
+        let lexical = match pass {
+            PassKind::ShortScan(_) => rank / (rank + 2.0),
+            PassKind::PrimaryFts => rank / (rank + 3.0),
+            PassKind::ExpansionFts { .. } => 0.55 * rank / (rank + 3.0),
         };
-        let denominator = (self.terms.len()
-            + self.short.len()
-            + self.pairs.len().min(MAX_PAIR_WEIGHT)
-            + self.expansions.len() / 3)
-            .max(1) as f32;
-        let coverage = (matched / denominator).min(1.0);
+        let coverage = self.coverage(matched);
         let age_days = now.saturating_sub(created).max(0) as f32 / 86400.0;
-        let score = 0.42 * lexical
-            + 0.27 * coverage
+        let score = 0.46 * lexical
+            + 0.22 * coverage
             + 0.06 * f32::from(metadata)
             + 0.10 * f32::from(path_match)
-            + 0.05 * f32::from(subsystem_hit)
+            + 0.04 * f32::from(subsystem_hit)
             + 0.05 * confidence.clamp(0.0, 1.0)
             + 0.03 * ((clicked.max(0) as f32).ln_1p() / 5.0_f32.ln()).min(1.0)
-            + 0.02 * 0.5_f32.powf(age_days / 180.0);
+            + 0.04 * 0.5_f32.powf(age_days / 180.0);
 
         Ok(Some(SearchHit {
             id: row.get(0)?,
@@ -499,6 +543,104 @@ mod tests {
     use crate::store::{ProposalDetails, ProposeResult, Verdict};
     use crate::{Kind, Scope};
     use tempfile::TempDir;
+
+    #[test]
+    fn literal_pairs_survive_synonym_hits_and_rank_first() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        let literal = store
+            .write_for_test("a", None, Scope::Shared, "配置与参数", vec![], None)
+            .unwrap();
+        let alias = store
+            .write_for_test(
+                "a",
+                None,
+                Scope::Shared,
+                "options",
+                vec!["config".into()],
+                None,
+            )
+            .unwrap();
+        let hits = store
+            .agent_search(&["shared".into()], "配置参数", None, 5)
+            .unwrap();
+        assert_eq!(
+            hits.iter().map(|h| &h.id).collect::<Vec<_>>(),
+            [&literal, &alias]
+        );
+    }
+
+    #[test]
+    fn alias_in_tags_gets_no_metadata_bonus() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let query = Query::parse("配置 选项");
+        let score = |body: &str, tags: &str| {
+            db.query_row(
+                "SELECT 'id','a','shared','now',0,1.0,?1,?2,'gotcha',NULL,'[]',0,NULL,0,-3.0",
+                [tags, body],
+                |row| query.rank(row, None, 0, PassKind::ExpansionFts { min_matches: 1 }),
+            )
+            .unwrap()
+            .unwrap()
+            .score
+        };
+        let expected = 0.46 * 0.55 * 0.5 + 0.22 * 0.35 / 2.0 + 0.05 + 0.04;
+        assert!((score("", r#"["config"]"#) - expected).abs() < 1e-6);
+        assert_eq!(score("config", "[]"), score("", r#"["config"]"#));
+    }
+
+    #[test]
+    fn coverage_counts_pairs_and_caps_overlapping_terms() {
+        let q = Query::parse("帮我检查这段很长的配置参数并且定位异常原因 选项");
+        assert!(q.terms.len() > 12 && !q.expansions.is_empty());
+        assert!(!q.pairs.iter().any(|p| p == "帮我" || p == "并且"));
+        assert_eq!(
+            q.coverage(1.0),
+            1.0 / (12 + q.short.len() + q.pairs.len()) as f32
+        );
+    }
+
+    #[test]
+    fn unknown_identifiers_and_partial_ascii_aliases_do_not_expand() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(tmp.path()).unwrap();
+        store
+            .write_for_test(
+                "a",
+                None,
+                Scope::Shared,
+                "config settings authentication fts5",
+                vec![],
+                None,
+            )
+            .unwrap();
+        for query in ["Kubernetes ingress 配置", "Kubernetes auth", "索引问题"] {
+            assert!(
+                store
+                    .agent_search(&["shared".into()], query, None, 5)
+                    .unwrap()
+                    .is_empty(),
+                "{query}"
+            );
+        }
+        store
+            .write_for_test(
+                "a",
+                None,
+                Scope::Shared,
+                "authentication authorization",
+                vec![],
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .agent_search(&["shared".into()], "Kubernetes auth", None, 5)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn mixed_queries_can_match_separated_pairs_without_ignoring_unknown_identifiers() {
