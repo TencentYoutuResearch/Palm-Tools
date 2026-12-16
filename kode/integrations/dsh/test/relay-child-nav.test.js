@@ -801,6 +801,16 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
       return res.result.value
     }
 
+    const waitFor = async (sample, predicate, { timeoutMs = 1500, intervalMs = 20 } = {}) => {
+      const deadline = Date.now() + timeoutMs
+      let value = await sample()
+      while (!predicate(value) && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, intervalMs))
+        value = await sample()
+      }
+      return value
+    }
+
     // 1. Before hover: trailing chevron is hidden (opacity: 0, pointer-events: none) and zero nested buttons exist anywhere
     const beforeHover = await evalJs(`(() => {
       const trailing = document.getElementById('comm-trailing');
@@ -823,30 +833,32 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
     const peerMidX = beforeHover.peerRect.left + 26
     const peerMidY = beforeHover.peerRect.top + beforeHover.peerRect.height / 2
     await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: peerMidX, y: peerMidY })
-    await new Promise(r => setTimeout(r, 180))
 
-    const peerHover = await evalJs(`(() => {
-      const trailing = document.getElementById('comm-trailing');
-      const peer = document.getElementById('panel-peer-link');
-      const peerName = document.getElementById('panel-peer-name');
-      const row = document.getElementById('comm-row');
-      const hitMid = document.elementFromPoint(${peerMidX}, ${peerMidY});
-      const chev = document.getElementById('comm-chevron');
-      const cr = chev.getBoundingClientRect();
-      const hitChev = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
-      return {
-        rowWidth: row.getBoundingClientRect().width,
-        peerWidth: peer.getBoundingClientRect().width,
-        trailingOpacity: getComputedStyle(trailing).opacity,
-        trailingPointer: getComputedStyle(trailing).pointerEvents,
-        peerColor: getComputedStyle(peer).color,
-        peerBg: getComputedStyle(peer).backgroundColor,
-        nameDecoration: getComputedStyle(peerName).textDecorationLine,
-        midHitsPeer: Boolean(hitMid && (hitMid === peer || peer.contains(hitMid))),
-        chevHitsChev: Boolean(hitChev && (hitChev === chev || chev.contains(hitChev))),
-        chevCenter: { x: cr.left + cr.width / 2, y: cr.top + cr.height / 2 },
-      };
-    })()`)
+    const peerHover = await waitFor(
+      () => evalJs(`(() => {
+        const trailing = document.getElementById('comm-trailing');
+        const peer = document.getElementById('panel-peer-link');
+        const peerName = document.getElementById('panel-peer-name');
+        const row = document.getElementById('comm-row');
+        const hitMid = document.elementFromPoint(${peerMidX}, ${peerMidY});
+        const chev = document.getElementById('comm-chevron');
+        const cr = chev.getBoundingClientRect();
+        const hitChev = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+        return {
+          rowWidth: row.getBoundingClientRect().width,
+          peerWidth: peer.getBoundingClientRect().width,
+          trailingOpacity: getComputedStyle(trailing).opacity,
+          trailingPointer: getComputedStyle(trailing).pointerEvents,
+          peerColor: getComputedStyle(peer).color,
+          peerBg: getComputedStyle(peer).backgroundColor,
+          nameDecoration: getComputedStyle(peerName).textDecorationLine,
+          midHitsPeer: Boolean(hitMid && (hitMid === peer || peer.contains(hitMid))),
+          chevHitsChev: Boolean(hitChev && (hitChev === chev || chev.contains(hitChev))),
+          chevCenter: { x: cr.left + cr.width / 2, y: cr.top + cr.height / 2 },
+        };
+      })()`),
+      v => v.trailingOpacity === '1' && v.trailingPointer === 'auto',
+    )
     assert.equal(peerHover.rowWidth, beforeHover.rowWidth, 'hovering row never widens layout')
     assert.ok(Math.abs(peerHover.peerWidth - beforeHover.peerRect.width) <= 0.5, 'peer link width stays identical on hover')
     assert.equal(peerHover.trailingOpacity, '1', 'chevron reveals on row hover')
@@ -882,17 +894,19 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
       };
     })()`)
     await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: inlineCoords.peer.x, y: inlineCoords.peer.y })
-    await new Promise(r => setTimeout(r, 180))
-    const inlineHover = await evalJs(`(() => {
-      const peer = document.getElementById('inline-peer-link');
-      const name = document.getElementById('inline-peer-name');
-      const ext = document.getElementById('inline-peer-ext');
-      return {
-        color: getComputedStyle(peer).color,
-        decoration: getComputedStyle(name).textDecorationLine,
-        extOpacity: getComputedStyle(ext).opacity,
-      };
-    })()`)
+    const inlineHover = await waitFor(
+      () => evalJs(`(() => {
+        const peer = document.getElementById('inline-peer-link');
+        const name = document.getElementById('inline-peer-name');
+        const ext = document.getElementById('inline-peer-ext');
+        return {
+          color: getComputedStyle(peer).color,
+          decoration: getComputedStyle(name).textDecorationLine,
+          extOpacity: getComputedStyle(ext).opacity,
+        };
+      })()`),
+      v => v.extOpacity === '1',
+    )
     assert.notEqual(inlineHover.color, 'rgb(61, 111, 245)')
     assert.equal(inlineHover.decoration, 'none')
     assert.equal(inlineHover.extOpacity, '1', 'inline Style A ↗ arrow fades in on hover')
