@@ -70,7 +70,7 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
                 .filter(|p| p.is_dir())
             {
                 let expected = record["instance_id"].as_str();
-                let disk = read_config(&path, true).instance_id;
+                let disk = read_config(&path, has_worktree_config(&path)).instance_id;
                 if expected.is_none() || disk.as_deref() == expected {
                     return created(&view_of(hub, &path)?, &path);
                 }
@@ -83,7 +83,8 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
             }
         }
     }
-    let repo = Repo::open(&repo_path)?;
+    let repo = Repo::open(&repo_path)
+        .map_err(|error| anyhow::anyhow!("repository '{}': {error:#}", repo_path.display()))?;
     let dir = repo.dir().to_path_buf();
     let primary_branch = repo.listed.first().and_then(|l| l.branch.clone());
     let fallback_branch = primary_branch
@@ -254,7 +255,7 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
     if let Err(error) = result {
         return Err(rollback_create(
             hub,
-            &dir,
+            &repo,
             &path,
             &branch,
             branch_created,
@@ -264,7 +265,11 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
         .unwrap_err());
     }
     let mut response = created(&view_of(hub, &path)?, &path)?;
-    response["materialize"] = materialize::materialize(&repo.primary_path, &path);
+    response["materialize"] = if repo.primary_error.is_some() {
+        json!({"copied": [], "linked": [], "skipped": [{"path": repo.primary_path, "reason": "primary_unavailable"}]})
+    } else {
+        materialize::materialize(&repo.primary_path, &path)
+    };
     Ok(response)
 }
 
@@ -272,7 +277,7 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
 /// problem; the intent row is only dropped once Git is back to its old state.
 fn rollback_create(
     hub: &Hub,
-    dir: &Path,
+    repo: &Repo,
     path: &Path,
     branch: &str,
     branch_created: bool,
@@ -281,15 +286,22 @@ fn rollback_create(
 ) -> Result<()> {
     let path_text = path.to_string_lossy().into_owned();
     let mut problems = vec![];
-    let listed = parse_list(&git(dir, &["worktree", "list", "--porcelain"]).unwrap_or_default());
+    // The interrupted checkout may itself be the only usable discovery path.
+    let admin = |args: &[&str]| {
+        if repo.primary_error.is_some() {
+            store_git(&repo.common_dir, args)
+        } else {
+            git(repo.dir(), args)
+        }
+    };
+    let listed = parse_list(
+        &admin(&["worktree", "list", "--porcelain"])
+            .with_context(|| format!("{cause}; cannot verify checkout for rollback"))?,
+    );
     if listed.iter().any(|entry| key(&entry.path) == path_key) {
-        let _ = run(dir, &["worktree", "unlock", &path_text]);
-        let out = run(dir, &["worktree", "remove", "--force", &path_text]);
-        if !out.as_ref().is_ok_and(|o| o.ok()) {
-            problems.push(format!(
-                "worktree remove: {}",
-                out.map(|o| o.stderr).unwrap_or_else(|e| e.to_string())
-            ));
+        let _ = admin(&["worktree", "unlock", &path_text]);
+        if let Err(error) = admin(&["worktree", "remove", "--force", &path_text]) {
+            problems.push(format!("worktree remove: {error}"));
         }
     }
     if path.exists() {
@@ -299,12 +311,18 @@ fn rollback_create(
         }
     }
     if branch_created
-        && resolve(dir, &format!("refs/heads/{branch}")).is_some()
+        && admin(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .is_ok()
         && !listed
             .iter()
             .any(|l| l.path.as_path() != path && l.branch.as_deref() == Some(branch))
     {
-        if !git_ok(dir, &["branch", "-D", branch]) {
+        if admin(&["branch", "-D", branch]).is_err() {
             problems.push(format!("branch -D {branch}"));
         }
     }
@@ -343,19 +361,23 @@ pub(super) fn recover_creations(hub: &Hub) -> Result<Value> {
         .collect();
     let mut attempted = vec![];
     for (path_key, row) in pending {
-        let dir = row
+        let repo = row
             .primary_path
-            .clone()
-            .or(row.common_dir.clone())
-            .map(PathBuf::from)
-            .filter(|d| d.is_dir());
-        let Some(dir) = dir else { continue };
+            .iter()
+            .chain(&row.common_dir)
+            .filter_map(|dir| Repo::open(Path::new(dir)).ok())
+            .find(|repo| {
+                row.common_dir
+                    .as_deref()
+                    .is_none_or(|dir| repo.common_dir == Path::new(dir))
+            });
+        let Some(repo) = repo else { continue };
         let branch = row.branch.clone().unwrap_or_default();
         let branch_created = row.branch_created.unwrap_or(false);
         let path = PathBuf::from(&path_key);
         let _ = rollback_create(
             hub,
-            &dir,
+            &repo,
             &path,
             &branch,
             branch_created,

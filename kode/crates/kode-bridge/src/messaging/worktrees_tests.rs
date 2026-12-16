@@ -1157,6 +1157,125 @@ async fn worktree_scan_cache_expires_after_external_add_and_remove() {
 }
 
 #[tokio::test]
+async fn stale_core_worktree_keeps_linked_checkout_usable_for_management() {
+    let f = Fixture::new();
+    let seed = f.repo("seed");
+    let store = f.path("git-store.git");
+    let linked = f.path("rebase");
+    sh(&seed, &["clone", "-q", "--bare", ".", store.to_str().unwrap()]);
+    sh(&store, &["worktree", "add", "-q", "-b", "rebase", linked.to_str().unwrap()]);
+    sh(&store, &["config", "core.bare", "false"]);
+    let missing = f.path("gone/cache/checkout");
+    sh(&store, &["config", "core.worktree", missing.to_str().unwrap()]);
+    assert!(!git_ok(&store, &["worktree", "list"]));
+    let repo = Repo::open(&linked).unwrap();
+    assert_eq!(repo.primary_path, store);
+    assert_eq!(repo.dir(), linked);
+    assert_eq!(head(repo.dir()), head(&seed));
+    let scan = f.scan(&store);
+    assert_eq!(scan["repositories"][0]["primary_path"], key(&store));
+    assert!(scan["repositories"][0]["primary_error"].is_string(), "{scan}");
+    let error = sync_primary(&f.hub, SyncInput { repo_path: key(&linked), ..Default::default() }).unwrap_err();
+    assert!(error.to_string().contains("cannot sync primary"), "{error}");
+
+    let gone = f.path("gone-worktree");
+    sh(&linked, &["worktree", "add", "-q", "--detach", gone.to_str().unwrap()]);
+    std::fs::remove_dir_all(&gone).unwrap();
+    let result = cleanup(&f.hub, CleanupInput {
+        repo_path: Some(key(&store)), prune_only: true, ..Default::default()
+    }).unwrap();
+    assert_eq!(result["pruned"], json!([gone]), "{result}");
+    let input = CreateInput {
+        repo_path: key(&linked), branch: Some("feat/from-linked".into()),
+        request_id: Some("from-linked".into()), ..Default::default()
+    };
+    let response = create(&f.hub, input.clone()).unwrap();
+    let created = PathBuf::from(response["path"].as_str().unwrap());
+    assert!(response["worktree"]["instance_id"].is_string(), "{response}");
+    assert_eq!(create(&f.hub, input).unwrap()["path"], key(&created));
+    assert!(!has_worktree_config(&linked));
+    assert!(read_config(&linked, false).is_empty());
+    let global = scan_fresh(&f.hub, &ScanQuery::default()).unwrap();
+    assert_eq!(global["repositories"][0]["primary_path"], key(&store), "{global}");
+    let result = cleanup(&f.hub, CleanupInput {
+        worktree_path: Some(key(&created)), ..Default::default()
+    }).unwrap();
+    assert_eq!(result["removed"][0]["path"], key(&created), "{result}");
+    assert_eq!(result["removed"][0]["branch_deleted"], true, "{result}");
+    assert!(!created.exists() && linked.exists() && !missing.exists());
+    assert_eq!(sh(&linked, &["config", "core.worktree"]), missing.to_str().unwrap());
+}
+
+thread_local! {
+    pub(super) static FAIL_PRUNE_AT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[tokio::test]
+async fn prune_failure_skips_removal_only_for_the_failed_repository() {
+    let f = Fixture::new();
+    let alpha = f.repo("alpha");
+    let beta = f.repo("beta");
+    let kept = f.create(&alpha, "feat/keep");
+    let stale = f.create(&alpha, "feat/stale");
+    std::fs::remove_dir_all(&stale).unwrap();
+    let clean = f.create(&beta, "feat/clean");
+    FAIL_PRUNE_AT.with(|path| path.replace(Some(alpha.clone())));
+    let check = |result: &Value| {
+        let skipped = &result["skipped"];
+        assert_eq!(skipped.as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(skipped[0]["repo_path"], key(&alpha));
+        assert_eq!(skipped[0]["reason"], "prune_failed");
+        assert!(skipped[0]["error"].as_str().unwrap().contains("injected"));
+        assert!(kept.exists(), "never remove from a failed repository");
+    };
+    let err = cleanup(&f.hub, CleanupInput { repo_path: Some(key(&alpha)), ..Default::default() }).unwrap_err();
+    assert!(err.to_string().contains("injected"), "{err}");
+    check(&cleanup(&f.hub, CleanupInput { prune_only: true, ..Default::default() }).unwrap());
+    let cleaned = cleanup(&f.hub, CleanupInput::default()).unwrap();
+    check(&cleaned);
+    assert_eq!(cleaned["removed"][0]["path"], key(&clean));
+    let gone = f.create(&beta, "feat/gone");
+    std::fs::remove_dir_all(&gone).unwrap();
+    let pass = maintain(&f.hub, now() + 73 * 3_600_000).unwrap();
+    check(&pass);
+    assert_eq!(pass["pruned"], json!([gone]));
+}
+
+#[tokio::test]
+async fn global_cleanup_and_maintenance_report_broken_repo_and_continue() {
+    let f = Fixture::new();
+    let broken = f.repo("alpha");
+    let healthy = f.repo("beta");
+    let clean = f.create(&healthy, "feat/clean");
+    write(&broken, ".git/config", "[invalid\n");
+    f.hub.store.save_document("workspaces", 0, json!({
+        "version":2, "tables":{"workspaces":{"a":{"path":broken},"b":{"path":healthy}}}
+    })).unwrap();
+    let check = |result: &Value| {
+        let skipped = result["skipped"].as_array().unwrap();
+        assert_eq!(skipped.len(), 1, "{result}");
+        assert_eq!(skipped[0]["repo_path"], key(&broken), "{result}");
+        assert_eq!(skipped[0]["path"], key(&broken));
+        assert!(skipped[0]["error"].as_str().unwrap().contains("config"), "{result}");
+    };
+    let err = cleanup(&f.hub, CleanupInput { repo_path: Some(key(&broken)), ..Default::default() }).unwrap_err();
+    assert!(err.to_string().contains("config"), "{err}");
+    let gone = f.create(&healthy, "feat/prune");
+    std::fs::remove_dir_all(&gone).unwrap();
+    let pruned = cleanup(&f.hub, CleanupInput { prune_only: true, ..Default::default() }).unwrap();
+    check(&pruned);
+    assert_eq!(pruned["pruned"], json!([gone]));
+    let cleaned = cleanup(&f.hub, CleanupInput::default()).unwrap();
+    check(&cleaned);
+    assert_eq!(cleaned["removed"][0]["path"], key(&clean));
+    let stale = f.create(&healthy, "feat/auto");
+    std::fs::remove_dir_all(&stale).unwrap();
+    let pass = maintain(&f.hub, now()).unwrap();
+    check(&pass);
+    assert_eq!(pass["pruned"], json!([stale]));
+}
+
+#[tokio::test]
 async fn cleanup_prunes_using_fresh_worktree_state_and_invalidates_scan_cache() {
     let f = Fixture::new();
     let repo = f.repo("app");

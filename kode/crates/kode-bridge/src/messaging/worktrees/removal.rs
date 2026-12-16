@@ -29,6 +29,7 @@ struct Removal {
     instance_id: Option<String>,
     path: String,
     repo_dir: String,
+    use_store: bool,
     branch: Option<String>,
     head: Option<String>,
     gitdir: Option<String>,
@@ -38,6 +39,13 @@ struct Removal {
     requested_at: u64,
     failure: Option<RemovalFailure>,
     attempts: u32,
+}
+
+impl Removal {
+    fn git(&self, args: &[&str]) -> std::result::Result<String, String> {
+        let admin = if self.use_store { store_git } else { git };
+        admin(Path::new(&self.repo_dir), args).map_err(|error| error.to_string())
+    }
 }
 
 /// How much a removal may throw away beyond the committed work.
@@ -87,7 +95,7 @@ pub(super) fn reserved_paths(hub: &Hub) -> Result<HashSet<String>> {
 }
 
 /// Contents of a linked worktree's `.git` file: its administrative gitdir.
-fn gitdir(path: &Path) -> Option<String> {
+pub(super) fn gitdir(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path.join(".git")).ok()?;
     let raw = text.strip_prefix("gitdir:")?.trim();
     let dir = PathBuf::from(raw);
@@ -111,7 +119,10 @@ fn new_checkout(intent: &Removal) -> bool {
     if intent.gitdir.as_deref().is_some_and(|before| now != before) {
         return true;
     }
-    match (&intent.instance_id, read_config(path, true).instance_id) {
+    match (
+        &intent.instance_id,
+        read_config(path, has_worktree_config(path)).instance_id,
+    ) {
         (Some(old), disk) => disk.as_deref() != Some(old.as_str()),
         _ => false,
     }
@@ -141,12 +152,8 @@ fn advance(hub: &Hub, intent: &Removal) -> std::result::Result<Value, String> {
         return Err(format!("repository '{}' is gone", intent.repo_dir));
     }
     let replaced = new_checkout(intent);
-    let pruned = run(&dir, &["worktree", "prune"]).map_err(|e| e.to_string())?;
-    if !pruned.ok() {
-        return Err(format!("worktree prune failed: {}", pruned.stderr));
-    }
-    let listed =
-        parse_list(&git(&dir, &["worktree", "list", "--porcelain"]).map_err(|e| e.to_string())?);
+    intent.git(&["worktree", "prune"])?;
+    let listed = parse_list(&intent.git(&["worktree", "list", "--porcelain"])?);
     if let Some(entry) = listed.iter().find(|l| key(&l.path) == intent.path) {
         if !replaced {
             return Err(format!("worktree is still listed at {}", intent.path));
@@ -172,7 +179,7 @@ fn advance(hub: &Hub, intent: &Removal) -> std::result::Result<Value, String> {
                     key(&l.path) != intent.path && l.branch.as_deref() == Some(branch.as_str())
                 }) =>
             {
-                git_ok(&dir, &["branch", "-D", branch])
+                intent.git(&["branch", "-D", branch]).is_ok()
             }
             _ => false,
         }
@@ -197,13 +204,13 @@ fn advance(hub: &Hub, intent: &Removal) -> std::result::Result<Value, String> {
 
 /// `git worktree unlock`, but only Kode's own locks unless everything is being
 /// discarded anyway (the old removal path behaved that way).
-fn unlock(dir: &Path, path: &str, locked: bool, reason: Option<&str>, force: Force) {
+fn unlock(intent: &Removal, locked: bool, reason: Option<&str>, force: Force) {
     if !locked {
         return;
     }
     let ours = reason.is_some_and(|r| r.starts_with("kode:"));
     if ours || force == Force::All {
-        let _ = run(dir, &["worktree", "unlock", path]);
+        let _ = intent.git(&["worktree", "unlock", &intent.path]);
     }
 }
 
@@ -260,7 +267,6 @@ pub(super) fn remove(
     {
         return Err("locked".into());
     }
-    let dir = view.repo.dir().to_path_buf();
     // Only a branch whose work provably lives on in the base goes with it; a
     // reused branch (`preserve_branch`) stays with its owner.
     let merged = matches!(
@@ -275,10 +281,18 @@ pub(super) fn remove(
             .worktrees
             .iter()
             .any(|w| w.path != worktree.path && w.branch == worktree.branch);
+    // The fallback checkout itself may be renamed below (or removed before
+    // crash recovery). Persist a stable location for the remaining Git steps.
+    let use_store = view.repo.primary_error.is_some();
     let fresh = Removal {
         instance_id: worktree.instance_id.clone(),
         path: worktree.path.clone(),
-        repo_dir: key(&dir),
+        repo_dir: key(if use_store {
+            &view.repo.common_dir
+        } else {
+            view.repo.dir()
+        }),
+        use_store,
         branch: worktree.branch.clone(),
         head: Some(worktree.head.clone()),
         gitdir: gitdir(Path::new(&worktree.path)),
@@ -301,8 +315,7 @@ pub(super) fn remove(
     let outcome = (|| -> std::result::Result<Value, String> {
         // Steps 3–4: unlock, then move the checkout aside on the same volume.
         unlock(
-            &dir,
-            &intent.path,
+            &intent,
             worktree.locked,
             worktree.lock_reason.as_deref(),
             force,
@@ -331,10 +344,7 @@ pub(super) fn remove(
                         args.push("--force");
                     }
                     args.push(&intent.path);
-                    let removed = run(&dir, &args).map_err(|e| e.to_string())?;
-                    if !removed.ok() {
-                        return Err(format!("worktree remove failed: {}", removed.stderr));
-                    }
+                    intent.git(&args)?;
                 }
             }
         }
