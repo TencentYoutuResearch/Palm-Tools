@@ -2409,3 +2409,243 @@ async fn lifecycle_exits_do_not_notify_watches_but_real_exits_do() {
     assert!(view["runs"][0]["trigger"]["events"].as_array().unwrap().iter()
         .any(|e| e["summary"].as_str().unwrap_or_default().contains("会话「Commit Code」结束了")), "{view}");
 }
+
+/// Like `publish_as`, but through the real API so GUI sessions become
+/// registered messaging principals (the path a real GUI publish takes).
+async fn publish_runtime(s: &Server, runtime: &str, native: &str, dto: Value, events: Value) -> Value {
+    reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/runtime/publish", s.url))
+        .bearer_auth(ADMIN)
+        .json(&json!({"runtime":runtime,"boot_id":BOOT,"sessions":[{"session_id":native,"dto":dto,"events":events}]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap()
+}
+
+fn own_report(s: &Server, source: &str, target: &str, key: &str, text: &str) {
+    use crate::messaging::model::{Address, SendRequest};
+    s.hub.send(source, SendRequest {
+        source: Some(source.into()),
+        target: Address { node_id: s.hub.node_id().into(), session_id: target.into() },
+        content: text.into(),
+        title: Some("回复：子任务".into()),
+        idempotency_key: key.into(),
+        in_reply_to: None,
+        interrupt: false,
+        ttl_seconds: 600,
+    }).unwrap();
+}
+
+fn notice_count(s: &Server, key: &str) -> usize {
+    s.hub.store.messages().unwrap().iter().filter(|m| m.idempotency_key == key).count()
+}
+
+#[tokio::test]
+async fn a_child_that_reported_itself_does_not_get_a_task_completion_notice() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()}), json!([])).await;
+    let main_principal = format!("kode:runtime:gui:{}", main["sessions"][0]["id"].as_u64().unwrap());
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let worker = publish_runtime(&s, "gui", "gui:worker", json!({"title":"Fixture","backend_key":"claude","status":"idle","cwd":work.path()}), json!([])).await;
+    let worker_principal = format!("kode:runtime:gui:{}", worker["sessions"][0]["id"].as_u64().unwrap());
+    let (status, body) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Fix docs","session":{"runtime":"gui","session_id":"gui:worker"}}})).await;
+    assert!(status.is_success(), "{body}");
+    let task_id = body["task"]["id"].as_str().unwrap().to_owned();
+
+    // A real `kode_sessions_send` during the turn, after it started.
+    publish_as(&s.ctx, "gui:worker", "claude", "busy", json!([
+        {"key":"d1","kind":"session.status","payload":{"status":"busy"}},
+    ]));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    own_report(&s, &worker_principal, &main_principal, "worker-own-report", "状态：完成，文档已升级到 v1.5.0。");
+    publish_as(&s.ctx, "gui:worker", "claude", "idle", json!([
+        {"key":"d2","kind":"message","payload":{"id":"d2","role":"assistant","text":"Docs updated."}},
+        {"key":"d3","kind":"session.status","payload":{"status":"idle"}},
+    ]));
+    tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+    assert!(!recorded.lock().inputs.iter().any(|t| t.contains("【任务 · Fix docs】")), "the board echoed a report the child already sent: {:?}", recorded.lock().inputs);
+    assert_eq!(notice_count(&s, &format!("task.{task_id}.session.turn_completed.d1")), 0);
+
+    // Questions and exits are never suppressed.
+    publish_as(&s.ctx, "gui:worker", "claude", "idle", json!([
+        {"key":"d4","kind":"ask_user_question","payload":{"question":"Which version?"}},
+    ]));
+    let asked = inputs_containing(&recorded, "在等人处理").await;
+    assert!(asked.contains("Which version?"), "{asked}");
+    let (_, view) = tasks(&s, json!({"action":"upsert","task":{"id":task_id,"status":"waiting"}})).await;
+    assert_eq!(view["task"]["status"], "waiting");
+    publish_as(&s.ctx, "gui:worker", "claude", "exited", json!([
+        {"key":"d5","kind":"session.status","payload":{"status":"exited"}},
+    ]));
+    let exited = inputs_containing(&recorded, "已经结束").await;
+    assert!(exited.contains("【任务 · Fix docs】") && exited.contains("已经结束"), "{exited}");
+}
+
+#[tokio::test]
+async fn a_task_completion_is_deduplicated_per_turn_even_while_waiting() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()}), json!([])).await;
+    let _ = format!("kode:runtime:gui:{}", main["sessions"][0]["id"].as_u64().unwrap());
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let worker = publish_runtime(&s, "gui", "gui:worker", json!({"title":"Fixture","backend_key":"claude","status":"idle","cwd":work.path()}), json!([])).await;
+    let worker_id = worker["sessions"][0]["id"].as_u64().unwrap();
+    let (_, body) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Fix docs","session":{"runtime":"gui","session_id":"gui:worker"}}})).await;
+    let task_id = body["task"]["id"].as_str().unwrap().to_owned();
+
+    let first = crate::now_ms();
+    let second = first + 60_000;
+    let done = |turn: u64| json!({"outcome":"idle","turn_id":format!("{worker_id}:{turn}"),"final_message":{"text":"Done."}});
+    let key1 = format!("task.{task_id}.session.turn_completed.{worker_id}:{first}");
+    super::tasks::observe(&s.hub, worker_id, "session.turn_completed", &done(first), 41);
+    assert_eq!(notice_count(&s, &key1), 1, "the first turn posts one stable-key notice");
+    super::tasks::observe(&s.hub, worker_id, "session.turn_completed", &done(first), 41);
+    assert_eq!(notice_count(&s, &key1), 1, "replaying the same turn does not post again");
+
+    // A waiting task can still be resumed: a new turn is new information.
+    let mut task = s.hub.ext.store.task(&task_id).unwrap().unwrap();
+    task.status = "waiting".into();
+    s.hub.ext.store.save_task(&task).unwrap();
+    let key2 = format!("task.{task_id}.session.turn_completed.{worker_id}:{second}");
+    super::tasks::observe(&s.hub, worker_id, "session.turn_completed", &done(second), 42);
+    assert_eq!(notice_count(&s, &key2), 1, "a resumed waiting task reports its new turn");
+}
+
+#[tokio::test]
+async fn a_delegated_worktree_reminder_goes_to_the_parent_not_the_child() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let http = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let work_path = kode_core::pty::simplify_windows_path(&work.path().canonicalize().unwrap());
+    let repo = work_path.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(work_path.join("hooks")).unwrap();
+    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"), ("core.hooksPath", work_path.join("hooks").to_str().unwrap())] {
+        git_in(&repo, &["config", name, value]);
+    }
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-q", "-m", "initial"]);
+    let managed = work_path.join("managed");
+    crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { worktree_root_dir: Some(managed.to_string_lossy().into()), ..Default::default() }).unwrap();
+    s.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":{"app":{"path":repo,"title":"app","sessionIds":[]}}},"global":{"initialized":true,"workspaceIds":["app"],"archivedSessionIds":[],"pinnedSessionIds":[]}})).unwrap();
+
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":repo}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":repo}), json!([])).await;
+    let main_id = main["sessions"][0]["id"].as_u64().unwrap();
+    let main_principal = format!("kode:runtime:gui:{main_id}");
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let credential: Value = http.post(format!("{}/api/v1/messaging/native/{main_id}/credential", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
+    let spawned: Value = http.post(format!("{}/api/v1/messaging/session-tools/call", s.url)).bearer_auth(credential["token"].as_str().unwrap())
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"修复-登录","task":"Fix login","idempotency_key":"wt-1","cwd":repo,"runtime":"tui","worktree":{"branch":"feat/login"}}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let helper = spawned["target"]["session_id"].as_str().unwrap().to_owned();
+    let helper_id: u64 = helper.rsplit(':').next().unwrap().parse().unwrap();
+    let path = std::path::PathBuf::from(spawned["worktree"]["path"].as_str().unwrap());
+    let (_, task) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Fix login","session":{"runtime":"gui","session_id":format!("gui:1:{}", recorded.lock().creates.len())}}})).await;
+    assert_eq!(task["task"]["session_id"], helper_id, "{task}");
+
+    std::fs::write(path.join("login.rs"), "fn login() {}\n").unwrap();
+    git_in(&path, &["add", "-A"]);
+    git_in(&path, &["commit", "-q", "-m", "fix login"]);
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    // The child reported by itself: A suppresses the board echo, and B must
+    // not wake it again with a worktree reminder.
+    super::relay::remember_helper(&s.hub, &helper, &main_principal, "assignment-1", "修复-登录", Some(helper_id));
+    let native = format!("gui:1:{}", recorded.lock().creates.len());
+    let publication: crate::runtime::Publication = serde_json::from_value(json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":native,"dto":{"title":"Fixture","backend_key":"claude","status":"busy","cwd":path},"events":[
+        {"key":"w1a","kind":"session.status","payload":{"status":"busy"}},
+    ]}]})).unwrap();
+    s.ctx.runtimes.publish(&s.ctx, publication).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    own_report(&s, &helper, &main_principal, "helper-own-report", "状态：完成，登录已修复。");
+    let publication: crate::runtime::Publication = serde_json::from_value(json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":native,"dto":{"title":"Fixture","backend_key":"claude","status":"idle","cwd":path},"events":[
+        {"key":"w1b","kind":"message","payload":{"id":"w1b","role":"assistant","text":"Login fixed."}},
+        {"key":"w1c","kind":"session.status","payload":{"status":"idle"}},
+    ]}]})).unwrap();
+    s.ctx.runtimes.publish(&s.ctx, publication).unwrap();
+    let summary = messages_to(&s, &main_principal, "the worktree summary for the parent", |m| m.source.session_id == "kode:notice:worktree").await;
+    assert!(summary.content.contains("feat/login") && summary.content.contains("请决定是否合入"), "{}", summary.content);
+    tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+    let all = s.hub.store.messages().unwrap();
+    assert!(all.iter().all(|m| m.target.session_id != helper || m.source.session_id != "kode:notice:worktree"), "the delegated child was woken by a worktree reminder");
+    assert!(!recorded.lock().inputs.iter().any(|t| t.contains("【任务 · Fix login】")), "the board echoed a report the child already sent");
+}
+
+#[tokio::test]
+async fn a_restarted_main_conversation_follows_its_live_successor() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"dsh","session_id":"session-old"}})).await;
+    // A cold-start import retires the old row and republishes the same CLI
+    // thread under a new dsh session id.
+    publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"exited","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    let successor = publish_runtime(&s, "dsh", "session-new", json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    let successor_id = successor["sessions"][0]["id"].as_u64().unwrap();
+    let successor_principal = "session-new".to_owned();
+    s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: successor_principal.clone(), title: "Kit".into(), runtime: "kode".into(),
+        owner_token: s.hub.store.db_token(&successor_principal).unwrap(),
+    }).unwrap();
+
+    // Delivery is not lost even before the pointer catches up.
+    assert!(crate::messaging::ext::attention::post_to_main(&s.hub, &kit_id, "【测试】主会话跟随".into(), "follow.before".into(), None));
+    let delivered = crate::messaging::ext::relay::post_to_main(&s.hub, &crate::messaging::bots::roster(&s.hub).unwrap().1.bots[0], "before", "follow.before.2", None);
+    assert!(delivered.is_some(), "an exited pointer must resolve to the live successor");
+
+    let followed = crate::messaging::bots::follow_main_sessions(&s.hub).unwrap();
+    assert_eq!(followed, vec![kit_id.clone()], "the stale pointer is self-healed");
+    let (revision, roster) = crate::messaging::bots::roster(&s.hub).unwrap();
+    let main = roster.bots[0].main_session.as_ref().unwrap();
+    assert_eq!(main.runtime, "dsh");
+    assert_eq!(main.session_id, "session-new", "{main:?}");
+    assert_eq!(s.ctx.runtimes.find("dsh", "session-new"), Some(successor_id));
+    assert!(crate::messaging::bots::follow_main_sessions(&s.hub).unwrap().is_empty(), "idempotent");
+    assert_eq!(crate::messaging::bots::roster(&s.hub).unwrap().0, revision, "no rewrite on a second pass");
+
+    // A live, explicitly chosen main conversation is never replaced.
+    publish_runtime(&s, "dsh", "session-other", json!({"title":"Other","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-owl","cwd":cwd}), json!([])).await;
+    assert!(crate::messaging::bots::follow_main_sessions(&s.hub).unwrap().is_empty());
+    assert_eq!(crate::messaging::bots::roster(&s.hub).unwrap().1.bots[0].main_session.as_ref().unwrap().session_id, "session-new");
+}
+
+#[tokio::test]
+async fn a_child_session_is_never_promoted_to_a_bot_main_conversation() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"dsh","session_id":"session-old"}})).await;
+    publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"exited","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    // Same CLI thread, but registered as a helper in the session tree.
+    publish_runtime(&s, "dsh", "session-child", json!({"title":"Helper","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    s.hub.store.save_document(crate::messaging::session_tree::DOCUMENT, 0, json!({"version":1,"links":{
+        "session-child":{"parent":"session-old","kind":"helper","title":"调研","created":crate::now_ms()}
+    }})).unwrap();
+    assert!(crate::messaging::bots::follow_main_sessions(&s.hub).unwrap().is_empty());
+    assert_eq!(crate::messaging::bots::roster(&s.hub).unwrap().1.bots[0].main_session.as_ref().unwrap().session_id, "session-old");
+
+    // Different folder, same alias graph: also not the same main line.
+    let elsewhere = work.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    publish_runtime(&s, "dsh", "session-elsewhere", json!({"title":"Elsewhere","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":elsewhere}), json!([])).await;
+    let tree = s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+    s.hub.store.save_document(crate::messaging::session_tree::DOCUMENT, tree["revision"].as_u64().unwrap(), json!({"version":1,"links":{}})).unwrap();
+    assert!(crate::messaging::bots::follow_main_sessions(&s.hub).unwrap().is_empty());
+    assert_eq!(crate::messaging::bots::roster(&s.hub).unwrap().1.bots[0].main_session.as_ref().unwrap().session_id, "session-old");
+}

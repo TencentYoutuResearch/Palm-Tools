@@ -408,6 +408,105 @@ pub fn roster(hub: &Hub) -> Result<(u64, Roster)> {
     Ok((revision, roster))
 }
 
+/// Follow a bot's main conversation after a restart: the same CLI thread can
+/// come back under a new runtime session id (DSH `import_session`), while the
+/// roster still points at the cold, `exited` row. Alias projections already
+/// resolve that successor for readers; this makes the stored pointer catch up
+/// too, so notices, `main_aliases` and mobile/desktop labels agree.
+///
+/// Idempotent (a live pointer is never touched), and deliberately narrow:
+/// only the live successor of the *same* thread in the *same* working folder,
+/// never an adopted or parented helper/subtask, never a session another bot
+/// claims as its main conversation.
+pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
+    let (_, initial) = roster(hub)?;
+    let Some(ctx) = hub.ctx.upgrade() else { return Ok(vec![]) };
+    let stale: Vec<(String, MainSession)> = initial
+        .bots
+        .iter()
+        .filter_map(|bot| {
+            let main = bot.main_session.as_ref()?;
+            let id = ctx.runtimes.find(&main.runtime, &main.session_id)?;
+            ctx.runtimes
+                .snapshot(id)
+                .is_some_and(|dto| dto["status"] == "exited")
+                .then(|| (bot.id.clone(), main.clone()))
+        })
+        .collect();
+    if stale.is_empty() {
+        return Ok(vec![]);
+    }
+    let index = hub.store.document("dsh-session-index").unwrap_or_default();
+    let graph = super::bot_prompt::build_session_aliases(&index["value"], &ctx.runtimes.identity_snapshots());
+    let snapshots = ctx.runtimes.snapshots();
+    let tree = hub.store.document(super::session_tree::DOCUMENT).unwrap_or_default();
+    let links = tree["value"]["links"].as_object().cloned().unwrap_or_default();
+    fn cwd(dto: &Value) -> Option<&str> {
+        dto["execution_cwd"].as_str().or_else(|| dto["cwd"].as_str())
+    }
+    let keys = |snap: &Value| -> Vec<String> {
+        let dto = &snap["dto"];
+        let mut out: Vec<String> = ["runtime_session_id", "session_uuid", "native_thread_id"]
+            .iter()
+            .filter_map(|field| dto[*field].as_str().filter(|v| !v.is_empty()).map(str::to_owned))
+            .collect();
+        if let Some(id) = snap["local_id"].as_u64().or_else(|| dto["id"].as_u64()) {
+            out.push(format!("kode:runtime:gui:{id}"));
+            out.push(id.to_string());
+        }
+        out
+    };
+    let mut followed = vec![];
+    let mut assigned: Vec<String> = vec![];
+    for (bot_id, main) in stale {
+        // Re-read: an earlier bot in this pass may already have claimed a
+        // session, and a user can set a main conversation at any time.
+        let Ok((_, fresh)) = roster(hub) else { break };
+        let claimed: Vec<&str> = fresh
+            .bots
+            .iter()
+            .filter(|bot| bot.id != bot_id)
+            .filter_map(|bot| bot.main_session.as_ref().map(|main| main.session_id.as_str()))
+            .collect();
+        let Some(old) = ctx.runtimes.find(&main.runtime, &main.session_id).and_then(|id| ctx.runtimes.snapshot(id)) else { continue };
+        let aliases = super::bot_prompt::expand_session_key(&main.session_id, &graph);
+        let Some(id) = ctx.runtimes.resolve_live(&main.runtime, &main.session_id, &aliases) else { continue };
+        let Some(candidate) = snapshots.iter().find(|snap| snap["local_id"].as_u64() == Some(id)) else { continue };
+        let dto = &candidate["dto"];
+        if dto["status"] == "exited" || !dto["parent_session_id"].is_null() || dto["child_kind"].is_string() {
+            continue;
+        }
+        let identity = keys(candidate);
+        if identity.iter().any(|key| links.contains_key(key)) {
+            continue;
+        }
+        if identity.iter().any(|key| claimed.contains(&key.as_str())) || assigned.iter().any(|key| identity.contains(key)) {
+            continue;
+        }
+        if fresh.adopted.iter().any(|(session, owner)| owner != &bot_id && identity.contains(session)) {
+            continue;
+        }
+        // Same bot line: the successor keeps the old conversation's working
+        // folder when both rows published one. A workspace-bound main session
+        // that never published a cwd still follows the alias graph above.
+        if let (Some(old_cwd), Some(new_cwd)) = (cwd(&old), cwd(dto)) {
+            if old_cwd != new_cwd {
+                continue;
+            }
+        }
+        let Some(session_id) = dto["runtime_session_id"].as_str().filter(|v| !v.is_empty()) else { continue };
+        let runtime = dto["runtime"].as_str().unwrap_or(&main.runtime).to_owned();
+        let Some(current) = fresh.bots.iter().find(|bot| bot.id == bot_id).and_then(|bot| bot.main_session.as_ref()) else { continue };
+        if current.runtime == runtime && current.session_id == session_id {
+            continue;
+        }
+        change(hub, Change::SetMainSession { id: bot_id.clone(), session: Some(MainSession { runtime, session_id: session_id.to_owned() }) })?;
+        assigned.push(session_id.to_owned());
+        followed.push(bot_id);
+    }
+    Ok(followed)
+}
+
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
     change_with_saved_id(hub, change).map(|(roster, _)| roster)
 }

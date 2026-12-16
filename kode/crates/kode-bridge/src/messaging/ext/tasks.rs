@@ -572,8 +572,16 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     Ok(task)
 }
 
+/// Stable per-event idempotency key: a task, what happened, and the child's
+/// turn (or the durable event seq when no turn id exists). Millisecond clocks
+/// made every replay a new key, so the same completion was typed in twice.
+fn notice_key(task: &TaskRecord, topic: &str, payload: &Value, seq: u64) -> String {
+    let stable = payload["turn_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| seq.to_string());
+    format!("task.{}.{topic}.{stable}", task.id)
+}
+
 /// A turn, a question or an exit of a conversation doing a task.
-pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value) {
+pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq: u64) {
     if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.awaiting_cleared" | "session.exited") {
         return;
     }
@@ -588,9 +596,10 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value) {
             continue;
         }
         let now = crate::now_ms();
+        let previous_activity = task.last_activity;
         task.last_activity = now;
         let said = |p: &Value| p["final_message"]["text"].as_str().unwrap_or_default().chars().take(1500).collect::<String>();
-        let message = match topic {
+        let mut message = match topic {
             "session.awaiting" => {
                 task.status = BotTaskStatus::Waiting.as_str().into();
                 task.reason = format!("「{title}」在等人处理");
@@ -615,10 +624,36 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value) {
             }
             _ => None,
         };
+        let key = notice_key(&task, topic, payload, seq);
+        if topic == "session.turn_completed" && payload["outcome"] == "idle" {
+            // A child that already sent its own conclusion with
+            // `kode_sessions_send` does not need the board to echo it. Only
+            // completion notices are suppressed: questions, exits, overdue
+            // and stalled reminders still reach the main conversation.
+            let turn_start = payload["turn_id"]
+                .as_str()
+                .and_then(|turn| turn.rsplit(':').next())
+                .and_then(|ts| ts.parse::<u64>().ok())
+                .unwrap_or(previous_activity);
+            if super::relay::reported_to_main(hub, &task.bot, session, turn_start) {
+                message = None;
+            }
+            // A `waiting` task still sees turns (a session can resume), so do
+            // not blanket-suppress it; only the same turn replayed across a
+            // restart would be a duplicate. A new turn has a new key.
+            if task.payload["last_completion_key"] == json!(key) {
+                message = None;
+            } else if message.is_some() {
+                if !task.payload.is_object() {
+                    task.payload = json!({});
+                }
+                task.payload["last_completion_key"] = json!(key);
+            }
+        }
         task.updated = now;
         let _ = store.save_task(&task);
         if let Some(message) = message {
-            attention::post_to_main(hub, &task.bot, message, format!("task.{}.{topic}.{now}", task.id), Some((session, task.session_uuid.clone())));
+            attention::post_to_main(hub, &task.bot, message, key, Some((session, task.session_uuid.clone())));
         }
     }
     hub.ext.watches.changed(hub);
@@ -669,8 +704,10 @@ pub(super) fn check(hub: &Hub, now: u64) {
         };
         task.nudged = now;
         let _ = store.save_task(&task);
+        // Replaying a tick after a crash must not mint a new key: `nudged`
+        // is the durable watermark that gates these reminders.
         let key = if overdue { format!("task.{}.due.{}", task.id, task.due.unwrap_or(now)) }
-            else { format!("task.{}.stall.{now}", task.id) };
+            else { format!("task.{}.stall.{}", task.id, task.nudged) };
         attention::post_to_main(hub, &task.bot, message, key.clone(), None);
         attention::notify(hub, &task.bot, &key, format!("{}：{headline}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
         hub.ext.watches.changed(hub);

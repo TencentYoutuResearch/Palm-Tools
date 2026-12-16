@@ -336,7 +336,7 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
     let payload = if session == 0 {
         payload.clone()
     } else {
-        super::tasks::observe(hub, session, topic, payload);
+        super::tasks::observe(hub, session, topic, payload, event.seq);
         super::relay::observe_helper(hub, session, topic, payload);
         if let Ok(Some(run)) = gateway.store.run_by_session(session) {
             // A main conversation hosts runs between ordinary turns; once its
