@@ -1,7 +1,8 @@
 /** Frontend avatar resources, session appearance, and shared interface preferences. */
 import { admitHostRequest } from './host-admission.js'
 import { isDeepStrictEqual } from 'node:util'
-import { readdir, readFile, stat, realpath, lstat, rename } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readdir, readFile, stat, realpath, lstat, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,6 +38,19 @@ const modelArtwork = {
   glm: 'GLM娘', grok: 'Grok娘', kimi: 'Kimi娘', minimax: 'MiniMax娘',
   qwen: 'Qwen娘', hunyuan: '混元娘', doubao: '豆包娘',
 }
+const modelIds = new Set(Object.values(modelArtwork).map(name => `gallery/${name}`))
+const expandHome = path => path?.startsWith('~/') ? join(homedir(), path.slice(2)) : path
+function bundledAvatarRoot() {
+  const env = process.env
+  if (env.KODE_BUNDLED_AVATAR_DIR?.trim()) return env.KODE_BUNDLED_AVATAR_DIR.trim()
+  // The installed DSH plugin runs outside the app. The engine passes its
+  // resource root through the extension launcher, including in development.
+  return [
+    env.KODE_ENGINE_RESOURCES && join(env.KODE_ENGINE_RESOURCES, 'resources/avatars'),
+    env.KODE_EXTENSION_DIR && join(env.KODE_EXTENSION_DIR, '../../avatars'),
+    fileURLToPath(new URL('../../../deploy/resources/avatars', import.meta.url)),
+  ].find(root => root && existsSync(join(root, 'gallery')))
+}
 const subfamilies = {
   claude: ['opus', 'sonnet', 'haiku'], gpt: ['astra', 'sol', 'codex'],
   deepseek: ['flash'], gemini: ['neon', 'hydrogen'],
@@ -44,6 +58,8 @@ const subfamilies = {
 const families = new Set(['all', ...Object.keys(modelArtwork),
   ...Object.entries(subfamilies).flatMap(([name, variants]) => variants.map(variant => `${name}-${variant}`))])
 const text = value => typeof value === 'string' && value.trim().length > 0
+// v1 did not distinguish an empty gallery from an intentional "save []".
+// Keep both authoritative until an explicit reset, just like the bridge.
 const initialized = presentation => Array.isArray(presentation?.avatarRules) || Boolean(presentation?.avatarRulesVersion)
 const canonicalAgent = name => {
   switch (name) {
@@ -159,8 +175,11 @@ function resolveGalleryId(id, catalog) {
 export class SessionAppearance {
   constructor(client, profiles, config = {}) {
     this.client = client; this.profiles = profiles
-    this.root = config.avatarDirectory ?? process.env.KODE_AVATAR_DIR ?? join(process.platform === 'darwin' ? join(homedir(), 'Library/Application Support') : process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'kode/avatars')
-    if (this.root.startsWith('~/')) this.root = join(homedir(), this.root.slice(2))
+    const configDir = process.platform === 'darwin' ? join(homedir(), 'Library/Application Support')
+      : process.platform === 'win32' ? process.env.APPDATA ?? join(homedir(), 'AppData/Roaming')
+      : process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config')
+    this.root = expandHome(config.avatarDirectory ?? (process.env.KODE_AVATAR_DIR?.trim() || join(configDir, 'kode/avatars')))
+    this.bundled = expandHome(config.bundledAvatarDirectory ?? bundledAvatarRoot())
     this.galleryWrites = Promise.resolve()
   }
   profilesView() {
@@ -174,8 +193,7 @@ export class SessionAppearance {
     const rules = await Promise.all(Object.entries(modelArtwork).map(async ([family, name]) => {
       const avatarId = resolveGalleryId(`gallery/${name}`, catalog)
       if (!avatarId || catalog.hidden?.includes(avatarId)) return
-      const info = await lstat(join(this.root, avatarId)).catch(error => { if (error.code !== 'ENOENT') throw error })
-      if (!info?.isDirectory() || !(await this.animationPaths(avatarId, 'idle', catalog)).length) return
+      if (!(await this.animationPaths(avatarId, 'idle', catalog)).length) return
       return { id: `rule-default-${family}`, enabled: true, agents: ['all'], models: { families: [family], custom: [] }, avatarId }
     }))
     return rules.filter(Boolean)
@@ -269,13 +287,15 @@ export class SessionAppearance {
     // existing conversations can retain artwork removed from the picker.
     const catalog = await this.galleryCatalog(), hidden = Array.isArray(catalog.hidden) ? catalog.hidden : []
     let entries
-    try { entries = await readdir(join(this.root, 'gallery'), { withFileTypes: true }) } catch (error) { if (error.code === 'ENOENT') return []; throw error }
+    try { entries = await readdir(join(this.root, 'gallery'), { withFileTypes: true }) } catch (error) { if (error.code !== 'ENOENT') throw error; entries = [] }
+    const ids = new Set(entries.filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !entry.name.includes('.backup-'))
+      .map(entry => `gallery/${entry.name}`).sort((a, b) => a.localeCompare(b)).slice(0, 256))
+    if (this.bundled) for (const id of modelIds) if (!catalog.renamed?.[id]) ids.add(id)
     const result = []
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 256)) {
-      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.includes('.backup-')) continue
-      const id = `gallery/${entry.name}`
-      if (hidden.includes(id)) continue
-      const idlePaths = await this.animationPaths(id, 'idle', catalog)
+    for (const id of [...ids].sort((a, b) => a.localeCompare(b))) {
+      if (hidden.includes(id) || resolveGalleryId(id, catalog) !== id) continue
+      const userIdle = await this.userFrames(id, 'idle')
+      const idlePaths = userIdle.length ? userIdle : await this.bundledFrames(id, 'idle')
       if (idlePaths.length) {
         const prefix = `/api/kode/avatars/media?avatar=${encodeURIComponent(id)}`
         // Reuse the verified idle paths and the catalog already read above.
@@ -292,7 +312,8 @@ export class SessionAppearance {
           this.backgroundUrl(id, video, '&variant=video'),
           this.backgroundUrl(id, bannerFile, '&variant=banner'),
         ])
-        result.push({ id, name: entry.name.replace(/^\d+-/, ''), aliases: Object.keys(catalog.renamed ?? {}).filter(alias => resolveGalleryId(alias, catalog) === id), url: `${prefix}&state=idle&v=${await version(idle)}`, animations, ...(background ? { background } : {}), ...(backgroundVideo ? { backgroundVideo } : {}), ...(banner ? { banner } : {}) })
+        const readOnly = !userIdle.length
+        result.push({ id, name: id.slice(8).replace(/^\d+-/, ''), aliases: Object.keys(catalog.renamed ?? {}).filter(alias => resolveGalleryId(alias, catalog) === id), url: `${prefix}&state=idle&v=${await version(idle)}`, animations, ...(readOnly ? { readOnly: true } : {}), ...(background ? { background } : {}), ...(backgroundVideo ? { backgroundVideo } : {}), ...(banner ? { banner } : {}) })
       }
     }
     return result
@@ -301,13 +322,23 @@ export class SessionAppearance {
     try { return JSON.parse(await readFile(join(this.root, '.dsh-gallery.json'), 'utf8')) }
     catch (error) { if (error.code === 'ENOENT') return { version: 1 }; throw error }
   }
+  async checkWritableGallery() {
+    if (!this.bundled) return
+    const bundle = await realpath(this.bundled).catch(() => undefined)
+    if (bundle && await realpath(this.root).catch(() => undefined) === bundle) {
+      throw new Error('内置头像库只读，请为用户头像选择单独的目录。')
+    }
+  }
   renameAvatar(avatarId, inputName) {
     const task = this.galleryWrites.then(async () => {
       const name = typeof inputName === 'string' ? inputName.trim() : ''
       if (!name || name.length > 80 || Buffer.byteLength(name) > 240 || /^[.]/.test(name) || /[\/\\\x00-\x1f<>:"|?*]/.test(name) || name.includes('..') || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) throw new Error('名称不能包含路径或特殊字符，长度须为 1–80 字。')
       if (!validAvatarId(avatarId)) throw new Error('无效头像标识。')
+      await this.checkWritableGallery()
       const before = await this.galleryCatalog(), oldId = resolveGalleryId(avatarId, before), newId = `gallery/${name}`
-      if (!oldId || !(await this.gallery()).some(row => row.id === oldId)) throw new Error('头像不存在，请刷新头像库。')
+      const row = oldId && (await this.gallery()).find(row => row.id === oldId)
+      if (!row) throw new Error('头像不存在，请刷新头像库。')
+      if (row.readOnly) throw new Error('内置头像不能重命名。')
       if (oldId === newId) return { id: newId, name }
       const source = join(this.root, oldId), destination = join(this.root, newId)
       const sourceInfo = await lstat(source)
@@ -346,9 +377,9 @@ export class SessionAppearance {
     this.galleryWrites = task.catch(() => {})
     return task
   }
-  async safeMedia(candidate, limit = 4 * 1024 * 1024) {
+  async safeMedia(candidate, limit = 4 * 1024 * 1024, root = this.root) {
     try {
-      const file = await realpath(candidate), boundary = await realpath(this.root)
+      const file = await realpath(candidate), boundary = await realpath(root)
       const entry = relative(boundary, file)
       if (!entry || entry === '..' || entry.startsWith(`..${sep}`) || isAbsolute(entry)) return
       const info = await stat(file)
@@ -357,8 +388,23 @@ export class SessionAppearance {
   }
   async animationPaths(id, state, catalog) {
     id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
-    if (!/^gallery\/[^/\\\x00]+$/.test(id) || id.includes('..') || !states.has(state)) return []
-    const root = join(this.root, id), directories = [join(root, state), ...(state === 'idle' ? [] : [join(root, 'idle')]), root]
+    if (!id || !states.has(state)) return []
+    const user = await this.userFrames(id, state)
+    if (user.length) return user
+    const frames = await this.bundledFrames(id, state)
+    return frames.length || state === 'idle' ? frames : this.animationPaths(id, 'idle', catalog)
+  }
+  bundledFrames(id, state) {
+    if (!this.bundled || !modelIds.has(id)) return []
+    return this.framesIn(this.bundled, id, [join(this.bundled, id, state)])
+  }
+  async userFrames(id, state) {
+    const root = join(this.root, id)
+    if (!(await lstat(root).catch(() => null))?.isDirectory()) return []
+    return this.framesIn(this.root, id, state === 'idle' ? [join(root, 'idle'), root] : [join(root, state)])
+  }
+  async framesIn(base, id, directories) {
+    const root = join(base, id)
     for (const directory of directories) {
       let entries
       try { entries = await readdir(directory, { withFileTypes: true }) } catch { continue }
@@ -366,9 +412,13 @@ export class SessionAppearance {
       const frames = []
       for (const folder of folders) {
         for (let frame = 1; frame <= 4; frame++) {
-          const stem = join(folder, `frame-${String(frame).padStart(2, '0')}`)
-          const path = await this.safeMedia(stem + '.png') ?? await this.safeMedia(stem + '.svg')
-          if (path) frames.push(path)
+          const stem = `frame-0${frame}`
+          for (const ext of ['png', 'svg', 'webp']) {
+            const name = `${stem}.${ext}`
+            if (folder === directory && !entries.some(entry => entry.name === name)) continue
+            const path = await this.safeMedia(join(folder, name), undefined, base)
+            if (path) { frames.push(path); break }
+          }
         }
         if (frames.length >= 24) break
       }
@@ -377,25 +427,24 @@ export class SessionAppearance {
     return []
   }
   async imagePath(id, state, frame = 1) { return (await this.animationPaths(id, state))[frame - 1] }
-  async backgroundPath(id, catalog) {
+  async galleryMedia(id, catalog, names, limit) {
     id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
     if (!id) return
-    for (const name of ['background.png', 'background.jpg', 'background.jpeg', 'background.webp']) {
-      const path = await this.safeMedia(join(this.root, id, name), 16 * 1024 * 1024)
-      if (path) return path
+    for (const root of this.bundled && modelIds.has(id) ? [this.root, this.bundled] : [this.root]) {
+      for (const name of names) {
+        const path = await this.safeMedia(join(root, id, name), limit, root)
+        if (path) return path
+      }
     }
   }
-  async bannerPath(id, catalog) {
-    id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
-    if (!id) return
-    for (const name of ['banner.png', 'banner.jpg', 'banner.jpeg', 'banner.webp']) {
-      const path = await this.safeMedia(join(this.root, id, name), 8 * 1024 * 1024)
-      if (path) return path
-    }
+  backgroundPath(id, catalog) {
+    return this.galleryMedia(id, catalog, ['background.png', 'background.jpg', 'background.jpeg', 'background.webp'], 16 * 1024 * 1024)
   }
-  async backgroundVideoPath(id, catalog) {
-    id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
-    if (id) return this.safeMedia(join(this.root, id, 'background.mp4'), MAX_BACKGROUND_VIDEO_BYTES)
+  bannerPath(id, catalog) {
+    return this.galleryMedia(id, catalog, ['banner.png', 'banner.jpg', 'banner.jpeg', 'banner.webp'], 8 * 1024 * 1024)
+  }
+  backgroundVideoPath(id, catalog) {
+    return this.galleryMedia(id, catalog, ['background.mp4'], MAX_BACKGROUND_VIDEO_BYTES)
   }
   async backgroundUrl(id, path, variant = '') {
     if (!path) return
@@ -404,8 +453,16 @@ export class SessionAppearance {
   }
   importBackground(id, request) {
     const task = this.galleryWrites.then(async () => {
+      await this.checkWritableGallery()
       const resolved = resolveGalleryId(id, await this.galleryCatalog())
       if (!resolved || !await this.imagePath(resolved, 'idle')) throw new Error('请先选择一个可用的自定义头像。')
+      // An explicit upload creates just a user override, never a copy of the bundle.
+      if (modelIds.has(resolved)) {
+        const gallery = join(this.root, 'gallery')
+        await mkdir(gallery, { recursive: true })
+        if ((await realpath(gallery)) !== join(await realpath(this.root), 'gallery')) throw new Error('无效头像目录。')
+        await mkdir(join(this.root, resolved), { recursive: true })
+      }
       const expected = join(await realpath(this.root), resolved)
       const directory = await realpath(expected)
       if (directory !== expected || !(await lstat(directory)).isDirectory()) throw new Error('无效头像目录。')

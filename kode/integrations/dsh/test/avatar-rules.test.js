@@ -34,7 +34,7 @@ async function fixture(t, presentation = {}) {
   }
   const profile = { id: 'work', name: 'Work', type: 'codex', defaultModel: 'gemini-4-neon' }
   const profiles = { list: () => [profile], binding: () => ({ profile, model: 'gpt-6-astra' }) }
-  const instance = () => new SessionAppearance(client, profiles, { avatarDirectory: root })
+  const instance = () => new SessionAppearance(client, profiles, { avatarDirectory: root, bundledAvatarDirectory: '' })
   const frame = async (name, state = 'idle') => {
     const dir = join(root, 'gallery', name, state)
     await mkdir(dir, { recursive: true })
@@ -42,6 +42,30 @@ async function fixture(t, presentation = {}) {
   }
   return { root, client, instance, appearance: instance(), profiles, frame }
 }
+
+test('packaged models seed clean profiles once; explicit v1 choices require a reset', async t => {
+  const { root, client, profiles } = await fixture(t)
+  const instance = () => new SessionAppearance(client, profiles, { avatarDirectory: join(root, 'missing') })
+  const appearance = instance()
+  const defaults = await appearance.modelSeed()
+  assert.deepEqual(defaults.map(rule => rule.models.families[0]).sort(),
+    ['claude', 'deepseek', 'doubao', 'gemini', 'glm', 'gpt', 'grok', 'hunyuan', 'kimi', 'minimax', 'qwen'])
+  assert.deepEqual((await appearance.projectionIndex(client.value)).presentation.avatarRules, defaults)
+  assert.equal(client.revision, 0)
+  assert.deepEqual((await appearance.load()).presentation.avatarRules, defaults)
+  assert.equal(appearance.avatarForSession('s', 'codex', undefined, 'work', 'gpt-6-astra').id, 'gallery/GPT娘')
+  await instance().load()
+  assert.equal(client.revision, 1)
+  for (const rules of [[], [rule('only-agent', 'all', ['work'])]]) {
+    client.value.presentation = { avatarRulesVersion: 1, avatarRules: rules }
+    assert.deepEqual((await instance().load()).presentation.avatarRules, rules)
+    assert.deepEqual((await instance().projectionIndex(client.value)).presentation.avatarRules, rules)
+  }
+  assert.equal(client.revision, 1)
+  assert.deepEqual((await instance().resetRules()).presentation.avatarRules, defaults)
+  await appearance.saveRules([])
+  assert.deepEqual((await instance().load()).presentation.avatarRules, [])
+})
 
 test('shared model fixtures match the specific family, its parent and no unrelated parent', () => {
   const appearance = new SessionAppearance({}, {})

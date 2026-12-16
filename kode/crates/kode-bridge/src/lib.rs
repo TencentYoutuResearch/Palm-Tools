@@ -38,6 +38,7 @@ use tokio::sync::{broadcast, mpsc};
 pub mod account;
 pub mod acp;
 pub mod attachments;
+pub mod avatar_assets;
 pub mod backend_probe;
 pub mod backend_caps;
 pub mod cloud_sync;

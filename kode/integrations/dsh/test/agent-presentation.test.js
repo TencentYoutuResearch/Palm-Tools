@@ -46,7 +46,7 @@ test('session avatars are independent for conversations using the same Agent and
   const appearance = new SessionAppearance(client, profiles, { avatarDirectory: root })
   try {
     await mkdir(join(root, 'gallery/person/idle'), { recursive: true }); await writeFile(join(root, 'gallery/person/idle/frame-01.png'), Buffer.from('example-image'))
-    assert.equal((await appearance.gallery())[0].id, 'gallery/person')
+    assert.ok((await appearance.gallery()).some(row => row.id === 'gallery/person'))
     assert.equal(await appearance.imagePath('gallery/../../outside', 'idle'), undefined)
     await writeFile(join(root, 'outside.png'), 'outside'); await mkdir(join(root, 'gallery/symlink'), { recursive: true }); await symlink('/etc/passwd', join(root, 'gallery/symlink/frame-01.png'))
     assert.equal(await appearance.imagePath('gallery/symlink', 'idle'), undefined)
@@ -151,7 +151,7 @@ test('avatar library exposes ordered animation frames and optional backgrounds w
  const server=createServer((req,res)=>route.handler(req,res));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true})})
  const base=`http://127.0.0.1:${server.address().port}`,headers={'x-test-owner':'yes'}
- const avatar=(await appearance.gallery())[0]
+ const avatar=(await appearance.gallery()).find(row=>row.id==='gallery/person')
  assert.equal(avatar.animations.idle.length,4);assert.equal(avatar.animations.running.length,8)
  assert.equal(await (await fetch(base+avatar.animations.running[4],{headers})).text(),'frame:running/02:1')
  const bg=await fetch(base+avatar.background,{headers});assert.equal(bg.headers.get('content-type'),'image/webp');assert.equal(await bg.text(),'background-fixture')
@@ -162,7 +162,7 @@ test('avatar library exposes ordered animation frames and optional backgrounds w
  assert.equal((await post(video, {})).status, 403)
  assert.equal((await post(video, headers, base + '/api/kode/avatars/background?avatar=gallery%2F..%2Fescape')).status, 400)
  assert.equal((await post(video)).status, 200)
- const scene = (await appearance.gallery())[0]
+ const scene = (await appearance.gallery()).find(row=>row.id==='gallery/person')
  assert.equal(scene.background, avatar.background)
  assert.ok(scene.backgroundVideo.includes('variant=video'))
  assert.equal((await fetch(base + scene.backgroundVideo)).status, 403)
@@ -190,7 +190,7 @@ test('avatar library exposes ordered animation frames and optional backgrounds w
 })
 
 test('picker labels omit numeric prefixes and hidden artwork keeps its stable media identity',async()=>{
- const root=await mkdtemp(join(tmpdir(),'kode-avatar-labels-')),appearance=new SessionAppearance({}, {list:()=>[]},{avatarDirectory:root})
+ const root=await mkdtemp(join(tmpdir(),'kode-avatar-labels-')),appearance=new SessionAppearance({}, {list:()=>[]},{avatarDirectory:root,bundledAvatarDirectory:''})
  try{
   for(const name of ['01-frieren','12-shiro','13-historia','14-petra']){
    await mkdir(join(root,'gallery',name,'idle'),{recursive:true});await writeFile(join(root,'gallery',name,'idle/frame-01.png'),'frame')
@@ -206,7 +206,7 @@ test('renaming an avatar moves its folder, migrates shared references and keeps 
  const root=await mkdtemp(join(tmpdir(),'kode-avatar-rename-'))
  let value={version:1,native_sessions:[{avatar_id:'gallery/old'}],gui:{tabs:[{avatar_id:'gallery/old'}]},presentation:{agentAvatars:{codex:'gallery/old',other:'gallery/other'},sessionAvatars:{pending:'gallery/old'}}},revision=0,conflict=true
  const client={async call(_path,body){if(body){if(conflict){conflict=false;value.concurrent='preserved';revision++;throw new Error('configuration changed')}assert.equal(body.expected_revision,revision);value=body.value;revision++}return{value:structuredClone(value),revision}}}
- const appearance=new SessionAppearance(client,{list:()=>[]},{avatarDirectory:root})
+ const appearance=new SessionAppearance(client,{list:()=>[]},{avatarDirectory:root,bundledAvatarDirectory:''})
  try{
   await mkdir(join(root,'gallery/old/idle'),{recursive:true});await writeFile(join(root,'gallery/old/idle/frame-01.png'),'original frame');await writeFile(join(root,'gallery/old/background.png'),'original background')
   const result=await appearance.renameAvatar('gallery/old','新头像')
