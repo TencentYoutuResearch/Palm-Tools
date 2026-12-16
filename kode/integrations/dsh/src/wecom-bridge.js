@@ -17,7 +17,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, constants as fsConstants } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { admitHostRequest } from './host-admission.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { WeComLongConnection } from './wecom-long-connection.js'
@@ -50,6 +50,18 @@ function resolveWeComBinary(configured) {
     try { accessSync(candidate, fsConstants.X_OK); return candidate } catch { /* continue */ }
   }
   return 'wecom-cli'
+}
+
+function resolveTerminalBinary(binary) {
+  if (!binary || binary.includes('/') || binary.includes('\\')) return binary
+  const suffixes = process.platform === 'win32' ? ['.exe', '.com', ''] : ['']
+  for (const dir of String(process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    for (const suffix of suffixes) {
+      const candidate = join(dir, binary + suffix)
+      try { accessSync(candidate, fsConstants.X_OK); return candidate } catch { /* try next */ }
+    }
+  }
+  return binary
 }
 
 export function parseWeComOutput(stdout = '') {
@@ -164,11 +176,15 @@ export function sanitizeWeComConfig(input, current = DEFAULT_WECOM_CONFIG) {
 }
 
 export class WeComBridge {
-  constructor(backend, { runner, binary, logger, storageFile, createLongClient } = {}) {
+  constructor(backend, { runner, binary, logger, storageFile, createLongClient, spawnTerminal } = {}) {
     this.backend = backend
     this.binary = resolveWeComBinary(binary)
-    this.runner = runner ?? ((args, signal) => execFileAsync(this.binary, args, { timeout: 15000, maxBuffer: 4 * 1024 * 1024, signal }))
+    this.runner = runner ?? ((args, signal, options = {}) => execFileAsync(this.binary, args, {
+      timeout: 15000, maxBuffer: 4 * 1024 * 1024, signal,
+      ...(options?.env ? { env: options.env } : {}),
+    }))
     this.logger = logger ?? console
+    this.spawnTerminal = spawnTerminal
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json') : storageFile
     this.document = backend ? new BackendDocument(backend, 'wecom-bridge', { fallbackFile, migrateFallback: storageFile !== undefined }) : null
     const baseFile = fallbackFile || join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json')
@@ -177,6 +193,9 @@ export class WeComBridge {
     this.replyStreams = new WeComReplyStreams({ logger: this.logger })
     // Connector-owned bots: secrets stay in this owner-only file, never in the connector document.
     this.botSecretsFile = baseFile + '.bots'
+    this.botCliRoot = join(dirname(this.botSecretsFile), 'wecom-cli')
+    this.botCliPromises = new Map()
+    this.botSecretIds = new Set()
     this.bots = new Map()
     this.connectorBotIds = []
     this.lastBotByChat = new Map()
@@ -191,11 +210,13 @@ export class WeComBridge {
     this.timer = null
     this.polling = false
     this.stopped = false
+    this.messageListeners = new Set()
+    this.liveSeen = new Set()
   }
 
-  async run(args, signal) {
+  async run(args, signal, options = {}) {
     try {
-      const { stdout, stderr } = await this.runner(args, signal)
+      const { stdout, stderr } = await this.runner(args, signal, options)
       return { ok: true, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }
     } catch (error) {
       if (error.code === 'ENOENT') {
@@ -294,7 +315,7 @@ export class WeComBridge {
     return { messages: normalizeWeComMessages(parsed, id), next_cursor: parsed.next_cursor ?? null, help_message: null }
   }
 
-  async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id, session_id } = {}, signal) {
+  async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id, bot_id, session_id } = {}, signal) {
     const id = String(chat_id ?? '').trim()
     if (!id || !VALID_CHAT_ID.test(id)) throw new Error('请提供有效的 chat_id')
     const text = String(content ?? '').trim()
@@ -302,7 +323,8 @@ export class WeComBridge {
     if (text.length > 4096) throw new Error('消息内容不能超过 4096 字')
     // A 伙伴 with its own WeCom bot always speaks as that bot; otherwise reply
     // as whichever bot last heard from this chat, else fall back to wecom-cli.
-    const ownBot = owner_bot_id ? await this.botIdForOwner?.(owner_bot_id) : null
+    const explicitBot = String(bot_id ?? '').trim() || null
+    const ownBot = explicitBot || (owner_bot_id ? await this.botIdForOwner?.(owner_bot_id) : null)
     const botId = ownBot || (owner_bot_id ? null : this.lastBotByChat.get(id))
     const connection = botId ? this.connectionFor(botId) : null
     if (connection?.state.phase === 'connected') {
@@ -310,7 +332,11 @@ export class WeComBridge {
       await connection.send(id, text)
       return { ok: true, via: 'long_connection', bot_id: botId }
     }
-    if (ownBot && ownBot !== this.botId) {
+    if (botId && botId !== this.botId && this.cliEnabled(botId)) {
+      const sent = await this.sendBotCli(botId, id, text, signal)
+      if (sent) return sent
+    }
+    if (ownBot && (!this.botId || ownBot !== this.botId)) {
       return { ok: false, error: `企微机器人 ${ownBot} 的长连接当前未连接，消息没有发出。请在伙伴的企业微信连接器里检查 Bot ID / Secret。` }
     }
     const args = format === 'text'
@@ -338,6 +364,145 @@ export class WeComBridge {
     }
   }
 
+  /** Whether a connector bot has a stored secret and can use its per-bot wecom-cli config. */
+  cliEnabled(botId) {
+    const id = String(botId ?? '').trim()
+    return Boolean(id && id !== this.botId && VALID_BOT_ID.test(id) && this.connectorBotIds.includes(id) && this.botSecretIds.has(id))
+  }
+
+  cliEnv(botId) {
+    return { ...process.env, WECOM_CLI_CONFIG_DIR: join(this.botCliRoot, String(botId)) }
+  }
+
+  /** Give one interactive wecom-cli auth prompt its own PTY and feed Bot ID + Secret. */
+  async initBotCli(botId, secret, dir, signal) {
+    if (typeof this.spawnTerminal !== 'function') throw new Error('当前主机不支持交互终端，无法初始化企微机器人 CLI 授权')
+    const binary = resolveTerminalBinary(this.binary)
+    const handle = await this.spawnTerminal({
+      argv: [binary, 'auth', 'init', '--manual'],
+      cwd: dir,
+      env: { WECOM_CLI_CONFIG_DIR: dir },
+      cols: 100,
+      rows: 30,
+      terminalType: 'xterm-256color',
+      graceMs: 2000,
+      ...(signal ? { signal } : {}),
+    })
+    let buffer = ''
+    let sentBotId = false
+    let sentSecret = false
+    let writeError = null
+    let timer
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('企微机器人 CLI 授权超时')), 20_000)
+      timer.unref?.()
+    })
+    try {
+      handle.output.setEncoding('utf8')
+      const drained = new Promise(finish => {
+        handle.output.on('data', chunk => {
+          if (writeError) return
+          buffer = (buffer + chunk).slice(-4000)
+          const writes = []
+          if (!sentBotId && /Bot ID/i.test(buffer)) {
+            sentBotId = true
+            writes.push(handle.write(`${botId}\n`))
+          }
+          if (sentBotId && !sentSecret && /Secret/i.test(buffer)) {
+            sentSecret = true
+            writes.push(handle.write(`${secret}\n`))
+          }
+          if (writes.length) void Promise.allSettled(writes).then(results => {
+            if (results.some(row => row.status === 'rejected')) writeError = results.find(row => row.status === 'rejected').reason
+          })
+        })
+        handle.output.once('error', error => { writeError = error; finish() })
+        handle.output.once('end', finish)
+      })
+      const outcome = await Promise.race([handle.done, timeout])
+      await Promise.race([drained, timeout])
+      if (writeError) throw writeError
+      return outcome?.exitCode === 0 && sentBotId && sentSecret
+    } finally {
+      clearTimeout(timer)
+      await handle.terminate().catch(() => {})
+    }
+  }
+
+  /** Lazily authorize an isolated wecom-cli config for a connector bot; never touches the default bot's auth. */
+  async ensureBotCli(botId, signal) {
+    const id = String(botId ?? '').trim()
+    if (!this.cliEnabled(id)) return null
+    if (this.botCliPromises.has(id)) return this.botCliPromises.get(id)
+    const run = (async () => {
+      const secrets = await this.readBotSecrets().catch(() => ({}))
+      const secret = String(secrets[id] ?? '').trim()
+      if (!secret) return null
+      const dir = join(this.botCliRoot, id)
+      const env = this.cliEnv(id)
+      const verify = async () => {
+        const check = await this.run(['auth', 'show'], signal, { env })
+        if (!check.ok || !/Status:\s*authorized/i.test(check.stdout)) return false
+        return new RegExp(`Bot ID:\\s*${id}(?:\\s|$)`).test(check.stdout)
+      }
+      if (await verify()) return dir
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await mkdir(join(dir, 'cache'), { recursive: true, mode: 0o700 })
+      const initialized = await this.initBotCli(id, secret, dir, signal).catch(error => {
+        this.logger?.warn?.('WeCom CLI auth init failed for %s: %s', id, error?.message ?? error)
+        return false
+      })
+      if (!initialized) return null
+      return (await verify()) ? dir : null
+    })().catch(error => {
+      this.logger?.warn?.('WeCom CLI auth failed for %s: %s', id, error?.message ?? error)
+      return null
+    })
+    this.botCliPromises.set(id, run)
+    const dir = await run
+    if (!dir) this.botCliPromises.delete(id)
+    return dir
+  }
+
+  async sendBotCli(botId, chatId, text, signal) {
+    const dir = await this.ensureBotCli(botId, signal)
+    if (!dir) return null
+    const res = await this.run(
+      ['message', 'aibot', 'send', '--chat-id', chatId, '--msg-type', 'markdown', '--markdown', JSON.stringify({ content: text })],
+      signal,
+      { env: this.cliEnv(botId) },
+    )
+    if (!res.ok) return { ok: false, error: res.error }
+    const parsed = parseWeComOutput(res.stdout)
+    const apiError = extractApiError(parsed)
+    if (apiError) {
+      if (apiError.help_message) this.authNotice = apiError.help_message
+      return { ok: false, error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message }
+    }
+    if (parsed?.success === false) return { ok: false, error: String(parsed?.errmsg ?? '发送失败') }
+    this.authNotice = null
+    return { ok: true, via: 'wecom_cli', bot_id: botId, result: parsed }
+  }
+
+  /** List sessions for a connector bot via its isolated wecom-cli auth; null keeps the known-chat fallback. */
+  async listBotSessions(botId, _options = {}, signal) {
+    const id = String(botId ?? '').trim()
+    if (!id || id === this.botId) return this.listSessions(_options, signal)
+    if (!this.cliEnabled(id)) return null
+    const dir = await this.ensureBotCli(id, signal)
+    if (!dir) return null
+    const res = await this.run(['message', 'aibot', 'sessions', 'list'], signal, { env: this.cliEnv(id) })
+    if (!res.ok) throw new Error(res.error)
+    const parsed = parseWeComOutput(res.stdout)
+    const apiError = extractApiError(parsed)
+    if (apiError) {
+      if (apiError.help_message) this.authNotice = apiError.help_message
+      return { sessions: [], error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message, bot_id: id }
+    }
+    this.authNotice = null
+    return { sessions: normalizeWeComSessions(parsed), help_message: null, bot_id: id }
+  }
+
   /** Store a connector bot's secret; reuse the saved one (or the default bot's) when left blank. */
   async ensureBotSecret(botId, secret = '') {
     if (!VALID_BOT_ID.test(botId)) throw new Error('Bot ID 应以 aib 开头')
@@ -356,6 +521,7 @@ export class WeComBridge {
     } finally {
       await rm(temporary, { force: true })
     }
+    this.botSecretIds.add(botId)
     // A changed secret must reconnect.
     this.bots.get(botId)?.stop()
     this.bots.delete(botId)
@@ -372,6 +538,7 @@ export class WeComBridge {
       const primaryActive = !this.stopped && this.config.enabled && this.config.receive_mode === 'long_connection'
       const primaryBotId = primaryActive ? (await this.longConnection.credentials().catch(() => null))?.botId : null
       const secrets = await this.readBotSecrets().catch(() => ({}))
+      this.botSecretIds = new Set(Object.keys(secrets))
       const wanted = new Set(this.stopped ? [] : this.connectorBotIds.filter(id => id !== primaryBotId && secrets[id]))
       for (const [id, connection] of this.bots) {
         if (!wanted.has(id)) { connection.stop(); this.bots.delete(id) }
@@ -427,7 +594,28 @@ export class WeComBridge {
     }
   }
 
+  onMessage(listener) {
+    if (typeof listener !== 'function') throw new TypeError('WeCom listener must be a function')
+    this.messageListeners.add(listener)
+    return () => this.messageListeners.delete(listener)
+  }
+
+  emitLiveMessage(event, frame) {
+    if (!this.messageListeners.size) return
+    const key = `${event?.bot_id ?? ''}:${event?.chat_id ?? ''}:${event?.msg_id ?? ''}`
+    if (this.liveSeen.has(key)) return
+    this.liveSeen.add(key)
+    if (this.liveSeen.size > MAX_SEEN) {
+      const oldest = this.liveSeen.values().next().value
+      this.liveSeen.delete(oldest)
+    }
+    for (const listener of [...this.messageListeners]) {
+      try { listener(event, frame) } catch (error) { this.logger?.warn?.('WeCom listener failed: %s', error?.message ?? error) }
+    }
+  }
+
   async publishMention(event, frame) {
+    this.emitLiveMessage(event, frame)
     if (!this.backend || !await this.acceptMention?.(event)) return
     if (event.bot_id) this.lastBotByChat.set(event.chat_id, event.bot_id)
     const key = `mention:${event.bot_id ?? ''}:${event.chat_id}:${event.msg_id}`

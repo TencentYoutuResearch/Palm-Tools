@@ -37,8 +37,10 @@ import { registerModelUsageApi, registerModelQuotaApi } from './model-usage-api.
 import { installSessionCreator, requestedRoleId, sessionNamingPolicy, roleCatalogSummary } from './session-create.js'
 import { installHarnessTitles } from './harness-session-title.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
+import { createKodeWeComBridge } from './wecom-public.js'
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
+import { createKodeTapdBridge } from './tapd-public.js'
 import { botTools, draftOutbound, ownerOf, sessionBot, taskAssignment } from './bot-tools.js'
 import { linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
@@ -103,10 +105,50 @@ export async function apply(ctx, config = {}) {
   ctx.inject?.(['pluginPackages'], scope => scope.effect(() => installPluginMetaCache(scope.pluginPackages, {
     ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-plugin-meta-cache.json') } : {}),
   }), 'kode.plugin-meta-cache'))
-  const wecom = runtimeConfig.wecomBridge === false ? null : new WeComBridge(admin, { logger: ctx.logger, storageFile: join(stateDir, 'dsh-wecom-bridge.json') })
+  const wecom = runtimeConfig.wecomBridge === false ? null : new WeComBridge(admin, {
+    logger: ctx.logger,
+    storageFile: join(stateDir, 'dsh-wecom-bridge.json'),
+    spawnTerminal: spec => {
+      const provider = ctx.get?.('subprocess')
+      if (!provider?.spawnTerminal) throw new Error('当前主机不支持交互终端，无法初始化企微机器人 CLI 授权')
+      return provider.spawnTerminal(spec)
+    },
+  })
   if (wecom) {
     void wecom.start().catch(error => ctx.logger?.warn?.('WeCom bridge start failed: %s', error.message))
     ctx.effect(() => () => wecom.stop(), 'kode.wecom-bridge')
+    let botInfoCache = { at: 0, rows: [] }
+    const readBotConnectors = async () => {
+      if (Date.now() - botInfoCache.at < 10_000) return botInfoCache.rows
+      try {
+        const row = await admin.call('/api/v1/messaging/workbench/documents/bot-connectors')
+        const rows = Array.isArray(row?.value?.connectors) ? row.value.connectors : []
+        botInfoCache = { at: Date.now(), rows }
+        return rows
+      } catch {
+        return botInfoCache.rows
+      }
+    }
+    const publicWeCom = createKodeWeComBridge(wecom, {
+      resolveBotInfo: async botId => {
+        const id = String(botId ?? '')
+        if (!id) return null
+        const rows = await readBotConnectors()
+        const row = rows.find(item => item?.type === 'wecom' && item?.config?.bot_id === id)
+        return row ? { name: row.name || id } : null
+      },
+      resolveOwnerBotId: async sessionId => {
+        const id = String(sessionId ?? '')
+        if (!id) return null
+        const agent = ctx.agents?.get?.(id)
+        const session = agent?.session ?? ctx.sessions?.get?.(id)
+        if (!agent && !session) return null
+        const owner = await sessionBot(admin, agent ?? { id, session })
+        return owner?.id ?? null
+      },
+    })
+    ctx.provide?.('kodeWeCom', publicWeCom)
+    ctx.effect(() => () => publicWeCom.dispose(), 'kode.wecom-public')
     ctx.effect(() => installWeComReplyStreams(ctx, wecom.replyStreams, {
       owner: async agent => {
         const bot = await sessionBot(admin, agent)
@@ -120,6 +162,7 @@ export async function apply(ctx, config = {}) {
   if (tapd) {
     void tapd.start().catch(error => ctx.logger?.warn?.('TAPD bridge start failed: %s', error.message))
     ctx.effect(() => () => tapd.stop(), 'kode.tapd-bridge')
+    ctx.provide?.('kodeTapd', createKodeTapdBridge(tapd, { logger: ctx.logger }))
   }
   let tokens = Object.create(null)
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
