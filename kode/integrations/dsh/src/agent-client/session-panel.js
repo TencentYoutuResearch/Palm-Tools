@@ -111,17 +111,25 @@
     }
   }
   // `hint` names what the leading icon shows: a tooltip for pointers and hidden text for screen readers.
-  function SessionPanelRow({ icon, label, hint, preview, detail, detailTitle = detail, trailing, actionLabel, onClick, expanded, href, compact, remove }) {
+  function SessionPanelRow({ icon, label, hint, preview, detail, detailTitle = detail, detailInteractive = false, trailing, actionLabel, onClick, expanded, href, compact, remove }) {
+    const splitToggle = Boolean(detailInteractive && onClick && !href)
+    const labelContent = [
+      h('span', { 'data-row-part': 'content', title: preview ? undefined : label }, label),
+      hint && h('span', { className: 'kode-sr-only' }, `，${hint}`),
+    ]
     const body = [
       h('span', { key: 'icon', 'data-row-part': 'icon', 'aria-hidden': true, title: preview ? undefined : hint }, icon),
       h('span', { key: 'label', 'data-row-part': 'lines' },
-        h('span', { 'data-row-part': 'content', title: preview ? undefined : label }, label),
-        hint && h('span', { className: 'kode-sr-only' }, `，${hint}`),
+        ...(splitToggle
+          ? [h('button', { type: 'button', className: 'kode-panel-split-toggle', 'aria-label': actionLabel, 'aria-expanded': expanded, onClick }, ...labelContent)]
+          : labelContent),
         detail && h('span', { 'data-row-part': 'detail', title: preview ? undefined : detailTitle }, detail)),
     ]
     // Delete/Backspace on a removable link is the keyboard shortcut for its remove button.
     const onKeyDown = remove && (event => { if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); remove.onRemove(event) } })
     const anchor = href ? h('a', { 'data-row-part': 'body', className: 'kode-panel-link', href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': actionLabel, 'aria-keyshortcuts': remove ? 'Delete' : undefined, onKeyDown }, body) :
+        splitToggle ? h('span', { 'data-row-part': 'body', className: 'kode-panel-split-body',
+          onClick: event => { if (!event?.target?.closest?.('button,a')) onClick(event) } }, body) :
         onClick ? h('button', { type: 'button', 'data-row-part': 'body', 'aria-label': actionLabel, 'aria-expanded': expanded, onClick }, body) :
           h('span', { 'data-row-part': 'body' }, body)
     return h('div', { 'data-session-panel-row': '', 'data-kode-panel-row': '', 'data-kode-compact': compact ? '' : undefined, 'data-kode-removing': remove?.busy ? '' : undefined, 'data-kode-remove-failed': remove?.failed ? '' : undefined },
@@ -314,36 +322,49 @@
   }
   function CommunicationRows({ sessionId, sessions, messages, renderFactorySlot }) {
     const nameOf = useNames(sessions)
+    const localNodeId = namesStore.getSnapshot()?.nodeId
     return h(DisclosurePanelRows, { key: cardKey(sessionId), rows: messages.toReversed(), renderFactorySlot,
       rowProps: row => {
         const key = relayKind(row, messages), kind = relayKinds[key], peer = relayPeer(row, nameOf), title = relayTitle(row)
         const { badge, label: delivery } = relayBadge(row, key), state = [kind.label, delivery].filter(Boolean).join('，')
         const peerAvatar = row.sessionId && typeof nameOf?.avatar === 'function' ? nameOf.avatar(row.nodeId, row.sessionId) : null
         const avatarNode = peerAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(peerAvatar, 16) : null
+        const canJump = Boolean(row.sessionId && (!row.nodeId || row.nodeId === localNodeId))
+        const jumpLabel = canJump ? kodeT('跳转对端会话：{name}', { name: peer.name }) : undefined
+        const peerIdentity = [
+          ...(avatarNode ? [avatarNode] : []),
+          h('span', { key: 'name', className: 'kode-relay-peer-name' }, peer.name),
+        ]
         return { icon: relayIcon(key, badge),
           label: title, hint: state,
           preview: [title, peer.direction + ' ' + peer.name + ' · ' + state],
-          // B: a quiet From / To label states the direction beside the peer's name; the glyph and accessible name agree.
+          detailInteractive: canJump,
+          // B: a quiet From / To label states the direction beside the peer; the avatar + name link directly to local peers.
           detail: h('span', { className: 'kode-relay-peer' },
             h('span', { className: 'kode-relay-dir', 'aria-hidden': true }, row.direction === 'sent' ? 'To' : 'From'),
-            ...(avatarNode ? [avatarNode] : []),
-            h('span', { className: 'kode-relay-peer-name' }, peer.name)),
+            ...(canJump
+              ? [h('button', {
+                type: 'button',
+                className: 'kode-relay-peer-link',
+                title: jumpLabel,
+                'aria-label': jumpLabel,
+                onClick: event => {
+                  event?.stopPropagation?.()
+                  void avatarContext?.get('uiWorkspace')?.openSession(row.sessionId)
+                },
+              }, ...peerIdentity)]
+              : peerIdentity)),
           detailTitle: `${peer.direction} ${peer.name}`, actionLabel: `${title}，${state}，${peer.direction} ${peer.name}`,
           trailing: h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true }) }
       },
-      // The row above already names the peer and the direction; the expanded detail is the message itself. Only a
-      // delivery that failed or is unconfirmed adds its reason, because that needs the user's attention.
+      // The row above already names the peer and direction (and jumps to local peers directly); the expanded detail
+      // shows only the message itself plus any delivery error/unconfirmed note.
       content: row => {
         const status = row.direction === 'sent' ? row.deliveryStatus ?? row.status : undefined, badge = deliveryBadges[status]
         const problem = (badge === 'fail' || badge === 'unknown') && relayBadges[badge].label(status)
-        const peerName = nameOf(row.nodeId, row.sessionId)
         return h(React.Fragment, null,
           problem && h('p', { className: 'kode-panel-meta kode-relay-problem', 'data-badge': badge }, problem),
-          h(PanelMarkdown, { text: row.content }),
-          // P2: the expanded summary can jump straight to the peer session on this node.
-          row.sessionId && (!row.nodeId || row.nodeId === namesStore.getSnapshot().nodeId) && h('div', { className: 'kode-panel-meta' },
-            h('button', { type: 'button', className: 'kode-relay-jump', onClick: () => void avatarContext?.get('uiWorkspace')?.openSession(row.sessionId) },
-              kodeT('跳转对端会话：{name}', { name: peerName }))))
+          h(PanelMarkdown, { text: row.content }))
       },
     })
   }

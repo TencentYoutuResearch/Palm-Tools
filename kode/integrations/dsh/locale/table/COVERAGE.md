@@ -242,14 +242,14 @@
 - `16` 执行报错
 - `60` 刚刚
 - `68` 报错
-- `483` 按看板状态筛选
-- `501` 当前筛选状态下没有条目。
-- `501` 看板暂无待办。
-- `608` 回跳
-- `619` 会话权限
-- `621` 会话归档
-- `622` 已归档
-- `657` 打开共享记忆
+- `504` 按看板状态筛选
+- `522` 当前筛选状态下没有条目。
+- `522` 看板暂无待办。
+- `629` 回跳
+- `640` 会话权限
+- `642` 会话归档
+- `643` 已归档
+- `678` 打开共享记忆
 
 ### src/agent-client/settings-page.js
 
@@ -416,7 +416,7 @@
 | src/agent-client/worktrees-page.js | 335 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
 | src/agent-client/agent-appearance-and-model.js | 103 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |
-| src/agent-client/session-panel.js | 491 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
+| src/agent-client/session-panel.js | 512 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
 | src/agent-client/integration-hub.js | 283 | ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/integration-hub.js | 403 | ${where} 报告了未识别的 ${row.name} 状态，点击刷新状态 |
 | src/agent-client/mentions.js | 319 | ${wsCount} 工作区 |

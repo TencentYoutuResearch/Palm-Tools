@@ -252,11 +252,15 @@ test('collapsed communication rows name the peer without repeating direction or 
   assert.equal(sent.detailTitle, '发往 Bug-SSH Workspace Resume')
   assert.equal(sent.actionLabel, '请复核登录修复，等待对方回复，发往 Bug-SSH Workspace Resume')
   assert.equal(incoming.detailTitle, '来自 GPU 训练机上的发布值班会话（SSH）')
-  // B: a quiet From / To label precedes the peer's name; the label is decorative for screen readers (actionLabel says it).
+  // B: a quiet From / To label precedes the peer's avatar+name; local peers link directly without expanding.
   assert.equal(text(incoming.detail), 'FromGPU 训练机上的发布值班会话（SSH）')
   assert.equal(text(sent.detail), 'ToBug-SSH Workspace Resume')
   assert.equal(sent.detail.children[0].props['aria-hidden'], true)
-  assert.equal(sent.detail.children[1].props.className, 'kode-relay-peer-name')
+  assert.equal(sent.detail.children[1].props.className, 'kode-relay-peer-link')
+  assert.equal(sent.detail.children[1].children[0].props.className, 'kode-relay-peer-name')
+  assert.equal(incoming.detailInteractive, false)
+  assert.equal(sent.detailInteractive, true)
+  assert.equal(incoming.detail.children[1].props.className, 'kode-relay-peer-name')
   // Old rows without an address and without a title stay generic.
   assert.equal(legacy.detailTitle, '来自 对端会话'); assert.equal(legacy.label, '会话消息')
   for (const row of [sent, incoming, legacy]) assert.ok(!JSON.stringify(row).includes('SECRET-BODY'))
@@ -495,24 +499,56 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
     { id: 'm2', direction: 'received', nodeId: 'local', sessionId: 'rule-sess', title: '回复结果', content: 'body' },
     { id: 'm3', direction: 'received', nodeId: 'n3', sessionId: 'remote-plain', title: '纯文本消息', content: 'body' },
   ]
+  // CommunicationRows: To/From -> clickable [16px peer avatar + peer.name] link for local peers; plain non-clickable text when non-jumpable
+  const opened = []
+  scope.avatarContext = new Map([['uiWorkspace', { openSession: id => opened.push(id) }]])
   const captured = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages }).props
   const [partnerRow, ruleRow, plainRow] = messages.map(captured.rowProps)
 
-  // CommunicationRows: To/From -> 16px peer avatar -> peer.name when available; clean without placeholder when absent
-  assert.equal(partnerRow.detail.children.length, 3)
-  assert.equal(partnerRow.detail.children[1].props.className, 'kode-relay-peer-avatar')
-  assert.equal(partnerRow.detail.children[1].children[0].type, 'BotAvatar')
-  assert.equal(partnerRow.detail.children[1].children[0].props.size, 16)
-  assert.equal(partnerRow.detail.children[1].children[0].props.bot.id, 'b1')
+  assert.equal(partnerRow.detailInteractive, true)
+  assert.equal(partnerRow.detail.children.length, 2)
+  assert.equal(partnerRow.detail.children[1].type, 'button')
+  assert.equal(partnerRow.detail.children[1].props.className, 'kode-relay-peer-link')
+  assert.equal(partnerRow.detail.children[1].children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].type, 'BotAvatar')
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].props.size, 16)
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].props.bot.id, 'b1')
+  assert.equal(partnerRow.detail.children[1].children[1].props.className, 'kode-relay-peer-name')
+  let stopped = false
+  partnerRow.detail.children[1].props.onClick({ stopPropagation() { stopped = true } })
+  assert.equal(stopped, true)
+  assert.deepEqual(opened, ['partner-sess'])
 
-  assert.equal(ruleRow.detail.children.length, 3)
-  assert.equal(ruleRow.detail.children[1].props.className, 'kode-relay-peer-avatar')
-  assert.equal(ruleRow.detail.children[1].children[0].type, 'AgentAvatar')
-  assert.equal(ruleRow.detail.children[1].children[0].props.size, 16)
-  assert.equal(ruleRow.detail.children[1].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+  assert.equal(ruleRow.detailInteractive, true)
+  assert.equal(ruleRow.detail.children.length, 2)
+  assert.equal(ruleRow.detail.children[1].props.className, 'kode-relay-peer-link')
+  assert.equal(ruleRow.detail.children[1].children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(ruleRow.detail.children[1].children[0].children[0].type, 'AgentAvatar')
+  assert.equal(ruleRow.detail.children[1].children[0].children[0].props.size, 16)
+  assert.equal(ruleRow.detail.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+  assert.equal(ruleRow.detail.children[1].children[1].props.className, 'kode-relay-peer-name')
 
+  assert.equal(plainRow.detailInteractive, false)
   assert.equal(plainRow.detail.children.length, 2, 'no empty avatar placeholder when peer metadata is absent')
   assert.equal(plainRow.detail.children[1].props.className, 'kode-relay-peer-name')
+
+  // Expanded CommunicationRows content no longer renders a separate bottom jump button, and split SessionPanelRow avoids nested buttons
+  assert.equal(nodes(captured.content(messages[0])).find(n => /跳转对端会话/.test(text(n))), undefined)
+  scope.Tooltip = 'tooltip'
+  vm.runInNewContext(between('  function SessionPanelRow(', '  function SessionGitLocation('), scope)
+  let rowToggled = 0
+  const splitRow = scope.SessionPanelRow({ ...partnerRow, expanded: false, onClick: () => { rowToggled++ } })
+  const splitBody = nodes(splitRow).find(n => n.props?.className === 'kode-panel-split-body')
+  assert.equal(splitBody.type, 'span')
+  const toggleBtn = nodes(splitBody).find(n => n.props?.className === 'kode-panel-split-toggle')
+  assert.equal(toggleBtn.type, 'button')
+  const jumpBtn = nodes(splitBody).find(n => n.props?.className === 'kode-relay-peer-link')
+  assert.equal(nodes(toggleBtn).find(n => n.props?.className === 'kode-relay-peer-link'), undefined, 'jump button is never nested inside toggle button')
+  jumpBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(opened, ['partner-sess', 'partner-sess'])
+  assert.equal(rowToggled, 0)
+  toggleBtn.props.onClick({})
+  assert.equal(rowToggled, 1)
 
   // RelayCard / RelayToggle renders 16px peer avatar left of <strong>peer.name</strong> inside .kode-relay-peer-line
   const nameOf = scope.useNames({ list: { subscribe() {}, getSnapshot: () => local } })

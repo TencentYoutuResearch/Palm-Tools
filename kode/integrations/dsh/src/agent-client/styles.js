@@ -47,8 +47,12 @@ button[data-kode-kind="video"]{--kode-reference-icon:url("data:image/svg+xml,%3C
 [data-review-status=closed]{--kode-review-fill:#cf222e;--kode-review-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 6' fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.2 1.2l3.6 3.6M4.8 1.2L1.2 4.8' stroke-width='1.3'/%3E%3C/svg%3E")}
 body[data-ds-dark-theme] [data-review-status=open]{--kode-review-fill:#3fb950}body[data-ds-dark-theme] [data-review-status=draft]{--kode-review-fill:#7d8590}body[data-ds-dark-theme] [data-review-status=merged]{--kode-review-fill:#a371f7}body[data-ds-dark-theme] [data-review-status=closed]{--kode-review-fill:#f85149}
 .kode-panel-link{color:inherit;text-decoration:none}
-@media(hover:hover){[data-session-panel-row]:has(>.kode-panel-link):hover{background:var(--dsw-alias-interactive-bg-hover)}}
+@media(hover:hover){[data-session-panel-row]:has(>:is(.kode-panel-link,.kode-panel-split-body)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .kode-panel-link:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px;border-radius:var(--dsw-radius-sm)}
+.kode-panel-split-body{cursor:pointer}
+.kode-panel-split-toggle{all:unset;box-sizing:border-box;display:flex;align-items:baseline;flex:1 1 auto;min-width:0;width:100%;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.kode-panel-split-toggle>[data-row-part=content]{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-panel-split-toggle:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px;border-radius:var(--dsw-radius-sm)}
 /* Compact metadata owns a right-aligned grid track; both title and detail can shrink without pushing the row wide. */
 [data-kode-panel-row][data-kode-compact] [data-row-part=lines]{display:grid;grid-template-columns:minmax(0,1fr) fit-content(55%);align-items:baseline;gap:6px}
 /* Fade cover, shared by every profile-card row with a right-edge action: the action takes no room in the row. It
@@ -58,6 +62,8 @@ body[data-ds-dark-theme] [data-review-status=open]{--kode-review-fill:#3fb950}bo
 [data-kode-panel-row]>[data-row-part=trailing]{position:absolute;top:calc(50% - 7px);right:6px;opacity:0;pointer-events:none;transition:opacity 120ms ease,transform 160ms ease}
 [data-kode-panel-row]:has(>button[aria-expanded=true])>[data-row-part=trailing]{opacity:1;transform:rotate(180deg)}
 [data-kode-panel-row]:has(>button[aria-expanded=true]) [data-row-part=lines]{-webkit-mask-image:linear-gradient(to left,transparent 0 16px,#000 28px);mask-image:linear-gradient(to left,transparent 0 16px,#000 28px)}
+[data-kode-panel-row]:has(.kode-panel-split-toggle[aria-expanded=true])>[data-row-part=trailing]{opacity:1;transform:rotate(180deg)}
+[data-kode-panel-row]:has(.kode-panel-split-toggle[aria-expanded=true]) [data-row-part=lines]{-webkit-mask-image:linear-gradient(to left,transparent 0 16px,#000 28px);mask-image:linear-gradient(to left,transparent 0 16px,#000 28px)}
 [data-kode-panel-row]>.kode-panel-remove{display:none;position:absolute;top:calc(50% - 11px);right:3px;flex:none;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
 [data-kode-panel-row]>.kode-panel-remove[aria-disabled=true]{cursor:default}
 [data-kode-panel-row]>.kode-panel-remove:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
@@ -91,6 +97,9 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-relay-dir{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary)}
 .kode-relay-peer-avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;border-radius:50%;overflow:hidden}
 .kode-relay-peer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-relay-peer-link{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:1px 4px;margin:-1px -4px -1px -2px;border:0;border-radius:4px;background:none;color:var(--dsw-alias-label-primary,inherit);font:inherit;text-align:left;cursor:pointer;text-decoration:none}
+@media(hover:hover){.kode-relay-peer-link:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-state-business-primary,#3d6ff5)}.kode-relay-peer-link:hover>.kode-relay-peer-name{text-decoration:underline}}
+.kode-relay-peer-link:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
 /* U1, shared with Palm's device details: no fill; a hairline under the row icon's centre; text starts at the row title's edge (6 + 16 + 8 = 30px). */
 .kode-panel-detail{display:grid;gap:6px;min-width:0;margin:0 0 6px 13px;padding:2px 8px 4px 16px;border-left:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere;animation:kode-detail-open 140ms cubic-bezier(.2,0,0,1)}
 @keyframes kode-detail-open{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
@@ -1733,8 +1742,6 @@ body[data-ds-dark-theme] .kode-panel-symbol-dot[data-st=done]{background:var(--d
 .kode-panel-symbol-dot[data-st=idle]{background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 0 0 1.5px var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)),inset 0 0 0 1.75px var(--dsw-alias-label-tertiary)}
 .kode-panel-tag-cluster{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
 .kode-panel-tag-cluster>.kode-settings-tag{max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kode-relay-jump{border:0;background:none;padding:0;color:var(--dsw-alias-state-business-primary,#3d6ff5);font:inherit;font-size:12px;cursor:pointer}
-.kode-relay-jump:hover{text-decoration:underline}
 /* ── Partner sidebar: peer top-level section above Workspaces, IM rows, hover-reveal actions and narrow rail ── */
 .kode-bots-section{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px}
 .kode-bots-section.is-solo{flex:1 1 auto;min-height:0;margin-bottom:0}
