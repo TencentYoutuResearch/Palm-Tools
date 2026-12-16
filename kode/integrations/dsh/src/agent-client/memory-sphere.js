@@ -83,9 +83,9 @@
     let width = 0, height = 0, ratio = 1, frame = 0, selected = -1, hovered = -1
     let visibleEdges = [], active = true, drag = null, pinch = 0
     let dark = false, sorted = [], focused = -1
-    let spin = null
+    let spin = null, emphasis = 0, lastPaint = 0, paper = ''
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')
-    const font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    const font = '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     const ink = {
       invariant: ['#6557d3', '#ab9aff'], recipe: ['#008978', '#4dd9bd'],
       gotcha: ['#cc7919', '#ffb859'], preference: ['#327ad5', '#70b6ff'],
@@ -108,7 +108,9 @@
       invalidate()
     }
     function theme() {
-      dark = getComputedStyle(canvas).getPropertyValue('--memory-dark').trim() === '1'
+      const style = getComputedStyle(canvas)
+      dark = style.getPropertyValue('--memory-dark').trim() === '1'
+      paper = style.getPropertyValue('--dsw-alias-bg-base').trim() || (dark ? '#151515' : '#fff')
       invalidate()
     }
     function updateEdges(withTags) {
@@ -140,6 +142,13 @@
       const distance = 4, focal = Math.sqrt(distance * distance - 1)
       const base = clamp(48 / Math.sqrt(count + 19), 2.6, 9.6) * Math.min(1, radius / 217) * Math.sqrt(camera.zoom)
       const focus = hovered >= 0 ? hovered : focused >= 0 ? focused : selected
+      // Short fade on entry and exit. In a dense graph moving from one node
+      // to its neighbor keeps the background dimmed throughout.
+      const target = focus >= 0 ? 1 : 0
+      const step = reduced?.matches || drag || spin ? 1 : clamp(now - lastPaint, 1, 32) / 120
+      lastPaint = now
+      emphasis += clamp(target - emphasis, -step, step)
+      if (emphasis !== target) invalidate()
       for (const p of points) {
         memorySphereRotate(camera.rotation, positions[p.index], p)
         const scale = focal / (distance - p.z)
@@ -147,6 +156,7 @@
         p.y = cy + p.y * radius * scale
         p.r = (0.86 + p.z * 0.12) * scale * base * (1 + Math.min(0.62, Math.log2(1 + p.degree) * 0.23))
         p.near = p.index === focus
+        if (p.near) p.r += Math.max(2, p.r * 0.24) * emphasis
       }
       // Batch strokes by style. Avoid drawing a dense mesh of indistinguishable
       // background links at overview scale; focused links always take priority.
@@ -175,36 +185,29 @@
         ctx.strokeStyle = kind === 'contradicts' ? (dark ? '#ff8a99' : '#d14e66')
           : kind === 'supersedes' ? (dark ? '#58d2ba' : '#098276')
           : hot ? color(points[focus]) : (dark ? '#a4b8e4' : '#6079b3')
-        ctx.lineWidth = hot ? 2 : 1.25
-        ctx.globalAlpha = hot ? 0.96 : (focus >= 0 ? 0.09 : (kind === 'tag' ? 0.31 : 0.5)) * (1 + depth * 0.26) * Math.max(0.15, fade)
+        ctx.lineWidth = hot ? 1.4 + 0.6 * emphasis : 1.25
+        const normal = (kind === 'tag' ? 0.31 : 0.5) * (1 + depth * 0.26) * Math.max(0.15, fade)
+        ctx.globalAlpha = hot ? 0.96 : normal * (1 - 0.85 * emphasis)
         ctx.stroke(path)
       }
       ctx.setLineDash([])
-      sorted = [...points].sort((a,b) => +a.near - +b.near || a.z - b.z)
+      sorted = [...points].sort((a,b) =>
+        +(a.index === focus) - +(b.index === focus) || +a.near - +b.near || a.z - b.z)
       const inFrame = p => p.x >= -p.r && p.x <= width + p.r && p.y >= -p.r && p.y <= height + p.r
       for (const p of sorted) {
         if (!inFrame(p)) continue
-        const hot = p.index === focus || p.index === selected
-        const opacity = focus >= 0 && !p.near && !hot ? 0.23 : p.near || hot ? 1 : Math.min(1, 0.76 + p.z * 0.33)
+        const opacity = Math.min(1, 0.76 + p.z * 0.33)
         ctx.fillStyle = color(p)
-        if (hot) {
-          ctx.globalAlpha = opacity * 0.2
-          ctx.beginPath(); ctx.arc(p.x,p.y,p.r + 6,0,Math.PI*2); ctx.fill()
-        }
-        ctx.globalAlpha = opacity
+        ctx.globalAlpha = p.near ? 1 : opacity * (1 - 0.78 * emphasis)
         ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill()
       }
       ctx.globalAlpha = 1
-      // Selection opens the inspector. Only the pointer or keyboard can
-      // reveal a title on the otherwise transparent canvas.
+      // A click opens the inspector, but should never pin canvas labels.
       const preview = points[hovered >= 0 ? hovered : focused]
-      if (preview && inFrame(preview) && !drag) drawTooltip(preview)
+      if (preview && inFrame(preview) && !drag) drawNeighborhood(preview, inFrame)
     }
 
-    function drawTooltip(p) {
-      const limit = Math.min(width - 32, 320)
-      if (limit < 20 || height < 32) return
-      ctx.font = '600 ' + font
+    function fitTitle(p, limit) {
       const chars = Array.from(p.label)
       let text = chars.length > 80 ? chars.slice(0, 80).join('') + '…' : p.label
       if (ctx.measureText(text).width > limit) {
@@ -216,13 +219,44 @@
         }
         text = chars.slice(0, lo).join('') + '…'
       }
-      const w = ctx.measureText(text).width + 16
-      const x = clamp(p.x - w / 2, 8, width - w - 8)
-      const y = clamp(p.y - p.r >= 38 ? p.y - p.r - 34 : p.y + p.r + 10, 4, height - 28)
-      ctx.fillStyle = dark ? '#e2eaff' : '#243756'
-      ctx.beginPath(); ctx.roundRect(x, y, w, 24, 6); ctx.fill()
-      ctx.fillStyle = dark ? '#172441' : '#fff'
-      ctx.textBaseline = 'middle'; ctx.fillText(text, x + 8, y + 12.5)
+      return text
+    }
+
+    function drawNeighborhood(center, inFrame) {
+      if (width < 56 || height < 36) return
+      const peers = sorted.filter(p => p !== center && p.near && inFrame(p)).reverse()
+      const boxes = []
+      const budget = clamp(Math.floor(width * height / 27000), 2, 10)
+      // Center wins. Try alternate positions for neighbors, skipping labels
+      // that would overlap a highlighted dot, another title or the viewport.
+      const overlaps = (a,b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+      const occupied = [center,...peers].map(p => ({
+        left:p.x-p.r-3, right:p.x+p.r+3, top:p.y-p.r-3, bottom:p.y+p.r+3,
+      }))
+      ctx.lineJoin = 'round'
+      ctx.textBaseline = 'middle'
+      ctx.strokeStyle = paper
+      for (const p of [center,...peers.slice(0, budget * 3)]) {
+        if (boxes.length >= budget) break
+        const main = p === center
+        ctx.font = (main ? '600 15px ' : '500 12px ') + font
+        const text = fitTitle(p, Math.min(width - 28, main ? 326 : 156))
+        const w = ctx.measureText(text).width
+        const x = clamp(p.x - w/2, 12, width - w - 12)
+        const gap = p.r + (main ? 21 : 15)
+        const options = [[x,p.y + gap], [x,p.y - gap], [p.x + gap,p.y], [p.x - gap - w,p.y]]
+        for (const [left,y] of options) {
+          const box = { left:left-5, right:left+w+5, top:y-11, bottom:y+11 }
+          if (box.left < 0 || box.right > width || box.top < 1 || box.bottom > height-1) continue
+          if (boxes.some(b => overlaps(box,b)) || (!main && occupied.some(b => overlaps(box,b)))) continue
+          boxes.push(box)
+          ctx.fillStyle = main ? (dark ? '#fff' : '#15151b') : (dark ? '#d7d8df' : '#41424c')
+          ctx.lineWidth = main ? 5 : 4
+          ctx.strokeText(text, left, y)
+          ctx.fillText(text, left, y)
+          break
+        }
+      }
     }
 
     function local(e) {

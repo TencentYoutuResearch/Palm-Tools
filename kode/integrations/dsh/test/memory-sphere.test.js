@@ -72,7 +72,7 @@ function chart({ reduced = true } = {}) {
   return { canvas, api, paths, frames, camera, picked, draws, labels, draw, send, disconnected:() => disconnected }
 }
 
-test('only the hovered or keyboard-focused title is visible and selection does not pin it', () => {
+test('hover and keyboard show the focused node and its direct neighbors only, without pinning titles', () => {
   const ui = chart()
   ui.draw()
   assert.deepEqual(ui.labels, [])
@@ -81,17 +81,42 @@ test('only the hovered or keyboard-focused title is visible and selection does n
   const [x,y] = ui.paths[0]
   ui.send('pointermove',x,y)
   ui.draw()
-  assert.deepEqual(ui.labels, ['Memory 0'])
+  assert.deepEqual(ui.labels, ['Memory 0','Memory 1'])
   ui.api.configure(0,true)
   ui.send('pointerleave',x,y)
   ui.draw()
   assert.deepEqual(ui.labels, [])
   ui.send('keydown',0,0,{ key:'ArrowRight' })
   ui.draw()
-  assert.deepEqual(ui.labels, ['Memory 1'])
+  assert.equal(ui.labels[0], 'Memory 1')
+  assert.deepEqual(ui.labels.slice(1).sort(), ['Memory 0','Memory 2'])
+  ui.api.configure(0,false)
+  ui.draw()
+  assert.deepEqual(ui.labels, ['Memory 1','Memory 0'])
   ui.send('blur',0,0)
   ui.draw()
   assert.deepEqual(ui.labels, [])
+  ui.api.destroy()
+})
+
+test('hover animation grows the node, settles, and stops painting after pointer exit', () => {
+  const ui = chart({reduced:false})
+  ui.draw()
+  const [x,y] = ui.paths[0]
+  const radius = () => ui.draws.find(p => p.x === x && p.y === y).r
+  const before = radius()
+  ui.send('pointermove',x,y)
+  ui.draw(16,true)
+  const during = radius()
+  assert.ok(during > before)
+  for (let t=32; t<=192 && ui.frames.size; t+=16) ui.draw(t,true)
+  assert.ok(radius() > during)
+  assert.equal(ui.frames.size,0)
+  ui.send('pointerleave',x,y)
+  for (let t=208; t<=400 && ui.frames.size; t+=16) ui.draw(t,true)
+  assert.deepEqual(ui.labels,[])
+  assert.equal(radius(),before)
+  assert.equal(ui.frames.size,0)
   ui.api.destroy()
 })
 
