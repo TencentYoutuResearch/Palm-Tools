@@ -32,8 +32,9 @@ test('host EOF stops a lock waiter and the installer tree, then releases the ins
   await mkdir(join(data, 'node-24/node_modules/node/bin'))
   await symlink(process.execPath, join(data, 'node-24/node_modules/node/bin/node'))
   await file('runtime/install.complete', kodeNewUi.dsh)
-  await file('runtime/node_modules/@deepseek-ai/dsh/package.json', JSON.stringify({ version: kodeNewUi.dsh }))
-  await file('runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '')
+  await file('runtime/node_modules/@deepseek-ai/dsh/package.json', JSON.stringify({ version: kodeNewUi.dsh, type: 'module' }))
+  await file('runtime/node_modules/pnpm/package.json', JSON.stringify({ version: kodeNewUi.pnpm }))
+  await file('runtime/node_modules/pnpm/bin/pnpm.mjs', '')
 
   // An installer with its own long-lived package manager. Both ignore the
   // initial TERM to exercise the bounded shutdown and process-group cleanup.
@@ -42,11 +43,17 @@ test('host EOF stops a lock waiter and the installer tree, then releases the ins
     require('node:fs').writeFileSync(process.env.KODE_EXTENSION_DATA + '/descendant.pid', String(process.pid))
     setInterval(() => {}, 60000)
   `
-  await file('runtime/node_modules/.bin/dsh', `#!/usr/bin/env node
-    process.on('SIGTERM', () => {})
-    require('node:fs').writeFileSync(process.env.KODE_EXTENSION_DATA + '/installer.pid', String(process.pid))
-    require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'inherit' })
-  `, 0o755)
+  await file('runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', `
+    import fs from 'node:fs'
+    import { spawn } from 'node:child_process'
+    export async function runCli({ packageManager } = {}) {
+      if (!packageManager?.args?.[0]?.endsWith('/pnpm/bin/pnpm.mjs')) throw new Error('bundled pnpm was not provided')
+      process.on('SIGTERM', () => {})
+      fs.writeFileSync(process.env.KODE_EXTENSION_DATA + '/installer.pid', String(process.pid))
+      spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'inherit' })
+      setInterval(() => {}, 60000)
+    }
+  `)
   function launch() {
     const child = spawn(process.execPath, [launcher], {
       env: { ...process.env, DSH_HOME: join(data, 'dsh-home'), KODE_EXTENSION_DATA: data, KODE_WORKBENCH_CONNECTION: 'fixture', KODE_NEW_UI_DSH_VERSION: kodeNewUi.dsh },
@@ -128,47 +135,56 @@ async function checkProfileRepair(t, scenario) {
   await mkdir(join(data, 'node-24/node_modules/node/bin'))
   await symlink(process.execPath, join(data, 'node-24/node_modules/node/bin/node'))
   await file(join(data, 'runtime/install.complete'), kodeNewUi.dsh)
-  await file(join(data, 'runtime/node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: kodeNewUi.dsh }))
-  await file(join(data, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js'), '')
-  await file(join(data, 'runtime/node_modules/.bin/dsh'), `#!/usr/bin/env node
-    const fs = require('node:fs'), path = require('node:path'), http = require('node:http')
-    const profile = path.join(process.env.DSH_HOME, 'profiles', 'kode')
-    const installed = path.join(profile, 'node_modules/@kode/dsh/src')
-    if (process.argv[2] === 'plugin') {
-      const assert = require('node:assert/strict')
-      assert.equal(process.argv[6], '@kode/dsh@file:' + path.join(process.env.KODE_EXTENSION_DATA, 'packages/kode-dsh-${digest.slice(0, 12)}.tgz'))
-      assert.equal(fs.existsSync(path.join(profile, 'package.json.lock')), false)
-      if (process.argv.includes('--offline')) {
-        assert.equal(${JSON.stringify(scenario)}, 'failed offline add')
-        fs.writeFileSync(path.join(profile, 'package.json'), ${JSON.stringify(polluted)})
-        fs.writeFileSync(path.join(profile, 'pnpm-lock.yaml'), ${JSON.stringify(lock)})
-        console.error('ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND')
-        process.exit(1)
-      }
-      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, 'package.json'))), ${JSON.stringify(clean)})
-      assert.equal(fs.existsSync(path.join(profile, 'pnpm-lock.yaml')), false)
-      assert.equal(fs.existsSync(installed), false)
-      fs.appendFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'mounts'), 'mount\\n')
-      fs.mkdirSync(installed, { recursive: true })
-      fs.writeFileSync(path.join(installed, '../package.json'), '{"name":"@kode/dsh"}')
-      fs.writeFileSync(path.join(installed, 'host.js'), 'fixed')
-    } else if (fs.readFileSync(path.join(installed, 'host.js'), 'utf8') !== 'fixed') {
-      console.error("Error [ERR_MODULE_NOT_FOUND]: Cannot find package in the profile")
-      process.exitCode = 1
-    } else {
-      fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'dsh.pid'), String(process.pid))
-      const server = http.createServer((req, res) => {
-        if (req.url === '/bundle.css') {
-          fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'css-checked'), req.method)
-          res.on('finish', () => server.close())
-          return res.writeHead(200, { 'content-type': 'text/css' }).end()
+  await file(join(data, 'runtime/node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: kodeNewUi.dsh, type: 'module' }))
+  await file(join(data, 'runtime/node_modules/pnpm/package.json'), JSON.stringify({ version: kodeNewUi.pnpm }))
+  await file(join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'), '')
+  await file(join(data, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js'), `
+    import fs from 'node:fs'
+    import path from 'node:path'
+    import http from 'node:http'
+    import assert from 'node:assert/strict'
+
+    export async function runCli({ packageManager } = {}) {
+      const args = process.argv.slice(2)
+      const profile = path.join(process.env.DSH_HOME, 'profiles', 'kode')
+      const installed = path.join(profile, 'node_modules/@kode/dsh/src')
+      assert.equal(packageManager?.args?.[0], path.join(process.env.KODE_EXTENSION_DATA, 'runtime/node_modules/pnpm/bin/pnpm.mjs'))
+      if (args[0] === 'plugin') {
+        assert.equal(args[4], '@kode/dsh@file:' + path.join(process.env.KODE_EXTENSION_DATA, 'packages/kode-dsh-${digest.slice(0, 12)}.tgz'))
+        assert.equal(fs.existsSync(path.join(profile, 'package.json.lock')), false)
+        if (args.includes('--offline')) {
+          assert.equal(${JSON.stringify(scenario)}, 'failed offline add')
+          fs.writeFileSync(path.join(profile, 'package.json'), ${JSON.stringify(polluted)})
+          fs.writeFileSync(path.join(profile, 'pnpm-lock.yaml'), ${JSON.stringify(lock)})
+          console.error('ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND')
+          process.exitCode = 1
+          return
         }
-        res.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/bundle.css">')
-      })
-      server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=test'))
-      setTimeout(() => server.close(), 8000).unref()
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, 'package.json'), 'utf8')), ${JSON.stringify(clean)})
+        assert.equal(fs.existsSync(path.join(profile, 'pnpm-lock.yaml')), false)
+        assert.equal(fs.existsSync(installed), false)
+        fs.appendFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'mounts'), 'mount\\n')
+        fs.mkdirSync(installed, { recursive: true })
+        fs.writeFileSync(path.join(installed, '../package.json'), '{"name":"@kode/dsh"}')
+        fs.writeFileSync(path.join(installed, 'host.js'), 'fixed')
+      } else if (fs.readFileSync(path.join(installed, 'host.js'), 'utf8') !== 'fixed') {
+        console.error("Error [ERR_MODULE_NOT_FOUND]: Cannot find package in the profile")
+        process.exitCode = 1
+      } else {
+        fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'dsh.pid'), String(process.pid))
+        const server = http.createServer((req, res) => {
+          if (req.url === '/bundle.css') {
+            fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'css-checked'), req.method)
+            res.on('finish', () => server.close())
+            return res.writeHead(200, { 'content-type': 'text/css' }).end()
+          }
+          res.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/bundle.css">')
+        })
+        server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=test'))
+        setTimeout(() => server.close(), 8000).unref()
+      }
     }
-  `, 0o755)
+  `)
   await file(join(profile, 'cordis.yml'), 'business configuration')
   await file(join(profile, 'sessions.sqlite'), 'session database')
   await file(join(profile, 'node_modules/@kode/dsh/package.json'), '{"name":"@kode/dsh"}')
@@ -211,21 +227,26 @@ test('cold launch uses the shared DSH home and does not create a private session
     [join(edition, 'vendor/kode-dsh.tgz'), 'archive'],
     [join(data, 'plugin.stamp'), kodeNewUi.dsh + ':' + (await import('node:crypto')).createHash('sha256').update('archive').digest('hex') + '\n'],
     [join(data, 'runtime/install.complete'), kodeNewUi.dsh],
-    [join(data, 'runtime/node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: kodeNewUi.dsh })],
-    [join(data, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js'), ''],
-    [join(data, 'runtime/node_modules/.bin/dsh'), `#!/usr/bin/env node
-      require('node:fs').writeFileSync(process.env.KODE_EXTENSION_DATA + '/served.json', JSON.stringify({ home: process.env.DSH_HOME, args: process.argv.slice(2) }));
-      const server = require('node:http').createServer((req, res) => {
-        if (req.url === '/fixture.css') return res.writeHead(200, { 'content-type': 'text/css' }).end('body{}');
-        res.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/fixture.css">');
-      });
-      server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture'));
-      process.on('SIGINT', () => server.close());
+    [join(data, 'runtime/node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: kodeNewUi.dsh, type: 'module' })],
+    [join(data, 'runtime/node_modules/pnpm/package.json'), JSON.stringify({ version: kodeNewUi.pnpm })],
+    [join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'), ''],
+    [join(data, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js'), `
+      import fs from 'node:fs'
+      import http from 'node:http'
+      export async function runCli({ packageManager } = {}) {
+        fs.writeFileSync(process.env.KODE_EXTENSION_DATA + '/served.json', JSON.stringify({ home: process.env.DSH_HOME, args: process.argv.slice(2), packageManager }))
+        const server = http.createServer((req, res) => {
+          if (req.url === '/fixture.css') return res.writeHead(200, { 'content-type': 'text/css' }).end('body{}')
+          res.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/fixture.css">')
+        })
+        server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture'))
+        process.on('SIGINT', () => server.close())
+      }
     `],
   ]
   for (const [path, content] of files) {
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, content, { mode: path.endsWith('/.bin/dsh') ? 0o755 : 0o600 })
+    await writeFile(path, content, { mode: 0o600 })
   }
   await mkdir(join(data, 'node-24/node_modules/node/bin'), { recursive: true })
   await writeFile(join(data, 'node-24/node_modules/node/package.json'), JSON.stringify({ version: kodeNewUi.fallbackNode }))
@@ -241,6 +262,7 @@ test('cold launch uses the shared DSH home and does not create a private session
   const launch = JSON.parse(await readFile(join(data, 'served.json'), 'utf8'))
   assert.equal(launch.home, join(home, '.dsh'))
   assert.deepEqual(launch.args.slice(0, 2), ['--profile', 'kode'])
+  assert.equal(launch.packageManager.args[0], join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'))
   assert.equal(existsSync(join(data, 'dsh-home')), false)
   const exit = once(child, 'exit', { signal: AbortSignal.timeout(5000) })
   child.stdin.end()

@@ -1,13 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
-import { posix } from 'node:path'
+import { join, posix } from 'node:path'
 import { damagedPlugin } from '../kode-extension/bin/startup-health.mjs'
 const source = await readFile(new URL('../kode-extension/bin/start.mjs', import.meta.url), 'utf8')
 const body = source.slice(source.indexOf('async function ensurePlugin('), source.indexOf('async function serve('))
+const installBody = source.slice(source.indexOf('async function ensureDsh('), source.indexOf('async function ensureProfile('))
 function fixture(saved, installed = true, fail = () => false) {
   const files = new Map([['/extension/vendor/kode-dsh.tgz', 'archive'], ['/data/plugin.stamp', saved]])
   if (installed) files.set('/home/profiles/kode/node_modules/@kode/dsh/package.json', '{}')
@@ -18,7 +20,8 @@ function fixture(saved, installed = true, fail = () => false) {
     createHash: () => ({ update: () => ({ digest: () => 'hash' }) }),
     progress() {}, log() {}, async mkdir() {}, async copyFile() {},
     withProfileLock: fn => fn(), async recoverPluginOperation() {}, async prepareProfile() {}, damagedPlugin,
-    run(_command, args) {
+    runDsh(_dsh, args, options = {}) {
+      assert.equal(options.preload, true)
       assert.deepEqual(args.slice(0, 5), ['plugin', '--profile', 'kode', 'add', '@kode/dsh@file:/data/packages/kode-dsh-hash.tgz'])
       const mode = args.includes('--offline') ? 'offline' : 'online'
       calls.push(mode)
@@ -30,6 +33,42 @@ function fixture(saved, installed = true, fail = () => false) {
   }
   const fn = compileFunction(`${body}; return ensurePlugin`, Object.keys(mocks))(...Object.values(mocks))
   return { fn, calls, files }
+}
+function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
+  const files = new Map()
+  if (dsh) {
+    files.set('/data/runtime/node_modules/@deepseek-ai/dsh/package.json', '{"version":"new"}')
+    files.set('/data/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '')
+  }
+  if (pnpm) {
+    files.set('/data/runtime/node_modules/pnpm/package.json', '{"version":"pnpm-new"}')
+    files.set('/data/runtime/node_modules/pnpm/bin/pnpm.mjs', '')
+  }
+  if (marker) files.set('/data/runtime/install.complete', 'new\n')
+  const installs = [], quarantines = []
+  const mocks = {
+    join: posix.join, runtime: '/data/runtime', data: '/data', dshVersion: 'new', pnpmVersion: 'pnpm-new',
+    existsSync: p => files.has(p),
+    packageReady: async (manifest, version, entry) => {
+      if (!files.has(entry)) return false
+      try { return JSON.parse(files.get(manifest)).version === version } catch { return false }
+    },
+    rm: async p => files.delete(p),
+    progress() {}, log() {},
+    writeFile: async (p, v) => files.set(p, v),
+    quarantineDependencies: async () => { quarantines.push(true) },
+    installWithRegistryFallback: async (_run, args) => {
+      installs.push(args)
+      files.set('/data/runtime/node_modules/@deepseek-ai/dsh/package.json', '{"version":"new"}')
+      files.set('/data/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '')
+      files.set('/data/runtime/node_modules/pnpm/package.json', '{"version":"pnpm-new"}')
+      files.set('/data/runtime/node_modules/pnpm/bin/pnpm.mjs', '')
+      files.set('/data/runtime/install.complete', 'new\n')
+    },
+    run() {},
+  }
+  const fn = compileFunction(`${installBody}; return ensureDsh`, Object.keys(mocks))(...Object.values(mocks))
+  return { fn, installs, quarantines, files }
 }
 test('runtime upgrade and legacy stamps reinstall the integration', async () => {
   for (const stamp of ['hash', 'old:hash']) {
@@ -64,6 +103,28 @@ test('an offline linked package failure reaches recovery before any online retry
   const f = fixture('old:hash', true, () => { throw failure })
   await assert.rejects(f.fn('dsh'), failure)
   assert.deepEqual(f.calls, ['offline'])
+})
+
+test('ensureDsh installs and upgrades the launcher-owned pnpm runtime with dsh', async () => {
+  const expected = {
+    entry: '/data/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js',
+    pnpm: '/data/runtime/node_modules/pnpm/bin/pnpm.mjs',
+  }
+  const fresh = dshFixture({ dsh: false, pnpm: false, marker: false })
+  assert.deepEqual(await fresh.fn(), expected)
+  assert.equal(fresh.quarantines.length, 1)
+  assert.equal(fresh.installs.length, 1)
+  assert.deepEqual(fresh.installs[0].slice(-2), ['@deepseek-ai/dsh@new', 'pnpm@pnpm-new'])
+
+  const legacy = dshFixture({ dsh: true, pnpm: false, marker: true })
+  assert.deepEqual(await legacy.fn(), expected)
+  assert.equal(legacy.quarantines.length, 0)
+  assert.equal(legacy.installs.length, 1)
+  assert.deepEqual(legacy.installs[0].slice(-2), ['@deepseek-ai/dsh@new', 'pnpm@pnpm-new'])
+
+  const ready = dshFixture({ dsh: true, pnpm: true, marker: true })
+  assert.deepEqual(await ready.fn(), expected)
+  assert.equal(ready.installs.length, 0)
 })
 
 test('the DSH operations parser treats named local archives as tarballs, not registry ranges', () => {
@@ -106,7 +167,59 @@ test('Node 22.23.2 can bootstrap the extension', () => {
   assert.match(result.stderr, /Kode did not pass KODE_WORKBENCH_CONNECTION/)
 })
 
-test('Windows launcher invokes npm and the pinned DSH JS entrypoint directly, without .cmd shells', () => {
+test('run-dsh.mjs invokes the installed DSH CLI with the launcher package manager', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-run-dsh-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const entry = join(root, 'dsh-entry.mjs')
+  await writeFile(entry, `
+    export async function runCli(options) {
+      process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), packageManager: options.packageManager }))
+    }
+  `)
+  const packageManager = {
+    command: '/node/node',
+    args: ['/runtime/node_modules/pnpm/bin/pnpm.mjs'],
+    env: { PATH: '/node:/usr/bin' },
+  }
+  const runner = fileURLToPath(new URL('../kode-extension/bin/run-dsh.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [runner, entry, JSON.stringify(packageManager), 'plugin', '--profile', 'kode'], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), {
+    argv: ['plugin', '--profile', 'kode'],
+    packageManager,
+  })
+})
+
+test('dshCommand launches the pinned DSH JS entrypoint directly, without .cmd shells', () => {
+  const start = source.indexOf('function dshCommand(')
+  const end = source.indexOf('async function runDsh(', start)
+  const command = compileFunction(source.slice(start, end) + '; return dshCommand',
+    ['installSpec', 'dshRunner'])('file:///extension/bin/install-spec.mjs', '/extension/bin/run-dsh.mjs')
+  const dsh = {
+    node: '/node/node',
+    entry: '/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js',
+    packageManager: { command: '/node/node', args: ['/runtime/node_modules/pnpm/bin/pnpm.mjs'], env: { PATH: '/node' } },
+  }
+  assert.deepEqual(command(dsh, ['--profile', 'kode']), ['/node/node', [
+    '/extension/bin/run-dsh.mjs',
+    dsh.entry,
+    JSON.stringify(dsh.packageManager),
+    '--profile',
+    'kode',
+  ]])
+  assert.deepEqual(command(dsh, ['plugin', '--profile', 'kode'], { preload: true }), ['/node/node', [
+    '--import',
+    'file:///extension/bin/install-spec.mjs',
+    '/extension/bin/run-dsh.mjs',
+    dsh.entry,
+    JSON.stringify(dsh.packageManager),
+    'plugin',
+    '--profile',
+    'kode',
+  ]])
+})
+
+test('Windows launcher invokes npm directly, without .cmd shells', () => {
   const start = source.indexOf('function launchCommand(')
   const end = source.indexOf('async function run(', start)
   const mock = compileFunction(source.slice(start, end) + '; return launchCommand', [
@@ -115,8 +228,5 @@ test('Windows launcher invokes npm and the pinned DSH JS entrypoint directly, wi
     { PATH: '/another-node' }, ';', posix.join, path => path === '/node/node_modules/npm/bin/npm-cli.js')
   assert.deepEqual(mock('npm', ['install', '--prefix', 'path with spaces']), [
     'node.exe', ['/node/node_modules/npm/bin/npm-cli.js', 'install', '--prefix', 'path with spaces'],
-  ])
-  assert.deepEqual(mock('/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', ['--profile', 'kode']), [
-    'node.exe', ['/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '--profile', 'kode'],
   ])
 })
