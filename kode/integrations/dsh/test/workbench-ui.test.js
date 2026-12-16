@@ -596,7 +596,7 @@ test('all icon and avatar status dots opt into corner-shape:round so global supe
     '\\.kode-account-device-icon>i',
     '\\.kode-account-dot',
     '\\.kode-wt-dot',
-    '\\.kode-session-bot-item-dot',
+    '\\.kode-panel-symbol-dot',
     '\\.kode-bot-session-unread',
     '\\.kode-bot-busy',
   ]) {

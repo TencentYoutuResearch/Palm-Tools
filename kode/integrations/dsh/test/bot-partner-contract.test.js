@@ -945,3 +945,100 @@ test('BotSessionSettingsView does not discard pendingBotSettings before botOfSes
     harness.unmountAll()
   }
 })
+
+test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/empty align at 6px, trailing Continue button is centered & clickable, and full Kanban keeps 12px gap', () => {
+  // 1. Render BotSessionBoardSection and verify PanelList rows + fold button are wrapped inside .kode-session-bot-list
+  const opened = []
+  const acts = []
+  const bot = { id: 'b1', name: '小奏', main_session_id: 's1' }
+  const tasks = [
+    { id: 't1', bot: 'b1', kind: 'task', status: 'needs_user', title: '确认部署方案' },
+    { id: 't2', bot: 'b1', kind: 'task', status: 'in_progress', title: '运行回归测试' },
+    { id: 't3', bot: 'b1', kind: 'task', status: 'waiting', title: '等待评审意见' },
+    { id: 't4', bot: 'b1', kind: 'task', status: 'planned', title: '整理发布说明' },
+  ]
+  const flatten = (node, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const child of node) flatten(child, out); return out }
+    if (typeof node.type === 'function') return flatten(node.type(node.props ?? {}), out)
+    out.push(node)
+    for (const child of node.children ?? []) flatten(child, out)
+    return out
+  }
+  const scope = {
+    h,
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key,
+    React: { Fragment: 'fragment' },
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    transport: { current: 'local' },
+    Tooltip: ({ children }) => children,
+    LoadingStatus: 'LoadingStatus',
+    SkeletonBar: 'SkeletonBar',
+    IconClockOutlineRegular: 'IconClock',
+    IconPlayOutlineRegular: 'IconPlay',
+    IconGoalOutlineRegular: 'IconGoal',
+    IconLoadingOutlineRegular: 'IconLoading',
+    IconCloseOutlineRegular: 'IconClose',
+    useWorkspaceDirectory: () => ({ current: 'local' }),
+    useBotsData: () => ({ bots: [bot] }),
+    botOfSession: (roster, sid) => roster?.bots?.find(item => item.main_session_id === sid),
+    useWatches: () => ({ data: { tasks, runs: [], watches: [] } }),
+    openBotSettings: (target, tab) => opened.push({ bot: target.id, tab }),
+    taskAct: async payload => { acts.push(payload) },
+  }
+  vm.runInNewContext([
+    source.slice(source.indexOf('  // The board and the parent navigation row keep semantic icons.'), source.indexOf('  // ── Profile-card child rows:')),
+    source.slice(source.indexOf('  const panelAvatarStates ='), source.indexOf('  // Only these types have a packaged icon')),
+    source.slice(source.indexOf('  /** A pending prompt outranks running'), source.indexOf('  function panelAgentTypeFromName(')),
+    source.slice(source.indexOf('  function SessionPanelRow('), source.indexOf('  function SessionGitLocation(')),
+    source.slice(source.indexOf('  function PanelList('), source.indexOf('  function DisclosurePanelRows(')),
+    '  const cardKey = sessionId => `${transport?.current ?? \'local\'}:${sessionId}`',
+    source.slice(source.indexOf('  function BotSessionBoardSection('), source.indexOf('  function BotSessionBoardAction(')),
+    'Object.assign(globalThis, { BotSessionBoardSection })',
+  ].join('\n'), scope)
+
+  const boardTree = scope.BotSessionBoardSection({
+    sessionId: 's1',
+    renderFactorySlot: (name, props) => h('button', { type: 'button', 'data-fold-slot': name, 'data-expanded': String(props.expanded) }, props.label),
+  })
+  assert.equal(boardTree.props.className, 'kode-session-bot-board')
+  const directChildren = boardTree.children.filter(Boolean)
+  assert.equal(directChildren.length, 2, '.kode-session-bot-board has only filter bar and list wrapper as direct flex children')
+  assert.equal(directChildren[0].props.className, 'kode-session-bot-counts')
+  assert.equal(directChildren[1].props.className, 'kode-session-bot-list')
+
+  const listNodes = flatten(directChildren[1])
+  const panelRows = listNodes.filter(node => node.props && Object.hasOwn(node.props, 'data-session-panel-row'))
+  const foldBtns = listNodes.filter(node => node.props?.['data-fold-slot'] === 'conversation.session.panel.fold')
+  assert.equal(panelRows.length, 3, 'visibleLimit=3 renders three task rows inside .kode-session-bot-list')
+  assert.equal(foldBtns.length, 1, 'fold toggle sits inside .kode-session-bot-list instead of directly under .kode-session-bot-board')
+
+  // needs_user row renders the Continue button inside [data-row-part=trailing] and clicking it dispatches task_upsert without opening full board
+  const trailingSlot = flatten(panelRows[0]).find(node => node.props?.['data-row-part'] === 'trailing')
+  assert.ok(trailingSlot, 'needs_user task row renders a trailing slot')
+  const continueBtn = flatten(trailingSlot).find(node => node.type === 'button' && node.props?.className === 'kode-session-bot-item-act')
+  assert.ok(continueBtn, 'trailing slot contains the Continue action button')
+  let stopped = false
+  continueBtn.props.onClick({ stopPropagation: () => { stopped = true } })
+  assert.equal(stopped, true)
+  assert.equal(opened.length, 0)
+  assert.deepEqual(JSON.parse(JSON.stringify(acts)), [{ action: 'task_upsert', task: { id: 't1', status: 'in_progress', reason: '' } }])
+
+  // 2. Right-panel bot board CSS: zero-gap list wrapper, 6px horizontal padding on counts/empty, dead item styles removed
+  assert.match(source, /\.kode-session-bot-list\{display:flex;flex-direction:column;gap:0;min-width:0\}/)
+  assert.match(source, /\.kode-session-bot-counts\{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 6px\}/)
+  assert.match(source, /\.kode-session-bot-empty\{margin:0;padding:0 6px;font-size:12px\}/)
+  assert.doesNotMatch(source, /\.kode-session-bot-items\{|\.kode-session-bot-item\{|\.kode-session-bot-item-dot\{|\.kode-session-bot-item-title\{/, 'deprecated non-row board styles are removed')
+
+  // 3. Interactive trailing button CSS: vertically centered via top:50% + translateY(-50%) and pointer-events:auto on hover/focus-visible/touch
+  assert.match(source, /\[data-kode-panel-row\]>\[data-row-part=trailing\]:has\(button\)\{top:50%;transform:translateY\(-50%\);display:inline-flex;align-items:center\}/)
+  assert.match(source, /\[data-kode-panel-row\]:is\(:hover,:has\(:focus-visible\)\)>\[data-row-part=trailing\]:has\(button\)\{opacity:1;pointer-events:auto\}/)
+  assert.match(source, /\[data-kode-panel-row\]:is\(:hover,:has\(:focus-visible\)\):has\(>\[data-row-part=trailing\] button\) \[data-row-part=lines\]\{-webkit-mask-image:linear-gradient\(to left,transparent 0 42px,#000 56px\);mask-image:linear-gradient\(to left,transparent 0 42px,#000 56px\)\}/)
+  assert.match(source, /\[data-kode-panel-row\]:has\(:focus-visible\)>\[data-row-part=trailing\]:has\(button\)\{opacity:1;pointer-events:auto\}/)
+  assert.match(source, /@media\(hover:none\)\{\[data-kode-panel-row\]>\[data-row-part=trailing\]:has\(button\)\{position:static;top:auto;right:auto;transform:none;opacity:1;pointer-events:auto\}\}/)
+  assert.match(source, /\.kode-session-bot-item-act\{[^}]*white-space:nowrap;/)
+
+  // 4. Full Kanban board specificity: .kode-bots-section.kode-kanban outranks single-class .kode-bots-section (gap:0; margin-bottom:2px)
+  assert.match(source, /\.kode-kanban,\.kode-bots-section\.kode-kanban\{display:flex;flex-direction:column;gap:12px;margin-bottom:0\}/)
+  assert.match(source, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/, 'sidebar partner section keeps 0px gap and 2px bottom margin')
+})

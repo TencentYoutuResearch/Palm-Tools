@@ -505,7 +505,7 @@
         pill('needs_user', '待处理', 'is-amber'), pill('in_progress', '进行中', 'is-blue'), pill('waiting', '计划', 'is-slate')),
       !watchData ? h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' }, h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' }))
       : rows.length > 0
-        ? h(PanelList, { key: `${cardKey(sessionId)}:${filter}`, rows, renderFactorySlot, visibleLimit: 3, renderRow: item => {
+        ? h('div', { className: 'kode-session-bot-list' }, h(PanelList, { key: `${cardKey(sessionId)}:${filter}`, rows, renderFactorySlot, visibleLimit: 3, renderRow: item => {
           const typeLabel = boardItemLabels[item.itemType] ?? boardItemLabels.task
           return h(SessionPanelRow, { key: item.key, compact: true, onClick: openFullBoard,
             icon: h(PanelRowSymbol, { icon: boardItemIcon(item.itemType), state: panelAvatarState(item.status) }),
@@ -518,7 +518,7 @@
               disabled: busy,
               onClick: event => { event.stopPropagation(); void taskAct({ action: 'task_upsert', task: { id: item.task.id, status: 'in_progress', reason: '' } }) },
             }, '继续') })
-        } })
+        } }))
         : h('p', { className: 'kode-secondary kode-session-bot-empty' }, filter ? '当前筛选状态下没有条目。' : '看板暂无待办。'))
   }
   function BotSessionBoardAction({ sessionId, dismissOverlay }) {
