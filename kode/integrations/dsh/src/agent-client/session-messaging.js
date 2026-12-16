@@ -140,13 +140,13 @@
           ? botProfile(peerAvatar.bot)
           : { type: 'custom', name: peerAvatar.bot.name, avatar: peerAvatar.bot.avatar ? { id: peerAvatar.bot.avatar } : null }
         return h('span', { className: 'kode-relay-peer-avatar', 'aria-hidden': true },
-          h(AgentAvatar, { profile, host: 'local', size }))
+          h(AgentAvatar, { profile, host: 'local', size, status: 'idle' }))
       }
       return null
     }
     if (peerAvatar.kind === 'agent' && peerAvatar.profile && typeof AgentAvatar !== 'undefined' && AgentAvatar) {
       return h('span', { className: 'kode-relay-peer-avatar', 'aria-hidden': true },
-        h(AgentAvatar, { profile: peerAvatar.profile, host: peerAvatar.host, size }))
+        h(AgentAvatar, { profile: peerAvatar.profile, host: peerAvatar.host, size, status: 'idle' }))
     }
     return null
   }

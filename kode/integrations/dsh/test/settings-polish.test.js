@@ -637,6 +637,23 @@ test('relay peer avatar and compact kanban bot avatars omit the status dot while
   assert.equal(nodes(relayRendered).some(n => n.props?.className === 'kode-agent-avatar-dot'), false)
   assert.equal(nodes(relayRendered).some(n => n.props?.className === 'kode-agent-avatar-face'), false)
 
+  // Defensive AgentAvatar fallback branches in renderRelayPeerAvatar also pass explicit status='idle'
+  const agentRelayWrap = scope.renderRelayPeerAvatar({ kind: 'agent', profile: { type: 'claude' }, host: 'local' }, 16)
+  assert.equal(agentRelayWrap.props.className, 'kode-relay-peer-avatar')
+  assert.equal(agentRelayWrap.children[0].type, scope.AgentAvatar)
+  assert.equal(agentRelayWrap.children[0].props.status, 'idle')
+
+  const savedBotAvatar = scope.BotAvatar
+  scope.BotAvatar = undefined
+  try {
+    const fallbackBotWrap = scope.renderRelayPeerAvatar({ kind: 'bot', bot }, 16)
+    assert.equal(fallbackBotWrap.props.className, 'kode-relay-peer-avatar')
+    assert.equal(fallbackBotWrap.children[0].type, scope.AgentAvatar)
+    assert.equal(fallbackBotWrap.children[0].props.status, 'idle')
+  } finally {
+    scope.BotAvatar = savedBotAvatar
+  }
+
   // Also stays dot-free under awaiting and delegating states
   for (const next of [
     new Map([['main-1', { pendingInteraction: { kind: 'approval' } }]]),

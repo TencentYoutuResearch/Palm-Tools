@@ -599,9 +599,23 @@ test('all icon and avatar status dots opt into corner-shape:round so global supe
     '\\.kode-panel-symbol-dot',
     '\\.kode-bot-session-unread',
     '\\.kode-bot-busy',
+    '\\.kode-bot-nameplate-avatar',
+    '\\.kode-bot-avatar',
+    '\\.kode-bot-template-glyph',
+    '\\.kode-fast-switch-thumb',
+    ':is\\(\\.kode-integration-row,\\.kode-package-toggle\\) input\\[type="checkbox"\\]\\[role="switch"\\]::before',
+    '\\.kode-skeleton-avatar',
+    '\\.kode-notch-cli-radio\\[aria-checked=true\\] \\.kode-notch-cli-radio-dot::after',
+    '\\.kode-banner-color input\\[type=color\\]',
   ]) {
     assert.match(client, new RegExp(`${selector}\\{[^}]*border-radius:50%[^}]*corner-shape:round`), `${selector} must use circular corner-shape:round`)
   }
+  const nameplateAvatarMatch = client.match(/\.kode-bot-nameplate-avatar\{([^}]*)\}/)
+  assert.ok(nameplateAvatarMatch, '.kode-bot-nameplate-avatar rule must exist')
+  const nameplateAvatarBody = nameplateAvatarMatch[1]
+  assert.match(nameplateAvatarBody, /display:inline-flex;align-items:center;justify-content:center/, '.kode-bot-nameplate-avatar must center its inline-flex avatar without baseline whitespace')
+  assert.match(nameplateAvatarBody, /border-radius:50%;corner-shape:round/, '.kode-bot-nameplate-avatar must opt into a round circle')
+  assert.doesNotMatch(nameplateAvatarBody, /overflow\s*:\s*hidden/, '.kode-bot-nameplate-avatar must keep overflow visible so the status dot is not clipped')
 })
 
 test('collapsed hover HUD reports its measured bottom to the native hosts and restores them when it closes', async () => {
