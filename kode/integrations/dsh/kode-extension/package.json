@@ -9,6 +9,7 @@
   },
   "kodeNewUi": {
     "dsh": "0.2.3-alpha.4",
+    "pnpm": "11.2.2",
     "fallbackNode": "24.22.3"
   }
 }
