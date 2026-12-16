@@ -241,6 +241,7 @@ export class NativeAgentDriver {
           await runHumanShell(this, human.slice(1), signal)
           continue
         }
+        await this.ctx.get?.('kodeMessagingTools')?.ensure?.(this, { signal })
         const { schemas: tools, step: toolStep } = await captureNativeTools(this.ctx.tools, this)
         this.nativeToolStep = toolStep
         const headerTools = questionHeaderTools(tools,binding?.profile)

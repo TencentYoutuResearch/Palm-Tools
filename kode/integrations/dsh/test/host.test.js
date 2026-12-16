@@ -771,3 +771,96 @@ test('memory MCP tools really call the backend memory/tool endpoint', { skip: !u
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('kodeMessagingTools.ensure recovers from transient startup session-registration failure and handles replaced agent instances', async () => {
+  const { createServer } = await import('node:http')
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-host-recover-'))
+  const stubTokenFile = join(root, 'token')
+  await writeFile(stubTokenFile, 'stub-token', 'utf8')
+  let sessionPostAttempts = 0
+  const server = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      if (req.url === '/api/v1/messaging/node') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ node_id: 'node-recover' }))
+        return
+      }
+      if (req.url === '/api/v1/messaging/sessions' && req.method === 'POST') {
+        sessionPostAttempts++
+        if (sessionPostAttempts === 1) {
+          res.writeHead(503, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'backend warming up' }))
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ owner_token: 'sess-tok-' + sessionPostAttempts, session: { title: 'Recovered' } }))
+        return
+      }
+      if (req.url === '/api/v1/messaging/session-tools') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ tools: [] }))
+        return
+      }
+      if (req.url?.includes('/events')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ events: [], cursor: 0 }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({}))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const stubUrl = `http://127.0.0.1:${server.address().port}`
+  const listeners = new Map(), disposers = [], services = new Map(), warnings = []
+  const makeAgent = (id) => {
+    const tools = new Map()
+    const a = {
+      id,
+      isKodeNativeAgent: true,
+      session: { header: { title: 'Test' }, snapshotEvents: () => [] },
+      followup() {},
+      ctx: {
+        tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+        parallel: async () => {},
+      },
+      _tools: tools,
+    }
+    return a
+  }
+  const agent1 = makeAgent('sess-recover')
+  let currentAgent = agent1
+  const ctx = {
+    agents: { list: () => [currentAgent], get: target => target === currentAgent.id ? currentAgent : undefined },
+    logger: { warn: (...args) => warnings.push(args.join(' ')) },
+    on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
+    effect: callback => { disposers.push(callback()) },
+    provide: (name, value) => services.set(name, value),
+    get: name => services.get(name),
+    inject() {},
+  }
+  try {
+    await apply(ctx, { url: stubUrl, tokenFile: stubTokenFile, stateFile: join(root, 'state.json'), pollMs: 50, resumeInactive: false, wecomBridge: false, tapdBridge: false })
+    assert.equal(sessionPostAttempts, 1)
+    assert.equal(agent1._tools.has('kode_sessions_list'), false, 'initial 503 left agent1 without tools')
+    assert.ok(warnings.length >= 1)
+
+    const ensure = services.get('kodeMessagingTools')?.ensure
+    assert.equal(typeof ensure, 'function')
+    await ensure(agent1)
+    assert.equal(sessionPostAttempts, 2)
+    assert.equal(agent1._tools.has('kode_sessions_list'), true, 'ensure immediately recovers tools after transient 503')
+
+    const agent2 = makeAgent('sess-recover')
+    currentAgent = agent2
+    await ensure(agent2)
+    assert.equal(sessionPostAttempts, 3)
+    assert.equal(agent2._tools.has('kode_sessions_list'), true, 'replacing an agent instance installs tools on the new instance')
+    assert.equal(agent1._tools.has('kode_sessions_list'), false, 'stale agent1 tools are disposed when superseded')
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await new Promise(resolve => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -369,3 +369,38 @@ test('injects kode-memory prompt once per native thread when memory_search is en
     assert.equal(prompts[3].some(part => part.text?.includes('<kode-memory>')), false, 'disabled memory_enabled skips <kode-memory>')
   } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })
+
+test('reopens an ACP runtime when newly registered tools arrive after a tool-less start, and keeps runtime when tools shrink', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-tool-refresh-')), cwd = join(root, 'proj'), log = join(root, 'wire.jsonl')
+  await mkdir(cwd)
+  const acp = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'agy-fixture', name: 'Antigravity fixture', type: 'antigravity', executable: process.execPath, args: [acp], env: { KODE_ACP_FIXTURE_LOG: log } },
+  ])
+  const events = []
+  const session = { header: { cwd }, snapshotEvents: () => events, append: (type, data) => { const event = { type, data, seq: events.length }; events.push(event); return event } }
+  const agent = { id: 'acp-refresh-session', session, ctx: { parallel: async () => {}, get: () => undefined, tools: { execute: async () => ({ isError: false, content: [{ type: 'text', text: 'ok' }] }) } } }
+  const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: (s, key) => key === 'kodeTurnBoundary' ? { lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } } : undefined } }
+  const adapter = new AgentRuntimeAdapter(ctx, profiles, { recordNative: () => {}, integrationSettings: async () => ({ messaging_enabled: true, memory_enabled: false }) })
+  const request = (id, text, tools) => ({
+    sessionId: agent.id, provider: profileRoute('agy-fixture'), model: 'fixture-fast',
+    messages: [{ id, role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text }] }],
+    tools, signal: AbortSignal.timeout(5000),
+  })
+  try {
+    await consume(adapter.stream(request('t1', 'first', [])))
+    await consume(adapter.stream(request('t2', 'second', [{ name: 'kode_sessions_list', description: 'list', parameters: { type: 'object' } }])))
+    await consume(adapter.stream(request('t3', 'third', [])))
+
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    const created = rows.filter(row => row.method === 'session/new')
+    const loaded = rows.filter(row => row.method === 'session/load')
+    const prompts = rows.filter(row => row.method === 'session/prompt')
+    assert.equal(created.length, 1)
+    assert.deepEqual(created[0].params.mcpServers, [], 'first start had zero tools')
+    assert.equal(loaded.length, 1, 'newly arrived tools reopen runtime once with mcpServers')
+    assert.equal(loaded[0].params.mcpServers.length, 1)
+    assert.equal(loaded[0].params.mcpServers[0].name, 'kode')
+    assert.equal(prompts.length, 3, 'shrinking tool set on turn 3 does not needlessly reopen runtime')
+  } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})

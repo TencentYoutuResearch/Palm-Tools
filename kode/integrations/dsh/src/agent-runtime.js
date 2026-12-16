@@ -708,7 +708,8 @@ export class AgentRuntimeAdapter {
       const tools = mountTitleTool ? [...(options.tools ?? []), nameSessionTool] : options.tools ?? []
       runtime = this.live.get(agent.id)
       const autoCompactRevision = profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact')?.seq ?? -1 : -1
-      if (runtime && runtime.autoCompactRevision !== autoCompactRevision) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
+      const needsToolRefresh = Boolean(runtime && !options.nativeContinuation && tools.some(tool => !runtime.tools?.some(existing => existing.name === tool.name)))
+      if (runtime && (runtime.autoCompactRevision !== autoCompactRevision || needsToolRefresh)) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
       if (runtime?.rpc.closed) { this.live.delete(agent.id); runtime = undefined }
       if (!runtime && options.nativeContinuation) throw new Error('原生目标连接已关闭，不能重放继续事件。')
       let threadPatch
