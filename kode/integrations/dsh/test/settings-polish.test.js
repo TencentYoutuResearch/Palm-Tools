@@ -513,6 +513,7 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   assert.equal(partnerRow.detail.children[1].children[0].children[0].type, 'BotAvatar')
   assert.equal(partnerRow.detail.children[1].children[0].children[0].props.size, 16)
   assert.equal(partnerRow.detail.children[1].children[0].children[0].props.bot.id, 'b1')
+  assert.equal(partnerRow.detail.children[1].children[0].children[0].props.showStatus, false)
   assert.equal(partnerRow.detail.children[1].children[1].props.className, 'kode-relay-peer-name')
   let stopped = false
   partnerRow.detail.children[1].props.onClick({ stopPropagation() { stopped = true } })
@@ -567,4 +568,105 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   assert.equal(peerLine.children[1].children[0].props.profile.avatar.id, 'gallery/opus-rule')
   assert.equal(peerLine.children[2].type, 'strong')
   assert.equal(text(peerLine.children[2]), 'Opus 协助')
+
+  // Bot sender in RelayCard suppresses status dot so the 16px circular peer avatar is never clipped
+  const botCard = scope.RelayCard({
+    relay: { id: 'r-bot', address: 'local/partner-sess', title: '伙伴推送', content: 'hi' },
+    nameOf,
+    sessionId: 'here',
+  })
+  const botToggleProps = nodes(botCard).find(n => n.type === scope.RelayToggle).props
+  const botPeerLine = nodes(scope.RelayToggle(botToggleProps)).find(n => n.props?.className === 'kode-relay-peer-line')
+  assert.equal(botPeerLine.children[1].props.className, 'kode-relay-peer-avatar')
+  assert.equal(botPeerLine.children[1].children[0].type, 'BotAvatar')
+  assert.equal(botPeerLine.children[1].children[0].props.size, 16)
+  assert.equal(botPeerLine.children[1].children[0].props.showStatus, false)
+})
+
+test('relay peer avatar and compact kanban bot avatars omit the status dot while default BotAvatar keeps live status', () => {
+  let statuses = new Map([['main-1', { running: true }]])
+  let statusSubscribeCount = 0
+  const bot = { id: 'b1', name: 'MR 审查伙伴', agent_type: 'claude', avatar: 'gallery/partner-bot', main_session_id: 'main-1', sessions: [{ id: 'main-1' }, { id: 'child-1' }] }
+  const scope = {
+    h, kodeT, React: { Fragment: 'fragment', useRef: () => ({ current: null }) },
+    useState: val => [typeof val === 'function' ? val() : val, () => {}],
+    useEffect() {},
+    useSyncExternalStore: (sub, get) => { const unsub = sub(() => {}); unsub?.(); return get() },
+    useAvatarLibrary: () => ({ loaded: true, avatars: [{ id: 'gallery/partner-bot', name: 'Partner' }] }),
+    avatarAnimationStatus: status => status,
+    avatarAnimationFrames: () => [],
+    transport: { current: 'local', path: url => url },
+    FishLogo: 'FishLogo', IconAgentPresetOutlineRegular: 'PresetIcon',
+    IconSearchOutlineRegular: 'search', IconPlusOutlineRegular: 'plus',
+    Button: 'Button', SelectField: 'SelectField', Failure: 'Failure', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
+    WorkspaceAccessDetails: 'WorkspaceAccessDetails',
+    TASK_STATUS_OPTIONS: [], shortTime: () => '12:00',
+    botsSnapshot: { data: { workspaces: [] } },
+    useWatches: () => ({ data: { tasks: [{ id: 't1', bot: 'b1', status: 'in_progress', title: '跟进 MR' }], runs: [], watches: [] } }),
+    taskAct: async () => {},
+    botLinkedSessionIds: row => [row.main_session_id, ...(row.sessions ?? []).map(s => s.id)].filter(Boolean),
+    avatarContext: {
+      get: name => name === 'uiSession' ? {
+        sessionStatus: {
+          subscribe: () => { statusSubscribeCount += 1; return () => {} },
+          getSnapshot: () => statuses,
+        },
+      } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    },
+  }
+  vm.runInNewContext([
+    between('  function AgentAvatar(', '  async function stageAvatarPrompt('),
+    between('  function botProfile(', '  /** The session currently shown'),
+    between('  function renderRelayPeerAvatar(', '  // Presentation only'),
+    between('  const KANBAN_COLUMNS = [', '  const BOT_SLUG = '),
+  ].join('\n'), scope)
+
+  // Relay peer avatar (16px): passes showStatus=false, does not subscribe to live status, and renders no dot/ring
+  const relayWrap = scope.renderRelayPeerAvatar({ kind: 'bot', bot }, 16)
+  assert.equal(relayWrap.props.className, 'kode-relay-peer-avatar')
+  const relayBotEl = relayWrap.children[0]
+  assert.equal(relayBotEl.type, scope.BotAvatar)
+  assert.equal(relayBotEl.props.showStatus, false)
+  const relayAgentEl = scope.BotAvatar(relayBotEl.props)
+  assert.equal(relayAgentEl.type, scope.AgentAvatar)
+  assert.equal(relayAgentEl.props.status, 'idle')
+  assert.equal(statusSubscribeCount, 0, 'showStatus=false avoids subscribing to session status updates')
+  const relayRendered = scope.AgentAvatar(relayAgentEl.props)
+  assert.equal(relayRendered.props['data-avatar-state'], 'idle')
+  assert.equal(nodes(relayRendered).some(n => n.props?.className === 'kode-agent-avatar-dot'), false)
+  assert.equal(nodes(relayRendered).some(n => n.props?.className === 'kode-agent-avatar-face'), false)
+
+  // Also stays dot-free under awaiting and delegating states
+  for (const next of [
+    new Map([['main-1', { pendingInteraction: { kind: 'approval' } }]]),
+    new Map([['child-1', { running: true }]]),
+  ]) {
+    statuses = next
+    const rendered = scope.AgentAvatar(scope.BotAvatar({ bot, size: 16, showStatus: false }).props)
+    assert.equal(rendered.props['data-avatar-state'], 'idle')
+    assert.equal(nodes(rendered).some(n => n.props?.className === 'kode-agent-avatar-dot'), false)
+  }
+
+  // Default BotAvatar (sidebar / partner card) still shows live status dot and ring
+  statuses = new Map([['main-1', { running: true }]])
+  const liveAgentEl = scope.BotAvatar({ bot, size: 32 })
+  assert.equal(liveAgentEl.props.status, 'running')
+  assert.ok(statusSubscribeCount > 0)
+  const liveRendered = scope.AgentAvatar(liveAgentEl.props)
+  assert.equal(liveRendered.props['data-avatar-state'], 'running')
+  assert.equal(nodes(liveRendered).some(n => n.props?.className === 'kode-agent-avatar-dot'), true)
+  assert.equal(nodes(liveRendered).some(n => n.props?.className === 'kode-agent-avatar-face'), true)
+
+  // Compact KanbanCard header (18px) and BotsKanbanBoard filter chip (16px) also disable status dot
+  const kanbanCard = scope.KanbanCard({ item: { kind: 'task', task: { id: 't1', status: 'in_progress', title: 'T' }, time: 1 }, bot, showBot: true, ui: () => null, busy: false, onAct: async () => {} })
+  const kanbanCardAvatar = nodes(kanbanCard).find(n => n.type === scope.BotAvatar)
+  assert.equal(kanbanCardAvatar.props.size, 18)
+  assert.equal(kanbanCardAvatar.props.showStatus, false)
+
+  const board = scope.BotsKanbanBoard({ data: { bots: [bot, { ...bot, id: 'b2', name: '助手 B' }] }, ui: () => null })
+  const chipAvatars = nodes(board).filter(n => n.type === scope.BotAvatar)
+  assert.equal(chipAvatars.length, 2)
+  assert.ok(chipAvatars.every(node => node.props.size === 16 && node.props.showStatus === false))
+  assert.match(source, /\.kode-kanban-who>span:not\(\.kode-agent-avatar\)\{overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/)
 })

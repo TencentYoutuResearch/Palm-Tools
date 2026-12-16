@@ -3622,12 +3622,15 @@ Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, s
   ])
   assert.deepEqual(Array.from(scope.botPendingSessions(bot, statuses, catalogById), r => `${r.id}:${r.kind}`), ['fresh-home:approval'])
   assert.equal(scope.BotAvatar({ bot }).props.status, 'awaiting')
+  assert.equal(scope.BotAvatar({ bot, showStatus: false }).props.status, 'idle')
 
   statuses = new Map([['watch-1', { running: true }]])
   assert.equal(scope.BotAvatar({ bot }).props.status, 'delegating', 'an idle main session with a working child wears the violet orbit')
+  assert.equal(scope.BotAvatar({ bot, showStatus: false }).props.status, 'idle')
 
   statuses = new Map([['main', { running: true }]])
   assert.equal(scope.BotAvatar({ bot }).props.status, 'running')
+  assert.equal(scope.BotAvatar({ bot, showStatus: false }).props.status, 'idle')
 
   // A child session finishing on its own never raises a partner badge.
   statuses = new Map([['watch-1', { completionUnread: true, running: false }]])

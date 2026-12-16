@@ -614,10 +614,11 @@
     const url = value?.startsWith('data:image/') ? value : value ? `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle` : null
     return { type, avatar: url ? { id: value, url } : null }
   }
-  function useBotAvatarStatus(bot) {
+  function useBotAvatarStatus(bot, enabled = true) {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
     const subscribe = listener => {
+      if (!enabled) return () => {}
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
@@ -626,6 +627,7 @@
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
+      if (!enabled) return 'idle'
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
       const ids = botLinkedSessionIds(bot, byId)
       const running = id => {
@@ -641,9 +643,9 @@
       return 'idle'
     })
   }
-  function BotAvatar({ bot, size = 32, preview = false }) {
-    const status = useBotAvatarStatus(bot)
-    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: status ?? 'idle', preview })
+  function BotAvatar({ bot, size = 32, preview = false, showStatus = true }) {
+    const status = useBotAvatarStatus(bot, showStatus)
+    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: showStatus ? (status ?? 'idle') : 'idle', preview })
   }
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {

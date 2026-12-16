@@ -95,7 +95,7 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 /* B: a quiet From / To label keeps the direction readable next to the peer; the name alone truncates. */
 .kode-relay-peer{display:flex;justify-content:flex-end;align-items:center;gap:4px;min-width:0}
 .kode-relay-dir{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary)}
-.kode-relay-peer-avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;border-radius:50%;overflow:hidden}
+.kode-relay-peer-avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;border-radius:50%;corner-shape:round;overflow:hidden}
 .kode-relay-peer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-relay-peer-link{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:1px 4px;margin:-1px -4px -1px -2px;border:0;border-radius:4px;background:none;color:var(--dsw-alias-label-primary,inherit);font:inherit;text-align:left;cursor:pointer;text-decoration:none}
 @media(hover:hover){.kode-relay-peer-link:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-state-business-primary,#3d6ff5)}.kode-relay-peer-link:hover>.kode-relay-peer-name{text-decoration:underline}}
@@ -624,7 +624,7 @@ button[aria-expanded=false] .kode-bots-chevron{transform:rotate(-90deg)}
 .kode-kanban-empty{margin:auto 0;padding:18px 8px;text-align:center;font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .kode-kanban-card{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:9px;background:var(--dsw-alias-bg-surface-l1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 .5px var(--dsw-alias-border-l3);min-width:0}
 .kode-kanban-card.is-live{box-shadow:0 0 0 1px color-mix(in srgb,#3d6ff5 45%,transparent)}
-.kode-kanban-card-head{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary)}.kode-kanban-who{display:inline-flex;align-items:center;gap:5px;min-width:0;font-weight:500;color:var(--dsw-alias-label-primary)}.kode-kanban-who>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kode-kanban-time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kode-kanban-card-head{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary)}.kode-kanban-who{display:inline-flex;align-items:center;gap:5px;min-width:0;font-weight:500;color:var(--dsw-alias-label-primary)}.kode-kanban-who>span:not(.kode-agent-avatar){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kode-kanban-time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
 .kode-kanban-pill{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary)}
 .kode-kanban-pill.is-amber{background:color-mix(in srgb,#f0b232 20%,transparent);color:#c98a12}.kode-kanban-pill.is-blue{background:color-mix(in srgb,#3d6ff5 18%,transparent);color:#3d6ff5}.kode-kanban-pill.is-green{background:color-mix(in srgb,#23a55a 18%,transparent);color:#23a55a}.kode-kanban-pill.is-rose{background:color-mix(in srgb,#f23f43 18%,transparent);color:#f23f43}
 .kode-kanban-live-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;background:currentColor;animation:kode-bot-pulse 1.4s ease-in-out infinite}

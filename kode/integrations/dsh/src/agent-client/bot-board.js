@@ -12,7 +12,7 @@
     const [content, setContent] = useState(item.task?.payload?.content ?? '')
     const { task, run } = item
     const header = h('div', { className: 'kode-kanban-card-head' },
-      showBot && bot && h('span', { className: 'kode-kanban-who' }, h(BotAvatar, { bot, size: 18 }), h('span', null, bot.name)),
+      showBot && bot && h('span', { className: 'kode-kanban-who' }, h(BotAvatar, { bot, size: 18, showStatus: false }), h('span', null, bot.name)),
       h('span', { className: 'kode-kanban-time' }, shortTime(item.time)),
       task?.kind === 'task' && h('button', {
         type: 'button',
@@ -182,7 +182,7 @@
         ...data.bots.map(bot => {
           const count = (watchesData?.tasks ?? []).filter(t => t.bot === bot.id && !t.closed && t.status !== 'cancelled').length
           return h('button', { key: bot.id, type: 'button', className: 'kode-banner-chip', 'aria-pressed': botFilter === bot.id, onClick: () => setBotFilter(bot.id) },
-            h(BotAvatar, { bot, size: 16 }),
+            h(BotAvatar, { bot, size: 16, showStatus: false }),
             h('span', null, bot.name),
             count > 0 && h('span', { className: 'kode-kanban-filter-count' }, count))
         })),

@@ -133,7 +133,7 @@
     if (peerAvatar.kind === 'bot' && peerAvatar.bot) {
       if (typeof BotAvatar !== 'undefined' && BotAvatar) {
         return h('span', { className: 'kode-relay-peer-avatar', 'aria-hidden': true },
-          h(BotAvatar, { bot: peerAvatar.bot, size }))
+          h(BotAvatar, { bot: peerAvatar.bot, size, showStatus: false }))
       }
       if (typeof AgentAvatar !== 'undefined' && AgentAvatar) {
         const profile = typeof botProfile === 'function'
