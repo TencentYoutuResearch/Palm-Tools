@@ -14,6 +14,7 @@
    *   `memory-pending` 事件更新计数 badge(在 App.svelte 里)。
    * - 队列空时显示空态;打不开 memory 子系统时显示错误。
    */
+  import MemoryProvenance from './MemoryProvenance.svelte'
   import { onMount, onDestroy } from 'svelte'
   import {
     endpointIpc,
@@ -422,8 +423,8 @@
       tags,
       scope: editScope,
       confidence: editConfidence ?? undefined,
-      related: editRelated.length > 0 ? editRelated : undefined,
-      contradicts: editContradicts.length > 0 ? editContradicts : undefined,
+      related: editRelated,
+      contradicts: editContradicts,
     })
   }
 
@@ -739,6 +740,13 @@
               {/if}
             </div>
 
+            <MemoryProvenance item={s} />
+            {#if s.superseded_body}
+              <div class="d-section">
+                <h3>{t('memory.history.previous')}</h3>
+                <pre class="d-rationale">{s.superseded_body}</pre>
+              </div>
+            {/if}
             {#if editing}
               <div class="d-section">
                 <label>Body
@@ -768,7 +776,7 @@
               </div>
             {:else}
               <div class="d-section">
-                <h3>{t('memory.review.body')}</h3>
+                <h3>{s.supersedes ? t('memory.history.replacement') : t('memory.review.body')}</h3>
                 <pre class="d-body">{s.body}</pre>
                 {#if s.rationale}
                   <h3>{t('memory.review.rationale')} <span class="muted">({t('memory.review.rationaleHint')})</span></h3>
@@ -791,7 +799,6 @@
                 <div class="reject-row">
                   <span class="reject-lbl">
                     {rejectMode === 'reject' ? t('memory.review.rejectReason') : t('memory.review.blacklistReason')}
-                    <span class="muted">(shown to agent)</span>
                   </span>
                   <input
                     bind:this={rejectInputEl}

@@ -18,14 +18,11 @@ paths:
 >
 > **本文是设计共识**。落地前先 review 这一份,有疑问改这里、不要改散落到各处的代码注释。
 >
-> **状态**:Phase-C prototype 已跑通(`crates/kode-memory/`),v1 落地规范见 §7。
-> **2026-06-06 更新**:M4 GUI 集成 + M4.1 MCP setup banner + M4.2 prompt-only 注入已落地(详见 §7 / §12)。
+> 2026-12 的实现覆盖桌面、DSH、Rust bridge 和托管 stdio MCP。早期里程碑与接入记录保留在 §7、§12。当前契约见 §3 至 §6、§8 和 [Git 同步说明](./memory-git-sync.md)。
 
 ## 0. TL;DR
 
-kode-memory 是一个**项目级 gotcha 与经验的沉淀池**,由 agent 提议、用户审核、能量预算调控。让"上次踩过的坑"不会被同项目的另一个 agent 或下一次会话重复踩。
-
-它**不是**:用户偏好存储 / 会话记忆 / 知识库 / 任务清单 / agent 思考草稿。范围越克制,系统越好用。
+记忆池保存可复用的工作约束、排错经验、做法及经确认的偏好。Agent 提议，用户审批。正式记忆有独立 ID，替换和废弃保留历史。启动时 DSH 可直接提供已审核的短摘要，其他集成通过提示或 hook 引导 Agent 调用 `memory_context`。摘要仅供参考，不能覆盖用户指令。工作时仍需结合模块、相对路径及报错主动检索。详见 [体验步骤](./memory-quickstart.md)。
 
 ## 1. 为什么要做这个
 
@@ -55,7 +52,7 @@ kode v0.2 已经把 PTY / session / config 抽到 `kode-core`,从 TUI 切到独�
 
 | 类型 | 应该放哪 |
 |---|---|
-| 用户偏好(emoji 习惯、commit 风格、回复语言) | `CLAUDE.md` 顶部常驻段 |
+| 未经用户确认的偏好推断 | 不落盘。明确的长期约定可作为 preference 提审 |
 | 当前会话状态 / 上下文 | agent in-context |
 | 代码 API 用法 / 库文档 | RAG / docs / 代码本身 |
 | TODO / 任务清单 | TaskCreate |
@@ -94,32 +91,24 @@ kode v0.2 已经把 PTY / session / config 抽到 `kode-core`,从 TUI 切到独�
 | TTL 自动过期 | 用户压力小 | 反馈环断,agent 学不到对错 |
 | **能量预算(选)** | 自适应、有反馈环 | 实现复杂一点 |
 
-**机制**:每个 agent session 启动分配 5 点能量。
+每个作者共享 15 点，6 小时从零恢复到上限。并发进程通过同一账本锁读取最新值后写回。余额不足 1 点返回 `out_of_energy`。
 
 | 行为 | 能量变化 |
 |---|---|
-| `memory_propose` | -1 |
-| 提议被 approve | +0.5 |
-| 提议被 edit-then-approve | 0(中性) |
-| 提议被 reject | -1 额外惩罚(总计 -2) |
-| 提议被 blacklist | -2 额外惩罚(总计 -3) |
+| 新提议进入待审 | −1 |
+| 重复、校验失败或提议写入失败 | 退回预扣 |
+| 通过或编辑后通过 | +1 |
+| 拒绝 | 额外 −0.5 |
+| 拉黑 | 额外 −2 |
 
-能量为 0 时 `memory_propose` 直接拒绝,返回原因让 agent prompt 能看到。每 24 小时缓慢回血(避免永久封禁)。
+### 3.3 项目和会话身份
 
-**效果**:好 agent 越用空间越大;差 agent 自我饿死;反馈环对 agent 可见(下一轮 prompt 能学到)。
-
-### 3.3 为什么是单机但预留跨机
-
-**v1:单机单用户**。所有数据在 `~/.kode-memory/`。简单、无并发问题、足够覆盖 80% 场景。
-
-**v2 跨机:依赖 facts/ 是 git-friendly 这一性质**。
-- `facts/<id>.md` 一个文件一条,git diff 友好,merge 冲突在文件层面解决
-- SQLite 索引**不参与同步**,跨机时各自从 facts/ 重建
-- 这要求 v1 必须实现 `reconcile()`:启动时扫 facts/,补齐 SQLite 缺失项
-
-> **v2 跨机方案已设计**(git CLI + union merge + approve-push + 启动 pull→reconcile),
-> 详见 [`MEMORY_GIT_SYNC.md`](./MEMORY_GIT_SYNC.md)。本节的三个预言(facts/ git-friendly /
-> sqlite 不同步 / reconcile 重建)正是该方案的直接基础。
+- 由宿主绑定作者、会话及项目。默认读当前工作区、关联 Bot（若有）和 shared。显式 scope 只能缩小范围。提议默认进入首选作用域。
+- 主仓和关联 worktree 按 Git 公共目录归一。独立仓库、子模块和显式 `.kode-memory-scope` 是边界，仓内 Cargo 等工作区文件不另建作用域。项目路径和名称映射仅存入本机 `.kode/projects.sqlite`。
+- 路径可验证的旧项目作用域参与读取和查重。提议与替换仍在会话授权的写入范围内。缺少归属证据的旧作用域保留原状。所有者可以通过 `migrate-scopes --dry-run` 检查映射、待审数量和冲突，使用 `--alias` 明确指定项目间的映射。迁移及元数据回填预览均不执行索引恢复。
+- 同名工作区首次绑定沿用原名称，后续冲突追加稳定路径摘要。旧库中混在一起的事实须由用户区分。在多台机器上共享同名的多个项目时，应先核对作用域。
+- Agent 的详情、关系、反链、反馈和最近列表均校验作用域。stdio 重启后优先复用宿主生成的用量会话 ID，旧入口缺失时使用本次进程的唯一标识。
+- Git 同步的 Markdown 对仓库读者可见。`sync_pending` 默认关闭。详细规则见 [Git 同步说明](./memory-git-sync.md)。
 
 ### 3.4 为什么是 markdown + frontmatter(而不是 JSON / DB-only)
 
@@ -134,14 +123,16 @@ kode v0.2 已经把 PTY / session / config 抽到 `kode-core`,从 TUI 切到独�
 
 ```text
 ~/.kode-memory/
-├── facts/<id>.md             已审核,可被检索   ← source of truth
-├── pending/<id>.md           agent 提议待审
-├── archive/rejected/<id>.md  被拒提议(保 30 天供分析)
-├── feedback.jsonl            用户处置日志(质量分析输入)
-├── budget.json               每个 agent 的能量点账本
-├── metrics.jsonl             仪表盘原始数据
-├── tmp/                      原子写暂存(rename 后清空)
-└── index.sqlite              FTS5 索引(可从 facts/ 重建)
+├── vault/
+│   ├── facts/               已审核，按 frontmatter 中的 ID 标识
+│   └── pending/             提议及理由
+└── .kode/
+    ├── archive/rejected/    拒绝记录
+    ├── index.sqlite         可重建的全文、关系和用量索引
+    ├── projects.sqlite      项目绑定，须备份
+    ├── budget.json          本机作者账本
+    ├── metrics.jsonl        仅追加的本地事件
+    └── sync.json            Git 设置
 ```
 
 ### 4.2 Fact 文件格式
@@ -167,9 +158,11 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 字段说明:
 - `id`:ULID,可排序、文件名安全、26 字符
 - `author`:agent 名(`codebuddy` / `claude` / `user`)
-- `scope`:`project:<slug>` 或 `shared`(v1 不开 `global`)
-- `confidence`:[0, 1],写入方自评。检索时与 BM25 score 加权
-- `supersedes`:替换的老条目 id;daemon 自动把老条目标 deprecated
+- `scope` 可为 `project:<slug>`、`bot:<id>` 或 `shared`。
+- `confidence` 范围为 0 到 1。检索结合正文、标题、标签、适用路径、时效与帮助反馈。
+- `supersedes` 指向同作用域内仍有效的旧条目。审核通过后原文保留并标记废弃。
+- `paths_inferred: true` 表示由正文或证据推断的路径，仅用于排序。显式声明和缺少该标志的历史路径仍限制自动注入。主动搜索可返回范围外条目供检查。
+- `evidence`、`contributors`、`applies_to`、`subsystem`、`ttl_days`、`last_verified_at` 都兼容缺失。证据和贡献者可随正式条目进入 Git，需要用户审阅。
 
 ### 关系闭环与升级迁移（2026-09）
 
@@ -180,73 +173,54 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 - 指标闭环使用 `relation_suggested`、`relation_accepted`、`relation_followed`，用于分别衡量曝光、确认和真实沿边访问。状态卡的 7 天 relation usage = followed / accepted；重复访问会重复计数，因此它是使用强度信号而非唯一用户转化率，允许超过 100%。
 - 升级不批量改写 vault：启动 reconcile 会从所有现有 frontmatter 幂等重建 `links`，旧 `links:` 字段按既有兼容逻辑迁到 `related`。无关系的历史 fact 保持原样，由详情 picker 按需补链，避免自动生成错误知识边。
 - Kode Memory 的 MCP/hook 仅在 Kode 启动 CLI 时注入的 `KODE_HOST` 运行上下文中启用；用户在外部直接启动相同 CLI 不会隐式启动或写入 Kode Memory。
-- `ttl_days`:过期天数(可选);后台 task 每天扫一次
+- `ttl_days` 在查询和读取时计算。新提议从批准时起算，复核后从最近复核时间起算。旧记录缺少验证时间时按创建时间计算。
 
-### 4.3 SQLite Schema
+### 4.3 存储与恢复
 
-```sql
-CREATE TABLE facts (
-    id          TEXT PRIMARY KEY,
-    author      TEXT NOT NULL,
-    session     TEXT,
-    scope       TEXT NOT NULL,
-    created     TEXT NOT NULL,
-    created_ts  INTEGER NOT NULL,
-    confidence  REAL NOT NULL,
-    tags        TEXT NOT NULL,        -- JSON array
-    supersedes  TEXT,
-    ttl_days    INTEGER,
-    deprecated  INTEGER NOT NULL DEFAULT 0,
-    body        TEXT NOT NULL
-);
-CREATE INDEX idx_facts_scope ON facts(scope, deprecated);
-CREATE INDEX idx_facts_created ON facts(created_ts DESC);
+`MemoryStore::open` 和拉取后的 reconcile 从 Markdown 更新索引。以 ID 识别内容和文件名变更，刷新全文与关系，保留近 30 天用量。重复 ID 或无法解析的已知事实会中断重建，报告相关文件并保留上次完整索引。普通无 frontmatter 笔记跳过。文件先原子替换，索引统一提交。进程异常退出后依靠持久化记录和 `supersedes` 恢复，避免同一个提议重复审批。
 
-CREATE VIRTUAL TABLE facts_fts USING fts5(
-    id UNINDEXED, body, tags,
-    tokenize = 'trigram'    -- ⚠️ 必须 trigram,unicode61 不分词中文
-);
-```
+`facts_fts` 用 FTS5 trigram 覆盖正文、标签、标题和适用路径。短词和中文混排有独立候选逻辑。私有表 `recall_seen` 和 `usage_feedback` 负责会话去重。指标流可恢复历史用量，项目绑定和预算独立备份。
 
-**重要约束**:`facts/*.md` 是 source of truth,SQLite 是可重建的索引。任何代码路径不允许"只更新 SQLite 不更新文件"。
+### 4.4 DSH 共享记忆图谱
+
+有待审批提议时先显示审核队列。已入库页支持图谱和列表切换，共用搜索结果、作用域和选中项。只把展示方式保存在本地。图谱沿用页面底色，默认只绘制节点和连线。拖动可自由旋转，滚轮或双指捏合缩放。悬停或用方向键聚焦时，当前节点放大并显示标题，与它直接相连的节点和连线高亮。空间允许时会显示相邻标题，移开后隐藏。点击或回车打开详情。系统开启减少动态效果时关闭旋转惯性和渐变。
+
+仅主机所有者可以访问 `/api/kode/memory?view=facts&graph=1&limit=1000`。同一 SQLite 快照返回最多 1000 条可见事实及两端均在结果内的关系，`truncated` 提示缩小搜索范围。待审批和已废弃项不进入图谱，替代关系的旧端已废弃时不绘制箭头。实线表示关联，红色虚线表示冲突，箭头从新事实指向旧事实。同一作用域下相同标签可生成可关闭的辅助虚线，仅在页面内计算，不写入事实或参与召回。
 
 ## 5. MCP 工具集
 
-agent 通过 MCP stdio 协议访问。**注意:v1 把 prototype 里的 `memory_write` 移除,只保留 `memory_propose`**。
+托管 stdio 和会话 bridge 共用 `mcp_server::agent_tool`。外部独立启动的 CLI 不挂载托管工具。审核、废弃、复核与 Git 操作由用户在管理端执行，Agent 无法按名称直接调用。
 
-| 工具 | 调用方 | 作用 |
-|---|---|---|
-| `memory_search` | agent | FTS5 + tag 检索,默认只搜 `current_project + shared` |
-| `memory_read` | agent | 按 id 读完整 fact |
-| `memory_propose` | agent | **新建提议进 pending,不进检索池**;消耗 1 能量 |
-| `memory_list_recent` | agent | 列最近 N 小时的 fact |
-| `memory_list_pending` | user-only | 列待审提议(给 UI 用,agent 不能调) |
-| `memory_review` | user-only | approve / edit / reject / blacklist 一条 pending |
-| `memory_deprecate` | user-only | 软删一条 fact;agent 想"否定"老 fact 必须用 propose + supersedes |
+| 工具 | 行为 |
+|---|---|
+| `memory_context` | 默认 6 条，最多 8 条。优先保留任务与文件命中。按摘要、ID、类型和范围预留 2400 字节预算，不含完整 JSON 编码开销。支持 query 与 current_path |
+| `memory_search` | 主动检索可选项目相对路径，默认 10 条，最多 100 条。建议先用 `compact=true, top_k=5` 取摘要。精简视图按需标记 `needs_review` 和 `outside_path`，完整关系通过详情查看 |
+| `memory_read` | 按 ID 读正文及可见关系，支持从 from_id 跟进 |
+| `memory_list_recent` | 可见范围的最近条目 |
+| `memory_propose` | 新建待审提议，先校验权限与预算 |
+| `memory_feedback` | useful 为真表示有用，为假请求复核。每个会话对同一条只记首次反馈 |
+| `memory_budget_status` | 获取当前作者的可用能量、默认范围和允许的范围 |
 
-### 5.1 `memory_propose` 输入
+### 5.1 提议与查重
 
 ```json
 {
-  "author": "codebuddy",
-  "session": "8f3a-...",
-  "scope": "project:kode",
-  "body": "...",
-  "tags": ["pty", "gotcha"],
-  "confidence": 0.85,
-  "supersedes": null,
-  "rationale": "刚才调试 kill_during_wait 时发现的"
+  "body": "终端输出应保留每个会话的字节顺序。",
+  "kind": "invariant",
+  "tags": ["pty"],
+  "applies_to": ["crates/kode-core/src/pty/**"],
+  "evidence": ["PTY 输出顺序回归测试"],
+  "rationale": "避免后台切换后覆盖新字节"
 }
 ```
 
-`rationale` 是给用户审核时看的"为什么提这条",不进入 fact body。
+正文最多 1000 字符。在同作用域、同一组规范化适用路径内，比较规范化正文。相同待审内容且替换目标相同则保留原作者、措辞和理由，合并新证据和贡献者。重复调用返回 `duplicate`，待审正文不对外泄露。近似度由文本重叠计算，阈值为 0.75，`force` 只允许绕过近似查重。审批时再次检查替换目标、重复内容与关系，失败保留待审项。
 
-### 5.2 `memory_propose` 错误码
+### 5.2 上下文与复核
 
-- `out_of_energy`:能量耗尽。返回 `next_refill_at` 让 agent 知道何时再试
-- `duplicate`:已有近似 fact(简单重复检测,Top-1 BM25 score > 阈值);返回老 id 让 agent 决定是否 supersedes
-- `scope_invalid`:scope 不存在
-- `body_too_long`:body > 1000 字。LLM 应拆成多条小 fact
+无关键词时优先选取约束与偏好。给出路径时增加匹配的路径规则，给出任务关键词时优先返回相关条目。待复核时暂停自动注入，主动搜索仍可找到并降低排序。`recipe` 90 天、`dead_end` 60 天、`gotcha` 180 天触发提醒。明确设置的 `ttl_days` 到期后 Agent 不再读取该条。以上策略保留 Markdown 历史。
+
+用户在详情页确认有效后更新 `last_verified_at`，重算有效期并解除当时的争议。有用和存疑次数保留，之后的新质疑可再次触发复核。最后使用时间取最近一次明确的正反馈。
 
 ## 6. 质量度量(必须 v1 就有)
 
@@ -254,29 +228,17 @@ agent 通过 MCP stdio 协议访问。**注意:v1 把 prototype 里的 `memory_w
 
 ### 6.1 metrics.jsonl 事件流
 
-每个事件一行 JSON:
-
-```jsonl
-{"ts":"2026-06-02T10:00:00Z","event":"propose","author":"codebuddy","session":"8f3a","fact_id":"01HXYZ","scope":"project:kode","tags":["pty"]}
-{"ts":"2026-06-02T10:01:30Z","event":"approve","fact_id":"01HXYZ","reviewer":"user"}
-{"ts":"2026-06-02T10:02:00Z","event":"reject","fact_id":"01HXAB","reviewer":"user","reason":"obvious"}
-{"ts":"2026-06-02T10:05:00Z","event":"recall","query":"clone_killer","hit_ids":["01HXYZ"],"clicked":"01HXYZ"}
-```
+每个事件一行 JSON。新增的搜索和召回事件只保存必要元数据，不记录查询文本、原始路径和报错。历史文件保持原样。反馈及复核分别使用 `useful`、`disputed`、`verified`。
 
 ### 6.1.1 召回命中计数口径(2026-12)
 
 `facts.recall_count_30d` 给设置页「命中 N 次」用,统计的是**近 30 天被 agent
 真实召回的次数**,不是历史累计:
 
-- **入口**:只有 bridge 的 MCP 工具入口(`messaging/integrations.rs::tool`)在
-  `memory_search` 命中或 `memory_read` 时调 `store.record_recall()`。
-  `store.search*` / `list_recent` / `read*` 仍是纯读;owner 设置页自搜走
-  `memory_facts`(`/api/v1/messaging/memory/facts`),不计入。
+- **入口**为托管 MCP 的 Agent 主动搜索与读取。管理端浏览、查重、启动上下文及最近列表均不增加命中。`memory_search` 另记录独立搜索事件。
 - **去重**:同一 `session × fact` 只计一次,由私有索引表 `recall_seen` 保证;
   一次调用里重复的 hit id 也只算一次。
-- **排除启动预加载**:`memory-prompt.js` 的强制启动预加载带 `preload=true`;
-  bridge 对旧提示词的 `query == scope && top_k == 20` 形状做保守兜底。
-  否则每个新会话都会给前 20 条无差别加分。
+- **排除启动预加载**。新入口调用 `memory_context`。兼容旧版 `preload=true` 以及 `query == scope && top_k == 20`。候选预取附带 `auto_eligible`，不计主动搜索与召回。DSH 按原生线程跳过已展示的快照 ID，终端 hook 对实际注入的 ID 计数。自动块含标签最多 900 个 UTF-8 字节，最多 3 条。
 - **30 天窗口**:写路径同事务批量 `+1` 并更新 `last_recalled_at`,同时 append
   一条 `{"kind":"recall","session_id":...,"hit_ids":[...]}` 事件;
   `aggregate_recall_30d()`(GUI 启动 + 每小时)把两个 30 天计数列清 0 后从
@@ -289,51 +251,23 @@ agent 通过 MCP stdio 协议访问。**注意:v1 把 prototype 里的 `memory_w
   scope / 返回数),没有 `hit_ids`,无法判断哪条 fact 被命中,因此不回填;
   计数从本变更生效后的召回开始累计。
 
-生效所需动作:bridge / kode 服务更新后新写路径才工作;DSH 侧 `host.js`、
-`memory-prompt.js`、`integration-api.js` 与 agent-client 前端 bundle 需要重打
-并重启 DSH 宿主(设置 → 扩展 → 重启),否则 `memory_*` 工具仍会抛
-`session is not defined`,前端也看不到 `recall_count`。
+升级后重启 Kode 和 DSH 扩展，再开启新会话。已有标签页继续使用原有提示和工具注册。
 
-### 6.2 仪表盘视图(`C-b M m`)
+### 6.2 质量指标
 
-```
-Last 7 days (codebuddy):
-  proposed:   42
-  approved:   18 (43%)
-  edited:      9 (21%)   ← 高了说明 agent 写的角度对但表述差
-  rejected:   12 (29%)
-  blacklisted: 3 (7%)    ← 任何 >5% 都该 review prompt
-  energy:      3.5 / 5
+用 `kode-memory dashboard` 查看近期提议和处置。使用率、搜索命中和审批结果分别计量。用户打开详情与 Agent 明确反馈有用是两种不同信号，不能用命中次数推断事实一定正确。
 
-Top tags accepted: pty(8), shader(5), config(3)
-Top tags rejected: thinking(7), todo(4)   ← 这些 agent 不该写
-```
+### 6.3 老化追踪
 
-### 6.3 老化追踪(月度)
+按 §5.2 的规则显示复核提醒，由用户确认条目是否仍然有效。到期和存疑不删除源文件。
 
-每月随机抽 20% 已 approve 的 fact,daemon 在用户开 kode 时弹一次"这条还准吗?"。结果记入 `feedback.jsonl`,两个月后能算出"approve 后真实存活率"。
+### 6.4 跨 Agent 对比
 
-### 6.4 跨 agent 提议质量对比
+评估作者贡献时同时看提议量、通过、编辑后通过、拒绝等数据。多个 Agent 对相同待审条目合并证据时只保留一条提议，预算归首位作者。
 
-按 author 聚合:
+### 6.5 召回质量基准
 
-```
-Last 30 days:
-  codebuddy: approve 47%, edit 18%, reject 28%, blacklist 7%
-  claude:    approve 61%, edit 22%, reject 15%, blacklist 2%
-```
-
-未来可以用这个数据给不同 agent 不同初始预算。
-
-### 6.5 召回质量 baseline(项目启动就要做)
-
-**没有 baseline,1 个月后没人能回答"召回变好了吗"**。
-
-立项就做:
-- 手写 50 条高质量项目 fact(从 `CODEBUDDY.md` / `ROADMAP.md` 现有内容抽出来即可)
-- 写 30 个"模拟提问"(`如何避免 PtyHost 死锁?` `codebuddy args 怎么传?` 等)
-- 跑一个 baseline:这 30 个提问能召回到对应 fact 吗?Top-1 / Top-5 准确率多少?
-- baseline 数据存 `crates/kode-memory/tests/baseline/`,作为后续召回改进的对照基准
+`tests/baseline/` 有 51 条种子、119 个正例和 20 个无答案问题。含跨项目干扰项，另有增加 1000 条干扰项的可选测试。断言 Top-1 ≥ 80%、Top-5 ≥ 90%、无答案正确返回空结果 ≥ 90%。P95 目标小于 50 ms，计时覆盖已打开库的 `agent_search`，不含 MCP 传输、进程启动或模型推理。执行命令见 [快速上手](./memory-quickstart.md)。真实问法持续低于目标时再评估语义重排。
 
 ## 7. v1 落地里程碑
 
@@ -357,24 +291,24 @@ Last 30 days:
 ## 8. 不变量(改代码前必读)
 
 1. **`facts/*.md` 是 source of truth**。任何路径不允许"只更新 SQLite 不更新文件"。
-2. **写入路径必须原子**:tmp file → fsync → rename → SQLite 同事务 commit。
-3. **`MemoryStore` 唯一可变,外部用 `tokio::Mutex` 包**。写入串行化,不要尝试细粒度锁。
-4. **agent 不能直接调 `memory_write` / `memory_deprecate`**。这两个工具只对用户开放(通过 UI),agent 必须走 `memory_propose`。
+2. 单文件原子写。跨文件与 SQLite 的中断由 reconcile 修复。
+3. 审核、提议和修改共用跨进程 vault 锁，网络请求不持该锁。
+4. Agent 只能提议或反馈。用户保留审核、废弃和复核操作。
 5. **FTS5 必须用 trigram tokenizer**。unicode61 不分词中文,用了就废。
 6. **能量点变化必须事件驱动**,即每次 propose / approve / reject 都立刻更新 budget.json,不要批量 / 异步。
 7. **metrics.jsonl 永远 append-only**。任何代码路径不允许 truncate / overwrite。
-8. **pending → archive/rejected 也是 rename,不是 delete**。30 天保留期由后台 task 处理。
+8. 驳回时先原子保存归档，再清理待审文件。
 9. **(M4.2 新,2026-06-06)** prompt 注入路径必须**尊重用户**:已显式 `--append-system-prompt` / `--system-prompt` / `--system-prompt-file` 时短路不覆盖;`PersistedState::kode_memory_prompt_enabled = Some(false)` 时短路;**只对新 spawn 的 tab 生效**,不重写现存子进程 args。
 10. **(M4.1 新,2026-06-06)** codebuddy MCP 配置只能通过 `codebuddy mcp add` CLI 写,**不直接 mutate `~/.codebuddy.json`**(schema 真源在 codebuddy 自己手里;字段加减我们不跟)。检查时反向直读 JSON(`mcp list` 会真去连每个 server,慢且污染输出)。
 11. **(M4.1 新,2026-06-06)** `codebuddy mcp add` 参数顺序:`mcp add -s user <name> <command> -e KEY=val` —— positional **必须**在 `-e <env...>` 之前(commander.js 的 variadic flag 会吞 token)。锁定测试 `setup_args_put_positional_before_dash_e`。
 12. **(10.17 新,2026-06-13)** **`.kode/` 永不进 git** — git repo 根 = `vault/`,`.kode/`(sqlite / budget / metrics / archive / sync.json)物理在仓库外。`init_repo` 不在 `.kode/` 里 git init。
 13. **(10.17 新,2026-06-13)** **每次成功 pull 后必须 reconcile** — 固化在 `git_sync::sync()` 内,不暴露「只 pull 不 reconcile」公共路径;sync 失败绝不破坏本地 vault;**agent 不能触发 push**(git_sync 不进 MCP 工具列表)。
-14. **(10.18 新,2026-06-13)** **远端 memory 审核**:Go server 只 exec `kode-memory` CLI 转发,零 memory 业务逻辑进 Go;CLI 不可用时端点返 503 优雅降级,server 不崩;`--root` 只来自 server 配置不接受客户端传值;鉴权复用现有 bearer。
+14. 远端审核使用 Rust bridge 的管理端鉴权与同一套存储逻辑，详见 [远端审核](./memory-git-sync.md#11-远端-memory-审核)。
 
 ## 9. 不要做的事
 
 - ❌ 把"agent 思考过程"塞进 memory(那是 trace 的事)
-- ❌ 把"用户偏好"塞进 memory(那是 `CLAUDE.md` 的事)
+- 不主动推断或记录未确认的偏好。
 - ❌ 让 agent 写入门槛降低("先写进来再说")—— 池子会被淹没
 - ❌ 跳过 pending 直接写入 facts/ —— 信任靠机制建立,不靠 agent 自觉
 - ❌ 在 SQLite 里存只在数据库存在、文件里没有的字段 —— reconcile 一跑就丢
@@ -382,33 +316,19 @@ Last 30 days:
 
 ## 10. 未解决的问题(v2 再想)
 
-- **跨机同步策略**:✅ 已设计,见 [`MEMORY_GIT_SYNC.md`](./MEMORY_GIT_SYNC.md)。facts/+pending/ 推 git;能量点/metrics 留 `.kode/` 不同步(各机本地)。远端 pending 审核(remote 模式)见同文档 §11(协议侧,Go exec CLI 转发)。
-- **多用户共享池的信任模型**:别人写的 fact 我怎么判断信不信?
-- **embedding 检索**:fastembed-rs 集成时,rerank 公式怎么调?(BM25 + confidence 已经够好;v2 看数据再决定加不加)
-- **agent 自动 supersedes 的策略**:agent 看到老 fact 觉得过时,是它该判断的吗?还是只该提示用户?
-- **跨项目"通用模式"的发现**:同一个教训在 N 个项目重复出现,系统能不能自动建议提升到 `shared`?
-- **远端 memory 审核**:✅ 已设计,见 [`MEMORY_GIT_SYNC.md` §11](./MEMORY_GIT_SYNC.md#11-远端-memory-审核remote-review协议侧-设计完成待实现)。远端 codebuddy 的 pending 走 Phase 9 协议 REST 传到本地 GUI 审核;Go server 只 exec `kode-memory` CLI 转发,不重写逻辑。
+- 同名项目在多台设备之间的显式绑定与历史分拆。
+- 多用户共享仓库的信任边界。
+- 对真实查询失败样例做持续评估，再决定是否需要语义重排。
 
 ## 11. 参考实现
 
-- Phase-C prototype:`crates/kode-memory/`(已跑通)
-  - `src/fact.rs`:Fact / FactMeta / Scope + markdown 序列化
-  - `src/store.rs`:MemoryStore + FTS5 + 原子写
-  - `src/bin/mcp_server.rs`:stdio MCP server(v1 移除 `memory_write`)
-  - `src/prompt.rs`(M4.2 新增):`PROMPT_TEMPLATE` + `build()`,系统 prompt 注入文本
-  - `tests/concurrent.rs`:并发写入压测(1000 条无丢失)
-- 设计参考:Claude Code `CLAUDE.md` 三层加载机制
-- MCP 协议:[modelcontextprotocol.io](https://modelcontextprotocol.io)
+- `crates/kode-memory/src/` 下的 `store/persistence.rs`、`proposals.rs`、`context.rs`、`retrieval.rs` 分别负责存储恢复、提议、自动上下文与检索。
+- `mcp_server.rs` 统一工具定义与调用，`runtime_context.rs`、`project_identity.rs` 和 bridge 的 `messaging/memory_routing.rs` 提供会话身份。
+- `crates/kode-engine/src/memory.rs`、桌面 Svelte 组件和 DSH 记忆页提供用户管理入口。
 
-## 12. 跨 backend 接入(M4 / M4.1 / M4.2,2026-06-06 落地)
+## 12. 跨 backend 接入历史记录（2026-06）
 
-**问题**:codebuddy / claude / claude-internal 三家各有自家 auto-memory(写自己 dir 的 markdown),tab 之间不通。kode 作为编排器要让"上次 tab 学到的"在新 tab 立刻可见。
-
-**设计原则**:
-- ❌ 不监听文件 / 不做镜像 / 不调 LLM 提炼(讨论过,放弃 — 见 ROADMAP 决策日志)
-- ✅ 只动 system prompt + 接 MCP server,数据天然共享在 `~/.kode-memory/`
-
-**三层落地**:
+以下内容保留初版设计背景。当前桌面服务实现在 `crates/kode-engine`，工具和审核入口以 §5 为准。
 
 ### 12.1 M4 — kode GUI review queue(数据落地的最后一公里)
 
@@ -427,7 +347,7 @@ Last 30 days:
 **stdio MCP 模型下"生命周期一起"的真实含义**:server 由调用方(codebuddy)spawn 子进程,kode 进程层面 spawn 一个 server 给所有 tab 用 = 不可行(stdin/stdout 已被独占)。所以"生命周期一起" = kode 退 → tab 退 → codebuddy 退 → 它各自的 `kode-memory-mcp` child 自然退;不需要 kode 层主动 spawn / kill。
 
 **数据共享**:所有 child 都指 `KODE_MEMORY_ROOT=~/.kode-memory`(由 `memory::resolve_memory_root` 统一)。
-**工程隔离**:agent 在调用时传 `scope: project:<cwd-slug>`(系统约定 + prompt 提示)。
+宿主根据会话和私有注册表校验工程范围，Agent 默认省略 `scope`。
 
 **自动检测流程**:
 1. 启动后 800ms `spawn_startup_probe` 探测:

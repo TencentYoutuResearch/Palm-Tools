@@ -84,6 +84,14 @@ impl MemoryHandle {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingDto {
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub contributors: Vec<String>,
+    #[serde(default)]
+    pub applies_to: Vec<String>,
+    pub ttl_days: Option<u32>,
+    pub superseded_body: Option<String>,
     pub id: String,
     pub author: String,
     pub session: Option<String>,
@@ -107,6 +115,11 @@ pub struct PendingDto {
 impl PendingDto {
     pub fn new(p: PendingFact, energy: f32) -> Self {
         Self {
+            evidence: p.meta.evidence,
+            contributors: p.meta.contributors,
+            applies_to: p.meta.applies_to,
+            ttl_days: p.meta.ttl_days,
+            superseded_body: None,
             id: p.meta.id,
             author: p.meta.author,
             session: p.meta.session,
@@ -198,6 +211,9 @@ pub struct ReviewResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FactDto {
+    pub evidence: Vec<String>,
+    pub contributors: Vec<String>,
+    pub ttl_days: Option<u32>,
     pub id: String,
     pub author: String,
     pub scope: String,
@@ -227,6 +243,9 @@ impl FactDto {
             f.body
         };
         Self {
+            evidence: f.meta.evidence,
+            contributors: f.meta.contributors,
+            ttl_days: f.meta.ttl_days,
             id: f.meta.id,
             author: f.meta.author,
             scope: f.meta.scope,
@@ -252,6 +271,8 @@ impl FactDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchHitDto {
+    pub health: kode_memory::FactHealth,
+    pub recall_count: i64,
     pub id: String,
     pub author: String,
     pub scope: String,
@@ -274,6 +295,8 @@ fn search_hit_to_dto(store: &MemoryStore, hit: SearchHit) -> SearchHitDto {
         .unwrap_or_else(|_| hit.snippet.clone());
 
     SearchHitDto {
+        health: store.fact_health(&hit.id).unwrap_or_default(),
+        recall_count: hit.recall_count,
         id: hit.id,
         author: hit.author,
         scope: hit.scope,
@@ -309,6 +332,7 @@ impl From<Backlink> for BacklinkDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FactWithBacklinksDto {
+    pub health: kode_memory::FactHealth,
     pub fact: FactDto,
     pub backlinks: Vec<BacklinkDto>,
     pub relations: Vec<RelationSummary>,
@@ -317,6 +341,7 @@ pub struct FactWithBacklinksDto {
 impl From<FactWithBacklinks> for FactWithBacklinksDto {
     fn from(f: FactWithBacklinks) -> Self {
         Self {
+            health: Default::default(),
             fact: FactDto::from(f.fact),
             backlinks: f.backlinks.into_iter().map(BacklinkDto::from).collect(),
             relations: f.relations,
@@ -368,14 +393,20 @@ pub async fn memory_list_pending(
     let h = handle.inner().clone();
     let pending = {
         let store = h.store.lock().await;
-        store.list_pending().map_err(err_to_string)?
+        store.list_pending().map_err(err_to_string)?.into_iter().map(|p| {
+            let original = p.meta.supersedes.as_deref()
+                .and_then(|id| store.read(id).ok()).map(|f| f.body);
+            (p, original)
+        }).collect::<Vec<_>>()
     };
     let mut budget = h.budget.lock().await;
     let out = pending
         .into_iter()
-        .map(|p| {
+        .map(|(p, original)| {
             let energy = budget.current_energy(&p.meta.author);
-            PendingDto::new(p, energy)
+            let mut dto = PendingDto::new(p, energy);
+            dto.superseded_body = original;
+            dto
         })
         .collect();
     Ok(out)
@@ -436,7 +467,7 @@ pub async fn memory_review(
     if matches!(outcome, ReviewOutcome::Approved) {
         let h2 = h.clone();
         let id2 = id.clone();
-        crate::runtime::spawn(async move {
+        crate::runtime::spawn_blocking(move || {
             if git_sync::is_enabled(&h2.root) {
                 let msg = format!("kode-memory: approve {}", id2);
                 if let Err(e) = git_sync::commit_and_push(&h2.root, &msg) {
@@ -473,6 +504,8 @@ pub async fn memory_read_fact(
 /// author 默认填 "user" — 用户手动输入的视为高置信度,但仍要审。
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProposeArgs {
+    #[serde(flatten)]
+    pub details: kode_memory::ProposalDetails,
     pub author: Option<String>,
     pub scope: String,
     pub body: String,
@@ -515,7 +548,7 @@ pub async fn memory_propose(
     let result = {
         let mut store = h.store.lock().await;
         store
-            .propose(
+            .propose_with_details(
                 &author,
                 None,
                 scope,
@@ -527,8 +560,15 @@ pub async fn memory_propose(
                 args.force,
                 kind,
                 None,
+                args.details,
             )
-            .map_err(err_to_string)?
+    };
+    let result = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let _ = h.budget.lock().await.add(&author, COST_PROPOSE);
+            return Err(err_to_string(error));
+        }
     };
     use kode_memory::store::ProposeResult;
     match result {
@@ -543,6 +583,10 @@ pub async fn memory_propose(
         ProposeResult::Duplicate(info) => {
             // 退还能量
             let _ = h.budget.lock().await.add(&author, COST_PROPOSE);
+            if info.pending {
+                // Exact same proposal is already queued, open that one.
+                return Ok(info.existing_id);
+            }
             // 序列化 candidates 让前端展示;前端拿到后可触发 force / supersedes 重试
             let payload = serde_json::json!({
                 "kind": "duplicate",
@@ -624,7 +668,18 @@ pub async fn memory_read_with_backlinks(
     let h = handle.inner().clone();
     let store = h.store.lock().await;
     let r = store.read_with_backlinks(&id).map_err(err_to_string)?;
-    Ok(FactWithBacklinksDto::from(r))
+    let mut dto = FactWithBacklinksDto::from(r);
+    dto.health = store.fact_health(&id).map_err(err_to_string)?;
+    Ok(dto)
+}
+
+/// Owner-only, exposed by desktop IPC and never by MCP.
+pub async fn memory_verify_fact(
+    handle: State<Arc<MemoryHandle>>,
+    id: String,
+) -> Result<(), String> {
+    let mut store = handle.store.lock().await;
+    store.verify_fact(&id).map(|_| ()).map_err(err_to_string)
 }
 
 /// 用户从 GUI 直接 deprecate 一条 fact。文件 + SQLite 同步标记。
@@ -838,56 +893,45 @@ pub fn spawn_recall_aggregator(handle: Arc<MemoryHandle>) {
     });
 }
 
-/// **Phase 10.17** 启动同步任务:启动 ~2s 后跑一次 pull→reconcile,之后每 5 分钟
-/// pull → reconcile → commit_and_push。commit_and_push 内部在 push 前会先 pull。
-/// 首次无 `sync.json` 时,`git_sync::sync()` 会自动建仓库并写默认配置。
+/// Git can block on network I/O. Keep it off the async runtime and leave
+/// the interactive store available throughout fetch and push.
+async fn run_memory_sync(
+    root: PathBuf,
+    manual: bool,
+    remote: Option<String>,
+) -> Result<git_sync::SyncReport, String> {
+    crate::runtime::spawn_blocking(move || {
+        git_sync::sync_background(
+            &root,
+            &git_sync::SyncOpts {
+                do_pull: true,
+                do_push: true,
+                message: Some(if manual {
+                    "kode-memory: manual sync".into()
+                } else {
+                    "kode-memory: periodic sync".into()
+                }),
+            },
+            manual,
+            remote.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 pub fn spawn_sync_task(handle: Arc<MemoryHandle>) {
     crate::runtime::spawn(async move {
-        // 首次延迟 2s,等 store 和 watcher 都就绪
         tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-
-        let cfg_path = kode_memory::store::private_dir(&handle.root).join("sync.json");
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(300)); // 5 min
-                                                                                         // 第一次 tick 立即触发
-        interval.tick().await;
-
         loop {
-            if cfg_path.exists() && !git_sync::is_enabled(&handle.root) {
-                interval.tick().await;
-                continue;
-            }
-
-            {
-                let mut store = handle.store.lock().await;
-                match git_sync::sync(
-                    &mut store,
-                    &handle.root,
-                    &git_sync::SyncOpts {
-                        do_pull: true,
-                        do_push: true,
-                        message: Some("kode-memory: periodic sync".into()),
-                    },
-                ) {
-                    Ok(report) => {
-                        if let Some(reason) = report.skipped_reason {
-                            tracing::info!("memory.git_sync periodic skipped: {}", reason);
-                        } else {
-                            tracing::info!(
-                                "memory.git_sync periodic: initialized={} pulled={} pushed={} reconciled={}",
-                                report.initialized,
-                                report.pulled,
-                                report.pushed,
-                                report.reconciled
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("memory.git_sync periodic failed: {}", e);
-                    }
+            if !git_sync::has_sync_config(&handle.root) || git_sync::is_enabled(&handle.root) {
+                match run_memory_sync(handle.root.clone(), false, None).await {
+                    Ok(report) => tracing::info!(?report, "memory.git_sync periodic"),
+                    Err(e) => tracing::warn!(%e, "memory.git_sync periodic failed"),
                 }
             }
-
-            interval.tick().await;
+            tokio::time::sleep(tokio::time::Duration::from_secs(300)).await;
         }
     });
 }
@@ -907,6 +951,8 @@ pub async fn memory_sync_config(
         "remote": cfg.remote,
         "auto_sync": cfg.auto_sync,
         "auto_push": cfg.auto_push,
+        "sync_pending": cfg.sync_pending,
+        "last_error": git_sync::last_error(&h.root),
         "branch": cfg.branch,
     }))
 }
@@ -917,40 +963,26 @@ pub struct SyncConfigArgs {
     pub remote: Option<String>,
     pub auto_push: Option<bool>,
     pub auto_sync: Option<bool>,
+    pub sync_pending: Option<bool>,
 }
 
 pub async fn memory_sync_config_set(
     handle: State<Arc<MemoryHandle>>,
     args: SyncConfigArgs,
 ) -> Result<(), String> {
-    let h = handle.inner().clone();
-    let mut cfg = git_sync::load_config(&h.root).map_err(|e| e.to_string())?;
-
-    if let Some(remote) = args.remote {
-        let remote = remote.trim().to_string();
-        if !remote.is_empty() && cfg.remote.as_deref() != Some(&remote) {
-            let auto_sync = cfg.auto_sync;
-            let auto_push = cfg.auto_push;
-            git_sync::init_repo(&h.root, &remote, &cfg.branch)
-                .map_err(|e| format!("init_repo failed: {e}"))?;
-            cfg = git_sync::load_config(&h.root).map_err(|e| e.to_string())?;
-            cfg.auto_sync = auto_sync;
-            cfg.auto_push = auto_push;
-        }
-        if remote.is_empty() {
-            // 清空 remote
-            cfg.remote = None;
-        }
-    }
-
-    if let Some(v) = args.auto_push {
-        cfg.auto_push = v;
-    }
-    if let Some(v) = args.auto_sync {
-        cfg.auto_sync = v;
-    }
-
-    git_sync::save_config(&h.root, &cfg).map_err(|e| e.to_string())
+    let root = handle.inner().root.clone();
+    crate::runtime::spawn_blocking(move || {
+        git_sync::configure(
+            &root,
+            args.remote.as_deref(),
+            args.auto_push,
+            args.auto_sync,
+            args.sync_pending,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 /// 立即触发一次 git sync(pull → reconcile → push)。
@@ -963,21 +995,9 @@ pub async fn memory_sync_now(
     handle: State<Arc<MemoryHandle>>,
     args: SyncNowArgs,
 ) -> Result<serde_json::Value, String> {
-    let h = handle.inner().clone();
-    let mut store = h.store.lock().await;
-    let report = git_sync::sync_once(
-        &mut store,
-        &h.root,
-        &git_sync::SyncOpts {
-            do_pull: true,
-            do_push: true,
-            message: Some("kode-memory: manual sync".into()),
-        },
-        args.remote.as_deref(),
-    )
-    .map_err(|e| e.to_string())?;
-
+    let report = run_memory_sync(handle.inner().root.clone(), true, args.remote).await?;
     Ok(serde_json::json!({
+        "committed": report.committed,
         "pulled": report.pulled,
         "pushed": report.pushed,
         "reconciled": report.reconciled,

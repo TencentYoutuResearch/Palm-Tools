@@ -16,7 +16,7 @@
 //! (source 分别为 resume / clear),是 kode 权威跟踪 tab↔session 绑定的信号。
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -30,7 +30,58 @@ pub fn run() -> Result<()> {
     }
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
-    relay_to_kode(&input)
+    relay_to_kode(&input)?;
+    if let Some(output) = auto_recall_output(&input) {
+        let mut stdout = std::io::stdout();
+        stdout.write_all(output.as_bytes())?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+/// Silent prompt-time recall for the Claude/CodeBuddy TUI family. Only
+/// `UserPromptSubmit` may inject additional context; every failure is silent.
+fn auto_recall_output(input: &str) -> Option<String> {
+    if std::env::var("KODE_MEMORY_ENABLED").as_deref() == Ok("0")
+        || std::env::var("KODE_MEMORY_PROMPT_ENABLED").as_deref() == Ok("0")
+        || std::env::var("KODE_MEMORY_AUTO_RECALL").as_deref() == Ok("0")
+    {
+        return None;
+    }
+    let payload: Value = serde_json::from_str(input).ok()?;
+    if payload["hook_event_name"].as_str() != Some("UserPromptSubmit") {
+        return None;
+    }
+    let query = payload["prompt"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| payload["user_message"].as_str())?;
+    let cwd = payload["cwd"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("KODE_MEMORY_CWD").map(PathBuf::from))
+        .unwrap_or_default();
+    let session = crate::mcp_server::standalone_usage_session(
+        std::env::var("KODE_MEMORY_SESSION")
+            .ok()
+            .filter(|s| !s.trim().is_empty() && !s.starts_with("${"))
+            .or_else(|| payload["session_id"].as_str().map(str::to_owned)),
+    );
+    let root = crate::runtime_context::project_scope_root();
+    let text = crate::store::auto_recall_for_prompt(&root, &cwd, query, &session)
+        .ok()
+        .flatten()?;
+    Some(
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": text
+            }
+        })
+        .to_string(),
+    )
 }
 
 /// 改写 payload 并转发到 `$KODE_HOOK_SOCK`。非 kode 环境(无 env)直接 no-op。

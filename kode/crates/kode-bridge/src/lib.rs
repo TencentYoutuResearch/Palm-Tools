@@ -590,6 +590,7 @@ where
     spawn_status_ticker(Arc::clone(&ctx));
     spawn_turn_hold_from_bus(Arc::clone(&ctx));
     spawn_memory_pending_watcher(Arc::clone(&ctx));
+    spawn_memory_recall_aggregator(Arc::clone(&ctx));
 
     // spawn HookRelay 主循环(需要 ctx.bus)。
     if let Some(relay) = hook_relay {
@@ -808,6 +809,7 @@ fn build_runtime_ctx_with_hooks(config: Config, token: String, relay: Option<Hoo
     spawn_status_ticker(Arc::clone(&ctx));
     spawn_turn_hold_from_bus(Arc::clone(&ctx));
     spawn_memory_pending_watcher(Arc::clone(&ctx));
+    spawn_memory_recall_aggregator(Arc::clone(&ctx));
     if let Some(relay) = relay {
         tokio::spawn(relay.run(ctx.bus.clone(), ctx.core_tx.clone()));
     }
@@ -1172,6 +1174,24 @@ fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
                     json!({ "count": count }),
                 ));
             }
+        }
+    });
+}
+
+/// Mirror the desktop GUI's 30-day recall aggregation and `recall_seen`
+/// cleanup in the headless bridge. `aggregate_recall_30d` resets the counters,
+/// prunes the dedupe table and replays metrics, so it is idempotent.
+fn spawn_memory_recall_aggregator(ctx: Arc<Ctx>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            if let Some(mem) = ctx.active_memory_if_open() {
+                let mut store = mem.store.lock().await;
+                if let Err(error) = store.aggregate_recall_30d() {
+                    tracing::warn!(error = %error, "memory.aggregate_recall_30d failed");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
 }
@@ -1652,11 +1672,15 @@ async fn create_session(
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
-    if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
+    let memory_enabled = if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
         session_mcp::reserve_gui_session(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    }
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    } else {
+        ctx.runtimes.workbench_store.lock().upgrade().is_none_or(|store| {
+            store.document("integrations").is_ok_and(|doc| doc["value"]["memory_enabled"] != false)
+        })
+    };
     if let Some(persona) = req.system_prompt.as_deref() {
         if let Some(args) = kode_core::session::inject_persona(
             &backend.args,
@@ -1684,10 +1708,10 @@ async fn create_session(
             &backend.args,
             backend.protocol_key(&req.backend_key),
             &cwd,
-            true,
+            memory_enabled,
             req.memory_context.as_deref(),
         );
-        let client = acp::Client::start(
+        let client = acp::Client::start_with_memory(
             Arc::clone(&ctx),
             id,
             &backend,
@@ -1696,6 +1720,8 @@ async fn create_session(
             req.permission_mode.as_deref(),
             req.model.as_deref(),
             None,
+            memory_enabled,
+            memory_enabled,
         )
         .await
         .map_err(ApiError::BadRequest)?;
@@ -1744,6 +1770,10 @@ async fn create_session(
     }
     let model = sanitize_requested_model(req.model.as_deref());
     let mut extra_env = build_session_env(&ctx, id, &req.backend_key, req.term_theme.as_deref());
+    extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory_enabled).to_string()));
+    extra_env.push(("KODE_MEMORY_PROMPT_ENABLED".into(), u8::from(memory_enabled).to_string()));
+    extra_env.push(("KODE_MEMORY_SESSION".into(), uuid::Uuid::new_v4().to_string()));
+    extra_env.push(("KODE_MEMORY_CWD".into(), cwd.to_string_lossy().into_owned()));
     extra_env.push(("KODE_BACKEND_PROTOCOL".into(), backend.protocol_key(&req.backend_key).into()));
     let mut session = Session::new(
         id,
@@ -1758,7 +1788,7 @@ async fn create_session(
         req.resume_session_uuid.as_deref(),
         req.permission_mode.as_deref(),
         model.as_deref(),
-        true,
+        memory_enabled,
         req.memory_context.as_deref(),
         &extra_env,
         req.prompt.as_deref(),
@@ -4660,6 +4690,13 @@ struct PendingDto {
     kind: String,
     subsystem: Option<String>,
     supersedes: Option<String>,
+    superseded_body: Option<String>,
+    evidence: Vec<String>,
+    contributors: Vec<String>,
+    applies_to: Vec<String>,
+    ttl_days: Option<u32>,
+    related: Vec<String>,
+    contradicts: Vec<String>,
     body: String,
     rationale: Option<String>,
     author_energy: f32,
@@ -4669,16 +4706,18 @@ async fn memory_list_pending(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json
     let mem = ctx
         .effective_memory()
         .ok_or_else(|| ApiError::Internal("memory vault not available".into()))?;
-    let pending = mem
-        .store
-        .lock()
-        .await
-        .list_pending()
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let pending = {
+        let store = mem.store.lock().await;
+        store.list_pending().map_err(|e| ApiError::Internal(e.to_string()))?
+            .into_iter().map(|p| {
+                let previous = p.meta.supersedes.as_deref().and_then(|id| store.read(id).ok());
+                (p, previous.map(|f| f.body))
+            }).collect::<Vec<_>>()
+    };
     let mut budget = mem.budget.lock().await;
     let out: Vec<_> = pending
         .into_iter()
-        .map(|p| {
+        .map(|(p, superseded_body)| {
             let energy = budget.current_energy(&p.meta.author);
             PendingDto {
                 title: p.meta.title,
@@ -4692,6 +4731,13 @@ async fn memory_list_pending(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json
                 kind: p.meta.kind.as_str().to_string(),
                 subsystem: p.meta.subsystem,
                 supersedes: p.meta.supersedes,
+                superseded_body,
+                evidence: p.meta.evidence,
+                contributors: p.meta.contributors,
+                applies_to: p.meta.applies_to,
+                ttl_days: p.meta.ttl_days,
+                related: p.meta.related,
+                contradicts: p.meta.contradicts,
                 body: p.body,
                 rationale: p.rationale,
                 author_energy: energy,
@@ -4802,9 +4848,12 @@ async fn memory_review(
     if matches!(outcome, ReviewOutcome::Approved) {
         let root = mem.root.clone();
         let id2 = id.clone();
-        tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || {
             if git_sync::is_enabled(&root) {
-                let _ = git_sync::commit_and_push(&root, &format!("kode-memory: approve {id2}"));
+                let message = format!("kode-memory: approve {id2}");
+                if let Err(error) = git_sync::commit_and_push(&root, &message) {
+                    tracing::warn!(%error, "memory git sync failed after approval");
+                }
             }
         });
     }

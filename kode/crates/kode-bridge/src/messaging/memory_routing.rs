@@ -14,19 +14,19 @@ fn slug(path: &str) -> Option<&str> {
     Path::new(path).file_name()?.to_str()
 }
 
-fn project(path: &str) -> Option<String> {
+fn project(root: &Path, path: &str) -> Option<String> {
     let path = Path::new(path);
-    let primary = super::worktrees::memory_project_root(path);
-    primary
-        .as_deref()
-        .unwrap_or(path)
-        .file_name()?
-        .to_str()
+    kode_memory::runtime_context::project_scope(root, path)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Workspace identity unavailable, using shared memory only");
+            None
+        })?
+        .strip_prefix("project:")
         .map(str::to_owned)
 }
 
 impl Routing {
-    pub fn new(hub: &Hub) -> Self {
+    pub fn new(hub: &Hub, root: &Path) -> Self {
         let roster = bots::roster(hub)
             .map(|(_, roster)| roster)
             .unwrap_or_default();
@@ -72,7 +72,7 @@ impl Routing {
                 if let Some(path) = dto["cwd"].as_str() {
                     let name = projects
                         .entry(path.to_owned())
-                        .or_insert_with(|| project(path));
+                        .or_insert_with(|| project(root, path));
                     dto["memory_project"] = json!(&*name);
                 }
                 for alias in aliases {
@@ -124,6 +124,11 @@ impl Routing {
             else {
                 continue;
             };
+            // A suffixed slug belongs to a different checkout. Never migrate
+            // the original project's facts by treating it as a worktree alias.
+            if dto["cwd"].as_str().and_then(slug) == Some(old) {
+                continue;
+            }
             let scope = dto["memory_project"]
                 .as_str()
                 .filter(|name| *name != old)
@@ -140,11 +145,65 @@ impl Routing {
                 .or_insert(Some(scope));
         }
         for (checkout, primary) in super::worktrees::memory_worktree_paths(hub) {
-            if let (Some(old), Some(new)) = (slug(&checkout), slug(&primary)) {
+            if let (Some(old), Some(new)) = (slug(&checkout), project(root, &primary)) {
                 routing.add_scope_alias(old, format!("project:{new}"));
             }
         }
+        routing.verify_aliases(root);
         routing
+    }
+
+    fn verify_aliases(&mut self, root: &Path) {
+        if self.scopes.is_empty() {
+            return;
+        }
+        // An execution directory name can also be another project's slug.
+        // Never move that project's facts merely because a session used it.
+        let verified = kode_memory::runtime_context::project_identity::verified_project_aliases(root)
+            .unwrap_or_default();
+        self.scopes.retain(|from, to| {
+            verified.iter().any(|(alias, target)| alias == from && to.as_ref() == Some(target))
+        });
+    }
+
+    /// Only owner-side reconciliation needs to move historical records. A
+    /// repeated refresh with the same session lineage must not scan the vault.
+    pub fn migration_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut keys = self.sessions.keys().chain(self.parents.keys())
+            .chain(self.roster.adopted.keys()).chain(self.scopes.keys()).collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut hash = DefaultHasher::new();
+        for key in keys {
+            key.hash(&mut hash);
+            self.resolve(key).hash(&mut hash);
+            self.scopes.get(key).hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    pub fn identity(&self, source: &str) -> kode_memory::mcp_server::AgentIdentity {
+        let (author, default_scope) = self.resolve(source);
+        let bot_scope = author.starts_with("bot:").then(|| author.clone());
+        kode_memory::mcp_server::AgentIdentity {
+            author, default_scope, bot_scope, session: source.into(), usage_session: None,
+            record_usage: source != "owner",
+        }
+    }
+
+    /// A legacy prompt can pass its own checkout basename. Map only that
+    /// alias to the inherited scope, and let agent_tool reject foreign scopes.
+    pub fn request_scope(&self, source: &str, scope: &str) -> String {
+        let own_checkout = self.sessions.get(source).is_some_and(|row| {
+            ["execution_cwd", "cwd"].iter().any(|key| row[*key].as_str().and_then(slug) == scope.strip_prefix("project:"))
+        });
+        if scope.starts_with("project:") && own_checkout {
+            if let (_, Some(inherited)) = self.resolve(source) {
+                return inherited;
+            }
+        }
+        self.scope(scope)
     }
 
     fn add_scope_alias(&mut self, old: &str, scope: String) {
@@ -250,24 +309,15 @@ impl Routing {
     pub fn rewrite(&self, author: &str, session: Option<&str>, scope: &str) -> (String, String) {
         let (owner, inherited) = self.resolve(session.unwrap_or(author));
         let normalized = self.scope(scope);
-        let scope = if scope.starts_with("project:")
-            && session.is_some()
-            && inherited.is_some()
-            && (normalized != scope
-                || self
-                    .sessions
-                    .get(session.unwrap_or_default())
-                    .is_some_and(|row| {
-                        row["execution_cwd"]
-                            .as_str()
-                            .or_else(|| row["cwd"].as_str())
-                            .and_then(|path| Path::new(path).file_name()?.to_str())
-                            == scope.strip_prefix("project:")
-                    })) {
-            inherited.unwrap_or(normalized)
-        } else {
-            normalized
-        };
+        // Session lineage is not proof of a historical fact's ownership.
+        // In particular, reusing a tab or a checkout basename cannot authorize
+        // moving an independent project's records into the new session.
+        if normalized.starts_with("project:")
+            && inherited.as_deref().is_some_and(|target| target != normalized)
+        {
+            return (author.to_owned(), scope.to_owned());
+        }
+        let scope = normalized;
         let author = if inherited_is_unknown(&owner, author) {
             author.to_owned()
         } else {
@@ -331,6 +381,36 @@ mod tests {
         assert_eq!(routing.scope("project:bot_example"), "bot:bot_example");
         routing.parents.insert("root".into(), "leaf".into());
         assert_eq!(routing.resolve("leaf"), routing.resolve("child"));
+    }
+
+    #[test]
+    fn owner_refresh_does_not_reassign_an_independent_checkout_by_basename() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let first = root.join("a/demo");
+        let other = root.join("b/demo");
+        for path in [&first, &other] {
+            std::fs::create_dir_all(path.join(".git")).unwrap();
+        }
+        let first_scope = project(root, first.to_str().unwrap()).unwrap();
+        let second_scope = project(root, other.to_str().unwrap()).unwrap();
+        assert_ne!(first_scope, second_scope);
+        let mut routing = Routing {
+            roster: bots::Roster::default(),
+            agents: Value::Null,
+            parents: HashMap::new(),
+            sessions: HashMap::from([(
+                "slot".into(), json!({"execution_cwd":other, "memory_project":second_scope}),
+            )]),
+            scopes: HashMap::new(),
+        };
+        routing.add_scope_alias("demo", format!("project:{second_scope}"));
+        routing.verify_aliases(root);
+        assert_eq!(routing.scope("project:demo"), "project:demo");
+        assert_eq!(
+            routing.rewrite("original", Some("slot"), "project:demo"),
+            ("original".into(), "project:demo".into())
+        );
     }
 
     #[test]

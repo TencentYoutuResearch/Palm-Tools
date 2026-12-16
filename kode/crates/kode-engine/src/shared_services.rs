@@ -77,8 +77,51 @@ async fn command(cli: &str, args: &[&str]) -> Result<std::process::Output, Strin
         .map_err(|_| format!("{cli} MCP configuration timed out"))?
         .map_err(|e| format!("Could not start {cli}: {e}"))
 }
+const NAME: &str = "kode-shared-services";
+const SESSION_ENV: &[&str] = &[
+    "KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_GUI_PROCESS_ID",
+    "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED",
+];
+
+/// Codex drops unlisted environment variables from spawned MCP servers.
+/// Upgrade both newly registered and existing managed entries in place.
+fn ensure_codex_session_env(path: &Path, launcher: &Path) -> Result<(), String> {
+    use toml_edit::{value, Array, DocumentMut};
+    let original = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut doc = original.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let Some(server) = doc.get_mut("mcp_servers").and_then(|servers| servers.get_mut(NAME))
+        .and_then(|entry| entry.as_table_mut()) else {
+        return Err("Shared MCP configuration unavailable".into());
+    };
+    if server.get("command").and_then(|c| c.as_str()) != launcher.to_str() {
+        return Err("Refusing to change an unmanaged MCP entry".into());
+    }
+    let env = server.entry("env_vars").or_insert_with(|| value(Array::new()))
+        .as_array_mut().ok_or("MCP env_vars must be an array")?;
+    for &key in SESSION_ENV {
+        if !env.iter().any(|v| v.as_str() == Some(key)) {
+            env.push(key);
+        }
+    }
+    let updated = doc.to_string();
+    if updated == original { return Ok(()) }
+    use std::io::Write;
+    let parent = path.parent().ok_or("Codex config has no directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    tmp.write_all(updated.as_bytes()).map_err(|e| e.to_string())?;
+    tmp.as_file().set_permissions(std::fs::metadata(path).map_err(|e|e.to_string())?.permissions()).map_err(|e|e.to_string())?;
+    tmp.persist(path).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn upgrade_session_env(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
+    if matches!(spec, McpSetupSpec::Codex { .. }) {
+        let path = crate::memory_mcp::codex_config_path().ok_or("Codex config path unavailable")?;
+        ensure_codex_session_env(&path, launcher)?;
+    }
+    Ok(())
+}
+
 async fn configure(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
-    const NAME: &str = "kode-shared-services";
     if let McpSetupSpec::JsonMerge { config_path } = spec {
         let path = if let Some(suffix) = config_path.strip_prefix("~/") {
             dirs::home_dir()
@@ -106,10 +149,12 @@ async fn configure(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
                 return Err("An unmanaged kode-shared-services MCP entry already exists; rename it before configuring".into());
             }
         }
-        servers.insert(
-            NAME.into(),
-            json!({"command":launcher,"args":launcher_args()}),
-        );
+        let entry = servers.entry(NAME).or_insert_with(|| json!({"command":launcher, "args":launcher_args()}));
+        if entry["env"].is_null() { entry["env"] = json!({}); }
+        let env = entry["env"].as_object_mut().ok_or("Shared MCP env must be an object")?;
+        for &name in SESSION_ENV {
+            env.insert(name.into(), json!(format!("${{env:{name}}}")));
+        }
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -141,7 +186,7 @@ async fn configure(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
         if !String::from_utf8_lossy(&existing.stdout).contains(path) {
             return Err("An unmanaged kode-shared-services MCP entry already exists; rename it before configuring".into());
         }
-        return Ok(());
+        return upgrade_session_env(spec, launcher);
     }
     let mut args = match spec {
         McpSetupSpec::Codex { .. } => vec!["mcp", "add", NAME, "--", path],
@@ -161,7 +206,7 @@ async fn configure(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
                 .unwrap_or_else(|| "signal".into())
         ));
     }
-    Ok(())
+    upgrade_session_env(spec, launcher)
 }
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn setup(backends: HashMap<String, BackendConfig>) -> Result<Vec<Outcome>, String> {
@@ -224,6 +269,23 @@ pub fn start_saved(backends: HashMap<String, BackendConfig>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_migration_only_adds_dynamic_session_markers() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        std::fs::write(&path, r#"[mcp_servers.kode-shared-services]
+command = "launcher"
+env_vars = ["USER_SETTING", "KODE_HOST"]
+"#).unwrap();
+        assert!(ensure_codex_session_env(&path, Path::new("other")).is_err());
+        ensure_codex_session_env(&path, Path::new("launcher")).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        ensure_codex_session_env(&path, Path::new("launcher")).unwrap();
+        assert_eq!(after, std::fs::read_to_string(path).unwrap());
+        assert!(after.contains("USER_SETTING"));
+        for key in SESSION_ENV { assert_eq!(after.matches(key).count(), 1); }
+    }
+
     #[tokio::test]
     async fn json_setup_is_idempotent_preserves_user_entries_and_rejects_collisions() {
         let root = tempfile::tempdir().unwrap();
@@ -245,6 +307,9 @@ mod tests {
         assert_eq!(config["userSetting"], true);
         assert_eq!(config["mcpServers"]["personal"]["command"], "user-server");
         assert_eq!(config["mcpServers"].as_object().unwrap().len(), 2);
+        for key in SESSION_ENV {
+            assert_eq!(config["mcpServers"][NAME]["env"][*key], format!("${{env:{key}}}"));
+        }
         assert!(configure(&spec, &root.path().join("other-launcher"))
             .await
             .unwrap_err()

@@ -128,7 +128,6 @@ impl Session {
         let protocol_key = backend.protocol_key(backend_key);
         let mut launch_env = extra_env.to_vec();
         launch_env.extend(variables);
-        let extra_env = launch_env.as_slice();
         // scrollback_lines 控制 vt100 内部环形缓冲行数,Scroll 模式下用 set_scrollback(N) 翻看
         let parser = vt100::Parser::new(rows, cols, scrollback_lines);
 
@@ -241,9 +240,13 @@ impl Session {
             kode_memory_prompt_enabled,
             memory_context,
         );
+        launch_env.push((
+            "KODE_MEMORY_SNAPSHOT_IDS".into(),
+            kode_memory::store::startup_snapshot_ids(&final_args),
+        ));
 
         let spawn_started_at = SystemTime::now();
-        tracing::info!(command = %backend.command, ?final_args, "spawning session");
+        tracing::info!(command = %backend.command, arg_count = final_args.len(), "spawning session");
         let pty = PtyHost::spawn(
             id,
             &backend.command,
@@ -256,7 +259,7 @@ impl Session {
             },
             cwd,
             evt_tx.clone(),
-            extra_env,
+            &launch_env,
         )?;
 
         // 启动 jsonl / meta tail。具体认领策略由 BackendProfile::spawn_tail 决定:
@@ -1682,6 +1685,23 @@ mod tests {
     }
 
     // ============== inject_kode_memory_prompt ==============
+
+    #[test]
+    fn inject_kode_memory_prompt_exports_only_rendered_startup_ids() {
+        let snapshot = r#"[{"id":"A","snippet":"private"},{"id":"B"},{"id":"bad,id"}]"#;
+        let cwd = std::path::Path::new("/tmp");
+        let ids = |args: &[String], backend: &str, enabled: bool| {
+            let out = inject_kode_memory_prompt(args, backend, cwd, enabled, Some(snapshot));
+            kode_memory::store::startup_snapshot_ids(&out)
+        };
+        assert_eq!(ids(&[], "codebuddy", true), "A,B");
+        assert_eq!(ids(&[], "codebuddy", false), "");
+        assert_eq!(ids(&[], "codex", true), "");
+        let user = ["--append-system-prompt".to_owned(), "mine".to_owned()];
+        assert_eq!(ids(&user, "tclaude", true), "");
+        let persona = inject_persona(&[], "tclaude", "<kode-agent-persona>").unwrap();
+        assert_eq!(ids(&persona, "tclaude", true), "A,B");
+    }
 
     #[test]
     fn inject_kode_memory_prompt_appends_when_enabled() {

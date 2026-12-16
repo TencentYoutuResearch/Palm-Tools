@@ -131,6 +131,10 @@ pub struct FactMeta {
     /// 例:["src/pty/**", "src/session/state.rs"]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applies_to: Vec<String>,
+    /// Inferred paths are ranking hints. Legacy patterns remain explicit
+    /// restrictions unless the note records that they were inferred.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paths_inferred: bool,
     /// **遗留字段**(2026-06 早期):泛型链字段。
     /// reconcile 会把非空 `links` 自动迁移到 `related` 并清空。
     /// 新代码**不要**写这个字段;读取仍兼容。
@@ -156,6 +160,13 @@ pub struct FactMeta {
     /// **2026-06 Phase 10.11**:推荐用什么替代。例:"clone_killer() 拿独立句柄"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_instead: Option<String>,
+    /// Reviewed evidence references. Never infer verification from agent feedback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_at: Option<String>,
 }
 
 fn default_confidence() -> f32 {
@@ -308,12 +319,16 @@ mod tests {
                 kind: Kind::Gotcha,
                 subsystem: Some("pty".into()),
                 applies_to: vec!["src/pty/**".into()],
+                paths_inferred: true,
                 links: vec!["01HABC".into()],
                 related: vec![],
                 contradicts: vec![],
                 tried: None,
                 failed_because: None,
                 use_instead: None,
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "PtyHost::kill 必须用 clone_killer()。".into(),
         };
@@ -324,6 +339,7 @@ mod tests {
         assert_eq!(parsed.meta.title.as_deref(), Some("Pty Kill Deadlock Fix"));
         assert_eq!(parsed.meta.subsystem.as_deref(), Some("pty"));
         assert_eq!(parsed.meta.applies_to, vec!["src/pty/**"]);
+        assert!(parsed.meta.paths_inferred);
         assert_eq!(parsed.meta.links, vec!["01HABC"]);
         assert_eq!(parsed.meta.kind, Kind::Gotcha);
         assert!(parsed.body.contains("clone_killer"));
@@ -347,6 +363,7 @@ deprecated: false
         assert_eq!(parsed.meta.kind, Kind::Gotcha);
         assert!(parsed.meta.subsystem.is_none());
         assert!(parsed.meta.applies_to.is_empty());
+        assert!(!parsed.meta.paths_inferred);
         assert!(parsed.meta.links.is_empty());
     }
 
@@ -360,7 +377,12 @@ deprecated: false
 
     #[test]
     fn scope_parse_roundtrip() {
-        for s in ["shared", "project:kode", "project:foo-bar", "bot:bot_7424c117db55405f"] {
+        for s in [
+            "shared",
+            "project:kode",
+            "project:foo-bar",
+            "bot:bot_7424c117db55405f",
+        ] {
             assert_eq!(Scope::parse(s).unwrap().as_str(), s);
         }
         // `global` 是旧别名,parse 成 Shared(归一化,不再 roundtrip 回 "global")
@@ -393,12 +415,16 @@ deprecated: false
                 kind: Kind::Gotcha,
                 subsystem: None,
                 applies_to: vec![],
+                paths_inferred: false,
                 links: vec![],
                 related: vec!["01A".into(), "01B".into()],
                 contradicts: vec!["01C".into()],
                 tried: None,
                 failed_because: None,
                 use_instead: None,
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "see related ids".into(),
         };
@@ -429,12 +455,16 @@ deprecated: false
                 kind: Kind::DeadEnd,
                 subsystem: Some("pty".into()),
                 applies_to: vec!["src/pty/**".into()],
+                paths_inferred: false,
                 links: vec![],
                 related: vec![],
                 contradicts: vec![],
                 tried: Some("Mutex<Child> 同时 wait + kill".into()),
                 failed_because: Some("互斥锁双持死锁".into()),
                 use_instead: Some("clone_killer() 拿独立句柄".into()),
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "记录 PtyHost::kill 走过的弯路。".into(),
         };
@@ -550,12 +580,16 @@ links:
                 kind: Kind::Gotcha,
                 subsystem: None,
                 applies_to: vec![],
+                paths_inferred: false,
                 links: vec![],
                 related: vec![],
                 contradicts: vec![],
                 tried: None,
                 failed_because: None,
                 use_instead: None,
+                evidence: vec![],
+                contributors: vec![],
+                last_verified_at: None,
             },
             body: "test".into(),
         };

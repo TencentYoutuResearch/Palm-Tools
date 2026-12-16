@@ -20,32 +20,51 @@
   let remoteInput = $state('')
   let autoPush = $state(false)
   let autoSync = $state(false)
+  let syncPending = $state(false)
   let saving = $state(false)
   let syncing = $state(false)
   let error: string | null = $state(null)
   let syncResult: string | null = $state(null)
 
+  async function refreshConfig(): Promise<SyncConfig> {
+    const current = await syncIpc.getConfig()
+    cfg = current
+    remoteInput = current.remote ?? ''
+    autoPush = current.auto_push
+    autoSync = current.auto_sync
+    syncPending = current.sync_pending ?? false
+    return current
+  }
+
   onMount(async () => {
     try {
-      cfg = await syncIpc.getConfig()
-      remoteInput = cfg.remote ?? ''
-      autoPush = cfg.auto_push
-      autoSync = cfg.auto_sync
+      const cfg = await refreshConfig()
+      if (cfg.last_error) {
+        error = cfg.last_error === 'pending_history'
+          ? t('memory.sync.pendingHistory')
+          : t('memory.sync.lastFailure', { operation: cfg.last_error })
+      }
     } catch (e) {
       error = t('memory.sync.loadFailed', { error: String(e) })
     }
   })
 
+  async function saveOptions() {
+    await syncIpc.setConfig({
+      remote: remoteInput.trim(),
+      auto_push: autoPush,
+      auto_sync: autoSync,
+      sync_pending: syncPending,
+    })
+    await refreshConfig()
+  }
+
   async function save() {
     saving = true
     error = null
     try {
-      await syncIpc.setConfig({
-        remote: remoteInput.trim() || undefined,
-        auto_push: autoPush,
-        auto_sync: autoSync,
-      })
-      cfg = await syncIpc.getConfig()
+      syncResult = null
+      await saveOptions()
     } catch (e) {
       error = t('memory.sync.saveFailed', { error: String(e) })
     } finally {
@@ -59,19 +78,25 @@
     error = null
     try {
       const remote = remoteInput.trim()
+      // A first manual sync must not silently opt into automatic pushes.
+      if (!cfg?.initialized || remote !== (cfg.remote ?? '') ||
+        syncPending !== (cfg.sync_pending ?? false) ||
+        autoSync !== cfg.auto_sync || autoPush !== cfg.auto_push) {
+        await saveOptions()
+      }
       const r = await syncIpc.syncNow(remote || null)
       if (r.skipped_reason) {
         syncResult = t('memory.sync.skipped', { reason: r.skipped_reason })
-      } else if (r.initialized && !r.pulled && !r.pushed && r.reconciled === 0) {
+      } else if (r.initialized && !r.committed && !r.pulled && !r.pushed && r.reconciled === 0) {
         syncResult = t('memory.sync.initialized')
       } else if (r.initialized) {
-        syncResult = t('memory.sync.initializedSummary', { pulled: r.pulled, pushed: r.pushed, reconciled: r.reconciled })
-      } else if (!r.pulled && !r.pushed && r.reconciled === 0) {
+        syncResult = t('memory.sync.initializedSummary', { committed: r.committed, pulled: r.pulled, pushed: r.pushed, reconciled: r.reconciled })
+      } else if (!r.committed && !r.pulled && !r.pushed && r.reconciled === 0) {
         syncResult = t('memory.sync.noChanges')
       } else {
-        syncResult = t('memory.sync.summary', { pulled: r.pulled, pushed: r.pushed, reconciled: r.reconciled })
+        syncResult = t('memory.sync.summary', { committed: r.committed, pulled: r.pulled, pushed: r.pushed, reconciled: r.reconciled })
       }
-      cfg = await syncIpc.getConfig()
+      await refreshConfig()
     } catch (e) {
       error = t('memory.sync.failed', { error: String(e) })
     } finally {
@@ -110,7 +135,7 @@
           class="input"
           placeholder="git@github.com:you/memory.git"
           bind:value={remoteInput}
-          disabled={saving}
+          disabled={!cfg || saving || syncing}
         />
       </div>
       <p class="hint">
@@ -130,7 +155,7 @@
       <div class="row toggle-row">
         <span class="lbl">{t('memory.sync.autoSync')}</span>
         <label class="toggle">
-          <input type="checkbox" bind:checked={autoSync} disabled={saving} />
+          <input type="checkbox" bind:checked={autoSync} disabled={!cfg || saving || syncing} />
           <span class="toggle-slider"></span>
         </label>
       </div>
@@ -139,18 +164,27 @@
       <div class="row toggle-row">
         <span class="lbl">{t('memory.sync.autoPush')}</span>
         <label class="toggle">
-          <input type="checkbox" bind:checked={autoPush} disabled={saving} />
+          <input type="checkbox" bind:checked={autoPush} disabled={!cfg || saving || syncing} />
           <span class="toggle-slider"></span>
         </label>
       </div>
       <p class="hint">{t('memory.sync.autoPushHint')}</p>
 
+      <div class="row toggle-row">
+        <span class="lbl">{t('memory.sync.pending')}</span>
+        <label class="toggle">
+          <input type="checkbox" aria-label={t('memory.sync.pending')} bind:checked={syncPending} disabled={!cfg || saving || syncing} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <p class="hint">{t('memory.sync.pendingHint')}</p>
+
       <!-- Actions -->
       <div class="actions">
-        <button class="btn btn-primary" onclick={save} disabled={saving}>
+        <button class="btn btn-primary" onclick={save} disabled={!cfg || saving || syncing}>
           {saving ? t('memory.sync.saving') : t('memory.common.save')}
         </button>
-        <button class="btn btn-secondary" onclick={syncNow} disabled={syncing}>
+        <button class="btn btn-secondary" onclick={syncNow} disabled={!cfg || saving || syncing}>
           {syncing ? t('memory.sync.syncing') : cfg?.initialized === false ? t('memory.sync.initAndSync') : t('memory.sync.syncNow')}
         </button>
       </div>

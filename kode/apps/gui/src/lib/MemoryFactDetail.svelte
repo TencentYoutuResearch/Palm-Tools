@@ -15,7 +15,7 @@
    *   factId  — 要显示的 fact ULID
    *   onLink  — 可选回调:点击反链/链接里的 ULID 时父组件可决定切换详情
    */
-  import { onMount } from 'svelte'
+  import MemoryProvenance from './MemoryProvenance.svelte'
   import { memoryIpc, type MemoryFactWithBacklinks } from './ipc'
   import Icon, { type IconName } from './Icon.svelte'
   import RelatedFactPicker from './RelatedFactPicker.svelte'
@@ -24,9 +24,10 @@
 
   type Props = {
     factId: string
+    onVerified?: () => void
     onLink?: (id: string) => void
   }
-  let { factId, onLink }: Props = $props()
+  let { factId, onLink, onVerified }: Props = $props()
 
   let data: MemoryFactWithBacklinks | null = $state(null)
   let loadError: string | null = $state(null)
@@ -35,6 +36,26 @@
   let editContradicts: string[] = $state([])
   let savingRelations = $state(false)
   let refreshSeq = $state(0)
+  let verifying = $state(false)
+  let verifyError = $state('')
+
+  async function verify() {
+    if (!data || verifying) return
+    const id = data.fact.id
+    verifying = true
+    verifyError = ''
+    try {
+      await memoryIpc.verify(id)
+      if (id === factId) {
+        refreshSeq += 1
+        onVerified?.()
+      }
+    } catch (error) {
+      if (id === factId) verifyError = String(error)
+    } finally {
+      verifying = false
+    }
+  }
 
   $effect(() => {
     // factId 变化 → 重新加载
@@ -42,6 +63,8 @@
     void refreshSeq
     let cancelled = false
     ;(async () => {
+      editingRelations = false
+      verifyError = ''
       data = null
       loadError = null
       try {
@@ -179,17 +202,25 @@
 
   <div class="divider"></div>
 
-  <!-- Frontmatter -->
-  <div class="detail-section">
-    <div class="detail-section-label">{t('memory.detail.frontmatter')}</div>
-    <div class="code-block">---
-name: {f.id}
-description: {f.body?.slice(0, 80) ?? ''}
-type: {f.kind}
----</div>
-  </div>
-
-  <div class="divider"></div>
+  <MemoryProvenance item={f} />
+  {#if data.health && !f.deprecated}
+    {@const health = data.health}
+    <section class="block health">
+      <h3>{t('memory.history.usage')}</h3>
+      {#if health.needs_review}
+        <strong>{health.expired ? t('memory.history.expiredHint') : t('memory.history.reviewHint')}</strong>
+      {/if}
+      <div>{t('memory.history.feedback', { used: health.useful_count, flagged: health.invalid_count })}</div>
+      {#if health.last_used_at}
+        <div>{t('memory.history.lastUsed')} · {formatLocalDateTimeFull(health.last_used_at)}</div>
+      {/if}
+      {#if health.last_verified_at}
+        <div>{t('memory.history.verified')} · {formatLocalDateTimeFull(health.last_verified_at)}</div>
+      {/if}
+      <button class="link-btn" disabled={verifying} onclick={verify}>{t('memory.history.verify')}</button>
+      {#if verifyError}<span role="alert">{verifyError}</span>{/if}
+    </section>
+  {/if}
 
   {#if f.kind === 'dead_end' && (f.tried || f.failed_because || f.use_instead)}
     <section class="block dead-end">
@@ -199,15 +230,6 @@ type: {f.kind}
       {#if f.use_instead}<div><span class="muted">use instead:</span> {f.use_instead}</div>{/if}
     </section>
   {/if}
-
-  <section class="block">
-    <h3>{t('memory.review.body')}</h3>
-    {#if f.body}
-      <pre class="body">{f.body}</pre>
-    {:else}
-      <div class="muted">(empty / deprecated)</div>
-    {/if}
-  </section>
 
   <section class="block links">
     <h3><Icon name="link" /> Relations</h3>
@@ -362,19 +384,10 @@ type: {f.kind}
   }
 
   /* Code block */
-  .code-block {
-    background: var(--bg-pre);
-    border: 1px solid var(--bd-muted);
-    border-radius: var(--rad-md);
-    padding: 10px 14px;
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    line-height: 1.6;
-    color: var(--fg-primary);
-    overflow-x: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
+  .health { font-size: var(--fs-sm); line-height: 1.65; color: var(--fg-secondary); }
+  .health strong { color: var(--st-warn); }
+  .health button { margin: 6px 0; }
+  .health [role="alert"] { color: var(--st-err); }
   .block {
     margin-bottom: 14px;
   }
@@ -396,16 +409,7 @@ type: {f.kind}
     height: 1px;
     background: var(--bd-muted);
   }
-  .body {
-    background: var(--bg-pre);
-    border: 1px solid var(--bd-muted);
-    padding: 10px 12px;
-    border-radius: 4px;
-    font-size: 13px;
-    line-height: 1.5;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
+
   .dead-end {
     background: color-mix(in srgb, var(--st-warn) 8%, transparent);
     padding: 8px 10px;
