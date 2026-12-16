@@ -9,10 +9,12 @@
 //! the main conversation cannot receive.
 use super::super::{
     bot_prompt,
+    bots,
     bots::Bot,
     model::{valid_id, Address, Message, RegisterRequest, SendRequest, Status, MAX_CONTENT_BYTES, MAX_TITLE_CHARS},
     worktrees, Hub,
 };
+use kode_protocol::BotTaskKind;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -67,15 +69,76 @@ fn main_principal(hub: &Hub, bot: &Bot) -> Option<String> {
     let ctx = hub.ctx.upgrade()?;
     let mut keys = expand(hub, &ctx, vec![main.session_id.clone()]);
     if let Some(id) = ctx.runtimes.find(&main.runtime, &main.session_id) {
-        // An exited session is not an unloaded dsh conversation: no runtime
-        // will claim a message addressed to it.
         if ctx.runtimes.snapshot(id).is_some_and(|dto| dto["status"] == "exited") {
-            return None;
+            // A restart can bring the same conversation back with a new
+            // session id (same CLI thread). Follow the live successor instead
+            // of dropping the message; `bots::follow_main_sessions` later
+            // makes the roster pointer itself catch up. Only the successor's
+            // keys are eligible, so an offline principal of the cold row can
+            // never swallow a message.
+            let successor = ctx.runtimes.resolve_live(&main.runtime, &main.session_id, &keys)?;
+            let live_keys = session_keys(hub, &ctx, successor);
+            let (id, online) = principal(hub, &live_keys)?;
+            return (online || main.runtime == "dsh").then_some(id);
         }
         keys.extend(session_keys(hub, &ctx, id));
     }
     let (id, online) = principal(hub, &keys)?;
     (online || main.runtime == "dsh").then_some(id)
+}
+
+/// Identity keys a session's own `kode_sessions_send` can use as its source.
+fn report_source_keys(hub: &Hub, session: u64) -> Vec<String> {
+    let mut keys = vec![format!("kode:runtime:gui:{session}")];
+    if let Some(ctx) = hub.ctx.upgrade() {
+        if let Some(dto) = ctx.runtimes.snapshot(session) {
+            for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+                if let Some(key) = dto[field].as_str().filter(|v| !v.is_empty()) {
+                    keys.push(key.to_owned());
+                }
+            }
+        }
+        if let Some(registered) = session_principal(hub, session) {
+            keys.push(registered);
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Whether a session already wrote to the bot's main conversation since
+/// `since` (the start of its turn). A helper's parent is included because it
+/// can be an alias the roster pointer does not expand to on older hosts.
+pub(super) fn reported_to_main(hub: &Hub, bot: &str, session: u64, since: u64) -> bool {
+    let Ok((_, roster)) = bots::roster(hub) else { return false };
+    let Some(bot) = roster.bots.iter().find(|b| b.id == bot) else { return false };
+    let Some(main) = &bot.main_session else { return false };
+    let Some(ctx) = hub.ctx.upgrade() else { return false };
+    let mut targets = expand(hub, &ctx, vec![main.session_id.clone()]);
+    let sources = report_source_keys(hub, session);
+    let child = hub
+        .ext
+        .store
+        .state(&format!("{HELPER_PREFIX}rt:{session}"))
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::to_owned));
+    for key in child.into_iter().chain(sources.iter().cloned()) {
+        if let Some(parent) = helper(hub, &key).and_then(|record| record["parent"].as_str().map(str::to_owned)) {
+            targets.push(parent);
+        }
+    }
+    if let Some(id) = main_principal(hub, bot) {
+        targets.push(id);
+    }
+    targets.sort();
+    targets.dedup();
+    hub.store
+        .last_report_any(&sources, &targets)
+        .ok()
+        .flatten()
+        .is_some_and(|at| at >= since)
 }
 
 /// A principal for text Kode writes itself, registered offline so it never
@@ -200,7 +263,7 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     let now = crate::now_ms();
     record["synced"] = json!(now);
     let _ = hub.ext.store.set_state(&format!("{HELPER_PREFIX}{child}"), &record);
-    if hub.store.last_sent(&child, &parent).ok().flatten().is_some_and(|at| at >= synced) {
+    if hub.store.last_report_any(&[child.clone()], &[parent.clone()]).ok().flatten().is_some_and(|at| at >= synced) {
         return;
     }
     let said = payload["final_message"]["text"].as_str().map(str::to_owned).or_else(|| hub.ext.store.last_final_message(session).ok().flatten().and_then(|m| m["text"].as_str().map(str::to_owned))).unwrap_or_default();
@@ -213,13 +276,56 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     };
     let base = record["title"].as_str().unwrap_or("子任务");
     let title: String = format!("回复：{base}").chars().take(MAX_TITLE_CHARS).collect();
-    send(hub, &child, &parent, title, &text, &format!("helper.{session}.{now}"), Some(assignment));
+    let turn = payload["turn_id"].as_str().map(str::to_owned).unwrap_or_else(|| now.to_string());
+    send(hub, &child, &parent, title, &text, &format!("helper.{session}.{turn}"), Some(assignment));
 }
 
 // ---- worktree reminders ---------------------------------------------------
 
+/// Where a pending worktree state should be decided: the parent/main
+/// conversation of a delegated child, rather than waking that child into a
+/// new turn. `None` keeps the original independent-session behaviour.
+fn worktree_decision_target(hub: &Hub, session: u64) -> Option<(String, &'static str)> {
+    let tasks = hub.ext.store.tasks_by_session(session).unwrap_or_default();
+    if let Some(bot) = tasks.iter().find(|task| task.kind == BotTaskKind::Task.as_str()).map(|task| task.bot.as_str()) {
+        let (_, roster) = bots::roster(hub).ok()?;
+        let bot = roster.bots.iter().find(|row| row.id == bot)?;
+        return main_principal(hub, bot).map(|target| (target, "这个会话在任务板上，由主会话跟进"));
+    }
+    // A helper that sent its conclusion back is done; a reminder addressed to
+    // it would only start another turn for work the parent must decide on.
+    let child = hub
+        .ext
+        .store
+        .state(&format!("{HELPER_PREFIX}rt:{session}"))
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .or_else(|| session_principal(hub, session))?;
+    let record = helper(hub, &child)?;
+    let parent = record["parent"].as_str()?.to_owned();
+    let synced = record["synced"].as_u64().unwrap_or(0);
+    let mut sources = report_source_keys(hub, session);
+    if !sources.contains(&child) {
+        sources.push(child);
+    }
+    let mut targets = vec![parent.clone()];
+    if let Some(ctx) = hub.ctx.upgrade() {
+        targets.extend(expand(hub, &ctx, vec![parent.clone()]));
+    }
+    targets.sort();
+    targets.dedup();
+    hub.store
+        .last_report_any(&sources, &targets)
+        .ok()
+        .flatten()
+        .is_some_and(|at| at >= synced)
+        .then(|| (parent, "这个会话是委派的，且已经向父会话汇报完成"))
+}
+
 /// A turn ended in a linked worktree whose work has not come back to the
-/// primary checkout: remind that conversation once per worktree state.
+/// primary checkout: remind that conversation once per worktree state, unless
+/// it is a delegated child that already reported - then the parent decides.
 pub(super) fn remind_worktree(hub: &Arc<Hub>, session: u64, topic: &str, payload: &Value) {
     if topic != "session.turn_completed" || payload["outcome"] != "idle" {
         return;
@@ -234,8 +340,19 @@ pub(super) fn remind_worktree(hub: &Arc<Hub>, session: u64, topic: &str, payload
     let hub = hub.clone();
     tokio::task::spawn_blocking(move || {
         let Some((key, text)) = worktrees::idle_reminder(&hub, &cwd) else { return };
-        let Some(target) = session_principal(&hub, session) else { return };
         let Some(source) = notice_principal(&hub, "worktree", "Worktree 提醒") else { return };
-        send(&hub, &source, &target, title_of(&text, "Worktree 提醒"), &text, &format!("worktree.{}", &super::store::digest(&key)[..40]), None);
+        let rid = format!("worktree.{}", &super::store::digest(&key)[..40]);
+        if let Some((target, why)) = worktree_decision_target(&hub, session) {
+            let summary = format!("{text}\n（没有再次唤醒执行会话：{why}。请决定是否合入并清理这个 worktree。）");
+            // Never lose a real pending merge: if the parent cannot receive
+            // the summary, fall through to the original child reminder.
+            if send(&hub, &source, &target, title_of(&summary, "Worktree 提醒"), &summary, &format!("{rid}.summary"), None).is_some() {
+                return;
+            }
+        }
+        let Some(target) = session_principal(&hub, session) else { return };
+        if send(&hub, &source, &target, title_of(&text, "Worktree 提醒"), &text, &rid, None).is_none() {
+            tracing::warn!(session, %rid, "worktree reminder could not be delivered");
+        }
     });
 }

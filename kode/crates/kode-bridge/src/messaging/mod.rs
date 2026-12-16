@@ -201,6 +201,29 @@ impl Hub {
     pub fn start(self: &Arc<Self>) {
         ext::spawn_projector(self.clone());
         ext::spawn_watches(self.clone());
+        // A restart (or a DSH `import_session`) can bring a bot's main
+        // conversation back under a new session id. Follow the live successor
+        // of the same CLI thread so the stored pointer never stays `exited`.
+        let weak = Arc::downgrade(self);
+        let mut stop = self.ext.stop_signal();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            loop {
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    _ = interval.tick() => {}
+                }
+                let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) else {
+                    break;
+                };
+                match tokio::task::spawn_blocking(move || bots::follow_main_sessions(&hub)).await {
+                    Ok(Ok(followed)) if !followed.is_empty() => tracing::info!(?followed, "bot main conversation followed its live successor"),
+                    Ok(Err(e)) => tracing::warn!(error=%e, "bot main conversation follow-up failed"),
+                    Err(e) => tracing::warn!(error=%e, "bot main conversation follow-up panicked"),
+                    _ => {}
+                }
+            }
+        });
         let weak = Arc::downgrade(self);
         let mut stop = self.ext.stop_signal();
         tokio::spawn(async move {
