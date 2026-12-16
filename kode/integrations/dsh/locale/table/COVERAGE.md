@@ -4,8 +4,8 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2183** 条（其中带占位符的模板 key 253 条）
-- 尚未收录的 UI 文案：**222** 条（出现 245 次）
+- 字典收录源文案：**2195** 条（其中带占位符的模板 key 256 条）
+- 尚未收录的 UI 文案：**221** 条（出现 243 次）
 - 需人工判断的中文字符串：**136** 条（出现 138 次）
 - 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
@@ -28,10 +28,10 @@
 | src/agent-client/host-settings.js | 18 / 22 |
 | src/agent-client/session-panel.js | 15 / 15 |
 | src/agent-client/desktop-panels.js | 10 / 10 |
-| src/agent-client/worktrees-page.js | 8 / 10 |
 | src/agent-client/mentions.js | 9 / 9 |
 | src/agent-client/agy-mcp-terminal.js | 8 / 8 |
 | src/agent-client/integration-hub.js | 8 / 8 |
+| src/agent-client/worktrees-page.js | 7 / 8 |
 | src/agent-client/composer.js | 6 / 6 |
 | src/agent-client/workspace-sidebar.js | 3 / 4 |
 | src/agent-client/account-devices.js | 1 / 2 |
@@ -303,14 +303,13 @@
 
 ### src/agent-client/worktrees-page.js
 
-- `387` 偏离
-- `393` 同步主目录分支
-- `415` 在 Worktree 管理页查看
-- `459` 进入关联会话
-- `466` 安全清理该 Worktree
-- `614` 运行中的 Worktree
-- `631` 全部 Worktree
-- `640` 管理与新建 Worktree
+- `521` 偏离
+- `527` 同步主目录分支
+- `549` 在 Worktree 管理页查看
+- `593` 进入关联会话
+- `600` 安全清理该 Worktree
+- `762` 运行中的 Worktree
+- `779` 全部 Worktree
 
 
 ## 模板串（需占位字典行）
@@ -358,7 +357,7 @@
 | src/agent-client/mentions.js | 570 |  ? `远程机器 (${transportLabel(data.transport)}${data.online ===  |
 | src/agent-client/shared-conversation.js | 43 |  }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join( |
 | src/agent-client/wecom-settings.js | 116 |  }, `最近一次收到（${connection.last_mention.chat_type ===  |
-| src/agent-client/worktrees-page.js | 132 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
+| src/agent-client/worktrees-page.js | 232 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
 | src/agent-client/session-panel.js | 63 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
@@ -408,7 +407,7 @@
 | src/agent-client/workspace-sidebar.js | 966 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 185 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 186 | ${sessionEntries.length} 子会话 |
-| src/agent-client/worktrees-page.js | 363 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
+| src/agent-client/worktrees-page.js | 497 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
 | src/agent-client/agent-appearance-and-model.js | 104 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |
 | src/agent-client/session-panel.js | 527 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |

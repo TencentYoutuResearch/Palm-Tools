@@ -18998,6 +18998,114 @@
       "de": "↩ Zurück",
       "ru": "↩ Назад",
       "pt": "↩ Voltar"
+    },
+    "所属项目": {
+      "en": "Project",
+      "ja": "対象プロジェクト",
+      "es": "Proyecto",
+      "fr": "Projet",
+      "de": "Projekt",
+      "ru": "Проект",
+      "pt": "Projeto"
+    },
+    "目录或记录不存在": {
+      "en": "Directory or record not found",
+      "ja": "ディレクトリまたは記録が見つかりません",
+      "es": "No se encontró el directorio o registro",
+      "fr": "Répertoire ou enregistrement introuvable",
+      "de": "Verzeichnis oder Eintrag nicht gefunden",
+      "ru": "Каталог или запись не найдены",
+      "pt": "Diretório ou registro não encontrado"
+    },
+    "检查忽略文件失败：{detail}": {
+      "en": "Failed to inspect ignored files: {detail}",
+      "ja": "無視ファイルの確認に失敗しました：{detail}",
+      "es": "Error al comprobar los archivos ignorados: {detail}",
+      "fr": "Échec de la vérification des fichiers ignorés : {detail}",
+      "de": "Prüfung ignorierter Dateien fehlgeschlagen: {detail}",
+      "ru": "Не удалось проверить игнорируемые файлы: {detail}",
+      "pt": "Falha ao verificar arquivos ignorados: {detail}"
+    },
+    "检查忽略文件失败": {
+      "en": "Failed to inspect ignored files",
+      "ja": "無視ファイルの確認に失敗しました",
+      "es": "Error al comprobar los archivos ignorados",
+      "fr": "Échec de la vérification des fichiers ignorés",
+      "de": "Prüfung ignorierter Dateien fehlgeschlagen",
+      "ru": "Не удалось проверить игнорируемые файлы",
+      "pt": "Falha ao verificar arquivos ignorados"
+    },
+    "仓库异常：{detail}": {
+      "en": "Repository error: {detail}",
+      "ja": "リポジトリ異常：{detail}",
+      "es": "Error de repositorio: {detail}",
+      "fr": "Erreur du dépôt : {detail}",
+      "de": "Repository-Fehler: {detail}",
+      "ru": "Ошибка репозитория: {detail}",
+      "pt": "Erro no repositório: {detail}"
+    },
+    "仓库异常或路径无效": {
+      "en": "Repository error or invalid path",
+      "ja": "リポジトリ異常または無効なパス",
+      "es": "Error de repositorio o ruta no válida",
+      "fr": "Erreur du dépôt ou chemin invalide",
+      "de": "Repository-Fehler oder ungültiger Pfad",
+      "ru": "Ошибка репозитория или некорректный путь",
+      "pt": "Erro no repositório ou caminho inválido"
+    },
+    "{summary}（含 {n} 个被忽略文件拦下的工作树，可在管理页确认强制清理）": {
+      "en": "{summary} ({n} worktree(s) held back by ignored files; confirm force cleanup on the management page)",
+      "ja": "{summary}（無視ファイルにより保留されたワークツリーが {n} 件あります。管理ページで強制クリーンアップを確認できます）",
+      "es": "{summary} ({n} worktree(s) retenidos por archivos ignorados; confirma la limpieza forzada en la página de gestión)",
+      "fr": "{summary} ({n} worktree(s) retenus par des fichiers ignorés ; confirmez le nettoyage forcé sur la page de gestion)",
+      "de": "{summary} ({n} Worktree(s) wegen ignorierter Dateien zurückgehalten; erzwungene Bereinigung auf der Verwaltungsseite bestätigen)",
+      "ru": "{summary} ({n} worktree задержаны из-за игнорируемых файлов; подтвердите принудительную очистку на странице управления)",
+      "pt": "{summary} ({n} worktree(s) retidas por arquivos ignorados; confirme a limpeza forçada na página de gerenciamento)"
+    },
+    "当前暂无可创建 Worktree 的项目，请先添加 Git 项目后再创建。": {
+      "en": "No projects available for creating a Worktree yet. Add a Git project first.",
+      "ja": "Worktree を作成できるプロジェクトがありません。先に Git プロジェクトを追加してください。",
+      "es": "No hay proyectos disponibles para crear un Worktree. Añade primero un proyecto Git.",
+      "fr": "Aucun projet disponible pour créer un Worktree. Ajoutez d'abord un projet Git.",
+      "de": "Derzeit sind keine Projekte zum Erstellen eines Worktrees verfügbar. Fügen Sie zuerst ein Git-Projekt hinzu.",
+      "ru": "Пока нет проектов для создания Worktree. Сначала добавьте Git-проект.",
+      "pt": "Ainda não há projetos disponíveis para criar uma Worktree. Adicione um projeto Git primeiro."
+    },
+    "当前暂无可创建 Worktree 的项目": {
+      "en": "No projects available for creating a Worktree",
+      "ja": "Worktree を作成できるプロジェクトがありません",
+      "es": "No hay proyectos disponibles para crear un Worktree",
+      "fr": "Aucun projet disponible pour créer un Worktree",
+      "de": "Keine Projekte zum Erstellen eines Worktrees verfügbar",
+      "ru": "Нет проектов для создания Worktree",
+      "pt": "Nenhum projeto disponível para criar uma Worktree"
+    },
+    "请先切换到目标执行主机后再新建 Worktree。": {
+      "en": "Switch to the target host before creating a Worktree.",
+      "ja": "Worktree を作成する前に、対象の実行ホストへ切り替えてください。",
+      "es": "Cambia al host de destino antes de crear un Worktree.",
+      "fr": "Basculez vers l'hôte cible avant de créer un Worktree.",
+      "de": "Wechseln Sie zuerst zum Ziel-Host, bevor Sie einen Worktree erstellen.",
+      "ru": "Переключитесь на целевой хост перед созданием Worktree.",
+      "pt": "Alterne para o host de destino antes de criar uma Worktree."
+    },
+    "内部 Bare 仓库": {
+      "en": "Internal bare repo",
+      "ja": "内部ベアリポジトリ",
+      "es": "Repo bare interno",
+      "fr": "Dépôt nu interne",
+      "de": "Internes Bare-Repo",
+      "ru": "Внутренний bare-репозиторий",
+      "pt": "Repositório bare interno"
+    },
+    "内部 Git 裸仓库（仅供查看与清理，不参与主目录同步）": {
+      "en": "Internal bare Git store (for inspection and cleanup only; excluded from primary branch sync)",
+      "ja": "内部 Git ベアリポジトリ（閲覧・クリーンアップ専用、メインディレクトリ同期の対象外）",
+      "es": "Almacén Git bare interno (solo para inspección y limpieza; excluido de la sincronización principal)",
+      "fr": "Dépôt Git nu interne (inspection et nettoyage uniquement ; exclu de la synchronisation principale)",
+      "de": "Internes Git-Bare-Repository (nur zur Ansicht und Bereinigung; von der Hauptverzeichnis-Synchronisierung ausgeschlossen)",
+      "ru": "Внутренний bare-репозиторий Git (только для просмотра и очистки; не участвует в синхронизации основного каталога)",
+      "pt": "Repositório Git bare interno (apenas para inspeção e limpeza; excluído da sincronização principal)"
     }
   }
 }

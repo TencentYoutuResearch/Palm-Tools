@@ -1535,9 +1535,11 @@
       ...matches.map(branch => row(branch.ref, branch.name, `${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)}`)),
       !matches.length && query.trim() && h('p', { className: 'kode-branch-empty', role: 'status' }, '没有匹配的分支'))))
   }
-  function WorktreeForm({ open, workspace, workspaces, onClose, onCreated }) {
+  function WorktreeForm({ open, workspace, workspaceOptions, onSelectWorkspace, workspaces, onClose, onCreated }) {
     const [info, setInfo] = useState(null), [baseRef, setBaseRef] = useState('HEAD'), [branch, setBranch] = useState(''), [mergePolicy, setMergePolicy] = useState('sync_primary'), [busy, setBusy] = useState(false), [loading, setLoading] = useState(false), [error, setError] = useState(''), [requestId, setRequestId] = useState('')
     const host = transport?.current ?? 'local'
+    const selectableWorkspaces = Array.isArray(workspaceOptions) && workspaceOptions.length > 1 && typeof onSelectWorkspace === 'function'
+    const formatWorkspacePath = typeof shortenWorktreePath === 'function' ? shortenWorktreePath : (value => String(value ?? ''))
     const call = async body => {
       const url = body ? '/api/kode/worktrees' : `/api/kode/worktrees?workspaceId=${encodeURIComponent(workspace.workspaceId)}`
       const init = { credentials: 'same-origin', cache: 'no-store', ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }
@@ -1567,7 +1569,19 @@
     const base = info?.branches?.find(row => row.ref === baseRef)
     return h(Modal, { open, title: '在 worktree 中新建会话', closeLabel: '关闭', onClose: () => { if (!busy) onClose() }, className: 'kode-project-dialog', footer: h(React.Fragment, null,
       h(Button, { variant: 'outline', onClick: onClose, disabled: busy }, '取消'), h(Button, { variant: 'primary', onClick: create, disabled: busy || loading || !info }, busy ? h(React.Fragment, null, h(StateDot, { state: 'ongoing', size: 16, className: 'kode-status-dot' }), '创建中…') : '创建并进入')) },
-      h('p', { className: 'kode-config-note' }, workspace?.title),
+      selectableWorkspaces
+        ? h('label', { className: 'kode-field' }, '所属项目',
+            h('select', {
+              'aria-label': '所属项目',
+              value: workspace?.workspaceId ?? '',
+              disabled: busy,
+              onChange: event => {
+                const next = workspaceOptions.find(row => row.workspaceId === event.target.value)
+                if (next && next.workspaceId !== workspace?.workspaceId) onSelectWorkspace(next)
+              },
+            }, ...workspaceOptions.map(row => h('option', { key: row.workspaceId, value: row.workspaceId },
+              row.path ? `${row.title} (${formatWorkspacePath(row.path)})` : row.title))))
+        : h('p', { className: 'kode-config-note' }, workspace?.title),
       loading && h('p', { role: 'status', className: 'kode-config-note' }, '正在检查 Git 仓库…'),
       info && h('p', { className: 'kode-worktree-base' }, h('span', null, '起点'), h('strong', null, base?.name ?? (info.branch || '分离的 HEAD')), h('code', null, (base?.commit ?? info.commit).slice(0,8))),
       h(BranchPicker, { info, value: baseRef, disabled: busy || loading || !info, onChange: value => { setBaseRef(value); setRequestId(crypto.randomUUID()) } }),

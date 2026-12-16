@@ -2324,3 +2324,376 @@ test('Worktree audit fixes: sidebar quick cleanup/sync avoid ReferenceError & re
     assert.doesNotMatch(visibleText(pageTree), /已移除分支工作树 feat\/parent-wt/, `must not falsely report success for ${reason}`)
   }
 })
+
+test('Worktree UI fixes: sidebar + opens WorktreeForm with repo picker, management toolbar has global create button, bare stores show clear badge, and global cleanup surfaces skipped broken repos', async () => {
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) })
+  const hookStore = new Map()
+  const effects = []
+  let activeKey = ''
+  let activeIdx = 0
+  const react = {
+    Fragment: 'fragment',
+    createElement: h,
+    createContext: d => ({ defaultValue: d, Provider: ({ children }) => children }),
+    useContext: c => c.defaultValue,
+    useState(init) {
+      const k = `${activeKey}:${activeIdx++}`
+      if (!hookStore.has(k)) hookStore.set(k, typeof init === 'function' ? init() : init)
+      return [hookStore.get(k), next => hookStore.set(k, typeof next === 'function' ? next(hookStore.get(k)) : next)]
+    },
+    useRef(init) {
+      const k = `${activeKey}:${activeIdx++}`
+      if (!hookStore.has(k)) hookStore.set(k, { current: init })
+      return hookStore.get(k)
+    },
+    useMemo(fn, deps) {
+      const k = `${activeKey}:${activeIdx++}`
+      const prev = hookStore.get(k)
+      if (!prev || !deps || deps.some((v, i) => !Object.is(v, prev.deps?.[i]))) {
+        const value = fn()
+        hookStore.set(k, { deps, value })
+        return value
+      }
+      return prev.value
+    },
+    useCallback: fn => fn,
+    useSyncExternalStore: (_sub, snap) => snap(),
+    useEffect(fn, deps) {
+      const k = `${activeKey}:${activeIdx++}`
+      const prev = hookStore.get(k)
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (changed) {
+        prev?.cleanup?.()
+        const entry = { deps }
+        hookStore.set(k, entry)
+        effects.push(() => { entry.cleanup = fn() })
+      }
+    },
+  }
+  const expand = (node, path = 'r') => {
+    if (node == null || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map((c, i) => expand(c, `${path}.${i}`))
+    if (typeof node.type === 'function') {
+      const pk = activeKey, pi = activeIdx
+      activeKey = `${path}:${node.type.name || 'anon'}`
+      activeIdx = 0
+      const out = node.type({ ...(node.props ?? {}), children: node.children })
+      activeKey = pk; activeIdx = pi
+      return expand(out, `${path}>`)
+    }
+    const nextProps = { ...(node.props ?? {}) }
+    if (nextProps.footer) nextProps.footer = expand(nextProps.footer, `${path}.f`)
+    return { ...node, props: nextProps, children: (node.children ?? []).map((c, i) => expand(c, `${path}.${i}`)) }
+  }
+  const flush = async () => {
+    while (effects.length) {
+      for (const fn of effects.splice(0)) fn()
+      await new Promise(r => setImmediate(r))
+    }
+    await new Promise(r => setImmediate(r))
+  }
+
+  const inspectedIds = []
+  const createdRequests = []
+  const createdWorkspaces = []
+  const renamedWorkspaces = []
+  const openedWorkspaces = []
+  let selectedPanel = null
+  let cleanupResponse = { removed: [], pruned: [], skipped: [] }
+
+  const ledgerPayload = {
+    effective_root_dir: '/Users/dev/.local/share/kode/worktrees',
+    settings: {},
+    repositories: [
+      {
+        common_dir: '/repos/kode/.git',
+        primary_path: '/repos/kode',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/kode', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 1, prunable: 0 },
+        worktrees: [
+          { path: '/repos/kode', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/Users/dev/.local/share/kode/worktrees/kode/done-wt', is_primary: false, branch: 'feat/done', base_branch: 'main', lifecycle: 'synced', primary_synced: true, cleanable: true },
+        ],
+      },
+      {
+        common_dir: '/repos/palm-device/.git',
+        primary_path: '/repos/palm-device',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/palm-device', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/repos/palm-device', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/Users/dev/.local/share/kode/worktrees/palm/active-wt', is_primary: false, branch: 'feat/active', base_branch: 'main', lifecycle: 'active', ahead_of_base: 1, cleanable: false },
+        ],
+      },
+      {
+        common_dir: '/Users/dev/.local/share/kode/git-store.git',
+        primary_path: '/Users/dev/.local/share/kode/git-store.git',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/Users/dev/.local/share/kode/git-store.git', branch: null, branch_drifted: true, unsynced_merged_count: 0 },
+        counts: { total: 1, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/Users/dev/.local/share/kode/git-store.git', is_primary: true, branch: null, lifecycle: 'clean' },
+          { path: '/Users/dev/.local/share/kode/internal-wt', is_primary: false, branch: 'internal/sync', base_branch: 'main', lifecycle: 'active' },
+        ],
+      },
+    ],
+  }
+  const hostsPayload = {
+    current: 'local',
+    hosts: [{
+      id: 'local',
+      name: '此计算机',
+      workspaces: [
+        { id: 'ws-kode', title: 'kode', path: '/repos/kode' },
+        { id: 'ws-palm', title: 'palm-device', path: '/repos/palm-device' },
+      ],
+      sessions: [],
+    }],
+  }
+  let workspaceItems = [
+    { workspaceId: 'ws-kode', title: 'kode', path: '/repos/kode', sessionIds: [] },
+    { workspaceId: 'ws-palm', title: 'palm-device', path: '/repos/palm-device', sessionIds: [] },
+  ]
+  const wsList = { subscribe: () => () => {}, getSnapshot: () => ({ phase: 'ready', items: workspaceItems }) }
+  const workspacesSvc = {
+    list: wsList,
+    create: async ({ path }) => {
+      const ws = { workspaceId: `ws-created-${createdWorkspaces.length + 1}`, path }
+      createdWorkspaces.push(ws)
+      return ws
+    },
+    rename: async (workspaceId, title) => { renamedWorkspaces.push({ workspaceId, title }) },
+  }
+  const sessList = { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) }
+  const mockDoc = {
+    hidden: false,
+    visibilityState: 'visible',
+    documentElement: { classList: { toggle() {}, remove() {} } },
+    head: { append() {} },
+    body: { append() {} },
+    createElement: tag => ({ tag, className: '', setAttribute() {}, remove() {}, style: {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  let mod
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: mockDoc,
+    CustomEvent: class CustomEvent { constructor(t) { this.type = t } },
+    globalThis: { requestAnimationFrame: fn => fn() },
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => '0', setItem() {}, removeItem() {} },
+    crypto: { randomUUID: (() => { let n = 0; return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}` })() },
+    fetch: async (url, init) => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      }
+      if (target.startsWith('/api/kode/worktrees/action')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify(cleanupResponse), json: async () => cleanupResponse }
+      }
+      if (target.startsWith('/api/kode/worktrees?workspaceId=')) {
+        const wsId = new URL(target, 'http://localhost').searchParams.get('workspaceId')
+        inspectedIds.push(wsId)
+        const info = {
+          repository: wsId === 'ws-palm' ? '/repos/palm-device' : '/repos/kode',
+          commit: 'abcdef1234567890',
+          branch: 'main',
+          branches: [{ ref: 'refs/heads/main', name: 'main', commit: 'abcdef1234567890' }],
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify(info), json: async () => info }
+      }
+      if (target === '/api/kode/worktrees' && init?.method === 'POST') {
+        const body = JSON.parse(init.body)
+        createdRequests.push(body)
+        const res = {
+          path: `/Users/dev/.local/share/kode/worktrees/${body.workspaceId === 'ws-palm' ? 'palm-device' : 'kode'}/wt-new`,
+          branch: body.branch || 'kode/wt-new',
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify(res), json: async () => res }
+      }
+      if (target.startsWith('/api/kode/project-hosts')) return { ok: true, status: 200, text: async () => JSON.stringify(hostsPayload), json: async () => hostsPayload }
+      if (target.startsWith('/api/kode/bots')) return { ok: true, status: 200, text: async () => '{"bots":[]}', json: async () => ({ bots: [] }) }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+    URL, URLSearchParams, AbortController, AbortSignal,
+    setTimeout: () => ({ unref() {} }), clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
+  })
+
+  const slotsMap = new Map([['sidebar.workspaces', [{ options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }]]])
+  const slotsApi = {
+    inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
+    register: (options, component) => {
+      const list = slotsMap.get(options.name) ?? []
+      list.push({ options, component })
+      slotsMap.set(options.name, list)
+      return () => {}
+    },
+    entries: name => slotsMap.get(name) ?? [],
+    subscribe: () => () => {},
+  }
+  const getSvc = key => {
+    if (key === 'workspaces') return workspacesSvc
+    if (key === 'uiWorkspace') return { openWorkspace: async id => { openedWorkspaces.push(id) }, openSession: async () => {} }
+    return undefined
+  }
+  mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) })).apply({
+    slots: slotsApi,
+    sessions: { list: sessList },
+    provide() {},
+    effect() {},
+    get: getSvc,
+    inject: (deps, fn) => {
+      if (deps.includes('layout')) {
+        fn({ slots: slotsApi, sessions: { list: sessList }, layout: { selectPanel: key => { selectedPanel = key } }, get: getSvc, effect() {} })
+      }
+    },
+  })
+
+  const browserComp = slotsMap.get('sidebar.workspaces')[0].component
+  const mainPageComp = slotsMap.get('main').find(e => e.options.key === 'kode-worktrees').component
+  const browserProps = {
+    wide: true,
+    useSessions: sel => sel({ ids: [], byId: {}, projectionsBySession: {}, phase: 'ready' }),
+    useWorkspaces: sel => sel({ items: wsList.getSnapshot().items, archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' }),
+    useStore: sel => sel({ archivedFilter: 'default', groupExpansion: {}, sessionOrderByAccount: {} }),
+    open() {}, renderSlot: () => null,
+    startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+  }
+
+  let sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  await flush()
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+
+  // 1. Clicking sidebar "+" opens WorktreeForm directly (not just selectPanel('kode-worktrees'))
+  const wtSectionBefore = collectNodes(sidebarTree, n => n.type === 'section' && n.props?.['data-kode-section-key'] === 'worktrees')[0]
+  const plusBtn = collectNodes(wtSectionBefore, n => n.type === 'button' && n.props?.className?.includes?.('kode-worktrees-create-btn'))[0]
+  assert.ok(plusBtn, 'sidebar + create button rendered')
+  assert.equal(plusBtn.props['aria-label'], '新建 Worktree')
+  assert.equal(collectNodes(wtSectionBefore, n => n.type === 'Modal').length, 0, 'WorktreeForm modal is not mounted until clicked')
+  plusBtn.props.onClick({ stopPropagation() {} })
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  await flush()
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  assert.equal(selectedPanel, null, 'clicking sidebar + opens create modal instead of only switching panel')
+  const sidebarModal = collectNodes(sidebarTree, n => n.type === 'Modal' && n.props?.open === true)[0]
+  assert.ok(sidebarModal, 'WorktreeForm modal opened from sidebar +')
+  assert.equal(sidebarModal.props.title, '在 worktree 中新建会话')
+  const repoSelect = collectNodes(sidebarModal, n => n.type === 'select' && n.props?.['aria-label'] === '所属项目')[0]
+  assert.ok(repoSelect, 'multi-repo selector rendered inside WorktreeForm')
+  const optionValues = collectNodes(repoSelect, n => n.type === 'option').map(o => o.props.value)
+  assert.deepEqual(optionValues, ['ws-kode', 'ws-palm'], 'internal bare store is excluded from create repo selector')
+  assert.equal(inspectedIds.at(-1), 'ws-kode')
+
+  // Switching repo in selector re-inspects the newly chosen repo and submits against it
+  repoSelect.props.onChange({ target: { value: 'ws-palm' } })
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  await flush()
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  assert.equal(inspectedIds.at(-1), 'ws-palm')
+  const submitBtn = collectNodes(sidebarTree, n => n.type === 'Button' && visibleText(n).trim() === '创建并进入')[0]
+  assert.ok(submitBtn && !submitBtn.props.disabled)
+  await submitBtn.props.onClick()
+  await flush()
+  assert.equal(createdRequests.at(-1)?.workspaceId, 'ws-palm')
+  assert.deepEqual(renamedWorkspaces.at(-1), { workspaceId: 'ws-created-1', title: 'palm-device · kode/wt-new' })
+  assert.equal(openedWorkspaces.at(-1), 'ws-created-1')
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  assert.equal(collectNodes(sidebarTree, n => n.type === 'Modal' && n.props?.open === true).length, 0, 'modal closes after creation')
+
+  // 2. Sidebar global cleanup surfaces skipped broken repository with path + reason even when healthy worktrees were removed
+  cleanupResponse = {
+    removed: [{ path: '/Users/dev/.local/share/kode/worktrees/kode/done-wt' }],
+    pruned: [],
+    skipped: [{ repo_path: '/broken/corrupt-repo', reason: 'invalid_path', message: 'InvalidPath: bad symlink' }],
+  }
+  const cleanAllBtn = collectNodes(sidebarTree, n => n.type === 'button' && n.props?.className?.includes?.('kode-worktrees-clean-btn'))[0]
+  assert.ok(cleanAllBtn)
+  await cleanAllBtn.props.onClick({ stopPropagation() {} })
+  await flush()
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  let fb = collectNodes(sidebarTree, n => n.props?.className === 'kode-wt-sidebar-feedback')[0]
+  assert.ok(fb, 'inline feedback rendered for global cleanup with skipped broken repo')
+  assert.match(visibleText(fb), /已清理 1 个已同步或失效的工作树/)
+  assert.match(visibleText(fb), /\/broken\/corrupt-repo（仓库异常：InvalidPath: bad symlink）/)
+
+  // Mixed skips (ignored_files + broken repo) preserve both repo error and ignored-files guidance
+  cleanupResponse = {
+    removed: [{ path: '/Users/dev/.local/share/kode/worktrees/kode/done-wt' }],
+    pruned: [],
+    skipped: [
+      { path: '/Users/dev/.local/share/kode/worktrees/kode/ignored-wt', reason: 'ignored_files' },
+      { path: '/Users/dev/.local/share/kode/git-store.git', reason: 'repo_invalid: InvalidPath' },
+    ],
+  }
+  await cleanAllBtn.props.onClick({ stopPropagation() {} })
+  await flush()
+  sidebarTree = expand(h(browserComp, browserProps), 'sb')
+  fb = collectNodes(sidebarTree, n => n.props?.className === 'kode-wt-sidebar-feedback')[0]
+  assert.ok(fb)
+  assert.match(visibleText(fb), /含未追踪或被忽略的文件 1 个/)
+  assert.match(visibleText(fb), /~\/\.local\/share\/kode\/git-store\.git（仓库异常：InvalidPath）/)
+  assert.match(visibleText(fb), /含 1 个被忽略文件拦下的工作树，可在管理页确认强制清理/)
+
+  // 3. Management page top toolbar has global 新建 Worktree button, bare store has clear semantics, and batch cleanup surfaces skipped broken repos
+  let pageTree = expand(h(mainPageComp, {}), 'page')
+  await flush()
+  pageTree = expand(h(mainPageComp, {}), 'page')
+  const pageText = visibleText(pageTree)
+  assert.match(pageText, /主目录状态 \(0\)/, 'internal bare store is not counted as primary branch drift')
+  const bareCard = collectNodes(pageTree, n => n.type === 'section' && String(n.props?.className ?? '').includes('kode-wt-repo-card') && visibleText(n).includes('git-store.git'))[0]
+  assert.ok(bareCard, 'internal bare store remains visible on management page')
+  assert.match(visibleText(bareCard), /内部 Bare 仓库/)
+  assert.doesNotMatch(visibleText(bareCard), /主目录偏离|同步主目录/, 'internal bare store does not offer invalid primary-branch sync')
+
+  const toolbarCreateBtn = collectNodes(pageTree, n => n.type === 'Button' && String(n.props?.className ?? '').includes('kode-wt-toolbar-create-btn'))[0]
+  assert.ok(toolbarCreateBtn, 'management page top toolbar renders global 新建 Worktree button')
+  assert.equal(toolbarCreateBtn.props.disabled, false)
+  assert.match(visibleText(toolbarCreateBtn), /新建 Worktree/)
+  toolbarCreateBtn.props.onClick()
+  pageTree = expand(h(mainPageComp, {}), 'page')
+  await flush()
+  pageTree = expand(h(mainPageComp, {}), 'page')
+  const pageModal = collectNodes(pageTree, n => n.type === 'Modal' && n.props?.open === true)[0]
+  assert.ok(pageModal, 'toolbar create button opens WorktreeForm')
+  assert.ok(collectNodes(pageModal, n => n.type === 'select' && n.props?.['aria-label'] === '所属项目').length === 1)
+
+  // Management page batch cleanup surfaces skipped broken repo cleanly without false ForceCleanupBar
+  cleanupResponse = {
+    removed: [{ path: '/Users/dev/.local/share/kode/worktrees/kode/done-wt' }],
+    pruned: [],
+    skipped: [{ repo_path: '/broken/corrupt-repo', reason: 'invalid_repo', message: 'InvalidPath' }],
+  }
+  const batchCleanBtn = collectNodes(pageTree, n => n.type === 'Button' && /^一键清理 \(\d+\)$/.test(visibleText(n).trim()))[0]
+  assert.ok(batchCleanBtn)
+  await batchCleanBtn.props.onClick()
+  await flush()
+  pageTree = expand(h(mainPageComp, {}), 'page')
+  const noticeNode = collectNodes(pageTree, n => n.props?.role === 'status' && String(n.props?.className ?? '').includes('kode-memory-notice'))[0]
+  assert.ok(noticeNode, 'batch cleanup notice rendered')
+  assert.match(visibleText(noticeNode), /已清理 1 个已同步或失效的工作树；跳过 1 个：\/broken\/corrupt-repo（仓库异常：InvalidPath）/)
+  assert.doesNotMatch(visibleText(pageTree), /确认强制清理？/)
+
+  // 4. Sidebar "+" gracefully falls back to management page + warning feedback when no creatable projects exist
+  workspaceItems = []
+  hostsPayload.hosts[0].workspaces = []
+  sidebarTree = expand(h(browserComp, {
+    ...browserProps,
+    useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' }),
+  }), 'sb')
+  const emptyPlusBtn = collectNodes(sidebarTree, n => n.type === 'button' && n.props?.className?.includes?.('kode-worktrees-create-btn'))[0]
+  emptyPlusBtn.props.onClick({ stopPropagation() {} })
+  sidebarTree = expand(h(browserComp, {
+    ...browserProps,
+    useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' }),
+  }), 'sb')
+  assert.equal(selectedPanel, 'kode-worktrees', 'falls back to opening management page when no projects exist')
+  const emptyFb = collectNodes(sidebarTree, n => n.props?.className === 'kode-wt-sidebar-feedback')[0]
+  assert.ok(emptyFb)
+  assert.match(visibleText(emptyFb), /当前暂无可创建 Worktree 的项目/)
+})

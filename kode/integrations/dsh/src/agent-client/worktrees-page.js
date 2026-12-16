@@ -40,41 +40,141 @@
     locked: '被其它工具锁定',
     primary: '是主目录',
     has_children: '存在未清理的子工作树',
+    not_found: '目录或记录不存在',
   }
-  function worktreeSkipLabel(reason) {
-    const code = String(reason ?? '')
+  const WORKTREE_REPO_ERROR_CODES = new Set([
+    'invalid_path',
+    'invalid_repo',
+    'corrupt_repo',
+    'repo_invalid',
+    'repo_corrupt',
+    'repo_unreadable',
+    'repo_error',
+    'repo_failed',
+    'unreadable_repo',
+    'open_failed',
+    'inspect_failed',
+    'prune_failed',
+  ])
+  const WORKTREE_REPO_ERROR_PREFIXES = [
+    'invalid_path:',
+    'invalid_repo:',
+    'corrupt_repo:',
+    'repo_invalid:',
+    'repo_corrupt:',
+    'repo_unreadable:',
+    'repo_error:',
+    'repo_failed:',
+    'open_failed:',
+    'inspect_failed:',
+    'prune_failed:',
+  ]
+  function worktreeSkipTarget(row) {
+    return String(row?.repo_path ?? row?.repoPath ?? row?.path ?? '').trim()
+  }
+  function isRepoLevelSkip(row) {
+    if (!row || typeof row !== 'object') return false
+    if (row.repo_path || row.repoPath) return true
+    const code = String(row.reason ?? '').trim()
+    if (WORKTREE_REPO_ERROR_CODES.has(code)) return true
+    if (WORKTREE_REPO_ERROR_PREFIXES.some(prefix => code.startsWith(prefix))) return true
+    return Boolean(
+      (row.message || row.error)
+      && !WORKTREE_SKIP_REASONS[code]
+      && code !== 'ignored_files'
+      && !code.startsWith('not_merged:')
+      && !code.startsWith('removal_failed:'),
+    )
+  }
+  function worktreeSkipLabel(reasonOrRow, messageOverride = '') {
+    const row = reasonOrRow && typeof reasonOrRow === 'object' ? reasonOrRow : null
+    const code = String(row ? (row.reason ?? '') : (reasonOrRow ?? '')).trim()
+    const message = String(row ? (row.message ?? row.error ?? messageOverride ?? '') : (messageOverride ?? '')).trim()
     if (code === 'ignored_files') return kodeT('含未追踪或被忽略的文件')
     if (code.startsWith('not_merged:')) return kodeT('尚未合入默认分支')
     if (code.startsWith('removal_failed:')) {
-      const detail = code.slice('removal_failed:'.length).trim()
+      const detail = code.slice('removal_failed:'.length).trim() || message
       return detail ? kodeT('移除目录失败：{detail}', { detail }) : kodeT('移除目录失败')
     }
-    return kodeT(WORKTREE_SKIP_REASONS[code] ?? '未满足安全清理条件')
+    if (code.startsWith('ignored_files_check_failed:')) {
+      const detail = code.slice('ignored_files_check_failed:'.length).trim() || message
+      return detail ? kodeT('检查忽略文件失败：{detail}', { detail }) : kodeT('检查忽略文件失败')
+    }
+    if (WORKTREE_SKIP_REASONS[code]) return kodeT(WORKTREE_SKIP_REASONS[code])
+    const matchedPrefix = WORKTREE_REPO_ERROR_PREFIXES.find(prefix => code.startsWith(prefix))
+    if (matchedPrefix || WORKTREE_REPO_ERROR_CODES.has(code)) {
+      const detail = (matchedPrefix ? code.slice(matchedPrefix.length).trim() : '') || message
+      return detail ? kodeT('仓库异常：{detail}', { detail }) : kodeT('仓库异常或路径无效')
+    }
+    if (message) {
+      return row?.repo_path || row?.repoPath ? kodeT('仓库异常：{detail}', { detail: message }) : message
+    }
+    if (code) {
+      return row?.repo_path || row?.repoPath ? kodeT('仓库异常：{detail}', { detail: code }) : code
+    }
+    return kodeT('未满足安全清理条件')
   }
   function summarizeWorktreeSkips(skipped) {
     const counts = new Map()
+    const specific = []
     for (const row of Array.isArray(skipped) ? skipped : []) {
-      const label = worktreeSkipLabel(row?.reason)
-      counts.set(label, (counts.get(label) ?? 0) + 1)
+      const label = worktreeSkipLabel(row)
+      if (isRepoLevelSkip(row)) {
+        const target = shortenWorktreePath(worktreeSkipTarget(row))
+        specific.push(target ? `${target}（${label}）` : label)
+      } else {
+        counts.set(label, (counts.get(label) ?? 0) + 1)
+      }
     }
-    return [...counts].map(([label, count]) => kodeT('{label} {n} 个', { label, n: count })).join('，')
+    return [
+      ...[...counts].map(([label, count]) => kodeT('{label} {n} 个', { label, n: count })),
+      ...specific,
+    ].join('，')
   }
   // Settled worktrees a cleanup pass held back for nothing but ignored files.
   function countIgnoredSkips(skipped) {
     return (Array.isArray(skipped) ? skipped : []).filter(row => row?.reason === 'ignored_files').length
   }
+  function countCleanupDone(res) {
+    const removed = Array.isArray(res?.removed) ? res.removed.length : (Array.isArray(res?.cleaned) ? res.cleaned.length : 0)
+    const pruned = Array.isArray(res?.pruned) ? res.pruned.length : res?.pruned ? 1 : 0
+    return removed + pruned
+  }
+  function findSkippedRepoPath(skipped, models) {
+    for (const row of Array.isArray(skipped) ? skipped : []) {
+      const target = normWorktreePath(worktreeSkipTarget(row))
+      if (!target) continue
+      const matched = (models ?? []).find(item => (
+        normWorktreePath(item.repo?.primary_path) === target
+        || item.nonPrimary.some(wt => normWorktreePath(wt.path) === target)
+      ))
+      if (matched?.repo?.primary_path) return matched.repo.primary_path
+    }
+    return null
+  }
   // A cleanup's outcome in full: what went, and what stayed behind and why.
   function describeCleanupResult(res, discardIgnored = false) {
-    const removed = res?.removed?.length ?? 0
-    const pruned = Array.isArray(res?.pruned) ? res.pruned.length : res?.pruned ? 1 : 0
+    const done = countCleanupDone(res)
     const skipped = Array.isArray(res?.skipped) ? res.skipped : []
-    const done = removed + pruned
     let summary
     if (discardIgnored && done > 0) summary = kodeT('已强制清理 {n} 个已同步的工作树（连同其中被忽略的文件）', { n: done })
     else if (done > 0) summary = kodeT('已清理 {n} 个已同步或失效的工作树', { n: done })
-    else if (discardIgnored) summary = '当前没有被忽略文件拦下的可清理工作树'
-    else summary = '当前没有满足安全自动清理条件的工作树'
+    else if (discardIgnored) summary = kodeT('当前没有被忽略文件拦下的可清理工作树')
+    else summary = kodeT('当前没有满足安全自动清理条件的工作树')
     return skipped.length > 0 ? kodeT('{summary}；跳过 {n} 个：{reasons}', { summary, n: skipped.length, reasons: summarizeWorktreeSkips(skipped) }) : summary
+  }
+  function describeSidebarCleanupSkip(res) {
+    const skipped = Array.isArray(res?.skipped) ? res.skipped : []
+    const ignored = countIgnoredSkips(skipped)
+    const done = countCleanupDone(res)
+    if (ignored > 0 && ignored === skipped.length && done === 0) {
+      return kodeT('有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。', { n: ignored })
+    }
+    const base = describeCleanupResult(res, false)
+    if (ignored > 0) {
+      return kodeT('{summary}（含 {n} 个被忽略文件拦下的工作树，可在管理页确认强制清理）', { summary: base, n: ignored })
+    }
+    return base
   }
   function describeWorktreeOverview(wt) {
     if (!wt) {
@@ -244,6 +344,44 @@
     const commonDir = normWorktreePath(item.repo?.common_dir)
     return /\.git$/i.test(primaryPath) || Boolean(commonDir && commonDir === primaryPath)
   }
+  function resolveCreateWorktreeCandidates(models, catalogWorkspaces, worktreeParents = {}) {
+    const candidates = []
+    const seenIds = new Set()
+    const seenPaths = new Set()
+    const nonPrimaryPaths = new Set()
+    for (const item of models ?? []) {
+      for (const wt of item.nonPrimary ?? []) {
+        const norm = normWorktreePath(wt?.path)
+        if (norm) nonPrimaryPaths.add(norm)
+      }
+    }
+    const add = (ws, fallbackTitle, fallbackPath) => {
+      if (!ws?.workspaceId) return
+      const path = ws.path || fallbackPath || ''
+      const norm = normWorktreePath(path)
+      if (seenIds.has(ws.workspaceId) || (norm && seenPaths.has(norm))) return
+      seenIds.add(ws.workspaceId)
+      if (norm) seenPaths.add(norm)
+      const title = ws.title === 'default-workspace'
+        ? kodeT('默认工作区')
+        : (ws.title || fallbackTitle || String(path).split('/').filter(Boolean).pop() || kodeT('项目'))
+      candidates.push({ workspaceId: ws.workspaceId, title, path })
+    }
+    for (const item of models ?? []) {
+      if (isInternalBareStoreModel(item)) continue
+      if (item.workspace?.workspaceId) add(item.workspace, item.title, item.repo?.primary_path)
+    }
+    const groupedCatalog = typeof groupProjectWorkspaces === 'function'
+      ? groupProjectWorkspaces(catalogWorkspaces ?? [], worktreeParents)
+      : (catalogWorkspaces ?? [])
+    for (const ws of groupedCatalog) {
+      if (!ws?.workspaceId || !ws?.path) continue
+      const norm = normWorktreePath(ws.path)
+      if (norm && nonPrimaryPaths.has(norm)) continue
+      add(ws)
+    }
+    return candidates
+  }
   function describeRepoNestDot(item) {
     if (item.hasRunning) return { tone: 'running', title: '有运行中会话' }
     if (item.drifted) return { tone: 'warning', title: '主目录偏离默认分支' }
@@ -313,13 +451,9 @@
             repoPath: body.repo_path ?? null,
           })
         } else if (body.action === 'cleanup' && skipped.length > 0) {
-          const ignored = countIgnoredSkips(skipped)
-          const text = ignored > 0
-            ? kodeT('有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。', { n: ignored })
-            : describeCleanupResult(res, false)
           onMutated?.({
             tone: 'warning',
-            text,
+            text: describeSidebarCleanupSkip(res),
             repoPath: body.repo_path ?? null,
             skipped,
           })
@@ -491,14 +625,19 @@
     const collapsed = useWorktreesCollapsed()
     const [cleaningAll, setCleaningAll] = useState(false)
     const [feedback, setFeedback] = useState(null)
+    const [creatingWorkspace, setCreatingWorkspace] = useState(null)
     const feedbackSeq = useRef(0)
     const { data: hostsData } = useProjectHosts()
     const host = hostsData?.current ?? currentHost()
     const { data: ledger, loaded } = useWorktreeLedgerState(host)
-    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspaces)
+    const workspacesSvc = workspaces ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
+    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspacesSvc)
     const sessionsById = useSessionCatalogById(sessions)
     const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
     const sidebarModels = useMemo(() => models.filter(item => !isInternalBareStoreModel(item)), [models])
+    const worktreeParents = (hostsData?.hosts ?? []).find(row => row.id === host)?.worktreeParents ?? {}
+    const createCandidates = useMemo(() => resolveCreateWorktreeCandidates(models, catalogWorkspaces, worktreeParents), [models, catalogWorkspaces, worktreeParents])
+    const canOpenCreateModal = host === currentHost() && Boolean(workspacesSvc)
     const totalWorktrees = sidebarModels.reduce((sum, item) => sum + item.nonPrimary.length, 0)
     const cleanableCount = sidebarModels.reduce((sum, item) => sum + item.cleanableCount, 0)
     const attentionCount = sidebarModels.reduce((sum, item) => sum + item.cleanableCount + (item.drifted || item.unsyncedCount > 0 ? 1 : 0), 0)
@@ -560,15 +699,8 @@
         const res = await runWorktreeAction({ action: 'cleanup' }, host)
         const skipped = Array.isArray(res?.skipped) ? res.skipped : []
         if (skipped.length > 0) {
-          const ignored = countIgnoredSkips(skipped)
-          const firstSkippedPath = normWorktreePath(skipped[0]?.path)
-          const matchedRepo = firstSkippedPath
-            ? sidebarModels.find(item => item.nonPrimary.some(wt => normWorktreePath(wt.path) === firstSkippedPath))?.repo?.primary_path ?? null
-            : null
-          const text = ignored > 0
-            ? kodeT('有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。', { n: ignored })
-            : describeCleanupResult(res, false)
-          reportFeedback({ tone: 'warning', text, repoPath: matchedRepo })
+          const matchedRepo = findSkippedRepoPath(skipped, models)
+          reportFeedback({ tone: 'warning', text: describeSidebarCleanupSkip(res), repoPath: matchedRepo })
         } else {
           reportFeedback(null)
         }
@@ -577,6 +709,22 @@
       } finally {
         setCleaningAll(false)
       }
+    }
+
+    const handleOpenCreate = event => {
+      event?.stopPropagation?.()
+      if (canOpenCreateModal && createCandidates.length > 0) {
+        setCreatingWorkspace(createCandidates[0])
+        return
+      }
+      openWorktreesManagement()
+      reportFeedback({
+        tone: 'warning',
+        text: canOpenCreateModal
+          ? kodeT('当前暂无可创建 Worktree 的项目，请先添加 Git 项目后再创建。')
+          : kodeT('请先切换到目标执行主机后再新建 Worktree。'),
+        repoPath: null,
+      })
     }
 
     return h('section', {
@@ -635,10 +783,10 @@
             h('rect', { x: 2.25, y: 9, width: 11.5, height: 4.5, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }))),
           h('button', {
             type: 'button',
-            className: 'kode-bots-header-button',
-            title: '管理与新建 Worktree',
-            'aria-label': '管理与新建 Worktree',
-            onClick: event => { event.stopPropagation(); openWorktreesManagement() },
+            className: 'kode-bots-header-button kode-worktrees-create-btn',
+            title: '新建 Worktree',
+            'aria-label': '新建 Worktree',
+            onClick: handleOpenCreate,
           }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       feedback && h('div', {
         className: 'kode-wt-sidebar-feedback',
@@ -684,7 +832,23 @@
           sessionsById,
           openSession,
           onMutated: reportFeedback,
-        })))
+        })),
+      canOpenCreateModal && creatingWorkspace && h(WorktreeForm, {
+        open: true,
+        workspace: creatingWorkspace,
+        workspaceOptions: createCandidates,
+        onSelectWorkspace: setCreatingWorkspace,
+        workspaces: workspacesSvc,
+        onClose: () => setCreatingWorkspace(null),
+        onCreated: async createdWorkspaceId => {
+          setCreatingWorkspace(null)
+          void refreshWorktreeLedger(host)
+          if (createdWorkspaceId) {
+            closeKodePanel?.()
+            await avatarContext?.get?.('uiWorkspace')?.openWorkspace?.(createdWorkspaceId)
+          }
+        },
+      }))
   }
   // Asks before settled worktrees go together with their ignored files.
   function ForceCleanupBar({ count, busy, onCancel, onConfirm }) {
@@ -716,11 +880,14 @@
     const [forcePrompt, setForcePrompt] = useState(0)
     useEffect(() => { if (highlighted) setExpanded(true) }, [highlighted])
 
+    const isBareStore = isInternalBareStoreModel(model)
     const expectedBranch = repo.expected_branch || repo.default_branch || '默认分支'
     const primaryBranch = repo.primary?.branch || '游离 HEAD'
-    const canSyncPrimary = drifted
+    const canSyncPrimary = !isBareStore && (
+      drifted
       || unsyncedCount > 0
       || nonPrimary.some(wt => isWorktreeMerged(wt) && !wt.primary_synced && wt.merge_policy !== 'mr_only')
+    )
     const canCleanup = cleanableCount > 0 || (repo.counts?.cleanable ?? 0) > 0 || (repo.counts?.prunable ?? 0) > 0
 
     const syncPrimary = async () => {
@@ -775,15 +942,15 @@
           ...(force ? { confirm_discard: true } : {}),
         }, host)
         setConfirmDiscardPath(null)
-        const skipped = Array.isArray(res?.skipped) ? res.skipped.find(row => normWorktreePath(row.path) === normWorktreePath(wt.path)) : null
+        const skipped = Array.isArray(res?.skipped) ? res.skipped.find(row => normWorktreePath(worktreeSkipTarget(row)) === normWorktreePath(wt.path)) : null
         if (skipped) {
           const reasonCode = String(skipped.reason ?? '')
-          const nonForceable = reasonCode === 'has_children' || reasonCode === 'session_online' || reasonCode === 'primary' || reasonCode.startsWith('removal_failed:')
+          const nonForceable = reasonCode === 'has_children' || reasonCode === 'session_online' || reasonCode === 'primary' || reasonCode.startsWith('removal_failed:') || isRepoLevelSkip(skipped)
           if (!force && !nonForceable) {
             setConfirmDiscardPath(wt.path)
-            setError(kodeT('安全移除未通过：{reason}，确认无误可强制删除。', { reason: worktreeSkipLabel(skipped.reason) }))
+            setError(kodeT('安全移除未通过：{reason}，确认无误可强制删除。', { reason: worktreeSkipLabel(skipped) }))
           } else {
-            setError(kodeT('无法移除工作树：{reason}', { reason: worktreeSkipLabel(skipped.reason) }))
+            setError(kodeT('无法移除工作树：{reason}', { reason: worktreeSkipLabel(skipped) }))
           }
         } else {
           setNotice(kodeT('已移除分支工作树 {name}', { name: worktreeBranchLabel(wt) }))
@@ -847,10 +1014,16 @@
           h('span', { className: 'kode-wt-repo-path', title: repo.primary_path }, shortenWorktreePath(repo.primary_path)),
           h('span', { className: 'kode-wt-repo-count' }, kodeT('{n} 个分支', { n: rows.length === nonPrimary.length ? nonPrimary.length : `${rows.length}/${nonPrimary.length}` }))),
         h('div', { className: 'kode-wt-repo-meta' },
-          drifted
-            ? h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning', title: kodeT('主目录当前分支：{branch}', { branch: primaryBranch }) }, kodeT('主目录偏离 {branch}（当前 {current}）', { branch: expectedBranch, current: primaryBranch }))
-            : h('span', { className: 'kode-wt-primary-tag', title: kodeT('主目录当前分支：{branch}', { branch: primaryBranch }) }, kodeT('主目录: {branch}', { branch: primaryBranch })),
-          unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, kodeT('待同步 {n}', { n: unsyncedCount }))),
+          isBareStore
+            ? h('span', {
+                className: 'kode-worktree-pill',
+                'data-tone': 'neutral',
+                title: '内部 Git 裸仓库（仅供查看与清理，不参与主目录同步）',
+              }, '内部 Bare 仓库')
+            : (drifted
+              ? h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning', title: kodeT('主目录当前分支：{branch}', { branch: primaryBranch }) }, kodeT('主目录偏离 {branch}（当前 {current}）', { branch: expectedBranch, current: primaryBranch }))
+              : h('span', { className: 'kode-wt-primary-tag', title: kodeT('主目录当前分支：{branch}', { branch: primaryBranch }) }, kodeT('主目录: {branch}', { branch: primaryBranch }))),
+          !isBareStore && unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, kodeT('待同步 {n}', { n: unsyncedCount }))),
         h('div', { className: 'kode-wt-repo-actions' },
           workspace && onCreateWorktree && h(Button, {
             size: 'sm',
@@ -986,14 +1159,17 @@
     useEffect(() => { setForcePrompt(0) }, [host])
 
     const { data: ledger, loaded, loading } = useWorktreeLedgerState(host)
-    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspacesSvc)
+    const resolvedWorkspacesSvc = workspacesSvc ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
+    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, resolvedWorkspacesSvc)
     const sessionsById = useSessionCatalogById(sessions)
     const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
+    const worktreeParents = (hostsData?.hosts ?? []).find(row => row.id === host)?.worktreeParents ?? {}
+    const createCandidates = useMemo(() => resolveCreateWorktreeCandidates(models, catalogWorkspaces, worktreeParents), [models, catalogWorkspaces, worktreeParents])
 
     const totalWorktrees = models.reduce((sum, item) => sum + item.nonPrimary.length, 0)
     const activeTotal = models.reduce((sum, item) => sum + item.activeCount, 0)
     const cleanableTotal = models.reduce((sum, item) => sum + item.cleanableCount, 0)
-    const primaryAttentionModels = models.filter(item => item.drifted || item.unsyncedCount > 0)
+    const primaryAttentionModels = models.filter(item => !isInternalBareStoreModel(item) && (item.drifted || item.unsyncedCount > 0))
 
     const normalizedQuery = query.trim().toLowerCase()
     const filterWorktreeRow = (model, wt) => {
@@ -1025,7 +1201,7 @@
 
     const zeroWorktreeDrifted = useMemo(() => (
       tab === 'all'
-        ? models.filter(model => model.nonPrimary.length === 0 && (model.drifted || model.unsyncedCount > 0) && (!normalizedQuery || `${model.title} ${model.repo.primary_path}`.toLowerCase().includes(normalizedQuery)))
+        ? models.filter(model => !isInternalBareStoreModel(model) && model.nonPrimary.length === 0 && (model.drifted || model.unsyncedCount > 0) && (!normalizedQuery || `${model.title} ${model.repo.primary_path}`.toLowerCase().includes(normalizedQuery)))
         : []
     ), [models, tab, normalizedQuery])
 
@@ -1047,7 +1223,15 @@
 
     const hostOptions = (hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]).map(row => ({ value: row.id, label: row.name }))
     const showHostPicker = hostsLoaded && hostOptions.length > 1
-    const canOpenCreateModal = host === (transport?.current ?? 'local') && Boolean(workspacesSvc)
+    const canOpenCreateModal = host === (transport?.current ?? 'local') && Boolean(resolvedWorkspacesSvc)
+    const handleOpenGlobalCreate = () => {
+      if (!canOpenCreateModal || !createCandidates.length) return
+      const focusedNorm = normWorktreePath(focusedRepo)
+      const preferred = focusedNorm
+        ? createCandidates.find(row => normWorktreePath(row.path) === focusedNorm)
+        : null
+      setCreatingWorkspace(preferred ?? createCandidates[0])
+    }
 
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-worktrees-page' },
       h('header', { className: 'kode-settings-brand' },
@@ -1081,6 +1265,16 @@
               })),
             showHostPicker && h('div', { className: 'kode-memory-host-picker' },
               h(SelectField, { label: '主机', showLabel: false, value: host, options: hostOptions, onChange: setHost })),
+            tab !== 'settings' && h(Button, {
+              type: 'button',
+              variant: 'outline',
+              className: 'kode-wt-toolbar-create-btn',
+              disabled: batchBusy || !canOpenCreateModal || !createCandidates.length,
+              title: !canOpenCreateModal
+                ? kodeT('请先切换到目标执行主机后再新建 Worktree。')
+                : (!createCandidates.length ? kodeT('当前暂无可创建 Worktree 的项目') : kodeT('新建 Worktree')),
+              onClick: handleOpenGlobalCreate,
+            }, h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }), '新建 Worktree'),
             tab !== 'settings' && cleanableTotal > 0 && h(Button, {
               type: 'button',
               variant: 'outline',
@@ -1154,7 +1348,9 @@
       canOpenCreateModal && h(WorktreeForm, {
         open: Boolean(creatingWorkspace),
         workspace: creatingWorkspace,
-        workspaces: workspacesSvc,
+        workspaceOptions: createCandidates.some(row => row.workspaceId === creatingWorkspace?.workspaceId) ? createCandidates : undefined,
+        onSelectWorkspace: setCreatingWorkspace,
+        workspaces: resolvedWorkspacesSvc,
         onClose: () => setCreatingWorkspace(null),
         onCreated: async createdWorkspaceId => {
           setCreatingWorkspace(null)
