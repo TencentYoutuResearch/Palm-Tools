@@ -1736,7 +1736,7 @@ test('existing session identity remains visible when its runtime is idle or unlo
  scope.catalogBlank=()=>true;assert.equal(scope.AgentIdentity(props),null,'draft identity belongs to the Agent picker')
  scope.catalogBlank=()=>false;scope.useDirectory=()=>({data:null});assert.equal(scope.AgentIdentity(props),null,'wait for actual identity instead of guessing')
  scope.useDirectory=()=>({data:{currentProfile:{name:'Codex',type:'codex'},types:{codex:{name:'Codex'}}}})
- scope.botOfSession=()=>({id:'b1',name:'柚子 PM',avatar:'gallery/yuzu'})
+ scope.botOfSession=()=>({id:'b1',name:'柚子 PM',avatar:'gallery/yuzu',main_session_id:'saved-session'})
  const worn=scope.AgentIdentity(props)
  assert.equal(worn.children[1].children[0],'柚子 PM','a bot session shows the bot, not its Agent')
  assert.equal(worn.children[0].children[0].props.profile.avatar.id,'gallery/yuzu')
@@ -1774,6 +1774,113 @@ test('existing session identity remains visible when its runtime is idle or unlo
  assert.equal(clicks.at(-2), 'close panel')
  assert.equal(clicks.at(-1).host, 'remote-fixture')
  assert.equal(clicks.at(-1).profile.avatar.id, 'gallery/remote')
+})
+
+test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_session_id and own avatarRules/title for adopted child sessions', () => {
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const partnerBot = {
+    id: 'bot-kanade',
+    name: '小奏-Kode',
+    avatar: 'gallery/立华奏',
+    main_session_id: 's-main',
+    sessions: [
+      { id: 's-main', kind: 'main', title: '小奏-Kode' },
+      { id: 's-child', kind: 'adopted', title: '子会话：排查头像', agent: 'tcodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
+    ],
+  }
+  const rules = [
+    { id: 'r-deepseek', enabled: true, agents: ['all'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: 'gallery/DeepSeek娘' },
+  ]
+  const avatars = [
+    { id: 'gallery/立华奏', name: '立华奏' },
+    { id: 'gallery/DeepSeek娘', name: 'DeepSeek娘' },
+  ]
+  const directorySessions = [
+    { id: 's-main', title: '小奏-Kode', agent: { id: 'tcodex', name: 'tcodex', type: 'codex' }, model: 'deepseek-v4.1-flash', running: false },
+    { id: 's-child', title: '子会话：排查头像', agent: { id: 'tcodex', name: 'tcodex', type: 'codex' }, model: 'deepseek-v4.1-flash', running: true },
+  ]
+  const clicks = []
+  const scope = vm.createContext({
+    h,
+    AgentAvatar: 'AgentAvatar',
+    SessionPanelRow: 'panel-row',
+    HandoffAction: 'handoff',
+    Tooltip: 'tooltip',
+    Button: 'button',
+    IconEditOutlineRegular: 'edit',
+    IconSettingsOutlineRegular: 'settings',
+    useDirectory: id => ({
+      data: {
+        currentProfile: { id: 'tcodex', name: 'tcodex', type: 'codex' },
+        selection: { model: 'deepseek-v4.1-flash' },
+        types: { codex: { name: 'Codex' } },
+      },
+    }),
+    useAvatarStatus: () => undefined,
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: directorySessions }] }),
+    useBotsData: () => ({ bots: [partnerBot], agents: [] }),
+    botOfSession: (roster, sid) => roster?.bots?.find(b => b.main_session_id === sid || b.sessions?.some(s => s.id === sid)),
+    botProfile: bot => ({ type: 'custom', name: bot.name, avatar: bot.avatar ? { id: bot.avatar } : null }),
+    useAvatarRules: () => ({ rules, loaded: true }),
+    useAvatarLibrary: () => ({ loaded: true, avatars }),
+    catalogBlank: () => false,
+    foreignId: (host, id) => `${host}:${id}`,
+    openBotSettings: (bot, tab) => clicks.push(['bot-settings', bot.id, tab]),
+    openAvatarDialog: target => clicks.push(['avatar-dialog', target.sessionId, target.profile.avatar?.id]),
+  })
+  const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)))
+  vm.runInContext([
+    between('  function normalizeModelForAvatarRules(', '  let avatarRulesState ='),
+    '  const avatarRulesState = { rules: [] }\n',
+    between('  function avatarArtworkById(', '  function avatarRulePreviewProfile('),
+    between('  function AgentIdentity(', '  function SessionAvatarMenuItem('),
+    between('  function SidebarAgentAvatar(', '  // Model and effort open'),
+  ].join('\n'), scope)
+
+  const sessions = { list: { getSnapshot: () => ({ byId: { 's-main': { title: '小奏-Kode' }, 's-child': { title: '子会话：排查头像' } } }) } }
+
+  // AgentIdentity on s-main (partner main session): shows 小奏-Kode + 立华奏
+  const mainHeader = scope.AgentIdentity({ sessionId: 's-main', sessions })
+  assert.equal(mainHeader.children[1].children[0], '小奏-Kode')
+  assert.equal(mainHeader.children[0].children[0].props.profile.avatar.id, 'gallery/立华奏')
+  assert.equal(mainHeader.children[0].props['aria-label'], '编辑伙伴')
+
+  const mainPanel = scope.AgentIdentity({ sessionId: 's-main', sessions, panel: true, dismissOverlay: () => clicks.push('dismiss') })
+  const [mainAvatarSeat, mainLines, mainActions] = mainPanel.children[0].children
+  assert.equal(mainAvatarSeat.children[0].props.profile.avatar.id, 'gallery/立华奏')
+  assert.equal(mainLines.children[0].children[0].children[0], '小奏-Kode')
+  assert.equal(mainActions.props.className, 'kode-identity-actions')
+
+  // AgentIdentity on s-child (adopted partner child): shows own title + DeepSeek娘, never 立华奏 / 小奏-Kode
+  const childHeader = scope.AgentIdentity({ sessionId: 's-child', sessions })
+  assert.equal(childHeader.children[1].children[0], '子会话：排查头像')
+  assert.equal(childHeader.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(childHeader.children[0].props['aria-label'], '设置会话头像与背景')
+
+  const childPanel = scope.AgentIdentity({ sessionId: 's-child', sessions, panel: true, dismissOverlay: () => clicks.push('dismiss') })
+  const [childAvatarSeat, childLines, childActions] = childPanel.children[0].children
+  assert.equal(childAvatarSeat.children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(childLines.children[0].children[0].children[0], '子会话：排查头像')
+  const childEditBtn = childLines.children[0].children[1].children[0].props
+  const childSettingsBtn = childActions.children[0].props
+  assert.equal(childEditBtn['aria-label'], '设置 子会话：排查头像 的头像与背景')
+  assert.equal(childSettingsBtn['aria-label'], '打开伙伴 小奏-Kode 设置')
+  childEditBtn.onClick()
+  childSettingsBtn.onClick()
+  assert.deepEqual(clicks, [
+    'dismiss', ['avatar-dialog', 's-child', 'gallery/DeepSeek娘'],
+    'dismiss', ['bot-settings', 'bot-kanade', 'identity'],
+  ])
+
+  // SidebarAgentAvatar: s-main -> 立华奏, s-child -> DeepSeek娘
+  const mainSidebar = scope.SidebarAgentAvatar({ sessionId: 's-main' })
+  assert.equal(mainSidebar.type, 'AgentAvatar')
+  assert.equal(mainSidebar.props.profile.avatar.id, 'gallery/立华奏')
+
+  const childSidebar = scope.SidebarAgentAvatar({ sessionId: 's-child' })
+  assert.equal(childSidebar.type, 'AgentAvatar')
+  assert.equal(childSidebar.props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(childSidebar.props.status, 'running')
 })
 
 test('goal dock reuses the queued composer width and panel presentation',()=>{

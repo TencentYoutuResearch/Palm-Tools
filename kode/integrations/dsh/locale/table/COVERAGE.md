@@ -368,7 +368,7 @@
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
 | src/agent-client/session-appearance.js | 211 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
-| src/agent-client/agent-appearance-and-model.js | 213 | ${bot.name} · 伙伴（${base.name}） |
+| src/agent-client/agent-appearance-and-model.js | 244 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 1532 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 187 | ${cliSubagentEntries.length} 个 Subagent |
@@ -408,7 +408,7 @@
 | src/agent-client/subagents-pill.js | 185 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
 | src/agent-client/subagents-pill.js | 186 | ${runningSessions}/${sessionEntries.length} 子会话 |
 | src/agent-client/subagents-pill.js | 187 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
-| src/agent-client/agent-appearance-and-model.js | 1058 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
+| src/agent-client/agent-appearance-and-model.js | 1125 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 65 | ${selected?.name ?? '默认图标'}的背景预览 |
 | src/agent-client/workspace-sidebar.js | 963 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 185 | ${sessionEntries.length} 个子会话 |
@@ -465,10 +465,10 @@
 | src/agent-client/wecom-settings.js | 48 | 已获取 ${(res.sessions ?? []).length} 个企微会话 |
 | src/agent-client/bot-profile.js | 797 | 打开 ${row.bot.name} 设置 |
 | src/agent-client/bot-profile.js | 798 | 打开 ${row.bot.name} 设置 |
-| src/agent-client/agent-appearance-and-model.js | 197 | 打开伙伴 ${bot.name} 设置 |
+| src/agent-client/agent-appearance-and-model.js | 227 | 打开伙伴 ${bot.name} 设置 |
 | src/agent-client/cli-access-ui.js | 232 | 授权目标：${targetDescription}。${host === 'local' ? '只会在此计算机执行。' : '不会改用此计算机执行。'}${target.sessionId ? '当前会话与输入草稿会保留。' : ''} |
 | src/agent-client/mentions.js | 154 | 更多匹配会话 (+${hiddenCount}) |
-| src/agent-client/session-messaging.js | 192 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
+| src/agent-client/session-messaging.js | 200 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
 | src/agent-client/attachment-previews.js | 80 | 查看 ${item.name} |
 | src/agent-client/wecom-settings.js | 58 | 检查完成：扫描 ${res.checked_chats ?? 0} 个会话，发现 ${res.published ?? 0} 条新消息 |
 | src/agent-client/composer.js | 259 | 正在派发给 ${who}… |
@@ -482,7 +482,7 @@
 | src/agent-client/settings-page.js | 124 | 自动 · 全部就绪 (${detectedRows.length}) |
 | src/agent-client/settings-page.js | 127 | 自定义 · ${visibleDetected.length} / ${detectedRows.length \|\| providerRows.length} 项 |
 | src/agent-client/agy-mcp-terminal.js | 89 | 若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。 |
-| src/agent-client/agent-appearance-and-model.js | 197 | 设置 ${profile.name} 的头像与背景 |
+| src/agent-client/agent-appearance-and-model.js | 228 | 设置 ${profile.name} 的头像与背景 |
 | src/agent-client/integration-hub.js | 403 | 请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态 |
 | src/agent-client/integration-hub.js | 154 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 |
 | src/agent-client/integration-hub.js | 417 | 跳过 ${skipped.length} 项（正在登录） |

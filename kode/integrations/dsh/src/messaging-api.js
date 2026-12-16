@@ -157,7 +157,7 @@ function sessionPresentation({ profiles, appearance, index }, id, item, liveAgen
     ? importedSessionId({ backend_key: backend, session_id: rt.session_uuid }) : id
   try {
     const avatar = appearance.avatarForSession(sessionId, type, index, profileId, model, {
-      partnerAvatarId: rt?.bot_id ? rt.avatar_id : undefined,
+      partnerAvatarId: rt?.bot_id && rt?.bot_kind === 'main' ? rt.avatar_id : undefined,
     })
     return { ...fields, agent_type: type, agent_id: profileId, avatar }
   } catch { return fields } // Optional artwork must not hide a child or break the directory.

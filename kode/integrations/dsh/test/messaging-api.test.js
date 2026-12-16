@@ -66,7 +66,7 @@ function directoryFixture() {
           { runtime: 'dsh', runtime_session_id: 'child', native_thread_id: 'native-child', model: 'old-model' },
           { runtime: 'gui', id: 4, session_uuid: 'gui-thread', backend_key: 'codex', agent_id: 'work', model: 'gpt-6' },
           { runtime: 'gui', id: 5, session_uuid: 'other-thread', backend_key: 'gui:team-backend', model: 'gpt-6-astra' },
-          { runtime: 'dsh', runtime_session_id: 'partner', runtime_backend_key: 'dsh:team', bot_id: 'bot', avatar_id: 'gallery/Kit', model: 'claude' },
+          { runtime: 'dsh', runtime_session_id: 'partner', runtime_backend_key: 'dsh:team', bot_id: 'bot', bot_kind: 'main', avatar_id: 'gallery/Kit', model: 'claude' },
         ] }
       }
       if (path.endsWith('/session-index')) {
@@ -134,6 +134,92 @@ test('optional runtime and artwork failures never break the name directory or hi
   assert.deepEqual((await read()).sessions, rows)
   delete services.kodeAgents.appearance
   assert.deepEqual((await read()).sessions, rows)
+})
+
+test('messaging-api passes partnerAvatarId only for bot_kind === main, letting adopted/subtask child sessions hit avatarRules', async () => {
+  const routes = new Map()
+  const profile = { id: 'tcodex', type: 'codex', name: 'tcodex' }
+  const profiles = {
+    list: () => [profile],
+    sharedState: { desktop_ids: { tcodex: 'tcodex' } },
+    binding: () => undefined,
+  }
+  const basic = session_id => ({ address: { session_id, node_id: 'local' }, title: session_id, online: true })
+  const rows = [basic('s-main'), basic('s-child'), basic('s-subtask')]
+  const services = {
+    kodeAgents: { profiles },
+    sessionController: { list: async () => ({ items: [] }) },
+  }
+  const ctx = {
+    get: key => services[key],
+    webServer: { register: route => routes.set(route.path, route.handler) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }
+  const index = {
+    presentation: {
+      avatarRulesVersion: 1,
+      avatarRules: [
+        { id: 'rule-deepseek', agents: ['all'], enabled: true, models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: 'gallery/DeepSeek娘' },
+      ],
+    },
+  }
+  const client = {
+    async call(path) {
+      if (path === '/api/v1/messaging/sessions') return { sessions: rows }
+      if (path.endsWith('/runtime/sessions')) {
+        return {
+          sessions: [
+            { runtime: 'dsh', runtime_session_id: 's-main', runtime_backend_key: 'dsh:tcodex', bot_id: 'bot-kanade', bot_kind: 'main', avatar_id: 'gallery/立华奏', model: 'deepseek-v4.1-flash' },
+            { runtime: 'dsh', runtime_session_id: 's-child', runtime_backend_key: 'dsh:tcodex', bot_id: 'bot-kanade', bot_kind: 'adopted', avatar_id: 'gallery/立华奏', agent: 'tcodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
+            { runtime: 'dsh', runtime_session_id: 's-subtask', runtime_backend_key: 'dsh:tcodex', bot_id: 'bot-kanade', bot_kind: 'subtask', avatar_id: 'gallery/立华奏', agent: 'tcodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
+          ],
+        }
+      }
+      if (path.endsWith('/session-index')) return { value: index }
+      if (path.endsWith('/session-tree')) {
+        return {
+          value: {
+            links: {
+              's-child': { kind: 'subtask', parent: 's-main', agent: 'tcodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
+            },
+          },
+        }
+      }
+      if (path.endsWith('/workspaces')) return {}
+      assert.fail(path)
+    },
+  }
+  const appearance = new SessionAppearance(client, profiles)
+  const partnerAvatarCalls = new Map()
+  const originalAvatarForSession = appearance.avatarForSession.bind(appearance)
+  appearance.avatarForSession = (sessionId, type, idx, profileId, model, options) => {
+    partnerAvatarCalls.set(sessionId, options?.partnerAvatarId)
+    return originalAvatarForSession(sessionId, type, idx, profileId, model, options)
+  }
+  services.kodeAgents.appearance = appearance
+  registerMessagingApi(ctx, client, 'local')
+  registerSessionTreeApi(ctx, client)
+
+  const read = async path => {
+    let result
+    const res = { setHeader() {}, end: body => { result = JSON.parse(body) } }
+    await routes.get(`/api/kode/${path}`)({ method: 'GET' }, res)
+    assert.equal(res.statusCode, 200)
+    return result
+  }
+
+  const { sessions } = await read('sessions')
+  const byId = Object.fromEntries(sessions.map(row => [row.address.session_id, row]))
+  assert.equal(partnerAvatarCalls.get('s-main'), 'gallery/立华奏')
+  assert.equal(partnerAvatarCalls.get('s-child'), undefined)
+  assert.equal(partnerAvatarCalls.get('s-subtask'), undefined)
+  assert.equal(byId['s-main'].avatar.id, 'gallery/立华奏')
+  assert.equal(byId['s-child'].avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(byId['s-subtask'].avatar.id, 'gallery/DeepSeek娘')
+
+  const { links } = await read('session-tree')
+  assert.equal(links[0].child, 's-child')
+  assert.equal(links[0].avatar.id, 'gallery/DeepSeek娘')
 })
 
 test('name backfill reads persisted titles without resuming or touching unowned sessions', async () => {

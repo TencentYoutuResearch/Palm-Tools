@@ -66,7 +66,10 @@
       const id = raw.trim()
       return id ? { id } : null
     }
-    if (typeof raw === 'object' && (raw.id || raw.url)) return raw
+    if (typeof raw === 'object') {
+      if (typeof raw.id === 'string' && raw.id.trim()) return raw
+      if (raw.id == null && typeof raw.url === 'string' && raw.url.trim() && !/\/api\/kode\/avatars\/media\?[^#]*\btype=/.test(raw.url)) return raw
+    }
     return null
   }
   function resolveRelayPeerAvatar({ nodeId, sessionId, names, local, workspaceDirectory, roster, avatarRules, avatars }) {
@@ -80,7 +83,8 @@
       : undefined
     const localRow = isLocal ? local?.byId?.[sessionId] : undefined
     const bot = isLocal && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
-    if (bot) return { kind: 'bot', bot }
+    if (bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId)) return { kind: 'bot', bot }
+    const botSessionRow = bot?.sessions?.find(item => String(item?.id) === String(sessionId))
 
     const explicitAvatar = normalizeRelayAvatarRef(row?.avatar ?? row?.avatar_id)
       ?? normalizeRelayAvatarRef(directoryRow?.agent?.avatar)
@@ -88,24 +92,28 @@
     const agentName = (typeof row?.agent === 'string' ? row.agent : row?.agent?.name)
       ?? directoryRow?.agent?.name
       ?? (typeof localRow?.agent === 'string' ? localRow.agent : localRow?.agent?.name)
+      ?? botSessionRow?.agent
       ?? undefined
     const agentId = row?.agent_id
       ?? (typeof row?.agent === 'object' ? row.agent?.id : undefined)
       ?? directoryRow?.agent?.id
       ?? localRow?.agent_id
       ?? (typeof localRow?.agent === 'object' ? localRow.agent?.id : undefined)
+      ?? botSessionRow?.agent_id
       ?? undefined
     const agentType = row?.agent_type
       ?? (typeof row?.agent === 'object' ? row.agent?.type : undefined)
       ?? directoryRow?.agent?.type
       ?? localRow?.agent_type
       ?? (typeof localRow?.agent === 'object' ? localRow.agent?.type : undefined)
+      ?? botSessionRow?.agent_type
       ?? undefined
     const selection = localRow?.projectionValues?.modelSelection ?? localRow?.projections?.values?.modelSelection
     const model = row?.model
       ?? directoryRow?.model
       ?? selection?.pending?.model ?? selection?.next?.model ?? selection?.lastUsed?.model
       ?? localRow?.model
+      ?? botSessionRow?.model
       ?? undefined
 
     if (!explicitAvatar && !agentId && !agentType && !agentName && !model) return null
