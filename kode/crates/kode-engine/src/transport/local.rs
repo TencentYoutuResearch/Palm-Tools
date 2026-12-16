@@ -114,10 +114,12 @@ impl SessionTransport for LocalTransport {
             .clone()
             .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/")));
 
-        if self.use_persisted_memory_prompt_flag {
+        let memory_enabled = if self.use_persisted_memory_prompt_flag {
             crate::workbench_state::connection().await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
-            kode_bridge::session_mcp::reserve_gui_session(id,&spec.backend_key,&cwd_path,spec.model.as_deref(),spec.resume_session_uuid.as_deref()).await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
-        }
+            kode_bridge::session_mcp::reserve_gui_session(id,&spec.backend_key,&cwd_path,spec.model.as_deref(),spec.resume_session_uuid.as_deref()).await.map_err(|e|TransportError::BadRequest(e.to_string()))?
+        } else {
+            false
+        };
         // 构建 extra_env:
         // - KODE_HOST 是 memory/hook 的宿主激活开关；外部 CLI 不会拥有它。
         // - KODE_HOOK_SOCK 供 hook command 定位 GUI relay socket。
@@ -125,9 +127,12 @@ impl SessionTransport for LocalTransport {
         // - KODE_MEMORY_ROOT 让 hook 子进程与 GUI/MCP 使用同一份 memory root。
         // - KODE_MEMORY_PROMPT_ENABLED 让 Cursor SessionStart hook 尊重 GUI 开关。
         // - TERM_THEME / COLORFGBG 让 cursor-agent / Claude / 其它 TUI 跳过 OSC 11。
-        let memory_prompt_enabled = self.read_memory_prompt_flag();
+        let memory_prompt_enabled = memory_enabled && self.read_memory_prompt_flag();
         let mut extra_env: Vec<(String, String)> = Vec::new();
         extra_env.push(("KODE_HOST".to_string(), "1".to_string()));
+        extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory_enabled).to_string()));
+        extra_env.push(("KODE_MEMORY_SESSION".into(), uuid::Uuid::new_v4().to_string()));
+        extra_env.push(("KODE_MEMORY_CWD".into(), cwd_path.to_string_lossy().into_owned()));
         extra_env.push(("KODE_GUI_PROCESS_ID".to_string(),std::process::id().to_string()));
         if let Some(sock) = self.hook_sock.as_deref() {
             extra_env.push(("KODE_HOOK_SOCK".to_string(), sock.to_string()));

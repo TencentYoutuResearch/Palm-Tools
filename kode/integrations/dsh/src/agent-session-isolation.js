@@ -6,9 +6,25 @@
  * symlinking shared authentication, configuration, skills, and plugins from the
  * user's default config directory.
  */
-import { lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+
+/// Set on DSH/ACP managed agent processes: the `kode` aggregate MCP already
+/// provides all memory_* tools, so the legacy global `memory` sidecar must not
+/// start. TUI/PTY sessions never set this and keep their global MCP/Hook config.
+export const AGGREGATED_MEMORY_ENV = 'KODE_AGGREGATED_MEMORY_MCP'
+
+/// Per-profile MCP config entries that may declare a legacy `memory` server.
+/// In an isolated DSH home these become filtered copies instead of symlinks;
+/// the user's global configuration is never modified.
+const MCP_CONFIG_ENTRIES = Object.freeze({
+  codex: Object.freeze(['config.toml']),
+  codebuddy: Object.freeze(['mcp.json']),
+  claude: Object.freeze(['mcp.json']),
+  cursor: Object.freeze(['mcp.json']),
+  antigravity: Object.freeze([]),
+})
 
 export const ISOLATION_SPECS = Object.freeze({
   codex: Object.freeze({
@@ -176,6 +192,52 @@ function safeLstat(target) {
   }
 }
 
+function filteredMarker(isolatedHome) {
+  return join(isolatedHome, '.kode-aggregated-mcp')
+}
+
+/// Remove only Kode's own `memory` MCP server; foreign same-name servers and
+/// all user settings are preserved verbatim.
+export function stripManagedMemoryServer(text, entry) {
+  if (entry.endsWith('.toml')) {
+    const lines = text.split(/\r?\n/)
+    let skip = false
+    return lines.filter(line => {
+      const section = line.trim()
+      if (section.startsWith('[') && section.endsWith(']')) {
+        const name = section.slice(1, -1)
+        skip = name === 'mcp_servers.memory' || name.startsWith('mcp_servers.memory.')
+        return !skip
+      }
+      return !skip
+    }).join('\n')
+  }
+  let doc
+  try { doc = JSON.parse(text) } catch { return text }
+  let changed = false
+  for (const key of ['mcpServers', 'mcp_servers', 'servers']) {
+    const servers = doc?.[key]
+    const memory = servers?.memory
+    if (!memory || typeof memory !== 'object') continue
+    const command = typeof memory.command === 'string' ? memory.command : ''
+    if (!/(^|[/\\])kode-memory-mcp(\\.exe)?$/i.test(command)) continue
+    delete servers.memory
+    changed = true
+  }
+  return changed ? `${JSON.stringify(doc, null, 2)}\n` : text
+}
+
+function restoreSymlink(sourcePath, targetPath, targetStat, sourceStat) {
+  // A real file in the isolated home belongs to the user: never overwrite it.
+  if (targetStat && !targetStat.isSymbolicLink()) return
+  if (targetStat?.isSymbolicLink()) {
+    try { if (resolve(readlinkSync(targetPath)) === sourcePath) return } catch {}
+    unlinkSync(targetPath)
+  }
+  const linkType = process.platform === 'win32' && sourceStat.isDirectory() ? 'junction' : undefined
+  symlinkSync(sourcePath, targetPath, linkType)
+}
+
 export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
   const spec = isolationSpecFor(kindOrProfile)
   if (!spec) throw new Error('unsupported Agent session isolation type')
@@ -183,6 +245,21 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
   const sourceHome = resolve(options.sourceHome ?? defaultSourceHomeFor(spec.kind))
   mkdirSync(isolatedHome, { recursive: true, mode: 0o700 })
   if (sourceHome === isolatedHome) return isolatedHome
+
+  const aggregate = options.aggregateMemoryMcp === true
+  const filteredEntries = MCP_CONFIG_ENTRIES[spec.kind] ?? []
+  const marker = filteredMarker(isolatedHome)
+  if (!aggregate && safeLstat(marker)) {
+    // Restore symlinks for previously filtered copies when isolation without
+    // the aggregate proxy is requested (idempotent in both directions).
+    for (const entry of filteredEntries) {
+      const sourcePath = join(sourceHome, entry)
+      const targetPath = join(isolatedHome, entry)
+      const stat = safeLstat(targetPath)
+      if (stat && !stat.isSymbolicLink()) unlinkSync(targetPath)
+    }
+    unlinkSync(marker)
+  }
 
   for (const entry of spec.sharedEntries) {
     const sourcePath = join(sourceHome, entry)
@@ -199,26 +276,35 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
       continue
     }
 
-    if (targetStat) {
-      if (!targetStat.isSymbolicLink()) continue
-      try {
-        if (resolve(readlinkSync(targetPath)) === sourcePath) continue
-      } catch {}
-      unlinkSync(targetPath)
+    if (aggregate && filteredEntries.includes(entry) && sourceStat.isFile()) {
+      const filtered = stripManagedMemoryServer(readFileSync(sourcePath, 'utf8'), entry)
+      if (filtered === readFileSync(sourcePath, 'utf8')) {
+        if (targetStat?.isFile()) unlinkSync(targetPath)
+        restoreSymlink(sourcePath, targetPath, null, sourceStat)
+        continue
+      }
+      if (targetStat?.isSymbolicLink()) unlinkSync(targetPath)
+      const current = targetStat?.isFile() ? readFileSync(targetPath, 'utf8') : null
+      if (current !== filtered) writeFileSync(targetPath, filtered, { mode: 0o600 })
+      continue
     }
 
-    const linkType = process.platform === 'win32' && sourceStat.isDirectory() ? 'junction' : undefined
-    symlinkSync(sourcePath, targetPath, linkType)
+    restoreSymlink(sourcePath, targetPath, targetStat, sourceStat)
   }
 
+  if (aggregate) writeFileSync(marker, '1\n', { mode: 0o600 })
   return isolatedHome
 }
 
 export function applySessionIsolation(profile, enabled, options = {}) {
   const cloned = structuredClone(profile)
   const spec = isolationSpecFor(cloned)
+  const aggregate = options.aggregateMemoryMcp === true
+  if (aggregate) cloned.env = { ...(cloned.env ?? {}), [AGGREGATED_MEMORY_ENV]: '1' }
+  // Preserve an explicit user choice to disable session isolation; the env
+  // signal still prevents the legacy sidecar from activating.
   if (!enabled || !spec || hasCustomIsolationOverride(cloned)) return cloned
-  const isolatedHome = ensureIsolatedAgentHome(spec.kind, options)
+  const isolatedHome = ensureIsolatedAgentHome(spec.kind, { ...options, aggregateMemoryMcp: aggregate })
   if (spec.mode === 'env') {
     cloned.env = { ...(cloned.env ?? {}), [spec.envVar]: isolatedHome }
   } else if (spec.mode === 'arg') {
@@ -227,18 +313,18 @@ export function applySessionIsolation(profile, enabled, options = {}) {
   return cloned
 }
 
-export function refreshIsolatedAgentHomeIfActive(profile) {
+export function refreshIsolatedAgentHomeIfActive(profile, options = {}) {
   const spec = isolationSpecFor(profile)
   if (!spec) return false
   if (spec.mode === 'env') {
     const expected = defaultIsolatedHomeFor(spec.kind)
     if (profile.env?.[spec.envVar] !== expected) return false
-    ensureIsolatedAgentHome(spec.kind, { isolatedHome: expected })
+    ensureIsolatedAgentHome(spec.kind, { isolatedHome: expected, ...options })
     return true
   }
   if (spec.mode === 'arg') {
     if (profile.isolatedAppDataDir !== spec.appDataDirName) return false
-    ensureIsolatedAgentHome(spec.kind)
+    ensureIsolatedAgentHome(spec.kind, options)
     return true
   }
   return false

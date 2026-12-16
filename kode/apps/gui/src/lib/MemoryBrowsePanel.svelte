@@ -66,6 +66,9 @@
   // 'all' = 聚合本地 + 所有已配置远端;'local' = 仅本地;'remote:<id>' = 单远端
   let endpoints = $state<EndpointSummary[]>([])
   let sourceSel = $state<'all' | 'local' | string>('local')
+  // Only local keyword searches accept include_deprecated. Keep the user's
+  // preference while an empty query or a remote-only source disables it.
+  let canIncludeDeprecated = $derived(Boolean(query.trim()) && wantLocal())
   /// 各远端拉取失败的局部提示(失败隔离,不整体清空)
   let sourceErrors = $state<{ label: string; detail: string }[]>([])
 
@@ -183,7 +186,7 @@
       if (!wantLocal()) return true
       try {
         if (recentMode) {
-          const recent = await memoryIpc.listRecent({ scope: scope || undefined, limit: 20 })
+          const recent = await memoryIpc.listRecent({ scope: scope || undefined, since_hours: 24 * 365 * 100, limit: 100 })
           for (const h of clientFilter(recent)) merged.push({ ...h, origin: { kind: 'local' } })
         } else {
           const args: MemorySearchArgs = {
@@ -446,9 +449,14 @@
           <button class="chip {k}" class:active={kinds.includes(k)} onclick={() => toggleKind(k)}>{kindLabel(k)}</button>
         {/each}
       </div>
-      <label class="dep" title={t('memory.browse.includeDeprecated')}>
-        <input type="checkbox" bind:checked={includeDeprecated} />
-        deprecated
+      <label class="dep" class:disabled={!canIncludeDeprecated} title={t('memory.browse.deprecatedHint')}>
+        <input
+          type="checkbox"
+          disabled={!canIncludeDeprecated}
+          checked={canIncludeDeprecated && includeDeprecated}
+          onchange={(e) => (includeDeprecated = e.currentTarget.checked)}
+        />
+        {t('memory.browse.includeDeprecated')}
       </label>
     </div>
 
@@ -504,6 +512,9 @@
                       {#if (h.origin ?? { kind: 'local' }).kind === 'remote'}
                         <span class="card-origin" title={originLabel(h.origin)}>{originLabel(h.origin)}</span>
                       {/if}
+                      {#if h.health?.needs_review}
+                        <span class="card-lowconf">{h.health.expired ? t('memory.history.expired') : t('memory.history.review')}</span>
+                      {/if}
                       {#if h.subsystem}<span class="card-sub">{h.subsystem}</span>{/if}
                       {#if h.relations.length > 0}
                         <span class="card-sub" title={`${h.relations.length} linked facts`}>
@@ -547,7 +558,7 @@
             <p class="remote-note">{t('memory.browse.remoteNote')}</p>
           </div>
         {:else if selectedId}
-          <MemoryFactDetail factId={selectedId} onLink={gotoFact} />
+          <MemoryFactDetail factId={selectedId} onLink={gotoFact} onVerified={() => void doSearch()} />
           <footer class="actions">
             {#if scopeEditMode}
               <div class="scope-edit-row">
@@ -760,6 +771,7 @@
     white-space: nowrap;
     cursor: pointer;
   }
+  .dep.disabled { cursor: help; opacity: 0.7; }
 
   /* ── 主区:列表 + 详情 ── */
   .body.main-split {
@@ -843,6 +855,7 @@
     color: var(--fg-primary);
     line-height: 1.45;
     display: -webkit-box;
+    line-clamp: 2;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;

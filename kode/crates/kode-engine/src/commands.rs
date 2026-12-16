@@ -805,12 +805,12 @@ pub async fn spawn_session(
                 .is_some_and(|id| !id.trim().is_empty()) =>
         {
             let memory =
-                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path)).await;
+                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path), system_prompt.as_deref()).await;
             (Some(path), memory)
         }
         Some(path) => {
             let memory =
-                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path));
+                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path), system_prompt.as_deref());
             let path_string = path.to_string_lossy().into_owned();
             let (workspace, memory) = tokio::join!(
                 crate::workbench_state::ensure_workspace(bucket, &path_string),
@@ -860,17 +860,16 @@ pub async fn spawn_session(
         let id = state.protocol_ctx.alloc_id();
         let cwd = cwd_path.as_deref().ok_or("Working directory is required")?;
         crate::workbench_state::connection().await.map_err(|e|e.to_string())?;
-        kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref(),resume_session_id.as_deref()).await.map_err(|e|e.to_string())?;
+        let memory_enabled = kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref(),resume_session_id.as_deref()).await.map_err(|e|e.to_string())?;
+        let prompt_enabled = memory_enabled && crate::persistence::load().kode_memory_prompt_enabled.unwrap_or(true);
         backend.args = kode_core::session::inject_kode_memory_prompt(
             &backend.args,
             backend.protocol_key(&backend_key),
             cwd,
-            crate::persistence::load()
-                .kode_memory_prompt_enabled
-                .unwrap_or(true),
+            prompt_enabled,
             memory_context.as_deref(),
         );
-        let client = kode_bridge::acp::Client::start(
+        let client = kode_bridge::acp::Client::start_with_memory(
             Arc::clone(&state.protocol_ctx),
             id,
             &backend,
@@ -879,6 +878,8 @@ pub async fn spawn_session(
             permission_mode.as_deref(),
             model.as_deref(),
             resume_session_id.as_deref(),
+            memory_enabled,
+            prompt_enabled,
         )
         .await?;
         let mut session = kode_core::session::Session::structured(
@@ -972,34 +973,48 @@ fn sanitize_spawn_model(model: Option<String>) -> Option<String> {
 #[allow(dead_code)]
 fn _phase_11_marker(_b: &BackendConfig) {}
 
-/// 在 spawn 前查 kode-memory，把项目 facts 快照格式化成 bullet list 字符串。
-/// 失败（DB 错误、无 facts）静默返回 None，不阻断 spawn。
-///
-/// 查询策略：scope = `project:<cwd_basename>`，最近 30 天，最多 20 条。
-async fn build_memory_context(handle: &Arc<MemoryHandle>, cwd: Option<&Path>) -> Option<String> {
-    let slug = cwd?.file_name()?.to_str()?;
-    let scope = format!("project:{slug}");
-    let store = handle.store.lock().await;
-    let hits = store.list_recent(Some(&scope), 24 * 30).ok()?;
+/// Local startup uses the same reviewed, scoped and size-bounded context as
+/// MCP. Include IDs so an Agent can verify a rule or give targeted feedback.
+async fn build_memory_context(
+    handle: &Arc<MemoryHandle>,
+    cwd: Option<&Path>,
+    hint: Option<&str>,
+) -> Option<String> {
+    let cwd = cwd?;
+    let project = kode_memory::runtime_context::project_scope(&handle.root, cwd).ok().flatten();
+    let scopes = project.into_iter().chain(std::iter::once("shared".to_owned())).collect::<Vec<_>>();
+    // Active git-changed files and a bounded launch hint make the startup
+    // snapshot task/path aware, matching the DSH runtime's memory_context call.
+    let active = kode_memory::store::active_paths(cwd);
+    let current_path = active.first().map(String::as_str);
+    let query = hint
+        .map(|text| text.chars().take(256).collect::<String>())
+        .filter(|text| !text.trim().is_empty());
+    let hits = handle
+        .store
+        .lock()
+        .await
+        .memory_context(&scopes, query.as_deref(), current_path, 6)
+        .ok()?;
     if hits.is_empty() {
         return None;
     }
-    let text = hits
-        .iter()
-        .take(20)
-        .map(|h| format!("- [{}] {}", h.kind, h.snippet))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some(text)
+    let rows = hits.iter().map(|h| serde_json::json!({
+        "id":h.id,"scope":h.scope,"kind":h.kind,"snippet":h.snippet
+    })).collect::<Vec<_>>();
+    Some(serde_json::to_string(&rows).ok()?.replace('<', "\\u003c"))
 }
 
 async fn build_memory_context_if_local(
     endpoint_id: &EndpointId,
     handle: &Arc<MemoryHandle>,
     cwd: Option<&Path>,
+    hint: Option<&str>,
 ) -> Option<String> {
-    if matches!(endpoint_id, EndpointId::Local) {
-        build_memory_context(handle, cwd).await
+    if matches!(endpoint_id, EndpointId::Local)
+        && crate::persistence::load().kode_memory_prompt_enabled.unwrap_or(true)
+    {
+        build_memory_context(handle, cwd, hint).await
     } else {
         None
     }

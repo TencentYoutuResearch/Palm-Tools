@@ -5913,14 +5913,14 @@
       "pt": "Data do registro",
       "ru": "Дата записи"
     },
-    "记忆库还是空的": {
-      "en": "Memory store is still empty",
-      "de": "Der Erinnerungsspeicher ist noch leer",
-      "es": "El almacén de memoria sigue vacío",
-      "fr": "La base de mémoires est encore vide",
-      "ja": "メモリはまだ空です",
-      "pt": "O banco de memórias ainda está vazio",
-      "ru": "Хранилище памяти пока пусто"
+    "暂无可显示的记忆": {
+      "en": "No memories to display",
+      "de": "Keine Erinnerungen zum Anzeigen",
+      "es": "No hay memorias para mostrar",
+      "fr": "Aucune mémoire à afficher",
+      "ja": "表示できるメモリはありません",
+      "pt": "Não há memórias para exibir",
+      "ru": "Нет записей памяти для отображения"
     },
     "记忆上下文": {
       "en": "Memory context",
@@ -7488,14 +7488,14 @@
       "pt": "Aprovar e iniciar",
       "ru": "Одобрить и начать"
     },
-    "批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。": {
-      "en": "After you approve a pending proposal, the memory appears here and can be searched by all Agents.",
-      "de": "Nach der Genehmigung eines ausstehenden Vorschlags erscheint die Erinnerung hier und kann von allen Agents durchsucht werden.",
-      "es": "Cuando apruebes una propuesta pendiente, la memoria aparecerá aquí y todos los Agent podrán buscarla.",
-      "fr": "Après approbation d’une proposition en attente, la mémoire apparaît ici et peut être recherchée par tous les Agents.",
-      "ja": "保留中の提案を承認すると、メモリがここに表示され、すべての Agent から検索できるようになります。",
-      "pt": "Depois de aprovar uma proposta pendente, a memória aparece aqui e pode ser buscada por todos os Agents.",
-      "ru": "После одобрения ожидающего предложения запись памяти появится здесь, и её смогут искать все Agent."
+    "提议获批后，记忆会显示在这里。Agent 只能搜索当前会话有权访问的记忆。": {
+      "en": "Approved memories appear here. Agents can only search memories that the current session can access.",
+      "de": "Genehmigte Erinnerungen erscheinen hier. Agents können nur Erinnerungen durchsuchen, auf die die aktuelle Sitzung Zugriff hat.",
+      "es": "Las memorias aprobadas aparecen aquí. Los agentes solo pueden buscar en las memorias a las que tiene acceso la sesión actual.",
+      "fr": "Les mémoires approuvées apparaissent ici. Les agents peuvent uniquement rechercher les mémoires accessibles à la session en cours.",
+      "ja": "承認されたメモリはここに表示されます。Agent が検索できるのは、現在のセッションでアクセスが許可されたメモリのみです。",
+      "pt": "As memórias aprovadas aparecem aqui. Os agentes só podem pesquisar nas memórias às quais a sessão atual tem acesso.",
+      "ru": "Одобренные записи памяти появятся здесь. Агенты могут искать только среди записей, доступных в текущем сеансе."
     },
     "批准计划": {
       "en": "Approve plan",
@@ -10799,6 +10799,42 @@
       "ja": "Web ページにアクセスしました",
       "pt": "Páginas da web visitadas",
       "ru": "Посетил веб-страницы"
+    },
+    "依据": {
+      "en": "Evidence"
+    },
+    "适用路径": {
+      "en": "Applies to"
+    },
+    "共同提议": {
+      "en": "Also proposed by"
+    },
+    "有效期 {n} 天": {
+      "en": "Valid for {n} days"
+    },
+    "已确认记忆仍有效": {
+      "en": "Memory verified"
+    },
+    "拟替换为": {
+      "en": "Proposed replacement"
+    },
+    "已到期，复核前暂停使用": {
+      "en": "Expired. Hidden from agents until verified."
+    },
+    "待复核": {
+      "en": "Review due"
+    },
+    "已采用 {used} 次 · 存疑 {flagged} 次": {
+      "en": "Used {used} times · Flagged {flagged} times"
+    },
+    "最近复核": {
+      "en": "Last verified"
+    },
+    "最近采用": {
+      "en": "Last used"
+    },
+    "确认仍有效": {
+      "en": "Confirm still valid"
     },
     "已废弃该条记忆": {
       "en": "Memory deprecated",
@@ -18485,6 +18521,258 @@
       "de": "Vorschau des Rollen-Avatars",
       "ru": "Предпросмотр аватара роли",
       "pt": "Prévia do avatar da função"
+    },
+    "记忆展示方式": {
+      "en": "Memory view",
+      "ja": "メモリの表示方法",
+      "es": "Vista de memorias",
+      "fr": "Affichage des mémoires",
+      "de": "Erinnerungsansicht",
+      "ru": "Вид записей памяти",
+      "pt": "Visualização das memórias"
+    },
+    "图谱": {
+      "en": "Graph",
+      "ja": "グラフ",
+      "es": "Grafo",
+      "fr": "Graphe",
+      "de": "Graph",
+      "ru": "Граф",
+      "pt": "Grafo"
+    },
+    "列表": {
+      "en": "List",
+      "ja": "リスト",
+      "es": "Lista",
+      "fr": "Liste",
+      "de": "Liste",
+      "ru": "Список",
+      "pt": "Lista"
+    },
+    "关联": {
+      "en": "Related",
+      "ja": "関連",
+      "es": "Relación",
+      "fr": "Lien",
+      "de": "Verwandt",
+      "ru": "Связь",
+      "pt": "Relação"
+    },
+    "冲突": {
+      "en": "Conflict",
+      "ja": "矛盾",
+      "es": "Conflicto",
+      "fr": "Conflit",
+      "de": "Konflikt",
+      "ru": "Конфликт",
+      "pt": "Conflito"
+    },
+    "替代": {
+      "en": "Replaces",
+      "ja": "置き換える",
+      "es": "Reemplaza a",
+      "fr": "Remplace",
+      "de": "Ersetzt",
+      "ru": "Заменяет",
+      "pt": "Substitui"
+    },
+    "同标签": {
+      "en": "Shared tag",
+      "ja": "共通タグ",
+      "es": "Etiqueta común",
+      "fr": "Tag commun",
+      "de": "Gemeinsames Tag",
+      "ru": "Общий тег",
+      "pt": "Tag em comum"
+    },
+    "图谱暂不可用，切换到列表": {
+      "en": "Graph unavailable. Switch to list",
+      "ja": "グラフを表示できません。リストに切り替える",
+      "es": "Grafo no disponible. Ver lista",
+      "fr": "Graphe indisponible. Afficher la liste",
+      "de": "Graph nicht verfügbar. Zur Liste wechseln",
+      "ru": "Граф недоступен. Перейти к списку",
+      "pt": "Grafo indisponível. Ver lista"
+    },
+    "记忆图谱": {
+      "en": "Memory graph",
+      "ja": "メモリグラフ",
+      "es": "Grafo de memorias",
+      "fr": "Graphe des mémoires",
+      "de": "Erinnerungsgraph",
+      "ru": "Граф памяти",
+      "pt": "Grafo de memórias"
+    },
+    "{n} 条记忆": {
+      "en": "Memories ({n})",
+      "ja": "メモリ {n} 件",
+      "es": "Memorias ({n})",
+      "fr": "Mémoires ({n})",
+      "de": "Einträge ({n})",
+      "ru": "Записи ({n})",
+      "pt": "Memórias ({n})"
+    },
+    "{n} 条连线": {
+      "en": "Links ({n})",
+      "ja": "リンク {n} 本",
+      "es": "Enlaces ({n})",
+      "fr": "Liens ({n})",
+      "de": "Verbindungen ({n})",
+      "ru": "Связи ({n})",
+      "pt": "Conexões ({n})"
+    },
+    "缩小": {
+      "en": "Zoom out",
+      "ja": "縮小",
+      "es": "Alejar",
+      "fr": "Zoom arrière",
+      "de": "Verkleinern",
+      "ru": "Уменьшить",
+      "pt": "Diminuir zoom"
+    },
+    "放大": {
+      "en": "Zoom in",
+      "ja": "拡大",
+      "es": "Acercar",
+      "fr": "Zoom avant",
+      "de": "Vergrößern",
+      "ru": "Увеличить",
+      "pt": "Aumentar zoom"
+    },
+    "重置视角": {
+      "en": "Reset view",
+      "ja": "視点をリセット",
+      "es": "Restablecer vista",
+      "fr": "Réinitialiser la vue",
+      "de": "Ansicht zurücksetzen",
+      "ru": "Сбросить вид",
+      "pt": "Redefinir visualização"
+    },
+    "退出大图": {
+      "en": "Exit expanded view",
+      "ja": "拡大表示を終了",
+      "es": "Salir de la vista ampliada",
+      "fr": "Quitter la vue agrandie",
+      "de": "Vergrößerte Ansicht schließen",
+      "ru": "Свернуть граф",
+      "pt": "Sair da visualização ampliada"
+    },
+    "放大查看": {
+      "en": "Expand graph",
+      "ja": "グラフを大きく表示",
+      "es": "Ampliar grafo",
+      "fr": "Agrandir le graphe",
+      "de": "Graphansicht erweitern",
+      "ru": "Развернуть граф",
+      "pt": "Expandir grafo"
+    },
+    "记忆图谱，方向键切换节点，回车查看详情，按 0 重置": {
+      "en": "Memory graph. Use the arrow keys to move between nodes, Enter to view details and 0 to reset the view.",
+      "ja": "メモリグラフ。矢印キーでノードを移動し、Enter キーで詳細を表示します。0 キーで視点をリセットします。",
+      "es": "Grafo de memorias. Usa las flechas para cambiar de nodo, Intro para ver los detalles y 0 para restablecer la vista.",
+      "fr": "Graphe des mémoires. Utilisez les flèches pour changer de nœud, Entrée pour voir les détails et 0 pour réinitialiser la vue.",
+      "de": "Erinnerungsgraph. Mit den Pfeiltasten zwischen Knoten wechseln, mit der Eingabetaste Details anzeigen und mit 0 die Ansicht zurücksetzen.",
+      "ru": "Граф памяти. Перемещайтесь между узлами стрелками, нажмите Enter для просмотра сведений или 0 для сброса вида.",
+      "pt": "Grafo de memórias. Use as setas para mudar de nó, Enter para ver os detalhes e 0 para redefinir a visualização."
+    },
+    "同一作用域的共同标签，仅用于图谱预览": {
+      "en": "Shared tags within the same scope. These links only appear in the graph.",
+      "ja": "同じスコープ内の共通タグによるリンクです。グラフにのみ表示されます。",
+      "es": "Etiquetas comunes del mismo ámbito. Estos enlaces solo aparecen en el grafo.",
+      "fr": "Tags communs au sein d’un même périmètre. Ces liens apparaissent uniquement dans le graphe.",
+      "de": "Gemeinsame Tags im selben Bereich. Diese Verbindungen erscheinen nur im Graphen.",
+      "ru": "Общие теги в одной области. Эти связи видны только на графе.",
+      "pt": "Tags em comum no mesmo escopo. Essas conexões só aparecem no grafo."
+    },
+    "拖动旋转 · 滚轮缩放 · 点击查看": {
+      "en": "Drag to rotate · Scroll to zoom · Click for details",
+      "ja": "ドラッグで回転 · ホイールで拡大縮小 · クリックで詳細",
+      "es": "Arrastra para girar · Rueda para el zoom · Clic para ver detalles",
+      "fr": "Glisser pour pivoter · Molette pour zoomer · Clic pour les détails",
+      "de": "Ziehen zum Drehen · Scrollen zum Zoomen · Klick für Details",
+      "ru": "Перетаскивание вращает граф · Колесо меняет масштаб · Щелчок открывает сведения",
+      "pt": "Arraste para girar · Role para ajustar o zoom · Clique para ver detalhes"
+    },
+    "仅显示部分记忆，可缩小搜索范围": {
+      "en": "Only some memories are shown. Try narrowing your search.",
+      "ja": "一部のメモリのみ表示しています。検索範囲を絞り込んでください。",
+      "es": "Solo se muestran algunas memorias. Acota la búsqueda.",
+      "fr": "Seules certaines mémoires sont affichées. Affinez la recherche.",
+      "de": "Nur ein Teil der Erinnerungen wird angezeigt. Grenzen Sie die Suche ein.",
+      "ru": "Показана только часть записей. Сузьте область поиска.",
+      "pt": "Apenas algumas memórias são exibidas. Refine a busca."
+    },
+    "主机版本较旧，关联可能不完整": {
+      "en": "This host runs an older version. Some links may be missing.",
+      "ja": "ホストが旧バージョンのため、一部のリンクが表示されない場合があります。",
+      "es": "El host usa una versión anterior. Es posible que falten enlaces.",
+      "fr": "L’hôte utilise une ancienne version. Certains liens peuvent manquer.",
+      "de": "Dieser Host nutzt eine ältere Version. Einige Verbindungen fehlen möglicherweise.",
+      "ru": "На хосте установлена старая версия. Некоторые связи могут отсутствовать.",
+      "pt": "O host usa uma versão anterior. Algumas conexões podem não aparecer."
+    },
+    "当前范围内没有连线": {
+      "en": "No links in this scope",
+      "ja": "このスコープにはリンクがありません",
+      "es": "No hay enlaces en este ámbito",
+      "fr": "Aucun lien dans ce périmètre",
+      "de": "Keine Verbindungen in diesem Bereich",
+      "ru": "В этой области нет связей",
+      "pt": "Nenhuma conexão neste escopo"
+    },
+    "记忆详情": {
+      "en": "Memory details",
+      "ja": "メモリの詳細",
+      "es": "Detalles de la memoria",
+      "fr": "Détails de la mémoire",
+      "de": "Details zur Erinnerung",
+      "ru": "Сведения о записи",
+      "pt": "Detalhes da memória"
+    },
+    "关闭详情": {
+      "en": "Close details",
+      "ja": "詳細を閉じる",
+      "es": "Cerrar detalles",
+      "fr": "Fermer les détails",
+      "de": "Details schließen",
+      "ru": "Закрыть сведения",
+      "pt": "Fechar detalhes"
+    },
+    "关联记忆 ({n})": {
+      "en": "Linked memories ({n})",
+      "ja": "関連メモリ ({n})",
+      "es": "Memorias vinculadas ({n})",
+      "fr": "Mémoires liées ({n})",
+      "de": "Verknüpfte Erinnerungen ({n})",
+      "ru": "Связанные записи ({n})",
+      "pt": "Memórias vinculadas ({n})"
+    },
+    "被替代": {
+      "en": "Replaced by",
+      "ja": "置き換えられた",
+      "es": "Reemplazada por",
+      "fr": "Remplacée par",
+      "de": "Ersetzt durch",
+      "ru": "Заменена на",
+      "pt": "Substituída por"
+    },
+    "在图谱中查看": {
+      "en": "View in graph",
+      "ja": "グラフで表示",
+      "es": "Ver en el grafo",
+      "fr": "Voir dans le graphe",
+      "de": "Im Graphen anzeigen",
+      "ru": "Показать на графе",
+      "pt": "Ver no grafo"
+    },
+    "加载更多": {
+      "en": "Load more",
+      "ja": "さらに読み込む",
+      "es": "Cargar más",
+      "fr": "Charger la suite",
+      "de": "Mehr laden",
+      "ru": "Загрузить ещё",
+      "pt": "Carregar mais"
     }
   }
 }

@@ -238,7 +238,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
             "description":"Write a concise, single-line subject for the request or reply. Put the details in content."
         });
     }
-    vec![
+    let mut tools = vec![
     definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"}}),&[]),
     definition("kode_sessions_send",&send_description,send_properties,&["node_id","session_id","content","idempotency_key"]),
     definition("kode_sessions_archive","Archive an idle conversation and keep its history. Use only when the user asks. Use its exact address from kode_sessions_list. Cannot archive yourself or stop active work.",json!({"node_id":{"type":"string"},"session_id":{"type":"string"}}),&["node_id","session_id"]),
@@ -248,12 +248,9 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
     definition("kode_sessions_cancellation_status","Read the persisted cancellation result. A stop request does not prove termination.",json!({"message_id":{"type":"string"}}),&["message_id"]),
     definition("kode_sessions_read","Read bounded message and receipt previews. Follow cursor until empty. Use the continuation tool for truncated content.",json!({"after":{"type":"integer","minimum":0}}),&[]),
     definition("kode_sessions_wait","Wait once for an imminent message or receipt (1–30 seconds, default 15). For longer work, ask the peer to send the result, continue independent work, then end your turn. The incoming reply wakes an idle Kode session. Avoid repeated waits, including scripted polling loops.",json!({"after":{"type":"integer","minimum":0},"timeout_seconds":{"type":"integer","minimum":1,"maximum":30}}),&["after"]),
-    definition("memory_search","Search reviewed memory on this Host's Kode backend.",json!({"query":{"type":"string"},"scope":{"type":"string"},"top_k":{"type":"integer"}}),&["query"]),
-    definition("memory_read","Read one reviewed Kode memory fact and its backlinks.",json!({"id":{"type":"string"}}),&["id"]),
-    definition("memory_list_recent","Read recently reviewed Kode memories.",json!({"scope":{"type":"string"},"since_hours":{"type":"integer"},"limit":{"type":"integer"}}),&[]),
-    definition("memory_propose","Propose reusable knowledge to the Kode backend. It remains pending until owner review. Never include credentials.",json!({"scope":{"type":"string"},"body":{"type":"string"},"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"kind":{"type":"string","enum":["gotcha","invariant","recipe","dead_end","preference"]},"supersedes":{"type":"string"},"rationale":{"type":"string"},"confidence":{"type":"number"},"force":{"type":"boolean"}}),&["scope","body"]),
-    definition("memory_budget_status","Read this conversation's memory proposal budget.",json!({}),&[]),
-]
+    ];
+    tools.extend_from_slice(kode_memory::mcp_server::tool_specs());
+    tools
 }
 
 pub async fn run() -> Result<()> {
@@ -307,7 +304,7 @@ pub async fn reserve_gui_session(
     cwd: &std::path::Path,
     model: Option<&str>,
     resume_session_uuid: Option<&str>,
-) -> Result<()> {
+) -> Result<bool> {
     let client = Client::owner().await?;
     let pid = std::process::id();
     let legacy_key = format!("gui:{pid}:{id}");
@@ -334,5 +331,17 @@ pub async fn reserve_gui_session(
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    // Read the shared policy on new launches, including the standalone MCP
+    // fallback. A transient settings failure must not block the CLI or expose
+    // a previously disabled memory vault.
+    let enabled = tokio::time::timeout(
+        Duration::from_millis(800), client.call("integrations?delegation=false", None)
+    ).await;
+    match enabled {
+        Ok(Ok(settings)) => Ok(settings["memory_enabled"] == true),
+        _ => {
+            tracing::warn!("Memory policy unavailable, omitting memory for this launch");
+            Ok(false)
+        }
+    }
 }

@@ -105,7 +105,8 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
           removeEventListener() {},
           documentElement: { classList: { toggle() {}, remove() {} } },
           createElement: () => ({ remove() {} }),
-          head: { append: style => { this.sidebarStyles = style.textContent } },
+          // The client appends several <style> elements (sidebar + memory graph); keep all of them.
+          head: { append: style => { (this.sidebarStyles ??= []).push(style.textContent) } },
         },
         CustomEvent: class {},
         requestAnimationFrame() {},
@@ -527,8 +528,9 @@ test('source errors and incomplete device or session directories retain the sele
     layout.selectPanel(panel)
     assert.equal(activePanelId, null, panel)
   }
-  assert.match(harness.sidebarStyles, /:has\(\[data-device-scope="remote"\]\).*footArea/)
-  assert.match(harness.sidebarStyles, /:has\(\[data-device-scope="remote"\]\).*panelList/)
+  const sidebarStyles = harness.sidebarStyles.join('\n')
+  assert.match(sidebarStyles, /:has\(\[data-device-scope="remote"\]\).*footArea/)
+  assert.match(sidebarStyles, /:has\(\[data-device-scope="remote"\]\).*panelList/)
 
   const remoteSidebar = () => harness.render(() => harness.sidebarShell.component(deviceSidebarProps), 'sessions')
   remoteSidebar()

@@ -8,8 +8,8 @@
 //! ```json
 //! {"ts": 1717689600, "kind": "propose", "author": "codebuddy", "scope": "project:kode", "fact_id": "01J..."}
 //! {"ts": 1717689700, "kind": "approve", "author": "user", "fact_id": "01J..."}
-//! {"ts": 1717689800, "kind": "search", "author": "codebuddy", "query": "pty kill", "top_k": 5}
-//! {"ts": 1717689900, "kind": "recall_clicked", "author": "user", "fact_id": "01J...", "query": "pty"}
+//! {"ts": 1717689800, "kind": "search", "author": "codebuddy", "top_k": 5}
+//! {"ts": 1717689900, "kind": "recall_clicked", "author": "user", "fact_id": "01J..."}
 //! ```
 //!
 //! ## 不变量
@@ -49,6 +49,9 @@ pub enum EventKind {
     Recall,
     /// 用户在 GUI Browse 点击了某条结果(召回反馈)
     RecallClicked,
+    Useful,
+    Disputed,
+    Verified,
     RelationSuggested,
     RelationAccepted,
     RelationFollowed,
@@ -70,6 +73,9 @@ impl EventKind {
             Self::RelationSuggested => "relation_suggested",
             Self::RelationAccepted => "relation_accepted",
             Self::RelationFollowed => "relation_followed",
+            Self::Useful => "useful",
+            Self::Disputed => "disputed",
+            Self::Verified => "verified",
             Self::Deprecate => "deprecate",
         }
     }
