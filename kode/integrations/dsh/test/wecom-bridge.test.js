@@ -196,6 +196,9 @@ test('the bridge keeps one long connection per connector bot and replies as the 
     assert.deepEqual(await bridge.sendMessage({ chat_id: 'group-1', content: 'alpha 回复', owner_bot_id: 'bot-alpha' }), { ok: true, via: 'long_connection', bot_id: 'aib-alpha' })
     await bridge.sendMessage({ chat_id: 'group-1', content: '未知会话回复' })
     assert.deepEqual(sent.map(row => [row.botId, row.content]), [['aib-alpha', 'alpha 回复'], ['aib-beta', '未知会话回复']])
+    sent.length = 0
+    assert.deepEqual(await bridge.sendMessage({ chat_id: 'group-1', content: '指定 beta 回复', bot_id: 'aib-beta' }), { ok: true, via: 'long_connection', bot_id: 'aib-beta' })
+    assert.deepEqual(sent.map(row => [row.botId, row.content]), [['aib-beta', '指定 beta 回复']])
     await bridge.sendMessage({ chat_id: 'group-1', content: '没绑机器人的伙伴', owner_bot_id: 'bot-plain' })
     assert.equal(cli.length, 1, 'a 伙伴 without its own bot keeps using wecom-cli')
 
@@ -211,6 +214,92 @@ test('the bridge keeps one long connection per connector bot and replies as the 
     assert.equal(offline.ok, false)
     assert.match(offline.error, /aib-beta/)
     assert.match(await readFile(bridge.botSecretsFile, 'utf8'), /beta-secret/, 'pausing keeps the stored secret for later')
+  } finally {
+    bridge.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('offline connector bots send and list sessions through an isolated wecom-cli auth', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { Readable } = await import('node:stream')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-cli-bot-'))
+  const botId = 'aib-panda'
+  const calls = []
+  let authorized = false
+  let typed = ''
+  const createLongClient = () => {
+    const client = new EventEmitter()
+    client.connect = () => client.emit('disconnected')
+    client.disconnect = () => {}
+    client.sendMessage = async () => {}
+    return client
+  }
+  const spawnTerminal = async spec => {
+    const output = new Readable({ read() {} })
+    let finish
+    const done = new Promise(resolve => { finish = resolve })
+    const push = text => setImmediate(() => output.push(text))
+    assert.deepEqual(spec.argv.slice(1), ['auth', 'init', '--manual'])
+    const handle = {
+      output,
+      done,
+      async write(data) {
+        typed += data
+        if (data === `${botId}\n`) push('◆ Secret\n')
+        if (data === 'panda-secret\n') {
+          authorized = true
+          push('初始化完成 ✅\n')
+          setImmediate(() => { output.push(null); finish({ exitCode: 0, signal: null }) })
+        }
+      },
+      async terminate() {
+        output.push(null)
+        finish({ exitCode: 0, signal: null })
+      },
+    }
+    push('◆ Bot ID\n')
+    return handle
+  }
+  const runner = async (args, _signal, options = {}) => {
+    calls.push({ args, env: options?.env ?? null })
+    if (args[0] === 'auth' && args[1] === 'show') {
+      if (options?.env?.WECOM_CLI_CONFIG_DIR) {
+        return { stdout: authorized ? `Status: authorized\nBot ID: ${botId}\n` : 'Status: unauthorized\n', stderr: '' }
+      }
+      return { stdout: 'Status: authorized\nBot ID: aib-default\n', stderr: '' }
+    }
+    if (args[0] === 'message' && args[1] === 'aibot' && args[2] === 'sessions') {
+      return { stdout: JSON.stringify({ sessions: [{ chat_id: 'wrk-panda', chat_name: '掌端宝群', chat_type: 'group' }] }), stderr: '' }
+    }
+    if (args[0] === 'message' && args[1] === 'aibot' && args[2] === 'send') {
+      return { stdout: JSON.stringify({ success: true }), stderr: '' }
+    }
+    return { stdout: '{}', stderr: '' }
+  }
+  const bridge = new WeComBridge(null, { storageFile: join(dir, 'bridge.json'), createLongClient, spawnTerminal, runner })
+  try {
+    await bridge.ensureBotSecret(botId, 'panda-secret')
+    await bridge.syncBots([botId])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(bridge.botStates()[0].phase, 'disconnected')
+    assert.equal(bridge.cliEnabled(botId), true)
+
+    const sent = await bridge.sendMessage({ chat_id: 'wrk-panda', content: '来自 Kode 的消息', bot_id: botId })
+    assert.deepEqual(sent, { ok: true, via: 'wecom_cli', bot_id: botId, result: { success: true } })
+    assert.equal(typed, `${botId}\npanda-secret\n`)
+
+    const listed = await bridge.listBotSessions(botId)
+    assert.deepEqual(listed.sessions, [{ chat_id: 'wrk-panda', name: '掌端宝群', chat_type: 'group', last_msg_time: null }])
+    assert.equal(listed.bot_id, botId)
+
+    const cliCalls = calls.filter(row => row.env?.WECOM_CLI_CONFIG_DIR)
+    assert.ok(cliCalls.length >= 3)
+    assert.ok(cliCalls.every(row => row.env.WECOM_CLI_CONFIG_DIR === join(dir, 'wecom-cli', botId)))
+    assert.doesNotMatch(JSON.stringify(cliCalls.map(row => row.args)), /panda-secret/, 'secret stays out of argv')
   } finally {
     bridge.stop()
     await rm(dir, { recursive: true, force: true })
