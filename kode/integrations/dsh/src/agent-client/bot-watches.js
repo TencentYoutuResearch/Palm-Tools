@@ -170,7 +170,7 @@
   }
   function BotWatches({ bot, workspaces, ui, routines = [], onOpenConnectors }) {
     const { data, error: loadError } = useWatches()
-    const [draft, setDraft] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('')
+    const [draft, setDraft] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [confirmDeleteId, setConfirmDeleteId] = useState('')
     const connectorByWatchId = new Map((bot.connectors ?? []).filter(row => row.watch_id).map(row => [row.watch_id, row]))
     const act = async body => {
       setBusy(true); setError('')
@@ -201,7 +201,7 @@
         const fromConnector = Boolean(linkedConnector)
         return draft?.id === watch.id
           ? h('li', { key: watch.id }, h(WatchEditor, { draft, workspaces, busy, onChange: setDraft, onSave: save, onCancel: () => setDraft(null) }))
-          : h('li', { key: watch.id, className: 'kode-watch-row', 'data-enabled': watch.enabled },
+          : h('li', { key: watch.id, className: `kode-watch-row${confirmDeleteId === watch.id ? ' is-confirming' : ''}`, 'data-enabled': watch.enabled },
             h(FastSwitch, {
               checked: watch.enabled,
               disabled: busy,
@@ -220,15 +220,29 @@
             fromConnector && onOpenConnectors
               ? h(Button, { disabled: busy || !!draft, onClick: onOpenConnectors }, '去连接器配置')
               : h(Button, { disabled: busy || !!draft, onClick: () => setDraft(watchDraft(watch)) }, '编辑'),
-            h(Button, {
+            confirmDeleteId !== watch.id && h(Button, {
               disabled: busy,
-              onClick: () => {
-                if (!confirm(fromConnector ? kodeT('删除此关注会同时移除连接器「{name}」，确定删除？', { name: linkedConnector.name }) : kodeT('删除关注「{name}」？已有的动态会保留。', { name: watch.spec.name }))) return
-                void (linkedConnector
-                  ? connectorAct({ action: 'connector_delete', id: linkedConnector.id })
-                  : act({ action: 'watch_delete', id: watch.id }))
-              },
-            }, '删除'))
+              onClick: () => setConfirmDeleteId(watch.id),
+            }, '删除'),
+            confirmDeleteId === watch.id && h('div', { className: 'kode-wt-confirm-bar kode-watch-confirm-bar', role: 'group', 'aria-label': fromConnector ? kodeT('删除此关注会同时移除连接器「{name}」，确定删除？', { name: linkedConnector.name }) : kodeT('删除关注「{name}」？已有的动态会保留。', { name: watch.spec.name }) },
+              h('span', { className: 'kode-wt-confirm-text' },
+                fromConnector
+                  ? kodeT('删除此关注会同时移除连接器「{name}」，确定删除？', { name: linkedConnector.name })
+                  : kodeT('删除关注「{name}」？已有的动态会保留。', { name: watch.spec.name })),
+              h('div', { className: 'kode-wt-confirm-actions' },
+                h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmDeleteId('') }, '取消'),
+                h(Button, {
+                  size: 'sm',
+                  variant: 'primary',
+                  className: 'kode-delete',
+                  disabled: busy,
+                  onClick: () => {
+                    setConfirmDeleteId('')
+                    void (linkedConnector
+                      ? connectorAct({ action: 'connector_delete', id: linkedConnector.id })
+                      : act({ action: 'watch_delete', id: watch.id }))
+                  },
+                }, '确认删除'))))
       })) : null,
       draft && !draft.id ? h(WatchEditor, { draft, workspaces, busy, onChange: setDraft, onSave: save, onCancel: () => setDraft(null) })
         : h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || !!draft, onClick: () => setDraft(watchDraft(null)) }, h(IconPlusOutlineRegular, { size: 16 }), '添加关注'),

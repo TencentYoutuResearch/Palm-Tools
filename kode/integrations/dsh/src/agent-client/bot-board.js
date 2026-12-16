@@ -10,17 +10,23 @@
   function KanbanCard({ item, bot, watch, showBot, ui, busy, onAct }) {
     const [note, setNote] = useState('')
     const [content, setContent] = useState(item.task?.payload?.content ?? '')
+    const [confirmDelete, setConfirmDelete] = useState(false)
     const { task, run } = item
     const header = h('div', { className: 'kode-kanban-card-head' },
       showBot && bot && h('span', { className: 'kode-kanban-who' }, h(BotAvatar, { bot, size: 18, showStatus: false }), h('span', null, bot.name)),
       h('span', { className: 'kode-kanban-time' }, shortTime(item.time)),
-      task?.kind === 'task' && h('button', {
-        type: 'button',
-        className: 'kode-task-remove',
-        title: '删除任务',
-        disabled: busy,
-        onClick: () => { if (confirm(kodeT('删除任务「{name}」？', { name: task.title }))) void onAct({ action: 'task_delete', id: task.id }) },
-      }, '×'))
+      task?.kind === 'task' && (confirmDelete
+        ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('删除任务「{name}」？', { name: task.title }) },
+            h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmDelete(false) }, '取消'),
+            h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmDelete(false); void onAct({ action: 'task_delete', id: task.id }) } }, '确认删除'))
+        : h('button', {
+            type: 'button',
+            className: 'kode-task-remove',
+            title: '删除任务',
+            'aria-label': '删除任务',
+            disabled: busy,
+            onClick: () => setConfirmDelete(true),
+          }, '×')))
 
     if (task?.status === 'needs_user' && task.payload?.workspace_access) {
       return h('li', { className: 'kode-kanban-card is-plan' }, header,

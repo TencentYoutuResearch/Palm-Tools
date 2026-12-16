@@ -561,18 +561,41 @@
   function BotSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
     const host = useWorkspaceDirectory().current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const [releaseState, setReleaseState] = typeof useState === 'function'
+      ? useState({ key: '', pending: null, error: null })
+      : [{ key: '', pending: null, error: null }, () => {}]
+    const current = releaseState.key === sessionId ? releaseState : { key: sessionId, pending: null, error: null }
     const others = (bot?.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.id !== sessionId)
     if (!others.length) return null
     const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
     const release = row => ({
-      label: kodeT('移出 {name}', { name: row.title }), hint: '移回原来的项目',
-      onRemove: () => void botsCall({ action: 'adopt', session: row.id, id: null }).then(value => publishBots({ data: value, error: '' }), () => {}),
+      label: kodeT('移出 {name}', { name: row.title }),
+      hint: '移回原来的项目',
+      busy: current.pending === row.id,
+      failed: current.error?.id === row.id,
+      onRemove: () => {
+        if (current.pending) return
+        setReleaseState({ key: sessionId, pending: row.id, error: null })
+        void botsCall({ action: 'adopt', session: row.id, id: null }).then(
+          value => {
+            publishBots({ data: value, error: '' })
+            setReleaseState(prior => prior.key === sessionId ? { ...prior, pending: null, error: null } : prior)
+          },
+          err => {
+            const text = (typeof err?.message === 'string' && err.message.trim()) || kodeT('移出会话失败，请重试。')
+            setReleaseState({ key: sessionId, pending: null, error: { id: row.id, text } })
+          },
+        )
+      },
     })
     return h(PanelList, { key: cardKey(sessionId), rows: others, renderFactorySlot, visibleLimit: 3, renderRow: row => {
       const kind = panelKindLabels[row.kind] ?? '会话'
-      return h(PanelAgentRow, { key: row.id, row, title: row.title, kind, onOpen: () => open(row.id),
+      const agentRow = h(PanelAgentRow, { key: row.id, row, title: row.title, kind, onOpen: () => open(row.id),
         // Filed here by hand: it can go back to its project.
         remove: row.adopted ? release(row) : undefined })
+      return current.error?.id === row.id
+        ? h(typeof React !== 'undefined' ? React.Fragment : 'div', { key: row.id }, agentRow, h('p', { key: 'error', className: 'kode-error kode-panel-row-error', role: 'alert' }, current.error.text))
+        : agentRow
     } })
   }
   // ── P0: the session tree's own links, shared with the dock pill ──

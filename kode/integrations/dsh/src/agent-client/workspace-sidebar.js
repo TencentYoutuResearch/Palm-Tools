@@ -475,7 +475,10 @@
     const badge = pendingBadges[kind]
     if (!badge) return null
     const label = count > 1 ? `${count} ${badge.label}` : badge.label
-    return h('span', { className: 'kode-pending-badge', 'data-kind': kind, title: badge.title, ...onClick ? { role: 'button', onClick } : {} }, label)
+    if (onClick) {
+      return h('button', { type: 'button', className: 'kode-pending-badge', 'data-kind': kind, title: badge.title, 'aria-label': `${label}，${badge.title}`, onClick }, label)
+    }
+    return h('span', { className: 'kode-pending-badge', 'data-kind': kind, title: badge.title }, label)
   }
   function SessionPendingBadge({ sessionId, useSessionStatus }) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId)?.pendingInteraction?.kind)

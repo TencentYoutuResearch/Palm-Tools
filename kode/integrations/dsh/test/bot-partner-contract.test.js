@@ -693,7 +693,7 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
   }
 }
 
-test('sidebar .kode-bot-gear is a sibling of .kode-bot-row inside .kode-bot-line (no nested button)', () => {
+test('sidebar .kode-bot-gear and PendingBadge are non-nested sibling buttons inside .kode-bot-line', () => {
   const harness = createBotSettingsHostHarness({
     bots: [{ id: 'b1', name: 'Alpha', main_session_id: 'm1', sessions: [{ id: 'm1' }], last_active_at: 10 }],
     initialSessionId: 'm1',
@@ -703,13 +703,18 @@ test('sidebar .kode-bot-gear is a sibling of .kode-bot-row inside .kode-bot-line
     const lines = harness.findAll(nestTree, n => n.props?.className === 'kode-bot-line')
     assert.equal(lines.length, 1)
     const directChildren = lines[0].children
-    assert.equal(directChildren.length, 2, '.kode-bot-line has .kode-bot-row and sibling .kode-bot-gear')
-    assert.equal(directChildren[0].type, 'button')
+    assert.equal(directChildren.length, 2, '.kode-bot-line has .kode-bot-row container and sibling .kode-bot-gear')
+    assert.equal(directChildren[0].type, 'div', '.kode-bot-row is a non-button container so badges never nest inside a button')
     assert.ok(directChildren[0].props.className.includes('kode-bot-row'))
+    const openBtn = harness.findAll(directChildren[0], n => n.type === 'button' && n.props?.className === 'kode-bot-open')
+    assert.equal(openBtn.length, 1, '.kode-bot-row contains an overlay primary .kode-bot-open button')
     assert.equal(directChildren[1].type, 'button')
     assert.equal(directChildren[1].props.className, 'kode-bot-gear')
-    const nestedButtons = harness.findAll(directChildren[0], n => n !== directChildren[0] && n.type === 'button')
-    assert.equal(nestedButtons.length, 0, '.kode-bot-row contains no nested <button>')
+    const allButtons = harness.findAll(lines[0], n => n.type === 'button')
+    for (const btn of allButtons) {
+      const nested = harness.findAll(btn, n => n !== btn && (n.type === 'button' || n.props?.role === 'button'))
+      assert.equal(nested.length, 0, 'no <button> contains a nested <button> or role=button')
+    }
   } finally {
     harness.unmountAll()
   }

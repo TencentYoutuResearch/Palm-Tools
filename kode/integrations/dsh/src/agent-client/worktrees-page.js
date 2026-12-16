@@ -39,11 +39,16 @@
     session_online: '会话仍在运行',
     locked: '被其它工具锁定',
     primary: '是主目录',
+    has_children: '存在未清理的子工作树',
   }
   function worktreeSkipLabel(reason) {
     const code = String(reason ?? '')
     if (code === 'ignored_files') return kodeT('含未追踪或被忽略的文件')
     if (code.startsWith('not_merged:')) return kodeT('尚未合入默认分支')
+    if (code.startsWith('removal_failed:')) {
+      const detail = code.slice('removal_failed:'.length).trim()
+      return detail ? kodeT('移除目录失败：{detail}', { detail }) : kodeT('移除目录失败')
+    }
     return kodeT(WORKTREE_SKIP_REASONS[code] ?? '未满足安全清理条件')
   }
   function summarizeWorktreeSkips(skipped) {
@@ -299,11 +304,34 @@
       if (busyRowKey) return
       setBusyRowKey(key)
       try {
-        await runWorktreeAction(body, host)
-        await refreshWorktreesLedger(host)
-        onMutated?.('')
+        const res = await runWorktreeAction(body, host)
+        const skipped = Array.isArray(res?.skipped) ? res.skipped : []
+        if (body.action === 'sync-primary' && res?.synced === false) {
+          onMutated?.({
+            tone: 'warning',
+            text: res.reason || kodeT('主目录暂未满足快进同步条件。'),
+            repoPath: body.repo_path ?? null,
+          })
+        } else if (body.action === 'cleanup' && skipped.length > 0) {
+          const ignored = countIgnoredSkips(skipped)
+          const text = ignored > 0
+            ? kodeT('有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。', { n: ignored })
+            : describeCleanupResult(res, false)
+          onMutated?.({
+            tone: 'warning',
+            text,
+            repoPath: body.repo_path ?? null,
+            skipped,
+          })
+        } else {
+          onMutated?.(null)
+        }
       } catch (err) {
-        onMutated?.(err?.message || kodeT('操作失败'))
+        onMutated?.({
+          tone: 'error',
+          text: err?.message || kodeT('操作失败'),
+          repoPath: body.repo_path ?? null,
+        })
       } finally {
         setBusyRowKey('')
       }
@@ -462,6 +490,8 @@
   function WorktreesSidebarSection({ wide = true, expandSidebar, isSolo = false, bindScrollerRef, openSession, sessions, workspaces } = {}) {
     const collapsed = useWorktreesCollapsed()
     const [cleaningAll, setCleaningAll] = useState(false)
+    const [feedback, setFeedback] = useState(null)
+    const feedbackSeq = useRef(0)
     const { data: hostsData } = useProjectHosts()
     const host = hostsData?.current ?? currentHost()
     const { data: ledger, loaded } = useWorktreeLedgerState(host)
@@ -506,15 +536,44 @@
             totalWorktrees === 0 && attentionCount > 0 && h('span', { className: 'kode-bots-rail-pending-dot', 'aria-hidden': true }))))
     }
 
+    const reportFeedback = next => {
+      if (!next) { setFeedback(null); return }
+      const item = typeof next === 'string'
+        ? { tone: 'error', text: next, repoPath: null }
+        : next
+      if (!item?.text) { setFeedback(null); return }
+      const id = ++feedbackSeq.current
+      setFeedback({
+        id,
+        tone: item.tone || 'warning',
+        text: item.text,
+        repoPath: item.repoPath ?? null,
+        toastVisible: true,
+      })
+    }
+
     const handleCleanAll = async event => {
       event.stopPropagation()
       if (cleaningAll) return
       setCleaningAll(true)
       try {
-        await runWorktreeAction({ action: 'cleanup' }, host)
-        await refreshWorktreesLedger(host)
-      } catch {
-        openWorktreesManagement()
+        const res = await runWorktreeAction({ action: 'cleanup' }, host)
+        const skipped = Array.isArray(res?.skipped) ? res.skipped : []
+        if (skipped.length > 0) {
+          const ignored = countIgnoredSkips(skipped)
+          const firstSkippedPath = normWorktreePath(skipped[0]?.path)
+          const matchedRepo = firstSkippedPath
+            ? sidebarModels.find(item => item.nonPrimary.some(wt => normWorktreePath(wt.path) === firstSkippedPath))?.repo?.primary_path ?? null
+            : null
+          const text = ignored > 0
+            ? kodeT('有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。', { n: ignored })
+            : describeCleanupResult(res, false)
+          reportFeedback({ tone: 'warning', text, repoPath: matchedRepo })
+        } else {
+          reportFeedback(null)
+        }
+      } catch (err) {
+        reportFeedback({ tone: 'error', text: err?.message || kodeT('清理 Worktree 失败。'), repoPath: null })
       } finally {
         setCleaningAll(false)
       }
@@ -581,6 +640,36 @@
             'aria-label': '管理与新建 Worktree',
             onClick: event => { event.stopPropagation(); openWorktreesManagement() },
           }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
+      feedback && h('div', {
+        className: 'kode-wt-sidebar-feedback',
+        'data-tone': feedback.tone,
+        role: feedback.tone === 'error' ? 'alert' : 'status',
+      },
+        h('span', { className: 'kode-wt-sidebar-feedback-text' }, feedback.text),
+        h('div', { className: 'kode-wt-sidebar-feedback-actions' },
+          h('button', {
+            type: 'button',
+            className: 'kode-wt-sidebar-feedback-link',
+            onClick: event => {
+              event.stopPropagation()
+              const targetRepo = feedback.repoPath
+              setFeedback(null)
+              openWorktreesManagement(targetRepo)
+            },
+          }, '前往管理页'),
+          h('button', {
+            type: 'button',
+            className: 'kode-wt-sidebar-feedback-dismiss',
+            title: '关闭',
+            'aria-label': '关闭',
+            onClick: event => { event.stopPropagation(); setFeedback(null) },
+          }, '×'))),
+      feedback?.toastVisible && typeof Toast !== 'undefined' && h(Toast, {
+        key: feedback.id,
+        text: feedback.text,
+        icon: h(IconWarningOutlineRegular),
+        onDone: () => setFeedback(cur => cur?.id === feedback.id ? { ...cur, toastVisible: false } : cur),
+      }),
       !collapsed && h('div', {
         ref: bindScrollerRef,
         className: 'kode-worktrees-section-body',
@@ -594,6 +683,7 @@
           host,
           sessionsById,
           openSession,
+          onMutated: reportFeedback,
         })))
   }
   // Asks before settled worktrees go together with their ignored files.
@@ -660,12 +750,13 @@
     // Two steps: the safe pass, then the worktrees it held back for ignored
     // files, and only once the user confirms.
     const cleanupRepo = async (discardIgnored = false) => {
+      const forceDiscard = discardIgnored === true
       setBusyAction('cleanup'); setError(''); setNotice(''); setConflict(null)
       try {
-        const onlyPrunable = !discardIgnored && !((repo.counts?.cleanable ?? 0) > 0 || nonPrimary.some(wt => wt.cleanable && !wt.prunable))
-        const res = await runWorktreeAction({ action: onlyPrunable ? 'prune' : 'cleanup', repo_path: repo.primary_path, ...(discardIgnored ? { discard_ignored: true } : {}) }, host)
-        setNotice(describeCleanupResult(res, discardIgnored))
-        setForcePrompt(discardIgnored ? 0 : countIgnoredSkips(res?.skipped))
+        const onlyPrunable = !forceDiscard && !((repo.counts?.cleanable ?? 0) > 0 || nonPrimary.some(wt => wt.cleanable && !wt.prunable))
+        const res = await runWorktreeAction({ action: onlyPrunable ? 'prune' : 'cleanup', repo_path: repo.primary_path, ...(forceDiscard ? { discard_ignored: true } : {}) }, host)
+        setNotice(describeCleanupResult(res, forceDiscard))
+        setForcePrompt(forceDiscard ? 0 : countIgnoredSkips(res?.skipped))
       } catch (err) {
         setError(err.message || '清理 Worktree 失败。')
       } finally {
@@ -685,9 +776,15 @@
         }, host)
         setConfirmDiscardPath(null)
         const skipped = Array.isArray(res?.skipped) ? res.skipped.find(row => normWorktreePath(row.path) === normWorktreePath(wt.path)) : null
-        if (skipped && !force) {
-          setConfirmDiscardPath(wt.path)
-          setError(kodeT('安全移除未通过：{reason}，确认无误可强制删除。', { reason: worktreeSkipLabel(skipped.reason) }))
+        if (skipped) {
+          const reasonCode = String(skipped.reason ?? '')
+          const nonForceable = reasonCode === 'has_children' || reasonCode === 'session_online' || reasonCode === 'primary' || reasonCode.startsWith('removal_failed:')
+          if (!force && !nonForceable) {
+            setConfirmDiscardPath(wt.path)
+            setError(kodeT('安全移除未通过：{reason}，确认无误可强制删除。', { reason: worktreeSkipLabel(skipped.reason) }))
+          } else {
+            setError(kodeT('无法移除工作树：{reason}', { reason: worktreeSkipLabel(skipped.reason) }))
+          }
         } else {
           setNotice(kodeT('已移除分支工作树 {name}', { name: worktreeBranchLabel(wt) }))
         }
@@ -771,7 +868,7 @@
             size: 'sm',
             variant: 'outline',
             disabled: Boolean(busyAction),
-            onClick: cleanupRepo,
+            onClick: () => cleanupRepo(false),
           }, busyAction === 'cleanup' ? '清理中…' : '清理已同步/失效项'))),
 
       notice && h('p', { role: 'status', className: 'kode-saved kode-wt-inline-notice' }, notice),
@@ -935,11 +1032,12 @@
     // Two steps: the safe pass, then the worktrees it held back for ignored
     // files, and only once the user confirms.
     const cleanupAllCleanable = async (discardIgnored = false) => {
+      const forceDiscard = discardIgnored === true
       setBatchBusy(true); setBatchError(''); setBatchNotice('')
       try {
-        const res = await runWorktreeAction({ action: 'cleanup', ...(discardIgnored ? { discard_ignored: true } : {}) }, host)
-        setBatchNotice(describeCleanupResult(res, discardIgnored))
-        setForcePrompt(discardIgnored ? 0 : countIgnoredSkips(res?.skipped))
+        const res = await runWorktreeAction({ action: 'cleanup', ...(forceDiscard ? { discard_ignored: true } : {}) }, host)
+        setBatchNotice(describeCleanupResult(res, forceDiscard))
+        setForcePrompt(forceDiscard ? 0 : countIgnoredSkips(res?.skipped))
       } catch (err) {
         setBatchError(err.message || '批量清理失败。')
       } finally {

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2123 / 2123 | 100.0% |
-| en | English | 2123 / 2123 | 100.0% |
-| ja | 日本語 | 2030 / 2123 | 95.6% |
-| es | Español | 2022 / 2123 | 95.2% |
-| fr | Français | 2022 / 2123 | 95.2% |
-| de | Deutsch | 2022 / 2123 | 95.2% |
-| ru | Русский | 2022 / 2123 | 95.2% |
-| pt | Português (Brasil) | 2022 / 2123 | 95.2% |
+| zh | 中文 | 2136 / 2136 | 100.0% |
+| en | English | 2136 / 2136 | 100.0% |
+| ja | 日本語 | 2043 / 2136 | 95.6% |
+| es | Español | 2035 / 2136 | 95.3% |
+| fr | Français | 2035 / 2136 | 95.3% |
+| de | Deutsch | 2035 / 2136 | 95.3% |
+| ru | Русский | 2035 / 2136 | 95.3% |
+| pt | Português (Brasil) | 2035 / 2136 | 95.3% |
 
-源文案 2123 条；Client 源码中尚未收录的中文文案 224 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2136 条；Client 源码中尚未收录的中文文案 223 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2151,3 +2151,16 @@
 | 背景已关闭 | Background off | 背景オフ | Fondo desactivado | Fond désactivé | Hintergrund aus | Фон отключён | Fundo desativado |
 | 静态背景 | Static background | 静的背景 | Fondo estático | Fond statique | Statischer Hintergrund | Статичный фон | Fundo estático |
 | 无配套背景 | No background | 背景なし | Sin fondo | Sans fond | Kein Hintergrund | Без фона | Sem fundo |
+| 确认删除 | Confirm delete | 削除を確認 | Confirmar eliminación | Confirmer la suppression | Löschen bestätigen | Подтвердить удаление | Confirmar exclusão |
+| 确认移除 | Confirm remove | 削除を確認 | Confirmar retirada | Confirmer le retrait | Entfernen bestätigen | Подтвердить удаление | Confirmar remoção |
+| 确认轮换 | Confirm rotate | ローテーションを確認 | Confirmar rotación | Confirmer la rotation | Rotation bestätigen | Подтвердить ротацию | Confirmar rotação |
+| 确认放弃 | Confirm discard | 破棄を確認 | Confirmar descarte | Confirmer l'abandon | Verwerfen bestätigen | Подтвердить отмену | Confirmar descarte |
+| 前往管理页 | Open management | 管理ページへ | Ir a gestión | Ouvrir la gestion | Zur Verwaltung | Открыть управление | Abrir gerenciamento |
+| 旧密钥将立即失效 | The old secret will be invalidated immediately | 古いシークレットは直ちに無効になります | El secreto anterior quedará invalidado de inmediato | L'ancien secret sera immédiatement invalidé | Der alte Schlüssel wird sofort ungültig | Старый ключ сразу станет недействительным | A chave antiga será invalidada imediatamente |
+| 存在未清理的子工作树 | Has uncleaned child worktrees | 未整理の子ワークツリーがあります | Tiene worktrees secundarios sin limpiar | Contient des worktrees enfants non nettoyés | Hat noch nicht bereinigte Unter-Worktrees | Есть неочищенные дочерние worktree | Possui worktrees filhos não limpos |
+| 移除目录失败 | Failed to remove directory | ディレクトリの削除に失敗しました | No se pudo eliminar el directorio | Échec de la suppression du dossier | Verzeichnis konnte nicht entfernt werden | Не удалось удалить каталог | Falha ao remover o diretório |
+| 移除目录失败：{detail} | Failed to remove directory: {detail} | ディレクトリの削除に失敗しました：{detail} | No se pudo eliminar el directorio: {detail} | Échec de la suppression du dossier : {detail} | Verzeichnis konnte nicht entfernt werden: {detail} | Не удалось удалить каталог: {detail} | Falha ao remover o diretório: {detail} |
+| 无法移除工作树：{reason} | Unable to remove worktree: {reason} | ワークツリーを削除できません：{reason} | No se puede eliminar el worktree: {reason} | Impossible de supprimer le worktree : {reason} | Worktree konnte nicht entfernt werden: {reason} | Не удалось удалить worktree: {reason} | Não foi possível remover a worktree: {reason} |
+| 有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。 | {n} worktree(s) were not deleted because they contain ignored files. Confirm force cleanup on the management page. | 無視されたファイルが含まれているため {n} 件のワークツリーが削除されませんでした。管理ページで強制クリーンアップを確認してください。 | {n} worktree(s) no se eliminaron porque contienen archivos ignorados. Confirma la limpieza forzada en la página de gestión. | {n} worktree(s) n'ont pas été supprimés car ils contiennent des fichiers ignorés. Confirmez le nettoyage forcé sur la page de gestion. | {n} Worktree(s) wurden wegen ignorierter Dateien nicht gelöscht. Bestätige die erzwungene Bereinigung auf der Verwaltungsseite. | {n} worktree не удалены, так как содержат игнорируемые файлы. Подтвердите принудительную очистку на странице управления. | {n} worktree(s) não foram removidas porque contêm arquivos ignorados. Confirme a limpeza forçada na página de gerenciamento. |
+| 移出会话失败，请重试。 | Failed to remove session. Please try again. | セッションの除外に失敗しました。もう一度お試しください。 | No se pudo quitar la sesión. Inténtalo de nuevo. | Échec du retrait de la session. Veuillez réessayer. | Sitzung konnte nicht entfernt werden. Bitte erneut versuchen. | Не удалось убрать сессию. Повторите попытку. | Falha ao remover a sessão. Tente novamente. |
+| 移除成员 {id} | Remove member {id} | メンバー {id} を削除 | Quitar miembro {id} | Retirer le membre {id} | Mitglied {id} entfernen | Удалить участника {id} | Remover membro {id} |

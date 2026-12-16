@@ -18530,6 +18530,123 @@
       "de": "Kein Hintergrund",
       "ru": "Без фона",
       "pt": "Sem fundo"
+    },
+    "确认删除": {
+      "en": "Confirm delete",
+      "ja": "削除を確認",
+      "es": "Confirmar eliminación",
+      "fr": "Confirmer la suppression",
+      "de": "Löschen bestätigen",
+      "ru": "Подтвердить удаление",
+      "pt": "Confirmar exclusão"
+    },
+    "确认移除": {
+      "en": "Confirm remove",
+      "ja": "削除を確認",
+      "es": "Confirmar retirada",
+      "fr": "Confirmer le retrait",
+      "de": "Entfernen bestätigen",
+      "ru": "Подтвердить удаление",
+      "pt": "Confirmar remoção"
+    },
+    "确认轮换": {
+      "en": "Confirm rotate",
+      "ja": "ローテーションを確認",
+      "es": "Confirmar rotación",
+      "fr": "Confirmer la rotation",
+      "de": "Rotation bestätigen",
+      "ru": "Подтвердить ротацию",
+      "pt": "Confirmar rotação"
+    },
+    "确认放弃": {
+      "en": "Confirm discard",
+      "ja": "破棄を確認",
+      "es": "Confirmar descarte",
+      "fr": "Confirmer l'abandon",
+      "de": "Verwerfen bestätigen",
+      "ru": "Подтвердить отмену",
+      "pt": "Confirmar descarte"
+    },
+    "前往管理页": {
+      "en": "Open management",
+      "ja": "管理ページへ",
+      "es": "Ir a gestión",
+      "fr": "Ouvrir la gestion",
+      "de": "Zur Verwaltung",
+      "ru": "Открыть управление",
+      "pt": "Abrir gerenciamento"
+    },
+    "旧密钥将立即失效": {
+      "en": "The old secret will be invalidated immediately",
+      "ja": "古いシークレットは直ちに無効になります",
+      "es": "El secreto anterior quedará invalidado de inmediato",
+      "fr": "L'ancien secret sera immédiatement invalidé",
+      "de": "Der alte Schlüssel wird sofort ungültig",
+      "ru": "Старый ключ сразу станет недействительным",
+      "pt": "A chave antiga será invalidada imediatamente"
+    },
+    "存在未清理的子工作树": {
+      "en": "Has uncleaned child worktrees",
+      "ja": "未整理の子ワークツリーがあります",
+      "es": "Tiene worktrees secundarios sin limpiar",
+      "fr": "Contient des worktrees enfants non nettoyés",
+      "de": "Hat noch nicht bereinigte Unter-Worktrees",
+      "ru": "Есть неочищенные дочерние worktree",
+      "pt": "Possui worktrees filhos não limpos"
+    },
+    "移除目录失败": {
+      "en": "Failed to remove directory",
+      "ja": "ディレクトリの削除に失敗しました",
+      "es": "No se pudo eliminar el directorio",
+      "fr": "Échec de la suppression du dossier",
+      "de": "Verzeichnis konnte nicht entfernt werden",
+      "ru": "Не удалось удалить каталог",
+      "pt": "Falha ao remover o diretório"
+    },
+    "移除目录失败：{detail}": {
+      "en": "Failed to remove directory: {detail}",
+      "ja": "ディレクトリの削除に失敗しました：{detail}",
+      "es": "No se pudo eliminar el directorio: {detail}",
+      "fr": "Échec de la suppression du dossier : {detail}",
+      "de": "Verzeichnis konnte nicht entfernt werden: {detail}",
+      "ru": "Не удалось удалить каталог: {detail}",
+      "pt": "Falha ao remover o diretório: {detail}"
+    },
+    "无法移除工作树：{reason}": {
+      "en": "Unable to remove worktree: {reason}",
+      "ja": "ワークツリーを削除できません：{reason}",
+      "es": "No se puede eliminar el worktree: {reason}",
+      "fr": "Impossible de supprimer le worktree : {reason}",
+      "de": "Worktree konnte nicht entfernt werden: {reason}",
+      "ru": "Не удалось удалить worktree: {reason}",
+      "pt": "Não foi possível remover a worktree: {reason}"
+    },
+    "有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。": {
+      "en": "{n} worktree(s) were not deleted because they contain ignored files. Confirm force cleanup on the management page.",
+      "ja": "無視されたファイルが含まれているため {n} 件のワークツリーが削除されませんでした。管理ページで強制クリーンアップを確認してください。",
+      "es": "{n} worktree(s) no se eliminaron porque contienen archivos ignorados. Confirma la limpieza forzada en la página de gestión.",
+      "fr": "{n} worktree(s) n'ont pas été supprimés car ils contiennent des fichiers ignorés. Confirmez le nettoyage forcé sur la page de gestion.",
+      "de": "{n} Worktree(s) wurden wegen ignorierter Dateien nicht gelöscht. Bestätige die erzwungene Bereinigung auf der Verwaltungsseite.",
+      "ru": "{n} worktree не удалены, так как содержат игнорируемые файлы. Подтвердите принудительную очистку на странице управления.",
+      "pt": "{n} worktree(s) não foram removidas porque contêm arquivos ignorados. Confirme a limpeza forçada na página de gerenciamento."
+    },
+    "移出会话失败，请重试。": {
+      "en": "Failed to remove session. Please try again.",
+      "ja": "セッションの除外に失敗しました。もう一度お試しください。",
+      "es": "No se pudo quitar la sesión. Inténtalo de nuevo.",
+      "fr": "Échec du retrait de la session. Veuillez réessayer.",
+      "de": "Sitzung konnte nicht entfernt werden. Bitte erneut versuchen.",
+      "ru": "Не удалось убрать сессию. Повторите попытку.",
+      "pt": "Falha ao remover a sessão. Tente novamente."
+    },
+    "移除成员 {id}": {
+      "en": "Remove member {id}",
+      "ja": "メンバー {id} を削除",
+      "es": "Quitar miembro {id}",
+      "fr": "Retirer le membre {id}",
+      "de": "Mitglied {id} entfernen",
+      "ru": "Удалить участника {id}",
+      "pt": "Remover membro {id}"
     }
   }
 }

@@ -458,6 +458,8 @@ body[data-ds-dark-theme] .kode-bots-activity-dot[data-status=delegating]{--kode-
 .kode-pending-badge{flex:none;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#f0b232 20%,var(--dsw-alias-bg-layer-1,#1e1f22));color:#f0b232;font-size:11px;font-weight:600;line-height:16px;white-space:nowrap}.kode-pending-badge[data-kind=plan-review]{background:color-mix(in srgb,#3d6ff5 20%,var(--dsw-alias-bg-layer-1,#1e1f22));color:#6b93ff}.kode-pending-badge[data-kind=question]{background:color-mix(in srgb,#a970ff 20%,var(--dsw-alias-bg-layer-1,#1e1f22));color:#b98aff}
 [data-row-key^="session:"] span:has(.kode-pending-badge)>span[aria-hidden="true"]:first-child{display:none}
 .kode-pending-badge[role=button]{cursor:pointer}
+button.kode-pending-badge{border:0;font-family:inherit;cursor:pointer}
+button.kode-pending-badge:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
 @keyframes kode-workspace-status-pulse{0%,100%{opacity:1}50%{opacity:.55}}
 @keyframes kode-workspace-delegating-calm{0%,100%{opacity:.94}50%{opacity:.52}}
 @media(prefers-reduced-motion:reduce){.kode-workspace-status,.kode-workspace-status[data-status],.kode-bots-activity-dot[data-status],.kode-agent-avatar[data-avatar-state]>.kode-agent-avatar-face,.kode-agent-avatar[data-avatar-state]>.kode-agent-avatar-dot{animation:none}.kode-workspace-status,.kode-bots-activity-dot{opacity:.85}.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-face::before{animation:none;background:conic-gradient(from 135deg,var(--kode-avatar-ring) 0deg 180deg,transparent 180deg 360deg)}}
@@ -735,8 +737,8 @@ button[aria-expanded=false] .kode-bots-chevron{transform:rotate(-90deg)}
 .kode-git-file-dir{font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .kode-git-stat{display:inline-flex;align-items:center;gap:4px;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:10px;font-variant-numeric:tabular-nums;flex:none}
 .kode-git-stat .is-add{color:#22c55e}.kode-git-stat .is-del{color:#ef4444}
-.kode-git-row-actions{display:inline-flex;align-items:center;gap:2px;flex:none;opacity:0;transition:opacity 100ms ease}
-.kode-git-row:hover .kode-git-row-actions,.kode-git-row.is-selected .kode-git-row-actions,.kode-git-row:focus-within .kode-git-row-actions{opacity:1}
+.kode-git-row-actions{display:inline-flex;align-items:center;gap:2px;flex:none;opacity:0;pointer-events:none;transition:opacity 100ms ease}
+.kode-git-row:hover .kode-git-row-actions,.kode-git-row.is-selected .kode-git-row-actions,.kode-git-row:focus-within .kode-git-row-actions,.kode-git-row.is-confirming .kode-git-row-actions{opacity:1;pointer-events:auto}
 .kode-git-mini-btn{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;border:.5px solid var(--dsw-alias-border-l3);border-radius:5px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;font-weight:600;line-height:1;cursor:pointer}
 .kode-git-mini-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l1)}
 .kode-git-mini-btn.is-danger:hover:not(:disabled){color:#ef4444;border-color:color-mix(in srgb,#ef4444 45%,transparent)}
@@ -2029,6 +2031,48 @@ body[data-ds-dark-theme] .kode-norm-family{color:#93c5fd}
 .kode-avatar-sandbox-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
 .kode-avatar-sandbox-copy>strong{font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .kode-avatar-sandbox-copy>.kode-config-note{margin:0}
+/* Narrow macOS sidebar (~212px): hide collapsed status pills on hover/focus and allow labels to shrink so action buttons never clip. */
+.kode-worktrees-section-header:is(:hover,:focus-within) .kode-worktrees-section-status,.kode-bots-section-header:is(:hover,:focus-within) .kode-bots-section-status{display:none}
+.kode-worktrees-section-header:is(:hover,:focus-within) .kode-worktrees-section-label,.kode-bots-section-header:is(:hover,:focus-within) .kode-bots-section-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.kode-worktrees-section-header:is(:hover,:focus-within) .kode-bots-header-actions,.kode-bots-section-header:is(:hover,:focus-within) .kode-bots-header-actions{gap:2px}
+/* Non-nested partner card & rail triggers: full-row button sits underneath visual metadata while PendingBadge and gear remain sibling buttons. */
+.kode-bot-row>.kode-bot-open,.kode-bot-item.has-banner>.kode-bot-open{position:absolute;inset:0;z-index:1;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:inherit;background:transparent;cursor:pointer}
+.kode-bot-open:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+.kode-bot-row>.kode-bot-avatar-frame,.kode-bot-row>.kode-bot-meta{position:relative;z-index:2;pointer-events:none}
+.kode-bot-row .kode-pending-badge{position:relative;z-index:3;pointer-events:auto}
+.kode-bot-gear{z-index:4}
+.kode-bots-list.is-rail .kode-bot-rail-item>.kode-pending-badge{position:absolute;right:0;top:-4px;z-index:3}
+/* In-product lightweight inline confirmations & Worktree sidebar feedback. */
+.kode-inline-confirm{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}
+.kode-inline-confirm.is-compact{gap:4px;flex-wrap:nowrap}
+.kode-inline-confirm-hint{font-size:11px;color:var(--dsw-alias-state-warning-primary,#d97706);white-space:nowrap}
+.kode-inline-confirm-btn{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xs,5px);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer}
+.kode-inline-confirm-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l1)}
+.kode-inline-confirm-btn.is-danger{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 12%,transparent);color:var(--dsw-alias-state-error-primary,#dc2626)}
+.kode-inline-confirm-btn.is-danger:hover:not(:disabled){background:var(--dsw-alias-state-error-primary,#dc2626);color:#fff}
+.kode-inline-confirm-btn:disabled{opacity:.5;cursor:default}
+.kode-watch-row.is-confirming{flex-wrap:wrap}
+.kode-watch-confirm-bar{flex:1 0 100%;box-sizing:border-box}
+.kode-wt-sidebar-feedback{display:flex;flex-direction:column;gap:4px;margin:2px 6px 4px;padding:6px 8px;border-radius:var(--dsw-radius-sm,6px);border:.5px solid color-mix(in srgb,var(--dsw-alias-state-warning-primary,#d97706) 42%,var(--dsw-alias-border-l2));background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#d97706) 9%,transparent);font-size:11.5px;line-height:1.4;color:var(--dsw-alias-label-primary)}
+.kode-wt-sidebar-feedback[data-tone=error]{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 42%,var(--dsw-alias-border-l2));background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 9%,transparent)}
+.kode-wt-sidebar-feedback-text{overflow-wrap:anywhere}
+.kode-wt-sidebar-feedback-actions{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.kode-wt-sidebar-feedback-link{border:0;padding:0;background:transparent;color:var(--dsw-alias-state-business-primary,#3d6ff5);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;text-align:left}
+.kode-wt-sidebar-feedback-link:hover{text-decoration:underline}
+.kode-wt-sidebar-feedback-dismiss{border:0;padding:0 4px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;line-height:1;cursor:pointer}
+.kode-wt-sidebar-feedback-dismiss:hover{color:var(--dsw-alias-label-primary)}
+/* Touch / no-hover devices: keep hover-revealed sidebar and git row controls accessible. */
+@media(hover:none){
+  .kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header] [class*="searchSlot"]:not([class*="searchSlotExpanded"]),.kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header] [class*="headerActions"]:not([class*="headerActionsHidden"]),.kode-ws-collapse-btn,.kode-bots-header-actions,.kode-worktrees-header-actions,.kode-git-row-actions{opacity:1;pointer-events:auto}
+  .kode-bots-collapse-btn,.kode-worktrees-collapse-btn{width:28px;margin-left:0;opacity:1;pointer-events:auto}
+  .kode-worktrees-section-status,.kode-bots-section-status{display:none}
+  .kode-worktrees-section-label,.kode-bots-section-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .kode-bots-header-actions{gap:2px}
+  .kode-wt-row-trailing-rest{display:none}
+  .kode-wt-row-trailing-actions{display:inline-flex}
+  .kode-bot-line:not(:hover):not(:focus-within)>.kode-bot-gear{display:inline-grid}
+  .kode-bot-line .kode-bot-time{opacity:0}
+}
 
 `
 
