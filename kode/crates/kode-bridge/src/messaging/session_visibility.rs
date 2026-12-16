@@ -758,6 +758,7 @@ pub(crate) fn project_session_identity(
         // 2. Only local configuration may name a host file. A runtime-supplied
         // avatar_id can select gallery artwork, never a path on this host.
         let raw_avatar = matched_bot
+            .filter(|(_, kind)| *kind == "main")
             .and_then(|(bot, _)| bot.avatar.as_deref().filter(|a| !a.trim().is_empty()))
             .map(str::to_string)
             .or_else(|| {
@@ -1093,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_model_artwork_before_and_after_migration_without_overriding_partners() {
+    fn projects_model_artwork_before_and_after_migration() {
         let dir = tempfile::tempdir().unwrap();
         let idle = dir.path().join("gallery/desk/idle");
         std::fs::create_dir_all(&idle).unwrap();
@@ -1112,10 +1113,39 @@ mod tests {
             assert_eq!(snapshots[0]["dto"]["avatar_id"], "gallery/desk");
             assert!(snapshots[0]["dto"]["avatar_image"]["id"].is_string());
         }
-        let bots = json!({"value":{"bots":[{"id":"bot","name":"Bot","backend_key":"worker","avatar":"gallery/partner"}],"adopted":{"s":"bot"}}});
-        batch[0]["dto"]["avatar_id"] = json!("gallery/manual");
-        project_session_identity(&mut batch, &bots, &rules, &Value::Null, Some(dir.path()), &HashMap::new());
-        assert_eq!(batch[0]["dto"]["avatar_id"], "gallery/partner");
+    }
+
+    #[test]
+    fn only_main_uses_partner_avatar_while_children_keep_session_and_model_artwork() {
+        let dir = tempfile::tempdir().unwrap();
+        let bots = json!({"value":{
+            "root":dir.path(),
+            "bots":[{"id":"bot","name":"Bot","backend_key":"claude","avatar":"gallery/partner",
+                     "main_session":{"runtime":"dsh","session_id":"main"}}],
+            "adopted":{"adopted":"bot","manual":"bot"}
+        }});
+        let index = json!({"value":{"presentation":{"avatarRules":[
+            {"enabled":true,"agents":["all"],"models":{"families":["deepseek"]},"avatarId":"gallery/DeepSeek娘"},
+            {"enabled":true,"agents":["all"],"models":{"families":["gemini"]},"avatarId":"gallery/Gemini娘"}
+        ]}}});
+        let mut batch = vec![
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"main","avatar_id":"gallery/manual"}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"adopted","model":"deepseek-v3"}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"sub","model":"gemini-pro","cwd":dir.path().join("bot/task")}}),
+            json!({"dto":{"runtime":"dsh","runtime_session_id":"manual","avatar_id":"gallery/manual","model":"gemini-pro"}}),
+        ];
+        let aliases = test_main_aliases(&bots, &index, &batch);
+        project_session_identity(&mut batch, &bots, &index, &Value::Null, Some(dir.path()), &aliases);
+        for (snapshot, (kind, avatar)) in batch.iter().zip([
+            ("main", "gallery/partner"),
+            ("adopted", "gallery/DeepSeek娘"),
+            ("subtask", "gallery/Gemini娘"),
+            ("adopted", "gallery/manual"),
+        ]) {
+            assert_eq!(snapshot["dto"]["bot_id"], "bot");
+            assert_eq!(snapshot["dto"]["bot_kind"], kind);
+            assert_eq!(snapshot["dto"]["avatar_id"], avatar);
+        }
     }
 
     #[test]

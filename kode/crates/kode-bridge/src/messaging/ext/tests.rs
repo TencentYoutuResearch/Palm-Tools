@@ -1506,6 +1506,45 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
 }
 
 #[tokio::test]
+async fn quiet_hours_desktop_reports_preserve_each_partner_and_latest_click_target() {
+    let s = server().await;
+    let mut partners = std::collections::HashMap::new();
+    for (name, session) in [("Kit", 42), ("Rex", 77)] {
+        let saved = bots(&s, json!({"action":"upsert","bot":{
+            "name":name,"backend_key":"claude","avatar":format!("gallery/{name}")
+        }})).await;
+        partners.insert(saved["saved_id"].as_str().unwrap().to_owned(), (name, session));
+    }
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let start = format!("{:02}:{:02}", (now.hour() + 23) % 24, now.minute());
+    let end = format!("{:02}:{:02}", (now.hour() + 1) % 24, now.minute());
+    bots(&s, json!({"action":"set_quiet_hours","quiet_hours":{"start":start,"end":end}})).await;
+    let mut feed = s.hub.ext.ui.subscribe();
+    for (id, (_, session)) in &partners {
+        super::attention::notify_report(&s.hub, id, "first", 1);
+        super::attention::notify_report(&s.hub, id, "second", *session);
+    }
+    assert!(feed.try_recv().is_err());
+    bots(&s, json!({"action":"set_quiet_hours","quiet_hours":null})).await;
+    super::attention::release_held(&s.hub);
+    for _ in 0..2 {
+        let report = feed.try_recv().unwrap();
+        let (name, session) = partners.remove(report["bot_id"].as_str().unwrap()).unwrap();
+        assert_eq!(report["bot_name"], name);
+        assert_eq!(report["avatar"], format!("gallery/{name}"));
+        assert_eq!(report["bot_agent_type"], "claude");
+        assert_eq!(report["session_id"], session);
+        assert_eq!(report["desktop_only"], true);
+        assert!(report["notification_id"].is_null());
+        assert_eq!(report["body"], "免打扰期间有 2 条完成报告");
+    }
+    assert!(super::attention::unread(&s.hub).unwrap().is_empty());
+    super::attention::release_held(&s.hub);
+    assert!(feed.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn quiet_hours_release_a_complete_digest_for_each_partner() {
     let s = server().await;
     let mut partners = Vec::new();

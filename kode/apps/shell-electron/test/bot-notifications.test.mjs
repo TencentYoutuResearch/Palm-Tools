@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { createBotNotifications, keyedAvatar } from '../bot-notifications.mjs'
 
@@ -69,6 +72,29 @@ test('a missing gallery frame or explicit agent preset picks a bundled fallback'
   assert.deepEqual(await keyedAvatar({ avatar: 'agent:cursor', bot_agent_type: 'codex' },
     assert.fail, sources), [null, '/backend-icons/cursor.png'])
   assert.match((await keyedAvatar({ bot_agent_type: '../unknown' }, assert.fail, sources))[1], /^data:image\/svg/)
+})
+
+test('local partner artwork is passed to the rasterizer as bounded image data only', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-avatar-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const sources = avatar => keyedAvatar({ avatar, bot_agent_type: 'tcodex' }, assert.fail, (...args) => args)
+  for (const [ext, type] of [['PNG', 'png'], ['jpeg', 'jpeg'], ['jpg', 'jpeg'], ['webp', 'webp'], ['svg', 'svg+xml']]) {
+    const path = join(dir, `partner.${ext}`)
+    await writeFile(path, 'bytes')
+    assert.deepEqual(await sources(path), [`data:image/${type};base64,Ynl0ZXM=`, '/backend-icons/codex.png'])
+  }
+  await mkdir(join(dir, 'directory.png'))
+  await writeFile(join(dir, 'big.png'), Buffer.alloc(1024 * 1024 + 1))
+  await writeFile(join(dir, 'big.svg'), Buffer.alloc(512 * 1024 + 1))
+  await writeFile(join(dir, 'file.txt'), 'text')
+  const invalid = ['big.png', 'big.svg', 'directory.png', 'file.txt', 'missing.png', 'bad\0.png']
+  if (process.platform !== 'win32') {
+    await symlink(join(dir, 'file.txt'), join(dir, 'link.png'))
+    invalid.push('link.png')
+  }
+  for (const path of ['relative.png', ...invalid.map(name => join(dir, name))]) {
+    assert.deepEqual(await sources(path), [null, '/backend-icons/codex.png'])
+  }
 })
 
 test('an asynchronously rejected attachment falls back once and keeps the keyed click route', async () => {

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { app, Menu, nativeImage, Notification, screen, shell } from 'electron'
 import { loadBotAttachments } from './bot-attachments.mjs'
 import { showBotNotice } from './bot-notifications.mjs'
+import { createSessionNotifications } from './session-notifications.mjs'
 import { islandLayout } from './island-layout.mjs'
 
 const MIN_ISLAND_WIDTH = 96
@@ -13,7 +14,12 @@ export class Desktop {
     this.window = window
     this.botAttachments = loadBotAttachments(app.isPackaged ? process.resourcesPath : null)
     this.islands = new Map()
-    this.notices = new Map()
+    this.notices = createSessionNotifications(Notification, (owner, key) => {
+      if (window.isDestroyed() || owner.view.webContents.isDestroyed()) return
+      window.show(); window.focus()
+      if (owner.visible) owner.view.webContents.focus()
+      owner.view.webContents.send('kode-desktop:notification-click', key)
+    })
     this.screenLayout = screenLayout
     this.cutouts = new Map()
     this.readGeometry()
@@ -94,28 +100,8 @@ export class Desktop {
     }
     note.show()
   }
-  notify(owner, data) {
-    if (typeof data?.key !== 'string' || data.key.length > 300) throw new Error('Invalid notification key')
-    const key = owner.view.webContents.id + ':' + data.key
-    this.notices.get(key)?.note.close()
-    this.notices.delete(key)
-    if (data.close) return
-    if (!Notification.isSupported() || typeof data.title !== 'string' || typeof data.body !== 'string') throw new Error('Native notification unavailable')
-    const note = new Notification({ title: data.title.slice(0, 180), body: data.body.slice(0, 160) })
-    this.notices.set(key, { note, owner })
-    note.on('click', () => {
-      if (this.window.isDestroyed() || owner.view.webContents.isDestroyed()) return
-      this.window.show(); this.window.focus()
-      if (owner.visible) owner.view.webContents.focus()
-      owner.view.webContents.send('kode-desktop:notification-click', data.key)
-    })
-    note.once('close', () => { if (this.notices.get(key)?.note === note) this.notices.delete(key) })
-    return new Promise(resolve => {
-      const timer = setTimeout(() => resolve({ status: 'pending' }), 5000)
-      note.once('show', () => { clearTimeout(timer); resolve({ status: 'shown' }) })
-      note.once('failed', (_event, error) => { clearTimeout(timer); resolve({ status: 'failed', error: String(error) }) })
-      note.show()
-    })
+  notify(owner, data, prepare) {
+    return this.notices.notify(owner, data, prepare)
   }
   windowOpen(owner, details) {
     if (process.platform !== 'darwin' || owner.extension !== 'kode.new-ui' || owner.name !== 'dsh' ||
@@ -188,6 +174,6 @@ export class Desktop {
   closeOwner(owner) {
     this.islands.get(owner)?.child.close()
     this.islands.delete(owner)
-    for (const [key, record] of this.notices) if (record.owner === owner) { record.note.close(); this.notices.delete(key) }
+    this.notices.closeOwner(owner)
   }
 }

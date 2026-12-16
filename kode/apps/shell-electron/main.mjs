@@ -1,8 +1,7 @@
 import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, Notification, protocol, session, shell } from 'electron'
-import { constants, existsSync } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { createUpdater } from './updates.mjs'
-import { resolve, join, dirname, sep, isAbsolute } from 'node:path'
+import { resolve, join, dirname, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EngineClient } from './engine-client.mjs'
 import { daemonEnvironment } from './daemon-env.mjs'
@@ -12,7 +11,8 @@ import { Desktop } from './native-desktop.mjs'
 import { capturePalm } from './palm-capture.mjs'
 import { workspaceFileAction } from './workspace-file.mjs'
 import { nativeCommands, notifySpecops } from './native.mjs'
-import { createBotNotifications, keyedAvatar, rasterizeBotIcon } from './bot-notifications.mjs'
+import { createBotNotifications, keyedAvatar, localAvatar, rasterizeBotIcon } from './bot-notifications.mjs'
+import { sessionArtwork } from './session-notifications.mjs'
 
 const shellDir = dirname(fileURLToPath(import.meta.url))
 const root = resolve(shellDir, '../..')
@@ -86,6 +86,13 @@ async function start() {
     return new Response(response.body, { status: response.status, headers })
   })
   const guiReady = Promise.withResolvers()
+  const renderAvatar = async message => {
+    const host = await guiReady.promise
+    const avatar = await keyedAvatar(message,
+      avatar => engine.invoke('resolve_bot_notification_avatar', { avatar }),
+      (source, fallback) => rasterizeBotIcon(window.webContents, source, fallback))
+    return { icon: host.botIcon(avatar), attachments: host.botAttachments }
+  }
   const botNotices = createBotNotifications(
     options => process.platform === 'darwin' && Notification.isSupported() ? new Notification(options) : null,
     route => {
@@ -95,13 +102,7 @@ async function start() {
       window.focus()
       send('bot-notification-clicked', route)
     },
-    async message => {
-      const host = await guiReady.promise
-      const avatar = await keyedAvatar(message,
-        avatar => engine.invoke('resolve_bot_notification_avatar', { avatar }),
-        (source, fallback) => rasterizeBotIcon(window.webContents, source, fallback))
-      return { icon: host.botIcon(avatar), attachments: host.botAttachments }
-    },
+    renderAvatar,
   )
   engine = new EngineClient((event, payload) => {
     if (event === 'extension-views-close') views?.closeExtension(payload)
@@ -178,20 +179,7 @@ async function start() {
       case 'extension_view_hide': return views.hide(args.extension, args.view)
       case 'extension_view_post': return views.post(args)
       case 'extension_view_eval': return views.eval(args)
-      case 'bot_notification_svg': {
-        const path = args.path
-        if (typeof path !== 'string' || !isAbsolute(path) || !/\.svg$/i.test(path)) return null
-        const canonical = await realpath(path)
-        if (!/\.svg$/i.test(canonical)) return null
-        const file = await open(canonical, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
-        try {
-          const info = await file.stat()
-          if (!info.isFile() || info.size > 512 * 1024) return null
-          const buffer = Buffer.alloc(info.size)
-          const { bytesRead } = await file.read(buffer)
-          return 'data:image/svg+xml;base64,' + buffer.subarray(0, bytesRead).toString('base64')
-        } finally { await file.close() }
-      }
+      case 'bot_notification_svg': return typeof args.path === 'string' && /\.svg$/i.test(args.path) ? localAvatar(args.path) : null
       case 'bot_notification': return desktop.notifyBot(args, id => send('bot-notification-click', id))
       case 'palm_capture': return capturePalm(window, engine, args)
       default: return engine.invoke(command, args)
@@ -223,13 +211,9 @@ async function start() {
   ipcMain.handle('kode-desktop:notification-settings', event => { own(event); return desktop.notificationSettings() })
   ipcMain.handle('kode-desktop:notification', async (event, data) => {
     const owner = own(event)
-    if (process.platform === 'darwin' && owner.extension === 'kode.new-ui' &&
-        data?.host === 'local' && data.kind === 'completed' && typeof data.sessionId === 'string' && !data.close) {
-      const roster = await engine.invoke('list_bots', {}).catch(() => null)
-      if (roster?.bots?.some(bot => bot.main_session?.session_id === data.sessionId ||
-          roster.main_aliases?.[bot.id]?.includes(data.sessionId))) return { status: 'suppressed' }
-    }
-    return desktop.notify(owner, data)
+    const prepare = process.platform === 'darwin' && owner.extension === 'kode.new-ui'
+      ? () => sessionArtwork(data, engine, renderAvatar) : undefined
+    return desktop.notify(owner, data, prepare)
   })
   ipcMain.on('kode-desktop:island-size', (event, size) => { try { desktop.resizeIsland(own(event), size) } catch {} })
   ipcMain.handle('kode-browser:request', (event, action, data) => browser.command(own(event), action, data))

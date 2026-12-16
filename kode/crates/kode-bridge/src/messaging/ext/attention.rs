@@ -135,16 +135,20 @@ fn release(hub: &Hub) -> Result<()> {
             "session_id":target.main_session.as_ref().map(|main| &main.session_id),
         })));
     }
-    // Reports are not part of the durable unread digest.
+    // Reports stay separate from durable unread notices. Keep the GUI's
+    // partner identity and numeric click target without exposing report text.
     if let Some(Value::Array(held)) = hub.ext.store.state(HELD)?.filter(|v| v.as_array().is_some_and(|rows| !rows.is_empty())) {
         hub.ext.store.set_state(HELD, &json!([]))?;
-        let severity = if held.iter().any(|note| note["severity"] != "success") { "warning" } else { "info" };
-        let lines: Vec<_> = held.iter().take(8).map(|note| format!("• {}", note["title"].as_str().unwrap_or_default())).collect();
-        let more = if held.len() > 8 { format!("\n……另有 {} 条", held.len() - 8) } else { String::new() };
-        hub.ext.ui.send(json!({
-            "type":"notify", "extension":"kode", "title":format!("免打扰期间伙伴有 {} 条消息", held.len()),
-            "body":format!("{}{more}", lines.join("\n")), "severity":severity, "panel":null, "bot":null, "session_id":null,
-        }));
+        for target in &roster.bots {
+            let reports: Vec<_> = held.iter().filter(|note| note["bot"] == target.id).collect();
+            let Some(latest) = reports.last() else { continue };
+            let severity = if reports.iter().any(|note| note["severity"] != "success") { "warning" } else { "info" };
+            hub.ext.ui.send(with_bot_identity(hub, target, json!({
+                "type":"notify", "extension":"kode", "title":target.name,
+                "body":format!("免打扰期间有 {} 条完成报告", reports.len()), "severity":severity, "panel":null,
+                "desktop_only":true, "session_id":latest["session_id"],
+            })));
+        }
     }
     Ok(())
 }

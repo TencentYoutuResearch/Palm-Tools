@@ -1,10 +1,14 @@
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { extname, isAbsolute } from 'node:path'
+
 const limit = 32
 
 // Match the GUI's backend icon assets, never interpolate a profile or avatar
 // supplied by a partner directly into a local URL.
-function agentAsset(type) {
+export function agentAsset(type) {
   if (typeof type !== 'string') return
-  const key = type.toLowerCase().replace(/^builtin-/, '').replace(/-cli$/, '')
+  const key = type.toLowerCase().replace(/^dsh:/, '').replace(/^(?:builtin|kode)-/, '').replace(/-cli$/, '')
   switch (key) {
     case 'claude': case 'claude-code': case 'tclaude': case 'claudecode': return 'claudecode'
     case 'codebuddy': case 'tcodebuddy': return 'codebuddy'
@@ -17,6 +21,25 @@ function agentAsset(type) {
   }
 }
 
+// Only trusted partner configuration can select a file. Read a bounded
+// regular file once; the isolated renderer gets bytes, never a file URL.
+export async function localAvatar(path) {
+  if (typeof path !== 'string' || !isAbsolute(path) || /^(?:\/\/|\\\\)/.test(path) || path.includes('\0')) return null
+  const mime = { '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.svg': 'svg+xml' }[extname(path).toLowerCase()]
+  if (!mime) return null
+  const maxBytes = mime === 'svg+xml' ? 512 * 1024 : 1024 * 1024
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+    try {
+      const info = await file.stat()
+      if (!info.isFile() || !info.size || info.size > maxBytes) return null
+      const buffer = Buffer.alloc(info.size)
+      const { bytesRead } = await file.read(buffer)
+      return bytesRead === info.size ? `data:image/${mime};base64,${buffer.toString('base64')}` : null
+    } finally { await file.close() }
+  } catch { return null }
+}
+
 export async function keyedAvatar(message, resolveGallery, rasterize) {
   const avatar = typeof message.avatar === 'string' ? message.avatar.trim() : ''
   const preset = avatar.match(/^(?:agent|icon|preset):(.+)$/)?.[1]
@@ -25,7 +48,7 @@ export async function keyedAvatar(message, resolveGallery, rasterize) {
   if (avatar.startsWith('gallery/')) {
     try { source = await resolveGallery(avatar) }
     catch (error) { console.warn('Could not resolve partner avatar:', error.message) }
-  }
+  } else if (isAbsolute(avatar)) source = await localAvatar(avatar)
   if (typeof source !== 'string' || source.length >= 2_000_000 || !source.startsWith('data:image/')) source = null
   const fallback = asset ? `/backend-icons/${asset}.png` : 'data:image/svg+xml,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" rx="28" fill="#315b9e"/><path d="m32 44 22 20-22 20m34 0h30" fill="none" stroke="white" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -69,6 +92,16 @@ export function showBotNotice(content, attachments, click, fallback) {
   fallback()
 }
 
+// A stalled RPC or renderer must not suppress an alert.
+export async function prepareNotice(prepare) {
+  let timer
+  try {
+    const timeout = new Promise(resolve => { timer = setTimeout(resolve, 3000) })
+    return await Promise.race([prepare(), timeout])
+  } catch (error) { console.warn('Could not prepare notification icon:', error.message) }
+  finally { clearTimeout(timer) }
+}
+
 // Native notifications may be clicked before the renderer has mounted.
 export function createBotNotifications(createNotification, wake, prepare) {
   const shown = new Map()
@@ -100,14 +133,7 @@ export function createBotNotifications(createNotification, wake, prepare) {
       const content = { title: title.slice(0, 180), body: body.slice(0, 160) }
       let artwork
       if (prepare) {
-        // A stalled RPC or renderer must not suppress a business alert.
-        let timer
-        try {
-          const timeout = new Promise(resolve => { timer = setTimeout(resolve, 3000) })
-          artwork = await Promise.race([prepare(message), timeout])
-        }
-        catch (error) { console.warn('Could not prepare partner icon:', error.message) }
-        finally { clearTimeout(timer) }
+        artwork = await prepareNotice(() => prepare(message))
         if (!current()) return
         if (artwork?.icon) content.icon = artwork.icon
       }
