@@ -321,7 +321,7 @@ fn startup_size_is_bounded_even_for_cjk_text_and_large_limits() {
         rows.iter()
             .map(|r| r.snippet.len() + r.scope.len() + 64)
             .sum::<usize>()
-            <= 1400
+            <= kode_memory::store::STARTUP_CONTEXT_BUDGET_BYTES
     );
 }
 

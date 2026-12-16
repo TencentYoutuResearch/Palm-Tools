@@ -45,8 +45,18 @@ pub async fn run() -> Result<()> {
         && std::env::var("KODE_BACKEND_KEY")
             .ok()
             .is_some_and(|backend| crate::runtime_context::uses_shared_services(&backend));
+    // DSH/ACP launches the `kode` aggregate MCP with all seven memory_*
+    // tools. Suppressing the legacy sidecar here is defense in depth: their
+    // isolated config already omits the `memory` server entirely.
+    let aggregated = std::env::var("KODE_AGGREGATED_MEMORY_MCP").as_deref() == Ok("1");
+    if aggregated && !crate::runtime_context::is_active(None) {
+        // No handshake loop: a stray legacy registration must not become an
+        // idle sidecar process when the aggregate proxy is present.
+        return Ok(());
+    }
     let kode_active = crate::runtime_context::is_active(None)
         && !migrated
+        && !aggregated
         && std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("0");
     let state = if kode_active {
         let root = match std::env::var("KODE_MEMORY_ROOT") {

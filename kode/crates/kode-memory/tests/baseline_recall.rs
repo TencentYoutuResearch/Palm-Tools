@@ -139,3 +139,44 @@ fn baseline_recall_meets_threshold() {
 fn recall_with_background_facts() {
     measure(1000);
 }
+
+/// Real-world long / mixed-language questions replayed against the same
+/// baseline corpus. Guards the keyword extraction, synonym expansion and
+/// coverage bounding added for the 30-day zero-hit regression.
+#[test]
+fn real_world_long_and_mixed_language_queries_keep_top5_recall() {
+    let seeds: Vec<Seed> = load_jsonl(include_str!("baseline/seeds.jsonl"));
+    let questions: Vec<Query> = load_jsonl(include_str!("baseline/real_world_queries.jsonl"));
+    assert!(questions.len() >= 20);
+    let tmp = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(tmp.path()).unwrap();
+    let mut ids = HashMap::new();
+    for seed in &seeds {
+        let id = store
+            .write_for_test(
+                "baseline-seed", None,
+                Scope::parse(&seed.scope).unwrap(), &seed.body, seed.tags.clone(), None,
+            )
+            .unwrap();
+        ids.insert(seed.id.as_str(), id);
+    }
+    let scopes = ["project:kode".to_string(), "shared".to_string()];
+    let mut top1 = 0;
+    let mut top5 = 0;
+    let mut zero = 0;
+    for q in &questions {
+        let hits = store.agent_search(&scopes, &q.query, None, 5).unwrap();
+        let expected = ids.get(q.expected_id.as_deref().unwrap()).expect("unknown seed");
+        let position = hits.iter().position(|hit| &hit.id == expected);
+        top1 += usize::from(position == Some(0));
+        top5 += usize::from(position.is_some());
+        zero += usize::from(hits.is_empty());
+        if position.is_none() {
+            println!("  real-world miss: {:?} → {}", q.query, q.expected_id.as_deref().unwrap());
+        }
+    }
+    let total = questions.len();
+    println!("real-world replay: {total} questions | Top-1 {top1}, Top-5 {top5}, zero-hit {zero}");
+    assert!(zero * 100 <= total * 10, "zero-hit rate too high");
+    assert!(top5 * 100 >= total * 80, "Top-5 recall regressed");
+}

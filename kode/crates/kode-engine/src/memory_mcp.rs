@@ -341,9 +341,9 @@ fn merge_codex_memory_approval_policy(path: &Path) -> Result<(), String> {
         .or_insert_with(|| value(Array::new()))
         .as_array_mut()
         .ok_or("mcp_servers.memory.env_vars must be a TOML array")?;
-    for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED", "KODE_GUI_PROCESS_ID"] {
-        if !env_vars.iter().any(|item| item.as_str() == Some(name)) {
-            env_vars.push(name);
+    for name in kode_memory::hook_setup::ISOLATED_MCP_ENV {
+        if !env_vars.iter().any(|item| item.as_str() == Some(*name)) {
+            env_vars.push(*name);
         }
     }
     let tools = memory
@@ -593,6 +593,11 @@ pub fn memory_prompt_set_enabled(enabled: bool, state: State<AppState>) -> Resul
 /// 因此不能把注入留在延迟 800ms 的 startup probe 里，否则首次启动时存在竞态：
 /// tab 已经 spawn、随后 hook 才写盘，这个 session 就永远不会执行自动沉淀。
 pub fn install_managed_hooks(app_state: &AppState) {
+    // Upgrade residue and dead binaries must not survive an app update. Valid
+    // existing commands are left byte-identical so Codex trusted_hash is stable.
+    for item in kode_memory::hook_setup::heal_hook_commands() {
+        tracing::info!(backend = %item.backend, path = %item.path, "refreshed stale kode-memory hook command");
+    }
     // Stop 的 prompt 守门员不依赖 HookRelay，必须始终注入；否则 relay socket
     // 偶发创建失败时，Memory MCP 虽可调用，但自动沉淀会完全失效。
     // 其它 command hooks 需要 socket 才有实际作用，仅在 relay 可用时注入。
@@ -633,13 +638,6 @@ pub fn install_managed_hooks(app_state: &AppState) {
             tracing::warn!("codex hook inject failed for {label}: {e}");
         }
     }
-    if let Some(path) = kode_memory::hook_setup::tcodex_hooks_path() {
-        let cmd = kode_memory::hook_setup::build_codex_hook_command_for(&path);
-        if let Err(e) = kode_memory::hook_setup::inject_codex_hooks(&path, &cmd) {
-            tracing::warn!("tcodex hook inject failed: {e}");
-        }
-    }
-
     if let Some(path) = kode_memory::hook_setup::cursor_hooks_path() {
         if let Err(e) = kode_memory::hook_setup::inject_cursor_hooks(&path) {
             tracing::warn!("cursor hook inject failed: {e}");
@@ -771,8 +769,21 @@ fn migrate_existing_runtime_config(spec: &McpSetupSpec) -> Result<(), String> {
             let Some(path) = codex_config_path() else {
                 return Ok(());
             };
-            let expected_binary = resolve_binary();
-            if toml_has_memory_server(&path, expected_binary.as_deref()) {
+            let expected = resolve_binary();
+            let command = toml_memory_server_command(&path);
+            let stale = command.as_deref().is_some_and(|command| {
+                kode_memory::hook_setup::is_outdated_mcp_binary(
+                    Path::new(command),
+                    expected.as_deref().unwrap_or(Path::new("")),
+                )
+            }) || command.as_deref().is_some_and(|command| {
+                kode_memory::hook_setup::is_stale_binary_path(Path::new(command), expected.as_deref())
+            });
+            if stale {
+                // Re-run the official setup CLI so the command and env_vars
+                // follow the current bundle; valid current paths are untouched.
+                run_setup_for_backend(spec)?;
+            } else if toml_has_memory_server(&path, expected.as_deref()) {
                 merge_codex_memory_approval_policy(&path)?;
             }
             Ok(())
@@ -782,13 +793,51 @@ fn migrate_existing_runtime_config(spec: &McpSetupSpec) -> Result<(), String> {
             let Some(bin) = resolve_binary() else {
                 return Ok(());
             };
-            if json_has_memory_server(&path, Some(&bin)) && !json_has_isolated_runtime_env(&path) {
+            let managed = json_has_memory_server(&path, None)
+                && !json_memory_server_is_stale_kode_binary(&path, Some(&bin));
+            if !managed {
+                return Ok(());
+            }
+            let stale = json_memory_server_command(&path)
+                .is_some_and(|command| kode_memory::hook_setup::is_outdated_mcp_binary(Path::new(&command), &bin));
+            if stale || !json_has_isolated_runtime_env(&path) {
                 merge_into_json_config(config_path, &bin, &resolve_memory_root())?;
             }
             Ok(())
         }
-        _ => Ok(()),
+        McpSetupSpec::Codebuddy { .. } | McpSetupSpec::Claude { .. } => {
+            let Some(bin) = resolve_binary() else { return Ok(()) };
+            // A stale managed entry must be repaired even when the user has
+            // dismissed future auto-setup prompts. Foreign servers are kept.
+            if config_check_paths(spec)
+                .iter()
+                .any(|path| json_memory_server_is_stale_kode_binary(path, Some(&bin)))
+            {
+                run_setup_for_backend(spec)?;
+            }
+            Ok(())
+        }
     }
+}
+
+fn toml_memory_server_command(p: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(p).ok()?;
+    let doc = text.parse::<DocumentMut>().ok()?;
+    doc.get("mcp_servers")
+        .and_then(|item| item.as_table())
+        .and_then(|table| table.get(MCP_SERVER_NAME))
+        .and_then(|item| item.as_table())
+        .and_then(|table| table.get("command"))
+        .and_then(|item| item.as_str())
+        .map(str::to_owned)
+}
+
+fn json_memory_server_command(p: &Path) -> Option<String> {
+    let bytes = std::fs::read(p).ok()?;
+    let doc = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    doc.pointer(&format!("/mcpServers/{MCP_SERVER_NAME}/command"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
 }
 
 // ============== 内部实现 ==============
@@ -1033,7 +1082,7 @@ fn json_has_isolated_runtime_env(p: &Path) -> bool {
         && env.get("KODE_SESSION_ID").and_then(|value| value.as_str()) == Some(JSON_MCP_SESSION_ENV)
         && env.get("KODE_BACKEND_KEY").and_then(|value| value.as_str())
             == Some(JSON_MCP_BACKEND_ENV)
-        && ["KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED", "KODE_GUI_PROCESS_ID"].iter().all(|name| {
+        && kode_memory::hook_setup::ISOLATED_MCP_ENV[3..].iter().all(|name| {
             env.get(name).and_then(|v| v.as_str()) == Some(format!("${{env:{name}}}").as_str())
         })
 }
@@ -1101,9 +1150,9 @@ fn toml_has_memory_approval_policy(p: &Path) -> bool {
         .get("env_vars")
         .and_then(|item| item.as_array())
         .is_some_and(|values| {
-            ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED", "KODE_GUI_PROCESS_ID"]
+            kode_memory::hook_setup::ISOLATED_MCP_ENV
                 .iter()
-                .all(|name| values.iter().any(|value| value.as_str() == Some(name)))
+                .all(|name| values.iter().any(|value| value.as_str() == Some(*name)))
         });
     let tool_mode = |name: &str| {
         memory
@@ -1185,6 +1234,35 @@ struct _ReservedFutureSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// config.rs 的 backend 名单必须与 prompt.rs / hook_setup.rs 的 memory
+    /// 支持名单一致；tcodex/tclaude 走 shared services (mcp_setup=None)。
+    #[test]
+    fn configured_backends_cover_memory_prompt_and_shared_services() {
+        let config = kode_core::config::Config::default();
+        for key in [
+            "codebuddy", "claude", "claude-internal", "codex", "tcodex",
+            "tclaude", "cursor", "antigravity",
+        ] {
+            assert!(config.backends.contains_key(key), "missing backend {key}");
+            let prompt = kode_memory::prompt::build(Path::new("/tmp/demo"), key);
+            assert!(!prompt.is_empty(), "memory prompt missing for {key}");
+            assert!(prompt.contains("project:demo"));
+        }
+        assert!(config.backends["tcodex"].mcp_setup.is_none());
+        assert!(config.backends["tclaude"].mcp_setup.is_none());
+        assert!(config.backends["antigravity"].mcp_setup.is_some());
+        for label in kode_memory::hook_setup::codex_hook_targets().iter().map(|(label, _)| *label) {
+            assert!(matches!(label, "codex" | "tcodex"));
+        }
+    }
+
+    #[test]
+    fn isolated_env_constant_is_shared_by_gui_and_headless() {
+        assert_eq!(kode_memory::hook_setup::ISOLATED_MCP_ENV.len(), 7);
+        assert!(kode_memory::hook_setup::ISOLATED_MCP_ENV.contains(&"KODE_GUI_PROCESS_ID"));
+        assert!(kode_memory::hook_setup::ISOLATED_MCP_ENV.contains(&"KODE_MEMORY_ENABLED"));
+    }
 
     /// 构造 CheckResult 的 helper,默认两家都已装且都已配置(should_prompt = false)。
     /// 测试只覆盖关心的字段,避免每个 case 都重复写全字段。

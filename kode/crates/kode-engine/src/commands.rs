@@ -805,12 +805,12 @@ pub async fn spawn_session(
                 .is_some_and(|id| !id.trim().is_empty()) =>
         {
             let memory =
-                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path)).await;
+                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path), system_prompt.as_deref()).await;
             (Some(path), memory)
         }
         Some(path) => {
             let memory =
-                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path));
+                build_memory_context_if_local(&endpoint_id, &memory_handle, Some(&path), system_prompt.as_deref());
             let path_string = path.to_string_lossy().into_owned();
             let (workspace, memory) = tokio::join!(
                 crate::workbench_state::ensure_workspace(bucket, &path_string),
@@ -975,10 +975,27 @@ fn _phase_11_marker(_b: &BackendConfig) {}
 
 /// Local startup uses the same reviewed, scoped and size-bounded context as
 /// MCP. Include IDs so an Agent can verify a rule or give targeted feedback.
-async fn build_memory_context(handle: &Arc<MemoryHandle>, cwd: Option<&Path>) -> Option<String> {
-    let project = kode_memory::runtime_context::project_scope(&handle.root, cwd?).ok().flatten();
+async fn build_memory_context(
+    handle: &Arc<MemoryHandle>,
+    cwd: Option<&Path>,
+    hint: Option<&str>,
+) -> Option<String> {
+    let cwd = cwd?;
+    let project = kode_memory::runtime_context::project_scope(&handle.root, cwd).ok().flatten();
     let scopes = project.into_iter().chain(std::iter::once("shared".to_owned())).collect::<Vec<_>>();
-    let hits = handle.store.lock().await.memory_context(&scopes, None, None, 6).ok()?;
+    // Active git-changed files and a bounded launch hint make the startup
+    // snapshot task/path aware, matching the DSH runtime's memory_context call.
+    let active = kode_memory::store::active_paths(cwd);
+    let current_path = active.first().map(String::as_str);
+    let query = hint
+        .map(|text| text.chars().take(256).collect::<String>())
+        .filter(|text| !text.trim().is_empty());
+    let hits = handle
+        .store
+        .lock()
+        .await
+        .memory_context(&scopes, query.as_deref(), current_path, 6)
+        .ok()?;
     if hits.is_empty() {
         return None;
     }
@@ -992,11 +1009,12 @@ async fn build_memory_context_if_local(
     endpoint_id: &EndpointId,
     handle: &Arc<MemoryHandle>,
     cwd: Option<&Path>,
+    hint: Option<&str>,
 ) -> Option<String> {
     if matches!(endpoint_id, EndpointId::Local)
         && crate::persistence::load().kode_memory_prompt_enabled.unwrap_or(true)
     {
-        build_memory_context(handle, cwd).await
+        build_memory_context(handle, cwd, hint).await
     } else {
         None
     }

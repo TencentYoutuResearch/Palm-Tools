@@ -590,6 +590,7 @@ where
     spawn_status_ticker(Arc::clone(&ctx));
     spawn_turn_hold_from_bus(Arc::clone(&ctx));
     spawn_memory_pending_watcher(Arc::clone(&ctx));
+    spawn_memory_recall_aggregator(Arc::clone(&ctx));
 
     // spawn HookRelay 主循环(需要 ctx.bus)。
     if let Some(relay) = hook_relay {
@@ -808,6 +809,7 @@ fn build_runtime_ctx_with_hooks(config: Config, token: String, relay: Option<Hoo
     spawn_status_ticker(Arc::clone(&ctx));
     spawn_turn_hold_from_bus(Arc::clone(&ctx));
     spawn_memory_pending_watcher(Arc::clone(&ctx));
+    spawn_memory_recall_aggregator(Arc::clone(&ctx));
     if let Some(relay) = relay {
         tokio::spawn(relay.run(ctx.bus.clone(), ctx.core_tx.clone()));
     }
@@ -1172,6 +1174,24 @@ fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
                     json!({ "count": count }),
                 ));
             }
+        }
+    });
+}
+
+/// Mirror the desktop GUI's 30-day recall aggregation and `recall_seen`
+/// cleanup in the headless bridge. `aggregate_recall_30d` resets the counters,
+/// prunes the dedupe table and replays metrics, so it is idempotent.
+fn spawn_memory_recall_aggregator(ctx: Arc<Ctx>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            if let Some(mem) = ctx.active_memory_if_open() {
+                let mut store = mem.store.lock().await;
+                if let Err(error) = store.aggregate_recall_30d() {
+                    tracing::warn!(error = %error, "memory.aggregate_recall_30d failed");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
 }

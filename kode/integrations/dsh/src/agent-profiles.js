@@ -186,7 +186,7 @@ export class AgentProfiles {
       const profile = selectedProfile?.id === profileId ? selectedProfile : state.profiles.find(p => p.id === profileId)
       if (!profile) throw new Error('unknown Agent profile')
       const isolated = Boolean(state.sessionIsolation?.[profile.id] ?? this.sessionIsolation[profile.id])
-      const boundProfile = applySessionIsolation(profile, isolated)
+      const boundProfile = applySessionIsolation(profile, isolated, { aggregateMemoryMcp: true })
       const binding = { profile: boundProfile, revision: profileRevision(boundProfile), seenInputs: [] }
       Object.defineProperty(state.bindings, sessionId, { value: binding, enumerable: true, configurable: true, writable: true })
       return binding
@@ -199,7 +199,7 @@ export class AgentProfiles {
       const profile = selectedProfile?.id === profileId ? selectedProfile : state.profiles.find(row => row.id === profileId)
       if (!profile) throw new Error('unknown Agent profile')
       const isolated = Boolean(state.sessionIsolation?.[profile.id] ?? this.sessionIsolation[profile.id])
-      const boundProfile = applySessionIsolation(profile, isolated)
+      const boundProfile = applySessionIsolation(profile, isolated, { aggregateMemoryMcp: true })
       const supersededThreads = [...new Set([...(previous?.supersededThreads ?? []), previous?.threadId].filter(Boolean))]
       const binding = { profile: boundProfile, revision: profileRevision(boundProfile), seenInputs: previous?.seenInputs ?? [], agentSwitchBootstrap: true, supersededThreads }
       Object.defineProperty(state.bindings, sessionId, { value: binding, enumerable: true, configurable: true, writable: true })

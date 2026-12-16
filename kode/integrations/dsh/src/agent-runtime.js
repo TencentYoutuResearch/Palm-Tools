@@ -29,6 +29,7 @@ import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
 import { memoryPromptInput } from './memory-prompt.js'
+import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -448,7 +449,7 @@ export class AgentRuntimeAdapter {
     const callIdentity = (turnId, itemId) => `kode:${epoch}:${callIdPart(turnId)}:${callIdPart(itemId)}`
     const autoCompact = binding.profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact') : undefined
     const resolved = await this.resolveProfile(binding.profile, agent)
-    try { refreshIsolatedAgentHomeIfActive(resolved) }
+    try { refreshIsolatedAgentHomeIfActive(resolved, { aggregateMemoryMcp: true }) }
     catch (error) { this.ctx.logger?.warn('Isolated Agent home refresh failed: %s', error.message) }
     const knownChildren = new Set((agent.session.snapshotEvents?.() ?? []).filter(event => event.type === 'plugin:kode/subagent-update').map(event => event.data.id))
     let childFlush
@@ -630,11 +631,11 @@ export class AgentRuntimeAdapter {
     try { return await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
     catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
   }
-  async readMemoryContext(agent, signal, query) {
+  async readMemoryContext(agent, signal, query, currentPath) {
     try {
       const result = await executeNativeTool(agent.ctx.tools, {
         callId: randomUUID(), name: 'memory_context',
-        arguments: { limit: 6, ...(query ? { query } : {}) }, agent,
+        arguments: { limit: 6, ...(query ? { query } : {}), ...(currentPath ? { current_path: currentPath } : {}) }, agent,
         signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
       })
       const text = result.content?.find(part => part.type === 'text')?.text
@@ -750,15 +751,35 @@ export class AgentRuntimeAdapter {
         }
       }
       const hasContext = tools.some(tool => tool.name === 'memory_context')
-      const task = useMemoryPrompt && messages.findLast(m => ['user', 'human'].includes(m.source?.kind))
-      const keywords = task?.content?.find?.(part => part.type === 'text')?.text?.trim().slice(0, 160)
+      // Both plain user input and peer assignment (relay envelope) messages
+      // count as the first task. Extract keywords instead of copying 160 chars
+      // of wrapper text, and pass the active workspace-relative path.
+      const task = (useMemoryPrompt || hasMemoryTool) && messages.findLast(m =>
+        ['user', 'human', 'agent-message'].includes(m.source?.kind))
+      const taskText = task?.content?.filter?.(part => part.type === 'text').map(part => part.text).join('\n')
+      const keywords = extractTaskKeywords(taskText)
+      const currentPath = inferCurrentPath(messages, root.header.cwd ?? process.cwd())
       const bootstrap = useMemoryPrompt && hasContext
-        ? await this.readMemoryContext(agent, signal, keywords) : undefined
+        ? await this.readMemoryContext(agent, signal, keywords, currentPath) : undefined
       const memoryPrompt = useMemoryPrompt && memoryPromptInput({
         cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope, hits: bootstrap?.hits,
         hasContext, backend: profile.type || 'dsh', codex,
       })
       if (memoryPrompt) input.push(memoryPrompt)
+      // Silent per-turn recall: high-confidence rules only, deduplicated for
+      // this DSH session, never more than three compact lines.
+      const autoRecallEnabled = !command && !options.nativeContinuation && hasMemoryTool
+        && settings?.memory_enabled !== false && Boolean(binding.threadId) && Boolean(keywords)
+      if (autoRecallEnabled) {
+        this.autoRecallSeen ??= new Map()
+        if (!this.autoRecallSeen.has(agent.id)) this.autoRecallSeen.set(agent.id, new Set())
+        const seen = this.autoRecallSeen.get(agent.id)
+        const recall = await maybeAutoRecall({
+          execute: executeNativeTool, agent, signal,
+          seen, query: keywords, currentPath,
+        })
+        if (recall) input.push(recall)
+      }
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex })
       // Send through the native protocol only; the DSH transcript retains the original user message.
       if (trigger) input.push(trigger)

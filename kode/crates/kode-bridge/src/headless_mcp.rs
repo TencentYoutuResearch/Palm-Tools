@@ -7,9 +7,16 @@ pub fn register() {
     };
     let Some(home) = dirs::home_dir() else { return };
     let root = resolve_memory_root();
-    for relative in [".claude.json", ".codebuddy/mcp.json", ".cursor/mcp.json"] {
+    for relative in [
+        ".claude.json",
+        ".codebuddy/mcp.json",
+        ".cursor/mcp.json",
+        ".gemini/config/mcp_config.json",
+    ] {
         let path = home.join(relative);
-        if let Err(error) = register_json(&path, &binary, &root, relative == ".cursor/mcp.json") {
+        let isolated = relative == ".cursor/mcp.json"
+            || relative == ".gemini/config/mcp_config.json";
+        if let Err(error) = register_json(&path, &binary, &root, isolated) {
             tracing::warn!(path = %path.display(), %error, "memory MCP registration failed");
         }
     }
@@ -82,12 +89,9 @@ fn register_json(
     }
     let mut env = json!({"KODE_MEMORY_ROOT":root});
     if cursor {
-        env["KODE_HOST"] = json!("${env:KODE_HOST}");
-        env["KODE_SESSION_ID"] = json!("${env:KODE_SESSION_ID}");
-        env["KODE_BACKEND_KEY"] = json!("${env:KODE_BACKEND_KEY}");
-        env["KODE_MEMORY_CWD"] = json!("${env:KODE_MEMORY_CWD}");
-        env["KODE_MEMORY_SESSION"] = json!("${env:KODE_MEMORY_SESSION}");
-        env["KODE_MEMORY_ENABLED"] = json!("${env:KODE_MEMORY_ENABLED}");
+        for name in kode_memory::hook_setup::ISOLATED_MCP_ENV {
+            env[*name] = json!(format!("${{env:{name}}}"));
+        }
     }
     servers.insert(
         "memory".into(),
@@ -133,9 +137,9 @@ fn register_codex(
         .or_insert(value(Array::new()))
         .as_array_mut()
         .ok_or_else(|| anyhow::anyhow!("env_vars must be a TOML array"))?;
-    for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED"] {
-        if !env_vars.iter().any(|item| item.as_str() == Some(name)) {
-            env_vars.push(name);
+    for name in kode_memory::hook_setup::ISOLATED_MCP_ENV {
+        if !env_vars.iter().any(|item| item.as_str() == Some(*name)) {
+            env_vars.push(*name);
         }
     }
     memory

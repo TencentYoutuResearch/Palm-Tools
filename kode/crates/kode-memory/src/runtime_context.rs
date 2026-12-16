@@ -5,8 +5,19 @@
 //! Kode. Kode's session launcher supplies both values below to the owned process.
 
 #[path = "project_identity.rs"]
-mod project_identity;
+pub mod project_identity;
 pub use project_identity::project_scope;
+
+/// Shared memory root for short-lived hook processes (no GUI handle available).
+pub fn project_scope_root() -> std::path::PathBuf {
+    std::env::var_os("KODE_MEMORY_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_default()
+                .join(".kode-memory")
+        })
+}
 
 /// True when the current process belongs to a Kode-managed CLI session.
 pub fn is_active(expected_backend: Option<&str>) -> bool {

@@ -1,0 +1,22 @@
+// 真实场景回归：长自然语言问句、中英混用、模板噪声、别名/同义词。
+// 每行 { query, expected_id }，expected_id 必须出现在 seeds.jsonl。
+{"query":"我们线上有个问题，用户反馈切换窗口以后终端偶尔会黑屏，请帮我看一下是不是外层 TUI 误用了 alt-screen 导致的，以及应该怎么排查？","expected_id":"no-alt-screen-outer"}
+{"query":"Could you explain why the vt100 resize API has to go through screen_mut().set_size instead of a parser method, and what happens if we use the wrong one?","expected_id":"vt100-resize-api"}
+{"query":"请问 PtyHost 的 kill 流程和 clone_killer 独立句柄是什么关系，reaper 和 killer 同时持有 Mutex<Child> 为什么会 deadlock","expected_id":"pty-clone-killer"}
+{"query":"关于 backend 默认参数：codebuddy 的第一个 positional 会不会被当成 prompt 发给 LLM，能不能在默认 args 里追加位置参数","expected_id":"codebuddy-no-positional"}
+{"query":"中英文关键词检索一直零命中，我记得和 SQLite FTS5 的 tokenizer 选型有关，trigram 与 unicode61 的区别是什么","expected_id":"trigram-tokenizer"}
+{"query":"记忆系统里 agent 提议之后是不是直接可检索？memory_propose 的 pending 审核队列与 supersedes 替换流程请说明","expected_id":"memory-review"}
+{"query":"跨设备同步时哪些文件需要进 Git 仓库，SQLite 索引、能量预算与 metrics.jsonl 是否也要同步？vault 作为仓库根的规则是什么","expected_id":"memory-sync"}
+{"query":"GUI 高频 PTY 字节为什么必须用 IPC Channel / 8ms coalescing，而不能逐包 emit 产生 JSON 与 base64 开销","expected_id":"gui-channel-not-emit"}
+{"query":"When resizing the GUI window we see term.fit() firing on every pixel; why does resize need a 50ms debounce and a SIGWINC guard?","expected_id":"gui-resize-debounce"}
+{"query":"后台 tab 切回前台时 PTY 字节的积压顺序如何保证，256 KiB 批量写入 xterm 的阈值是为了避免什么","expected_id":"backend-tab-keep-feed"}
+{"query":"xterm.js 接收二进制字节时为什么要 term.write(Uint8Array) 保留跨包 UTF-8 多字节序列","expected_id":"gui-xterm-writeutf8"}
+{"query":"PTY 测试为什么要 --test-threads=1 单线程跑，文件描述符并发抢占会造成哪些随机失败","expected_id":"cargo-test-singlethread"}
+{"query":"关于协议栈：遇到 broadcast RecvError::Lagged 时订阅端如何用 StreamTracker 补 stream.missed 与快照","expected_id":"protocol-lag"}
+{"query":"connection.hello 是否可以用业务层手拼 JSON，ProtocolHello builder 与 merge_hello_into_value 的职责是什么","expected_id":"protocol-hello"}
+{"query":"远程 bridge 的鉴权为什么用 Authorization Bearer，桌面永久 token 保存在哪里，手机端如何拿到","expected_id":"protocol-bearer-auth"}
+{"query":"历史补拉为什么优先 after_seq 游标并用 latest_seq / cursor_seq 跟踪，老 host 的 from 毫秒时间戳降级标记是什么","expected_id":"bridge-history-cutoff"}
+{"query":"SpecOps Run 为什么要在缓存目录的独立 git worktree 里绑定 immutable base commit 执行","expected_id":"specops-worktree"}
+{"query":"手机扫码绑定之前中心服务是否接收会话上传，桌面云同步为什么只建立出站 WSS","expected_id":"mobile-pair"}
+{"query":"用户手动改过会话名后，jsonl 里延迟到达的 AI 标题还能覆盖吗，title_pinned 标记的作用是啥","expected_id":"title-pinned"}
+{"query":"恢复旧会话时 --resume <sid> 与新建会话的 --session-id 注入分别用于 CodeBuddy 和 Claude 的什么场景","expected_id":"resume-session-id"}

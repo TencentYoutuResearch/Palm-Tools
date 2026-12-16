@@ -11,6 +11,9 @@
 //!   deprecate <id> --reason     标 deprecated
 //!   budget [author]             看能量
 //!   dashboard                   总览
+//!   migrate-scopes [--dry-run]   预览/幂等合并历史子目录、worktree 分裂 Scope
+//!   backfill-metadata [--dry-run] 预览/幂等回填 applies_to 与 subsystem
+//!   heal-runtime [--dry-run]     预览/自愈 MCP 与 Hook 配置漂移
 //!
 //! 路径默认 ~/.kode-memory,可用 --root 或 env KODE_MEMORY_ROOT 覆盖。
 
@@ -179,6 +182,36 @@ enum Cmd {
         /// sessionStart / afterAgentResponse / stop
         event: Option<String>,
     },
+    /// Preview or apply an idempotent merge of historical split project scopes.
+    /// Derives aliases from the private path registry; never hardcodes a checkout.
+    MigrateScopes {
+        /// Read-only preview of facts, aliases, conflicts and registry repairs.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        /// Also backfill applies_to/subsystem while migrating.
+        #[arg(long, default_value_t = false)]
+        with_metadata: bool,
+        /// Machine-readable plan/report.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+        /// Explicit FROM=TO scope remap (repeatable), for operator-confirmed orphans.
+        #[arg(long = "alias", value_name = "FROM=TO")]
+        aliases: Vec<String>,
+    },
+    /// Read-only drift checklist (or safe in-place repair) of managed MCP/Hook config.
+    HealRuntime {
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Preview or apply an idempotent backfill of applies_to / subsystem.
+    BackfillMetadata {
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -290,7 +323,87 @@ fn main() -> Result<()> {
         }
         Cmd::CodebuddyHook => kode_memory::codebuddy_hook::run(),
         Cmd::CursorHook { event } => kode_memory::cursor_hook::run(event.as_deref()),
+        Cmd::MigrateScopes {
+            dry_run,
+            with_metadata,
+            json,
+            aliases,
+        } => {
+            let mut explicit = Vec::new();
+            for alias in &aliases {
+                let (from, to) = alias.split_once('=').context("--alias expects FROM=TO")?;
+                explicit.push((from.trim().to_owned(), to.trim().to_owned()));
+            }
+            let report =
+                kode_memory::store::migrate_scopes(&root, dry_run, with_metadata, &explicit)?;
+            print_migration_report(&report, json)
+        }
+        Cmd::HealRuntime { dry_run, json } => cmd_heal_runtime(dry_run, json),
+        Cmd::BackfillMetadata { dry_run, json } => {
+            let report = kode_memory::store::backfill_metadata(&root, dry_run)?;
+            print_migration_report(&report, json)
+        }
     }
+}
+
+fn cmd_heal_runtime(dry_run: bool, json: bool) -> Result<()> {
+    use kode_memory::hook_setup::{heal_hook_commands, runtime_config_report, RuntimeHealItem};
+    let report: Vec<RuntimeHealItem> = if dry_run {
+        runtime_config_report()
+    } else {
+        let mut items = heal_hook_commands();
+        // MCP config repair belongs to the GUI/headless setup paths; the CLI
+        // reports what remains so an operator can see the exact backlog.
+        items.extend(runtime_config_report());
+        items
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "{}运行态配置自愈检查:{} 项待修复 ({})",
+            if dry_run { "dry-run " } else { "" },
+            report.len(),
+            if dry_run { "只读预览" } else { "已尝试安全修复,余项由宿主启动流程处理" }
+        );
+        for item in &report {
+            println!("  [{}] {} :: {} -> {}", item.backend, item.path, item.issue, item.action);
+        }
+    }
+    Ok(())
+}
+
+fn print_migration_report(
+    report: &kode_memory::store::MigrationReport,
+    json: bool,
+) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(report)?);
+        return Ok(());
+    }
+    let mode = if report.dry_run { "dry-run 预览" } else { "已应用" };
+    println!("{}: facts 迁移 {} / 重复退役 {} / 注册表清理 {} / 元数据回填 {}",
+        mode, report.facts_moved, report.facts_deprecated,
+        report.registry_removals.len(), report.metadata.len());
+    for alias in &report.aliases {
+        println!("  scope {} -> {} ({} facts, {})", alias.from_scope, alias.to_scope, alias.facts, alias.reason);
+    }
+    for conflict in &report.conflicts {
+        println!("  conflict {}", conflict);
+    }
+    for scope in &report.ambiguous_scopes {
+        println!("  needs --alias {scope}=<target-scope> (cannot prove repository)");
+    }
+    for removal in &report.registry_removals {
+        println!("  registry {}", removal);
+    }
+    for item in report.metadata.iter().take(20) {
+        println!("  metadata {} applies_to={:?} subsystem={:?}", item.id, item.applies_to, item.subsystem);
+    }
+    if report.metadata.len() > 20 {
+        println!("  ... {} more metadata entries", report.metadata.len() - 20);
+    }
+    Ok(())
 }
 
 fn resolve_root(arg: Option<PathBuf>) -> Result<PathBuf> {

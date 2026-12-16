@@ -29,7 +29,7 @@ use crate::metrics::{EventKind, MetricsEvent, MetricsLog};
 mod context;
 #[path = "proposals.rs"]
 mod proposals;
-pub use context::FactHealth;
+pub use context::{FactHealth, STARTUP_CONTEXT_BUDGET_BYTES};
 pub use proposals::ProposalDetails;
 
 /// 可复用的检索 / 列表结果。
@@ -256,6 +256,17 @@ impl MemoryStore {
     /// `archive/`→`.kode/archive/` / `tmp/`→`.kode/tmp/` / `index.sqlite`→`.kode/index.sqlite`。
     /// 迁移失败(中途崩)再次 open 也能续上。`budget.json` 由 `BudgetStore` 自己负责。
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        Self::open_impl(root, true)
+    }
+
+    /// Read-mostly handle for short-lived hook helpers. The private index is
+    /// rebuildable and the vault is not the source of truth for this path, so
+    /// skipping the full markdown reconciliation keeps prompt latency low.
+    pub fn open_index_only(root: impl AsRef<Path>) -> Result<Self> {
+        Self::open_impl(root, false)
+    }
+
+    fn open_impl(root: impl AsRef<Path>, reconcile: bool) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
 
         std::fs::create_dir_all(private_dir(&root))?;
@@ -309,6 +320,12 @@ impl MemoryStore {
                 PRIMARY KEY(session_id, fact_id)
             );
             CREATE INDEX IF NOT EXISTS idx_recall_seen_ts ON recall_seen(ts);
+            CREATE TABLE IF NOT EXISTS auto_recall_prompts (
+                session_id TEXT NOT NULL,
+                query_key  TEXT NOT NULL,
+                ts         INTEGER NOT NULL,
+                PRIMARY KEY(session_id, query_key)
+            );
 
             -- Phase 10.10:双向链表。每条 frontmatter 写 `related/contradicts/supersedes`,
             -- store 写入时同步同事务插入这张表;reconcile 时整表重建。
@@ -401,7 +418,9 @@ impl MemoryStore {
             metrics,
         };
         store.init_feedback()?;
-        store.reconcile_locked()?;
+        if reconcile {
+            store.reconcile_locked()?;
+        }
         Ok(store)
     }
 
@@ -944,6 +963,10 @@ impl MemoryStore {
             "DELETE FROM recall_seen WHERE ts < ?1",
             params![now_secs() - 30 * 24 * 3600],
         )?;
+        self.conn.execute(
+            "DELETE FROM auto_recall_prompts WHERE ts < ?1",
+            params![now_secs() - 30 * 24 * 3600],
+        )?;
         let mut updated = 0usize;
         for (id, n) in clicks {
             updated += self.conn.execute(
@@ -1411,6 +1434,20 @@ pub(crate) fn atomic_write(tmp: &Path, final_path: &Path, content: &str) -> Resu
     std::fs::rename(tmp, final_path).context("rename tmp -> final")?;
     Ok(())
 }
+
+#[path = "auto_recall.rs"]
+mod auto_recall;
+pub use auto_recall::{
+    active_paths, auto_recall_for_prompt, auto_recall_text, AUTO_RECALL_MAX_ITEMS,
+    AUTO_RECALL_MIN_SCORE,
+};
+
+#[path = "migration.rs"]
+mod migration;
+pub use migration::{
+    backfill_metadata, derive_path_metadata, migrate_scopes, MetadataBackfill, MigrationReport,
+    ScopeAlias,
+};
 
 #[path = "retrieval.rs"]
 mod retrieval;

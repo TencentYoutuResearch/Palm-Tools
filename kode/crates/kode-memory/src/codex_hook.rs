@@ -46,6 +46,10 @@ struct HookInput {
     stop_hook_active: bool,
     #[serde(default)]
     last_assistant_message: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    user_message: Option<String>,
 }
 
 /// Run from the `kode-memory codex-hook` CLI subcommand.
@@ -82,8 +86,15 @@ fn handle_json_with_policy(input: &str, backend: &str, enabled: bool) -> Result<
             relay_to_kode(input)?;
             if enabled { session_start_output(&hook, backend) } else { Ok(None) }
         }
-        "Stop" if enabled => stop_output(&hook, backend),
-        "PermissionRequest" | "UserPromptSubmit" | "PreToolUse" => {
+        "Stop" => {
+            relay_to_kode(input)?;
+            if enabled { stop_output(&hook, backend) } else { Ok(None) }
+        },
+        "UserPromptSubmit" => {
+            relay_to_kode(input)?;
+            if enabled { auto_recall_output(&hook, input) } else { Ok(None) }
+        }
+        "PermissionRequest" | "PreToolUse" => {
             relay_to_kode(input)?;
             Ok(None)
         }
@@ -106,6 +117,43 @@ fn session_start_output(hook: &HookInput, backend: &str) -> Result<Option<String
         })
         .to_string(),
     ))
+}
+
+/// Silent, deduplicated prompt-time recall for the TUI/PTY Codex family.
+/// Any failure stays invisible: hooks must never slow down or block a prompt.
+fn auto_recall_output(hook: &HookInput, input: &str) -> Result<Option<String>> {
+    let query = hook
+        .prompt
+        .as_deref()
+        .or(hook.user_message.as_deref())
+        .map(str::to_owned)
+        .or_else(|| {
+            serde_json::from_str::<Value>(input)
+                .ok()
+                .and_then(|value| {
+                    value["prompt"]
+                        .as_str()
+                        .or_else(|| value["user_message"].as_str())
+                        .map(str::to_owned)
+                })
+        })
+        .unwrap_or_default();
+    let session = std::env::var("KODE_MEMORY_SESSION")
+        .or_else(|_| std::env::var("KODE_SESSION_ID"))
+        .unwrap_or_default();
+    let root = crate::runtime_context::project_scope_root();
+    let cwd = hook.cwd.as_deref().unwrap_or_else(|| Path::new(""));
+    let text = crate::store::auto_recall_for_prompt(&root, cwd, &query, &session)
+        .unwrap_or(None);
+    Ok(text.map(|text| {
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": text
+            }
+        })
+        .to_string()
+    }))
 }
 
 fn stop_output(hook: &HookInput, backend: &str) -> Result<Option<String>> {
@@ -142,6 +190,19 @@ fn stop_output(hook: &HookInput, backend: &str) -> Result<Option<String>> {
 }
 
 /// Tool names in messages are not evidence that a session has working MCP tools.
+/// Normalize every `mcp__<server>__memory_*` aggregate tool name (legacy
+/// `memory` sidecar, `kode-shared-services` and the `kode` aggregate proxy)
+/// to the bare memory tool name. Names in prose are never evidence.
+fn memory_tool_name(name: &str) -> &str {
+    if name.starts_with("memory_") {
+        return name;
+    }
+    name.rsplit_once("__")
+        .map(|(_, tail)| tail)
+        .filter(|tail| tail.starts_with("memory_"))
+        .unwrap_or(name)
+}
+
 fn memory_tool_evidence(transcript: &str) -> (bool, bool) {
     let mut search_calls = HashSet::new();
     let mut search_available = false;
@@ -156,10 +217,7 @@ fn memory_tool_evidence(transcript: &str) -> (bool, bool) {
         let payload = &entry["payload"];
         match payload["type"].as_str() {
             Some("function_call") => {
-                let name = payload["name"].as_str().unwrap_or("");
-                let name = name.strip_prefix("mcp__kode-shared-services__")
-                    .or_else(|| name.strip_prefix("mcp__kode_shared_services__"))
-                    .or_else(|| name.strip_prefix("mcp__memory__")).unwrap_or(name);
+                let name = memory_tool_name(payload["name"].as_str().unwrap_or(""));
                 if name == "memory_propose" {
                     proposal_seen = true;
                 }
@@ -459,6 +517,29 @@ mod tests {
         let result = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"s","output":{"content":[{"type":"text","text":"{\"hits\":[]}" }]}}});
         let proposal = json!({"type":"response_item","payload":{"type":"function_call","name":"mcp__kode-shared-services__memory_propose","call_id":"p"}});
         assert_eq!(memory_tool_evidence(&format!("{search}\n{result}\n{proposal}")), (true,true));
+    }
+
+    #[test]
+    fn aggregate_kode_mcp_tool_names_are_recognized() {
+        let search = json!({"type":"response_item","payload":{"type":"function_call","name":"mcp__kode__memory_search","call_id":"s"}});
+        let result = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"s","output":{"content":[{"type":"text","text":"{\"hits\":[]}" }]}}});
+        let proposal = json!({"type":"response_item","payload":{"type":"function_call","name":"mcp__kode__memory_propose","call_id":"p"}});
+        assert_eq!(memory_tool_evidence(&format!("{search}\n{result}\n{proposal}")), (true, true));
+        assert_eq!(memory_tool_name("mcp__kode__memory_read"), "memory_read");
+        assert_eq!(memory_tool_name("mcp__memory__memory_feedback"), "memory_feedback");
+        assert_eq!(memory_tool_name("some_other_tool"), "some_other_tool");
+    }
+
+    #[test]
+    fn stop_relays_the_lifecycle_event_like_other_hooks() {
+        // cfg(test) relay_to_kode is a no-op; this guards that a Stop event
+        // still goes through the relay branch without breaking the gatekeeper.
+        let transcript = search_transcript();
+        let out = handle_json(
+            &json!({"hook_event_name":"Stop","cwd":"/tmp/kode","last_assistant_message":"记住这条规范","transcript_path":transcript.path()}).to_string(),
+            "codex",
+        ).unwrap().unwrap();
+        assert!(out.contains(r#""decision":"block""#));
     }
 
     #[test]

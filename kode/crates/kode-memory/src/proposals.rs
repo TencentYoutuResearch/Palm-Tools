@@ -67,6 +67,19 @@ impl MemoryStore {
         }
         let scope_str = scope.as_str();
         validate_content(body, confidence.unwrap_or(0.8), &tags)?;
+        // Provenance is optional for callers, but path metadata must not stay
+        // empty: derive it from evidence and backticked paths so the new fact
+        // joins the same weighted pools as backfilled historical facts.
+        if details.applies_to.is_empty() || details.subsystem.is_none() {
+            let (patterns, subsystem) =
+                crate::store::derive_path_metadata(body, &details.evidence);
+            if details.applies_to.is_empty() {
+                details.applies_to = patterns;
+            }
+            if details.subsystem.is_none() {
+                details.subsystem = subsystem;
+            }
+        }
         details.validate()?;
         let _lock = self.lock_vault()?;
         self.validate_replacement(supersedes.as_deref(), &scope_str)?;

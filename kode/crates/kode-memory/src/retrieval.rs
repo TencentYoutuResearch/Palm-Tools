@@ -10,6 +10,46 @@ use std::collections::HashSet;
 // A pasted log / proposal must not expand into an unbounded MATCH expression.
 const MAX_TERMS: usize = 48;
 const MAX_SHORT: usize = 12;
+const MAX_EXPANSIONS: usize = 24;
+/// Chinese bigrams from a long sentence must not dominate the coverage
+/// denominator: a paragraph-long question otherwise scores every hit near zero.
+const MAX_PAIR_WEIGHT: usize = 12;
+
+/// Bidirectional Chinese/English engineering aliases. New rows can be added
+/// without touching the scoring code; never map a generic word to a narrow one.
+const SYNONYMS: &[&[&str]] = &[
+    &["召回", "recall", "检索", "search"],
+    &["热启动", "启动快照", "冷启动", "startup", "snapshot", "bootstrap"],
+    &["鉴权", "认证", "auth", "authentication", "authorization"],
+    &["工作树", "worktree", "worktrees"],
+    &["记忆", "memory", "mem"],
+    &["零命中", "无命中", "miss", "zero hit", "no hit"],
+    &["打包", "构建", "出包", "build", "package", "compile"],
+    &["配置", "config", "settings"],
+    &["会话", "session", "会话态"],
+    &["路径", "path", "路径加权"],
+    &["回归", "regression", "测试", "test", "tests"],
+    &["索引", "index", "fts"],
+    &["同步", "sync", "git sync"],
+    &["钩子", "hook", "hooks", "守门员"],
+    &["快照", "snapshot", "context"],
+    &["去重", "deduplicate", "dedup", "去重表"],
+    &["迁移", "migrate", "migration"],
+    &["隔离", "isolation", "scope", "作用域"],
+    &["后端", "backend", "backend_key"],
+    &["终端", "terminal", "pty", "tui"],
+    &["推送", "push", "自动推送", "inject"],
+];
+
+const STOPWORDS: &[&str] = &[
+    "and", "or", "the", "how", "why", "to", "is", "are", "was", "were", "for", "with",
+    "that", "this", "from", "into", "about", "please", "what", "when", "where", "does",
+    "did", "can", "could", "should", "would", "have", "has", "had", "not", "but", "you",
+    "your", "our", "its", "in", "on", "at", "by", "of", "a", "an", "it", "as", "be",
+    "帮我", "请问", "一下", "这个", "那个", "我们", "能否", "可否", "以及", "并且",
+    "怎么", "如何", "什么", "为什", "哪个", "可以", "是否", "需要", "在哪", "哪里",
+    "里的", "时候", "不能", "应该",
+];
 
 /// Apply before LIMIT. Otherwise a run of expired hits could hide every live result.
 pub(super) const ACTIVE_TTL: &str =
@@ -21,6 +61,9 @@ struct Query {
     short: Vec<String>,
     // Adjacent pairs allow for punctuation and omitted words in Chinese.
     pairs: Vec<String>,
+    /// Bidirectional aliases / phrase fragments: widen FTS recall without
+    /// diluting lexical coverage or letting a generic alias dominate ranking.
+    expansions: Vec<String>,
 }
 
 fn is_han(c: char) -> bool {
@@ -58,7 +101,44 @@ impl Query {
                 token.push(c);
             }
         }
+        q.expand();
         q
+    }
+
+    fn expand(&mut self) {
+        // Bidirectional Chinese/English engineering aliases.
+        let seeds: Vec<String> = self
+            .terms
+            .iter()
+            .chain(&self.short)
+            .chain(&self.pairs)
+            .cloned()
+            .collect();
+        for seed in seeds {
+            for group in SYNONYMS {
+                if group.iter().any(|alias| alias.eq_ignore_ascii_case(&seed)) {
+                    for alias in *group {
+                        if !alias.eq_ignore_ascii_case(&seed) && alias.chars().count() >= 3 {
+                            push_unique(&mut self.expansions, alias.to_lowercase(), MAX_EXPANSIONS);
+                        }
+                    }
+                }
+            }
+        }
+        // Phrase fragments bridge words omitted in the middle of a long question.
+        let words: Vec<&str> = self
+            .terms
+            .iter()
+            .filter(|term| term.is_ascii() && term.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(String::as_str)
+            .collect();
+        for pair in words.windows(2) {
+            push_unique(
+                &mut self.expansions,
+                format!("{} {}", pair[0], pair[1]),
+                MAX_EXPANSIONS,
+            );
+        }
     }
 
     fn add_token(&mut self, token: &str, han: bool) {
@@ -70,12 +150,7 @@ impl Query {
             .unwrap_or(token);
         let term = token.to_lowercase();
         let len = term.chars().count();
-        if len < 2
-            || matches!(
-                term.as_str(),
-                "and" | "or" | "the" | "how" | "why" | "to" | "is"
-            )
-        {
+        if len < 2 || STOPWORDS.contains(&term.as_str()) {
             return;
         }
         if len == 2 {
@@ -150,7 +225,7 @@ impl MemoryStore {
         }
         let query = Query::parse(opts.query);
         let mut hits = Vec::new();
-        if !query.terms.is_empty() {
+        if !query.terms.is_empty() || !query.expansions.is_empty() {
             self.candidates(opts, &query, &[], active_only, &mut hits)?;
         }
 
@@ -218,6 +293,7 @@ impl MemoryStore {
             let expression = query
                 .terms
                 .iter()
+                .chain(&query.expansions)
                 .map(|t| format!("\"{t}\""))
                 .collect::<Vec<_>>()
                 .join(" OR ");
@@ -322,10 +398,17 @@ impl Query {
         let labels = tags.join(" ").to_lowercase();
         let paths = patterns.join(" ").to_lowercase();
         let mut anchor = "";
-        let mut matched = 0;
+        let mut matched = 0.0_f32;
         let mut only_match = "";
         let mut metadata = false;
-        for term in self.terms.iter().chain(&self.short).chain(&self.pairs) {
+        for (weight, term) in self
+            .terms
+            .iter()
+            .chain(&self.short)
+            .map(|t| (1.0_f32, t))
+            .chain(self.pairs.iter().map(|t| (0.5_f32, t)))
+            .chain(self.expansions.iter().map(|t| (0.35_f32, t)))
+        {
             let in_body = body_lower.contains(term);
             let in_meta = title_lower.contains(term) || labels.contains(term);
             if in_body && term.len() > anchor.len() {
@@ -333,22 +416,33 @@ impl Query {
             }
             metadata |= in_meta;
             if in_body || in_meta || paths.contains(term) {
-                matched += 1;
+                matched += weight;
                 only_match = term;
             }
         }
+        // A fact whose declared subsystem is named in the question is a much
+        // stronger signal than one incidental matching bigram.
+        let subsystem: Option<String> = row.get(9)?;
+        let subsystem_hit = subsystem.as_deref().is_some_and(|sub| {
+            let sub = sub.to_lowercase();
+            self.terms
+                .iter()
+                .chain(&self.short)
+                .chain(&self.pairs)
+                .any(|term| !term.is_empty() && (sub.contains(term) || term.contains(&sub)))
+        });
         // Reject accidental matches when a longer question shares only one
         // bigram, or one ASCII infix ("tree" in "worktree"). A user searching
         // by a single substring can still intentionally match it.
         if short
-            && (matched == 0
-                || (matched == 1
+            && (matched <= 0.0
+                || (matched < 1.0
                     && (self.pairs.len() > 2 || self.terms.iter().any(|t| t.is_ascii()))))
         {
             return Ok(None);
         }
         if !short
-            && matched == 1
+            && matched <= 1.0
             && self.terms.len() > 1
             && only_match.is_ascii()
             && ![&body_lower, &labels, &title_lower, &paths]
@@ -365,16 +459,21 @@ impl Query {
         } else {
             rank / (rank + 3.0)
         };
-        let coverage =
-            matched as f32 / (self.terms.len() + self.short.len() + self.pairs.len()).max(1) as f32;
+        let denominator = (self.terms.len()
+            + self.short.len()
+            + self.pairs.len().min(MAX_PAIR_WEIGHT)
+            + self.expansions.len() / 3)
+            .max(1) as f32;
+        let coverage = (matched / denominator).min(1.0);
         let age_days = now.saturating_sub(created).max(0) as f32 / 86400.0;
-        let score = 0.48 * lexical
-            + 0.22 * coverage
+        let score = 0.42 * lexical
+            + 0.27 * coverage
             + 0.06 * f32::from(metadata)
-            + 0.1 * f32::from(path_match)
-            + 0.06 * confidence.clamp(0.0, 1.0)
-            + 0.04 * ((clicked.max(0) as f32).ln_1p() / 5.0_f32.ln()).min(1.0)
-            + 0.04 * 0.5_f32.powf(age_days / 180.0);
+            + 0.10 * f32::from(path_match)
+            + 0.05 * f32::from(subsystem_hit)
+            + 0.05 * confidence.clamp(0.0, 1.0)
+            + 0.03 * ((clicked.max(0) as f32).ln_1p() / 5.0_f32.ln()).min(1.0)
+            + 0.02 * 0.5_f32.powf(age_days / 180.0);
 
         Ok(Some(SearchHit {
             id: row.get(0)?,

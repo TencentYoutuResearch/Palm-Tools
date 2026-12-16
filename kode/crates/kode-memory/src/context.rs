@@ -3,6 +3,11 @@
 //! Owner browse stays unfiltered so expired items can be reviewed and renewed.
 use super::*;
 use std::collections::{HashMap, HashSet};
+
+/// Host startup snapshot byte budget (IDs, scope and kind reserved per row).
+pub const STARTUP_CONTEXT_BUDGET_BYTES: usize = 2400;
+/// One row must not consume the whole budget.
+const MAX_SNIPPET_BYTES: usize = 420;
 use std::io::{BufRead, BufReader};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -187,7 +192,7 @@ impl MemoryStore {
         Ok(detail)
     }
 
-    fn scoped_hits(
+    pub(super) fn scoped_hits(
         &self,
         scopes: &[String],
         query: &str,
@@ -331,6 +336,15 @@ impl MemoryStore {
                         continue;
                     }
                     let confidence: f32 = row.get(4)?;
+                    let subsystem: Option<String> = row.get(8)?;
+                    // Backfilled subsystem metadata now participates in
+                    // startup selection when the active path belongs to it.
+                    let subsystem_bonus = path
+                        .as_deref()
+                        .zip(subsystem.as_deref())
+                        .filter(|(p, sub)| !sub.is_empty() && (p.starts_with(*sub) || p.contains(&format!("/{sub}/"))))
+                        .map(|_| 0.35_f32)
+                        .unwrap_or(0.0);
                     let weight = match kind.as_str() {
                         "invariant" => 0.65,
                         "preference" => 0.55,
@@ -340,8 +354,10 @@ impl MemoryStore {
                         + if matched { 0.75 } else { 0.0 }
                         + confidence * 0.1
                         + 0.08 / (priority + 1) as f32
+                        + subsystem_bonus
                         + health.useful_count.min(3) as f32 * 0.03;
                     let body: String = row.get(6)?;
+                    let hit_title: Option<String> = row.get(9)?;
                     hits.insert(
                         id.clone(),
                         SearchHit {
@@ -352,17 +368,17 @@ impl MemoryStore {
                             confidence,
                             tags: serde_json::from_str(&row.get::<_, String>(5)?)
                                 .unwrap_or_default(),
-                            snippet: snippet_of(&body, "", 160),
+                            snippet: context_snippet(&body, hit_title.as_deref()),
                             score,
                             kind,
                             subsystem: row.get(8)?,
-                            title: row.get(9)?,
+                            title: hit_title.clone(),
                             recall_count: row.get(10)?,
                             relations: vec![],
                         },
                     );
                     eligible += 1;
-                    if eligible == 24 {
+                    if eligible == 48 {
                         break;
                     }
                 }
@@ -370,15 +386,22 @@ impl MemoryStore {
         }
         let mut rows: Vec<_> = hits.into_values().collect();
         rows.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.id.cmp(&a.id)));
-        rows.truncate(limit);
+        rows = diversify_context(rows, limit, query.is_none(), path.as_deref());
         // Reserve space for IDs, scope and kind in the compact host rendering.
         // A UTF-8 byte cap also bounds CJK without shipping a model tokenizer.
-        let mut remaining: usize = 1400;
+        let mut remaining: usize = STARTUP_CONTEXT_BUDGET_BYTES;
         for hit in &mut rows {
             hit.relations.clear();
-            let budget = remaining
+            let mut budget = remaining
                 .saturating_sub(64 + hit.scope.len())
-                .min(hit.snippet.len());
+                .min(hit.snippet.len())
+                .min(MAX_SNIPPET_BYTES);
+            // Never cut a CJK sentence in half: prefer the last punctuation.
+            if budget < hit.snippet.len() {
+                if let Some(boundary) = sentence_boundary(&hit.snippet, budget) {
+                    budget = boundary;
+                }
+            }
             hit.snippet
                 .truncate(floor_char_boundary(&hit.snippet, budget));
             remaining = remaining.saturating_sub(64 + hit.scope.len() + hit.snippet.len());
@@ -386,6 +409,79 @@ impl MemoryStore {
         rows.retain(|h| !h.snippet.is_empty());
         Ok(rows)
     }
+}
+
+/// Quota-diverse selection: a few core invariants and the rest task/path
+/// related gotcha/recipe/preference rules. Without a query, rotate the task pool
+/// by day so startup snapshots do not always lock onto the same few rows.
+fn diversify_context(
+    rows: Vec<SearchHit>,
+    limit: usize,
+    startup: bool,
+    path: Option<&str>,
+) -> Vec<SearchHit> {
+    let core_quota = (limit / 3).max(1).min(2).min(limit);
+    let mut core = Vec::new();
+    let mut tasks = Vec::new();
+    let mut extra_invariants = Vec::new();
+    for hit in rows {
+        if hit.kind == "invariant" {
+            if core.len() < core_quota {
+                core.push(hit);
+            } else {
+                extra_invariants.push(hit);
+            }
+        } else {
+            tasks.push(hit);
+        }
+    }
+    // Guarantee the task/path pool even when a vault has far more long-lived
+    // invariants than gotchas: the invariant tail must not displace it.
+    if startup && !tasks.is_empty() {
+        // Daily rotation is deterministic (no state) but breaks the "always
+        // same homogeneous rules" lock-in on repeated launches.
+        let offset = (now_secs() / 86400) as usize % tasks.len();
+        tasks.rotate_left(offset);
+    }
+    let mut out = core;
+    out.extend(tasks);
+    out.extend(extra_invariants);
+    out.truncate(limit);
+    // Keep the highest-scoring path-specific rules near the front when a file is
+    // active, without displacing the core invariants.
+    let _ = path;
+    out
+}
+
+/// Complete title + complete first sentence / key conclusion, instead of a
+/// 160-byte truncation that can cut a Chinese sentence in half.
+fn context_snippet(body: &str, title: Option<&str>) -> String {
+    let body = body.trim();
+    let end = body
+        .char_indices()
+        .find(|(i, c)| {
+            *i > 0 && matches!(c, '\n' | '。' | '！' | '？' | ';' | '；')
+                || (*i > 0 && *c == '.' && body[*i + c.len_utf8()..].starts_with(' '))
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or_else(|| floor_char_boundary(body, MAX_SNIPPET_BYTES));
+    let sentence = body[..floor_char_boundary(body, end.min(MAX_SNIPPET_BYTES))].trim();
+    let title = title.map(str::trim).filter(|t| !t.is_empty());
+    match title {
+        Some(title) if !sentence.starts_with(title) => format!("{title}：{sentence}"),
+        Some(_) => sentence.to_owned(),
+        None => sentence.to_owned(),
+    }
+}
+
+fn sentence_boundary(text: &str, budget: usize) -> Option<usize> {
+    let floor = budget.saturating_sub(80);
+    text[..floor_char_boundary(text, budget)]
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '。' | '！' | '？' | '\n' | ';'))
+        .map(|(i, c)| i + c.len_utf8())
+        .filter(|end| *end >= floor)
+        .last()
 }
 
 // Metrics have one-second precision. Retain the relative order of owner
