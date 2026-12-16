@@ -15,7 +15,7 @@
   let { draft, busy = false, onConfirm, onClose }: Props = $props()
   let stage: HTMLDivElement
   let dialog: HTMLDivElement
-  let selection: HTMLDivElement
+  let selection: HTMLButtonElement
   let x = $state(untrack(() => Math.round(draft.width * 0.15)))
   let y = $state(untrack(() => Math.round(draft.height * 0.15)))
   let width = $state(untrack(() => Math.round(draft.width * 0.7)))
@@ -157,17 +157,23 @@
         <div
           class="selection"
           class:dragging={drag !== null}
-          bind:this={selection}
           style:left style:top style:width={selectionWidth} style:height={selectionHeight}
-          role="button"
-          tabindex="0"
-          aria-label={t('settings.capture.moveSelection')}
-          onpointerdown={(event) => beginDrag(event, 'move')}
-          onpointermove={updateDrag}
-          onpointerup={endDrag}
-          onpointercancel={endDrag}
-          onkeydown={(event) => nudge(event, 'move')}
+          role="group"
+          aria-label={t('settings.capture.editorTitle')}
         >
+          <button
+            type="button"
+            class="selection-body"
+            class:dragging={drag !== null}
+            bind:this={selection}
+            aria-label={t('settings.capture.moveSelection')}
+            onclick={(event) => (event.currentTarget as HTMLButtonElement).focus()}
+            onpointerdown={(event) => { event.stopPropagation(); beginDrag(event, 'move') }}
+            onpointermove={updateDrag}
+            onpointerup={endDrag}
+            onpointercancel={endDrag}
+            onkeydown={(event) => nudge(event, 'move')}
+          ></button>
           {#each handles as handle}
             <button
               type="button"
@@ -208,10 +214,11 @@
   .canvas-wrap, .stage { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
   .stage { user-select: none; touch-action: none; }
   img { display: block; width: 100%; height: 100%; object-fit: fill; image-rendering: auto; pointer-events: none; }
-  .selection { position: absolute; box-sizing: border-box; border: 2px solid var(--acc); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .58); cursor: move; outline: none; }
-  .selection:focus-visible { box-shadow: 0 0 0 9999px rgba(0, 0, 0, .58), 0 0 0 3px color-mix(in srgb, var(--acc) 42%, transparent); }
-  .selection.dragging { cursor: grabbing; }
-  .handle { position: absolute; width: 14px; height: 14px; padding: 0; border: 2px solid var(--bg-elevated); border-radius: 3px; background: var(--acc); transform: translate(-50%, -50%); cursor: pointer; }
+  .selection { position: absolute; box-sizing: border-box; border: 2px solid var(--acc); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .58); }
+  .selection:has(> .selection-body:focus-visible) { box-shadow: 0 0 0 9999px rgba(0, 0, 0, .58), 0 0 0 3px color-mix(in srgb, var(--acc) 42%, transparent); }
+  .selection-body { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: move; outline: none; }
+  .selection-body.dragging, .selection.dragging .selection-body { cursor: grabbing; }
+  .handle { position: absolute; z-index: 1; width: 14px; height: 14px; padding: 0; border: 2px solid var(--bg-elevated); border-radius: 3px; background: var(--acc); transform: translate(-50%, -50%); cursor: pointer; }
   .handle:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: 2px; }
   .nw { left: 0; top: 0; cursor: nwse-resize; } .n { left: 50%; top: 0; cursor: ns-resize; } .ne { left: 100%; top: 0; cursor: nesw-resize; }
   .e { left: 100%; top: 50%; cursor: ew-resize; } .se { left: 100%; top: 100%; cursor: nwse-resize; } .s { left: 50%; top: 100%; cursor: ns-resize; }

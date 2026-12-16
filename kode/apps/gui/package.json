@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json && pnpm test",
-    "test": "pnpm test:host-bridge && pnpm test:boot-order && pnpm test:git-graph && pnpm test:terminal-theme && pnpm test:terminal-output && pnpm test:terminal-settings && pnpm test:terminal-mouse && pnpm test:terminal-links && pnpm test:updates && pnpm test:diagnostics && pnpm test:session-input && pnpm test:chooser-history && pnpm test:file-drop && pnpm test:rename-sync && pnpm test:devices && pnpm test:monitor-groups && pnpm test:monitor-new-session && pnpm test:monitor-attachments && pnpm test:message-text && pnpm test:backend-matrix && pnpm test:runtime-switch && pnpm test:session-lifecycle && pnpm test:bot-notifications && pnpm test:model-usage-island",
+    "test": "pnpm test:host-bridge && pnpm test:boot-order && pnpm test:git-graph && pnpm test:terminal-theme && pnpm test:terminal-output && pnpm test:terminal-settings && pnpm test:terminal-mouse && pnpm test:terminal-links && pnpm test:updates && pnpm test:diagnostics && pnpm test:session-input && pnpm test:chooser-history && pnpm test:file-drop && pnpm test:rename-sync && pnpm test:devices && pnpm test:monitor-groups && pnpm test:monitor-new-session && pnpm test:monitor-attachments && pnpm test:message-text && pnpm test:backend-matrix && pnpm test:runtime-switch && pnpm test:session-lifecycle && pnpm test:bot-notifications && pnpm test:model-usage-island && pnpm test:button-audit",
     "test:host-bridge": "node --experimental-strip-types --test tests/host_bridge.test.ts",
     "test:boot-order": "node --experimental-strip-types --test tests/boot_restore_order.test.ts",
     "test:runtime-switch": "node --experimental-strip-types --test tests/runtime_switch_batch.test.ts",
@@ -33,7 +33,8 @@
     "tauri": "tauri",
     "test:monitor-new-session": "node --experimental-strip-types --test tests/monitor_new_session.test.ts",
     "test:bot-notifications": "node --experimental-strip-types --test tests/bot_notifications.test.ts",
-    "test:model-usage-island": "node --experimental-strip-types --test tests/model_usage_island.test.ts"
+    "test:model-usage-island": "node --experimental-strip-types --test tests/model_usage_island.test.ts",
+    "test:button-audit": "node --experimental-strip-types --test tests/gui_button_audit.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

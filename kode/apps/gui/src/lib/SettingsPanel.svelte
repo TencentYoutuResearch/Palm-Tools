@@ -66,6 +66,11 @@
     type TerminalThemeMode,
   } from './terminal_settings'
   import { outsidePressClose } from './outside_close'
+  import {
+    advanceInlineDeleteConfirm,
+    cancelInlineDeleteConfirm,
+    reconcileInlineDeleteConfirm,
+  } from './backend_delete_confirm'
   import Icon from './Icon.svelte'
   import AccountPane from './AccountPane.svelte'
   import PairingDialog from './PairingDialog.svelte'
@@ -127,6 +132,8 @@
   let addLocked = $state(false)
   /** 列表内开关触发的安装/配置:确认中 / 进行中的 backend 与实时日志。 */
   let confirmInstall: BackendCatalogEntry | null = $state(null)
+  /** inline 删除二次确认目标 backend key（替代原生 confirm，WKWebView 下无反应）。 */
+  let confirmDeleteKey: string | null = $state(null)
   let installing: string | null = $state(null)
   let installLog: string[] = $state([])
   let installLogEl: HTMLPreElement | undefined = $state()
@@ -155,6 +162,10 @@
       backends = bs
       catalog = cat
       mcp = m
+      confirmDeleteKey = reconcileInlineDeleteConfirm(
+        confirmDeleteKey,
+        bs.map((b) => b.key),
+      )
     } catch (e) {
       err = String(e)
     }
@@ -194,6 +205,7 @@
   /** 关 → 直接关;开 → 已知 CLI 先确保本机已安装(未装则确认后按本平台配方安装),再启用并接 memory MCP。 */
   async function toggleEnabled(b: BackendListItem) {
     if (busy || installing) return
+    confirmDeleteKey = cancelInlineDeleteConfirm()
     const entry = catalogEntry(b.key)
     if (!b.enabled && entry && !entry.read_only) {
       if (entry.command_path) void runInstall(entry, false)
@@ -266,12 +278,14 @@
   }
 
   function openAddPicker(key: string | null = null) {
+    confirmDeleteKey = cancelInlineDeleteConfirm()
     addKey = key
     adding = true
     err = null
   }
 
   function startAdd() {
+    confirmDeleteKey = cancelInlineDeleteConfirm()
     adding = false
     agentArgsText = '[]'
     editing = newRequest()
@@ -280,6 +294,7 @@
   }
 
   function startEdit(b: BackendListItem) {
+    confirmDeleteKey = cancelInlineDeleteConfirm()
     agentArgsText = JSON.stringify(b.args ?? [], null, 2)
     editing = newRequest({
       key: b.key,
@@ -324,13 +339,23 @@
     }
   }
 
+  function cancelDeleteBackend() {
+    confirmDeleteKey = cancelInlineDeleteConfirm()
+  }
+
   async function deleteBackend(key: string) {
-    if (!confirm(`Delete backend "${key}"? This removes it from config.toml.`)) return
+    if (busy || installing) return
+    const step = advanceInlineDeleteConfirm(confirmDeleteKey, key)
+    confirmDeleteKey = step.next
+    if (step.kind === 'arm') {
+      err = null
+      return
+    }
     busy = true
     err = null
     try {
-      await backendAdminIpc.delete(key)
-      showToast(`Deleted "${key}"`)
+      await backendAdminIpc.delete(step.key)
+      showToast(`Deleted "${step.key}"`)
       await refreshBackends()
     } catch (x) {
       err = String(x)
@@ -421,8 +446,15 @@
     e.stopImmediatePropagation()
     if (editing) cancelEdit()
     else if (adding) adding = false
+    else if (confirmDeleteKey) cancelDeleteBackend()
     else onClose()
   }
+
+  $effect(() => {
+    if (tab !== 'backends' && confirmDeleteKey !== null) {
+      confirmDeleteKey = cancelInlineDeleteConfirm()
+    }
+  })
 
   // 派生:installed 状态 + 排序
   function catalogEntry(key: string): BackendCatalogEntry | undefined {
@@ -727,24 +759,48 @@
                   {#if installing === b.key}
                     <span class="sub">{inst ? tr('settings.backends.add.configuring') : tr('settings.backends.add.installing')}</span>
                   {/if}
-                  <button class="icon-btn" onclick={() => startEdit(b)} disabled={busy || b.read_only || !configured} title="Edit" aria-label={`Edit ${b.key}`}>
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
-                  </button>
-                  <button class="icon-btn danger" onclick={() => deleteBackend(b.key)} disabled={busy || b.read_only || !configured} title="Delete" aria-label={`Delete ${b.key}`}>
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></svg>
-                  </button>
-                  <button
-                    class="switch"
-                    class:on={b.enabled}
-                    onclick={() => toggleEnabled(b)}
-                    disabled={busy || installing !== null || b.read_only}
-                    role="switch"
-                    aria-checked={b.enabled}
-                    aria-label={`Toggle ${b.key}`}
-                    title={b.enabled ? 'Enabled' : entry && !inst ? tr('settings.backends.toggleTitle', { key: b.key }) : 'Disabled'}
-                  >
-                    <span class="knob"></span>
-                  </button>
+                  {#if confirmDeleteKey === b.key}
+                    <div class="delete-confirm" role="group" aria-label={`Confirm delete ${b.key}`}>
+                      <button
+                        type="button"
+                        class="btn danger sm"
+                        onclick={() => void deleteBackend(b.key)}
+                        disabled={busy || installing !== null}
+                        aria-label={`Confirm delete ${b.key}`}
+                      >
+                        {$currentLocale === 'zh-CN' ? '确认删除' : 'Confirm delete'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn ghost sm"
+                        onclick={cancelDeleteBackend}
+                        disabled={busy}
+                        aria-label={`Cancel delete ${b.key}`}
+                      >
+                        {tr('memory.common.cancel')}
+                      </button>
+                    </div>
+                  {:else}
+                    <button type="button" class="icon-btn" onclick={() => startEdit(b)} disabled={busy || b.read_only || !configured} title="Edit" aria-label={`Edit ${b.key}`}>
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+                    </button>
+                    <button type="button" class="icon-btn danger" onclick={() => void deleteBackend(b.key)} disabled={busy || installing !== null || b.read_only || !configured} title="Delete" aria-label={`Delete ${b.key}`}>
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></svg>
+                    </button>
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={b.enabled}
+                      onclick={() => toggleEnabled(b)}
+                      disabled={busy || installing !== null || b.read_only}
+                      role="switch"
+                      aria-checked={b.enabled}
+                      aria-label={`Toggle ${b.key}`}
+                      title={b.enabled ? 'Enabled' : entry && !inst ? tr('settings.backends.toggleTitle', { key: b.key }) : 'Disabled'}
+                    >
+                      <span class="knob"></span>
+                    </button>
+                  {/if}
                 </div>
               </li>
             {/each}
@@ -1250,6 +1306,11 @@
     gap: var(--sp-2);
     flex-shrink: 0;
   }
+  .delete-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
   .icon-btn {
     display: grid;
     place-items: center;
@@ -1464,6 +1525,14 @@
     color: var(--fg-on-accent);
   }
   .btn.primary:hover:not(:disabled) { background: var(--acc-hover); }
+  .btn.danger {
+    background: var(--st-err);
+    border-color: var(--st-err);
+    color: var(--fg-on-accent);
+  }
+  .btn.danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--st-err) 88%, white);
+  }
   .btn.ghost {
     background: transparent;
     border-color: var(--bd-default);
