@@ -181,11 +181,11 @@ test('the 设置 view is registered only while a partner conversation is open an
   assert.match(source, /className: 'kode-identity-settings-btn'/, 'right panel partner identity exposes explicit ⚙ 设置 capsule')
 })
 
-test('the board and parent row retain semantic glyphs and round state dots', () => {
+test('the board retains semantic glyphs and round state dots while parent row renders the parent avatar', () => {
   const panel = source.slice(source.indexOf('  function PanelRowSymbol('), source.indexOf('  function useSlotEntry('))
   assert.match(panel, /const boardItemIcon = type => type === 'automation' \? IconClockOutlineRegular : type === 'run' \? IconPlayOutlineRegular : IconGoalOutlineRegular/)
   assert.match(source, /h\(PanelRowSymbol, \{ icon: boardItemIcon\(item\.itemType\)/)
-  assert.match(source, /h\(PanelRowSymbol, \{ icon: IconChevronRightOutlineRegular/)
+  assert.match(source, /function SessionParentSection\([\s\S]*?h\(AgentAvatar, \{ profile: parentInfo\.profile, host: 'local', size: 18, status: state, compact: true \}\)/)
   const styles = source.slice(source.indexOf('.kode-panel-symbol{'), source.indexOf('/* ── Partner sidebar:'))
   assert.match(styles, /\.kode-panel-symbol-dot\{[^}]*border-radius:50%;corner-shape:round/, 'the dot is an explicit circle')
   assert.match(styles, /\.kode-panel-symbol-dot\[data-st=delegating\]\{background:#7c3aed\}/)
@@ -200,10 +200,10 @@ test('the board card filters, folds past three and hides itself when empty', () 
   assert.match(source, /const connectors = \(bot\.connectors \?\? \[\]\)\.filter\(row => row\.enabled !== false\)\n {4}\/\/ An empty connector list hides the whole block here[\s\S]*?if \(!connectors\.length\) return null/)
 })
 
-test('P0: an ordinary profile card lists every session-tree child and jumps to its parent', () => {
+test('P0: an ordinary profile card lists every session-tree child and child sessions (ordinary or partner) jump to their parent', () => {
   assert.match(source, /const rows = sessionTreeDescendantLinks\(links, sessionId\)\.filter\(link => !link\.archived\)/)
   assert.match(source, /h\(PanelList, \{ key: cardKey\(sessionId\), rows, renderFactorySlot, visibleLimit: 3, renderRow: link =>/)
-  assert.match(source, /const link = \(links \?\? \[\]\)\.find\(row => row\.child === sessionId && row\.parent && row\.parent !== sessionId\)/)
+  assert.match(source, /const treeLink = \(links \?\? \[\]\)\.find\(row => row\?\.child === sessionId && row\.parent && row\.parent !== sessionId\)/)
   assert.match(source, /if \(host !== 'local' \|\| botOfSession\(roster, sessionId\)\) return null/, 'a bot keeps its own 子任务与会话 block')
   // The dock only lists direct children; the property card also finds descendants.
   assert.match(source, /const childSessions = sessionTreeChildLinks\(links, sessionId\)/)

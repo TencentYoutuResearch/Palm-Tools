@@ -165,7 +165,7 @@
       current && !profile && !state.error && h(AvatarChoicesPlaceholder),
       (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
   }
-  function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay }) {
+  function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay, childOnly = false }) {
     const { data } = useDirectory(sessionId, sessions), status = useAvatarStatus(sessionId, useSessionStatus)
     const workspaceDirectory = useWorkspaceDirectory(), currentSession = workspaceDirectory.hosts.find(host => host.id === workspaceDirectory.current)?.sessions?.find(row => row.id === sessionId)
     const host = workspaceDirectory.current
@@ -173,8 +173,27 @@
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const treeLinks = typeof useSessionTreeLinks === 'function'
+      ? useSessionTreeLinks()
+      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
     const base = data?.currentProfile
     if (catalogBlank(sessions, sessionId)) return null
+    const catalogById = sessions?.list?.getSnapshot?.()?.byId
+    const parentInfo = !panel
+      ? resolveChildParentSession({
+        sessionId,
+        host,
+        bot,
+        isPartnerMain,
+        links: treeLinks,
+        workspaceDirectory,
+        catalogById,
+        roster,
+        avatarRules: avatarRules?.rules,
+        avatars: avatarLibrary?.avatars,
+      })
+      : null
+    if (childOnly && !parentInfo) return null
     // The card reserves the identity block while this session's profile loads; it never borrows the previous session's.
     if (!base) return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
       h(LoadingStatus, { label: '正在读取会话身份' }),
@@ -183,11 +202,12 @@
         h('span', { className: 'kode-identity-name' }, h('strong', null, h(SkeletonBar, { width: '7em' }))),
         h('span', { className: 'kode-identity-type' }, h(SkeletonBar, { width: '4em' }))),
       h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))) : null
-    const catalogRow = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
+    const catalogRow = catalogById?.[sessionId]
     const botSession = bot && !isPartnerMain ? bot.sessions?.find(row => String(row?.id) === String(sessionId)) : undefined
+    const treeLink = (treeLinks ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
     const rawSessionAvatar = currentSession?.agent?.avatar ?? base.avatar
     const explicitAvatar = currentSession?.agent?.avatar?.id ? currentSession.agent.avatar : base.avatar?.id ? base.avatar : null
-    const resolvedModel = data?.selection?.model ?? currentSession?.model ?? botSession?.model ?? base.defaultModel
+    const resolvedModel = data?.selection?.model ?? currentSession?.model ?? botSession?.model ?? treeLink?.model ?? base.defaultModel
     const ruleProfile = !isPartnerMain && typeof resolveProfileWithAvatarRules === 'function'
       ? resolveProfileWithAvatarRules({
         profile: base,
@@ -200,8 +220,8 @@
       })
       : null
     const sessionAvatar = ruleProfile?.avatar ?? rawSessionAvatar
-    const sessionTitle = bot && !isPartnerMain
-      ? [currentSession?.title, catalogRow?.title, botSession?.title].find(value => typeof value === 'string' && value.trim())?.trim()
+    const sessionTitle = !isPartnerMain && (bot || parentInfo)
+      ? [currentSession?.title, catalogRow?.title, catalogRow?.displayTitle, botSession?.title, treeLink?.title].find(value => typeof value === 'string' && value.trim())?.trim()
       : undefined
     const profile = {
       ...base,
@@ -242,6 +262,31 @@
             h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))
           : h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
     }
+    if (parentInfo) {
+      const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+      const backLabel = t('返回母会话：{name}', { name: parentInfo.name })
+      const shortModel = typeof shortModelLabel === 'function' ? shortModelLabel(resolvedModel) : (resolvedModel ? String(resolvedModel).split('[')[0].trim() : '')
+      const modelTag = shortModel || type || t('子会话')
+      const parentAvatar = parentInfo.isPartnerMain && parentInfo.bot && typeof BotAvatar !== 'undefined' && BotAvatar
+        ? h(BotAvatar, { bot: parentInfo.bot, size: 16, showStatus: false })
+        : h(AgentAvatar, { profile: parentInfo.profile, host: 'local', size: 16, status: 'idle' })
+      return h('span', { className: 'kode-agent-identity is-child-nav', 'data-kode-child-nav': '', title: [profile.name, type, resolvedModel].filter(Boolean).join(' · ') },
+        h('button', {
+          type: 'button',
+          className: 'kode-parent-crumb',
+          title: backLabel,
+          'aria-label': backLabel,
+          onClick: () => { void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id) },
+        },
+          h('span', { className: 'kode-parent-crumb-arrow', 'aria-hidden': true }, '←'),
+          h('span', { className: 'kode-parent-crumb-avatar', 'aria-hidden': true }, parentAvatar),
+          h('span', { className: 'kode-parent-crumb-name' }, parentInfo.name)),
+        h('span', { className: 'kode-parent-crumb-sep', 'aria-hidden': true }, '/'),
+        h('span', { className: 'kode-child-self' },
+          h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar),
+          h('span', { className: 'kode-child-self-name', title: profile.name }, profile.name),
+          modelTag && h('span', { className: 'kode-child-model-pill', title: resolvedModel || type || undefined }, modelTag)))
+    }
     return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base.name}）` : `${profile.name} · ${type}` },
       h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': isPartnerMain ? '编辑伙伴' : '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
   }
@@ -261,6 +306,75 @@
       return () => { node.remove(); setSeat(null) }
     }, [])
     return h(React.Fragment, null, h('span', { ref: anchor, hidden: true }), seat ? createPortal(children, seat) : children)
+  }
+  function resolveChildParentSession({ sessionId, host, bot, isPartnerMain, links, workspaceDirectory, catalogById, roster, avatarRules, avatars }) {
+    if (!sessionId || (host && host !== 'local')) return null
+    const treeLink = (links ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
+    let parentId = treeLink?.parent
+    if (!parentId && bot && !isPartnerMain && bot.main_session_id && String(bot.main_session_id) !== String(sessionId)) {
+      parentId = bot.main_session_id
+    }
+    if (!parentId) return null
+    const parentBot = typeof botOfSession === 'function'
+      ? botOfSession(roster, parentId)
+      : (bot && String(bot.main_session_id) === String(parentId) ? bot : undefined)
+    const parentIsPartnerMain = Boolean(parentBot && parentBot.main_session_id != null && String(parentBot.main_session_id) === String(parentId))
+    const localHost = host ?? workspaceDirectory?.current ?? 'local'
+    const parentDirRow = workspaceDirectory?.hosts?.find(item => item.id === localHost)?.sessions?.find(row => String(row.id) === String(parentId))
+    const parentCatalogRow = catalogById?.[parentId]
+    const parentBotSession = parentBot?.sessions?.find(row => String(row?.id) === String(parentId))
+    const parentName = parentIsPartnerMain && typeof parentBot?.name === 'string' && parentBot.name.trim()
+      ? parentBot.name.trim()
+      : ([
+        parentCatalogRow?.title,
+        parentCatalogRow?.displayTitle,
+        parentCatalogRow?.projections?.values?.title,
+        parentDirRow?.title,
+        parentBotSession?.title,
+      ].find(value => typeof value === 'string' && value.trim())?.trim() || '未命名会话')
+    let profile
+    if (parentIsPartnerMain) {
+      profile = parentBot.avatar
+        ? { type: parentBot.agent_type || 'custom', name: parentName, avatar: { id: parentBot.avatar } }
+        : (typeof botProfile === 'function' ? botProfile(parentBot) : { type: parentBot.agent_type || 'custom', name: parentName })
+    } else {
+      const explicitAvatar = parentDirRow?.agent?.avatar?.id
+        ? parentDirRow.agent.avatar
+        : (typeof parentCatalogRow?.agent === 'object' && parentCatalogRow.agent?.avatar?.id ? parentCatalogRow.agent.avatar : null)
+      const agentName = parentDirRow?.agent?.name
+        ?? (typeof parentCatalogRow?.agent === 'string' ? parentCatalogRow.agent : parentCatalogRow?.agent?.name)
+        ?? parentBotSession?.agent
+      const agentId = parentDirRow?.agent?.id
+        ?? parentCatalogRow?.agent_id
+        ?? (typeof parentCatalogRow?.agent === 'object' ? parentCatalogRow.agent?.id : undefined)
+        ?? parentBotSession?.agent_id
+      const agentType = parentDirRow?.agent?.type
+        ?? parentCatalogRow?.agent_type
+        ?? (typeof parentCatalogRow?.agent === 'object' ? parentCatalogRow.agent?.type : undefined)
+        ?? parentBotSession?.agent_type
+      const model = parentDirRow?.model ?? parentCatalogRow?.model ?? parentBotSession?.model
+      const agentInfo = typeof panelAgentProfile === 'function'
+        ? panelAgentProfile({ agent: agentName, agent_id: agentId, agent_type: agentType }, { directoryRow: parentDirRow, agents: roster?.agents })
+        : { type: agentType ?? null, name: agentName ?? 'Agent', profile: { ...(explicitAvatar ? { avatar: explicitAvatar } : {}), type: agentType || 'custom' } }
+      profile = typeof resolveProfileWithAvatarRules === 'function'
+        ? resolveProfileWithAvatarRules({
+          profile: agentInfo.profile,
+          agentId: agentId || agentName || agentInfo.type,
+          agentType: agentType || agentInfo.type,
+          model,
+          rules: avatarRules,
+          avatars,
+          explicitAvatar,
+        })
+        : (explicitAvatar ? { ...agentInfo.profile, avatar: explicitAvatar } : agentInfo.profile)
+    }
+    return {
+      id: parentId,
+      name: parentName,
+      isPartnerMain: parentIsPartnerMain,
+      bot: parentIsPartnerMain ? parentBot : null,
+      profile,
+    }
   }
   function SessionAvatarMenuItem({ sessionId, useMenuOpenState }) {
     const [, setOpen] = useMenuOpenState()

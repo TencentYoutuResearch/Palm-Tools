@@ -149,7 +149,7 @@ test('both child sections use the same avatar row, keep their navigation, and fo
   })
   vm.runInNewContext(source.slice(source.indexOf('  function sessionTreeChildLinks('), source.indexOf('  function useLinkedSessions(')), scope)
   vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), scope)
-  vm.runInNewContext(source.slice(source.indexOf('  const sessionRowTitle ='), source.indexOf('  /** Ordinary sessions: the conversation this one was started from. */')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  const sessionRowTitle ='), source.indexOf('  function SessionParentSection(')), scope)
   const props = { dismissOverlay: () => dismissed++ }
   const partner = scope.BotSessionsSection({ ...props, sessionId: 'partner' })
   const ordinary = scope.SessionChildSessionsSection({ ...props, sessionId: 'ordinary' })

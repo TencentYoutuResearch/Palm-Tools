@@ -551,7 +551,7 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   toggleBtn.props.onClick({})
   assert.equal(rowToggled, 1)
 
-  // RelayCard / RelayToggle renders 16px peer avatar left of <strong>peer.name</strong> inside .kode-relay-peer-line
+  // RelayCard / RelayToggle renders 16px peer avatar left of <strong>peer.name</strong> inside clickable .kode-relay-peer-link for local peers
   const nameOf = scope.useNames({ list: { subscribe() {}, getSnapshot: () => local } })
   const card = scope.RelayCard({
     relay: { id: 'r-in', address: 'local/rule-sess', title: '进展同步', content: 'done' },
@@ -560,14 +560,19 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   })
   const toggleProps = nodes(card).find(n => n.type === scope.RelayToggle).props
   const toggleTree = scope.RelayToggle(toggleProps)
+  assert.equal(toggleTree.type, 'div', 'RelayToggle uses non-button container to avoid nested buttons')
   const peerLine = nodes(toggleTree).find(n => n.props?.className === 'kode-relay-peer-line')
   assert.equal(peerLine.children[0].props.className, 'kode-relay-peer-label')
-  assert.equal(peerLine.children[1].props.className, 'kode-relay-peer-avatar')
-  assert.equal(peerLine.children[1].children[0].type, 'AgentAvatar')
-  assert.equal(peerLine.children[1].children[0].props.size, 16)
-  assert.equal(peerLine.children[1].children[0].props.profile.avatar.id, 'gallery/opus-rule')
-  assert.equal(peerLine.children[2].type, 'strong')
-  assert.equal(text(peerLine.children[2]), 'Opus 协助')
+  const inlineLink = peerLine.children[1]
+  assert.equal(inlineLink.type, 'button')
+  assert.equal(inlineLink.props.className, 'kode-relay-peer-link is-inline')
+  assert.equal(inlineLink.children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(inlineLink.children[0].children[0].type, 'AgentAvatar')
+  assert.equal(inlineLink.children[0].children[0].props.size, 16)
+  assert.equal(inlineLink.children[0].children[0].props.profile.avatar.id, 'gallery/opus-rule')
+  assert.equal(inlineLink.children[1].type, 'strong')
+  assert.equal(text(inlineLink.children[1]), 'Opus 协助')
+  assert.equal(inlineLink.children[2].props.className, 'kode-relay-peer-ext')
 
   // Bot sender in RelayCard suppresses status dot so the 16px circular peer avatar is never clipped
   const botCard = scope.RelayCard({
@@ -577,10 +582,12 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   })
   const botToggleProps = nodes(botCard).find(n => n.type === scope.RelayToggle).props
   const botPeerLine = nodes(scope.RelayToggle(botToggleProps)).find(n => n.props?.className === 'kode-relay-peer-line')
-  assert.equal(botPeerLine.children[1].props.className, 'kode-relay-peer-avatar')
-  assert.equal(botPeerLine.children[1].children[0].type, 'BotAvatar')
-  assert.equal(botPeerLine.children[1].children[0].props.size, 16)
-  assert.equal(botPeerLine.children[1].children[0].props.showStatus, false)
+  const botInlineLink = botPeerLine.children[1]
+  assert.equal(botInlineLink.type, 'button')
+  assert.equal(botInlineLink.children[0].props.className, 'kode-relay-peer-avatar')
+  assert.equal(botInlineLink.children[0].children[0].type, 'BotAvatar')
+  assert.equal(botInlineLink.children[0].children[0].props.size, 16)
+  assert.equal(botInlineLink.children[0].children[0].props.showStatus, false)
 })
 
 test('relay peer avatar and compact kanban bot avatars omit the status dot while default BotAvatar keeps live status', () => {
@@ -789,9 +796,11 @@ test('adopted partner child session s-child uses its own avatarRules avatar (Dee
   const sendToggleProps = nodes(toolTree).find(n => n.type === scope.RelayToggle).props
   const sendPeerLine = nodes(scope.RelayToggle(sendToggleProps)).find(n => n.props?.className === 'kode-relay-peer-line')
   assert.equal(text(sendPeerLine.children[0]), 'To')
-  assert.equal(sendPeerLine.children[1].children[0].type, 'AgentAvatar')
-  assert.equal(sendPeerLine.children[1].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
-  assert.equal(text(sendPeerLine.children[2]), '子会话：修复头像')
+  assert.equal(sendPeerLine.children[1].type, 'button')
+  assert.equal(sendPeerLine.children[1].props.className, 'kode-relay-peer-link is-inline')
+  assert.equal(sendPeerLine.children[1].children[0].children[0].type, 'AgentAvatar')
+  assert.equal(sendPeerLine.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(text(sendPeerLine.children[1].children[1]), '子会话：修复头像')
 
   // 4. Inline RelayCard (From s-child into s-main) -> RelayToggle shows From + DeepSeek娘
   const nameOf = scope.useNames(sessionsApi)
@@ -803,7 +812,9 @@ test('adopted partner child session s-child uses its own avatarRules avatar (Dee
   const recvToggleProps = nodes(fromChildCard).find(n => n.type === scope.RelayToggle).props
   const recvPeerLine = nodes(scope.RelayToggle(recvToggleProps)).find(n => n.props?.className === 'kode-relay-peer-line')
   assert.equal(text(recvPeerLine.children[0]), 'From')
-  assert.equal(recvPeerLine.children[1].children[0].type, 'AgentAvatar')
-  assert.equal(recvPeerLine.children[1].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
-  assert.equal(text(recvPeerLine.children[2]), '子会话：修复头像')
+  assert.equal(recvPeerLine.children[1].type, 'button')
+  assert.equal(recvPeerLine.children[1].props.className, 'kode-relay-peer-link is-inline')
+  assert.equal(recvPeerLine.children[1].children[0].children[0].type, 'AgentAvatar')
+  assert.equal(recvPeerLine.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(text(recvPeerLine.children[1].children[1]), '子会话：修复头像')
 })

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2136 / 2136 | 100.0% |
-| en | English | 2136 / 2136 | 100.0% |
-| ja | 日本語 | 2043 / 2136 | 95.6% |
-| es | Español | 2035 / 2136 | 95.3% |
-| fr | Français | 2035 / 2136 | 95.3% |
-| de | Deutsch | 2035 / 2136 | 95.3% |
-| ru | Русский | 2035 / 2136 | 95.3% |
-| pt | Português (Brasil) | 2035 / 2136 | 95.3% |
+| zh | 中文 | 2141 / 2141 | 100.0% |
+| en | English | 2141 / 2141 | 100.0% |
+| ja | 日本語 | 2048 / 2141 | 95.7% |
+| es | Español | 2040 / 2141 | 95.3% |
+| fr | Français | 2040 / 2141 | 95.3% |
+| de | Deutsch | 2040 / 2141 | 95.3% |
+| ru | Русский | 2040 / 2141 | 95.3% |
+| pt | Português (Brasil) | 2040 / 2141 | 95.3% |
 
-源文案 2136 条；Client 源码中尚未收录的中文文案 223 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2141 条；Client 源码中尚未收录的中文文案 222 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2164,3 +2164,8 @@
 | 有 {n} 个工作树因含被忽略文件未删除，请在管理页确认强制清理。 | {n} worktree(s) were not deleted because they contain ignored files. Confirm force cleanup on the management page. | 無視されたファイルが含まれているため {n} 件のワークツリーが削除されませんでした。管理ページで強制クリーンアップを確認してください。 | {n} worktree(s) no se eliminaron porque contienen archivos ignorados. Confirma la limpieza forzada en la página de gestión. | {n} worktree(s) n'ont pas été supprimés car ils contiennent des fichiers ignorés. Confirmez le nettoyage forcé sur la page de gestion. | {n} Worktree(s) wurden wegen ignorierter Dateien nicht gelöscht. Bestätige die erzwungene Bereinigung auf der Verwaltungsseite. | {n} worktree не удалены, так как содержат игнорируемые файлы. Подтвердите принудительную очистку на странице управления. | {n} worktree(s) não foram removidas porque contêm arquivos ignorados. Confirme a limpeza forçada na página de gerenciamento. |
 | 移出会话失败，请重试。 | Failed to remove session. Please try again. | セッションの除外に失敗しました。もう一度お試しください。 | No se pudo quitar la sesión. Inténtalo de nuevo. | Échec du retrait de la session. Veuillez réessayer. | Sitzung konnte nicht entfernt werden. Bitte erneut versuchen. | Не удалось убрать сессию. Повторите попытку. | Falha ao remover a sessão. Tente novamente. |
 | 移除成员 {id} | Remove member {id} | メンバー {id} を削除 | Quitar miembro {id} | Retirer le membre {id} | Mitglied {id} entfernen | Удалить участника {id} | Remover membro {id} |
+| 展开消息：{title} | Expand message: {title} | メッセージを展開：{title} | Expandir mensaje: {title} | Développer le message : {title} | Nachricht erweitern: {title} | Развернуть сообщение: {title} | Expandir mensagem: {title} |
+| 收起消息：{title} | Collapse message: {title} | メッセージを折りたたむ：{title} | Contraer mensaje: {title} | Réduire le message : {title} | Nachricht einklappen: {title} | Свернуть сообщение: {title} | Recolher mensagem: {title} |
+| 返回母会话：{name} | Return to parent session: {name} | 親セッションに戻る：{name} | Volver a la sesión principal: {name} | Revenir à la session parente : {name} | Zur übergeordneten Sitzung zurückkehren: {name} | Вернуться к родительской сессии: {name} | Voltar à sessão principal: {name} |
+| 点击返回母会话 | Click to return to parent session | クリックして親セッションに戻る | Haz clic para volver a la sesión principal | Cliquer pour revenir à la session parente | Klicken, um zur übergeordneten Sitzung zurückzukehren | Нажмите, чтобы вернуться к родительской сессии | Clique para voltar à sessão principal |
+| ↩ 返回 | ↩ Back | ↩ 戻る | ↩ Volver | ↩ Retour | ↩ Zurück | ↩ Назад | ↩ Voltar |

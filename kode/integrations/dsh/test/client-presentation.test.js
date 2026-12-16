@@ -1851,11 +1851,21 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   assert.equal(mainLines.children[0].children[0].children[0], '小奏-Kode')
   assert.equal(mainActions.props.className, 'kode-identity-actions')
 
-  // AgentIdentity on s-child (adopted partner child): shows own title + DeepSeek娘, never 立华奏 / 小奏-Kode
+  // AgentIdentity on s-child (adopted partner child): shows Scheme A parent breadcrumb (← 小奏-Kode / 立华奏) + own title + DeepSeek娘 + model tag
   const childHeader = scope.AgentIdentity({ sessionId: 's-child', sessions })
-  assert.equal(childHeader.children[1].children[0], '子会话：排查头像')
-  assert.equal(childHeader.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
-  assert.equal(childHeader.children[0].props['aria-label'], '设置会话头像与背景')
+  assert.equal(childHeader.props.className, 'kode-agent-identity is-child-nav')
+  const [parentCrumb, crumbSep, childSelf] = childHeader.children
+  assert.equal(parentCrumb.type, 'button')
+  assert.equal(parentCrumb.props.className, 'kode-parent-crumb')
+  assert.equal(parentCrumb.children[1].children[0].props.profile.avatar.id, 'gallery/立华奏')
+  assert.equal(parentCrumb.children[2].children[0], '小奏-Kode')
+  assert.equal(crumbSep.children[0], '/')
+  assert.equal(childSelf.props.className, 'kode-child-self')
+  assert.equal(childSelf.children[0].props['aria-label'], '设置会话头像与背景')
+  assert.equal(childSelf.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(childSelf.children[1].children[0], '子会话：排查头像')
+  assert.equal(childSelf.children[2].props.className, 'kode-child-model-pill')
+  assert.equal(childSelf.children[2].children[0], 'deepseek-v4.1-flash')
 
   const childPanel = scope.AgentIdentity({ sessionId: 's-child', sessions, panel: true, dismissOverlay: () => clicks.push('dismiss') })
   const [childAvatarSeat, childLines, childActions] = childPanel.children[0].children
@@ -2593,7 +2603,7 @@ test('chat relay cards start collapsed to route and title, and reveal the body o
   const vmDate = vm.runInContext('Date', scope)
   vmDate.now = () => now.getTime()
   card = render(relay)
-  assert.deepEqual(find(card, node => node.type === 'button').children.filter(Boolean).map(node => node.props?.className ?? node.type), ['kode-relay-icon', 'kode-relay-title', 'kode-relay-time', 'chevron', 'kode-relay-peer-line', 'kode-sr-only'])
+  assert.deepEqual(find(card, node => node.props?.className === 'kode-relay-toggle').children.filter(Boolean).map(node => node.props?.className ?? node.type), ['kode-relay-icon', 'kode-relay-title', 'kode-relay-time', 'kode-relay-chevron-btn', 'kode-relay-peer-line', 'kode-sr-only'])
   assert.equal(text(card), `代码评审结论${hm}From评审助手${hm}，收到对方回复`, 'title, time, From <peer>; the state is spoken, not drawn')
   assert.doesNotMatch(JSON.stringify(card), /当前会话|→|"To"/, 'no arrow, no To, and this session is not named')
   const peerLine = find(card, node => node.props?.className === 'kode-relay-peer-line')

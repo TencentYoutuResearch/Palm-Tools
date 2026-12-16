@@ -110,6 +110,12 @@
       return hasPanel ? null : h(Component, props)
     }
   }
+  function panelChildHeader(Component) {
+    return function PanelChildHeaderControl({ slots, ...props }) {
+      const hasPanel = useSlotEntry(slots, 'conversation.session.header.utilities', 'session-panel')
+      return hasPanel ? h(Component, { ...props, childOnly: true }) : null
+    }
+  }
   // `hint` names what the leading icon shows: a tooltip for pointers and hidden text for screen readers.
   function SessionPanelRow({ icon, label, hint, preview, detail, detailTitle = detail, detailInteractive = false, trailing, actionLabel, onClick, expanded, href, compact, remove }) {
     const splitToggle = Boolean(detailInteractive && onClick && !href)
@@ -138,7 +144,16 @@
         h('button', { type: 'button', 'data-row-part': 'remove', className: 'kode-panel-remove', 'aria-label': remove.label, 'aria-disabled': remove.busy || undefined, 'aria-busy': remove.busy || undefined,
           onClick: event => { if (!remove.busy) remove.onRemove(event) } },
           h(remove.busy ? IconLoadingOutlineRegular : IconCloseOutlineRegular, { size: 14, 'aria-hidden': true, className: remove.busy ? 'kode-spin' : undefined }))),
-      trailing && h('span', { 'data-row-part': 'trailing' }, trailing))
+      trailing && h('span', { 'data-row-part': 'trailing', 'data-split-chevron': splitToggle ? '' : undefined },
+        splitToggle
+          ? h('button', {
+            type: 'button',
+            className: 'kode-panel-split-chevron',
+            'aria-expanded': expanded,
+            'aria-label': actionLabel,
+            onClick: event => { event?.stopPropagation?.(); onClick(event) },
+          }, trailing)
+          : trailing))
   }
   function SessionGitLocation({ git, worktree, expandable, expanded, onToggle, statusHint, statusTone, dotTone, chevron }) {
     if (!git?.root || !['primary', 'worktree'].includes(git.kind)) return null
@@ -329,7 +344,7 @@
         const { badge, label: delivery } = relayBadge(row, key), state = [kind.label, delivery].filter(Boolean).join('，')
         const peerAvatar = row.sessionId && typeof nameOf?.avatar === 'function' ? nameOf.avatar(row.nodeId, row.sessionId) : null
         const avatarNode = peerAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(peerAvatar, 16) : null
-        const canJump = Boolean(row.sessionId && (!row.nodeId || row.nodeId === localNodeId))
+        const canJump = Boolean(row.sessionId && !String(row.sessionId).startsWith('kode:notice:') && (!row.nodeId || row.nodeId === localNodeId))
         const jumpLabel = canJump ? kodeT('跳转对端会话：{name}', { name: peer.name }) : undefined
         const peerIdentity = [
           ...(avatarNode ? [avatarNode] : []),
@@ -634,23 +649,57 @@
       return h(PanelAgentRow, { key: link.child, row: { ...link, id: link.child }, title, kind, onOpen: () => open(link.child) })
     } })
   }
-  /** Ordinary sessions: the conversation this one was started from. */
+  /** Both partner child sessions and ordinary child sessions expose a direct return row to their parent session. */
   function SessionParentSection({ sessionId, dismissOverlay }) {
-    const host = useWorkspaceDirectory().current
+    const directory = useWorkspaceDirectory()
+    const host = directory.current
     const roster = useBotsData()
     const statuses = useSessionStatuses()
     const links = useSessionTreeLinks()
     const byId = useSessionCatalog()
-    // A bot child already jumps back through 子任务与会话; only ordinary sessions need their own parent row.
-    if (host !== 'local' || botOfSession(roster, sessionId)) return null
-    const link = (links ?? []).find(row => row.child === sessionId && row.parent && row.parent !== sessionId)
-    if (!link) return null
-    const status = statuses.get(link.parent)
-    const title = sessionRowTitle(link.parent, byId, link.title)
-    return h(SessionPanelRow, { compact: true, onClick: () => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(link.parent) },
-      icon: h(PanelRowSymbol, { icon: IconChevronRightOutlineRegular, state: panelAvatarState(undefined, { pending: status?.pendingInteraction, running: status?.running }) }),
-      hint: '所属父会话', label: title, detail: '回跳', detailTitle: '',
-      actionLabel: kodeT('回到父会话「{name}」', { name: title }) })
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host ?? 'local') : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    if (host !== 'local') return null
+    const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
+    const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
+    const parentInfo = typeof resolveChildParentSession === 'function'
+      ? resolveChildParentSession({
+        sessionId,
+        host,
+        bot,
+        isPartnerMain,
+        links,
+        workspaceDirectory: directory,
+        catalogById: byId,
+        roster,
+        avatarRules: avatarRules?.rules,
+        avatars: avatarLibrary?.avatars,
+      })
+      : (() => {
+        const treeLink = (links ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
+        const parentId = treeLink?.parent || (bot && !isPartnerMain && bot.main_session_id && String(bot.main_session_id) !== String(sessionId) ? bot.main_session_id : null)
+        if (!parentId) return null
+        const parentIsPartnerMain = Boolean(bot && String(bot.main_session_id) === String(parentId))
+        const name = parentIsPartnerMain && bot?.name ? bot.name : sessionRowTitle(parentId, byId, undefined)
+        const profile = parentIsPartnerMain && bot?.avatar ? { type: bot.agent_type || 'custom', name, avatar: { id: bot.avatar } } : { type: 'custom', name }
+        return { id: parentId, name, isPartnerMain: parentIsPartnerMain, bot: parentIsPartnerMain ? bot : null, profile }
+      })()
+    if (!parentInfo) return null
+    const status = statuses.get(parentInfo.id)
+    const dirRow = directory.hosts?.find(item => item.id === host)?.sessions?.find(item => String(item.id) === String(parentInfo.id))
+    const state = panelAvatarState(undefined, { pending: status?.pendingInteraction, running: status?.running ?? dirRow?.running, unread: status?.completionUnread })
+    const title = parentInfo.name
+    return h(SessionPanelRow, {
+      compact: true,
+      onClick: () => { dismissOverlay?.(); void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id) },
+      icon: h(AgentAvatar, { profile: parentInfo.profile, host: 'local', size: 18, status: state, compact: true }),
+      hint: '所属父会话',
+      label: title,
+      detail: h('span', { className: 'kode-parent-return-tag' }, kodeT('↩ 返回')),
+      detailTitle: '',
+      preview: [title, kodeT('点击返回母会话')],
+      actionLabel: kodeT('回到父会话「{name}」', { name: title }),
+    })
   }
   /** P2: permission tier and archive state, read-only. Absent facts simply render nothing. */
   function SessionPolicySection({ sessionId }) {
@@ -734,6 +783,7 @@
     })
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-handoff-dialog', inject: () => ({ sessions: ctx.sessions }) }, HandoffOverlay))
     ctx.slots.inject('conversation.session.header.actions', function* () {
+      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-child-nav', order: -120, inject: session }, panelChildHeader(AgentIdentity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-agent-identity', order: -100, inject: session }, legacyHeader(AgentIdentity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-handoff', order: 100, inject: session }, legacyHeader(HandoffAction))
@@ -869,7 +919,7 @@
       const outcome = block.isError ? { badge: 'fail', label: '未送达：通信未成功' } : phase !== 'result' ? {} : relayBadge(sent || { direction: 'sent', status: result?.message?.status }, kind)
       return h('section', { className: 'kode-relay', 'aria-label': title, 'data-open': open ? '' : undefined },
         // The send time is the bridge's created_at; a failed call has no result, so no time rather than the call's.
-        h(RelayToggle, { peer: { direction: 'to', name: peer, avatar: peerAvatar }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
+        h(RelayToggle, { peer: { direction: 'to', name: peer, avatar: peerAvatar, nodeId: targetNode, sessionId: targetSession }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
         open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), block.isError && h(Failure, { text: '通信未成功。' })),
       )
     }

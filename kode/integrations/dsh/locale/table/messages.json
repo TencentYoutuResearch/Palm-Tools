@@ -18647,6 +18647,51 @@
       "de": "Mitglied {id} entfernen",
       "ru": "Удалить участника {id}",
       "pt": "Remover membro {id}"
+    },
+    "展开消息：{title}": {
+      "en": "Expand message: {title}",
+      "ja": "メッセージを展開：{title}",
+      "es": "Expandir mensaje: {title}",
+      "fr": "Développer le message : {title}",
+      "de": "Nachricht erweitern: {title}",
+      "ru": "Развернуть сообщение: {title}",
+      "pt": "Expandir mensagem: {title}"
+    },
+    "收起消息：{title}": {
+      "en": "Collapse message: {title}",
+      "ja": "メッセージを折りたたむ：{title}",
+      "es": "Contraer mensaje: {title}",
+      "fr": "Réduire le message : {title}",
+      "de": "Nachricht einklappen: {title}",
+      "ru": "Свернуть сообщение: {title}",
+      "pt": "Recolher mensagem: {title}"
+    },
+    "返回母会话：{name}": {
+      "en": "Return to parent session: {name}",
+      "ja": "親セッションに戻る：{name}",
+      "es": "Volver a la sesión principal: {name}",
+      "fr": "Revenir à la session parente : {name}",
+      "de": "Zur übergeordneten Sitzung zurückkehren: {name}",
+      "ru": "Вернуться к родительской сессии: {name}",
+      "pt": "Voltar à sessão principal: {name}"
+    },
+    "点击返回母会话": {
+      "en": "Click to return to parent session",
+      "ja": "クリックして親セッションに戻る",
+      "es": "Haz clic para volver a la sesión principal",
+      "fr": "Cliquer pour revenir à la session parente",
+      "de": "Klicken, um zur übergeordneten Sitzung zurückzukehren",
+      "ru": "Нажмите, чтобы вернуться к родительской сессии",
+      "pt": "Clique para voltar à sessão principal"
+    },
+    "↩ 返回": {
+      "en": "↩ Back",
+      "ja": "↩ 戻る",
+      "es": "↩ Volver",
+      "fr": "↩ Retour",
+      "de": "↩ Zurück",
+      "ru": "↩ Назад",
+      "pt": "↩ Voltar"
     }
   }
 }
