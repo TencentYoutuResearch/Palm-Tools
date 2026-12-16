@@ -561,15 +561,22 @@ nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data
     style.textContent += `
 [data-conversation-content][data-kode-scene]{
   --kode-scene-opacity:24%;
+  --kode-scene-video-opacity:.56;
   --kode-scene-scrim:color-mix(in srgb,var(--dsw-alias-bg-base),transparent var(--kode-scene-opacity));
   background-image:linear-gradient(var(--kode-scene-scrim),var(--kode-scene-scrim)),var(--kode-scene-image,none);
   background-size:cover;
   background-position:center;
 }
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]{
+  --kode-scene-video-opacity:.62;
+}
 [data-conversation-content]:has(>.kode-scene-video){position:relative;isolation:isolate}
 .kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--dsw-alias-bg-base);visibility:hidden}
-.kode-scene-video:has(video[data-frame-ready]){visibility:visible}
+.kode-scene-video:has(video[data-frame-ready]),.kode-scene-video:has(video[data-playing="true"]){visibility:visible}
 .kode-scene-video>video{display:block;width:100%;height:100%;object-fit:cover;opacity:var(--kode-scene-opacity)}
+.kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);filter:contrast(1.06) saturate(1.06)}
+.kode-scene-video[data-scene-mode="motion"]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 78%,transparent 100%)}
+body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 78%,transparent 100%)}
 [data-kode-scene] [data-kode-user-bubble]{background:var(--dsw-specific-bubble,var(--dsw-alias-bg-module-platform));border:.5px solid var(--dsw-alias-border-l2)}
 .kode-editable-avatar{display:inline-flex;position:relative;flex:none}
 .kode-avatar-edit-mark{position:absolute;right:-6px;bottom:-5px;display:flex;align-items:center;justify-content:center;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}

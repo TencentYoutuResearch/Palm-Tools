@@ -361,7 +361,7 @@
 | src/agent-client/session-panel.js | 63 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
-| src/agent-client/session-appearance.js | 232 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
+| src/agent-client/session-appearance.js | 270 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 296 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 1535 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
@@ -429,7 +429,7 @@
 | src/agent-client/integration-hub.js | 416 | 一键授权完成：成功 ${ok.length} 项 |
 | src/agent-client/helpers.js | 126 | 主机返回了无效响应（HTTP ${response.status ?? '未知'}），请检查连接后重试。 |
 | src/agent-client/mentions.js | 577 | 伙伴: ${data.bots} |
-| src/agent-client/session-appearance.js | 218 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
+| src/agent-client/session-appearance.js | 256 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
 | src/agent-client/wecom-settings.js | 119 | 伙伴绑定的机器人（${state.bots.length}） |
 | src/agent-client/bots-page.js | 228 | 你是「${cleanName}」${cleanTagline ?  |
 | src/agent-client/remote-device-conversation.js | 11 | 信号 ${value} |

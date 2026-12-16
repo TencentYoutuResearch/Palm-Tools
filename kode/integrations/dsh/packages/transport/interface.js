@@ -1,6 +1,7 @@
 /** Device-local interface preferences shared by settings and the token island. */
-export function installInterfacePreferences(ctx, env = globalThis) {
+export function installInterfacePreferences(ctx, env = globalThis, options = {}) {
   const key = 'kode.interface.v1', endpoint = '/api/kode/interface-preferences', listeners = new Set()
+  const retryDelays = Array.isArray(options?.retryDelays) ? options.retryDelays : [250, 500, 1000, 2000, 4000]
   const periods = ['today', 'month', 'all', 'follow']
   const metrics = ['tokens', 'tokens_cost', 'cost', 'none']
   const quotaModes = ['auto', 'custom']
@@ -54,22 +55,68 @@ export function installInterfacePreferences(ctx, env = globalThis) {
   const persist = next => { try { env.localStorage?.setItem(key, JSON.stringify(next)) } catch { /* remote-only environments stay in memory */ } }
   // The shared workbench `session-index` is the source of truth across DSH and
   // kode.app; localStorage only supplies the zero-latency first paint.
-  const pull = async () => {
-    if (typeof env.fetch !== 'function') return
+  let disposed = false, retryTimer, retryAttempt = 0, pullInFlight = false, pullQueued = false, writeSeq = 0
+  const clearRetry = () => {
+    if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined }
+  }
+  const scheduleRetry = () => {
+    if (disposed || retryTimer !== undefined || retryAttempt >= retryDelays.length) return
+    const delay = retryDelays[retryAttempt++]
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      if (!disposed) void pull()
+    }, delay)
+    if (typeof retryTimer?.unref === 'function') retryTimer.unref()
+  }
+  const pull = async ({ resetRetry = false } = {}) => {
+    if (disposed || typeof env.fetch !== 'function') return false
+    if (resetRetry) {
+      clearRetry()
+      retryAttempt = 0
+    }
+    if (pullInFlight) {
+      pullQueued = true
+      return false
+    }
+    pullInFlight = true
+    const seq = writeSeq
+    let shouldRetry = false
     try {
       const response = await env.fetch(endpoint, { credentials: 'same-origin', cache: 'no-store' })
-      if (!response?.ok) return
+      if (!response?.ok) {
+        shouldRetry = response?.status !== 401 && response?.status !== 403
+        return false
+      }
       const remote = await response.json()
-      if (!valid(remote)) return
+      if (!valid(remote)) return false
+      clearRetry()
+      retryAttempt = 0
+      if (disposed || seq !== writeSeq) return true
       const next = normalize(remote)
       persist(next)
       publish(next)
       notify(next)
-    } catch { /* offline and pure unit-test environments keep the local snapshot */ }
+      return true
+    } catch {
+      // Offline, cold-start 404/503, and pure unit-test environments keep the local snapshot and retry transiently.
+      shouldRetry = true
+      return false
+    } finally {
+      pullInFlight = false
+      if (disposed) {
+        clearRetry()
+      } else if (pullQueued) {
+        pullQueued = false
+        void pull()
+      } else if (shouldRetry && seq === writeSeq) {
+        scheduleRetry()
+      }
+    }
   }
   const service = {
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
     getSnapshot: () => snapshot,
+    refresh: () => pull({ resetRetry: true }),
     update(patch) {
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)
         || Object.entries(patch).some(([field, value]) => !Object.hasOwn(fieldValidators, field) || !fieldValidators[field](value))) {
@@ -77,6 +124,9 @@ export function installInterfacePreferences(ctx, env = globalThis) {
       }
       const next = normalize({ ...snapshot, ...patch })
       env.localStorage?.setItem(key, JSON.stringify(next))
+      writeSeq += 1
+      clearRetry()
+      retryAttempt = 0
       publish(next)
       // Notify the kode.app host synchronously so the native island reacts with
       // 0ms latency, then persist to the shared workbench in the background.
@@ -85,7 +135,7 @@ export function installInterfacePreferences(ctx, env = globalThis) {
     },
   }
   const changed = event => { if (event.key === key || event.key === null) publish(read()) }
-  const refreshed = () => { void pull() }
+  const refreshed = () => { void pull({ resetRetry: true }) }
   env.window?.addEventListener('storage', changed)
   const remote = typeof env.fetch === 'function'
   if (remote) {
@@ -93,6 +143,8 @@ export function installInterfacePreferences(ctx, env = globalThis) {
     env.window?.addEventListener('focus', refreshed)
   }
   ctx.effect(() => () => {
+    disposed = true
+    clearRetry()
     env.window?.removeEventListener('storage', changed)
     if (remote) env.window?.removeEventListener('focus', refreshed)
   }, 'kode.interface-preferences')

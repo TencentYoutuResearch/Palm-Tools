@@ -160,3 +160,67 @@ test('avatarBackground survives port change via remote GET/PUT and window focus 
   assert.equal(updates, 3)
   first.cleanup()
 })
+
+test('cold-start 404/503 and network errors retry with backoff and hydrate avatarBackground without focus, while refresh() triggers immediate re-pull', async () => {
+  let stored = null, cleanup
+  const listeners = new Map()
+  const responses = [
+    () => ({ ok: false, status: 404, json: async () => ({}) }),
+    () => ({ ok: false, status: 503, json: async () => ({}) }),
+    () => { throw new Error('ECONNREFUSED') },
+    () => ({ ok: true, status: 200, json: async () => ({ tokenIsland: true, tokenPeriod: 'today', avatarBackground: 'motion' }) }),
+  ]
+  let calls = 0
+  const env = {
+    localStorage: { getItem: () => stored, setItem: (_key, next) => { stored = next } },
+    window: {
+      addEventListener: (type, fn) => { listeners.set(type, fn) },
+      removeEventListener: (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type) },
+    },
+    fetch: async () => {
+      calls += 1
+      const next = responses.shift()
+      return next ? next() : { ok: true, status: 200, json: async () => ({ tokenIsland: true, tokenPeriod: 'today', avatarBackground: 'motion' }) }
+    },
+  }
+  const ctx = { provide(name, service) { this[name] = service }, effect(fn) { cleanup = fn() } }
+  const service = installInterfacePreferences(ctx, env, { retryDelays: [10, 15, 20] })
+  assert.equal(service.getSnapshot().avatarBackground, undefined)
+
+  // Wait for bounded backoff retries to exhaust failures and hit the 200 response.
+  const deadline = Date.now() + 2000
+  while (service.getSnapshot().avatarBackground !== 'motion' && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(calls, 4, 'retried after 404, 503, and network error until 200 succeeded')
+  assert.equal(service.getSnapshot().avatarBackground, 'motion')
+  assert.equal(JSON.parse(stored).avatarBackground, 'motion')
+
+  // Explicit refresh() re-pulls immediately without waiting for focus.
+  responses.push(() => ({ ok: true, status: 200, json: async () => ({ tokenIsland: true, tokenPeriod: 'today', avatarBackground: 'still' }) }))
+  const ok = await service.refresh()
+  assert.equal(ok, true)
+  assert.equal(service.getSnapshot().avatarBackground, 'still')
+  cleanup()
+})
+
+test('local update during an in-flight pull is never overwritten by stale remote response', async () => {
+  let stored = null, cleanup, resolveFirst
+  const env = {
+    localStorage: { getItem: () => stored, setItem: (_key, next) => { stored = next } },
+    window: { addEventListener() {}, removeEventListener() {} },
+    fetch: async (_path, options) => {
+      if (options?.method === 'PUT') return { ok: true, status: 200, json: async () => JSON.parse(options.body) }
+      return await new Promise(resolve => { resolveFirst = resolve })
+    },
+  }
+  const ctx = { provide(name, service) { this[name] = service }, effect(fn) { cleanup = fn() } }
+  const service = installInterfacePreferences(ctx, env, { retryDelays: [10] })
+  await settle()
+  service.update({ avatarBackground: 'off' })
+  assert.equal(service.getSnapshot().avatarBackground, 'off')
+  resolveFirst({ ok: true, status: 200, json: async () => ({ tokenIsland: true, tokenPeriod: 'today', avatarBackground: 'motion' }) })
+  await settle(); await settle()
+  assert.equal(service.getSnapshot().avatarBackground, 'off', 'stale pre-update pull must not revert newer local update')
+  cleanup()
+})

@@ -105,3 +105,48 @@ for (const [page, carrier, expected] of [
   assert.equal(installed.createWebSocket(input).url.href, `${expected}/api/remote.mux?probe=1`)
  }
 })
+
+test('transport re-pulls interface preferences after waitForSessionService resolves on cold start', async () => {
+  let sessionReady = false
+  let prefCalls = 0
+  const effects = []
+  const provided = new Map()
+  const fetch = async path => {
+    if (path === '/api/kode/session-ready') {
+      if (!sessionReady) {
+        sessionReady = true
+        return { status: 503, ok: false }
+      }
+      return { status: 204, ok: true }
+    }
+    if (path === '/api/kode/interface-preferences') {
+      prefCalls += 1
+      if (!sessionReady) return { status: 404, ok: false, json: async () => ({}) }
+      return { status: 200, ok: true, json: async () => ({ tokenIsland: true, tokenPeriod: 'today', avatarBackground: 'motion' }) }
+    }
+    return { status: 200, ok: true, json: async () => ({}) }
+  }
+  const ctx = {
+    AbortController, URL, createModelCatalogReader,
+    waitForSessionService: (fetcher, signal) => waitForSessionService(fetcher, signal, { timeoutMs: 2000, retryMs: 5 }),
+    installInterfacePreferences: (targetCtx) => installInterfacePreferences(targetCtx, {
+      fetch,
+      localStorage: { getItem: () => null, setItem() {} },
+      window: { addEventListener() {}, removeEventListener() {} },
+    }, { retryDelays: [5000] }),
+    installSessionNotifications() {},
+    window: { location: new URL('http://127.0.0.1:49000/') },
+    WebSocket: class { constructor(url) { this.url = new URL(url) } },
+    fetch,
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') effects.push(dispose) },
+    provide(name, service) { provided.set(name, service); this[name] = service },
+    installConnection() {},
+  }
+  vm.runInNewContext(clientSource.split('\n').filter(line => !line.startsWith('import ')).join('\n').replaceAll('export ', ''), ctx)
+  await ctx.apply(ctx)
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(prefCalls >= 2, 'interface preferences pulled before readiness and refreshed after session-ready')
+  assert.equal(provided.get('kodeInterface')?.getSnapshot()?.avatarBackground, 'motion')
+  for (const dispose of effects) dispose()
+})

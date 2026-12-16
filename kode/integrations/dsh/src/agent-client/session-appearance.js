@@ -1,7 +1,36 @@
-  let avatarSnapshot = { avatars: [], loaded: false, error: '' }, avatarPending
+  const AVATAR_RETRY_DELAYS = [400, 1000, 2500, 5000]
+  let avatarSnapshot = { avatars: [], loaded: false, error: '' }, avatarPending, avatarRetryTimer, avatarRetryAttempt = 0, avatarRecoveryInstalled = false
   const avatarListeners = new Set(), avatarSubscribe = fn => { avatarListeners.add(fn); return () => avatarListeners.delete(fn) }
   const avatarSnapshotOf = () => avatarSnapshot
+  function clearAvatarRetry() {
+    if (avatarRetryTimer !== undefined) { clearTimeout(avatarRetryTimer); avatarRetryTimer = undefined }
+  }
+  function scheduleAvatarRetry() {
+    if (avatarSnapshot.loaded || avatarRetryTimer !== undefined || avatarRetryAttempt >= AVATAR_RETRY_DELAYS.length) return
+    const delay = AVATAR_RETRY_DELAYS[avatarRetryAttempt++]
+    avatarRetryTimer = setTimeout(() => {
+      avatarRetryTimer = undefined
+      if (!avatarSnapshot.loaded) void loadAvatars()
+    }, delay)
+    if (typeof avatarRetryTimer?.unref === 'function') avatarRetryTimer.unref()
+  }
+  function installAvatarRecovery() {
+    if (avatarRecoveryInstalled) return
+    avatarRecoveryInstalled = true
+    const retryIfUnloaded = () => {
+      if ((typeof document !== 'undefined' && document.hidden) || avatarSnapshot.loaded || avatarPending) return
+      clearAvatarRetry()
+      avatarRetryAttempt = 0
+      void loadAvatars()
+    }
+    window.addEventListener?.('focus', retryIfUnloaded)
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', retryIfUnloaded)
+  }
   async function loadAvatars(force = false) {
+    if (force) {
+      clearAvatarRetry()
+      avatarRetryAttempt = 0
+    }
     if (force && avatarPending) await avatarPending
     if (avatarPending) return avatarPending
     if (avatarSnapshot.loaded && !force) return avatarSnapshot
@@ -9,8 +38,13 @@
       try {
         const response = await fetchHost('/api/kode/avatars', { credentials: 'same-origin', cache: 'no-store' }, 'local')
         const value = await parseHostJson(response); if (!response.ok) throw new Error(value.error)
+        clearAvatarRetry()
+        avatarRetryAttempt = 0
         avatarSnapshot = { avatars: value.avatars, loaded: true, canRename: value.canRename === true, error: '' }
-      } catch (error) { avatarSnapshot = { ...avatarSnapshot, loaded: true, error: error.message } }
+      } catch (error) {
+        avatarSnapshot = { ...avatarSnapshot, loaded: avatarSnapshot.loaded, error: error?.message ?? '' }
+        if (!avatarSnapshot.loaded) scheduleAvatarRetry()
+      }
       finally { avatarPending = undefined; for (const listener of avatarListeners) listener() }
       return avatarSnapshot
     })()
@@ -18,7 +52,11 @@
   }
   function useAvatarLibrary(enabled = true) {
     const value = useSyncExternalStore(avatarSubscribe, avatarSnapshotOf)
-    useEffect(() => { if (enabled) void loadAvatars() }, [enabled])
+    useEffect(() => {
+      if (!enabled) return
+      installAvatarRecovery()
+      if (!avatarSnapshot.loaded) void loadAvatars()
+    }, [enabled])
     return value
   }
   function kodeInterfaceService() {
@@ -241,18 +279,49 @@
     input.for(binding.ctx).focus()
   }
   function BackgroundVideo({ src, poster, animate, onFailure }) {
-    const ref = React.useRef(null), syncRef = React.useRef(null), [ready, setReady] = useState(false)
+    const ref = React.useRef(null), syncRef = React.useRef(null)
+    const [ready, setReady] = useState(false)
+    const [playing, setPlaying] = useState(false)
+    const [playError, setPlayError] = useState('')
     useEffect(() => {
       const video = ref.current
       if (!video) return
-      if (video.readyState >= 2) setReady(true)
+      let active = true
+      setReady(video.readyState >= 2)
+      setPlaying(Boolean(animate && video.readyState >= 2 && video.paused === false && !video.ended))
+      setPlayError('')
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
       let visible = true
       const update = () => {
+        if (!active) return
         if (animate && visible && !document.hidden && !reduced.matches) {
-          try { void Promise.resolve(video.play?.()).catch(() => {}) } catch {}
+          try { video.muted = true } catch {}
+          try {
+            const attempt = video.play?.()
+            if (attempt && typeof attempt.then === 'function') {
+              void attempt.then(() => {
+                if (!active) return
+                setPlayError('')
+                if (video.readyState >= 2) setReady(true)
+                if (video.paused !== true) setPlaying(true)
+              }, error => {
+                if (!active) return
+                setPlaying(false)
+                setPlayError(error?.name || error?.message || 'PlayError')
+              })
+            } else if (video.paused === false) {
+              setPlayError('')
+              if (video.readyState >= 2) setReady(true)
+              setPlaying(true)
+            }
+          } catch (error) {
+            setPlaying(false)
+            setPlayError(error?.name || error?.message || 'PlayError')
+          }
         } else {
           video.pause?.()
+          setPlaying(false)
+          setPlayError('')
         }
       }
       syncRef.current = update
@@ -266,6 +335,7 @@
       reduced.addEventListener('change', update)
       update()
       return () => {
+        active = false
         if (syncRef.current === update) syncRef.current = null
         observer && observer.disconnect()
         document.removeEventListener('visibilitychange', update)
@@ -274,18 +344,59 @@
         video.pause?.()
       }
     }, [src, animate])
+    const syncPlayback = () => {
+      if (ref.current?.readyState >= 2) setReady(true)
+      if (typeof syncRef.current === 'function') syncRef.current()
+    }
     const revealAndSync = () => {
       setReady(true)
       if (typeof syncRef.current === 'function') syncRef.current()
     }
-    return h('video', { ref, src, poster, muted: true, loop: true, playsInline: true, preload: poster ? 'metadata' : 'auto', 'aria-hidden': true, 'data-frame-ready': ready || undefined,
-      onLoadedData: revealAndSync, onCanPlay: revealAndSync, onError: () => { setReady(false); onFailure?.() } })
+    const handlePlaying = () => {
+      setReady(true)
+      setPlaying(true)
+      setPlayError('')
+    }
+    const handlePause = () => {
+      setPlaying(false)
+    }
+    const handleError = () => {
+      const code = ref.current?.error?.code
+      setReady(false)
+      setPlaying(false)
+      setPlayError(code ? `MediaError(${code})` : 'MediaError')
+      onFailure?.()
+    }
+    return h('video', {
+      ref,
+      src,
+      poster,
+      muted: true,
+      autoPlay: Boolean(animate),
+      loop: true,
+      playsInline: true,
+      preload: animate || !poster ? 'auto' : 'metadata',
+      'aria-hidden': true,
+      'data-frame-ready': ready || undefined,
+      'data-playing': playing ? 'true' : 'false',
+      'data-play-error': playError || undefined,
+      onLoadedMetadata: syncPlayback,
+      onLoadedData: revealAndSync,
+      onCanPlay: revealAndSync,
+      onPlaying: handlePlaying,
+      onPause: handlePause,
+      onError: handleError,
+    })
   }
   function localArtworkUrl(url) { return url && (transport ? transport.path(url, 'local') : url) }
   function ConversationBackground({ sessionId, sessions }) {
     const { data } = useDirectory(sessionId, sessions), library = useAvatarLibrary(), [display] = useBackgroundPreference(), directory = useWorkspaceDirectory()
     const host = directory.current ?? 'local'
     const roster = useBotsData()
+    useEffect(() => {
+      if (host !== 'local' || roster || typeof refreshBots !== 'function') return
+      void refreshBots()
+    }, [host, sessionId, Boolean(roster)])
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const treeLinks = typeof useSessionTreeLinks === 'function'
       ? useSessionTreeLinks()
@@ -316,8 +427,15 @@
     const showVideo = root && video && (display === 'motion' || !background)
     return h(React.Fragment, null,
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
-      showVideo && createPortal(h('div', { className: 'kode-scene-video', 'aria-hidden': true },
+      showVideo && createPortal(h('div', { className: 'kode-scene-video', 'data-scene-mode': display === 'motion' ? 'motion' : 'still', 'aria-hidden': true },
         h(BackgroundVideo, { key: video, src: video, poster: background, animate: display === 'motion' })), root))
+  }
+  function ConversationSessionHost({ native, sessions, ...props }) {
+    const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)
+    const sessionId = props.sessionId ?? hookSessionId
+    return h(React.Fragment, null,
+      h(BotSettingsViewBridge, { ...props, native }),
+      sessionId && h(ConversationBackground, { sessionId, sessions }))
   }
   function resolveSessionAvatarId({ sessionId, host = 'local', row, data, bot, treeLinks, avatarRules, avatars } = {}) {
     const nonEmptyId = value => (typeof value === 'string' && value.trim() ? value.trim() : null)
