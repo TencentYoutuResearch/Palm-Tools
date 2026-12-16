@@ -335,12 +335,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'agent-presets', order: 5, label: () => kodeT('Kode 配置'), inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }) }, KodeSettings))
     ctx.inject(['layout'], scope => {
       if (!scope.layout?.selectPanel) return
-      if (kodeEmbedded()) {
-        const KodeMoreItems = ({ onDismiss }) => h(React.Fragment, null,
-          h(MenuItemButton, { icon: glyph(TERMINAL_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-leave') } }, 'Kode 终端'),
-          h(MenuItemButton, { icon: glyph(HISTORY_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') } }, '恢复会话'))
-        scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
-      }
       scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, ({ renderFactorySlot } = {}) => h(KodeBotsPage, { slots: scope.slots, renderFactorySlot, ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))
       // A 创建伙伴 conversation ends with a kode-bot block: show it as a card to confirm.
       scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({ name: 'conversation.chat.markdown.fence', key: 'kode-bot', id: 'kode-bot-proposal' }, BotProposalCard))
@@ -364,7 +358,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
       if (kodeEmbedded()) {
-        scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-leave' }, () => h(KodeLeavePage, { layout: scope.layout })))
+        const KodeMoreItems = ({ onDismiss }) => h(MenuItemButton, {
+          icon: glyph(HISTORY_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') },
+        }, '恢复会话')
+        scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
         scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
         // Kode's extension panels follow the installed extensions and their badges.
         let panelSlots = []

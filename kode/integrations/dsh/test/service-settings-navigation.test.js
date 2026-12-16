@@ -11,6 +11,7 @@ function fixture(open = () => {}) {
     h, React: { Fragment: 'fragment', useRef: value => ({ current: value }) },
     useState: value => [typeof value === 'function' ? value() : value, () => {}], useEffect(fn) { fn() },
     transport: { current: 'local' }, requestedServiceHost: undefined, requestedSettingsSection: undefined,
+    devicesSnapshot: {}, kodeEmbedded: () => false, glyph: () => 'terminal', TERMINAL_GLYPH: '',
     window: { dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }, CustomEvent: class {}, requestAnimationFrame() {},
     AccountSettingsBody: 'account', WorktreeSettings: 'worktrees', SessionBehaviorSettings: 'behavior', DelegationSettingsBody: 'delegation',
     NotificationSettingsBody: 'notifications', InterfaceSettingsBody: 'appearance', HubSettings: 'hub', AgentSettingsBody: 'agents', PersonalizationSettings: 'personalization', PowerSettings: 'power',
@@ -28,6 +29,34 @@ function fixture(open = () => {}) {
   return { scope, slots }
 }
 const nodes = tree => [tree, ...tree.children.filter(child => child && typeof child === 'object').flatMap(nodes)]
+
+test('only embedded Kode settings offer the terminal switch and dismiss before handing off the active local session', () => {
+  const { scope, slots } = fixture()
+  const events = []
+  const byId = { idle: {}, shown: { retainedBy: { mainView: 1 } } }
+  const sessions = { list: { getSnapshot: () => ({ byId }) } }
+  const render = () => nodes(scope.KodeSettings({ slots, sessions, close: () => events.push('closed') }))
+  const switches = () => render().filter(node => node.props['data-kode-switch-mode'] === 'tui')
+  assert.equal(switches().length, 0)
+  scope.kodeEmbedded = () => true
+  scope.window.kodeHost = { request: (action, params) => events.push(params ? [action, { ...params }] : action) }
+  const cards = render().filter(node => node.props['data-kode-work-mode'] === 'dsh')
+  assert.equal(cards.length, 1)
+  assert.match(JSON.stringify(cards[0]), /工作模式.*当前为 DSH 对话模式.*切换到 TUI/)
+  const [button] = switches()
+  assert.equal(switches().length, 1)
+  button.props.onClick()
+  assert.deepEqual(events, ['closed', ['switch-view', { to: 'tui', session: 'shown' }]])
+  scope.transport.current = 'worker'
+  button.props.onClick()
+  scope.transport.current = 'local'
+  scope.devicesSnapshot.activeDeviceId = 'mobile'
+  button.props.onClick()
+  scope.devicesSnapshot.activeDeviceId = null
+  delete byId.shown
+  button.props.onClick()
+  assert.deepEqual(events.slice(2), ['closed', 'leave', 'closed', 'leave', 'closed', 'leave'])
+})
 
 test('service recovery navigation selects the failing Host without switching the workspace', () => {
   const opened = [], { scope, slots } = fixture(id => opened.push(id))

@@ -2,12 +2,12 @@
   /**
    * Activity rail: the narrow strip at the window's left edge, modelled on
    * the Codex/Slack desktop rail. Kode's own surfaces (sessions, memory,
-   * plugins) sit at the top, extension-contributed views below a divider,
+   * plugins) sit at the top, extension panels below a divider,
    * and identity plus settings at the bottom. The session sidebar beside it
    * only lists conversations.
    */
   import type { CloudSyncStatus } from './ipc'
-  import { panelKey, type PanelTarget, type SessionViewTarget } from './extensions'
+  import { panelKey, type PanelTarget } from './extensions'
   import { ICON_NAMES, type IconName } from './Icon.svelte'
   import AccountMenu from './AccountMenu.svelte'
   import UpdateButton from './UpdateButton.svelte'
@@ -20,11 +20,6 @@
     memoryPending: number
     onOpenMemory: () => void
     onOpenPlugins: () => void
-    views: SessionViewTarget[]
-    /** Extension id of the view in front, null in the terminal mode. */
-    activeView: string | null
-    switching: boolean
-    onOpenView: (target: SessionViewTarget) => void
     panels: PanelTarget[]
     /** `panelKey` of the panel in front, null when none is. */
     activePanel: string | null
@@ -47,10 +42,6 @@
     memoryPending,
     onOpenMemory,
     onOpenPlugins,
-    views,
-    activeView,
-    switching,
-    onOpenView,
     panels,
     activePanel,
     panelBadges,
@@ -99,7 +90,7 @@
   <div class="rail-group">
     <button
       class="rail-btn"
-      class:active={sessionsVisible && !activeView}
+      class:active={sessionsVisible && !activePanel}
       aria-pressed={sessionsVisible}
       title={`${tr('rail.sessions')} (⌘B)`}
       aria-label={tr('rail.sessions')}
@@ -124,19 +115,6 @@
   <div class="rail-sep" aria-hidden="true"></div>
 
   <div class="rail-group">
-    {#each views as target (`${target.extension}:${target.view.id}`)}
-      <button
-        class="rail-btn"
-        class:active={activeView === target.extension}
-        aria-pressed={activeView === target.extension}
-        disabled={switching}
-        title={tr('extensions.switch.toView', { name: target.view.title })}
-        aria-label={target.view.title}
-        onclick={() => onOpenView(target)}
-      >
-        <Icon name="message-square" size={18} />
-      </button>
-    {/each}
     {#each panels as target (panelKey(target))}
       {@const badge = panelBadges[panelKey(target)] ?? 0}
       <button

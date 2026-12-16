@@ -30,14 +30,6 @@
     }, [panel.extension, panel.id])
     return h('div', { ref: area, className: 'kode-panel-host', 'aria-label': panel.title })
   }
-  function KodeLeavePage({ layout }) {
-    useEffect(() => {
-      window.kodeHost.request('leave')
-      const timer = setTimeout(() => layout?.selectPanel(null), 600)
-      return () => clearTimeout(timer)
-    }, [])
-    return h('div', { className: 'kode-leave-page' }, '正在返回 Kode…')
-  }
   function HandoffAction({ sessionId, sessions, panel, dismissOverlay }) {
     if (catalogBlank(sessions, sessionId)) return null
     const open = () => {

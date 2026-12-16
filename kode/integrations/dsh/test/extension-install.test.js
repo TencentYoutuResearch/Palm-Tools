@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -45,7 +45,7 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
     files.set('/data/runtime/node_modules/pnpm/bin/pnpm.mjs', '')
   }
   if (marker) files.set('/data/runtime/install.complete', 'new\n')
-  const installs = [], quarantines = []
+  const installs = [], quarantines = [], messages = []
   const mocks = {
     join: posix.join, runtime: '/data/runtime', data: '/data', dshVersion: 'new', pnpmVersion: 'pnpm-new',
     existsSync: p => files.has(p),
@@ -54,7 +54,7 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
       try { return JSON.parse(files.get(manifest)).version === version } catch { return false }
     },
     rm: async p => files.delete(p),
-    progress() {}, log() {},
+    progress(...args) { messages.push(args) }, log() {},
     writeFile: async (p, v) => files.set(p, v),
     quarantineDependencies: async () => { quarantines.push(true) },
     installWithRegistryFallback: async (_run, args) => {
@@ -68,7 +68,7 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
     run() {},
   }
   const fn = compileFunction(`${installBody}; return ensureDsh`, Object.keys(mocks))(...Object.values(mocks))
-  return { fn, installs, quarantines, files }
+  return { fn, installs, quarantines, files, messages }
 }
 test('runtime upgrade and legacy stamps reinstall the integration', async () => {
   for (const stamp of ['hash', 'old:hash']) {
@@ -114,12 +114,14 @@ test('ensureDsh installs and upgrades the launcher-owned pnpm runtime with dsh',
   assert.deepEqual(await fresh.fn(), expected)
   assert.equal(fresh.quarantines.length, 1)
   assert.equal(fresh.installs.length, 1)
+  assert.ok(fresh.messages.some(([step, zh, en]) => step === 2 && /DSH/i.test(zh) && /DSH/i.test(en)))
   assert.deepEqual(fresh.installs[0].slice(-2), ['@deepseek-ai/dsh@new', 'pnpm@pnpm-new'])
 
   const legacy = dshFixture({ dsh: true, pnpm: false, marker: true })
   assert.deepEqual(await legacy.fn(), expected)
   assert.equal(legacy.quarantines.length, 0)
   assert.equal(legacy.installs.length, 1)
+  assert.ok(legacy.messages.some(([step, zh, en]) => step === 2 && /pnpm/i.test(zh) && /pnpm/i.test(en)))
   assert.deepEqual(legacy.installs[0].slice(-2), ['@deepseek-ai/dsh@new', 'pnpm@pnpm-new'])
 
   const ready = dshFixture({ dsh: true, pnpm: true, marker: true })
@@ -146,6 +148,55 @@ test('the DSH operations parser treats named local archives as tarballs, not reg
   const result = spawnSync(process.execPath, ['--import', preload.href, '--input-type=module', '-e', script],
     { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
+})
+
+test('only a vendored upgrade exempts the locked local version from pnpm release-age lookup', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-pnpm-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const profile = join(home, 'profiles', 'kode')
+  await mkdir(profile, { recursive: true })
+  const workspace = join(profile, 'pnpm-workspace.yaml')
+  const settings = "minimumReleaseAge: 120\nminimumReleaseAgeExclude: ['other@1.0.0']\n"
+  await writeFile(workspace, settings)
+  const preload = new URL('../kode-extension/bin/install-spec.mjs', import.meta.url)
+  const spec = '@kode/dsh@file:' + join(home, 'cache dir', 'kode-dsh-112233445566.tgz')
+  function check(target, overrides = {}) {
+    const env = { ...process.env, DSH_HOME: home, PNPM_CONFIG_MINIMUM_RELEASE_AGE: '120' }
+    delete env.PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE
+    delete env.pnpm_config_minimum_release_age_exclude
+    const script = `console.log(JSON.stringify([process.env.PNPM_CONFIG_MINIMUM_RELEASE_AGE,
+      JSON.parse(process.env.PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE ?? 'null')]))`
+    const result = spawnSync(process.execPath, ['--import', preload.href, '-e', script,
+      'plugin', '--profile', 'kode', 'add', target], { env: { ...env, ...overrides }, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  assert.deepEqual(check(spec), ['120', null]) // fresh install
+  const lock = join(profile, 'pnpm-lock.yaml')
+  const ref = 'file:../cache dir/kode-dsh-aabbccddeeff.tgz'
+  const yaml = `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      '@kode/dsh':
+        version: ${ref}
+packages:
+  '@kode/dsh@${ref}':
+    resolution: {integrity: sha512-fixture}
+    version: 0.1.0
+`
+  await writeFile(lock, yaml)
+  assert.deepEqual(check(spec), ['120', ['other@1.0.0', '@kode/dsh@0.1.0']])
+  assert.deepEqual(check(spec, { PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE: '["prev"]' }),
+    ['120', ['prev', '@kode/dsh@0.1.0']])
+  assert.deepEqual(check(spec, { pnpm_config_minimum_release_age_exclude: 'prev' }),
+    ['120', ['prev', '@kode/dsh@0.1.0']])
+  assert.deepEqual(check(spec.replace('kode-dsh-112233445566.tgz', 'custom.tgz')), ['120', null])
+  assert.deepEqual(check('@kode/dsh@latest'), ['120', null])
+  assert.equal(await readFile(workspace, 'utf8'), settings)
+  assert.equal(await readFile(lock, 'utf8'), yaml)
+  await writeFile(lock, yaml.replaceAll(ref, '0.1.0'))
+  assert.deepEqual(check(spec), ['120', null])
 })
 
 test('start.mjs allows fallbackNode bootstrap on Node 18..24.8 instead of hard-failing', () => {

@@ -154,8 +154,13 @@ impl Backends {
             None => vec![],
         };
 
-        let (program, prepend_bin) =
-            resolve_command(&backend.command, launch.dir, launch.data_dir, &launch.on_progress)?;
+        let dsh_locale = (id == "kode.new-ui").then(|| {
+            launch.env.iter().find(|(name, _)| name == "KODE_UI_LOCALE")
+                .map(|(_, value)| value.as_str()).unwrap_or("system")
+        });
+        let (program, prepend_bin) = resolve_command(
+            dsh_locale, &backend.command, launch.dir, launch.data_dir, &launch.on_progress,
+        )?;
         // The env may hold tokens, so it stays out of the log.
         let started = Instant::now();
         tracing::info!(target: "extension", extension = %id, command = %program.display(), ready_timeout_secs = backend.ready_timeout_secs, "starting extension backend");
@@ -262,7 +267,8 @@ impl Backends {
             }
         };
         let running = Running { url, pid: child.id() };
-        tracing::info!(target: "extension", extension = %id, url = %running.url, pid = running.pid, elapsed_ms = started.elapsed().as_millis() as u64, "extension backend ready");
+        // The launch URL can carry a one-time login token.
+        tracing::info!(target: "extension", extension = %id, pid = running.pid, elapsed_ms = started.elapsed().as_millis() as u64, "extension backend ready");
         self.running.lock().insert(
             id,
             Managed {
@@ -290,6 +296,8 @@ impl Backends {
 }
 
 const MANAGED_NODE_VERSION: &str = "24.22.3";
+// Keep in sync with integrations/dsh/kode-extension/bin/start.mjs.
+const DSH_STARTUP_STEPS: u32 = 6;
 
 fn node_exe_name() -> &'static str {
     if cfg!(windows) {
@@ -548,6 +556,8 @@ fn extract_archive(archive: &Path, dest: &Path, ext: &str) -> Result<(), String>
 
 fn provision_managed_node(
     data_dir: &Path,
+    steps: u32,
+    chinese: bool,
     on_progress: &(dyn Fn(Progress) + Send + 'static),
 ) -> Result<(PathBuf, PathBuf), String> {
     let target = managed_node_root(data_dir);
@@ -568,11 +578,15 @@ fn provision_managed_node(
     let folder_name = format!("node-v{MANAGED_NODE_VERSION}-{slug}");
     let archive_name = format!("{folder_name}.{ext}");
 
-    let message = format!("正在下载 dsh 专用 Node.js {MANAGED_NODE_VERSION} 运行环境（仅首次）");
+    let message = if chinese {
+        format!("正在下载 Node.js {MANAGED_NODE_VERSION} 运行环境（仅首次）")
+    } else {
+        format!("Downloading Node.js {MANAGED_NODE_VERSION} for first use")
+    };
     on_progress(Progress {
         message: message.clone(),
         step: Some(1),
-        total: Some(4),
+        total: Some(steps),
         percent: None,
     });
 
@@ -595,7 +609,7 @@ fn provision_managed_node(
                         None => format!("{message} · {:.1} MB", mb(done)),
                     },
                     step: Some(1),
-                    total: Some(4),
+                    total: Some(steps),
                     percent: total.map(|total| (done as f64 * 100.0 / total as f64).min(100.0) as f32),
                 });
             };
@@ -611,15 +625,21 @@ fn provision_managed_node(
             }
         }
         if !downloaded {
-            return Err(format!(
-                "自动安装 Node.js {MANAGED_NODE_VERSION} 失败（{last_err}）。请检查网络或手动安装 Node.js >= {MANAGED_NODE_VERSION}。"
-            ));
+            return Err(if chinese {
+                format!("自动安装 Node.js {MANAGED_NODE_VERSION} 失败（{last_err}）。请检查网络或手动安装 Node.js >= {MANAGED_NODE_VERSION}。")
+            } else {
+                format!("Could not install Node.js {MANAGED_NODE_VERSION} ({last_err}). Check your connection or install Node.js {MANAGED_NODE_VERSION} or later.")
+            });
         }
 
         on_progress(Progress {
-            message: format!("正在解压 Node.js {MANAGED_NODE_VERSION} 运行环境"),
+            message: if chinese {
+                format!("正在解压 Node.js {MANAGED_NODE_VERSION} 运行环境")
+            } else {
+                format!("Extracting Node.js {MANAGED_NODE_VERSION}")
+            },
             step: Some(1),
-            total: Some(4),
+            total: Some(steps),
             percent: None,
         });
         extract_archive(&archive_path, &staging, ext)?;
@@ -628,9 +648,11 @@ fn provision_managed_node(
         if !staged_node.is_file()
             || !probe_node_version(&staged_node).is_some_and(node_supports_dsh)
         {
-            return Err(format!(
-                "下载的 Node.js {MANAGED_NODE_VERSION} 运行环境校验失败"
-            ));
+            return Err(if chinese {
+                format!("下载的 Node.js {MANAGED_NODE_VERSION} 运行环境校验失败")
+            } else {
+                format!("The downloaded Node.js {MANAGED_NODE_VERSION} runtime failed verification")
+            });
         }
 
         if target.exists() {
@@ -737,7 +759,20 @@ fn discover_modern_node(data_dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
         })
 }
 
+fn use_chinese(locale: &str) -> bool {
+    match locale {
+        "en" => false,
+        "zh-CN" => true,
+        _ => ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|value| !value.is_empty())
+            .is_some_and(|value| value.to_ascii_lowercase().starts_with("zh")),
+    }
+}
+
 fn resolve_command(
+    dsh_locale: Option<&str>,
     command: &str,
     dir: &Path,
     data_dir: &Path,
@@ -747,12 +782,28 @@ fn resolve_command(
         return Ok((dir.join(command), None));
     }
     if command == "node" {
+        let chinese = dsh_locale.map(use_chinese).unwrap_or(true);
+        let steps = if dsh_locale.is_some() {
+            on_progress(Progress {
+                message: if chinese {
+                    "正在检查 DSH 所需的 Node.js 版本"
+                } else {
+                    "Checking the Node.js version required by DSH"
+                }.into(),
+                step: Some(1),
+                total: Some(DSH_STARTUP_STEPS),
+                percent: None,
+            });
+            DSH_STARTUP_STEPS
+        } else {
+            4
+        };
         if let Some(found) = discover_modern_node(data_dir) {
             return Ok(found);
         }
         // Automatically provision a private standalone Node 24 runtime (with npm)
         // when the system has no Node or an older Node version.
-        match provision_managed_node(data_dir, on_progress) {
+        match provision_managed_node(data_dir, steps, chinese, on_progress) {
             Ok((node, bin_dir)) => return Ok((node, Some(bin_dir))),
             Err(error) => {
                 // If an older system `node` >= 18 exists, let `start.mjs` attempt its
@@ -913,5 +964,50 @@ mod tests {
         let (found, found_bin) = discover_modern_node(dir.path()).expect("should find managed node");
         assert_eq!(found, node_path);
         assert_eq!(found_bin, Some(bin_dir));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsh_forwards_node_and_launcher_progress_in_order_before_ready() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (node, bin) = managed_node_paths(&managed_node_root(dir.path()));
+        std::fs::create_dir_all(bin).unwrap();
+        std::fs::write(&node, r#"#!/bin/sh
+if [ "$1" = "-v" ]; then echo v24.22.3; exit 0; fi
+echo '{"type":"kode.extension.progress","step":4,"total":6,"message":"Updating"}'
+echo '{"type":"kode.extension.progress","step":4,"total":6,"message":"Verifying"}'
+echo '{"type":"kode.extension.ready","protocol_version":1,"url":"http://127.0.0.1:4000/?token=fixture"}'
+echo '{"type":"kode.extension.progress","step":6,"total":6,"message":"Late"}'
+read -r line
+"#).unwrap();
+        std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (id, locale) in [("kode.new-ui", "en"), ("kode.new-ui", "zh-CN"), ("fixture", "en")] {
+            let manifest: Manifest = serde_json::from_value(serde_json::json!({
+                "schema": "kode.extension/v1", "id": id, "name": "Fixture", "version": "0.0.1",
+                "backend": {"command": "node", "args": [], "ready_timeout_secs": 5}
+            })).unwrap();
+            let backends = Backends::default();
+            let (tx, rx) = mpsc::channel();
+            backends.ensure(Launch {
+                manifest: &manifest,
+                dir: dir.path(),
+                data_dir: dir.path(),
+                env: vec![("KODE_UI_LOCALE".into(), locale.into())],
+                spawn_env: None,
+                on_progress: Box::new(move |progress| tx.send(progress).unwrap()),
+            }).unwrap();
+            backends.stop(id);
+            if id == "kode.new-ui" {
+                let probe = rx.try_recv().unwrap();
+                assert_eq!((probe.step, probe.total), (Some(1), Some(6)));
+                assert!(probe.message.contains("Node.js"));
+                assert!(probe.message.starts_with(if locale == "en" { "Checking" } else { "正在检查" }));
+            }
+            assert_eq!(rx.try_recv().unwrap().message, "Updating");
+            assert_eq!(rx.try_recv().unwrap().message, "Verifying");
+            assert!(rx.try_recv().is_err());
+            assert!(backends.logs(id).iter().all(|line| !line.contains("token=")));
+        }
     }
 }

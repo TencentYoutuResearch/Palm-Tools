@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2195 / 2195 | 100.0% |
-| en | English | 2195 / 2195 | 100.0% |
-| ja | 日本語 | 2090 / 2195 | 95.2% |
-| es | Español | 2082 / 2195 | 94.9% |
-| fr | Français | 2082 / 2195 | 94.9% |
-| de | Deutsch | 2082 / 2195 | 94.9% |
-| ru | Русский | 2082 / 2195 | 94.9% |
-| pt | Português (Brasil) | 2082 / 2195 | 94.9% |
+| zh | 中文 | 2198 / 2198 | 100.0% |
+| en | English | 2198 / 2198 | 100.0% |
+| ja | 日本語 | 2093 / 2198 | 95.2% |
+| es | Español | 2085 / 2198 | 94.9% |
+| fr | Français | 2085 / 2198 | 94.9% |
+| de | Deutsch | 2085 / 2198 | 94.9% |
+| ru | Русский | 2085 / 2198 | 94.9% |
+| pt | Português (Brasil) | 2085 / 2198 | 94.9% |
 
-源文案 2195 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2198 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1619,6 +1619,9 @@
 | Kode 通知 | Kode notifications | Kode の通知 | Notificaciones de Kode | Notifications Kode | Kode-Benachrichtigungen | Уведомления Kode | Notificações do Kode |
 | Kode 用户 | Kode user | Kode ユーザー | Usuario de Kode | Utilisateur Kode | Kode-Nutzer | Пользователь Kode | Usuário Kode |
 | Kode 账号 | Kode account | Kode アカウント | Cuenta de Kode | Compte Kode | Kode-Konto | Аккаунт Kode | Conta Kode |
+| 工作模式 | Work mode | 作業モード | Modo de trabajo | Mode de travail | Arbeitsmodus | Режим работы | Modo de trabalho |
+| 当前为 DSH 对话模式 | Currently using DSH chat | 現在は DSH チャットモードです | Modo actual: chat de DSH | Mode actuel : discussion DSH | Derzeit im DSH-Chatmodus | Текущий режим: чат DSH | Modo atual: conversa do DSH |
+| 切换到 TUI | Switch to TUI | TUI に切り替え | Cambiar a TUI | Passer à la TUI | Zur TUI wechseln | Переключиться на TUI | Mudar para TUI |
 | Kode 终端 | Kode terminal | Kode ターミナル | Terminal de Kode | Terminal Kode | Kode-Terminal | Терминал Kode | Terminal do Kode |
 | Kode 主机传输插件尚未就绪。 | The Kode host transport plugin isn't ready yet. | Kode のホスト転送プラグインの準備がまだできていません。 | El plugin de transporte del host de Kode aún no está listo. | Le plugin de transport de l’hôte Kode n’est pas encore prêt. | Das Kode-Host-Transport-Plugin ist noch nicht bereit. | Плагин передачи хоста Kode ещё не готов. | O plugin de transporte do Host Kode ainda não está pronto. |
 | Linear 团队（可选） | Linear team (optional) | Linear チーム（任意） | Equipo de Linear (opcional) | Équipe Linear (facultatif) | Linear-Team (optional) | Команда Linear (необязательно) | Equipe do Linear (opcional) |

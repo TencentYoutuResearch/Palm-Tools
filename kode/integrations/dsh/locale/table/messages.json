@@ -14013,6 +14013,33 @@
       "pt": "Conta Kode",
       "ru": "Аккаунт Kode"
     },
+    "工作模式": {
+      "en": "Work mode",
+      "de": "Arbeitsmodus",
+      "es": "Modo de trabajo",
+      "fr": "Mode de travail",
+      "ja": "作業モード",
+      "pt": "Modo de trabalho",
+      "ru": "Режим работы"
+    },
+    "当前为 DSH 对话模式": {
+      "en": "Currently using DSH chat",
+      "de": "Derzeit im DSH-Chatmodus",
+      "es": "Modo actual: chat de DSH",
+      "fr": "Mode actuel : discussion DSH",
+      "ja": "現在は DSH チャットモードです",
+      "pt": "Modo atual: conversa do DSH",
+      "ru": "Текущий режим: чат DSH"
+    },
+    "切换到 TUI": {
+      "en": "Switch to TUI",
+      "de": "Zur TUI wechseln",
+      "es": "Cambiar a TUI",
+      "fr": "Passer à la TUI",
+      "ja": "TUI に切り替え",
+      "pt": "Mudar para TUI",
+      "ru": "Переключиться на TUI"
+    },
     "Kode 终端": {
       "en": "Kode terminal",
       "de": "Kode-Terminal",

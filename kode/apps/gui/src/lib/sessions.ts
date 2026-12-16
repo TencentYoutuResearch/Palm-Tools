@@ -1,5 +1,5 @@
 import { writable, get, derived } from 'svelte/store'
-import { invoke } from './host_bridge.ts'
+import { invoke, type UnlistenFn } from './host_bridge.ts'
 import {
   ipc,
   endpointIpc,
@@ -331,20 +331,20 @@ function upsertLocalTabFromDto(dto: {
   ensureMounted(dto.id)
 }
 
-// 元数据 / 退出事件订阅(全局一次)
-let metaUnlisten: (() => void) | null = null
-let createdUnlisten: (() => void) | null = null
-let exitUnlisten: (() => void) | null = null
-let quitUnlisten: (() => void) | null = null
+// Boot retries and concurrent callers share one complete set of listeners.
+let eventSubscriptions: { controller: AbortController; ready: Promise<void> } | null = null
 /** Kode is quitting: CLI exits from here on are not tabs closing. */
 let quitting = false
-let attentionUnlisten: (() => void) | null = null
-let attentionClearUnlisten: (() => void) | null = null
-let turnFinishedUnlisten: (() => void) | null = null
-let statusUnlisten: (() => void) | null = null
-let focusUnlisten: (() => void) | null = null
 
 let sharedTimer: ReturnType<typeof setInterval> | null = null
+/** Polling can publish and select tabs. Wait until setup has selected a mode. */
+export function startSharedSessionPolling(): void {
+  if (sharedTimer !== null) return
+  sharedTimer = setInterval(() => {
+    void refreshSharedSessions().catch(error => console.warn('Shared runtime unavailable:', error))
+  }, 2000)
+}
+
 let sharedRefresh: Promise<void> | null = null
 let sharedPersistEnabled = false
 export function setSharedPersistEnabled(enabled: boolean): void { sharedPersistEnabled = enabled }
@@ -354,7 +354,13 @@ const sharedPersistSignature = (list: TabInfo[]) =>
     .map((tab) => `${tab.backendKey}\0${tab.sessionId ?? ''}\0${tab.dshSessionId ?? ''}\0${tab.cwd ?? ''}\0${tab.title}\0${tab.model}`)
     .join('\n')
 type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; tokens?: { total?: number } }
-async function sharedSessions(): Promise<SharedSession[]> { return (await invoke<{ sessions: SharedSession[] }>('shared_runtime_sessions')).sessions.filter(row => row.runtime === 'dsh') }
+// The workbench can list saved sessions while their DSH host is offline.
+export const dshOnline = writable(false)
+async function sharedSessions(): Promise<SharedSession[]> {
+  const snapshot = await invoke<{ sessions: SharedSession[]; runtimes: Record<string, boolean> }>('shared_runtime_sessions')
+  dshOnline.set(!!snapshot.runtimes?.dsh)
+  return snapshot.sessions.filter(row => row.runtime === 'dsh')
+}
 function sharedTab(row: SharedSession): TabInfo { return { id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp', backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, sessionId: row.native_thread_id ?? row.runtime_session_id, tokens: row.tokens?.total, status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle', endpointId: ENDPOINT_LOCAL } }
 /** Pull runtime-hosted (dsh) sessions now instead of waiting for the next poll. */
 export function syncSharedSessions(): Promise<void> { return refreshSharedSessions() }
@@ -381,9 +387,38 @@ async function refreshSharedSessions() {
   return sharedRefresh
 }
 
-export async function startEventSubscriptions() {
-  if (metaUnlisten) return
-  if (!sharedTimer) sharedTimer = setInterval(() => { void refreshSharedSessions().catch(error => console.warn('Shared runtime unavailable:', error)) }, 2000)
+export function startEventSubscriptions(): Promise<void> {
+  if (eventSubscriptions) return eventSubscriptions.ready
+  const controller = new AbortController()
+  const ready = registerSessionEvents(controller.signal).catch((error) => {
+    if (eventSubscriptions?.controller === controller) eventSubscriptions = null
+    controller.abort()
+    throw error
+  })
+  eventSubscriptions = { controller, ready }
+  return ready
+}
+
+async function registerSessionEvents(signal: AbortSignal) {
+  async function subscribe<Args extends unknown[]>(
+    register: (cb: (...args: Args) => void) => Promise<UnlistenFn>,
+    handle: (...args: Args) => void,
+  ) {
+    signal.throwIfAborted()
+    const unlisten = await register((...args) => {
+      if (!signal.aborted) handle(...args)
+    })
+    function dispose() {
+      try { unlisten() } catch (error) { console.warn('Session listener cleanup failed:', error) }
+    }
+    // Teardown can race an outstanding bridge registration.
+    if (signal.aborted) {
+      dispose()
+      signal.throwIfAborted()
+    }
+    signal.addEventListener('abort', dispose, { once: true })
+  }
+
   const subscribedAt = Date.now()
   const STARTUP_REPLAY_SUPPRESS_MS = 4_000
 
@@ -393,19 +428,19 @@ export async function startEventSubscriptions() {
     return Date.now() - subscribedAt < STARTUP_REPLAY_SUPPRESS_MS
   }
 
-  createdUnlisten = await ipc.onSessionCreated((session) => {
+  await subscribe(ipc.onSessionCreated, (session) => {
     console.log('[session-created] received event, id=%d backend=%s', session.id, session.backend_key)
     upsertLocalTabFromDto(session)
     schedulePersist()
   })
-  metaUnlisten = await ipc.onSessionMeta((m) => {
+  await subscribe(ipc.onSessionMeta, (m) => {
     if (m.model) console.debug('[session-meta] id=%d model=%s', m.id, m.model)
     tabs.update((arr) => sessionMetadata.receive(arr, m))
     // title / model / session_id 变了要持久化(token / cost 不持久化,频繁变化没意义)
     if (m.title || m.model || m.session_id) schedulePersist()
   })
-  quitUnlisten = await ipc.onAppQuitting(() => { quitting = true })
-  exitUnlisten = await ipc.onSessionExited((m) => {
+  await subscribe(ipc.onAppQuitting, () => { quitting = true })
+  await subscribe(ipc.onSessionExited, (m) => {
     // Quitting ends every CLI with Kode: those tabs were not closed and must
     // come back next launch, so leave the list (and its saved copy) alone.
     if (quitting) return
@@ -466,7 +501,7 @@ export async function startEventSubscriptions() {
   /** attention 置位时的 timestamp（ms），用于保证动效至少显示足够久 */
   let attentionSince = new Map<SessionId, number>()
 
-  attentionUnlisten = await ipc.onSessionAttention((m) => {
+  await subscribe(ipc.onSessionAttention, (m) => {
     // 不论是不是 active tab,都标记 — active tab 仍然要看到提示(降级动画)
     attentionSince.set(m.id, Date.now())
     const tab = get(tabs).find((t) => t.id === m.id)
@@ -485,7 +520,7 @@ export async function startEventSubscriptions() {
       arr.map((t) => (t.id === m.id ? { ...t, attention: m.kind } : t)),
     )
   })
-  attentionClearUnlisten = await ipc.onSessionAttentionClear((m) => {
+  await subscribe(ipc.onSessionAttentionClear, (m) => {
     // Hook relay 信号是 authoritative 的,无需最小可见延迟。
     // scan_loop 的 detect()=None 也是可靠的(prompt 确实从屏幕消失)。
     tabs.update((arr) =>
@@ -494,7 +529,7 @@ export async function startEventSubscriptions() {
     clearAppEvents((event) => event.dedupeKey === `attention:${m.id}`)
     attentionSince.delete(m.id)
   })
-  turnFinishedUnlisten = await ipc.onSessionTurnFinished((m) => {
+  await subscribe(ipc.onSessionTurnFinished, (m) => {
     tabs.update((arr) =>
       arr.map((t) => (t.id === m.id ? { ...t, attention: null } : t)),
     )
@@ -540,13 +575,13 @@ export async function startEventSubscriptions() {
       )
     }
   })
-  statusUnlisten = await ipc.onSessionStatus((m) => {
+  await subscribe(ipc.onSessionStatus, (m) => {
     sessionStatuses.set(m.id, m.status)
     tabs.update((arr) =>
       arr.map((t) => (t.id === m.id ? { ...t, status: m.status } : t)),
     )
   })
-  focusUnlisten = await ipc.onSessionFocusRequested((m) => {
+  await subscribe(ipc.onSessionFocusRequested, (m) => {
     // SpecOps headless 创建的 session 在主窗口可能还没 tab(错过 session-created
     // 或主窗口刚启动)。此时用 focus payload 里的 DTO 补建,而不是静默忽略。
     upsertLocalTabFromDto(m)
@@ -560,26 +595,11 @@ export async function startEventSubscriptions() {
 }
 
 export function stopEventSubscriptions() {
-  if (sharedTimer) clearInterval(sharedTimer)
+  if (sharedTimer !== null) clearInterval(sharedTimer)
   sharedTimer = null
-  metaUnlisten?.()
-  createdUnlisten?.()
-  exitUnlisten?.()
-  quitUnlisten?.()
-  attentionUnlisten?.()
-  attentionClearUnlisten?.()
-  turnFinishedUnlisten?.()
-  statusUnlisten?.()
-  focusUnlisten?.()
-  metaUnlisten = null
-  createdUnlisten = null
-  exitUnlisten = null
-  quitUnlisten = null
-  attentionUnlisten = null
-  attentionClearUnlisten = null
-  turnFinishedUnlisten = null
-  statusUnlisten = null
-  focusUnlisten = null
+  const current = eventSubscriptions
+  eventSubscriptions = null
+  current?.controller.abort()
   sessionMetadata.clear()
 }
 
