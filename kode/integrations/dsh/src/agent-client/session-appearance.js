@@ -284,12 +284,27 @@
   function localArtworkUrl(url) { return url && (transport ? transport.path(url, 'local') : url) }
   function ConversationBackground({ sessionId, sessions }) {
     const { data } = useDirectory(sessionId, sessions), library = useAvatarLibrary(), [display] = useBackgroundPreference(), directory = useWorkspaceDirectory()
+    const host = directory.current ?? 'local'
+    const roster = useBotsData()
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
+    const treeLinks = typeof useSessionTreeLinks === 'function'
+      ? useSessionTreeLinks()
+      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
     const [root, setRoot] = useState(null)
-    const row = directory.hosts.find(host => host.id === directory.current)?.sessions?.find(row => row.id === sessionId)
-    // Every session of a bot wears the bot's scene.
-    const bot = botOfSession(useBotsData(), sessionId)
-    const avatarId = bot?.avatar ?? (row?.agent?.avatar ?? data?.currentProfile?.avatar)?.id
-    const artwork = display !== 'off' && library.avatars.find(row => row.id === avatarId || row.aliases?.includes(avatarId))
+    const row = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === sessionId)
+    const catalogById = sessions?.list?.getSnapshot?.()?.byId
+    const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId, catalogById, treeLinks) : undefined
+    const avatarId = resolveSessionAvatarId({
+      sessionId,
+      host,
+      row,
+      data,
+      bot,
+      treeLinks,
+      avatarRules: avatarRules?.rules,
+      avatars: library.avatars,
+    })
+    const artwork = display !== 'off' && avatarId ? library.avatars.find(item => item.id === avatarId || item.aliases?.includes(avatarId)) : null
     const background = localArtworkUrl(artwork?.background), video = localArtworkUrl(artwork?.backgroundVideo)
     const anchorRef = useCallback(node => setRoot(node?.closest('[data-conversation-content]') ?? null), [])
     useEffect(() => {
@@ -303,4 +318,40 @@
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
       showVideo && createPortal(h('div', { className: 'kode-scene-video', 'aria-hidden': true },
         h(BackgroundVideo, { key: video, src: video, poster: background, animate: display === 'motion' })), root))
+  }
+  function resolveSessionAvatarId({ sessionId, host = 'local', row, data, bot, treeLinks, avatarRules, avatars } = {}) {
+    const nonEmptyId = value => (typeof value === 'string' && value.trim() ? value.trim() : null)
+    const isPartnerMain = Boolean(
+      host === 'local' && bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId),
+    )
+    if (isPartnerMain) {
+      const partnerAvatarId = nonEmptyId(bot.avatar)
+      if (partnerAvatarId) return partnerAvatarId
+    }
+    const base = data?.currentProfile
+    const explicitAvatarId = nonEmptyId(row?.agent?.avatar?.id) ?? nonEmptyId(base?.avatar?.id)
+    if (explicitAvatarId) return explicitAvatarId
+    const botSession = host === 'local' && bot && !isPartnerMain
+      ? bot.sessions?.find(item => String(item?.id) === String(sessionId))
+      : undefined
+    const treeLink = (treeLinks ?? []).find(item => String(item?.child) === String(sessionId) && item.parent && String(item.parent) !== String(sessionId))
+    const resolvedModel = data?.selection?.model ?? row?.model ?? botSession?.model ?? treeLink?.model ?? base?.defaultModel
+    if (typeof resolveProfileWithAvatarRules === 'function') {
+      const profileBase = base ?? row?.agent ?? {
+        id: botSession?.agent_id ?? botSession?.agent ?? treeLink?.agent_id ?? treeLink?.agent,
+        type: botSession?.agent_type ?? row?.agent_type ?? treeLink?.agent_type ?? 'custom',
+      }
+      const ruleProfile = resolveProfileWithAvatarRules({
+        profile: profileBase,
+        agentId: base?.id ?? row?.agent?.id ?? row?.agent_id ?? botSession?.agent_id ?? botSession?.agent ?? treeLink?.agent_id ?? treeLink?.agent ?? base?.name ?? row?.agent?.name,
+        agentType: base?.type ?? row?.agent?.type ?? row?.agent_type ?? botSession?.agent_type ?? treeLink?.agent_type,
+        model: resolvedModel,
+        rules: avatarRules,
+        avatars,
+        explicitAvatar: null,
+      })
+      const ruleAvatarId = nonEmptyId(ruleProfile?.avatar?.id)
+      if (ruleAvatarId) return ruleAvatarId
+    }
+    return null
   }

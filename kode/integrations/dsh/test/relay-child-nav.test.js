@@ -265,7 +265,7 @@ test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A
   assert.equal(collectNodes(sendRemote, n => n.props?.className?.includes('kode-relay-peer-link')).length, 0, 'remote MessagingTool renders plain text')
 })
 
-test('Scheme A child navigation & identity: partner child (with and without tree link), ordinary child, and partner main in AgentIdentity and SessionParentSection', () => {
+test('Scheme A child navigation & identity: HeaderChildParentLineage on left, compact child identity on right, slot fallback & native subagent guard, and SessionParentSection', () => {
   const opened = []
   let dismissed = 0
   const partnerBot = {
@@ -299,15 +299,19 @@ test('Scheme A child navigation & identity: partner child (with and without tree
     's-partner-child': { title: 'Fix-Wallpaper' },
     's-ord-parent': { title: '普通母会话' },
     's-ord-child': { title: '普通子任务' },
+    's-native-sub': { title: '原生子智能体', origin: 'subagent', parentId: 's-ord-parent' },
   }
   let treeLinks = [
     { parent: 's-ord-parent', child: 's-ord-child', kind: 'helper', title: '普通子任务', model: 'deepseek-v4.1-flash' },
+    { parent: 's-ord-parent', child: 's-native-sub', kind: 'helper', title: '原生子智能体' },
   ]
   const sessionsApi = { list: { subscribe() {}, getSnapshot: () => ({ byId: catalogById }) } }
+  const nativeUseSessions = select => select({ byId: catalogById, projectionsBySession: {} })
   const scope = {
-    h, kodeT, React: { Fragment: 'fragment' },
+    h, kodeT, React: { Fragment: 'fragment', useCallback: fn => fn },
     useState: v => [typeof v === 'function' ? v() : v, () => {}],
     useEffect() {},
+    useCallback: fn => fn,
     useSyncExternalStore: (_sub, get) => get(),
     AgentAvatar: 'AgentAvatar', BotAvatar: 'BotAvatar', SessionPanelRow: 'SessionPanelRow',
     HandoffAction: 'HandoffAction', Tooltip: 'Tooltip', Button: 'Button', SettingsTag: 'SettingsTag',
@@ -339,31 +343,102 @@ test('Scheme A child navigation & identity: partner child (with and without tree
     '  const avatarRulesState = { rules: [] }\n',
     between('  function avatarArtworkById(', '  function avatarRulePreviewProfile('),
     between('  // ── Profile-card child rows', '  function PanelAgentRow('),
+    between('  function useSlotEntry(', '  // `hint` names what'),
     between('  function AgentIdentity(', '  function SessionAvatarMenuItem('),
     between('  function BotSessionsSection(', '  function useSessionTreeLinks('),
     between('  const sessionRowTitle =', '  function SessionPolicySection('),
+    between('  const nativeCatalogCache =', '  function NativeSubagentTool('),
   ].join('\n'), scope)
 
-  // 1. Partner child session WITHOUT tree link -> falls back to bot.main_session_id ('s-main')
-  const partnerChildHeader = scope.AgentIdentity({ sessionId: 's-partner-child', sessions: sessionsApi })
-  assert.equal(partnerChildHeader.props.className, 'kode-agent-identity is-child-nav')
-  assert.equal(hasNestedButtons(partnerChildHeader), false)
-  const crumb = collectNodes(partnerChildHeader, n => n.type === 'button' && n.props?.className === 'kode-parent-crumb')[0]
-  assert.ok(crumb, 'partner child header renders clickable parent breadcrumb')
+  const NativeLineage = props => h('native-lineage', props)
+
+  // 1. Partner child session WITHOUT tree link -> left HeaderChildParentLineage falls back to bot.main_session_id ('s-main')
+  const partnerLineage = scope.HeaderChildParentLineage({
+    sessionId: 's-partner-child',
+    lineageSessionId: 's-partner-child',
+    sessions: sessionsApi,
+    useSessions: nativeUseSessions,
+    useSession: select => select({}),
+    native: NativeLineage,
+  })
+  assert.equal(partnerLineage.type, 'fragment')
+  assert.equal(hasNestedButtons(partnerLineage), false)
+  const lineageWrap = collectNodes(partnerLineage, n => n.props?.className === 'kode-lineage-parent')[0]
+  assert.ok(lineageWrap, 'left lineage renders .kode-lineage-parent wrapper')
+  assert.equal(lineageWrap.props['data-kode-lineage-parent'], '')
+  const crumb = collectNodes(lineageWrap, n => n.type === 'button' && n.props?.className === 'kode-parent-crumb')[0]
+  assert.ok(crumb, 'partner child lineage renders clickable parent breadcrumb')
   assert.match(textOf(crumb), /←.*小奏-Kode/)
+  assert.equal(textOf(lineageWrap).includes('Fix-Wallpaper'), false, 'left lineage never repeats child session title')
   const crumbAvatar = collectNodes(crumb, n => n.type === 'BotAvatar' || n.type === 'AgentAvatar')[0]
   assert.equal(crumbAvatar.type, 'BotAvatar')
   assert.equal(crumbAvatar.props.bot.avatar, 'gallery/立华奏')
   assert.equal(crumbAvatar.props.size, 16)
+  // Right-click on parent crumb stops propagation so parent title rename menu is not triggered
+  let ctxStopped = false
+  crumb.props.onContextMenu({ stopPropagation() { ctxStopped = true } })
+  assert.equal(ctxStopped, true, 'parent crumb stops contextmenu propagation')
   crumb.props.onClick()
   assert.deepEqual(opened, ['s-main'])
+  // Preserves FilteredSubagentCatalog wrapping native lineage
+  const filteredNode = collectNodes(partnerLineage, n => n.type === scope.FilteredSubagentCatalog)[0]
+  assert.ok(filteredNode, 'HeaderChildParentLineage preserves FilteredSubagentCatalog wrapper')
+  assert.equal(filteredNode.props.native, NativeLineage)
 
+  // Right-side AgentIdentity (kode-child-nav) ONLY renders own avatar button + model pill (no parent crumb, no duplicate title)
+  const partnerChildHeader = scope.AgentIdentity({ sessionId: 's-partner-child', sessions: sessionsApi, childOnly: true })
+  assert.equal(partnerChildHeader.props.className, 'kode-agent-identity is-child-nav')
+  assert.equal(hasNestedButtons(partnerChildHeader), false)
+  assert.equal(collectNodes(partnerChildHeader, n => n.props?.className === 'kode-parent-crumb').length, 0, 'right kode-child-nav removes parent breadcrumb')
+  assert.equal(collectNodes(partnerChildHeader, n => n.props?.className === 'kode-child-self-name').length, 0, 'right kode-child-nav removes duplicate child title')
   const selfGroup = collectNodes(partnerChildHeader, n => n.props?.className === 'kode-child-self')[0]
   assert.ok(selfGroup)
   const selfAvatar = collectNodes(selfGroup, n => n.type === 'AgentAvatar')[0]
   assert.equal(selfAvatar.props.profile.avatar.id, 'gallery/DeepSeek娘', 'child self wears its own DeepSeek娘 avatar')
-  assert.equal(textOf(collectNodes(selfGroup, n => n.props?.className === 'kode-child-self-name')[0]), 'Fix-Wallpaper')
   assert.equal(textOf(collectNodes(selfGroup, n => n.props?.className === 'kode-child-model-pill')[0]), 'deepseek-v4.1-flash')
+
+  // panelChildHeader & legacyHeader remain strictly mutually exclusive
+  const mkSlots = hasPanel => ({
+    subscribe: () => () => {},
+    entries: seat => seat === 'conversation.session.header.utilities' && hasPanel ? [{ options: { id: 'session-panel' } }] : [],
+  })
+  const StubIdentity = props => h('stub-identity', props)
+  const PanelChildCtrl = scope.panelChildHeader(StubIdentity)
+  const LegacyCtrl = scope.legacyHeader(StubIdentity)
+  assert.equal(PanelChildCtrl({ slots: mkSlots(true), sessionId: 's-partner-child' })?.props?.childOnly, true)
+  assert.equal(LegacyCtrl({ slots: mkSlots(true), sessionId: 's-partner-child' }), null)
+  assert.equal(PanelChildCtrl({ slots: mkSlots(false), sessionId: 's-partner-child' }), null)
+  assert.equal(LegacyCtrl({ slots: mkSlots(false), sessionId: 's-partner-child' })?.props?.childOnly, undefined)
+
+  // Native DSH subagent (origin === 'subagent') and ancestor crumbs (openTitle defined) MUST NOT inject .kode-lineage-parent
+  const nativeSubLineage = scope.HeaderChildParentLineage({
+    sessionId: 's-native-sub',
+    lineageSessionId: 's-native-sub',
+    sessions: sessionsApi,
+    useSessions: nativeUseSessions,
+    useSession: select => select({ subagent: { address: { childSessionId: 's-native-sub', parentSessionId: 's-ord-parent' } } }),
+    native: NativeLineage,
+  })
+  assert.equal(collectNodes(nativeSubLineage, n => n.props?.className === 'kode-lineage-parent').length, 0, 'native DSH subagent does not inject Kode parent crumb')
+  assert.equal(nativeSubLineage.type, scope.FilteredSubagentCatalog)
+
+  const ancestorLineage = scope.HeaderChildParentLineage({
+    sessionId: 's-partner-child',
+    lineageSessionId: 's-partner-child',
+    openTitle: () => {},
+    sessions: sessionsApi,
+    useSessions: nativeUseSessions,
+    native: NativeLineage,
+  })
+  assert.equal(collectNodes(ancestorLineage, n => n.props?.className === 'kode-lineage-parent').length, 0, 'ancestor segment does not inject Kode parent crumb')
+
+  // Fallback mode (host without pre-registered conversation.session.header.lineage): native is undefined -> renders .kode-lineage-parent directly
+  const fallbackOnlyLineage = scope.HeaderChildParentLineage({
+    sessionId: 's-partner-child',
+    lineageSessionId: 's-partner-child',
+    sessions: sessionsApi,
+  })
+  assert.equal(fallbackOnlyLineage.props.className, 'kode-lineage-parent')
 
   // Profile card SessionParentSection for partner child no longer returns null!
   const partnerParentCard = scope.SessionParentSection({ sessionId: 's-partner-child', dismissOverlay: () => { dismissed += 1 } })
@@ -383,6 +458,8 @@ test('Scheme A child navigation & identity: partner child (with and without tree
   assert.deepEqual(Array.from(siblingsList.props.rows, r => r.id), ['s-partner-sibling'])
 
   // Partner main session has NO parent breadcrumb and NO SessionParentSection; childOnly returns null
+  const mainLineage = scope.HeaderChildParentLineage({ sessionId: 's-main', lineageSessionId: 's-main', sessions: sessionsApi, useSessions: nativeUseSessions, native: NativeLineage })
+  assert.equal(collectNodes(mainLineage, n => n.props?.className === 'kode-lineage-parent').length, 0)
   const mainHeader = scope.AgentIdentity({ sessionId: 's-main', sessions: sessionsApi })
   assert.equal(mainHeader.props.className, 'kode-agent-identity')
   assert.equal(scope.AgentIdentity({ sessionId: 's-main', sessions: sessionsApi, childOnly: true }), null)
@@ -393,13 +470,12 @@ test('Scheme A child navigation & identity: partner child (with and without tree
     ...treeLinks,
     { parent: 's-ord-parent', child: 's-partner-child', kind: 'helper', title: 'Fix-Wallpaper' },
   ]
-  const linkedPartnerHeader = scope.AgentIdentity({ sessionId: 's-partner-child', sessions: sessionsApi })
-  assert.match(textOf(collectNodes(linkedPartnerHeader, n => n.props?.className === 'kode-parent-crumb')[0]), /普通母会话/)
+  const linkedPartnerLineage = scope.HeaderChildParentLineage({ sessionId: 's-partner-child', lineageSessionId: 's-partner-child', sessions: sessionsApi, useSessions: nativeUseSessions, native: NativeLineage })
+  assert.match(textOf(collectNodes(linkedPartnerLineage, n => n.props?.className === 'kode-parent-crumb')[0]), /普通母会话/)
 
-  // 3. Ordinary child session -> shows ordinary parent avatar (Opus娘) + name + own DeepSeek娘 + SessionParentSection
-  const ordChildHeader = scope.AgentIdentity({ sessionId: 's-ord-child', sessions: sessionsApi })
-  assert.equal(ordChildHeader.props.className, 'kode-agent-identity is-child-nav')
-  const ordCrumb = collectNodes(ordChildHeader, n => n.props?.className === 'kode-parent-crumb')[0]
+  // 3. Ordinary child session -> left lineage shows ordinary parent avatar (Opus娘) + name; right shows own DeepSeek娘 + model pill
+  const ordChildLineage = scope.HeaderChildParentLineage({ sessionId: 's-ord-child', lineageSessionId: 's-ord-child', sessions: sessionsApi, useSessions: nativeUseSessions, native: NativeLineage })
+  const ordCrumb = collectNodes(ordChildLineage, n => n.props?.className === 'kode-parent-crumb')[0]
   assert.match(textOf(ordCrumb), /←.*普通母会话/)
   const ordCrumbAvatar = collectNodes(ordCrumb, n => n.type === 'AgentAvatar')[0]
   assert.equal(ordCrumbAvatar.props.profile.avatar.id, 'gallery/Opus娘')
@@ -416,8 +492,83 @@ test('Scheme A child navigation & identity: partner child (with and without tree
   assert.equal(dismissed, 2)
   assert.equal(opened.at(-1), 's-ord-parent')
 
-  // childOnly mode renders for child session
-  assert.equal(scope.AgentIdentity({ sessionId: 's-ord-child', sessions: sessionsApi, childOnly: true })?.props?.className, 'kode-agent-identity is-child-nav')
+  // childOnly mode renders compact identity for ordinary child session
+  const ordChildHeader = scope.AgentIdentity({ sessionId: 's-ord-child', sessions: sessionsApi, childOnly: true })
+  assert.equal(ordChildHeader?.props?.className, 'kode-agent-identity is-child-nav')
+  assert.equal(collectNodes(ordChildHeader, n => n.props?.className === 'kode-parent-crumb').length, 0)
+  assert.equal(collectNodes(ordChildHeader, n => n.props?.className === 'kode-child-self-name').length, 0)
+})
+
+test('conversation.session.header.lineage slot wiring: wraps native entry when present and registers safe fallback when absent', () => {
+  const lineageWiring = between('    const fallbackHeaderLineage =', "    ctx.slots.inject('sidebar.session.row.hover'")
+  const wrapSlotCode = between('  function wrapSlot(', '  const fetchHost =')
+  const makeHarness = () => {
+    const entries = []
+    const listeners = new Set()
+    const cleanups = []
+    const notify = () => { for (const fn of [...listeners]) fn() }
+    const slots = {
+      inject(_name, fn) { cleanups.push(fn()) },
+      entries: () => entries,
+      subscribe(_name, fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      register(options, component) {
+        const entry = { options, component }
+        entries.push(entry)
+        notify()
+        return () => {
+          const idx = entries.indexOf(entry)
+          if (idx >= 0) entries.splice(idx, 1)
+          notify()
+        }
+      },
+    }
+    const scope = {
+      h,
+      HeaderChildParentLineage: 'HeaderChildParentLineage',
+      ctx: { slots, sessions: { id: 'sessions-token' } },
+    }
+    vm.runInNewContext([wrapSlotCode, lineageWiring].join('\n'), scope)
+    return { entries, slots, cleanup: () => { for (const fn of cleanups) fn?.() } }
+  }
+
+  // Case 1: Host has NO pre-registered lineage entry -> safe fallback is registered with priority 100
+  const noNative = makeHarness()
+  assert.equal(noNative.entries.length, 1, 'registers fallback entry when slot is empty')
+  assert.equal(noNative.entries[0].options.priority, 100)
+  const renderedFallback = noNative.entries[0].component({ sessionId: 's1' })
+  assert.equal(renderedFallback.type, 'HeaderChildParentLineage')
+  assert.equal(renderedFallback.props.native, undefined)
+  assert.equal(renderedFallback.props.sessions.id, 'sessions-token')
+
+  // When a native entry arrives later -> wraps native and disposes fallback without re-entrancy loops
+  const NativeSubagentLineage = () => null
+  noNative.slots.register({ name: 'conversation.session.header.lineage' }, NativeSubagentLineage)
+  assert.equal(noNative.entries.length, 1, 'disposes fallback once native lineage registers')
+  const renderedWrapped = noNative.entries[0].component({ sessionId: 's1' })
+  assert.equal(renderedWrapped.type, 'HeaderChildParentLineage')
+  assert.equal(renderedWrapped.props.native, NativeSubagentLineage)
+  noNative.cleanup()
+  assert.equal(noNative.entries[0].component, NativeSubagentLineage, 'cleanup restores native lineage component')
+
+  // Case 2: Native lineage is ALREADY registered before Kode applies -> wraps it directly, no fallback registered
+  const preEntries = [{ options: { name: 'conversation.session.header.lineage' }, component: NativeSubagentLineage }]
+  const preListeners = new Set()
+  const preSlots = {
+    inject(_name, fn) { fn() },
+    entries: () => preEntries,
+    subscribe(_name, fn) { preListeners.add(fn); return () => preListeners.delete(fn) },
+    register(options, component) {
+      preEntries.push({ options, component })
+      return () => {}
+    },
+  }
+  vm.runInNewContext([wrapSlotCode, lineageWiring].join('\n'), {
+    h,
+    HeaderChildParentLineage: 'HeaderChildParentLineage',
+    ctx: { slots: preSlots, sessions: { id: 'sessions-token' } },
+  })
+  assert.equal(preEntries.length, 1, 'never adds fallback when native entry already exists')
+  assert.equal(preEntries[0].component({ sessionId: 's2' }).props.native, NativeSubagentLineage)
 })
 
 const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -512,7 +663,11 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
   [data-session-panel-row] [data-row-part=lines] { flex: 1; min-width: 0; }
   .ava { width: 16px; height: 16px; border-radius: 50%; background: #2563eb; color: #fff; font-size: 9px; display: inline-flex; align-items: center; justify-content: center; }
   .chat-col { width: 460px; display: grid; gap: 12px; }
-  .header-narrow { width: 340px; display: flex; align-items: center; padding: 6px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; overflow: hidden; }
+  .header-narrow { width: 420px; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; overflow: hidden; }
+  .dsh-crumbs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .dsh-crumbSeg { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+  .dsh-crumb { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 8px; font-size: 14px; line-height: 20px; color: var(--dsw-alias-label-primary); font-weight: 500; }
+  .dsh-headerActions { flex: none; display: flex; align-items: center; gap: 8px; }
   ${css}
 </style>
 </head>
@@ -565,24 +720,36 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
     </section>
 
     <div class="header-narrow" id="narrow-header">
-      <span class="kode-agent-identity is-child-nav" id="child-nav">
-        <button type="button" class="kode-parent-crumb" id="parent-crumb">
-          <span class="kode-parent-crumb-arrow">←</span>
-          <span class="kode-parent-crumb-avatar"><span class="ava">奏</span></span>
-          <span class="kode-parent-crumb-name">小奏-Kode 主会话长标题测试</span>
-        </button>
-        <span class="kode-parent-crumb-sep">/</span>
-        <span class="kode-child-self">
-          <button type="button" class="kode-session-avatar-button" id="child-avatar-btn"><span class="ava">D</span></button>
-          <span class="kode-child-self-name">Fix-Wallpaper 子会话长标题测试</span>
-          <span class="kode-child-model-pill">deepseek-v4.1-flash</span>
+      <nav class="dsh-crumbs" id="dsh-crumbs">
+        <span class="dsh-crumbSeg" id="dsh-crumb-seg">
+          <span class="dsh-crumb" id="native-child-title">Fix-Wallpaper 子会话长标题测试不会重复渲染</span>
+          <span data-slot="conversation.session.header.lineage" style="display: contents">
+            <span class="kode-lineage-parent" data-kode-lineage-parent="" id="lineage-parent">
+              <button type="button" class="kode-parent-crumb" id="parent-crumb">
+                <span class="kode-parent-crumb-arrow">←</span>
+                <span class="kode-parent-crumb-avatar"><span class="ava">奏</span></span>
+                <span class="kode-parent-crumb-name">小奏-Kode 主会话长标题测试</span>
+              </button>
+              <span class="kode-parent-crumb-sep">/</span>
+            </span>
+          </span>
         </span>
-      </span>
+      </nav>
+      <div class="dsh-headerActions">
+        <span data-slot="conversation.session.header.actions" style="display: contents">
+          <span class="kode-agent-identity is-child-nav" id="child-nav">
+            <span class="kode-child-self">
+              <button type="button" class="kode-session-avatar-button" id="child-avatar-btn"><span class="ava">D</span></button>
+              <span class="kode-child-model-pill" id="child-model-pill">deepseek-v4.1-flash</span>
+            </span>
+          </span>
+        </span>
+      </div>
     </div>
   </div>
 
   <script>
-    window.__log = { panelToggle: 0, panelJump: 0, inlineToggle: 0, inlineJump: 0, parentBack: 0 };
+    window.__log = { panelToggle: 0, panelJump: 0, inlineToggle: 0, inlineJump: 0, parentBack: 0, parentCtxMenu: 0 };
     const setPanelExpanded = next => {
       document.getElementById('comm-toggle').setAttribute('aria-expanded', String(next));
       document.getElementById('comm-chevron').setAttribute('aria-expanded', String(next));
@@ -607,6 +774,9 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
     document.getElementById('inline-toggle').addEventListener('click', e => { if (!e.target.closest('button,a')) toggleInline(); });
     document.getElementById('inline-chevron').addEventListener('click', e => { e.stopPropagation(); toggleInline(); });
     document.getElementById('inline-peer-link').addEventListener('click', e => { e.stopPropagation(); window.__log.inlineJump += 1; });
+    document.getElementById('dsh-crumb-seg').addEventListener('contextmenu', e => { e.preventDefault(); window.__log.parentCtxMenu += 1; });
+    document.getElementById('lineage-parent').addEventListener('contextmenu', e => { e.stopPropagation(); });
+    document.getElementById('parent-crumb').addEventListener('contextmenu', e => { e.stopPropagation(); });
     document.getElementById('parent-crumb').addEventListener('click', () => { window.__log.parentBack += 1; });
   </script>
 </body>
@@ -736,29 +906,65 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
     assert.equal(afterInlineClicks.inlineJump, 1, 'clicking inline peer capsule jumps once')
     assert.equal(afterInlineClicks.inlineToggle, 2, 'clicking inline title and chevron button each toggle once')
 
-    // 6. Scheme A narrow header: breadcrumb + child self fit inside 340px header without overflow and pass elementFromPoint
+    // 6. Left .crumbSeg lineage (order: -1) + native title + compact right kode-child-nav layout, contextmenu isolation, truncation, and hit-testing
     const headerCheck = await evalJs(`(() => {
       const box = document.getElementById('narrow-header').getBoundingClientRect();
-      const nav = document.getElementById('child-nav').getBoundingClientRect();
+      const lineage = document.getElementById('lineage-parent');
+      const lr = lineage.getBoundingClientRect();
+      const title = document.getElementById('native-child-title');
+      const tr = title.getBoundingClientRect();
+      const nav = document.getElementById('child-nav');
+      const nr = nav.getBoundingClientRect();
       const crumb = document.getElementById('parent-crumb');
       const cr = crumb.getBoundingClientRect();
       const hitCrumb = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
       const avaBtn = document.getElementById('child-avatar-btn');
       const ar = avaBtn.getBoundingClientRect();
       const hitAva = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
+      const lineageStyle = getComputedStyle(lineage);
+      const titleStyle = getComputedStyle(title);
       return {
-        fits: nav.right <= box.right + 1,
+        lineageOrder: lineageStyle.order,
+        lineageLeftOfTitle: lr.right <= tr.left + 1,
+        titleLeftOfActions: tr.right <= nr.left + 1,
+        titleFontSize: titleStyle.fontSize,
+        titleFontWeight: titleStyle.fontWeight,
+        titleTruncates: titleStyle.textOverflow === 'ellipsis' && tr.width > 20 && tr.right <= nr.left + 1,
+        actionsHasNoCrumb: nav.querySelectorAll('.kode-parent-crumb').length === 0,
+        actionsHasNoTitle: nav.querySelectorAll('.kode-child-self-name').length === 0,
+        fits: nr.right <= box.right + 1 && tr.right <= box.right + 1,
         crumbHit: Boolean(hitCrumb && (hitCrumb === crumb || crumb.contains(hitCrumb))),
         avaHit: Boolean(hitAva && (hitAva === avaBtn || avaBtn.contains(hitAva))),
         crumbCenter: { x: cr.left + cr.width / 2, y: cr.top + cr.height / 2 },
+        titleCenter: { x: tr.left + Math.min(20, tr.width / 2), y: tr.top + tr.height / 2 },
       };
     })()`)
-    assert.equal(headerCheck.fits, true, 'Scheme A header truncates gracefully inside 340px narrow header')
+    assert.equal(headerCheck.lineageOrder, '-1', '.kode-lineage-parent uses order: -1 inside .crumbSeg')
+    assert.equal(headerCheck.lineageLeftOfTitle, true, '.kode-lineage-parent renders to the left of native child title')
+    assert.equal(headerCheck.titleLeftOfActions, true, 'native child title stays left of right-side kode-child-nav')
+    assert.equal(headerCheck.titleFontSize, '16px', 'native child title preserves 16px heading font-size')
+    assert.equal(headerCheck.titleFontWeight, '600', 'native child title preserves 600 font-weight')
+    assert.equal(headerCheck.titleTruncates, true, 'native child title truncates cleanly with ellipsis')
+    assert.equal(headerCheck.actionsHasNoCrumb, true, 'right kode-child-nav contains no parent breadcrumb')
+    assert.equal(headerCheck.actionsHasNoTitle, true, 'right kode-child-nav contains no duplicate child title')
+    assert.equal(headerCheck.fits, true, 'header fits inside narrow container without overflow')
     assert.equal(headerCheck.crumbHit, true, 'parent breadcrumb is directly clickable')
     assert.equal(headerCheck.avaHit, true, 'child self avatar button is directly clickable')
+    assert.match(stylesSource, /\.kode-parent-crumb\{[^}]*-webkit-app-region:no-drag/, '.kode-parent-crumb disables macOS window drag')
+
+    // Real right-click on parent crumb must NOT bubble to parent .crumbSeg; right-click on native title MUST bubble!
+    await evalJs(`(() => {
+      document.getElementById('parent-crumb').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    })()`)
+    assert.equal((await evalJs('window.__log')).parentCtxMenu, 0, 'right-clicking .kode-parent-crumb does not trigger parent contextmenu')
+    await evalJs(`(() => {
+      document.getElementById('native-child-title').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    })()`)
+    assert.equal((await evalJs('window.__log')).parentCtxMenu, 1, 'right-clicking native child title preserves parent rename contextmenu')
+
     await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: headerCheck.crumbCenter.x, y: headerCheck.crumbCenter.y, button: 'left', clickCount: 1 })
     await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: headerCheck.crumbCenter.x, y: headerCheck.crumbCenter.y, button: 'left', clickCount: 1 })
-    assert.equal((await evalJs('window.__log')).parentBack, 1, 'clicking Scheme A breadcrumb invokes parent return')
+    assert.equal((await evalJs('window.__log')).parentBack, 1, 'clicking left lineage breadcrumb invokes parent return')
   } finally {
     try { ws?.close() } catch {}
     chrome.kill('SIGKILL')

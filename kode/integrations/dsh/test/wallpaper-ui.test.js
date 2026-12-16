@@ -479,3 +479,186 @@ test('macOS [data-conversation-content] uses background-color and preserves back
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('ConversationBackground & resolveSessionAvatarId: partner main keeps partner scene; partner child, grandchild, and ordinary child load own model/rule scene (still & video) without { id: null, url } short-circuit', () => {
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const ruleNormSlice = modelSource.slice(
+    modelSource.indexOf('  function normalizeModelForAvatarRules('),
+    modelSource.indexOf('  let avatarRulesState ='),
+  )
+  const ruleResolveSlice = modelSource.slice(
+    modelSource.indexOf('  function avatarArtworkById('),
+    modelSource.indexOf('  function avatarRulePreviewProfile('),
+  )
+
+  const avatars = [
+    { id: 'gallery/立华奏', name: '立华奏', background: '/api/kode/avatars/media?avatar=kanade&kind=background.webp', backgroundVideo: '/api/kode/avatars/media?avatar=kanade&kind=background.mp4' },
+    { id: 'gallery/DeepSeek娘', name: 'DeepSeek娘', background: '/api/kode/avatars/media?avatar=deepseek&kind=background.webp', backgroundVideo: '/api/kode/avatars/media?avatar=deepseek&kind=background.mp4' },
+    { id: 'gallery/Gemini娘', name: 'Gemini娘', background: '/api/kode/avatars/media?avatar=gemini&kind=background.png', backgroundVideo: '/api/kode/avatars/media?avatar=gemini&kind=background.mp4' },
+    { id: 'gallery/Opus娘', name: 'Opus娘', background: '/api/kode/avatars/media?avatar=opus&kind=background.webp' },
+  ]
+  const rules = [
+    { id: 'r-deepseek', enabled: true, agents: ['all'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: 'gallery/DeepSeek娘' },
+    { id: 'r-gemini', enabled: true, agents: ['all'], models: { families: ['gemini', 'gemini-neon'], custom: [] }, avatarId: 'gallery/Gemini娘' },
+  ]
+  const partnerBot = {
+    id: 'bot-kanade',
+    name: '小奏-Kode',
+    avatar: 'gallery/立华奏',
+    main_session_id: 's-main',
+    sessions: [
+      { id: 's-main', kind: 'main', title: '小奏-Kode' },
+      { id: 's-partner-child', kind: 'subtask', title: 'Fix-Wallpaper', agent: 'tcodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
+    ],
+  }
+  const treeLinks = [
+    { parent: 's-main', child: 's-partner-child', kind: 'helper', model: 'deepseek-v4.1-flash' },
+    { parent: 's-partner-child', child: 's-partner-grandchild', kind: 'helper', model: 'google/gemini-4.5-neon(high)' },
+    { parent: 's-ord-parent', child: 's-ord-child', kind: 'helper', model: 'deepseek/deepseek-v4.2-flash' },
+  ]
+
+  function renderBackground({ sessionId, host = 'local', display = 'still', row = null, data = null }) {
+    const hooks = createHookRunner()
+    const styleProps = new Map()
+    const attrs = new Map()
+    const rootEl = {
+      style: {
+        setProperty: (k, v) => styleProps.set(k, v),
+        removeProperty: k => styleProps.delete(k),
+      },
+      setAttribute: (k, v) => attrs.set(k, v),
+      removeAttribute: k => attrs.delete(k),
+    }
+    const portals = []
+    const scope = {
+      React: { Fragment: 'fragment' },
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+      createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', node, target } },
+      useState: hooks.useState,
+      useEffect: hooks.useEffect,
+      useCallback: hooks.useCallback,
+      transport: null,
+      BackgroundVideo: 'BackgroundVideo',
+      useDirectory: () => ({ data }),
+      useAvatarLibrary: () => ({ loaded: true, avatars }),
+      useBackgroundPreference: () => [display, () => {}],
+      useWorkspaceDirectory: () => ({ current: host, hosts: [{ id: host, sessions: row ? [row] : [] }] }),
+      useBotsData: () => ({ bots: [partnerBot], agents: [] }),
+      useAvatarRules: () => ({ rules, loaded: true }),
+      useSessionTreeLinks: () => treeLinks,
+      botOfSession: (roster, sid, _byId, links) => {
+        const chain = new Set([sid])
+        let cur = sid
+        for (let i = 0; i < 4; i++) {
+          const link = (links ?? []).find(item => item.child === cur)
+          if (!link) break
+          chain.add(link.parent)
+          cur = link.parent
+        }
+        return roster?.bots?.find(b => chain.has(b.main_session_id) || b.sessions?.some(s => chain.has(s.id)))
+      },
+    }
+    vm.runInNewContext([
+      ruleNormSlice,
+      '  const avatarRulesState = { rules: [] }\n',
+      ruleResolveSlice,
+      bgSlice,
+    ].join('\n'), scope)
+
+    const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+    hooks.resetCursor()
+    const first = scope.ConversationBackground({ sessionId, sessions })
+    // Mount anchor ref -> sets rootEl -> re-render
+    first.children[0].props.ref({ closest: selector => selector === '[data-conversation-content]' ? rootEl : null })
+    portals.length = 0
+    hooks.resetCursor()
+    scope.ConversationBackground({ sessionId, sessions })
+    const videoNode = portals[0] ? flatten(portals[0].node).find(n => n.type === 'BackgroundVideo') : null
+    const snapshot = {
+      sceneImage: styleProps.get('--kode-scene-image') ?? null,
+      hasSceneAttr: attrs.has('data-kode-scene'),
+      videoSrc: videoNode?.props?.src ?? null,
+      videoAnimate: videoNode?.props?.animate ?? null,
+    }
+    hooks.cleanup()
+    return snapshot
+  }
+
+  // 1. Partner main session (local) retains partner background (still & motion)
+  const mainStill = renderBackground({
+    sessionId: 's-main',
+    display: 'still',
+    row: { id: 's-main', agent: { id: 'claude', type: 'claude', avatar: { id: null, url: '/default.png' } }, model: 'claude-opus-4-6' },
+    data: { currentProfile: { id: 'claude', type: 'claude' }, selection: { model: 'claude-opus-4-6' } },
+  })
+  assert.equal(mainStill.hasSceneAttr, true)
+  assert.match(mainStill.sceneImage, /avatar=kanade&kind=background\.webp/)
+  assert.equal(mainStill.videoSrc, null, 'still mode does not mount video portal when static image exists')
+
+  const mainMotion = renderBackground({
+    sessionId: 's-main',
+    display: 'motion',
+    row: { id: 's-main', agent: { id: 'claude', type: 'claude' } },
+  })
+  assert.match(mainMotion.videoSrc, /avatar=kanade&kind=background\.mp4/)
+  assert.equal(mainMotion.videoAnimate, true)
+
+  // 2. Non-local host NEVER uses local partner bot.avatar even if sessionId matches main_session_id
+  const remoteMain = renderBackground({
+    sessionId: 's-main',
+    host: 'ssh:dev-box',
+    display: 'still',
+    row: { id: 's-main', agent: { id: 'tcodex', type: 'codex' }, model: 'deepseek-v4.1-flash' },
+  })
+  assert.doesNotMatch(String(remoteMain.sceneImage), /kanade/)
+  assert.match(String(remoteMain.sceneImage), /avatar=deepseek&kind=background\.webp/)
+
+  // 3. Partner child session (小奏-Kode -> Fix-Wallpaper with DeepSeek) loads DeepSeek娘 scene (still & motion), NOT 立华奏, even with { id: null, url } on row.agent.avatar!
+  const partnerChildStill = renderBackground({
+    sessionId: 's-partner-child',
+    display: 'still',
+    row: { id: 's-partner-child', agent: { id: 'tcodex', type: 'codex', avatar: { id: null, url: '/api/kode/avatars/media?type=codex&state=idle' } }, model: 'deepseek-v4.1-flash' },
+    data: { currentProfile: { id: 'tcodex', type: 'codex', avatar: { id: null, url: '/api/kode/avatars/media?type=codex&state=idle' } }, selection: { model: 'deepseek-v4.1-flash' } },
+  })
+  assert.equal(partnerChildStill.hasSceneAttr, true)
+  assert.match(partnerChildStill.sceneImage, /avatar=deepseek&kind=background\.webp/, 'partner child loads own DeepSeek娘 background, not 立华奏')
+
+  const partnerChildMotion = renderBackground({
+    sessionId: 's-partner-child',
+    display: 'motion',
+    row: { id: 's-partner-child', agent: { id: 'tcodex', type: 'codex', avatar: { id: null, url: '/fallback.png' } } },
+    data: { currentProfile: { id: 'tcodex', type: 'codex' }, selection: {} },
+  })
+  assert.match(partnerChildMotion.videoSrc, /avatar=deepseek&kind=background\.mp4/, 'partner child resolves model via botSession/treeLink and plays dynamic background.mp4')
+  assert.equal(partnerChildMotion.videoAnimate, true)
+
+  // 4. Partner grandchild session (小奏-Kode -> child -> grandchild with Gemini) loads Gemini娘 (.png + background.mp4)
+  const grandchildMotion = renderBackground({
+    sessionId: 's-partner-grandchild',
+    display: 'motion',
+    row: { id: 's-partner-grandchild', agent: { id: 'antigravity', type: 'antigravity', avatar: { id: null, url: '/fallback.png' } } },
+    data: { currentProfile: { id: 'antigravity', type: 'antigravity' }, selection: {} },
+  })
+  assert.equal(grandchildMotion.hasSceneAttr, true)
+  assert.match(grandchildMotion.sceneImage, /avatar=gemini&kind=background\.png/)
+  assert.match(grandchildMotion.videoSrc, /avatar=gemini&kind=background\.mp4/)
+
+  // 5. Ordinary rule-matched child session loads own DeepSeek娘 background via treeLink model
+  const ordChild = renderBackground({
+    sessionId: 's-ord-child',
+    display: 'still',
+    row: { id: 's-ord-child', agent: { id: 'dsh', type: 'dsh', avatar: { id: null, url: '/fallback.png' } } },
+    data: null,
+  })
+  assert.equal(ordChild.hasSceneAttr, true)
+  assert.match(ordChild.sceneImage, /avatar=deepseek&kind=background\.webp/)
+
+  // 6. { id: null, url } on row.agent.avatar does NOT short-circuit explicit data.currentProfile.avatar.id
+  const explicitFallback = renderBackground({
+    sessionId: 's-ord-child',
+    display: 'still',
+    row: { id: 's-ord-child', agent: { id: 'claude', type: 'claude', avatar: { id: null, url: '/fallback.png' } }, model: 'deepseek-v4.1-flash' },
+    data: { currentProfile: { id: 'claude', type: 'claude', avatar: { id: 'gallery/Opus娘', url: '/opus.png' } }, selection: { model: 'deepseek-v4.1-flash' } },
+  })
+  assert.match(explicitFallback.sceneImage, /avatar=opus&kind=background\.webp/, '{ id: null, url } on row falls through to explicit currentProfile.avatar.id')
+})

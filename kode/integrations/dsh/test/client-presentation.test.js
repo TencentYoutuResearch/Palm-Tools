@@ -1851,21 +1851,26 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   assert.equal(mainLines.children[0].children[0].children[0], '小奏-Kode')
   assert.equal(mainActions.props.className, 'kode-identity-actions')
 
-  // AgentIdentity on s-child (adopted partner child): shows Scheme A parent breadcrumb (← 小奏-Kode / 立华奏) + own title + DeepSeek娘 + model tag
+  // AgentIdentity on s-child (adopted partner child): compact right-side identity with own DeepSeek娘 avatar + model pill (no duplicate title or parent crumb)
   const childHeader = scope.AgentIdentity({ sessionId: 's-child', sessions })
   assert.equal(childHeader.props.className, 'kode-agent-identity is-child-nav')
-  const [parentCrumb, crumbSep, childSelf] = childHeader.children
+  assert.equal(childHeader.children.length, 1)
+  const [childSelf] = childHeader.children
+  assert.equal(childSelf.props.className, 'kode-child-self')
+  assert.equal(childSelf.children[0].props['aria-label'], '设置会话头像与背景')
+  assert.equal(childSelf.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(childSelf.children[1].props.className, 'kode-child-model-pill')
+  assert.equal(childSelf.children[1].children[0], 'deepseek-v4.1-flash')
+
+  // HeaderChildParentLineage on s-child: injects left-side parent breadcrumb (← 小奏-Kode / 立华奏) beside native title
+  const childLineage = scope.HeaderChildParentLineage({ sessionId: 's-child', lineageSessionId: 's-child', sessions })
+  assert.equal(childLineage.props.className, 'kode-lineage-parent')
+  const [parentCrumb, crumbSep] = childLineage.children
   assert.equal(parentCrumb.type, 'button')
   assert.equal(parentCrumb.props.className, 'kode-parent-crumb')
   assert.equal(parentCrumb.children[1].children[0].props.profile.avatar.id, 'gallery/立华奏')
   assert.equal(parentCrumb.children[2].children[0], '小奏-Kode')
   assert.equal(crumbSep.children[0], '/')
-  assert.equal(childSelf.props.className, 'kode-child-self')
-  assert.equal(childSelf.children[0].props['aria-label'], '设置会话头像与背景')
-  assert.equal(childSelf.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
-  assert.equal(childSelf.children[1].children[0], '子会话：排查头像')
-  assert.equal(childSelf.children[2].props.className, 'kode-child-model-pill')
-  assert.equal(childSelf.children[2].children[0], 'deepseek-v4.1-flash')
 
   const childPanel = scope.AgentIdentity({ sessionId: 's-child', sessions, panel: true, dismissOverlay: () => clicks.push('dismiss') })
   const [childAvatarSeat, childLines, childActions] = childPanel.children[0].children
