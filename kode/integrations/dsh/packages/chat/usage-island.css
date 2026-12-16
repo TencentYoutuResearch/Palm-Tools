@@ -60,11 +60,13 @@ html:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}
 .kode-token-days [data-level="3"]{background:#62b885}
 .kode-token-days [data-level="4"]{background:var(--island-green)}
 .kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}
-.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px}
+.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px;line-height:1.35;color:var(--island-text);font-variant-numeric:tabular-nums}
 .kode-token-panel th,.kode-token-panel td{padding:5px 3px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}
-.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis;color:var(--island-text)}
+.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis}
+.kode-token-panel tbody th:first-child{color:var(--island-text)}
 .kode-token-panel thead{position:sticky;top:0;background:#090b0e;color:var(--island-muted);font-size:10px}
 .kode-token-panel th small{display:block;margin-top:1px;color:var(--island-muted);font-size:10px}
+.kode-token-panel tbody td{color:var(--island-text)}
 .kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}
 .kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}
 .kode-token-panel footer{padding-top:8px;font-size:10px;line-height:1.6;color:var(--island-muted)}

@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { readFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
 const source = await readWorkbenchUi()
@@ -920,4 +924,250 @@ test('non-camera cold-start notch resists narrow-viewport flex squashing and rem
   run()
   assert.equal(resizes.at(-1).width, 148, 're-enabling island remeasures fresh portal width (62 + 6 + 56 + 24)')
   for (const value of state) value?.cleanup?.()
+})
+
+test('usage breakdown and detail tables preserve dark-mode text colors and tabular numerals in Quirks Mode about:blank', async () => {
+  const { nativeIslandStyle: style, usageIslandStyle } = vm.runInNewContext(source + '\n({ nativeIslandStyle, usageIslandStyle })')
+
+  // 1. Static CSS contract checks (also verify rebuilt client bundle stays in sync).
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel table\{[^}]*line-height:1\.35;color:var\(--island-text\);font-variant-numeric:tabular-nums\}/,
+    '.kode-token-panel table explicitly sets line-height, --island-text color, and tabular-nums against Quirks Mode table resets',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel th:first-child\{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis\}/,
+    '.kode-token-panel th:first-child keeps alignment/truncation without forcing bright color onto thead first column',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel tbody th:first-child\{color:var\(--island-text\)\}/,
+    'row headers inside tbody keep --island-text',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel tbody td\{color:var\(--island-text\)\}/,
+    'middle data cells inside tbody explicitly declare --island-text',
+  )
+  assert.match(
+    usageIslandStyle,
+    /\.kode-token-panel tbody td:last-child\{color:var\(--island-green\);font-weight:550\}/,
+    'last column keeps green highlight with higher specificity than tbody td',
+  )
+  assert.match(
+    style,
+    /html,body\{[^}]*color-scheme:dark;color:#f5f5f7;/,
+    'nativeIslandStyle declares dark color-scheme and light text on html,body',
+  )
+
+  const builtClient = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  assert.ok(
+    builtClient.includes('line-height:1.35;color:var(--island-text);font-variant-numeric:tabular-nums'),
+    'rebuilt packages/chat/client.js contains updated usageIslandStyle table rules',
+  )
+  assert.ok(
+    builtClient.includes('.kode-token-panel tbody td{color:var(--island-text)}'),
+    'rebuilt packages/chat/client.js contains tbody td color rule',
+  )
+  assert.ok(
+    builtClient.includes('color-scheme:dark;color:#f5f5f7;'),
+    'rebuilt packages/chat/client.js contains nativeIslandStyle html,body dark defaults',
+  )
+
+  // 2. Real headless Chrome Quirks Mode (about:blank BackCompat) computed-style verification.
+  const chromeCandidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ].filter(Boolean)
+  const chrome = chromeCandidates.find(path => existsSync(path))
+  if (!chrome) return
+
+  const dir = await mkdtemp(join(tmpdir(), 'kode-usage-table-quirks-'))
+  try {
+    const htmlPath = join(dir, 'quirks.html')
+    const fixtureMarkup = `
+      <div class="kode-token-rail" data-dsh="true">
+        <div class="kode-token-panel">
+          <div class="kode-token-table-scroll">
+            <table id="summary-table">
+              <thead>
+                <tr>
+                  <th scope="col">Agent</th>
+                  <th scope="col">输入</th>
+                  <th scope="col">输出</th>
+                  <th scope="col">缓存</th>
+                  <th scope="col">费用</th>
+                  <th scope="col">请求</th>
+                  <th scope="col">总计</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Codex<small>62%</small></th>
+                  <td>1.2M</td>
+                  <td>340K</td>
+                  <td>800K</td>
+                  <td>$12.34</td>
+                  <td>42</td>
+                  <td>2.3M</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <details class="kode-token-disclosure" open>
+            <summary>用量明细</summary>
+            <div class="kode-token-table-scroll">
+              <table id="details-table">
+                <thead>
+                  <tr>
+                    <th scope="col">模型 / 设备</th>
+                    <th scope="col">输入</th>
+                    <th scope="col">输出</th>
+                    <th scope="col">缓存</th>
+                    <th scope="col">费用</th>
+                    <th scope="col">请求</th>
+                    <th scope="col">Token 总计</th>
+                    <th scope="col">组内占比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="kode-token-detail-group">
+                    <th scope="rowgroup" colspan="8">Codex · 1 个模型 · 42 次请求 · 2.3M tokens · $12.34 · 100%</th>
+                  </tr>
+                  <tr class="detail-row">
+                    <th scope="row">gpt-5<small>Codex · 此计算机</small></th>
+                    <td>1.2M</td>
+                    <td>340K</td>
+                    <td>800K</td>
+                    <td>$12.34</td>
+                    <td>42</td>
+                    <td>2.3M</td>
+                    <td>100%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>`
+    const payload = JSON.stringify({
+      usageCss: usageIslandStyle,
+      nativeCss: style,
+      markup: fixtureMarkup,
+    }).replace(/<\//g, '<\\/')
+    // Intentionally omit <!doctype html> and also mount into an about:blank iframe
+    // to match window.open('about:blank') BackCompat Quirks Mode in Electron/Blink.
+    const html = `<html><head><meta charset="utf-8"></head><body>
+<iframe id="popup-frame" src="about:blank"></iframe>
+<iframe id="css-only-frame" src="about:blank"></iframe>
+<pre id="out"></pre>
+<script>
+const payload = ${payload};
+function mountAndMeasure(iframe, cssText) {
+  const doc = iframe.contentDocument;
+  const win = iframe.contentWindow;
+  const styleEl = doc.createElement('style');
+  styleEl.textContent = cssText;
+  doc.body.appendChild(styleEl);
+  const host = doc.createElement('div');
+  host.innerHTML = payload.markup;
+  doc.body.appendChild(host);
+  const cs = el => win.getComputedStyle(el);
+  const summary = doc.getElementById('summary-table');
+  const details = doc.getElementById('details-table');
+  const summaryTds = [...summary.querySelectorAll('tbody td')];
+  const detailTds = [...details.querySelectorAll('tbody tr.detail-row td')];
+  return {
+    compatMode: doc.compatMode,
+    bodyColor: cs(doc.body).color,
+    bodyColorScheme: cs(doc.body).colorScheme,
+    summaryTable: {
+      color: cs(summary).color,
+      fontVariantNumeric: cs(summary).fontVariantNumeric,
+      lineHeight: cs(summary).lineHeight,
+    },
+    summaryTheadFirstTh: cs(summary.querySelector('thead th:first-child')).color,
+    summaryTheadSecondTh: cs(summary.querySelector('thead th:nth-child(2)')).color,
+    summaryTbodyTh: cs(summary.querySelector('tbody th:first-child')).color,
+    summaryTbodySmall: cs(summary.querySelector('tbody th:first-child small')).color,
+    summaryMiddleTds: summaryTds.slice(0, -1).map(td => ({
+      color: cs(td).color,
+      fontVariantNumeric: cs(td).fontVariantNumeric,
+    })),
+    summaryLastTd: {
+      color: cs(summaryTds.at(-1)).color,
+      fontVariantNumeric: cs(summaryTds.at(-1)).fontVariantNumeric,
+    },
+    detailsTheadFirstTh: cs(details.querySelector('thead th:first-child')).color,
+    detailsGroupTh: cs(details.querySelector('tr.kode-token-detail-group th')).color,
+    detailsTbodyTh: cs(details.querySelector('tr.detail-row th:first-child')).color,
+    detailsMiddleTds: detailTds.slice(0, -1).map(td => ({
+      color: cs(td).color,
+      fontVariantNumeric: cs(td).fontVariantNumeric,
+    })),
+    detailsLastTd: {
+      color: cs(detailTds.at(-1)).color,
+      fontVariantNumeric: cs(detailTds.at(-1)).fontVariantNumeric,
+    },
+  };
+}
+document.getElementById('out').textContent = JSON.stringify({
+  nativePopup: mountAndMeasure(document.getElementById('popup-frame'), payload.usageCss + payload.nativeCss),
+  usageCssOnly: mountAndMeasure(document.getElementById('css-only-frame'), payload.usageCss),
+});
+</script>
+</body></html>`
+    await writeFile(htmlPath, html, 'utf8')
+    const dumped = execFileSync(chrome, [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--dump-dom',
+      `file://${htmlPath}`,
+    ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const match = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+    assert.ok(match, 'headless Chrome dumped computed style JSON for Quirks Mode tables')
+    const decoded = match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+    const result = JSON.parse(decoded)
+
+    const lightText = 'rgb(245, 245, 247)'
+    const mutedText = 'rgb(164, 168, 176)'
+    const greenText = 'rgb(136, 229, 178)'
+
+    assert.equal(result.nativePopup.compatMode, 'BackCompat')
+    assert.equal(result.nativePopup.bodyColor, lightText)
+    assert.equal(result.nativePopup.bodyColorScheme, 'dark')
+
+    for (const [label, sample] of Object.entries(result)) {
+      assert.equal(sample.compatMode, 'BackCompat', `${label}: runs in Quirks Mode`)
+      assert.equal(sample.summaryTable.color, lightText, `${label}: table color is #f5f5f7`)
+      assert.equal(sample.summaryTable.fontVariantNumeric, 'tabular-nums', `${label}: table preserves tabular-nums`)
+      assert.notEqual(sample.summaryTable.lineHeight, 'normal', `${label}: table sets explicit line-height`)
+      assert.equal(sample.summaryTheadFirstTh, mutedText, `${label}: summary thead first col matches muted header color`)
+      assert.equal(sample.summaryTheadSecondTh, mutedText, `${label}: summary thead numeric col is muted`)
+      assert.equal(sample.summaryTbodyTh, lightText, `${label}: summary tbody row header is #f5f5f7`)
+      assert.equal(sample.summaryTbodySmall, mutedText, `${label}: summary tbody row percentage stays muted`)
+      assert.equal(sample.summaryMiddleTds.length, 5, `${label}: summary has 5 middle numeric columns`)
+      for (const cell of sample.summaryMiddleTds) {
+        assert.equal(cell.color, lightText, `${label}: summary middle td color is #f5f5f7`)
+        assert.equal(cell.fontVariantNumeric, 'tabular-nums', `${label}: summary middle td keeps tabular-nums`)
+      }
+      assert.equal(sample.summaryLastTd.color, greenText, `${label}: summary last td keeps #88e5b2 green`)
+      assert.equal(sample.summaryLastTd.fontVariantNumeric, 'tabular-nums', `${label}: summary last td keeps tabular-nums`)
+
+      assert.equal(sample.detailsTheadFirstTh, mutedText, `${label}: details thead first col matches muted header color`)
+      assert.equal(sample.detailsGroupTh, lightText, `${label}: details group header row is #f5f5f7`)
+      assert.equal(sample.detailsTbodyTh, lightText, `${label}: details tbody row header is #f5f5f7`)
+      assert.equal(sample.detailsMiddleTds.length, 6, `${label}: details has 6 middle numeric columns`)
+      for (const cell of sample.detailsMiddleTds) {
+        assert.equal(cell.color, lightText, `${label}: details middle td color is #f5f5f7`)
+        assert.equal(cell.fontVariantNumeric, 'tabular-nums', `${label}: details middle td keeps tabular-nums`)
+      }
+      assert.equal(sample.detailsLastTd.color, greenText, `${label}: details last td keeps #88e5b2 green`)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

@@ -14,7 +14,7 @@ const hudGutter = 8
 // into an empty black gap in the middle.
 export const nativeIslandStyle = `
 *,*::before,*::after{box-sizing:border-box}
-html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;color-scheme:dark;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
 .kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
 html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{min-width:0;width:max-content;max-width:100%}
