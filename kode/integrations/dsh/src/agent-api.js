@@ -349,7 +349,7 @@ export function registerAgentApi(ctx, service) {
           return
         }
         const { presentation } = input.action === 'avatar-rules-save'
-          ? await appearance.saveRules(input.rules)
+          ? await appearance.saveRules(input.rules ?? input.avatarRules)
           : await appearance.resetRules(input.preserveAgentFallback)
         // Both notification and SSE clients refresh their workspace directory on this event.
         ctx.emit?.('kode/runtimes-changed')

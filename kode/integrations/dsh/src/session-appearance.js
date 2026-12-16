@@ -119,14 +119,18 @@ function validateRules(rules) {
     ids.add(id.trim())
     if (avatarId !== null && !validAvatarId(avatarId)) throw new Error('无效头像标识。')
     if (!Array.isArray(agents) || !agents.length || !agents.every(text)) throw new Error('请选择有效的 Agent。')
-    if (!Array.isArray(models?.families) || !models.families.every(name => families.has(name))
-      || !Array.isArray(models.custom) || !(models.families.length || models.custom.length)) throw new Error('请选择有效的模型家族或自定义模型。')
+    const normalizedAgents = [...new Set(agents.map(agent => agent.trim() === '*' ? 'all' : agent.trim()))]
+    const normalizedFamilies = Array.isArray(models?.families)
+      ? [...new Set(models.families.map(name => typeof name === 'string' && name.trim() === '*' ? 'all' : name))]
+      : []
+    if (!Array.isArray(models?.families) || !normalizedFamilies.every(name => families.has(name))
+      || !Array.isArray(models.custom) || !(normalizedFamilies.length || models.custom.length)) throw new Error('请选择有效的模型家族或自定义模型。')
     const custom = models.custom.map(entry => {
       if (text(entry)) return entry.trim()
       if (!isObject(entry) || !['contains', 'prefix', 'exact'].includes(entry.mode) || !text(entry.value)) throw new Error('无效的自定义模型匹配条件。')
       return { mode: entry.mode, value: entry.value.trim() }
     })
-    return { id: id.trim(), enabled, agents: agents.map(agent => agent.trim()), models: { families: models.families, custom }, avatarId }
+    return { id: id.trim(), enabled, agents: normalizedAgents, models: { families: normalizedFamilies, custom }, avatarId }
   })
 }
 

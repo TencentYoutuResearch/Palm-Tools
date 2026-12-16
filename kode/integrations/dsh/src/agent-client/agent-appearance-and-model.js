@@ -498,8 +498,10 @@
     if (!raw || typeof raw !== 'object') return null
     const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `rule-${index + 1}`
     const enabled = raw.enabled !== false
-    const rawAgents = Array.isArray(raw.agents) ? raw.agents.map(item => String(item ?? '').trim()).filter(Boolean) : []
-    const agents = rawAgents.length === 0 || rawAgents.includes('*') ? ['*'] : [...new Set(rawAgents)]
+    const rawAgents = Array.isArray(raw.agents)
+      ? raw.agents.map(item => String(item ?? '').trim()).filter(Boolean).map(item => (item === '*' || item.toLowerCase() === 'all' ? 'all' : item))
+      : []
+    const agents = rawAgents.length === 0 || rawAgents.includes('all') ? ['all'] : [...new Set(rawAgents)]
     let families = []
     let custom = []
     if (Array.isArray(raw.models)) {
@@ -511,7 +513,8 @@
     if (Array.isArray(raw.customPatterns)) {
       custom = [...custom, ...raw.customPatterns.map(normalizeCustomModelEntry).filter(Boolean)]
     }
-    families = families.includes('*') || (families.length === 0 && custom.length === 0) ? ['*'] : [...new Set(families)]
+    families = families.map(item => (item === '*' || item.toLowerCase() === 'all' ? 'all' : item))
+    families = families.includes('all') || (families.length === 0 && custom.length === 0) ? ['all'] : [...new Set(families)]
     const avatarId = typeof raw.avatarId === 'string' && raw.avatarId.trim() ? raw.avatarId.trim() : null
     return { id, enabled, agents, models: { families, custom }, avatarId }
   }
@@ -521,13 +524,13 @@
   function evaluateAvatarRule(rule, agentId, rawModelId) {
     if (!rule || rule.enabled === false) return { matched: false, reasonKind: 'disabled' }
     const agents = Array.isArray(rule.agents) ? rule.agents : []
-    const agentAll = agents.length === 0 || agents.includes('*')
+    const agentAll = agents.length === 0 || agents.some(item => item === '*' || String(item).trim().toLowerCase() === 'all')
     const targetAgent = String(agentId ?? '').trim().toLowerCase()
     const agentHit = agentAll || agents.some(item => String(item ?? '').trim().toLowerCase() === targetAgent)
     if (!agentHit) return { matched: false, reasonKind: 'agent' }
     const families = Array.isArray(rule.models?.families) ? rule.models.families : []
     const custom = Array.isArray(rule.models?.custom) ? rule.models.custom : []
-    const modelAll = families.includes('*') || (families.length === 0 && custom.length === 0)
+    const modelAll = families.some(item => item === '*' || String(item).trim().toLowerCase() === 'all') || (families.length === 0 && custom.length === 0)
     if (modelAll) return { matched: true, agentAll, matchKind: 'all-models' }
     const norm = normalizeModelForAvatarRules(rawModelId)
     const rawLower = String(rawModelId ?? '').trim().toLowerCase()
@@ -574,11 +577,11 @@
   function defaultRecommendedAvatarRules(avatars = []) {
     const pick = index => avatars[index]?.id ?? null
     return [
-      { id: 'rule-claude-opus', enabled: true, agents: ['*'], models: { families: ['claude-opus'], custom: [] }, avatarId: pick(0) },
-      { id: 'rule-claude-sonnet', enabled: true, agents: ['*'], models: { families: ['claude-sonnet'], custom: [] }, avatarId: pick(1) },
-      { id: 'rule-gpt-astra', enabled: true, agents: ['*'], models: { families: ['gpt-astra', 'gpt-codex'], custom: [] }, avatarId: pick(2) },
-      { id: 'rule-deepseek', enabled: true, agents: ['*'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: pick(3) },
-      { id: 'rule-gemini', enabled: true, agents: ['*'], models: { families: ['gemini-neon', 'gemini-hydrogen'], custom: [] }, avatarId: pick(4) },
+      { id: 'rule-claude-opus', enabled: true, agents: ['all'], models: { families: ['claude-opus'], custom: [] }, avatarId: pick(0) },
+      { id: 'rule-claude-sonnet', enabled: true, agents: ['all'], models: { families: ['claude-sonnet'], custom: [] }, avatarId: pick(1) },
+      { id: 'rule-gpt-astra', enabled: true, agents: ['all'], models: { families: ['gpt-astra', 'gpt-codex'], custom: [] }, avatarId: pick(2) },
+      { id: 'rule-deepseek', enabled: true, agents: ['all'], models: { families: ['deepseek', 'deepseek-flash'], custom: [] }, avatarId: pick(3) },
+      { id: 'rule-gemini', enabled: true, agents: ['all'], models: { families: ['gemini-neon', 'gemini-hydrogen'], custom: [] }, avatarId: pick(4) },
     ]
   }
   function readPreviewAvatarRules(avatars) {
@@ -627,7 +630,7 @@
       return payload
     }
     try {
-      const value = await call({ action: 'avatar-rules-save', avatarRules: payload }, undefined, false, host)
+      const value = await call({ action: 'avatar-rules-save', rules: payload }, undefined, false, host)
       const saved = value && (Array.isArray(value.avatarRules) || Array.isArray(value.rules))
         ? serializeAvatarRules(value.avatarRules ?? value.rules)
         : payload
@@ -710,7 +713,7 @@
     return { ...base, avatar: null }
   }
   function avatarRulePreviewProfile(rule, agentMap, avatars) {
-    const firstAgentId = (rule?.agents ?? []).find(id => id && id !== '*')
+    const firstAgentId = (rule?.agents ?? []).find(id => id && id !== 'all' && id !== '*')
     const agent = (firstAgentId && agentMap.get(firstAgentId)) ?? { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh' }
     return {
       ...agent,
@@ -733,7 +736,7 @@
       const seen = new Set(list.map(row => row.id))
       for (const rule of rulesState.rules) {
         for (const id of rule.agents ?? []) {
-          if (id && id !== '*' && !seen.has(id)) {
+          if (id && id !== 'all' && id !== '*' && !seen.has(id)) {
             seen.add(id)
             list.push({ id, name: id, type: 'custom', origin: 'custom' })
           }
@@ -756,7 +759,7 @@
     const commit = nextRules => { void saveAvatarRules(nextRules, host) }
     const addRule = () => {
       const id = `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-      const next = { id, enabled: true, agents: ['*'], models: { families: ['*'], custom: [] }, avatarId: null }
+      const next = { id, enabled: true, agents: ['all'], models: { families: ['all'], custom: [] }, avatarId: null }
       setExpandedId(id)
       commit([next, ...rulesState.rules])
     }
@@ -775,25 +778,26 @@
       if (expandedId === id) setExpandedId(null)
       commit(rulesState.rules.filter(rule => rule.id !== id))
     }
+    const isWildcardToken = value => value === 'all' || value === '*'
     const toggleAgent = (rule, agentId) => {
-      if (agentId === '*') { updateRule(rule.id, { agents: ['*'] }); return }
-      const current = (rule.agents ?? []).filter(item => item !== '*')
+      if (isWildcardToken(agentId)) { updateRule(rule.id, { agents: ['all'] }); return }
+      const current = (rule.agents ?? []).filter(item => !isWildcardToken(item))
       const index = current.indexOf(agentId)
       if (index >= 0) current.splice(index, 1)
       else current.push(agentId)
-      updateRule(rule.id, { agents: current.length ? current : ['*'] })
+      updateRule(rule.id, { agents: current.length ? current : ['all'] })
     }
     const toggleFamily = (rule, familyId) => {
-      if (familyId === '*') {
-        updateRule(rule.id, { models: { families: ['*'], custom: [] } })
+      if (isWildcardToken(familyId)) {
+        updateRule(rule.id, { models: { families: ['all'], custom: [] } })
         return
       }
-      const current = (rule.models?.families ?? []).filter(item => item !== '*')
+      const current = (rule.models?.families ?? []).filter(item => !isWildcardToken(item))
       const custom = rule.models?.custom ?? []
       const index = current.indexOf(familyId)
       if (index >= 0) current.splice(index, 1)
       else current.push(familyId)
-      updateRule(rule.id, { models: { families: current.length || custom.length ? current : ['*'], custom } })
+      updateRule(rule.id, { models: { families: current.length || custom.length ? current : ['all'], custom } })
     }
     const draftFor = ruleId => customDrafts[ruleId] ?? { mode: 'contains', value: '' }
     const setDraftFor = (ruleId, patch) => setCustomDrafts(prev => ({ ...prev, [ruleId]: { ...(prev[ruleId] ?? { mode: 'contains', value: '' }), ...patch } }))
@@ -804,15 +808,15 @@
       const mode = ['contains', 'prefix', 'exact'].includes(draft.mode) ? draft.mode : 'contains'
       const existing = rule.models?.custom ?? []
       if (!existing.some(item => item.mode === mode && item.value.toLowerCase() === value.toLowerCase())) {
-        const families = (rule.models?.families ?? []).filter(item => item !== '*')
+        const families = (rule.models?.families ?? []).filter(item => !isWildcardToken(item))
         updateRule(rule.id, { models: { families, custom: [...existing, { mode, value }] } })
       }
       setDraftFor(rule.id, { value: '' })
     }
     const removeCustomPattern = (rule, idx) => {
       const custom = (rule.models?.custom ?? []).filter((_, index) => index !== idx)
-      const families = (rule.models?.families ?? []).filter(item => item !== '*')
-      updateRule(rule.id, { models: { families: families.length || custom.length ? families : ['*'], custom } })
+      const families = (rule.models?.families ?? []).filter(item => !isWildcardToken(item))
+      updateRule(rule.id, { models: { families: families.length || custom.length ? families : ['all'], custom } })
     }
     const openRuleAvatarPicker = rule => {
       openAvatarDialog({
@@ -829,18 +833,18 @@
       })
     }
     const renderAgentPills = rule => {
-      const isAll = !rule.agents?.length || rule.agents.includes('*')
-      if (isAll) return [h('span', { key: '*', className: 'kode-rule-pill is-agent is-all' }, '全部 CLI')]
+      const isAll = !rule.agents?.length || rule.agents.some(isWildcardToken)
+      if (isAll) return [h('span', { key: 'all', className: 'kode-rule-pill is-agent is-all' }, '全部 CLI')]
       return rule.agents.map(id => h('span', { key: id, className: 'kode-rule-pill is-agent' }, agentMap.get(id)?.name ?? id))
     }
     const renderModelPills = rule => {
       const families = rule.models?.families ?? []
       const custom = rule.models?.custom ?? []
-      if ((families.includes('*') || families.length === 0) && custom.length === 0) {
-        return [h('span', { key: '*', className: 'kode-rule-pill is-model is-all' }, '全部模型')]
+      if ((families.some(isWildcardToken) || families.length === 0) && custom.length === 0) {
+        return [h('span', { key: 'all', className: 'kode-rule-pill is-model is-all' }, '全部模型')]
       }
       return [
-        ...families.filter(f => f !== '*').map(family => h('span', { key: `f:${family}`, className: 'kode-rule-pill is-model' }, family)),
+        ...families.filter(f => !isWildcardToken(f)).map(family => h('span', { key: `f:${family}`, className: 'kode-rule-pill is-model' }, family)),
         ...custom.map((entry, idx) => h('span', { key: `c:${idx}:${entry.mode}:${entry.value}`, className: 'kode-rule-pill is-custom' },
           `${kodeT(avatarRuleCustomModeLabel(entry.mode))}:${entry.value}`)),
       ]
@@ -874,8 +878,8 @@
         ...rulesState.rules.map((rule, index) => {
           const expanded = expandedId === rule.id
           const isHit = hitRuleId === rule.id
-          const isAllAgents = !rule.agents?.length || rule.agents.includes('*')
-          const isAllModels = (rule.models?.families ?? []).includes('*') && !(rule.models?.custom?.length)
+          const isAllAgents = !rule.agents?.length || rule.agents.some(isWildcardToken)
+          const isAllModels = (rule.models?.families ?? []).some(isWildcardToken) && !(rule.models?.custom?.length)
           const previewProfile = avatarRulePreviewProfile(rule, agentMap, library.avatars)
           const artwork = avatarArtworkById(library.avatars, rule.avatarId)
           const draft = draftFor(rule.id)
@@ -950,7 +954,7 @@
                 h('strong', null, '维度一 · Agent'),
                 h('span', { className: 'kode-config-note' }, isAllAgents ? '当前匹配全部 CLI' : kodeT('已选 {count} 个 Agent', { count: rule.agents.length }))),
               h('div', { className: 'kode-rule-chip-picker' },
-                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllAgents, onClick: () => toggleAgent(rule, '*') }, '全部 CLI'),
+                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllAgents, onClick: () => toggleAgent(rule, 'all') }, '全部 CLI'),
                 ...agentOptions.map(agent => {
                   const pressed = !isAllAgents && (rule.agents ?? []).includes(agent.id)
                   return h('button', {
@@ -966,7 +970,7 @@
                 h('strong', null, '维度二 · 模型'),
                 h('span', { className: 'kode-config-note' }, '无编号/无日期家族，自动忽略 tclaude-、tcodex/、[272k]、(high) 与日期快照')),
               h('div', { className: 'kode-rule-chip-picker' },
-                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllModels, onClick: () => toggleFamily(rule, '*') }, '全部模型')),
+                h('button', { type: 'button', className: 'kode-rule-pick-chip is-wildcard', 'aria-pressed': isAllModels, onClick: () => toggleFamily(rule, 'all') }, '全部模型')),
               h('div', { className: 'kode-rule-family-grid' },
                 ...AVATAR_RULE_FAMILY_GROUPS.map(group =>
                   h('div', { key: group.vendor, className: 'kode-rule-family-group' },

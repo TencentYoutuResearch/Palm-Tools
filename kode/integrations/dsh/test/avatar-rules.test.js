@@ -200,10 +200,15 @@ test('owner API validates before writing, saves and resets from current assets o
   await post('avatar-rules-save', { rules: [valid, valid] }, 400)
   assert.equal(client.revision, 1)
   assert.deepEqual(await post('avatar-rules-save', { rules: [valid] }, 200, 'agents'), { ok: true, rules: [valid] })
+  assert.deepEqual(
+    await post('avatar-rules-save', { avatarRules: [{ id: 'wild', enabled: true, agents: ['*'], models: { families: ['*'], custom: [] }, avatarId: null }] }, 200),
+    { ok: true, rules: [{ id: 'wild', enabled: true, agents: ['all'], models: { families: ['all'], custom: [] }, avatarId: null }] },
+  )
+  assert.deepEqual(await post('avatar-rules-save', { rules: [valid] }, 200, 'agents'), { ok: true, rules: [valid] })
   assert.deepEqual((await post('avatar-rules-get')).rules, [valid])
   await frame('GPT娘')
   const reset = await post('avatar-rules-reset', { preserveAgentFallback: false })
   assert.deepEqual(reset, { ok: true, rules: [{ ...rule('rule-default-gpt', 'gpt'), avatarId: 'gallery/GPT娘' }] })
   assert.deepEqual((await post('avatar-rules-reset', { preserveAgentFallback: true })).rules, [...reset.rules, ...initial.rules])
-  assert.deepEqual(events, Array(3).fill('kode/runtimes-changed'))
+  assert.deepEqual(events, Array(5).fill('kode/runtimes-changed'))
 })
