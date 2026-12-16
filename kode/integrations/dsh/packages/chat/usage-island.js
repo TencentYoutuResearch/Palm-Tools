@@ -102,6 +102,41 @@ function toggleQuotaBackendPatch(preferences, rawKey, detectedKeys = []) {
     excluded: detected.filter(id => !included.has(id)),
   }
 }
+function resolveQuotaRingSpec(backend, entries = [], preferences = null) {
+  const key = canonicalQuotaKey(backend)
+  const spec = key ? preferences?.quotaRings?.[key] : null
+  if (!spec || typeof spec.outer !== 'string' || !entries.length) return null
+  const outer = entries.find(entry => entry.key === spec.outer) ?? entries[0] ?? null
+  if (!outer) return null
+  const innerKey = typeof spec.inner === 'string' && spec.inner !== 'none' ? spec.inner : null
+  const inner = innerKey ? (entries.find(entry => entry.key === innerKey && entry.key !== outer.key) ?? null) : null
+  return { outer, inner }
+}
+function buildQuotaRingPatch(preferences, backend, which, entryKey, entries = []) {
+  const key = canonicalQuotaKey(backend)
+  const existing = resolveQuotaRingSpec(key, entries, preferences)
+  let outer = existing?.outer?.key ?? entries[0]?.key ?? ''
+  let inner = existing ? (existing.inner?.key ?? null) : (entries[1]?.key ?? null)
+  if (which === 'outer') {
+    outer = entryKey
+    if (inner === outer) inner = null
+  } else {
+    if (!entryKey || entryKey === 'none') {
+      inner = null
+    } else if (entryKey === outer) {
+      const alt = entries.find(entry => entry.key !== entryKey)?.key ?? null
+      if (alt) { outer = alt; inner = entryKey } else { inner = null }
+    } else {
+      inner = entryKey
+    }
+  }
+  return {
+    quotaRings: {
+      ...(preferences?.quotaRings ?? {}),
+      [key]: { outer, inner },
+    },
+  }
+}
 const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
 const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
 const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
@@ -497,15 +532,39 @@ function compactQuota(snapshot, preferences = null) {
   return reading
 }
 
-function renderC2HaloRingSvg(h, item, size = 23) {
-  const cx = size / 2, cy = size / 2, sw = 1.85
+function renderC2HaloRingSvg(h, item, size = 23, preferences = null) {
+  const large = size > 40
+  const cx = size / 2, cy = size / 2
+  const sw = large ? 5.6 : 1.85
+  const swInner = large ? 5.0 : 1.65
+  const gap = large ? 4.2 : 1.1
   const rOut = (size - sw) / 2
-  const rIn = rOut - sw - 1.1
+  const rIn = rOut - sw / 2 - gap - swInner / 2
   const track = '#272f3a'
   const clampFrac = val => Math.max(0, Math.min(100, val)) / 100
+  const finiteEntries = accountWindowEntries(item).filter(entry => Number.isFinite(entry.window?.remaining_percent))
   if (item.unauth || !(item.windows ?? []).some(w => Number.isFinite(w.remaining_percent))) {
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-      h('circle', { cx, cy, r: (rOut - 0.3).toFixed(2), fill: 'none', stroke: '#58606d', strokeWidth: 1.6, strokeDasharray: '2.4 2.4' }))
+      h('circle', { cx, cy, r: (rOut - (large ? 0.8 : 0.3)).toFixed(2), fill: 'none', stroke: '#58606d', strokeWidth: large ? 4.5 : 1.6, strokeDasharray: large ? '6 6' : '2.4 2.4' }))
+  }
+  const ring = (key, r, rem, width = sw) => {
+    const full = (2 * Math.PI * r).toFixed(2)
+    const fill = (clampFrac(rem) * 2 * Math.PI * r).toFixed(2)
+    return [
+      h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: width }),
+      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: width,
+        strokeLinecap: 'round', strokeDasharray: `${fill} ${full}`, transform: `rotate(-90 ${cx} ${cy})` }),
+    ]
+  }
+  const custom = resolveQuotaRingSpec(item.backend, finiteEntries, preferences)
+  if (custom) {
+    if (!custom.inner) {
+      return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+        ...ring('single', rOut - (large ? 0.8 : 0.4), custom.outer.window.remaining_percent, large ? 6.0 : 2.0))
+    }
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      ...ring('outer', rOut, custom.outer.window.remaining_percent, sw),
+      ...ring('inner', rIn, custom.inner.window.remaining_percent, swInner))
   }
   const isAgy = item.backend === 'antigravity' || item.backend === 'agy'
   if (isAgy && item.groups.length >= 2) {
@@ -522,55 +581,49 @@ function renderC2HaloRingSvg(h, item, size = 23) {
           strokeLinecap: 'round', strokeDasharray: `${len} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
       ]
     }
-    const rSingle = hasInner ? rOut : rOut - 0.4
+    const rSingle = hasInner ? rOut : rOut - (large ? 0.8 : 0.4)
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
       ...(rightWins[0] ? semi('ro', rSingle, rightWins[0].remaining_percent, -83) : []),
       ...(leftWins[0] ? semi('lo', rSingle, leftWins[0].remaining_percent, 97) : []),
       ...(hasInner && rightWins[1] ? semi('ri', rIn, rightWins[1].remaining_percent, -83) : []),
       ...(hasInner && leftWins[1] ? semi('li', rIn, leftWins[1].remaining_percent, 97) : []))
   }
-  const entries = accountWindowEntries(item).filter(entry => Number.isFinite(entry.window?.remaining_percent))
-  const ring = (key, r, rem, width = sw) => {
-    const full = (2 * Math.PI * r).toFixed(2)
-    const fill = (clampFrac(rem) * 2 * Math.PI * r).toFixed(2)
-    return [
-      h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: width }),
-      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: width,
-        strokeLinecap: 'round', strokeDasharray: `${fill} ${full}`, transform: `rotate(-90 ${cx} ${cy})` }),
-    ]
-  }
-  if (entries.length <= 1) {
-    const rem = entries[0]?.window.remaining_percent ?? 0
+  if (finiteEntries.length <= 1) {
+    const rem = finiteEntries[0]?.window.remaining_percent ?? 0
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-      ...ring('single', rOut - 0.4, rem, 2.0))
+      ...ring('single', rOut - (large ? 0.8 : 0.4), rem, large ? 6.0 : 2.0))
   }
   return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-    ...ring('outer', rOut, entries[0].window.remaining_percent, 1.85),
-    ...ring('inner', rIn, entries[1].window.remaining_percent, 1.65))
+    ...ring('outer', rOut, finiteEntries[0].window.remaining_percent, sw),
+    ...ring('inner', rIn, finiteEntries[1].window.remaining_percent, swInner))
 }
 
-function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date(), resolveAvatar = null) {
+function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date(), resolveAvatar = null, preferences = null, showDot = false) {
   const min = accountMinRemaining(item)
   const tone = item.unauth ? 'muted' : quotaTone(min)
   const hud = formatAccountHud(item, now)
   const entries = accountWindowEntries(item).filter(e => Number.isFinite(e.window?.remaining_percent))
+  const custom = resolveQuotaRingSpec(item.backend, entries, preferences)
+  const summaryEntries = custom ? [custom.outer, ...(custom.inner ? [custom.inner] : [])] : entries
   const ariaSummary = item.unauth
     ? `${item.name} 暂无订阅额度`
-    : entries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
-  const hasDoubleRing = !item.unauth && (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2)
+    : summaryEntries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
+  const hasDoubleRing = !item.unauth && (custom
+    ? Boolean(custom.inner)
+    : (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2))
   return h('span', { key: item.backend, className: 'kode-c2-halo', 'data-backend': item.backend, 'data-level': tone,
     'data-selected': active ? 'true' : undefined, 'data-kode-hud': hud, title: hud, role: 'img',
     'aria-label': [item.name, ariaSummary].filter(Boolean).join(' · ') },
-    renderC2HaloRingSvg(h, item, 23),
-    renderBackendAvatar(h, item.backend, snapshot, hasDoubleRing ? 12 : 14, null, resolveAvatar))
+    renderC2HaloRingSvg(h, item, 23, preferences),
+    renderBackendAvatar(h, item.backend, snapshot, hasDoubleRing ? 12 : 14, showDot ? accountDotTone(item) : null, resolveAvatar))
 }
 
-function renderCompactQuota(h, snapshot, usageRows = [], activeBackend = null, resolveAvatar = null) {
+function renderCompactQuota(h, snapshot, usageRows = [], activeBackend = null, resolveAvatar = null, preferences = null) {
   const items = buildQuotaHaloItems(snapshot, usageRows)
   if (!items.length) return null
   const now = new Date()
   return h('span', { className: 'kode-island-quota-halos', role: 'group', 'aria-label': '本机订阅额度概览' },
-    ...items.map(item => renderC2QuotaHalo(h, item, snapshot, activeBackend === item.backend, now, resolveAvatar)))
+    ...items.map(item => renderC2QuotaHalo(h, item, snapshot, activeBackend === item.backend, now, resolveAvatar, preferences)))
 }
 
 function renderPaceMeter(h, entry, now) {
@@ -596,7 +649,35 @@ function renderPaceMeter(h, entry, now) {
       pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
 }
 
-function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}) {
+function renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTab, setQuotaTab, selectBackend, selectedBackend, updatedText, canManage, cliPickerOpen, setCliPickerOpen, hiddenCount, resolveAvatar, preferences, haloInTabs = false }) {
+  if (!accounts.length && !canManage) return null
+  return h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
+    ...accounts.map(account => {
+      const hud = formatAccountHud(account, now)
+      const isCurrent = validTab === account.backend
+      return h('button', { key: account.backend, type: 'button', role: 'tab', className: 'kode-n1-tab',
+        'aria-selected': isCurrent, 'data-filtered': selectedBackend === account.backend ? 'true' : undefined,
+        'data-backend': account.backend, 'data-kode-hud': hud, title: hud,
+        onClick: () => { setQuotaTab(account.backend); if (isCurrent) selectBackend(account.backend) } },
+        haloInTabs
+          ? renderC2QuotaHalo(h, account, snapshot, isCurrent, now, resolveAvatar, preferences, true)
+          : renderBackendAvatar(h, account.backend, snapshot, 16, accountDotTone(account), resolveAvatar),
+        h('span', { className: 'kode-n1-tab-label' }, account.name))
+    }),
+    accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
+    accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
+      'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
+      onClick: () => setQuotaTab('all') }, '全部并排'),
+    canManage && h('button', {
+      key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
+      'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
+      title: '选择在刘海和此处显示的本机订阅 CLI',
+      onClick: () => { setCliPickerOpen(value => !value) },
+    }, hiddenCount > 0 ? `⚙ 显示项 (已隐藏 ${hiddenCount})` : '⚙ 显示项'))
+}
+
+function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}, options = {}) {
+  const { hoistedTabs = false, ringEditorOpen = false, setRingEditorOpen = null } = options
   if (!snapshot && !failed && !loading) return null
   const allAccounts = (snapshot?.backends ?? []).map(account => {
     const name = usageBackendNames[account.backend] ?? account.backend
@@ -619,32 +700,18 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
   const accountByKey = new Map(allAccounts.map(account => [canonicalQuotaKey(account.backend), account]))
   const catalogKeys = [...new Set([...quotaCatalogOrder, ...detectedKeys])]
   const canManage = typeof onUpdatePreferences === 'function' && allAccounts.length > 0
+  const chosenEntries = chosen ? accountWindowEntries(chosen).filter(entry => Number.isFinite(entry.window?.remaining_percent)) : []
+  const canEditRings = Boolean(chosen && validTab !== 'all' && chosenEntries.length > 1 && typeof onUpdatePreferences === 'function' && typeof setRingEditorOpen === 'function')
+  const chosenRingSpec = chosen ? resolveQuotaRingSpec(chosen.backend, chosenEntries, preferences) : null
+  const selectedOuterKey = chosenRingSpec?.outer?.key ?? chosenEntries[0]?.key ?? ''
+  const selectedInnerKey = chosenRingSpec ? (chosenRingSpec.inner?.key ?? 'none') : (chosenEntries[1]?.key ?? 'none')
+  const chosenDoubleRing = chosenRingSpec ? Boolean(chosenRingSpec.inner) : chosenEntries.length > 1
   return h('section', { className: 'kode-quota kode-quota-n1', 'aria-label': '本机订阅额度' },
     !snapshot && loading && h('p', { className: 'kode-quota-note', role: 'status' }, '正在读取本机订阅额度…'),
     failed && !snapshot && !loading && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。',
       onRetry && ' ', onRetry && h('button', { type: 'button', onClick: onRetry }, '重试')),
     !failed && !loading && !allAccounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
-    (accounts.length > 0 || canManage) && h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
-      ...accounts.map(account => {
-        const hud = formatAccountHud(account, now)
-        const isCurrent = validTab === account.backend
-        return h('button', { key: account.backend, type: 'button', role: 'tab', className: 'kode-n1-tab',
-          'aria-selected': isCurrent, 'data-filtered': selectedBackend === account.backend ? 'true' : undefined,
-          'data-kode-hud': hud, title: hud,
-          onClick: () => { setQuotaTab(account.backend); if (isCurrent) selectBackend(account.backend) } },
-          renderBackendAvatar(h, account.backend, snapshot, 16, accountDotTone(account), resolveAvatar),
-          h('span', { className: 'kode-n1-tab-label' }, account.name))
-      }),
-      accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
-      accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
-        'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
-        onClick: () => setQuotaTab('all') }, '全部并排'),
-      canManage && h('button', {
-        key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
-        'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
-        title: '选择在刘海和此处显示的本机订阅 CLI',
-        onClick: () => setCliPickerOpen(value => !value),
-      }, hiddenCount > 0 ? `⚙ 显示项 (已隐藏 ${hiddenCount})` : '⚙ 显示项')),
+    !hoistedTabs && renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTab, setQuotaTab, selectBackend, selectedBackend, updatedText, canManage, cliPickerOpen, setCliPickerOpen, hiddenCount, resolveAvatar, preferences, haloInTabs: false }),
     cliPickerOpen && canManage && h('div', { className: 'kode-n1-cli-popover', role: 'dialog', 'aria-label': '选择刘海显示的 CLI' },
       h('div', { className: 'kode-n1-cli-modes' },
         h('button', { type: 'button', className: 'kode-n1-cli-radio', role: 'radio', 'aria-checked': isAuto, onClick: () => onUpdatePreferences({ quotaMode: 'auto' }) },
@@ -699,9 +766,49 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
     chosen && validTab !== 'all' && h('div', { className: 'kode-n1-detail' },
       h('div', { className: 'kode-n1-detail-bar' },
         h('span', { className: 'kode-n1-account-meta' }, [chosen.name, formatAccountMeta(chosen), updatedText].filter(Boolean).join(' · ')),
-        h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
-          onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
-          selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量')),
+        h('span', { className: 'kode-n1-detail-actions' },
+          canEditRings && h('button', {
+            type: 'button',
+            className: 'kode-n1-ring-edit-btn',
+            'aria-expanded': ringEditorOpen,
+            'aria-haspopup': 'dialog',
+            'aria-label': `编辑 ${chosen.name} 圆环显示`,
+            title: `从 ${chosen.name} 的 ${chosenEntries.length} 项额度中选择 1~2 项上圆环`,
+            onClick: () => { setRingEditorOpen(value => !value); if (!ringEditorOpen) setCliPickerOpen(false) },
+          }, ringEditorOpen ? '✎ 收起编辑' : '✎ 编辑圆环'),
+          h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
+            onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
+            selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量'))),
+      ringEditorOpen && canEditRings && h('div', { className: 'kode-n1-ring-popover', role: 'dialog', 'aria-label': `${chosen.name} 双圈解剖` },
+        h('div', { className: 'kode-n1-ring-pop-head' },
+          h('strong', null, `${chosen.name} 双圈解剖（${chosenEntries.length} 选 1~2）`),
+          h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setRingEditorOpen(false) }, '完成')),
+        h('div', { className: 'kode-n1-ring-anatomy' },
+          h('div', { className: 'kode-n1-ring-zoom' },
+            renderC2HaloRingSvg(h, chosen, 68, preferences),
+            renderBackendAvatar(h, chosen.backend, snapshot, chosenDoubleRing ? 28 : 34, null, resolveAvatar)),
+          h('div', { className: 'kode-n1-ring-fields' },
+            h('div', { className: 'kode-n1-ring-locked' },
+              h('span', null, `中心图标 · ${chosen.name}`),
+              h('small', null, '已锁定不可改')),
+            h('label', { className: 'kode-n1-ring-field' },
+              h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'outer' }, '外圈'),
+              h('select', {
+                'aria-label': '外圈',
+                value: selectedOuterKey,
+                onChange: event => onUpdatePreferences(buildQuotaRingPatch(preferences, chosen.backend, 'outer', event.target.value, chosenEntries)),
+              }, ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
+                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`)))),
+            h('label', { className: 'kode-n1-ring-field' },
+              h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'inner' }, '内圈'),
+              h('select', {
+                'aria-label': '内圈',
+                value: selectedInnerKey,
+                onChange: event => onUpdatePreferences(buildQuotaRingPatch(preferences, chosen.backend, 'inner', event.target.value, chosenEntries)),
+              },
+              h('option', { value: 'none' }, '（留空 · 仅显示单圈）'),
+              ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
+                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`))))))),
       (() => {
         const entries = accountWindowEntries(chosen)
         return h(
@@ -805,7 +912,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
   const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
   const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false), [quotaLoading, setQuotaLoading] = react.useState(false)
-  const [quotaTab, setQuotaTab] = react.useState(null), [cliPickerOpen, setCliPickerOpen] = react.useState(false)
+  const [quotaTab, setQuotaTab] = react.useState(null), [cliPickerOpen, setCliPickerOpen] = react.useState(false), [ringEditorOpen, setRingEditorOpen] = react.useState(false)
   const updatePreferences = patch => {
     if (typeof appearance?.update === 'function') {
       appearance.update(patch)
@@ -1130,7 +1237,135 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         : h('span', { className: 'kode-island-token-stack', 'data-metric': 'tokens', 'data-kode-hud': tokenNotchHud },
           h('strong', null, usageNumber(meter?.totals?.total_tokens)),
           h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))
-  const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', ref: root,
+  const hoistedTabs = Boolean(!hasCamera && (quota?.backends?.length > 0))
+  const quotaAccountsAll = (quota?.backends ?? []).map(account => {
+    const name = usageBackendNames[account.backend] ?? account.backend
+    return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+  })
+  const quotaAccountsVisible = quotaAccountsAll.filter(account => isQuotaBackendVisible(account.backend, preferences))
+  const validHoistedTab = (quotaTab === 'all' && quotaAccountsVisible.length > 1) || quotaAccountsVisible.some(a => a.backend === quotaTab)
+    ? quotaTab : quotaAccountsVisible[0]?.backend ?? null
+  const updatedTextTop = quota?.fetched_at_ms > 0 ? islandClock.format(quota.fetched_at_ms) + ' 更新' : ''
+  const hiddenCountTop = quotaAccountsAll.length - quotaAccountsVisible.length
+  const canManageTop = quotaAccountsAll.length > 0
+
+  // Bidirectional FLIP halo transition & top-strip animation (keeps 23x23 halo height constant!)
+  const prevFlipOpenRef = react.useRef(open)
+  const haloRectsRef = react.useRef(new Map())
+  const stripWidthRef = react.useRef(collapsedWidth)
+  react.useEffect(() => {
+    if (!open && ringEditorOpen) setRingEditorOpen(false)
+  }, [open, ringEditorOpen])
+  react.useEffect(() => {
+    setRingEditorOpen(false)
+  }, [quotaTab])
+  react.useEffect(() => {
+    if (cliPickerOpen && ringEditorOpen) setRingEditorOpen(false)
+  }, [cliPickerOpen])
+  ;(react.useLayoutEffect ?? react.useEffect)(() => {
+    const rootEl = root.current
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') {
+      prevFlipOpenRef.current = open
+      return
+    }
+    const reduced = Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+    const captureHalos = () => {
+      const nextMap = new Map()
+      const selector = open && hoistedTabs
+        ? '.kode-n1-top-strip .kode-c2-halo[data-backend]'
+        : open
+          ? '.kode-n1-tab[data-backend] .kode-cli-avatar, .kode-token-notch .kode-c2-halo[data-backend]'
+          : '.kode-token-notch .kode-c2-halo[data-backend]'
+      rootEl.querySelectorAll(selector).forEach(el => {
+        const key = el.closest('[data-backend]')?.getAttribute('data-backend') ?? el.getAttribute('data-backend')
+        const rect = el.getBoundingClientRect?.()
+        if (key && rect && rect.width > 0) nextMap.set(key, rect)
+      })
+      const activeBar = open && hoistedTabs
+        ? rootEl.querySelector('.kode-n1-top-strip')
+        : rootEl.querySelector('.kode-token-notch')
+      const barRect = activeBar?.getBoundingClientRect?.()
+      if (barRect && barRect.width > 0) stripWidthRef.current = barRect.width
+      haloRectsRef.current = nextMap
+    }
+
+    const wasOpen = prevFlipOpenRef.current
+    prevFlipOpenRef.current = open
+    if (wasOpen !== open && !reduced) {
+      const easing = 'cubic-bezier(0.22, 1, 0.36, 1)'
+      const dur = open ? 300 : 260
+      if (hoistedTabs) {
+        if (open) {
+          const stripEl = rootEl.querySelector('.kode-n1-top-strip')
+          const afterW = stripEl?.getBoundingClientRect?.()?.width ?? 0
+          const beforeW = stripWidthRef.current || collapsedWidth
+          if (stripEl && typeof stripEl.animate === 'function' && afterW > 0 && Math.abs(afterW - beforeW) > 1) {
+            stripEl.getAnimations?.().forEach(a => a.cancel())
+            stripEl.animate(
+              [{ width: `${Math.round(beforeW)}px`, opacity: 0.9 }, { width: `${Math.round(afterW)}px`, opacity: 1 }],
+              { duration: dur, easing },
+            )
+            stripEl.querySelectorAll('.kode-n1-tab-label').forEach(lbl => {
+              lbl.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: dur, easing })
+            })
+          }
+          rootEl.querySelectorAll('.kode-n1-top-strip .kode-c2-halo[data-backend]').forEach(el => {
+            const key = el.getAttribute('data-backend')
+            const r0 = haloRectsRef.current.get(key)
+            const r1 = el.getBoundingClientRect?.()
+            if (r0 && r1 && typeof el.animate === 'function') {
+              el.getAnimations?.().forEach(a => a.cancel())
+              el.animate(
+                [{ transform: `translate3d(${(r0.left - r1.left).toFixed(1)}px, 0px, 0)` }, { transform: 'translate3d(0px, 0px, 0)' }],
+                { duration: dur, easing },
+              )
+            }
+          })
+        } else {
+          const notchEl = rootEl.querySelector('.kode-token-notch')
+          const afterW = notchEl?.getBoundingClientRect?.()?.width ?? collapsedWidth
+          const beforeW = stripWidthRef.current || afterW
+          if (notchEl && typeof notchEl.animate === 'function' && afterW > 0 && Math.abs(afterW - beforeW) > 1) {
+            notchEl.getAnimations?.().forEach(a => a.cancel())
+            notchEl.animate(
+              [{ width: `${Math.round(beforeW)}px` }, { width: `${Math.round(afterW)}px` }],
+              { duration: dur, easing },
+            )
+          }
+          rootEl.querySelectorAll('.kode-token-notch .kode-c2-halo[data-backend]').forEach(el => {
+            const key = el.getAttribute('data-backend')
+            const r0 = haloRectsRef.current.get(key)
+            const r1 = el.getBoundingClientRect?.()
+            if (r0 && r1 && typeof el.animate === 'function') {
+              el.getAnimations?.().forEach(a => a.cancel())
+              el.animate(
+                [{ transform: `translate3d(${(r0.left - r1.left).toFixed(1)}px, 0px, 0)` }, { transform: 'translate3d(0px, 0px, 0)' }],
+                { duration: dur, easing },
+              )
+            }
+          })
+        }
+      } else if (hasCamera && open) {
+        rootEl.querySelectorAll('.kode-n1-tab[data-backend] .kode-cli-avatar').forEach(el => {
+          const key = el.closest('[data-backend]')?.getAttribute('data-backend')
+          const r0 = haloRectsRef.current.get(key)
+          const r1 = el.getBoundingClientRect?.()
+          if (r0 && r1 && typeof el.animate === 'function') {
+            el.getAnimations?.().forEach(a => a.cancel())
+            el.animate(
+              [{ transform: `translate3d(${(r0.left - r1.left).toFixed(1)}px, ${(r0.top - r1.top).toFixed(1)}px, 0)` }, { transform: 'translate3d(0px, 0px, 0)' }],
+              { duration: dur, easing },
+            )
+          }
+        })
+      }
+    }
+    const raf = globalThis.requestAnimationFrame?.(captureHalos)
+    if (!raf) captureHalos()
+    return () => { if (raf) globalThis.cancelAnimationFrame?.(raf) }
+  }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
+
+  const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', 'data-hoisted': hoistedTabs && open ? 'true' : undefined, ref: root,
     onPointerOver: updateHud,
     onPointerLeave: () => setHudState(null),
     onKeyDown: event => {
@@ -1144,13 +1379,23 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         h('span', { className: 'kode-island-host' },
           h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
           haloItems.length === 0 && h('span', { className: 'kode-island-name' }, 'Kode'),
-          ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar))),
+          ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences))),
         h('span', { className: 'kode-island-camera-gap', 'aria-hidden': 'true' }),
         h('span', { className: 'kode-island-usage' },
-          ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar)),
+          ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences)),
           tokenReadout))),
-    present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
-      renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar, preferences, updatePreferences, cliPickerOpen, setCliPickerOpen),
+    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open },
+      h('span', { className: 'kode-n1-top-left' },
+        h('i', { className: 'kode-n1-top-dot', 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
+        renderQuotaTabsStrip(h, quotaAccountsVisible, quotaAccountsAll, {
+          snapshot: quota, now, validTab: validHoistedTab, setQuotaTab, selectBackend: selectQuotaBackend,
+          selectedBackend: quotaBackend, updatedText: updatedTextTop, canManage: canManageTop,
+          cliPickerOpen, setCliPickerOpen, hiddenCount: hiddenCountTop, resolveAvatar, preferences, haloInTabs: true,
+        })),
+      h('button', { type: 'button', className: 'kode-n1-top-readout', onClick: () => { setOpen(false); trigger.current?.focus() }, title: '收起用量为刘海胶囊' },
+        tokenReadout ?? h('span', { className: 'kode-island-period-label' }, '收起'))),
+    present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, 'data-hoisted': hoistedTabs ? 'true' : undefined, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
+      renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar, preferences, updatePreferences, cliPickerOpen, setCliPickerOpen, { hoistedTabs, ringEditorOpen, setRingEditorOpen }),
       h('div', { className: 'kode-token-toolbar' },
         h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' },
           ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', {

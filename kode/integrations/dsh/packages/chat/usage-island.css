@@ -162,6 +162,24 @@ to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}
 .kode-token-rail[data-dsh=true] .kode-island-host{gap:5px}
 .kode-token-rail[data-dsh=true] .kode-island-usage{align-items:center;gap:5px}
 .kode-token-rail[data-dsh=true] .kode-token-panel{left:0;translate:none;width:100%;max-height:calc(100dvh - 20px);padding:44px 10px 14px;font-size:12.5px;line-height:1.35}
+.kode-token-rail[data-dsh=true] .kode-token-panel[data-hoisted=true]{padding-top:40px}
+html:not([data-kode-menu-camera=true]) .kode-token-rail[data-hoisted=true] .kode-token-notch[aria-expanded=true]{opacity:0;pointer-events:none;transition:opacity 140ms}
+.kode-n1-top-strip{position:absolute;top:0;left:0;right:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px;margin:0 auto;padding:0 10px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 14px 14px;background:#050608;box-shadow:0 4px 14px #0004;pointer-events:auto;transition:opacity 200ms cubic-bezier(.2,.78,.22,1)}
+.kode-n1-top-strip[data-open=false]{opacity:0;pointer-events:none}
+.kode-n1-top-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}
+.kode-n1-top-dot{position:relative;width:6px;height:6px;border-radius:50%;corner-shape:round;flex-shrink:0;background:#858c98}
+.kode-n1-top-dot[data-state=ongoing]{background:#5b8def}
+.kode-n1-top-dot[data-state=done]{background:#65c799}
+.kode-n1-top-dot[data-state=awaiting]{background:#f0bd55}
+.kode-n1-top-dot[data-state=delegating]{background:#a78bfa;display:grid;place-items:center}
+.kode-n1-top-dot[data-state=delegating]::before{content:"";width:2.2px;height:2.2px;border-radius:50%;corner-shape:round;background:#ede9fe}
+.kode-n1-top-strip .kode-n1-tabs{display:flex;align-items:center;flex-wrap:nowrap;gap:5px;padding-bottom:0;margin-bottom:0;border-bottom:0;min-width:0;width:100%;overflow-x:auto;scrollbar-width:none}
+.kode-n1-top-strip .kode-n1-tabs::-webkit-scrollbar{display:none}
+.kode-n1-top-strip .kode-n1-tab{height:27px;padding:2px 9px 2px 2px;border-radius:999px;gap:6px;flex:0 0 auto}
+.kode-n1-top-strip .kode-c2-halo{width:23px;height:23px;min-width:23px;min-height:23px;flex:0 0 23px}
+.kode-n1-top-strip .kode-n1-tab-all,.kode-n1-top-strip .kode-n1-manage-btn{flex:0 0 auto}
+.kode-n1-top-readout{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;background:transparent;color:var(--island-text);padding:2px 4px;border-radius:7px;cursor:pointer;font:inherit}
+.kode-n1-top-readout:hover{background:#151922}
 .kode-token-rail[data-dsh=true] .kode-token-toolbar{margin:0 0 8px;gap:6px}
 .kode-token-rail[data-dsh=true] .kode-token-periods{gap:2px;margin:0;padding:2px;border-radius:8px}
 .kode-token-rail[data-dsh=true] .kode-token-periods button,.kode-token-rail[data-dsh=true] .kode-token-refresh{padding:4px 10px;font-size:11.5px;border-radius:6px}
@@ -205,6 +223,24 @@ to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}
 .kode-n1-cli-done:hover{text-decoration:underline}
 .kode-n1-detail-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:10.5px;color:var(--island-muted)}
 .kode-n1-account-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-n1-detail-actions{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto}
+.kode-n1-ring-edit-btn{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border:1px solid var(--island-line);border-radius:5px;background:#141a23;color:var(--island-muted);font:inherit;font-size:10.5px;white-space:nowrap;cursor:pointer}
+.kode-n1-ring-edit-btn:hover,.kode-n1-ring-edit-btn[aria-expanded=true]{color:var(--island-green);background:#182622;border-color:#355949}
+.kode-n1-ring-popover{margin-bottom:8px;padding:9px 10px;border:1px solid #355949;border-radius:10px;background:#10151c;box-shadow:0 10px 28px #0008;animation:kode-n1-pop 140ms cubic-bezier(.22,1,.36,1) both}
+@keyframes kode-n1-pop{from{opacity:0;transform:translateY(-4px) scale(.985)}to{opacity:1;transform:none}}
+.kode-n1-ring-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;margin-bottom:8px;border-bottom:1px solid #202631}
+.kode-n1-ring-pop-head strong{font-size:11.5px;color:var(--island-text)}
+.kode-n1-ring-anatomy{display:grid;grid-template-columns:74px minmax(0,1fr);gap:10px;align-items:center}
+.kode-n1-ring-zoom{position:relative;display:grid;place-items:center;width:68px;height:68px;margin:0 auto}
+.kode-n1-ring-zoom .kode-cli-avatar{position:absolute}
+.kode-n1-ring-fields{display:grid;gap:6px;min-width:0}
+.kode-n1-ring-locked{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border:1px dashed #2e3643;border-radius:6px;background:#141921;font-size:11px;color:var(--island-muted)}
+.kode-n1-ring-locked small{font-size:10px;color:#7b8494}
+.kode-n1-ring-field{display:grid;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:6px}
+.kode-n1-ring-tag{display:inline-flex;align-items:center;justify-content:center;padding:2px 5px;border-radius:5px;font-size:10px;font-weight:650}
+.kode-n1-ring-tag[data-ring=outer]{background:#78cef224;color:var(--island-cyan)}
+.kode-n1-ring-tag[data-ring=inner]{background:#bdabff24;color:#bdabff}
+.kode-n1-ring-field select{width:100%;min-width:0;padding:4px 7px;border:1px solid #2d3542;border-radius:6px;background:#0b0e13;color:var(--island-text);font:inherit;font-size:11px}
 .kode-n1-filter-btn{padding:2px 7px;border:1px solid var(--island-line);border-radius:5px;background:#141a23;color:var(--island-muted);font:inherit;font-size:10.5px;white-space:nowrap;cursor:pointer}
 .kode-n1-filter-btn:hover{color:var(--island-text);border-color:#444e5c}
 .kode-n1-filter-btn[aria-pressed=true]{color:var(--island-green);background:#192c24;border-color:#3e6854}
@@ -322,3 +358,4 @@ to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}
   .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}
   .kode-n1-meters{grid-template-columns:minmax(0,1fr)}
 }
+@media(prefers-reduced-motion:reduce){.kode-n1-ring-popover,.kode-n1-top-strip{animation:none;transition:none}}
