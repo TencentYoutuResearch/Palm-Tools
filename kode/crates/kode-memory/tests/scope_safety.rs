@@ -397,6 +397,7 @@ async fn returned_alias_can_be_read_but_never_selected_for_writing() {
         session: "test".into(),
         usage_session: None,
         default_scope: primary,
+        project_scope: None,
         bot_scope: None,
         record_usage: false,
     };

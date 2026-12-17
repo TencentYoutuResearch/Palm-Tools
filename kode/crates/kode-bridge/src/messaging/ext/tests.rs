@@ -6,6 +6,8 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+mod bot_settings;
+
 const ADMIN: &str = "admin-test";
 const BOOT: &str = "gui-test-boot";
 

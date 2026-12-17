@@ -183,13 +183,27 @@ impl Routing {
         hash.finish()
     }
 
-    pub fn identity(&self, source: &str) -> kode_memory::mcp_server::AgentIdentity {
-        let (author, default_scope) = self.resolve(source);
-        let bot_scope = author.starts_with("bot:").then(|| author.clone());
+    /// A write preference must never change ownership migration or the
+    /// project's allowed scopes. Keep resolve() independent of preferences.
+    pub fn identity(&self, source: &str, bot: Option<&bots::Bot>) -> kode_memory::mcp_server::AgentIdentity {
+        let (author, inherited) = self.resolve(source);
+        let project_scope = inherited.filter(|scope| scope.starts_with("project:"));
+        let bot_scope = bot.map(bots::Bot::memory_scope);
+        let author = bot_scope.clone().unwrap_or(author);
+        let default_scope = match bot.and_then(|b| b.memory.as_ref()?.default_scope.as_deref()) {
+            Some("bot") => bot_scope.clone(),
+            Some("shared") => None,
+            _ => project_scope.clone().or_else(|| bot_scope.clone()),
+        };
         kode_memory::mcp_server::AgentIdentity {
-            author, default_scope, bot_scope, session: source.into(), usage_session: None,
+            author, default_scope, project_scope, bot_scope, session: source.into(), usage_session: None,
             record_usage: source != "owner",
         }
+    }
+
+    pub fn session_bot(&self, source: &str) -> Option<&bots::Bot> {
+        let (author, _) = self.resolve(source);
+        self.bot(author.strip_prefix("bot:")?)
     }
 
     /// A legacy prompt can pass its own checkout basename. Map only that

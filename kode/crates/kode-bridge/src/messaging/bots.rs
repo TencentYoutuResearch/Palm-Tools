@@ -2,7 +2,7 @@
 //! session template with an identity: persona, Agent, memory scope and a
 //! permission ceiling. Kode owns the identity; extensions (teams, routines,
 //! IM) only use it. Stored as one versioned workbench document.
-use super::{model::valid_id, Hub};
+use super::{delegation_roles, integrations, model::valid_id, Hub};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,6 +32,56 @@ const MAX_POLICY_PATTERN_BYTES: usize = 512;
 
 /// Least to most permissive. A bot never runs above its ceiling.
 pub const PERMISSION_MODES: &[&str] = &["plan", "default", "acceptEdits", "bypassPermissions"];
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotDelegation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_prompt: Option<String>,
+    #[serde(default)]
+    pub roles: Vec<delegation_roles::Role>,
+}
+
+impl BotDelegation {
+    fn snapshot(document: &Value, prompt: String) -> Result<Self> {
+        Ok(Self {
+            enabled: None,
+            trigger_prompt: (!prompt.trim().is_empty()).then_some(prompt),
+            roles: delegation_roles::all(document)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotMemoryConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_recall: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_scope: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MemoryPolicy<'a> {
+    pub enabled: bool,
+    pub auto_recall: bool,
+    pub default_scope: &'a str,
+}
+
+pub(super) fn memory_policy(bot: Option<&Bot>, global: bool) -> MemoryPolicy<'_> {
+    let config = bot.and_then(|bot| bot.memory.as_ref());
+    let enabled = config.and_then(|m| m.enabled).unwrap_or(global);
+    MemoryPolicy {
+        enabled,
+        auto_recall: enabled && config.and_then(|m| m.auto_recall).unwrap_or(true),
+        default_scope: config.and_then(|m| m.default_scope.as_deref()).unwrap_or("project"),
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +133,10 @@ pub struct Bot {
     /// bot documents parse unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<kode_protocol::DevicePolicyRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<BotDelegation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<BotMemoryConfig>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -175,8 +229,6 @@ pub fn default_root() -> PathBuf {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Upsert { bot: Bot },
-    #[serde(skip)]
-    UpsertPreservingWorkspaces { bot: Bot },
     Delete { id: String },
     SetPinned { id: String, pinned: bool },
     MarkNotificationsRead { id: String },
@@ -321,6 +373,20 @@ impl Bot {
             bail!("outbound must be direct or draft")
         }
         self.validate_policies()?;
+        if let Some(config) = &self.delegation {
+            delegation_roles::validate_roles(&config.roles)?;
+            if config.trigger_prompt.as_deref().is_some_and(|prompt| {
+                prompt.chars().count() > 4000
+                    || prompt.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            }) {
+                bail!("invalid delegation trigger prompt (maximum 4000 characters)")
+            }
+        }
+        if let Some(scope) = self.memory.as_ref().and_then(|m| m.default_scope.as_deref()) {
+            if !matches!(scope, "bot" | "project" | "shared") {
+                bail!("memory defaultScope must be bot, project or shared")
+            }
+        }
         if self.skills.len() > MAX_SKILLS {
             bail!("at most {MAX_SKILLS} skills")
         }
@@ -508,32 +574,61 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
 }
 
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
-    change_with_saved_id(hub, change).map(|(roster, _)| roster)
+    change_with_saved_id(hub, change, None).map(|(roster, _)| roster)
 }
 
-pub(super) fn change_with_saved_id(hub: &Hub, change: Change) -> Result<(Roster, Option<String>)> {
+pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Result<(Roster, Option<String>)> {
+    let mut change = Change::deserialize(&body)?;
+    // A worker's local documents may be stale. Fetch the controller's snapshot
+    // before taking the synchronous roster lock; never await with it held.
+    if let Change::Upsert { bot } = &mut change {
+        if bot.id.is_empty() && body["bot"].get("delegation").is_none() && super::agent_authority::node(hub)?.is_some() {
+            let settings = integrations::settings(hub)?;
+            let (document, (prompt, _)) = tokio::try_join!(
+                delegation_roles::document(hub), settings.delegation_policy(hub)
+            )?;
+            bot.delegation = Some(BotDelegation::snapshot(&document, prompt)?);
+        }
+    }
+    change_with_saved_id(hub, change, Some(&body["bot"]))
+}
+
+fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) -> Result<(Roster, Option<String>)> {
     if let Change::MarkNotificationsRead { id } = change {
         return super::ext::attention::mark_read(hub, &id).map(|roster| (roster, None));
     }
     let _gate = hub.gate.lock();
     let (revision, mut roster) = roster(hub)?;
+    if let Change::Upsert { bot } = &mut change {
+        // Merge under the same lock as the write. JSON null deliberately
+        // clears an override; an omitted key from an old editor preserves it.
+        let omitted = |key: &str| payload.is_some_and(|v| v.get(key).is_none());
+        if bot.id.is_empty() {
+            if bot.delegation.is_none() && (payload.is_none() || omitted("delegation")) {
+                bot.delegation = Some(BotDelegation::snapshot(
+                    &hub.store.document(delegation_roles::KEY)?,
+                    integrations::settings(hub)?.delegation_trigger_prompt,
+                )?);
+            }
+        } else if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+            if omitted("workspaces") {
+                bot.workspaces.clone_from(&existing.workspaces);
+            }
+            if omitted("delegation") || (payload.is_none() && bot.delegation.is_none()) {
+                bot.delegation.clone_from(&existing.delegation);
+            }
+            if omitted("memory") || (payload.is_none() && bot.memory.is_none()) {
+                bot.memory.clone_from(&existing.memory);
+            }
+        }
+    }
     let saved_id = apply(&mut roster, change, crate::now_ms())?;
     hub.store.save_document(DOCUMENT, revision, serde_json::to_value(&roster)?)?;
     Ok((roster, saved_id))
 }
 
 fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
-    let change = match change {
-        Change::UpsertPreservingWorkspaces { mut bot } => {
-            if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
-                bot.workspaces.clone_from(&existing.workspaces);
-            }
-            Change::Upsert { bot }
-        }
-        other => other,
-    };
     match change {
-        Change::UpsertPreservingWorkspaces { .. } => unreachable!(),
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
             bot.workspaces = normalize_workspaces(bot.workspaces)?;

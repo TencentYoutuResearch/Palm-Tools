@@ -1673,14 +1673,15 @@ async fn create_session(
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
-    let memory_enabled = if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
-        session_mcp::reserve_gui_session(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
+    let memory = if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
+        session_mcp::reserve_gui_session_with_policy(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
     } else {
-        ctx.runtimes.workbench_store.lock().upgrade().is_none_or(|store| {
+        let enabled = ctx.runtimes.workbench_store.lock().upgrade().is_none_or(|store| {
             store.document("integrations").is_ok_and(|doc| doc["value"]["memory_enabled"] != false)
-        })
+        });
+        session_mcp::LaunchMemory { enabled, auto_recall: enabled }
     };
     if let Some(persona) = req.system_prompt.as_deref() {
         if let Some(args) = kode_core::session::inject_persona(
@@ -1709,7 +1710,7 @@ async fn create_session(
             &backend.args,
             backend.protocol_key(&req.backend_key),
             &cwd,
-            memory_enabled,
+            memory.auto_recall,
             req.memory_context.as_deref(),
         );
         let client = acp::Client::start_with_memory(
@@ -1721,8 +1722,8 @@ async fn create_session(
             req.permission_mode.as_deref(),
             req.model.as_deref(),
             None,
-            memory_enabled,
-            memory_enabled,
+            memory.enabled,
+            memory.auto_recall,
         )
         .await
         .map_err(ApiError::BadRequest)?;
@@ -1771,8 +1772,8 @@ async fn create_session(
     }
     let model = sanitize_requested_model(req.model.as_deref());
     let mut extra_env = build_session_env(&ctx, id, &req.backend_key, req.term_theme.as_deref());
-    extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory_enabled).to_string()));
-    extra_env.push(("KODE_MEMORY_PROMPT_ENABLED".into(), u8::from(memory_enabled).to_string()));
+    extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory.enabled).to_string()));
+    extra_env.push(("KODE_MEMORY_PROMPT_ENABLED".into(), u8::from(memory.auto_recall).to_string()));
     extra_env.push(("KODE_MEMORY_SESSION".into(), uuid::Uuid::new_v4().to_string()));
     extra_env.push(("KODE_MEMORY_CWD".into(), cwd.to_string_lossy().into_owned()));
     extra_env.push(("KODE_BACKEND_PROTOCOL".into(), backend.protocol_key(&req.backend_key).into()));
@@ -1789,7 +1790,7 @@ async fn create_session(
         req.resume_session_uuid.as_deref(),
         req.permission_mode.as_deref(),
         model.as_deref(),
-        memory_enabled,
+        memory.auto_recall,
         req.memory_context.as_deref(),
         &extra_env,
         req.prompt.as_deref(),
