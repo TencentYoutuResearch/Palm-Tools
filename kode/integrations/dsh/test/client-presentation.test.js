@@ -4427,6 +4427,71 @@ test('associated workspace picker preserves saved paths and supports removing th
   assert.deepEqual(actions.map(action => action.action), ['task_approve', 'task_reject'])
 })
 
+test('an approved plan is done-column history without approval controls, and pending plans never enter the done column', () => {
+  const h = (tag, props, ...children) => ({ tag, props, children })
+  const flat = (node, out = []) => {
+    if (node && typeof node === 'object' && 'tag' in node) { out.push(node); for (const child of node.children ?? []) flat(child, out) }
+    return out
+  }
+  const states = new Map()
+  let hook = 0
+  const useState = initial => { const index = hook++; if (!states.has(index)) states.set(index, initial); return [states.get(index), value => states.set(index, value)] }
+  const reset = () => { states.clear(); hook = 0 }
+  // Each render restarts the hook sequence while keeping component state, as React does.
+  const render = (Component, props) => { hook = 0; return Component(props) }
+  const startCard = source.indexOf('  function KanbanCard(')
+  const nextFunction = source.indexOf('  function BotsKanbanBoard(', startCard)
+  const actions = []
+  const onAct = action => actions.push(action)
+  const scope = {
+    h, useState, kodeT: value => value, shortTime: () => '', Button: 'button',
+    WorkspaceAccessDetails: 'WorkspaceAccessDetails', botsSnapshot: { data: { workspaces: [] } },
+  }
+  const KanbanCard = vm.runInNewContext(source.slice(startCard, nextFunction) + '\nKanbanCard', scope)
+
+  // The backend keeps kind: plan after approval and only flips status to done; the card must follow the status.
+  const donePlan = { id: 'plan-done', bot: 'b1', kind: 'plan', status: 'done', title: '工作区权限申请 · add · /repo', reason: '工作区权限已批准', updated: 30,
+    payload: { workspace_access: { action: 'add', requested: ['/repo'], prev: [], next: ['/repo'] } } }
+  let card = render(KanbanCard, { item: { kind: 'plan', time: 30, task: donePlan }, onAct })
+  assert.equal(card.props['data-status'], 'done')
+  const controls = flat(card).filter(node => node.tag === 'button' || node.tag === 'input')
+  assert.equal(controls.length, 1, 'approved plan carries no Approve/Reject buttons or notes input')
+  assert.equal(controls[0].props.className, 'kode-task-remove')
+  assert.deepEqual(flat(card).filter(node => node.tag === 'strong' || node.tag === 'p').map(node => node.children[0]), [donePlan.title, donePlan.reason])
+  controls[0].props.onClick()
+  card = render(KanbanCard, { item: { kind: 'plan', time: 30, task: donePlan }, onAct })
+  flat(card).find(node => node.children?.[0] === '确认删除').props.onClick()
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].action, 'task_delete')
+  assert.equal(actions[0].id, 'plan-done', '× deletes the approved plan so it cannot reappear')
+
+  const pendingPlan = { id: 'plan-pending', bot: 'b1', kind: 'plan', status: 'needs_user', title: '待批计划', updated: 20, payload: { steps: [] } }
+  reset()
+  const pendingCard = render(KanbanCard, { item: { kind: 'plan', time: 20, task: pendingPlan }, onAct })
+  assert.equal(flat(pendingCard).some(node => node.props?.className === 'kode-task-remove'), false, 'pending plan is answered, not dismissed')
+  for (const button of flat(pendingCard).filter(node => node.tag === 'button')) button.props.onClick()
+  assert.deepEqual(actions.slice(1).map(action => action.action), ['task_approve', 'task_reject'])
+
+  reset()
+  const cancelledPlan = { id: 'plan-cancelled', bot: 'b1', kind: 'plan', status: 'cancelled', title: '已拒绝', updated: 40, payload: { steps: [] } }
+  const doneTask = { id: 'task-done', bot: 'b1', kind: 'task', status: 'done', title: '已完成任务', updated: 25 }
+  const runningTask = { id: 'task-running', bot: 'b1', kind: 'task', status: 'in_progress', title: '进行中', updated: 35 }
+  const boardStart = source.indexOf('  function BotsKanbanBoard(')
+  const boardEnd = boardStart + 1 + /\n  (?:async )?function \w+\(|\n  (?:const|let|class) \w+/.exec(source.slice(boardStart + 1)).index
+  const Board = vm.runInNewContext(source.slice(boardStart, boardEnd) + '\nBotsKanbanBoard', {
+    ...scope, useEffect: () => {}, taskAct: async () => ({}), SelectField: 'select', IconSearchOutlineRegular: 'search', IconPlusOutlineRegular: 'plus', BotAvatar: 'avatar',
+    Failure: 'failure', LoadingStatus: 'loading', SkeletonBar: 'skeleton',
+    useWatches: () => ({ data: { tasks: [pendingPlan, donePlan, cancelledPlan, doneTask, runningTask], runs: [] }, error: '' }),
+    KANBAN_COLUMNS: ['needs_user', 'in_progress', 'waiting', 'done'].map(key => ({ key, label: key, tone: '', empty: '' })),
+  })
+  const board = render(Board, { data: { bots: [{ id: 'b1', name: 'Alpha' }] }, ui: () => null })
+  const column = label => flat(board).find(node => node.props?.className?.split(' ')[0] === 'kode-kanban-col' && node.children[0].children[1].children[0] === label)
+  const keys = label => column(label).children[1].children.map(card => card.props.item.key)
+  assert.deepEqual(keys('done'), ['task:plan-done', 'task:task-done'], 'done holds only done records, newest first; cancelled plans stay out')
+  assert.deepEqual(keys('needs_user'), ['task:plan-pending'])
+  assert.deepEqual(keys('in_progress'), ['task:task-running'])
+})
+
 test('associated workspace picker adds folders and manual paths without duplicates or overflow', async () => {
   const start = source.indexOf('  function BotWorkspacePicker(')
   const end = source.indexOf('  function WorkspaceAccessDetails(', start)
