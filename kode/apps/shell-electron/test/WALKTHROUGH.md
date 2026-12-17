@@ -2,7 +2,8 @@
 
 From `kode/apps/shell-electron`, run `npm run walkthrough` with the Electron
 dependencies, built Svelte GUI, development Rust engine, and bundled DSH
-available. Development overrides are `KODE_GUI_DIST`, `KODE_ENGINE_BIN`, and
+available. Install the DSH integration's Node dependencies as well so the
+walkthrough can run its Fake ACP server. Development overrides are `KODE_GUI_DIST`, `KODE_ENGINE_BIN`, and
 `KODE_BUNDLED_EXTENSIONS_DIR`. On a fresh profile DSH may install dependencies
 before opening the embedded view.
 
@@ -21,5 +22,8 @@ smoke runner's disposable profile and uses CDP without focus emulation.
 Configure a graphical macOS runner for all four targets. Keep the command
 opt-in while measuring cold install and runtime requirements on CI hosts.
 
-Partner settings, ACP conversations, sidebar file preview, and
-the remote device session lifecycle still need end-to-end scenarios.
+The remote device scenario uses CDP Fetch for the DSH node endpoints and a
+local HTTP fixture for the directory and transcript. It waits for the normal
+directory poll while DSH is unfocused, verifies a plain web link and the
+selected conversation, expands the child-session pill, and returns to the
+local node. The fixture covers the DSH client at its Host API boundary.

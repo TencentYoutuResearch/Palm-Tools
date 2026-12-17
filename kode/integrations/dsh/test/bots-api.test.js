@@ -1,11 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { agentFor, botAgentTypes, botRoutines, botsView, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
+import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
 import { tonePrompt } from '../src/bot-voice.js'
 import { botMainPromptProjection } from '../src/bot-main-prompt.js'
 import { createTestSession } from './session-fixture.js'
+
+test('partner workspace candidates exclude canonical descendants of an aliased internal root', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bot-workspaces-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const bots = join(root, 'bots')
+  const alias = join(root, 'bot-root-alias')
+  const project = join(root, 'project')
+  const builder = join(bots, '.builder')
+  const home = join(bots, 'bot_fixture')
+  await Promise.all([mkdir(builder, { recursive: true }), mkdir(home, { recursive: true }), mkdir(project)])
+  await symlink(bots, alias, 'junction')
+  const rows = [builder, home, join(root, 'deleted-worktree'), project].map(path => ({ path }))
+  assert.deepEqual(botWorkspaceCandidates({ root: alias }, rows), [{ path: project }])
+})
 
 const runtime = {
   hasRuntime: type => type !== 'missing',

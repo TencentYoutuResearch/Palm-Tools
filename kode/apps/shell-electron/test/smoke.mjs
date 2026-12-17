@@ -36,7 +36,7 @@ try {
       writeFile(join(workspace, '.hidden'), 'Hidden workspace fixture\n'),
       writeFile(join(dir, 'outside', 'outside.txt'), 'Outside the workspace\n'),
       writeFile(join(workspace, 'pixel.png'), Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=', 'base64')),
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64')),
     ])
   }
   const config = join(dir, 'config.toml')

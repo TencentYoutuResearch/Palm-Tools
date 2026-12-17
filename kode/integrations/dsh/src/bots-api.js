@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { readSessionList } from './session-list-read.js'
 import { startupTrace } from './startup-trace.js'
 import { markViewInteractive } from './startup-priority.js'
@@ -92,12 +92,19 @@ const isDirectory = path => {
 }
 
 export function botWorkspaceCandidates(roster, workspaces, worktreeRoot, worktreeParents = {}) {
+  // The catalog canonicalizes existing directories. Compare bot and worktree
+  // roots in the same namespace (e.g. /var and /private/var on macOS).
+  const canonical = path => {
+    try { return realpathSync(path) } catch { return resolve(path) }
+  }
   const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot),
-    roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(root => resolve(root))
+    roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(canonical)
+  const home = canonical(homedir())
   return workspaces.filter(row => {
     if (!row.path || Object.hasOwn(worktreeParents, row.id)) return false
-    const path = resolve(row.path)
-    if (path === resolve(homedir()) || path === dirname(path) || !isDirectory(path)) return false
+    if (!isDirectory(row.path)) return false
+    const path = canonical(row.path)
+    if (path === home || path === dirname(path)) return false
     return !roots.some(root => {
       const child = relative(root, path)
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))
