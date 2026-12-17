@@ -3,11 +3,20 @@ import { admitHostRequest } from './host-admission.js'
 import { isDeepStrictEqual } from 'node:util'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, realpath, lstat, rename } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { avatarGenerationPrompt } from './avatar-generation.js'
-import { importBackgroundVideo, MAX_BACKGROUND_VIDEO_BYTES, streamBackgroundVideo } from './avatar-background.js'
+import {
+  buildEntityTag,
+  ifNoneMatchMatches,
+  importBackgroundVideo,
+  MAX_BACKGROUND_VIDEO_BYTES,
+  mediaCacheControl,
+  normalizeTargetWidth,
+  resolveOptimizedMedia,
+  streamBackgroundVideo,
+} from './avatar-background.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { profilePresentations } from './agent-presentation.js'
 import { importedSessionId } from './saved-session-state.js'
@@ -192,6 +201,41 @@ function resolveGalleryId(id, catalog) {
   while (catalog.renamed?.[id]) { if (seen.has(id) || seen.size >= 32) return; seen.add(id); id = catalog.renamed[id] }
   return validAvatarId(id) ? id : undefined
 }
+const DEFAULT_AVATAR_THUMB_WIDTH = 160
+const DEFAULT_BANNER_THUMB_WIDTH = 480
+const DEFAULT_BACKGROUND_THUMB_WIDTH = 640
+
+function statToken(info) {
+  return info ? `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : 'ENOENT'
+}
+
+async function mapConcurrent(items, limit, worker) {
+  if (!items.length) return []
+  const results = new Array(items.length)
+  let next = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await worker(items[index], index)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
+
+function isPathInside(boundary, candidate) {
+  if (!boundary || !candidate) return false
+  const entry = relative(boundary, candidate)
+  return Boolean(entry && entry !== '..' && !entry.startsWith(`..${sep}`) && !isAbsolute(entry))
+}
+
+function canonicalIdleFrameUrl(id, version) {
+  const encoded = encodeURIComponent(id)
+  return version
+    ? `/api/kode/avatars/media?avatar=${encoded}&state=idle&frame=1&v=${version}`
+    : `/api/kode/avatars/media?avatar=${encoded}&state=idle`
+}
+
 export class SessionAppearance {
   constructor(client, profiles, config = {}) {
     this.client = client; this.profiles = profiles
@@ -200,7 +244,28 @@ export class SessionAppearance {
       : process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config')
     this.root = expandHome(config.avatarDirectory ?? (process.env.KODE_AVATAR_DIR?.trim() || join(configDir, 'kode/avatars')))
     this.bundled = expandHome(config.bundledAvatarDirectory ?? bundledAvatarRoot())
+    this.thumbCacheDirectory = config.thumbCacheDirectory ? expandHome(config.thumbCacheDirectory) : null
+    this.thumbTools = config.thumbTools ?? null
+    this.thumbConcurrency = config.thumbConcurrency
     this.galleryWrites = Promise.resolve()
+    this._galleryCache = null
+    this._galleryInflight = null
+    this._galleryGeneration = 0
+    this._galleryScanCount = 0
+    this._idleUrlById = new Map()
+  }
+  invalidateGallery() {
+    this._galleryGeneration += 1
+    this._galleryCache = null
+    this._galleryInflight = null
+  }
+  galleryStats() {
+    return {
+      scans: this._galleryScanCount,
+      generation: this._galleryGeneration,
+      cached: Boolean(this._galleryCache),
+      cachedAvatars: this._galleryCache?.avatars?.length ?? 0,
+    }
   }
   profilesView() {
     return profilePresentations(this.profiles.list(), this.profiles.sharedState).map(profile => ({
@@ -213,7 +278,17 @@ export class SessionAppearance {
     const rules = await Promise.all(Object.entries(modelArtwork).map(async ([family, name]) => {
       const avatarId = resolveGalleryId(`gallery/${name}`, catalog)
       if (!avatarId || catalog.hidden?.includes(avatarId)) return
-      if (!(await this.animationPaths(avatarId, 'idle', catalog)).length) return
+      const idlePaths = await this.animationPaths(avatarId, 'idle', catalog)
+      if (!idlePaths.length) return
+      if (!this._idleUrlById.has(avatarId)) {
+        const info = await stat(idlePaths[0]).catch(() => null)
+        if (info) {
+          const url = canonicalIdleFrameUrl(avatarId, `${Math.trunc(info.mtimeMs)}-${info.size}`)
+          this._idleUrlById.set(avatarId, url)
+          const rawId = `gallery/${name}`
+          if (rawId !== avatarId) this._idleUrlById.set(rawId, url)
+        }
+      }
       return { id: `rule-default-${family}`, enabled: true, agents: ['all'], models: { families: [family], custom: [] }, avatarId }
     }))
     return rules.filter(Boolean)
@@ -296,47 +371,139 @@ export class SessionAppearance {
       return ruleAvatar(Array.isArray(source.avatarRules) ? source.avatarRules : [], profileId, type, selected, backend)
     }
     const id = validAvatarId(partnerAvatarId) ? partnerAvatarId : gui?.avatar_id ?? native?.avatar_id ?? fallback()
-    return { id, url: `/api/kode/avatars/media?${id ? `avatar=${encodeURIComponent(id)}` : `type=${encodeURIComponent(type)}`}&state=idle` }
+    const url = id
+      ? (this._idleUrlById.get(id) ?? canonicalIdleFrameUrl(id))
+      : `/api/kode/avatars/media?type=${encodeURIComponent(type)}&state=idle`
+    return { id, url }
   }
   profileView(profile, sessionId, index, model) {
     const defaultModel = this.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel
     return { ...(profilePresentations([profile], this.profiles.sharedState)[0] ?? profile), avatar: this.avatarForSession(sessionId, profile.type, index, profile.id, model, { defaultModel }) }
   }
-  async gallery() {
-    // Picker visibility is entry-frontend metadata. Keep media IDs stable so
-    // existing conversations can retain artwork removed from the picker.
-    const catalog = await this.galleryCatalog(), hidden = Array.isArray(catalog.hidden) ? catalog.hidden : []
-    let entries
-    try { entries = await readdir(join(this.root, 'gallery'), { withFileTypes: true }) } catch (error) { if (error.code !== 'ENOENT') throw error; entries = [] }
-    const ids = new Set(entries.filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !entry.name.includes('.backup-'))
-      .map(entry => `gallery/${entry.name}`).sort((a, b) => a.localeCompare(b)).slice(0, 256))
-    if (this.bundled) for (const id of modelIds) if (!catalog.renamed?.[id]) ids.add(id)
-    const result = []
-    for (const id of [...ids].sort((a, b) => a.localeCompare(b))) {
-      if (hidden.includes(id) || resolveGalleryId(id, catalog) !== id) continue
-      const userIdle = await this.userFrames(id, 'idle')
-      const idlePaths = userIdle.length ? userIdle : await this.bundledFrames(id, 'idle')
-      if (idlePaths.length) {
-        const prefix = `/api/kode/avatars/media?avatar=${encodeURIComponent(id)}`
-        // Reuse the verified idle paths and the catalog already read above.
-        const version = async path => { try { const info = await stat(path); return `${Math.trunc(info.mtimeMs)}-${info.size}` } catch { return '0' } }
-        const animations = Object.fromEntries(await Promise.all([...states].map(async state => [state, await Promise.all((state === 'idle' ? idlePaths : await this.animationPaths(id, state, catalog)).map(async (path, index) => `${prefix}&state=${state}&frame=${index + 1}&v=${await version(path)}`))])))
-        const idle = idlePaths[0]
-        const [still, video, bannerFile] = await Promise.all([
-          this.backgroundPath(id, catalog),
-          this.backgroundVideoPath(id, catalog),
-          this.bannerPath(id, catalog),
-        ])
-        const [background, backgroundVideo, banner] = await Promise.all([
-          this.backgroundUrl(id, still),
-          this.backgroundUrl(id, video, '&variant=video'),
-          this.backgroundUrl(id, bannerFile, '&variant=banner'),
-        ])
-        const readOnly = !userIdle.length
-        result.push({ id, name: id.slice(8).replace(/^\d+-/, ''), aliases: Object.keys(catalog.renamed ?? {}).filter(alias => resolveGalleryId(alias, catalog) === id), url: `${prefix}&state=idle&v=${await version(idle)}`, animations, ...(readOnly ? { readOnly: true } : {}), ...(background ? { background } : {}), ...(backgroundVideo ? { backgroundVideo } : {}), ...(banner ? { banner } : {}) })
+  async _fingerprintPaths(paths) {
+    const tokens = await Promise.all(paths.map(path => stat(path, { bigint: true }).then(statToken, () => 'ENOENT')))
+    return tokens.join('|')
+  }
+  async gallerySnapshot({ force = false } = {}) {
+    const cached = this._galleryCache
+    if (!force && cached) {
+      const currentFingerprint = await this._fingerprintPaths(cached.watchedPaths)
+      if (this._galleryCache === cached && currentFingerprint === cached.fingerprint) {
+        return cached
       }
     }
-    return result
+    const inflight = this._galleryInflight
+    if (inflight && inflight.generation === this._galleryGeneration && (!force || inflight.force)) {
+      return inflight.promise
+    }
+    const generation = this._galleryGeneration
+    const promise = this._scanGallery().then(snapshot => {
+      if (this._galleryGeneration === generation) {
+        this._galleryCache = snapshot
+      }
+      return snapshot
+    }).finally(() => {
+      if (this._galleryInflight?.promise === promise) this._galleryInflight = null
+    })
+    this._galleryInflight = { generation, force, promise }
+    return promise
+  }
+  async gallery(options) {
+    const snapshot = await this.gallerySnapshot(options)
+    return snapshot.avatars
+  }
+  async _scanGallery() {
+    this._galleryScanCount += 1
+    // Picker visibility is entry-frontend metadata. Keep media IDs stable so
+    // existing conversations can retain artwork removed from the picker.
+    const watched = new Set([this.root, join(this.root, '.dsh-gallery.json'), join(this.root, 'gallery')])
+    if (this.bundled) {
+      watched.add(this.bundled)
+      watched.add(join(this.bundled, 'gallery'))
+    }
+    const statCache = new Map()
+    const [rootReal, bundledReal, catalog] = await Promise.all([
+      realpath(this.root).catch(() => undefined),
+      this.bundled ? realpath(this.bundled).catch(() => undefined) : undefined,
+      this.galleryCatalog(),
+    ])
+    const hidden = Array.isArray(catalog.hidden) ? catalog.hidden : []
+    const boundaries = { root: rootReal, bundled: bundledReal, statCache, watched }
+    let entries
+    try { entries = await readdir(join(this.root, 'gallery'), { withFileTypes: true }) } catch (error) { if (error.code !== 'ENOENT') throw error; entries = [] }
+    const userDirNames = entries
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !entry.name.includes('.backup-'))
+      .map(entry => entry.name)
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 256)
+    for (const name of userDirNames) watched.add(join(this.root, 'gallery', name))
+    const ids = new Set(userDirNames.map(name => `gallery/${name}`))
+    if (this.bundled) for (const id of modelIds) if (!catalog.renamed?.[id]) ids.add(id)
+
+    const sortedIds = [...ids].sort((a, b) => a.localeCompare(b))
+    const rows = await mapConcurrent(sortedIds, 8, async id => {
+      if (hidden.includes(id) || resolveGalleryId(id, catalog) !== id) return null
+      const userIdle = await this.userFrames(id, 'idle', boundaries)
+      const idlePaths = userIdle.length ? userIdle : await this.bundledFrames(id, 'idle', boundaries)
+      if (!idlePaths.length) return null
+      const prefix = `/api/kode/avatars/media?avatar=${encodeURIComponent(id)}`
+      const version = async path => {
+        const cachedInfo = statCache.get(path)
+        if (cachedInfo) return `${Math.trunc(cachedInfo.mtimeMs)}-${cachedInfo.size}`
+        try {
+          const info = await stat(path)
+          statCache.set(path, info)
+          return `${Math.trunc(info.mtimeMs)}-${info.size}`
+        } catch {
+          return '0'
+        }
+      }
+      const animations = Object.fromEntries(await Promise.all([...states].map(async state => {
+        const statePaths = state === 'idle' ? idlePaths : await this.animationPaths(id, state, catalog, boundaries)
+        const urls = await Promise.all(statePaths.map(async (path, index) => `${prefix}&state=${state}&frame=${index + 1}&v=${await version(path)}`))
+        return [state, urls]
+      })))
+      const [still, video, bannerFile] = await Promise.all([
+        this.backgroundPath(id, catalog, boundaries),
+        this.backgroundVideoPath(id, catalog, boundaries),
+        this.bannerPath(id, catalog, boundaries),
+      ])
+      if (userIdle.length && idlePaths[0]) watched.add(idlePaths[0])
+      if (still && rootReal && isPathInside(rootReal, still)) watched.add(still)
+      if (video && rootReal && isPathInside(rootReal, video)) watched.add(video)
+      if (bannerFile && rootReal && isPathInside(rootReal, bannerFile)) watched.add(bannerFile)
+      const [background, backgroundVideo, banner] = await Promise.all([
+        this.backgroundUrl(id, still, '', statCache),
+        this.backgroundUrl(id, video, '&variant=video', statCache),
+        this.backgroundUrl(id, bannerFile, '&variant=banner', statCache),
+      ])
+      const readOnly = !userIdle.length
+      const aliases = Object.keys(catalog.renamed ?? {}).filter(alias => resolveGalleryId(alias, catalog) === id)
+      const canonicalUrl = animations.idle[0]
+      return {
+        id,
+        name: id.slice(8).replace(/^\d+-/, ''),
+        aliases,
+        url: canonicalUrl,
+        animations,
+        ...(readOnly ? { readOnly: true } : {}),
+        ...(background ? { background } : {}),
+        ...(backgroundVideo ? { backgroundVideo } : {}),
+        ...(banner ? { banner } : {}),
+      }
+    })
+    const avatars = rows.filter(Boolean)
+    const nextIdleUrls = new Map()
+    for (const row of avatars) {
+      nextIdleUrls.set(row.id, row.url)
+      for (const alias of row.aliases ?? []) nextIdleUrls.set(alias, row.url)
+    }
+    this._idleUrlById = nextIdleUrls
+    const watchedPaths = [...watched]
+    const fingerprint = await this._fingerprintPaths(watchedPaths)
+    const payload = JSON.stringify({ avatars, canRename: true })
+    const etag = buildEntityTag(`gallery:${payload}`)
+    return { avatars, payload, etag, watchedPaths, fingerprint }
   }
   async galleryCatalog() {
     try { return JSON.parse(await readFile(join(this.root, '.dsh-gallery.json'), 'utf8')) }
@@ -374,10 +541,12 @@ export class SessionAppearance {
       delete next.renamed[newId]; next.renamed[oldId] = newId
       if (Array.isArray(next.hidden)) next.hidden = next.hidden.map(id => id === oldId ? newId : id)
       await rename(source, destination)
+      this.invalidateGallery()
       try {
         // Old URLs (including SSH session references) continue resolving while
         // all local native/GUI/default appearance records adopt the new folder.
         await writePrivateJson(catalogPath, next)
+        this.invalidateGallery()
         for (let attempt = 0; attempt < 6; attempt++) {
           const value = await document.read() ?? { version: 1 }
           for (const row of [...(value.native_sessions ?? []), ...(value.gui?.tabs ?? [])]) if (row.avatar_id === oldId) row.avatar_id = newId
@@ -391,52 +560,72 @@ export class SessionAppearance {
       } catch (error) {
         await rename(destination, source)
         await writePrivateJson(catalogPath, before)
+        this.invalidateGallery()
         throw error
       }
     })
     this.galleryWrites = task.catch(() => {})
     return task
   }
-  async safeMedia(candidate, limit = 4 * 1024 * 1024, root = this.root) {
+  async safeMedia(candidate, limit = 4 * 1024 * 1024, root = this.root, context = null) {
     try {
-      const file = await realpath(candidate), boundary = await realpath(root)
-      const entry = relative(boundary, file)
-      if (!entry || entry === '..' || entry.startsWith(`..${sep}`) || isAbsolute(entry)) return
+      const boundary = context
+        ? (root === this.root ? context.root : root === this.bundled ? context.bundled : await realpath(root))
+        : await realpath(root)
+      if (!boundary) return
+      const file = await realpath(candidate)
+      if (!isPathInside(boundary, file)) return
       const info = await stat(file)
-      if (info.isFile() && info.size > 0 && info.size <= limit) return file
+      if (info.isFile() && info.size > 0 && info.size <= limit) {
+        context?.statCache?.set(file, info)
+        return file
+      }
     } catch { /* Missing or incomplete artwork is optional. */ }
   }
-  async animationPaths(id, state, catalog) {
+  async animationPaths(id, state, catalog, context = null) {
     id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
     if (!id || !states.has(state)) return []
-    const user = await this.userFrames(id, state)
+    const user = await this.userFrames(id, state, context)
     if (user.length) return user
-    const frames = await this.bundledFrames(id, state)
-    return frames.length || state === 'idle' ? frames : this.animationPaths(id, 'idle', catalog)
+    const frames = await this.bundledFrames(id, state, context)
+    return frames.length || state === 'idle' ? frames : this.animationPaths(id, 'idle', catalog, context)
   }
-  bundledFrames(id, state) {
+  bundledFrames(id, state, context = null) {
     if (!this.bundled || !modelIds.has(id)) return []
-    return this.framesIn(this.bundled, id, [join(this.bundled, id, state)])
+    return this.framesIn(this.bundled, id, [join(this.bundled, id, state)], context, false)
   }
-  async userFrames(id, state) {
+  async userFrames(id, state, context = null) {
     const root = join(this.root, id)
     if (!(await lstat(root).catch(() => null))?.isDirectory()) return []
-    return this.framesIn(this.root, id, state === 'idle' ? [join(root, 'idle'), root] : [join(root, state)])
+    return this.framesIn(this.root, id, state === 'idle' ? [join(root, 'idle'), root] : [join(root, state)], context, true)
   }
-  async framesIn(base, id, directories) {
+  async framesIn(base, id, directories, context = null, trackWatched = false) {
     const root = join(base, id)
     for (const directory of directories) {
       let entries
       try { entries = await readdir(directory, { withFileTypes: true }) } catch { continue }
-      const folders = [directory, ...entries.filter(row => row.isDirectory() && !row.name.startsWith('.') && (directory !== root || !states.has(row.name))).map(row => join(directory, row.name)).sort()]
+      if (trackWatched) context?.watched?.add(directory)
+      const rootNames = new Set(entries.map(entry => entry.name))
+      const subfolders = entries
+        .filter(row => row.isDirectory() && !row.name.startsWith('.') && (directory !== root || !states.has(row.name)))
+        .map(row => join(directory, row.name))
+        .sort()
+      const folders = [directory, ...subfolders]
       const frames = []
       for (const folder of folders) {
+        let names = rootNames
+        if (folder !== directory) {
+          let subEntries
+          try { subEntries = await readdir(folder, { withFileTypes: true }) } catch { continue }
+          if (trackWatched) context?.watched?.add(folder)
+          names = new Set(subEntries.map(entry => entry.name))
+        }
         for (let frame = 1; frame <= 4; frame++) {
           const stem = `frame-0${frame}`
           for (const ext of ['png', 'svg', 'webp']) {
             const name = `${stem}.${ext}`
-            if (folder === directory && !entries.some(entry => entry.name === name)) continue
-            const path = await this.safeMedia(join(folder, name), undefined, base)
+            if (!names.has(name)) continue
+            const path = await this.safeMedia(join(folder, name), undefined, base, context)
             if (path) { frames.push(path); break }
           }
         }
@@ -447,29 +636,60 @@ export class SessionAppearance {
     return []
   }
   async imagePath(id, state, frame = 1) { return (await this.animationPaths(id, state))[frame - 1] }
-  async galleryMedia(id, catalog, names, limit) {
+  async galleryMedia(id, catalog, names, limit, context = null) {
     id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
     if (!id) return
     for (const root of this.bundled && modelIds.has(id) ? [this.root, this.bundled] : [this.root]) {
       for (const name of names) {
-        const path = await this.safeMedia(join(root, id, name), limit, root)
+        const path = await this.safeMedia(join(root, id, name), limit, root, context)
         if (path) return path
       }
     }
   }
-  backgroundPath(id, catalog) {
-    return this.galleryMedia(id, catalog, ['background.png', 'background.jpg', 'background.jpeg', 'background.webp'], 16 * 1024 * 1024)
+  backgroundPath(id, catalog, context = null) {
+    return this.galleryMedia(id, catalog, ['background.png', 'background.jpg', 'background.jpeg', 'background.webp'], 16 * 1024 * 1024, context)
   }
-  bannerPath(id, catalog) {
-    return this.galleryMedia(id, catalog, ['banner.png', 'banner.jpg', 'banner.jpeg', 'banner.webp'], 8 * 1024 * 1024)
+  bannerPath(id, catalog, context = null) {
+    return this.galleryMedia(id, catalog, ['banner.png', 'banner.jpg', 'banner.jpeg', 'banner.webp'], 8 * 1024 * 1024, context)
   }
-  backgroundVideoPath(id, catalog) {
-    return this.galleryMedia(id, catalog, ['background.mp4'], MAX_BACKGROUND_VIDEO_BYTES)
+  backgroundVideoPath(id, catalog, context = null) {
+    return this.galleryMedia(id, catalog, ['background.mp4'], MAX_BACKGROUND_VIDEO_BYTES, context)
   }
-  async backgroundUrl(id, path, variant = '') {
+  async backgroundUrl(id, path, variant = '', statCache = null) {
     if (!path) return
-    const revision = await stat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
-    if (revision) return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}${variant}&v=${revision.mtimeMs}-${revision.size}`
+    const revision = statCache?.get(path) ?? await stat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
+    if (revision) return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}${variant}&v=${Math.trunc(revision.mtimeMs)}-${revision.size}`
+  }
+  async resolveMediaDelivery(sourcePath, mime, { defaultWidth = null, requestedWidth = null, orig = false, allowDownsample = true } = {}) {
+    const info = await stat(sourcePath)
+    if (!allowDownsample || orig) {
+      return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
+    }
+    const targetWidth = requestedWidth ?? defaultWidth
+    if (!targetWidth) {
+      return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
+    }
+    const [rootReal, bundledReal] = await Promise.all([
+      realpath(this.root).catch(() => undefined),
+      this.bundled ? realpath(this.bundled).catch(() => undefined) : undefined,
+    ])
+    const underRoot = Boolean(rootReal && isPathInside(rootReal, sourcePath))
+    const underBundled = Boolean(bundledReal && isPathInside(bundledReal, sourcePath) && bundledReal !== rootReal)
+    const cacheDir = this.thumbCacheDirectory
+      ?? (underRoot ? join(this.root, '.cache', 'media-thumbs')
+        : underBundled ? join(tmpdir(), 'kode-bundled-media-thumbs')
+        : null)
+    return resolveOptimizedMedia({
+      sourcePath,
+      sourceInfo: info,
+      mime,
+      targetWidth,
+      orig: false,
+      cacheDir,
+      skipCompactWebp: underBundled && !requestedWidth,
+      tools: this.thumbTools,
+      maxConcurrency: this.thumbConcurrency,
+    })
   }
   importBackground(id, request) {
     const task = this.galleryWrites.then(async () => {
@@ -487,6 +707,7 @@ export class SessionAppearance {
       const directory = await realpath(expected)
       if (directory !== expected || !(await lstat(directory)).isDirectory()) throw new Error('无效头像目录。')
       await importBackgroundVideo(directory, request)
+      this.invalidateGallery()
     })
     this.galleryWrites = task.catch(() => {})
     return task
@@ -611,16 +832,51 @@ export function registerAvatarApi(ctx, appearance) {
           return await streamBackgroundVideo(req, res, path)
         }
       }
-      if (req.method !== 'GET') return send(405, { error: 'GET required' })
-      if (url.pathname === '/api/kode/avatars') return send(200, { avatars: await appearance.gallery(), canRename: true })
-      if (url.pathname === '/api/kode/avatars/generation-prompt') return send(200, await avatarGenerationPrompt(appearance, { avatarId: url.searchParams.get('avatar'), backgroundOnly: url.searchParams.get('mode') === 'background', botName: url.searchParams.get('bot_name') ?? '', botPersona: url.searchParams.get('bot_persona') ?? '' }))
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'GET required' })
+      if (url.pathname === '/api/kode/avatars') {
+        if (req.method !== 'GET') return send(405, { error: 'GET required' })
+        const force = url.searchParams.get('force') === '1'
+        const snapshot = await appearance.gallerySnapshot({ force })
+        const headers = { 'content-type': 'application/json', 'cache-control': 'private, no-cache', etag: snapshot.etag }
+        if (ifNoneMatchMatches(req.headers?.['if-none-match'], snapshot.etag)) {
+          res.writeHead(304, { 'cache-control': 'private, no-cache', etag: snapshot.etag })
+          res.end()
+          return
+        }
+        res.writeHead(200, headers)
+        res.end(snapshot.payload)
+        return
+      }
+      if (url.pathname === '/api/kode/avatars/generation-prompt') {
+        if (req.method !== 'GET') return send(405, { error: 'GET required' })
+        return send(200, await avatarGenerationPrompt(appearance, { avatarId: url.searchParams.get('avatar'), backgroundOnly: url.searchParams.get('mode') === 'background', botName: url.searchParams.get('bot_name') ?? '', botPersona: url.searchParams.get('bot_persona') ?? '' }))
+      }
+      const hasVersion = Boolean(url.searchParams.get('v')?.trim())
+      const cacheControl = mediaCacheControl(hasVersion)
+      const orig = url.searchParams.get('orig') === '1' || url.searchParams.get('orig') === 'true'
+      const requestedWidth = normalizeTargetWidth(url.searchParams.get('w'))
       if (url.pathname === '/api/kode/avatars/background') {
         const variant = url.searchParams.get('variant')
         const id = url.searchParams.get('avatar') ?? ''
         const path = variant === 'banner' ? (await appearance.bannerPath(id)) ?? (await appearance.backgroundPath(id)) : await appearance.backgroundPath(id)
         if (!path) return send(404, { error: 'Background unavailable' })
-        const mime = path.endsWith('.webp') ? 'image/webp' : /\.jpe?g$/.test(path) ? 'image/jpeg' : 'image/png'
-        res.writeHead(200, { 'content-type': mime, 'cache-control': 'private, max-age=60', 'x-content-type-options': 'nosniff' }); res.end(await readFile(path)); return
+        const mime = path.endsWith('.webp') ? 'image/webp' : /\.jpe?g$/i.test(path) ? 'image/jpeg' : 'image/png'
+        const delivery = await appearance.resolveMediaDelivery(path, mime, {
+          defaultWidth: variant === 'banner' ? DEFAULT_BANNER_THUMB_WIDTH : DEFAULT_BACKGROUND_THUMB_WIDTH,
+          requestedWidth,
+          orig,
+          allowDownsample: true,
+        })
+        const commonHeaders = { 'cache-control': cacheControl, etag: delivery.etag, 'x-content-type-options': 'nosniff' }
+        if (ifNoneMatchMatches(req.headers?.['if-none-match'], delivery.etag)) {
+          res.writeHead(304, commonHeaders)
+          res.end()
+          return
+        }
+        res.writeHead(200, { ...commonHeaders, 'content-type': delivery.mime, 'content-length': delivery.size })
+        if (req.method === 'HEAD') { res.end(); return }
+        res.end(await readFile(delivery.path))
+        return
       }
       if (url.pathname !== '/api/kode/avatars/media') return send(404, { error: 'Unknown image' })
       const state = url.searchParams.get('state') ?? 'idle'
@@ -635,10 +891,28 @@ export function registerAvatarApi(ctx, appearance) {
           ? await appearance.safeMedia(isAbsolute(avatar) ? avatar : join(appearance.root, avatar))
           : undefined)
       if (!path) return send(404, { error: 'Avatar unavailable' })
-      const bytes = await readFile(path)
       const mime = /\.svg$/i.test(path) ? 'image/svg+xml' : /\.jpe?g$/i.test(path) ? 'image/jpeg' : /\.webp$/i.test(path) ? 'image/webp' : /\.png$/i.test(path) ? 'image/png' : null
       if (!mime) return send(404, { error: 'Avatar unavailable' })
-      res.writeHead(200, { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'content-type': mime, 'cache-control': 'private, max-age=60', 'x-content-type-options': 'nosniff' }); res.end(bytes)
+      const delivery = await appearance.resolveMediaDelivery(path, mime, {
+        defaultWidth: DEFAULT_AVATAR_THUMB_WIDTH,
+        requestedWidth,
+        orig,
+        allowDownsample: !icon && mime !== 'image/svg+xml',
+      })
+      const commonHeaders = {
+        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        'cache-control': cacheControl,
+        etag: delivery.etag,
+        'x-content-type-options': 'nosniff',
+      }
+      if (ifNoneMatchMatches(req.headers?.['if-none-match'], delivery.etag)) {
+        res.writeHead(304, commonHeaders)
+        res.end()
+        return
+      }
+      res.writeHead(200, { ...commonHeaders, 'content-type': delivery.mime, 'content-length': delivery.size })
+      if (req.method === 'HEAD') { res.end(); return }
+      res.end(await readFile(delivery.path))
     } catch (error) { send(req.method === 'POST' ? error.status ?? 400 : 404, { error: req.method === 'POST' ? error.message : 'Avatar unavailable' }) }
   } })
 }

@@ -148,7 +148,7 @@ try {
   if (existing) await attach(existing)
   dsh = await withInstallLock(data, async () => {
     const nodeHome = join(data, 'node-24')
-    for (const home of [runtime, nodeHome]) await clearStaleLock(join(home, 'package.json.lock'), log)
+    await Promise.all([runtime, nodeHome].map(home => clearStaleLock(join(home, 'package.json.lock'), log)))
     const node = await ensureNode()
     await mkdir(runtime, { recursive: true })
     const dshRuntime = await ensureDsh()
@@ -170,6 +170,12 @@ try {
   if (startedDuringInstall) await attach(startedDuringInstall)
   lifetime.signal.throwIfAborted()
   let result = await serve(dsh)
+  // A legacy profile can also request a dependency repair inside `web`.
+  // Retry only before ready, under the same installation lock as plugin add.
+  if (!lifetime.signal.aborted && !result.ready && /(?:cannot find module|ENOENT).*pnpm[\\/]bin[\\/]pnpm\.mjs/i.test(result.output)) {
+    await withInstallLock(data, () => ensureDsh(true), lockOptions)
+    result = await serve(dsh)
+  }
   if (!lifetime.signal.aborted && !result.ready && damagedPlugin(result.output)) {
     await withInstallLock(data, async () => {
       await recoverProfile(result.output)
@@ -217,7 +223,7 @@ async function ensureNode() {
   }
 }
 
-async function ensureDsh() {
+async function ensureDsh(requirePnpm = false) {
   const installed = join(runtime, 'node_modules/@deepseek-ai/dsh/package.json')
   const entry = join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   const pnpmInstalled = join(runtime, 'node_modules/pnpm/package.json')
@@ -226,12 +232,12 @@ async function ensureDsh() {
   const pnpmReady = () => packageReady(pnpmInstalled, pnpmVersion, pnpmEntry)
   const installArgs = ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', runtime,
     `@deepseek-ai/dsh@${dshVersion}`, `pnpm@${pnpmVersion}`]
-  if (await dshReady() && await pnpmReady() && existsSync(join(runtime, 'install.complete'))) {
-    return { entry, pnpm: pnpmEntry }
-  }
+  const complete = existsSync(join(runtime, 'install.complete')) && await dshReady()
+  // A matching, healthy plugin needs no package-manager process. Some
+  // otherwise complete offline installations predate the pinned pnpm.
+  if (complete && (!requirePnpm || await pnpmReady())) return { entry, pnpm: pnpmEntry }
   if (existsSync(join(runtime, 'package.json.lock'))) throw new Error('DSH runtime install is in use')
-  if (await dshReady() && existsSync(join(runtime, 'install.complete'))) {
-    // Existing runtimes predate the launcher-owned package manager.
+  if (complete) {
     progress(1, `正在安装 dsh 插件管理器 pnpm ${pnpmVersion}`)
     log(`installing pnpm@${pnpmVersion} into the existing dsh runtime`)
     await installWithRegistryFallback(run, installArgs, log)
@@ -252,6 +258,7 @@ async function ensureDsh() {
 
 async function ensureProfile(dsh) {
   if (existsSync(join(dshHome, 'profiles', PROFILE, 'cordis.yml'))) return
+  await ensureDsh(true)
   progress(2, '正在创建 dsh 配置')
   log(`creating dsh profile ${PROFILE}`)
   await runDsh(dsh, ['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], { quiet: true })
@@ -269,6 +276,7 @@ async function ensurePlugin(dsh) {
     if (await integrationReady(pluginManifest)) return
     throw new Error('Cannot find module @kode/dsh in the previously installed profile')
   }
+  await ensureDsh(true)
   await rm(stampFile, { force: true })
   progress(3, '正在安装 Kode 会话整合')
   log('installing the vendored @kode/dsh integration')

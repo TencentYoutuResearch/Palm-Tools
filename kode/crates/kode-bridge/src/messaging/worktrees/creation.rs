@@ -5,10 +5,9 @@
 //! undo fails the row stays as `create_failed` for the next `maintain` pass.
 use super::*;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-#[cfg(test)]
-pub(crate) static FAIL_AFTER_ADD: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    pub(super) static FAIL_AFTER_ADD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,7 +207,7 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
             )?,
         };
         #[cfg(test)]
-        if FAIL_AFTER_ADD.swap(false, Ordering::SeqCst) {
+        if FAIL_AFTER_ADD.replace(false) {
             bail!("injected failure after git worktree add");
         }
         let commit = match &existing {

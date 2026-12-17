@@ -629,7 +629,7 @@
     const feedbackSeq = useRef(0)
     const { data: hostsData } = useProjectHosts()
     const host = hostsData?.current ?? currentHost()
-    const { data: ledger, loaded } = useWorktreeLedgerState(host)
+    const { data: ledger, loaded } = useWorktreeLedgerState(host, { active: wide && !collapsed })
     const workspacesSvc = workspaces ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
     const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspacesSvc)
     const sessionsById = useSessionCatalogById(sessions)
@@ -842,7 +842,7 @@
         onClose: () => setCreatingWorkspace(null),
         onCreated: async createdWorkspaceId => {
           setCreatingWorkspace(null)
-          void refreshWorktreeLedger(host)
+          void refreshWorktreeLedger(host, { force: true })
           if (createdWorkspaceId) {
             closeKodePanel?.()
             await avatarContext?.get?.('uiWorkspace')?.openWorkspace?.(createdWorkspaceId)
@@ -1285,7 +1285,7 @@
               type: 'button',
               variant: 'outline',
               disabled: batchBusy || loading,
-              onClick: () => void refreshWorktreeLedger(host),
+              onClick: () => void refreshWorktreeLedger(host, { force: true }),
             }, loading ? '刷新中…' : '刷新'))),
 
         batchNotice && h('p', { role: 'status', className: 'kode-saved kode-memory-notice' }, batchNotice),
@@ -1354,7 +1354,7 @@
         onClose: () => setCreatingWorkspace(null),
         onCreated: async createdWorkspaceId => {
           setCreatingWorkspace(null)
-          void refreshWorktreeLedger(host)
+          void refreshWorktreeLedger(host, { force: true })
           if (createdWorkspaceId) {
             closeKodePanel?.()
             await avatarContext?.get?.('uiWorkspace')?.openWorkspace?.(createdWorkspaceId)

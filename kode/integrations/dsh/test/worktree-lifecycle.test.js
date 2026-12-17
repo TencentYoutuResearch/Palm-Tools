@@ -419,6 +419,10 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
     const ledgerRes = await invoke('/api/kode/worktrees/ledger', { query: '?repo=%2Fsrv%2Frepo&sessionId=sess-42' })
     assert.equal(ledgerRes.status, 200)
     assert.equal(backendCalls.at(-1).path, '/api/v1/messaging/worktrees?repo=%2Fsrv%2Frepo&session_id=sess-42')
+    for (const flag of ['force=1', 'refresh=true']) {
+      await invoke('/api/kode/worktrees/ledger', { query: `?repo=%2Fsrv%2Frepo&${flag}` })
+      assert.equal(backendCalls.at(-1).path, '/api/v1/messaging/worktrees?repo=%2Fsrv%2Frepo&refresh=true')
+    }
 
     // 3. Create delegates to /api/v1/messaging/worktrees/create when backend supports it
     const createdViaBridge = await invoke('/api/kode/worktrees', {

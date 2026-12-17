@@ -1,11 +1,42 @@
 import { symbols } from '@deepseek-ai/cordis'
 import { createReadStream } from 'node:fs'
+import { stat as fsStat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { scheduler } from 'node:timers/promises'
 import { constants, createZstdDecompress } from 'node:zlib'
+import { ByteBudgetLruCache } from './byte-lru-cache.js'
+import { waitForForegroundListIdle } from './session-list-read.js'
+import { recordPerfEvent } from './startup-trace.js'
 const MAX_AUTOMATIC_LOG_BYTES = 10 * 1024 * 1024
 export const COLD_INSPECTION_RETRY_MS = 60_000
+const MAX_PRIORITY_INSPECT_CONCURRENCY = 2
+const OVERSIZED_CACHE_MAX_BYTES = 512 * 1024
+const EMPTY_SESSION_CACHE_MAX_BYTES = 4 * 1024 * 1024
 const decodedLimitExceeded = new Error('Decoded session log exceeds the automatic inspection budget')
+
+async function resolveSnapshotVersion(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null
+  const path = typeof snapshot.location?.path === 'string' ? snapshot.location.path : ''
+  let sizeBytes = Number.isFinite(snapshot.sizeBytes) ? snapshot.sizeBytes : undefined
+  let mtimeMs = Number.isFinite(snapshot.mtimeMs)
+    ? snapshot.mtimeMs
+    : Number.isFinite(snapshot.mtime)
+      ? snapshot.mtime
+      : Number.isFinite(snapshot.updatedAt)
+        ? snapshot.updatedAt
+        : undefined
+  if (path && (sizeBytes === undefined || mtimeMs === undefined)) {
+    try {
+      const info = await fsStat(path)
+      if (sizeBytes === undefined) sizeBytes = info.size
+      if (mtimeMs === undefined) mtimeMs = Math.trunc(info.mtimeMs)
+    } catch {
+      // Missing or virtual path: fall back to whatever metadata stat() returned.
+    }
+  }
+  if (!path && sizeBytes === undefined && mtimeMs === undefined) return null
+  return `${path}|${sizeBytes ?? ''}|${mtimeMs ?? ''}`
+}
 
 async function exceedsAutomaticLogBudget(snapshot, signal) {
   if (snapshot?.sizeBytes > MAX_AUTOMATIC_LOG_BYTES) return true
@@ -81,6 +112,48 @@ function repairProjection(cache, repaired, id, observation) {
     return cache.coldSnapshot(header, inheritedEventCount, events)
   }).catch(() => repaired.delete(id))
 }
+export function oversizedNegativeCacheHit(controller, query, id) {
+  const owner = inspectionOwner(controller, query)
+  if (!owner || typeof owner !== 'object') return null
+  return inspected.get(owner)?.oversizedCache?.peek(id) ?? null
+}
+
+function createConcurrencyLimiter(limit) {
+  let active = 0
+  const waiters = []
+  return async function run(signal, fn) {
+    signal?.throwIfAborted()
+    const queuedAt = performance.now()
+    if (active >= limit) {
+      await new Promise((resolve, reject) => {
+        const entry = { resolve, reject, signal, listener: null }
+        if (signal) {
+          entry.listener = () => {
+            const idx = waiters.indexOf(entry)
+            if (idx >= 0) waiters.splice(idx, 1)
+            reject(signal.reason)
+          }
+          signal.addEventListener('abort', entry.listener, { once: true })
+        }
+        waiters.push(entry)
+      })
+    }
+    const queueWaitMs = performance.now() - queuedAt
+    active++
+    try {
+      signal?.throwIfAborted()
+      return await fn(queueWaitMs)
+    } finally {
+      active--
+      const next = waiters.shift()
+      if (next) {
+        if (next.listener && next.signal) next.signal.removeEventListener('abort', next.listener)
+        next.resolve()
+      }
+    }
+  }
+}
+
 export function sessionInspector(controller, query, persistence, projectionCache) {
   const owner = inspectionOwner(controller, query)
   if (!owner || typeof owner !== 'object') return
@@ -103,11 +176,19 @@ export function sessionInspector(controller, query, persistence, projectionCache
   if (!read) return
   let state = inspected.get(owner)
   if (!state) {
-    state = { automatic: new Map(), requested: new Map(), repaired: new Set(), tail: Promise.resolve() }
+    state = {
+      automatic: new Map(),
+      requested: new Map(),
+      repaired: new Set(),
+      oversizedCache: new ByteBudgetLruCache({ maxBytes: OVERSIZED_CACHE_MAX_BYTES, maxEntries: 2048 }),
+      priorityLimiter: createConcurrencyLimiter(MAX_PRIORITY_INSPECT_CONCURRENCY),
+      tail: Promise.resolve(),
+    }
     inspected.set(owner, state)
   }
   // The sidebar and runtime share one automatic read at a time. A large
-  // artifact stays out of both the prepared observation and persistence LRUs.
+  // artifact stays out of both the prepared observation and persistence LRUs,
+  // and its size+mtime version is negatively cached to avoid repeated zstd probes.
   return async (id, signal, { priority = false } = {}) => {
     signal?.throwIfAborted()
     const jobs = priority ? state.requested : state.automatic
@@ -116,14 +197,41 @@ export function sessionInspector(controller, query, persistence, projectionCache
       const stop = new AbortController()
       job = { stop, readers: 0 }
       const current = job
-      const task = priority ? Promise.resolve().then(() => read(id, stop.signal)) : state.tail.then(async () => {
-        stop.signal.throwIfAborted()
-        const snapshot = await persistence?.stat?.(id, { signal: stop.signal })
-        stop.signal.throwIfAborted()
-        if (await exceedsAutomaticLogBudget(snapshot, stop.signal)) return null
-        stop.signal.throwIfAborted()
-        return read(id, stop.signal)
-      })
+      const queuedAt = performance.now()
+      const task = priority
+        ? state.priorityLimiter(stop.signal, queueWaitMs => {
+          if (queueWaitMs >= 1) recordPerfEvent('session-inspect', { priority: true, queue_wait_ms: Math.round(queueWaitMs) })
+          return read(id, stop.signal)
+        })
+        : state.tail.then(async () => {
+          stop.signal.throwIfAborted()
+          await waitForForegroundListIdle(controller, stop.signal)
+          stop.signal.throwIfAborted()
+          const queueWaitMs = performance.now() - queuedAt
+          if (queueWaitMs >= 1) recordPerfEvent('session-inspect', { priority: false, queue_wait_ms: Math.round(queueWaitMs) })
+          const snapshot = await persistence?.stat?.(id, { signal: stop.signal })
+          stop.signal.throwIfAborted()
+          const versionKey = await resolveSnapshotVersion(snapshot)
+          stop.signal.throwIfAborted()
+          if (versionKey && state.oversizedCache.get(id)?.versionKey === versionKey) {
+            return null
+          }
+          if (await exceedsAutomaticLogBudget(snapshot, stop.signal)) {
+            if (versionKey) {
+              state.oversizedCache.set(id, {
+                versionKey,
+                sizeBytes: snapshot?.sizeBytes ?? null,
+                mtimeMs: snapshot?.mtimeMs ?? snapshot?.mtime ?? snapshot?.updatedAt ?? null,
+                path: snapshot?.location?.path ?? null,
+                checkedAt: Date.now(),
+              })
+            }
+            return null
+          }
+          state.oversizedCache.delete(id)
+          stop.signal.throwIfAborted()
+          return read(id, stop.signal)
+        })
       if (!priority) state.tail = task.then(() => {}, () => {})
       job.promise = task.finally(() => {
         if (jobs.get(id) === current) jobs.delete(id)
@@ -150,6 +258,15 @@ export function sessionInspector(controller, query, persistence, projectionCache
 const emptySessionCache = new WeakMap()
 const pendingEmptyChecks = new WeakMap()
 
+function getEmptySessionCache(owner, maxBytes = EMPTY_SESSION_CACHE_MAX_BYTES) {
+  let cache = emptySessionCache.get(owner)
+  if (!cache) {
+    cache = new ByteBudgetLruCache({ maxBytes, maxEntries: 4096 })
+    emptySessionCache.set(owner, cache)
+  }
+  return cache
+}
+
 function emptyCheckStamp(row) {
   if (row.updatedAt === undefined && row.projections?.asOfSeq === undefined) return null
   return `${row.updatedAt ?? ''}:${row.projections?.asOfSeq ?? ''}:${row.formatStatus ?? ''}:${row.cwd ?? ''}`
@@ -159,20 +276,15 @@ export function noteEmptySessionCheck(controller, query, row, observation, title
   if (!needsEmptySessionCheck(row) && !title) return
   const owner = inspectionOwner(controller, query), stamp = emptyCheckStamp(row)
   if (!owner || typeof owner !== 'object' || stamp === null) return
-  let cache = emptySessionCache.get(owner)
-  if (!cache) { cache = new Map(); emptySessionCache.set(owner, cache) }
+  const cache = getEmptySessionCache(owner)
   cache.set(row.sessionId, { stamp, blank: setupOnlySession(observation), title })
 }
 
-export async function classifyEmptySessions(controller, items, query, { deferCold = false, persistence, projectionCache } = {}) {
+export async function classifyEmptySessions(controller, items, query, { deferCold = false, persistence, projectionCache, maxCacheBytes } = {}) {
   const inspect = sessionInspector(controller, query, persistence, projectionCache)
   if (!inspect) return items
   const cacheOwner = inspectionOwner(controller, query)
-  let cache = cacheOwner && typeof cacheOwner === 'object' ? emptySessionCache.get(cacheOwner) : undefined
-  if (!cache && cacheOwner && typeof cacheOwner === 'object') {
-    cache = new Map()
-    emptySessionCache.set(cacheOwner, cache)
-  }
+  const cache = cacheOwner && typeof cacheOwner === 'object' ? getEmptySessionCache(cacheOwner, maxCacheBytes) : undefined
   const cachedCheck = (id, stamp) => {
     const cached = cache?.get(id)
     if (cached?.stamp === stamp && (!cached.retryAt || cached.retryAt > Date.now())) return cached
