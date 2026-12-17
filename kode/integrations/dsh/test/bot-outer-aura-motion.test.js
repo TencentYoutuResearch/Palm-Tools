@@ -180,6 +180,11 @@ test('unified CSS declares @property --kode-aura-angle, hollow mask-composite ri
   assert.match(stylesSource, /\.kode-agent-avatar\[data-avatar-state=running\]>\.kode-agent-avatar-face::before\{[^}]*kode-aura-orbit-flow 3200ms/)
   assert.match(stylesSource, /\.kode-agent-avatar\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{[^}]*kode-aura-orbit-delegating 3600ms/)
   assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{[^}]*left:2px;top:7px;bottom:7px;width:2\.5px;/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar:not\(\[data-avatar-state=idle\]\)>\.kode-agent-avatar-art\{[^}]*radial-gradient/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-dot\{[^}]*box-shadow:0 0 0 1\.5px [^;]+;animation:none\}/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar\[data-avatar-state=awaiting\]>\.kode-agent-avatar-dot\{[^}]*box-shadow:inset 0 0 0 1\.75px var\(--kode-avatar-ring\),0 0 0 1\.5px /)
   assert.match(stylesSource, /\.kode-bot-line:has\(>\.kode-bot-row>\.kode-bot-open:focus-visible\)\{[^}]*outline-offset:4px\}/)
   // Reduced-motion degrades to static partial arcs (never a full solid closed ring).
   assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-outer-aura\{animation:none !important;transition:none\}\.kode-bot-line\[data-bot-state=running\] \.kode-bot-outer-aura\{background:conic-gradient\(from 24deg,var\(--kode-aura-color\) 0deg 86deg,transparent 98deg 360deg\)\}/)
@@ -262,6 +267,14 @@ test('headless Chrome: Scheme 1 outer aura has 0px background occlusion, animate
         <button type="button" class="kode-bot-gear" aria-label="settings">G</button>
       </div>`
 
+    const railItemHtml = (id, state, selected = false) => `
+      <div class="kode-bot-rail-item${selected ? ' is-selected' : ''}" id="rail-${id}" data-bot-state="${state}">
+        <button type="button" class="kode-bot-rail-open" aria-label="${id}">
+          <span class="kode-bot-avatar-frame">${avatarHtml(`rail-av-${id}`, 36, state)}</span>
+          <span class="kode-bot-rail-name">${id}</span>
+        </button>
+      </div>`
+
     const html = `<!doctype html>
 <html>
 <head>
@@ -295,6 +308,19 @@ test('headless Chrome: Scheme 1 outer aura has 0px background occlusion, animate
       ${cardHtml('awaiting-sel', 'awaiting', true)}
       ${cardHtml('done', 'done', false)}
       ${cardHtml('idle-sel', 'idle', true)}
+    </div>
+    <div class="kode-bots-list is-rail">
+      <div class="kode-bot-pin-rail">
+        ${railItemHtml('run', 'running', true)}
+        ${railItemHtml('del', 'delegating', false)}
+        ${railItemHtml('await', 'awaiting', false)}
+        ${railItemHtml('done', 'done', false)}
+      </div>
+    </div>
+    <div class="kode-bots-rail-compact">
+      <button type="button" class="kode-bots-rail-avatar-btn" data-bot-state="running" aria-label="compact-run">
+        <span class="kode-bot-avatar-frame">${avatarHtml('compact-rail-av-run', 28, 'running')}</span>
+      </button>
     </div>
   </div>
   <div class="avatar-rack">
@@ -372,12 +398,16 @@ test('headless Chrome: Scheme 1 outer aura has 0px background occlusion, animate
     assert.equal(boxAudit['idle-sel'].afterWidth, 2.5, 'selected + idle card shows orthogonal 2.5px Chrome left bar')
     assert.equal(boxAudit['delegating'].afterContent, 'none', 'unselected card renders no left Chrome bar')
 
-    // 2. Live @property --kode-aura-angle motion check across ALL 4 states on BOTH cards & avatars
+    // 2. Live @property --kode-aura-angle motion check across ALL 4 states on cards, rail items & standalone avatars
     const sampleAngles = () => evalJs(`(() => ({
       cardRunning: getComputedStyle(document.getElementById('aura-running-sel')).getPropertyValue('--kode-aura-angle').trim(),
       cardDelegating: getComputedStyle(document.getElementById('aura-delegating')).getPropertyValue('--kode-aura-angle').trim(),
       cardAwaiting: getComputedStyle(document.getElementById('aura-awaiting-sel')).getPropertyValue('--kode-aura-angle').trim(),
       cardDone: getComputedStyle(document.getElementById('aura-done')).getPropertyValue('--kode-aura-angle').trim(),
+      railRunning: getComputedStyle(document.querySelector('#rail-av-run > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
+      railDelegating: getComputedStyle(document.querySelector('#rail-av-del > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
+      railDone: getComputedStyle(document.querySelector('#rail-av-done > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
+      compactRailRunning: getComputedStyle(document.querySelector('#compact-rail-av-run > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
       avRunning: getComputedStyle(document.querySelector('#av-16-run > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
       avDelegating: getComputedStyle(document.querySelector('#av-72-del > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
       avDone: getComputedStyle(document.querySelector('#av-20-done > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
@@ -389,9 +419,75 @@ test('headless Chrome: Scheme 1 outer aura has 0px background occlusion, animate
       assert.notEqual(t0[key], t1[key], `${key} @property --kode-aura-angle must actively animate (${t0[key]} -> ${t1[key]})`)
     }
 
-    // 3. Avatar sizing & non-clipping check (16px, 18px compact, 20px, 32px, 72px)
+    // 2b. Expanded .kode-bot-row internal avatar suppresses redundant orbit ring while preserving unclipped semantic corner status dot
+    const cardAvatarAudit = await evalJs(`(() => {
+      const ids = ['running-sel', 'delegating', 'awaiting-sel', 'done'];
+      return Object.fromEntries(ids.map(id => {
+        const row = document.getElementById('row-' + id);
+        const av = document.getElementById('card-av-' + id);
+        const art = av.querySelector('.kode-agent-avatar-art');
+        const face = av.querySelector('.kode-agent-avatar-face');
+        const dot = av.querySelector('.kode-agent-avatar-dot');
+        const rr = row.getBoundingClientRect();
+        const ar = art.getBoundingClientRect();
+        const fr = face.getBoundingClientRect();
+        const dr = dot.getBoundingClientRect();
+        const fcs = getComputedStyle(face);
+        const fbcs = getComputedStyle(face, '::before');
+        const acs = getComputedStyle(art);
+        const dcs = getComputedStyle(dot);
+        const dbcs = getComputedStyle(dot, '::before');
+        return [id, {
+          faceDisplay: fcs.display,
+          faceAnim: fcs.animationName,
+          faceBeforeContent: fbcs.content,
+          faceBeforeAnim: fbcs.animationName,
+          faceWidth: fr.width,
+          faceHeight: fr.height,
+          faceRunningAnims: face.getAnimations().length,
+          artHasNotch: (acs.maskImage || acs.webkitMaskImage || '').includes('radial-gradient'),
+          dotDisplay: dcs.display,
+          dotAnim: dcs.animationName,
+          dotBeforeContent: dbcs.content,
+          dotBeforeAnim: dbcs.animationName,
+          dotBeforeWidth: parseFloat(dbcs.width) || 0,
+          dotWidth: dr.width,
+          dotHeight: dr.height,
+          dotBg: dcs.backgroundColor,
+          dotBoxShadow: dcs.boxShadow,
+          dotInsideRow: dr.left >= rr.left + 1.5 && dr.top >= rr.top + 1.5 && dr.right <= rr.right - 1.5 && dr.bottom <= rr.bottom - 1.5,
+          dotOnAvatarCorner: dr.right >= ar.right - 0.5 && dr.bottom >= ar.bottom - 0.5 && dr.left < ar.right && dr.top < ar.bottom,
+        }];
+      }));
+    })()`)
+
+    for (const id of ['running-sel', 'delegating', 'awaiting-sel', 'done']) {
+      const item = cardAvatarAudit[id]
+      assert.equal(item.faceDisplay, 'none', `${id} expanded card hides inner .kode-agent-avatar-face ring`)
+      assert.equal(item.faceAnim, 'none', `${id} expanded card has no face ring animation`)
+      assert.equal(item.faceBeforeContent, 'none', `${id} expanded card suppresses face ::before orbital ring`)
+      assert.equal(item.faceBeforeAnim, 'none', `${id} expanded card has no face ::before animation`)
+      assert.equal(item.faceWidth, 0, `${id} hidden face takes 0px`)
+      assert.equal(item.faceHeight, 0, `${id} hidden face takes 0px`)
+      assert.equal(item.faceRunningAnims, 0, `${id} hidden face has zero active Web Animations`)
+      assert.equal(item.artHasNotch, true, `${id} expanded card avatar artwork preserves corner radial notch mask`)
+      assert.notEqual(item.dotDisplay, 'none', `${id} expanded card keeps corner status dot visible`)
+      assert.equal(item.dotAnim, 'none', `${id} expanded card corner status dot stays calm without competing motion`)
+      assert.equal(item.dotWidth, 9, `${id} expanded card 32px avatar keeps 9px status dot`)
+      assert.equal(item.dotHeight, 9, `${id} expanded card 32px avatar keeps 9px status dot`)
+      assert.notEqual(item.dotBoxShadow, 'none', `${id} expanded card status dot keeps contrast separation halo`)
+      assert.equal(item.dotInsideRow, true, `${id} expanded card status dot (with halo) is strictly unclipped inside .kode-bot-row`)
+      assert.equal(item.dotOnAvatarCorner, true, `${id} expanded card status dot seats cleanly on bottom-right avatar rim`)
+    }
+    assert.equal(cardAvatarAudit['delegating'].dotDisplay, 'grid', 'delegating dot keeps double-core grid layout')
+    assert.ok(cardAvatarAudit['delegating'].dotBeforeWidth >= 2, 'delegating dot keeps inner core badge')
+    assert.equal(cardAvatarAudit['delegating'].dotBeforeAnim, 'none', 'delegating dot inner core stays calm inside expanded card')
+    assert.match(cardAvatarAudit['awaiting-sel'].dotBoxShadow, /inset/, 'awaiting dot preserves hollow amber ring cue')
+    assert.notEqual(cardAvatarAudit['running-sel'].dotBg, cardAvatarAudit['done'].dotBg, 'running (blue) and done (green) dots keep distinct colors')
+
+    // 3. Avatar sizing & non-clipping check (rail + 16px, 18px compact, 20px, 32px, 72px)
     const avatarAudit = await evalJs(`(() => {
-      const ids = ['av-16-run', 'av-18-del-compact', 'av-20-done', 'av-32-await', 'av-72-del'];
+      const ids = ['rail-av-run', 'rail-av-del', 'rail-av-await', 'rail-av-done', 'compact-rail-av-run', 'av-16-run', 'av-18-del-compact', 'av-20-done', 'av-32-await', 'av-72-del'];
       return Object.fromEntries(ids.map(id => {
         const av = document.getElementById(id);
         const face = av.querySelector('.kode-agent-avatar-face');
@@ -402,6 +498,7 @@ test('headless Chrome: Scheme 1 outer aura has 0px background occlusion, animate
         const fcs = getComputedStyle(face);
         return [id, {
           avOverflow: getComputedStyle(av).overflow,
+          faceDisplay: fcs.display,
           dotWidth: dr.width,
           dotHeight: dr.height,
           faceSurroundsArt: fr.left < ar.left && fr.top < ar.top && fr.right > ar.right && fr.bottom > ar.bottom,
@@ -411,14 +508,16 @@ test('headless Chrome: Scheme 1 outer aura has 0px background occlusion, animate
       }));
     })()`)
 
-    for (const id of ['av-16-run', 'av-18-del-compact', 'av-20-done', 'av-32-await', 'av-72-del']) {
+    for (const id of ['rail-av-run', 'rail-av-del', 'rail-av-await', 'rail-av-done', 'compact-rail-av-run', 'av-16-run', 'av-18-del-compact', 'av-20-done', 'av-32-await', 'av-72-del']) {
       const a = avatarAudit[id]
       assert.equal(a.avOverflow, 'visible', `${id} avatar must not clip its outer ring or status dot`)
+      assert.notEqual(a.faceDisplay, 'none', `${id} non-card avatar preserves visible face ring`)
       assert.ok(a.dotWidth >= 7 && a.dotHeight >= 7, `${id} corner status dot stays crisp and unclipped`)
       assert.equal(a.faceSurroundsArt, true, `${id} face ring sits strictly outside art`)
       assert.equal(a.hasNotchMask, true, `${id} face ring carries radial notch mask for corner dot`)
     }
     assert.equal(avatarAudit['av-32-await'].awaitingDashed, 'dashed', 'awaiting avatar preserves dashed stroke cue')
+    assert.equal(avatarAudit['rail-av-await'].awaitingDashed, 'dashed', 'rail awaiting avatar preserves dashed stroke cue')
 
     // 4. Keyboard focus ring check (WCAG 2.4.7 / F78): Tab triggers :focus-visible on outer .kode-bot-line at outline-offset: 3.5px
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })

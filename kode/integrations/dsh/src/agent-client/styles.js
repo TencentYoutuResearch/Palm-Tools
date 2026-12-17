@@ -1894,6 +1894,13 @@ body[data-ds-dark-theme] .kode-bot-line[data-bot-state=done]{--kode-aura-color:v
 .kode-bot-item.has-banner.is-image.is-selected::before{opacity:.82}
 .kode-bot-row.is-selected::after{content:"";position:absolute;left:2px;top:7px;bottom:7px;width:2.5px;z-index:4;border-radius:99px;corner-shape:round;background:var(--kode-bot-chrome-bar,#182235);box-shadow:0 0 0 1px var(--kode-bot-chrome-outline,rgba(255,255,255,.92));pointer-events:none}
 body[data-ds-dark-theme] .kode-bot-row.is-selected::after{background:var(--kode-bot-chrome-bar,#e5e9f2);box-shadow:0 0 0 1px var(--kode-bot-chrome-outline,rgba(15,17,24,.88))}
+/* Expanded sidebar partner card already carries the outer .kode-bot-outer-aura; hide the inner avatar orbit ring & keep a calm, crisp corner status dot. */
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-face{display:none;animation:none}
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-face::before{content:none;animation:none}
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar:not([data-avatar-state=idle])>.kode-agent-avatar-art{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + 1px) calc(100% - var(--kode-avatar-dot) / 2 + 1px),transparent calc(var(--kode-avatar-dot) / 2 + 1.75px),#000 calc(var(--kode-avatar-dot) / 2 + 2.25px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-dot{right:-1px;bottom:-1px;box-shadow:0 0 0 1.5px var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base));animation:none}
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-dot::before{animation:none}
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-dot{background:color-mix(in srgb,var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base)) 88%,transparent);box-shadow:inset 0 0 0 1.75px var(--kode-avatar-ring),0 0 0 1.5px var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base))}
 .kode-bots-list.is-rail .kode-bot-pin-rail{display:flex;flex-wrap:wrap;gap:10px 8px;padding:6px 6px 8px 10px}
 .kode-bots-list.is-rail .kode-bot-rail-item{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;width:56px;flex:none;padding:0;border:0;background:none;color:var(--dsw-alias-label-secondary);cursor:default}
 .kode-bots-list.is-rail .kode-bot-rail-open{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
