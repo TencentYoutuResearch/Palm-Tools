@@ -1082,9 +1082,12 @@ export class RuntimeBridge {
     if (this.startupHistoryStartedAt !== undefined && !canIncremental) {
       const remaining = this.coldQueue.size
       const elapsed = Math.round(performance.now()-this.startupHistoryStartedAt)
-      startupTrace('runtime history-batch', { ms: elapsed, processed: cold.length, remaining, el_lag_ms: eventLoopLagMs(), ...memoryUsageMb() })
-      this.ctx.logger?.info?.('[kode-startup] history batch ms=%d processed=%d remaining=%d', elapsed, cold.length, remaining)
-      if (!remaining) this.startupHistoryStartedAt = undefined
+      // Deferred retries keep their own deadlines after startup tracing ends.
+      if (cold.length || !remaining) {
+        startupTrace('runtime history-batch', { ms: elapsed, processed: cold.length, remaining, el_lag_ms: eventLoopLagMs(), ...memoryUsageMb() })
+        this.ctx.logger?.info?.('[kode-startup] history batch ms=%d processed=%d remaining=%d', elapsed, cold.length, remaining)
+      }
+      if (!remaining || elapsed >= 60_000) this.startupHistoryStartedAt = undefined
     }
     if (!canIncremental && !canColdBackfill) await this.syncOpenList(listed, archived)
   }

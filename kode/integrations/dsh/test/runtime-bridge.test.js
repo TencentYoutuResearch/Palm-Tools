@@ -832,7 +832,10 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   assert.deepEqual(publications[0].sessions.map(row => row.session_id), ['a','b','c','d','e'])
   assert.ok(publications[0].sessions.every(row => row.events.length === 0))
   assert.equal(reads.length, 1, 'only one cold history read starts')
+  bridge.startupHistoryStartedAt = performance.now() - 61_000
   release(); await turn
+  assert.equal(bridge.startupHistoryStartedAt, undefined)
+  assert.ok(bridge.coldQueue.size > 0, 'tracing timeout preserves pending history')
   for (let i = 1; i < rows.length; i++) await bridge.tick()
   assert.deepEqual(reads, ['a','b','c','d','e','unknown-blank'])
   assert.equal(records.has('unknown-blank'), false, 'unverified blank draft is never published')
