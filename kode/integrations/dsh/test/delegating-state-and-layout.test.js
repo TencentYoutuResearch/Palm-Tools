@@ -535,9 +535,9 @@ test('Scheme B violet double-core dot styles stay on partner sidebar and usage-i
   const islandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
   assert.doesNotMatch(islandCss, /\.kode-island-host>i\b/)
   assert.doesNotMatch(islandCss, /\.kode-n1-top-dot\b/)
-  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim\{[^}]*kode-notch-aura-stream-dual/)
-  assert.match(islandCss, /@keyframes kode-notch-aura-stream-dual\{from\{background-position:0 0,0 0\}to\{background-position:260px 0,260px 0\}\}/)
-  assert.doesNotMatch(islandCss, /@keyframes kode-notch-aura-stream-dual\{[^}]*260px 0,0 0/)
+  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim\{[^}]*kode-notch-aura-stream 2\.1s linear infinite/)
+  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-wash\{[^}]*kode-notch-aura-stream-wash 2\.1s linear infinite/)
+  assert.doesNotMatch(islandCss, /kode-notch-aura-stream-dual/)
 })
 
 test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background preview whitespace, and softens sticky topbar', () => {

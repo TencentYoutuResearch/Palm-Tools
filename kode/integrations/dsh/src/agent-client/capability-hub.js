@@ -90,10 +90,22 @@
         typeof onDismiss === 'function' && h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: reloading, onClick: onDismiss }, '稍后')))
   }
 
-  function buildHubCapabilities({ hubData, bots = [] }) {
+  function pluginSyncState(source, info) {
+    if (source?.error) return 'failed'
+    if (Object.values(source?.nativeStatus ?? {}).some(status => typeof status === 'string' && status.startsWith('failed:'))) return 'failed'
+    if (Object.values(info?.botSyncStatus ?? {}).some(row => row?.state === 'error')) return 'failed'
+    const targets = Array.isArray(source?.targets) ? source.targets : []
+    const syncedTargets = Array.isArray(source?.syncedTargets) ? source.syncedTargets : null
+    const targetsPending = syncedTargets && (syncedTargets.length !== targets.length || targets.some(target => !syncedTargets.includes(target)))
+    if (!source?.updatedAt || targetsPending || Object.values(info?.botSyncStatus ?? {}).some(row => row?.state === 'pending')) return 'pending'
+    return 'synced'
+  }
+
+  function buildHubCapabilities({ hubData, bots = [], globalSkills = [] }) {
     const items = []
     const packageToggle = Boolean(hubData?.capabilities?.packageToggle)
     const botList = Array.isArray(bots) ? bots : []
+    const globalSkillList = Array.isArray(globalSkills) ? globalSkills : []
     for (const source of hubData?.sources ?? []) {
       const pkgs = Array.isArray(source.packages) && source.packages.length
         ? source.packages
@@ -123,6 +135,7 @@
           inheritToChildren: info.inheritToChildren,
           includeNonBot: false,
           botSyncStatus: info.botSyncStatus,
+          syncState: pluginSyncState(source, info),
           conflicts,
           skills: pkg.skills ?? [],
           agents: pkg.agents ?? [],
@@ -134,6 +147,35 @@
       }
     }
     const skillGroups = new Map()
+    for (const skill of globalSkillList) {
+      if (!skill?.slug) continue
+      skillGroups.set(skill.slug, {
+        id: `skill:${skill.slug}`,
+        kind: 'skill',
+        slug: skill.slug,
+        name: skill.name || skill.slug,
+        origin: skill.source === 'local' ? '本地技能' : 'SkillHub',
+        skillSource: skill.source || 'skillhub',
+        path: skill.path || '',
+        sourceId: skill.source || 'skillhub',
+        version: '',
+        description: skill.description || '',
+        scope: 'global',
+        botIds: [],
+        privateBotIds: [],
+        lastBotIds: [],
+        inheritToChildren: Boolean(skill.inheritToChildren === true),
+        includeNonBot: false,
+        botSyncStatus: {},
+        conflicts: [],
+        skills: [{ name: skill.slug }],
+        agents: [],
+        hooks: [],
+        commands: [],
+        rules: [],
+        mcp: [],
+      })
+    }
     for (const bot of botList) {
       for (const skill of bot.skills ?? []) {
         if (!skill?.slug) continue
@@ -151,8 +193,9 @@
             description: skill.description || '',
             scope: 'bots',
             botIds: [],
+            privateBotIds: [],
             lastBotIds: [],
-            inheritToChildren: false,
+            inheritToChildren: Boolean(skill.inheritToChildren === true),
             includeNonBot: false,
             botSyncStatus: {},
             conflicts: [],
@@ -165,12 +208,17 @@
           })
         }
         const entry = skillGroups.get(skill.slug)
-        if (!entry.botIds.includes(bot.id)) entry.botIds.push(bot.id)
+        if (entry.scope === 'global') {
+          if (!entry.privateBotIds.includes(bot.id)) entry.privateBotIds.push(bot.id)
+        } else {
+          if (!entry.botIds.includes(bot.id)) entry.botIds.push(bot.id)
+          if (skill.inheritToChildren === true) entry.inheritToChildren = true
+        }
       }
     }
     for (const entry of skillGroups.values()) {
-      rememberScopeBots(entry.id, entry.botIds)
-      entry.lastBotIds = getRememberedScopeBots(entry.id, entry.botIds)
+      if (entry.scope === 'bots' && entry.botIds.length) rememberScopeBots(entry.id, entry.botIds)
+      entry.lastBotIds = getRememberedScopeBots(entry.id, entry.botIds.length ? entry.botIds : entry.privateBotIds)
       items.push(entry)
     }
     return items
@@ -213,27 +261,27 @@
         ...(packageKey ? { packageKey } : {}),
       }, host)
       if (next?.sources) publishHubData(host, next)
-      if (host === 'local' && typeof refreshBots === 'function') void refreshBots()
+      if (typeof refreshBots === 'function') void refreshBots(host && host !== 'local' ? { host } : undefined)
       return next
     } catch (error) {
-      if (host === 'local' && typeof botsCall === 'function' && /Unknown operation|不支持|404/i.test(String(error?.message || ''))) {
-        const view = await botsCall({ action: 'skill_remove', id: conflict.botId, slug: conflict.skillSlug })
-        if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' })
+      if (typeof botsCall === 'function' && /Unknown operation|不支持|404/i.test(String(error?.message || ''))) {
+        const view = await botsCall({ action: 'skill_remove', id: conflict.botId, slug: conflict.skillSlug }, host)
+        if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
         return view
       }
       throw error
     }
   }
 
-  async function reloadActiveBotSessions(targetBots = []) {
+  async function reloadActiveBotSessions(targetBots = [], host = 'local') {
     const active = targetBots.filter(bot => bot?.id && bot?.main_session_id)
     if (!active.length || typeof botsCall !== 'function') return { ok: [], failed: [] }
     const ok = [], failed = []
     for (const bot of active) {
       try {
-        const view = await botsCall({ action: 'sync_main', id: bot.id, session_id: bot.main_session_id, reload_process: true })
-        if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' })
-        if (typeof directory === 'function') await directory(bot.main_session_id, 'local').load(true).catch(() => {})
+        const view = await botsCall({ action: 'sync_main', id: bot.id, session_id: bot.main_session_id, reload_process: true }, host)
+        if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
+        if (typeof directory === 'function') await directory(bot.main_session_id, host).load(true).catch(() => {})
         ok.push(bot)
       } catch (err) {
         failed.push({ bot, error: err?.message || '重载失败' })
@@ -316,10 +364,10 @@
                 h('span', null, bot.name),
                 h('span', { className: 'kode-bot-pill-mark', 'aria-hidden': true }, h(IconCheckOutlineRegular, { size: 13 })))),
             !bots.length && h('span', { className: 'kode-config-note' }, '对普通工作区及本机所有伙伴生效'))
-        : h('div', { className: 'kode-bot-pills-row', role: 'group', 'aria-label': `为 ${item.name} 选择安装伙伴` },
-            h('span', { className: 'kode-scope-label' }, visualScope === 'bots' ? '安装伙伴' : '点选激活'),
+        : h('div', { className: 'kode-bot-pills-row', role: 'group', 'aria-label': `为 ${item.name} 选择安装伙伴`, 'data-draft-selecting': draftSelecting ? 'true' : undefined },
+            h('span', { className: 'kode-scope-label' }, draftSelecting ? '选择伙伴' : visualScope === 'bots' ? '安装伙伴' : '点选激活'),
             ...bots.map(bot => {
-              const checked = item.scope === 'bots' && item.botIds.includes(bot.id)
+              const checked = !draftSelecting && item.scope === 'bots' && item.botIds.includes(bot.id)
               const busy = Boolean(busyKeys[`${item.id}:${bot.id}`] || busyKeys[item.id])
               const syncErr = errorByBot[bot.id] || (item.botSyncStatus?.[bot.id]?.state === 'error' ? (item.botSyncStatus[bot.id].error || '同步失败') : '')
               return h('button', {
@@ -443,11 +491,11 @@
           size: 'sm',
           variant: 'primary',
           disabled: busy || (scope === 'bots' && !botIds.length),
-          onClick: () => void onConfirm?.({ scope, botIds: scope === 'bots' ? botIds : bots.map(b => b.id), inheritToChildren }),
+          onClick: () => void onConfirm?.({ scope, botIds: scope === 'bots' ? botIds : [], inheritToChildren }),
         }, busy ? '安装中…' : scope === 'global' ? '全局安装' : `确认安装 (${botIds.length})`)))
   }
 
-  function HubMatrixView({ items = [], bots = [], botScopedPlugins = true, busyKeys = {}, onScopeChange, onToggleBot, onToggleInherit, onOpenDetail }) {
+  function HubMatrixView({ items = [], bots = [], botScopedPlugins = true, draftSelectingIds = {}, busyKeys = {}, onScopeChange, onToggleBot, onToggleInherit, onOpenDetail }) {
     return h('div', { className: 'kode-hub-matrix' },
       h('div', { className: 'kode-matrix-wrap' },
         h('table', { className: 'kode-matrix-table' },
@@ -464,17 +512,22 @@
           h('tbody', null, ...items.map(item => {
             const isPlugin = item.kind === 'plugin'
             const canBotScope = !isPlugin || botScopedPlugins
-            return h('tr', { key: item.id },
+            const draftSelecting = Boolean(draftSelectingIds[item.id])
+            const visualScope = draftSelecting ? 'bots' : item.scope
+            return h('tr', { key: item.id, 'data-draft-selecting': draftSelecting ? 'true' : undefined },
               h('td', null,
                 h('div', { className: 'kode-matrix-cap-cell' },
                   h('span', { className: 'kode-cap-icon is-compact', 'aria-hidden': true }, (item.name || 'P').slice(0, 1).toUpperCase()),
                   h('div', { className: 'kode-matrix-cap-info' },
                     h('div', { className: 'kode-matrix-cap-title' },
                       h('strong', null, item.name),
-                      h(SettingsTag, { tone: isPlugin ? 'info' : 'kind' }, isPlugin ? '插件' : (item.origin || 'Skill'))),
+                      h(SettingsTag, { tone: isPlugin ? 'info' : 'kind' }, isPlugin ? '插件' : (item.origin || 'Skill')),
+                      draftSelecting && h(SettingsTag, { tone: 'warning', role: 'status' }, '选择伙伴')),
                     h('div', { className: 'kode-config-note' },
-                      item.version || item.alias || item.sourceId,
-                      isPlugin && typeof onOpenDetail === 'function' && h(React.Fragment, null,
+                      draftSelecting
+                        ? '请点选至少 1 位伙伴以仅面向指定伙伴生效'
+                        : item.version || item.alias || item.sourceId,
+                      !draftSelecting && isPlugin && typeof onOpenDetail === 'function' && h(React.Fragment, null,
                         ' · ',
                         h('button', { type: 'button', className: 'kode-hub-link-btn', onClick: () => onOpenDetail(item) }, '查看详情')))))),
               h('td', null,
@@ -482,18 +535,34 @@
                   type: 'button',
                   role: 'checkbox',
                   className: 'kode-matrix-cell-btn',
-                  'aria-checked': item.scope === 'global',
-                  'data-global': item.scope === 'global' ? 'true' : undefined,
+                  'aria-checked': visualScope === 'global',
+                  'data-global': visualScope === 'global' ? 'true' : undefined,
                   'aria-label': `${item.name} 全局生效`,
                   disabled: Boolean(busyKeys[item.id]) || (isPlugin && !item.packageKey && !botScopedPlugins),
-                  onClick: () => onScopeChange?.(item, item.scope === 'global' ? (canBotScope ? 'bots' : 'disabled') : 'global'),
-                }, item.scope === 'global' ? h(IconCheckOutlineRegular, { size: 13, 'aria-hidden': true }) : null)),
+                  onClick: () => onScopeChange?.(item, visualScope === 'global' ? (canBotScope ? 'bots' : 'disabled') : 'global'),
+                }, visualScope === 'global' ? h(IconCheckOutlineRegular, { size: 13, 'aria-hidden': true }) : null)),
               ...bots.map(bot => {
-                if (item.scope === 'global') {
-                  return h('td', { key: bot.id }, h('span', { className: 'kode-matrix-inherited-dot' }, '全局'))
-                }
-                const checked = item.scope === 'bots' && item.botIds.includes(bot.id)
                 const busy = Boolean(busyKeys[`${item.id}:${bot.id}`] || busyKeys[item.id])
+                if (visualScope === 'global') {
+                  if (!canBotScope) {
+                    return h('td', { key: bot.id }, h('span', { className: 'kode-matrix-inherited-dot' }, '全局'))
+                  }
+                  return h('td', { key: bot.id },
+                    h('button', {
+                      type: 'button',
+                      role: 'checkbox',
+                      className: 'kode-matrix-inherited-btn',
+                      'aria-checked': true,
+                      'data-inherited': 'true',
+                      'aria-label': `全局生效中，点击切换为仅面向 ${bot.name} 启用 ${item.name}`,
+                      title: `全局生效中，点击切换为仅对 ${bot.name} 生效`,
+                      disabled: busy,
+                      onClick: () => onToggleBot?.(item, bot),
+                    }, busy
+                      ? h(IconLoadingOutlineRegular, { size: 13, className: 'kode-spin', 'aria-hidden': true })
+                      : h('span', { className: 'kode-matrix-inherited-dot' }, '全局')))
+                }
+                const checked = !draftSelecting && item.scope === 'bots' && item.botIds.includes(bot.id)
                 return h('td', { key: bot.id },
                   h('button', {
                     type: 'button',
@@ -508,7 +577,7 @@
                     : checked ? h(IconCheckOutlineRegular, { size: 13, 'aria-hidden': true }) : null))
               }),
               h('td', null,
-                item.scope === 'disabled'
+                visualScope === 'disabled'
                   ? h('span', { className: 'kode-config-note' }, '—')
                   : h(HubSwitch, {
                       checked: item.inheritToChildren,
@@ -518,7 +587,7 @@
                     })))
           })))),
       h('p', { className: 'kode-config-note kode-matrix-footnote' },
-        '说明：普通工作区只加载全局能力，不加载伙伴专属插件；取消「全局」将自动恢复此前的指定伙伴勾选记录。'))
+        '说明：普通工作区只加载全局能力，不加载伙伴专属插件；取消「全局」将自动恢复此前的指定伙伴勾选记录，首次切换可直接点选目标伙伴。'))
   }
 
   function CapabilityCard({
@@ -529,7 +598,7 @@
     busyKeys = {},
     errorByBot = {},
     pendingConfirm = null,
-    pendingMcpCount = 0,
+    pendingMcpCount = null,
     onScopeChange,
     onToggleBot,
     onConfirmDisableLast,
@@ -551,6 +620,19 @@
     } else {
       metaParts.push(`单体技能 · ${item.origin || 'SkillHub'}`)
     }
+    const statusBadge = isPlugin && item.scope !== 'disabled'
+      ? (item.syncState === 'failed'
+          ? h(SettingsTag, { tone: 'warning' }, '同步失败')
+          : item.syncState === 'pending'
+            ? h(SettingsTag, { tone: 'warning' }, '待同步')
+            : typeof pendingMcpCount === 'number' && pendingMcpCount > 0
+              ? h('button', { type: 'button', className: 'kode-hub-mcp-badge', onClick: () => onOpenDetail?.(item) },
+                  `MCP: ${pendingMcpCount} 项待授权`)
+              : item.mcp.length > 0 && pendingMcpCount == null
+                ? h('button', { type: 'button', className: 'kode-hub-mcp-badge', onClick: () => onOpenDetail?.(item) },
+                    `MCP: ${item.mcp.length} 项待检测`)
+                : h(SettingsTag, { tone: 'success' }, '✓ 已同步'))
+      : null
     return h('article', { className: 'kode-cap-card', 'data-scope': item.scope, 'data-kind': item.kind },
       h('div', { className: 'kode-cap-head' },
         h('span', { className: 'kode-cap-icon', 'aria-hidden': true }, (item.name || 'P').slice(0, 1).toUpperCase()),
@@ -564,10 +646,7 @@
           item.description && h('p', { className: 'kode-cap-desc' }, item.description),
           metaParts.length > 0 && h('div', { className: 'kode-cap-meta' }, metaParts.join(' · '))),
         h('div', { className: 'kode-cap-actions' },
-          isPlugin && item.scope !== 'disabled' && (pendingMcpCount > 0
-            ? h('button', { type: 'button', className: 'kode-hub-mcp-badge', onClick: () => onOpenDetail?.(item) },
-                `MCP: ${pendingMcpCount} 项待授权`)
-            : h(SettingsTag, { tone: 'success' }, '✓ 已同步')),
+          statusBadge,
           isPlugin && h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => onOpenDetail?.(item) }, '详情'))),
       h(CapabilityScopeControl, {
         item,
@@ -656,12 +735,39 @@
     const marketSeq = useRef(0)
 
     const { data: hubData, error: hubError, refresh: refreshHub } = useHubData(host, { load: true, pollMs: 8000 })
-    const botsState = typeof useBots === 'function' ? useBots() : { data: { bots: [], agents: [] }, error: '' }
+    const botsState = typeof useBots === 'function' ? useBots(host) : { data: { bots: [], agents: [], global_skills: [] }, error: '' }
     const bots = botsState?.data?.bots ?? []
     const botAgents = botsState?.data?.agents ?? []
+    const globalSkills = botsState?.data?.global_skills ?? []
+    const mcpStatuses = typeof useMcpStatuses === 'function' ? useMcpStatuses(host) : {}
+    const [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({})
     const store = typeof directory === 'function' ? directory(undefined, host, true) : null
     const agentsSnap = store ? useSyncExternalStore(store.subscribe, store.getSnapshot) : { data: null }
     useEffect(() => { if (store) void store.load() }, [store])
+
+    // Reset host-scoped ephemeral UI state when switching hosts.
+    const previousHost = useRef(host)
+    useEffect(() => {
+      if (previousHost.current === host) return
+      previousHost.current = host
+      marketSeq.current += 1
+      setMarketCategories([])
+      setMarketResults(null)
+      setLocalList(null)
+      setMarketError('')
+      setOpenPopoverSlug(null)
+      setReloadBots([])
+      setReloadError('')
+      setDetailTarget(null)
+      setPendingConfirm(null)
+      setDraftSelectingIds({})
+      setErrorByItemBot({})
+      setMcpErrors({})
+      setMcpPending({})
+      setActionError('')
+      setNotice('')
+      setFilterBot(prev => (prev === 'all' || prev === 'global' ? prev : 'all'))
+    }, [host])
 
     // Consume dynamic navigation events while page stays mounted.
     useEffect(() => {
@@ -677,29 +783,33 @@
       return () => window.removeEventListener?.('kode-hub-target', onTarget)
     }, [])
 
-    // Load SkillHub / local skills when entering tab 2.
+    // Load SkillHub / local skills when entering tab 2 (scoped to target host).
     useEffect(() => {
       if (tab !== 'skillhub' || typeof botsQuery !== 'function') return
+      let alive = true
       if (marketMode === 'skillhub') {
         if (!marketCategories.length) {
-          void botsQuery('skillhub=categories').then(res => setMarketCategories(res?.categories ?? [])).catch(() => {})
+          void botsQuery('skillhub=categories', host).then(res => { if (alive) setMarketCategories(res?.categories ?? []) }).catch(() => {})
         }
         if (!marketResults) {
+          const seq = ++marketSeq.current
           setMarketBusy(true); setMarketError('')
-          void botsQuery('skillhub=list').then(res => setMarketResults(res ?? { skills: [] }))
-            .catch(err => setMarketError(err?.message || 'SkillHub 暂不可用'))
-            .finally(() => setMarketBusy(false))
+          void botsQuery('skillhub=list', host).then(res => { if (alive && seq === marketSeq.current) setMarketResults(res ?? { skills: [] }) })
+            .catch(err => { if (alive && seq === marketSeq.current) setMarketError(err?.message || 'SkillHub 暂不可用') })
+            .finally(() => { if (alive && seq === marketSeq.current) setMarketBusy(false) })
         }
       } else if (marketMode === 'local' && !localList) {
+        const seq = ++marketSeq.current
         setMarketBusy(true); setMarketError('')
-        void botsQuery('skills=local').then(res => setLocalList(res?.skills ?? []))
-          .catch(err => setMarketError(err?.message || '无法扫描本机技能'))
-          .finally(() => setMarketBusy(false))
+        void botsQuery('skills=local', host).then(res => { if (alive && seq === marketSeq.current) setLocalList(res?.skills ?? []) })
+          .catch(err => { if (alive && seq === marketSeq.current) setMarketError(err?.message || '无法扫描本机技能') })
+          .finally(() => { if (alive && seq === marketSeq.current) setMarketBusy(false) })
       }
-    }, [tab, marketMode])
+      return () => { alive = false }
+    }, [tab, marketMode, host])
 
     const botScopedPlugins = supportsBotScopedPlugins(hubData)
-    const capabilities = useMemo(() => buildHubCapabilities({ hubData, bots }), [hubData, bots])
+    const capabilities = useMemo(() => buildHubCapabilities({ hubData, bots, globalSkills }), [hubData, bots, globalSkills])
     const profiles = agentsSnap?.data?.profiles ?? []
     const { options: targetOptions } = sourceTargetOptions(profiles, hubData)
     const hosts = hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]
@@ -735,7 +845,12 @@
 
     const handleScopeChange = async (item, nextScope) => {
       setActionError(''); setNotice(''); setPendingConfirm(null)
-      if (item.scope === nextScope && !draftSelectingIds[item.id]) return
+      if (item.scope === nextScope) {
+        if (draftSelectingIds[item.id]) {
+          setDraftSelectingIds(prev => { const next = { ...prev }; delete next[item.id]; return next })
+        }
+        return
+      }
       if (item.scope === 'bots' && item.botIds.length) rememberScopeBots(item.id, item.botIds)
       if (nextScope === 'bots') {
         const restored = getRememberedScopeBots(item.id, item.lastBotIds).filter(id => bots.some(b => b.id === id))
@@ -748,7 +863,7 @@
         return
       }
       setDraftSelectingIds(prev => { const next = { ...prev }; delete next[item.id]; return next })
-      const targetBots = nextScope === 'global' ? bots.map(b => b.id) : []
+      const targetBots = nextScope === 'global' ? [] : []
       await applyItemScope(item, nextScope, targetBots, item.inheritToChildren)
     }
 
@@ -777,7 +892,8 @@
             description: item.description,
             source: item.skillSource || 'skillhub',
             path: item.path,
-            currentBotIds: item.botIds,
+            currentScope: item.scope,
+            currentBotIds: item.scope === 'global' ? (item.privateBotIds ?? []) : item.botIds,
             scope,
             botIds,
             inheritToChildren,
@@ -791,12 +907,62 @@
       }
     }
 
-    const applySkillScope = async ({ slug, name, description, source, path, currentBotIds = [], scope, botIds = [], inheritToChildren = false, capId = `skill:${slug}` }) => {
-      const targetIds = scope === 'disabled' ? [] : (scope === 'global' ? bots.map(b => b.id) : [...new Set(botIds)])
-      const toInstall = targetIds.filter(id => !currentBotIds.includes(id))
-      const toRemove = currentBotIds.filter(id => !targetIds.includes(id))
+    const applySkillScope = async ({ slug, name, description, source, path, currentScope = 'bots', currentBotIds = [], scope, botIds = [], inheritToChildren = false, capId = `skill:${slug}` }) => {
       const perBotErr = {}
       const succeeded = []
+      if (scope === 'global') {
+        setKeyBusy(capId, true)
+        try {
+          const view = await botsCall({
+            action: 'skill_install',
+            scope: 'global',
+            source,
+            slug,
+            name: name || slug,
+            description: description || '',
+            ...(source === 'local' && path ? { path } : {}),
+            inheritToChildren: Boolean(inheritToChildren),
+          }, host)
+          if (view && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
+        } finally {
+          setKeyBusy(capId, false)
+        }
+        if (currentBotIds.length) {
+          rememberScopeBots(capId, currentBotIds)
+          for (const botId of currentBotIds) {
+            const key = `${capId}:${botId}`
+            setKeyBusy(key, true)
+            try {
+              const view = await botsCall({ action: 'skill_remove', id: botId, slug }, host)
+              if (view && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
+            } catch (err) {
+              perBotErr[botId] = err?.message || '清理旧伙伴副本失败'
+            } finally {
+              setKeyBusy(key, false)
+            }
+          }
+        }
+        setErrorByItemBot(prev => ({ ...prev, [capId]: perBotErr }))
+        markActiveBotsForReload(bots.map(b => b.id))
+        if (Object.keys(perBotErr).length) {
+          setActionError(`技能「${name || slug}」已切换为全局生效，但部分伙伴旧副本清理失败，可单独重试。`)
+        } else {
+          setNotice(`技能「${name || slug}」已切换为全局生效（普通工作区与全部伙伴共享）。`)
+        }
+        return
+      }
+      if (currentScope === 'global') {
+        setKeyBusy(capId, true)
+        try {
+          const view = await botsCall({ action: 'skill_remove', scope: 'global', slug }, host)
+          if (view && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
+        } finally {
+          setKeyBusy(capId, false)
+        }
+      }
+      const targetIds = scope === 'disabled' ? [] : [...new Set(botIds)]
+      const toInstall = targetIds.filter(id => !currentBotIds.includes(id))
+      const toRemove = currentBotIds.filter(id => !targetIds.includes(id))
       for (const botId of toInstall) {
         const key = `${capId}:${botId}`
         setKeyBusy(key, true)
@@ -805,8 +971,8 @@
             action: 'skill_install', id: botId, source, slug, name: name || slug, description: description || '',
             ...(source === 'local' && path ? { path } : {}),
             inheritToChildren: Boolean(inheritToChildren),
-          })
-          if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' })
+          }, host)
+          if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
           succeeded.push(botId)
         } catch (err) {
           perBotErr[botId] = err?.message || '安装失败'
@@ -818,8 +984,8 @@
         const key = `${capId}:${botId}`
         setKeyBusy(key, true)
         try {
-          const view = await botsCall({ action: 'skill_remove', id: botId, slug })
-          if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' })
+          const view = await botsCall({ action: 'skill_remove', id: botId, slug }, host)
+          if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
           succeeded.push(botId)
         } catch (err) {
           perBotErr[botId] = err?.message || '移出失败'
@@ -829,31 +995,60 @@
       }
       setErrorByItemBot(prev => ({ ...prev, [capId]: perBotErr }))
       if (targetIds.length) rememberScopeBots(capId, targetIds)
-      if (succeeded.length) markActiveBotsForReload(succeeded)
+      if (succeeded.length || currentScope === 'global') markActiveBotsForReload(succeeded.length ? succeeded : bots.map(b => b.id))
       if (Object.keys(perBotErr).length) {
         setActionError(`部分伙伴更新「${name || slug}」失败，已保留成功项并可单独点击重试。`)
       } else {
-        setNotice(`已更新技能「${name || slug}」的伙伴分配。`)
+        setNotice(scope === 'disabled' ? `已停用并移除技能「${name || slug}」。` : `已更新技能「${name || slug}」的伙伴分配。`)
       }
     }
 
     const handleToggleBot = async (item, bot) => {
       setActionError(''); setNotice('')
-      const has = item.scope === 'bots' && item.botIds.includes(bot.id)
-      if (item.scope === 'global') {
-        setNotice(`「${item.name}」当前为全局生效，切为「仅指定伙伴」即可按伙伴精细勾选。`)
-        return
-      }
+      const canBotScope = item.kind !== 'plugin' || botScopedPlugins
+      if (!canBotScope) return
+      const isDraftSelecting = Boolean(draftSelectingIds[item.id])
+      const has = !isDraftSelecting && item.scope === 'bots' && item.botIds.includes(bot.id)
       if (has && item.botIds.length === 1) {
         setPendingConfirm({ kind: 'disable-last', targetId: item.id, botId: bot.id })
         return
       }
       setPendingConfirm(null)
       setDraftSelectingIds(prev => { const next = { ...prev }; delete next[item.id]; return next })
-      const nextBotIds = item.scope === 'disabled'
+      const nextBotIds = (item.scope === 'disabled' || item.scope === 'global' || isDraftSelecting)
         ? [bot.id]
         : has ? item.botIds.filter(id => id !== bot.id) : [...item.botIds, bot.id]
       await applyItemScope(item, 'bots', nextBotIds, item.inheritToChildren, `${item.id}:${bot.id}`)
+    }
+
+    const handleTogglePackageEnabled = async (source, pkg, enabled) => {
+      const packageKey = sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle))
+      if (!packageKey) { setActionError('此主机的 Kode 服务版本较旧，更新 Kode 服务后才能逐项启停插件。'); return }
+      const info = normalizePluginScope(pkg, source)
+      const cap = capabilities.find(c => c.sourceId === source.id && (c.pkg === pkg || c.packageKey === packageKey))
+      if (enabled && pkg.enabled !== false && info.scope === 'disabled' && botScopedPlugins) {
+        const restored = getRememberedScopeBots(cap?.id ?? `${source.id}:${packageKey}`, info.lastBotIds).filter(id => bots.some(b => b.id === id))
+        if (restored.length && cap) {
+          await applyItemScope(cap, 'bots', restored, info.inheritToChildren)
+          return
+        }
+        if (cap) setDraftSelectingIds(prev => ({ ...prev, [cap.id]: true }))
+        setActionError('此插件尚未分配给任何伙伴，请先点选至少 1 位伙伴。')
+        return
+      }
+      const busyKey = cap?.id ?? source.id
+      setKeyBusy(busyKey, true); setActionError(''); setNotice('')
+      try {
+        const next = await hubCall({ action: 'set-package-enabled', id: source.id, packageKey, enabled, release: source.release }, host)
+        if (next) publishHubData(host, next)
+        const impacted = info.scope === 'bots' ? info.botIds : info.lastBotIds.length ? info.lastBotIds : bots.map(b => b.id)
+        markActiveBotsForReload(impacted)
+        setNotice(enabled ? `已启用「${pkg.displayName || pkg.name || packageKey}」（保持原生效作用域）。` : `已停用「${pkg.displayName || pkg.name || packageKey}」（已保留原生效作用域）。`)
+      } catch (err) {
+        setActionError(err?.message || '更新插件启停状态失败，请重试。')
+      } finally {
+        setKeyBusy(busyKey, false)
+      }
     }
 
     const handleConfirmDisableLast = async item => {
@@ -899,7 +1094,7 @@
     const handleReloadSessions = async () => {
       setReloading(true); setReloadError('')
       try {
-        const { ok, failed } = await reloadActiveBotSessions(reloadBots)
+        const { ok, failed } = await reloadActiveBotSessions(reloadBots, host)
         if (failed.length) {
           setReloadError(failed.map(row => `${row.bot.name}：${row.error}`).join('；'))
           setReloadBots(failed.map(row => row.bot))
@@ -916,7 +1111,7 @@
       if (typeof botsQuery !== 'function') return
       const seq = ++marketSeq.current
       setMarketBusy(true); setMarketError('')
-      void botsQuery(path)
+      void botsQuery(path, host)
         .then(res => { if (seq === marketSeq.current) setMarketResults(res ?? { skills: [] }) })
         .catch(err => { if (seq === marketSeq.current) setMarketError(err?.message || 'SkillHub 搜索失败') })
         .finally(() => { if (seq === marketSeq.current) setMarketBusy(false) })
@@ -951,6 +1146,61 @@
 
     const detailSource = detailTarget ? (hubData?.sources ?? []).find(s => s.id === detailTarget.sourceId) : null
     const detailMcpProfiles = detailSource ? sourceMcpProfiles(detailSource, hubData, profiles) : []
+    const refreshDetailMcp = async (source, profileId, signalOrBotId, maybeBotId) => {
+      const botId = typeof signalOrBotId === 'string' ? signalOrBotId : (signalOrBotId?.botId ?? maybeBotId ?? undefined)
+      const key = mcpStatusKey(source.id, profileId, botId)
+      if (typeof updateMcpStatusCache === 'function') updateMcpStatusCache(host, cur => ({ ...cur, [key]: { ...cur[key], busy: true, error: '' } }))
+      try {
+        const result = await hubCall({ action: 'mcp-status', id: source.id, profileId, ...(botId ? { botId } : {}) }, host)
+        const normalizedRows = (result.rows ?? []).map(row => (botId && !row.botId ? { ...row, botId } : row))
+        if (typeof updateMcpStatusCache === 'function') updateMcpStatusCache(host, cur => ({ ...cur, [key]: { ...cur[key], busy: false, rows: normalizedRows, error: '' } }))
+        return { ...result, rows: normalizedRows }
+      } catch (err) {
+        if (typeof updateMcpStatusCache === 'function') updateMcpStatusCache(host, cur => ({ ...cur, [key]: { ...cur[key], busy: false, error: err?.message || '读取失败' } }))
+        return undefined
+      }
+    }
+    const loginDetailMcp = async (source, profileId, row, botId) => {
+      const effectiveBotId = botId ?? row?.botId ?? undefined
+      const statusKey = mcpStatusKey(source.id, profileId, effectiveBotId)
+      const unscopedKey = mcpStatusKey(source.id, profileId)
+      const rowKey = mcpRowKey(source.id, profileId, row, effectiveBotId)
+      setMcpPending(cur => ({ ...cur, [rowKey]: true }))
+      setMcpErrors(cur => { const next = { ...cur }; delete next[rowKey]; return next })
+      try {
+        const result = await hubCall({ action: 'mcp-login', id: source.id, profileId, ...(effectiveBotId ? { botId: effectiveBotId } : {}), packageKey: row.packageKey, name: row.name, partial: true }, host)
+        if (result.interactive) throw new Error('请在「插件来源」页中打开 agy 授权终端完成登录。')
+        const normalizedResult = effectiveBotId && Array.isArray(result?.rows)
+          ? { ...result, rows: result.rows.map(item => (item.botId ? item : { ...item, botId: effectiveBotId })) }
+          : result
+        if (typeof updateMcpStatusCache === 'function') {
+          updateMcpStatusCache(host, cur => {
+            const next = { ...cur }
+            if (cur[statusKey] || !effectiveBotId || !cur[unscopedKey]) {
+              next[statusKey] = { ...cur[statusKey], rows: mergeMcpLoginRows(cur[statusKey]?.rows, normalizedResult), error: '' }
+            }
+            if (effectiveBotId && cur[unscopedKey]) {
+              next[unscopedKey] = { ...cur[unscopedKey], rows: mergeMcpLoginRows(cur[unscopedKey]?.rows, normalizedResult), error: '' }
+            }
+            return next
+          })
+        }
+        return true
+      } catch (err) {
+        setMcpErrors(cur => ({ ...cur, [rowKey]: err?.message || '登录失败' }))
+        return false
+      } finally {
+        setMcpPending(cur => { const next = { ...cur }; delete next[rowKey]; return next })
+      }
+    }
+    useEffect(() => {
+      if (!detailSource || typeof sourceMcpReadEntries !== 'function') return
+      const entries = sourceMcpReadEntries(detailSource, hubData, profiles, bots, botAgents)
+      for (const entry of entries) {
+        const key = mcpStatusKey(detailSource.id, entry.profile.id, entry.botId)
+        if (!mcpStatuses[key]) void refreshDetailMcp(detailSource, entry.profile.id, entry.botId)
+      }
+    }, [detailSource?.id, host])
 
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-hub-page' },
       h('header', { className: 'kode-settings-brand' },
@@ -1025,6 +1275,7 @@
                     items: filtered,
                     bots,
                     botScopedPlugins,
+                    draftSelectingIds,
                     busyKeys,
                     onScopeChange: handleScopeChange,
                     onToggleBot: handleToggleBot,
@@ -1041,6 +1292,9 @@
                       busyKeys,
                       errorByBot: errorByItemBot[item.id] ?? {},
                       pendingConfirm,
+                      pendingMcpCount: typeof computePendingMcpCount === 'function'
+                        ? computePendingMcpCount({ item, hubData, profiles, bots, agents: botAgents, mcpStatuses })
+                        : null,
                       onScopeChange: handleScopeChange,
                       onToggleBot: handleToggleBot,
                       onConfirmDisableLast: handleConfirmDisableLast,
@@ -1125,7 +1379,8 @@
                             description: skill.description || '',
                             source: marketMode,
                             path: skill.path || '',
-                            currentBotIds: existing?.botIds ?? [],
+                            currentScope: existing?.scope ?? 'bots',
+                            currentBotIds: existing?.scope === 'global' ? (existing?.privateBotIds ?? []) : (existing?.botIds ?? []),
                             scope: draft.scope,
                             botIds: draft.botIds,
                             inheritToChildren: draft.inheritToChildren,
@@ -1140,7 +1395,7 @@
             })()),
 
       tab === 'sources' && h('section', { className: 'kode-settings-section', 'aria-label': '插件来源' },
-        h(HubSettings, { key: host, host, hosts, sessions, slots, embedded: true, bots })),
+        h(HubSettings, { key: host, host, hosts, sessions, slots, embedded: true, bots, botAgents })),
 
       h(Modal, {
         open: Boolean(detailSource),
@@ -1161,11 +1416,14 @@
           bots,
           botAgents,
           mcpProfiles: detailMcpProfiles,
+          mcpStatuses,
+          mcpErrors,
+          mcpPending,
+          mcpHostName: hosts.find(row => row.id === host)?.name ?? host,
+          onRefreshMcp: refreshDetailMcp,
+          onRetryMcp: loginDetailMcp,
           onUpdateService: updateService,
-          onTogglePackage: (source, pkg, enabled) => {
-            const cap = capabilities.find(c => c.sourceId === source.id && (c.pkg === pkg || c.packageKey === sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle))))
-            if (cap) void handleScopeChange(cap, enabled ? 'global' : 'disabled')
-          },
+          onTogglePackage: (source, pkg, enabled) => void handleTogglePackageEnabled(source, pkg, enabled),
           onChangePackageScope: (source, pkg, patch) => {
             const cap = capabilities.find(c => c.sourceId === source.id && (c.pkg === pkg || c.packageKey === sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle))))
             if (cap) void applyItemScope(cap, patch.scope, patch.botIds, patch.inheritToChildren)

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import { ViewClaimCoordinator, sameShowSignature, type ShowSignature } from './extension_view_port'
+  import { ViewClaimCoordinator, sameShowSignature, viewClaimKey, type ShowSignature } from './extension_view_port'
 
   // Every mounted port drives the same native webview per extension view.
   // Only the most recent claimant may hide it, so tab switches cannot race a
@@ -50,7 +50,7 @@
 
   let host: HTMLDivElement | undefined = $state()
   let claim = 0
-  let claimedExtension: string | null = null
+  let claimedTarget: { extension: string; view: string; key: string } | null = null
   let activeShow: ShowSignature | null = null
   let attempt = $state(0)
 
@@ -79,9 +79,10 @@
 
   async function show(signature: ShowSignature, session: string | null) {
     if (!host) return
-    if (claimedExtension && claimedExtension !== signature.extension) hide()
-    claim = viewClaims.acquire(signature.extension)
-    claimedExtension = signature.extension
+    const targetKey = viewClaimKey(signature.extension, signature.view)
+    if (claimedTarget && claimedTarget.key !== targetKey) hide()
+    claim = viewClaims.acquire(targetKey)
+    claimedTarget = { extension: signature.extension, view: signature.view, key: targetKey }
     activeShow = signature
     const mine = claim
     const next = signature.fragment
@@ -91,7 +92,7 @@
     try {
       const box = rect()
       await extensionIpc.showView(extension, view, box, next === applied ? null : next)
-      if (mine !== claim || claimedExtension !== extension) return settleLate(extension, mine)
+      if (mine !== claim || claimedTarget?.key !== targetKey) return settleLate(extension, view, mine)
       lastRect = box
       applied = next
       phase = 'ready'
@@ -101,7 +102,7 @@
       // the port meanwhile, so place the view where the port is now.
       sync()
     } catch (e) {
-      if (mine !== claim || claimedExtension !== extension) return
+      if (mine !== claim || claimedTarget?.key !== targetKey) return
       activeShow = null
       phase = 'error'
       error = e instanceof Error ? e.message : String(e)
@@ -111,23 +112,24 @@
 
   function hide() {
     const mine = claim
-    const extension = claimedExtension
+    const target = claimedTarget
     claim = 0
-    claimedExtension = null
+    claimedTarget = null
     activeShow = null
     lastRect = null
-    if (!mine || !extension) return
-    viewClaims.release(extension, mine, () => {
-      void extensionIpc.hideViews(extension).catch(() => {})
+    if (!mine || !target) return
+    viewClaims.release(target.key, mine, () => {
+      void extensionIpc.hideViews(target.extension, target.view).catch(() => {})
     })
   }
 
   /** A show that lands after this port let go of the view (left the mode,
    *  switched tabs) would leave it on screen over Kode; hide it again unless
-   *  another port has claimed it since. */
-  function settleLate(extension: string, mine: number) {
-    viewClaims.settleLate(extension, mine, () => {
-      void extensionIpc.hideViews(extension).catch(() => {})
+   *  another port has claimed this view identity since. */
+  function settleLate(extension: string, view: string, mine: number) {
+    const targetKey = viewClaimKey(extension, view)
+    viewClaims.settleLate(targetKey, mine, () => {
+      void extensionIpc.hideViews(extension, view).catch(() => {})
     })
   }
 
@@ -142,7 +144,8 @@
         // A failure waits for Retry instead of looping.
         if (phase === 'error') return
         const signature: ShowSignature = { extension, view, fragment: nextFragment, attempt: currentAttempt }
-        if (claimedExtension === extension && viewClaims.isLatest(extension, claim) && sameShowSignature(activeShow, signature)) {
+        const targetKey = viewClaimKey(extension, view)
+        if (claimedTarget?.key === targetKey && viewClaims.isLatest(targetKey, claim) && sameShowSignature(activeShow, signature)) {
           if (phase === 'ready') sync()
           return
         }
@@ -157,15 +160,14 @@
   function sync() {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
-      if (host && claim && claimedExtension && viewClaims.isLatest(claimedExtension, claim) && phase === 'ready') {
+      if (host && claim && claimedTarget && viewClaims.isLatest(claimedTarget.key, claim) && phase === 'ready') {
         const box = rect()
         if (sameRect(lastRect, box)) return
         lastRect = box
         const mine = claim
-        const extension = claimedExtension
-        const view = activeShow?.view ?? target.view.id
+        const { extension, view, key: targetKey } = claimedTarget
         void extensionIpc.showView(extension, view, box, null)
-          .then(() => { if (mine !== claim || claimedExtension !== extension) settleLate(extension, mine) })
+          .then(() => { if (mine !== claim || claimedTarget?.key !== targetKey) settleLate(extension, view, mine) })
           .catch((e) => {
             lastRect = null
             diag('warn', 'dsh', 'placing the view page failed', { extension, error: describeError(e) })

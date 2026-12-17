@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   batchCurrentStep,
@@ -225,14 +224,4 @@ test('createRuntimeProbe prefers lightweight shared_runtime_runtimes and falls b
   assert.equal(probeCalls, 2)
   assert.equal(fallbackCalls, 1)
 })
-
-test('runtime_switch uses lightweight runtimeProbe for online checks and keeps runtimeSnapshot for session reads', async () => {
-  const source = await readFile(new URL('../src/lib/runtime_switch.ts', import.meta.url), 'utf8')
-  assert.match(source, /invoke<RuntimeProbeSnapshot>\('shared_runtime_runtimes'\)/)
-  assert.match(source, /async function startHost[\s\S]*?runtimeProbe\(\)/)
-  assert.match(source, /export function alignWhenOnline[\s\S]*?runtimeProbe\(\)/)
-  assert.match(source, /new SnapshotPoller\(SNAPSHOT_POLL_MS, runtimeSnapshot\)/)
-})
-
-
 

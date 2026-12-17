@@ -593,10 +593,16 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
 }
 
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
-    change_with_saved_id(hub, change, None).map(|(roster, _)| roster)
+    change_with_saved_id(hub, change, None).map(|result| result.roster)
 }
 
-pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Result<(Roster, Option<String>)> {
+pub(super) struct ChangeResult {
+    pub roster: Roster,
+    pub saved_id: Option<String>,
+    pub warnings: Vec<Value>,
+}
+
+pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Result<ChangeResult> {
     let mut change = Change::deserialize(&body)?;
     // A worker's local documents may be stale. Fetch the controller's snapshot
     // before taking the synchronous roster lock; never await with it held.
@@ -612,9 +618,10 @@ pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Re
     change_with_saved_id(hub, change, Some(&body["bot"]))
 }
 
-fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) -> Result<(Roster, Option<String>)> {
+fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) -> Result<ChangeResult> {
     if let Change::MarkNotificationsRead { id } = change {
-        return super::ext::attention::mark_read(hub, &id).map(|roster| (roster, None));
+        let roster = super::ext::attention::mark_read(hub, &id)?;
+        return Ok(ChangeResult { roster, saved_id: None, warnings: vec![] });
     }
     let deleted = match &change { Change::Delete { id } => Some(id.clone()), _ => None };
     // Same lock order as resolve-skill-conflict. Commit both documents at once.
@@ -652,16 +659,24 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) 
         if super::extensions::scope::prune(&mut doc["value"], &id) {
             edits.push(("agent-hub", doc["revision"].as_u64().unwrap(), doc["value"].take()));
         }
-        runtime = Some(super::extensions::scope::runtime(&hub.extensions.home, &id)?);
+        let path = super::extensions::scope::runtime(&hub.extensions.home, &id)?;
+        runtime = Some((id, path));
     }
     hub.store.save_documents(edits)?;
-    if let Some(path) = runtime {
-        match std::fs::remove_dir_all(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+    // The roster and grants are committed. Retrying Delete cannot repair a leftover directory.
+    let mut warnings = vec![];
+    if let Some((id, path)) = runtime {
+        if let Err(error) = std::fs::remove_dir_all(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(bot_id = %id, path = %path.display(), %error, "deleted bot runtime cleanup failed");
+                warnings.push(json!({
+                    "code":"bot_runtime_cleanup_failed", "botId":id,
+                    "message":"伙伴已删除，但运行目录清理失败"
+                }));
+            }
         }
     }
-    Ok((roster, saved_id))
+    Ok(ChangeResult { roster, saved_id, warnings })
 }
 
 fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {

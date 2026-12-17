@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'no
 import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { admitHostRequest } from './host-admission.js'
-import { installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, skillhub, skillRecord, validSlug } from './bot-skills.js'
+import { GLOBAL_SKILL_DIRS, GLOBAL_SKILL_STORE, GlobalSkillStore, installLocal, installSkillHub, linkSkill, localSkills, removeSkill, repairSkillLinks, skillhub, skillRecord, validSlug } from './bot-skills.js'
 import { botPluginView } from './bot-runtime-overlay.js'
 import { HUB_PATH } from './extension-hub.js'
 import { BotConnectors, CONNECTOR_CATALOG, MCP_APP_CATALOG, connectorsPrompt } from './bot-connectors.js'
@@ -201,7 +201,7 @@ function promptHash(prompt) {
   return createHash('sha256').update(prompt).digest('hex')
 }
 
-export function botsView(roster, { runtime, hub, sessions, archived, workspaces, worktreeRoot, worktreeParents, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
+export function botsView(roster, { runtime, hub, sessions, archived, workspaces, worktreeRoot, worktreeParents, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS, globalSkills = [] }) {
   const rowAliases = row => sessionAliases(runtime, row)
   const rowsById = new Map(sessions.map(row => [row.sessionId, row]))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
@@ -324,6 +324,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
     connector_env: connectorEnv,
     tone_presets: tonePresets,
     quiet_hours: roster.quiet_hours ?? null,
+    global_skills: globalSkills,
   }
 }
 
@@ -512,7 +513,7 @@ export async function builderPrompt({ agents, avatars, workspaces, template, rou
   return `${skill.replace(/^---[\s\S]*?---\s*/, '')}\n\n## 上下文\n\n\`\`\`json\n${JSON.stringify(context, null, 2)}\n\`\`\`\n\n${opening}`
 }
 
-export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, tapd = null, execFile, storageDir } = {}) {
+export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, tapd = null, execFile, storageDir, globalHome = homedir() } = {}) {
   const send = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
   const connectorsStore = new BotConnectors(backend, {
     wecom,
@@ -531,8 +532,11 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   const voiceStore = new BotVoiceStore(backend, {
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-voice.json') } : {}),
   })
-  if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore })
-  const STATIC_STAGES = ['environment', 'voices', 'templates', 'routines', 'workspaceFilters']
+  const globalSkillsStore = new GlobalSkillStore(backend, {
+    ...(storageDir ? { storageFile: join(storageDir, 'dsh-global-skills.json') } : {}),
+  })
+  if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore, globalSkillsStore })
+  const STATIC_STAGES = ['environment', 'voices', 'globalSkills', 'templates', 'routines', 'workspaceFilters']
   const DYNAMIC_STAGES = ['directory', 'sessionTree', 'connectors', 'pluginHub']
   const DYNAMIC_TTL_MS = 1500
   const createDetailsState = revision => ({
@@ -546,6 +550,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     rawConnectors: [],
     connectorEnv: null,
     voices: {},
+    globalSkills: [],
     templates: [],
     routines: [],
     filters: {},
@@ -694,6 +699,9 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     runStage('voices', 'voices', () => voiceStore.readAll().catch(() => ({})), voices => {
       state.voices = voices ?? {}
     })
+    runStage('globalSkills', 'global-skills', () => globalSkillsStore.readAll().catch(() => []), skills => {
+      state.globalSkills = Array.isArray(skills) ? skills : []
+    })
     runStage('templates', 'templates', () => botTemplates().catch(() => []), templates => {
       state.templates = Array.isArray(templates) ? templates : []
     })
@@ -743,6 +751,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       connectorCatalog: CONNECTOR_CATALOG,
       connectorEnv: snapshot.connectorEnv ?? null,
       voices: snapshot.voices ?? {},
+      globalSkills: snapshot.globalSkills ?? [],
     })
     if (!detailsReady(snapshot)) result.partial = true
     if (trace) startupTrace('partners view-ready', { bots: result.bots.length, total_ms: performance.now() - started })
@@ -765,18 +774,65 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   let skillChain = Promise.resolve()
   const serial = task => { const run = skillChain.then(task); skillChain = run.catch(() => {}); return run }
   const installSkill = input => serial(async () => {
-    const { bot, home } = await botById(input.id)
     if (!validSlug(input.slug)) throw new Error('无效的技能标识')
     if (!['skillhub', 'local'].includes(input.source)) throw new Error('未知的技能来源')
+    const globalStorePath = join(globalHome, GLOBAL_SKILL_STORE, input.slug)
+    if (input.scope === 'global') {
+      const hasStored = await stat(join(globalStorePath, 'SKILL.md')).then(info => info.isFile(), () => false)
+      let skipped = []
+      if (hasStored) {
+        skipped = await linkSkill(globalHome, input.slug, { dirs: GLOBAL_SKILL_DIRS, store: GLOBAL_SKILL_STORE })
+      } else if (input.source === 'skillhub') {
+        skipped = await installSkillHub(globalHome, input.slug, { fetcher, dirs: GLOBAL_SKILL_DIRS, store: GLOBAL_SKILL_STORE })
+      } else {
+        let fromStorePath = null
+        if (!input.path) {
+          const roster = await backend.call(BOTS)
+          for (const bot of roster.bots ?? []) {
+            const candidate = roster.homes?.[bot.id] && join(roster.homes[bot.id], '.kode/skills', input.slug)
+            if (candidate && await stat(join(candidate, 'SKILL.md')).then(info => info.isFile(), () => false)) {
+              fromStorePath = candidate
+              break
+            }
+          }
+        }
+        skipped = await installLocal(globalHome, input.slug, input.path, { userHome: globalHome, dirs: GLOBAL_SKILL_DIRS, store: GLOBAL_SKILL_STORE, fromStorePath })
+      }
+      await globalSkillsStore.upsert({
+        slug: input.slug,
+        source: input.source,
+        name: input.name,
+        description: input.description,
+        ...(typeof input.path === 'string' && input.path ? { path: input.path } : {}),
+        inheritToChildren: Boolean(input.inheritToChildren === true),
+      })
+      await ctx.get('kodeAgents')?.refreshBotOverlays?.()
+      return skipped
+    }
+    const { bot, home } = await botById(input.id)
     if (!bot.skills?.some(row => row.slug === input.slug) && (bot.skills?.length ?? 0) >= 32) throw new Error('一个伙伴最多安装 32 个技能')
-    const skipped = input.source === 'skillhub' ? await installSkillHub(home, input.slug, { fetcher }) : await installLocal(home, input.slug, input.path)
-    const record = skillRecord(input.source, { slug: input.slug, name: input.name, description: input.description })
+    let skipped
+    if (input.source === 'skillhub') {
+      skipped = await installSkillHub(home, input.slug, { fetcher })
+    } else {
+      const fromStorePath = !input.path && await stat(join(globalStorePath, 'SKILL.md')).then(info => info.isFile(), () => false)
+        ? globalStorePath
+        : null
+      skipped = await installLocal(home, input.slug, input.path, { userHome: globalHome, fromStorePath })
+    }
+    const record = skillRecord(input.source, { slug: input.slug, name: input.name, description: input.description, inheritToChildren: input.inheritToChildren === true })
     const skills = [...(bot.skills ?? []).filter(row => row.slug !== input.slug), record]
     await backend.call(BOTS, { action: 'upsert', bot: { ...storedBot(bot), skills } })
     await ctx.get('kodeAgents')?.refreshBotOverlays?.(bot.id)
     return skipped
   })
   const dropSkill = input => serial(async () => {
+    if (input.scope === 'global') {
+      await removeSkill(globalHome, input.slug, { dirs: GLOBAL_SKILL_DIRS, store: GLOBAL_SKILL_STORE })
+      await globalSkillsStore.remove(input.slug)
+      await ctx.get('kodeAgents')?.refreshBotOverlays?.()
+      return
+    }
     const { bot, home } = await botById(input.id)
     await removeSkill(home, input.slug)
     await backend.call(BOTS, { action: 'upsert', bot: { ...storedBot(bot), skills: (bot.skills ?? []).filter(row => row.slug !== input.slug) } })

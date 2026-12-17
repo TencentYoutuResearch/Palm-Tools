@@ -1057,16 +1057,7 @@ fn install_codex_plugins(
         .unwrap_or_default();
     for selector in installed {
         if !selectors.contains(&selector) {
-            run(
-                root,
-                cli,
-                &[
-                    "plugin".into(),
-                    "remove".into(),
-                    selector.as_str().unwrap().into(),
-                ],
-                60,
-            )?;
+            remove_codex_entry(root, cli, selector.as_str().context("invalid managed plugin")?, false)?;
             source["codexInstalled"]
                 .as_array_mut()
                 .unwrap()
@@ -1133,11 +1124,45 @@ pub fn native_remove(root: &Path, source: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn codex_already_absent(error: &anyhow::Error) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("is not configured")
-        || text.contains("not installed")
-        || text.contains("not found")
+// codex and tcodex can share a symlinked config.toml. Only an exact diagnostic
+// for this entry (or its parent marketplace) proves the second removal is a no-op.
+// A NotFound from run() itself can mean the executable or log is missing.
+fn codex_already_absent(error: &anyhow::Error, cli: &str, entry: &str, marketplace: bool) -> bool {
+    let text = error.to_string();
+    let Some(message) = text.strip_prefix(&format!("{cli} failed: Error: ")) else {
+        return false;
+    };
+    let market = if marketplace {
+        entry
+    } else {
+        if matches!(
+            message.strip_prefix(&format!("plugin `{entry}` ")),
+            Some("is not installed" | "not found" | "was not found")
+        ) {
+            return true;
+        }
+        let Some((_, market)) = entry.rsplit_once('@') else {
+            return false;
+        };
+        market
+    };
+    matches!(
+        message.strip_prefix(&format!("marketplace `{market}` ")),
+        Some("is not configured or installed" | "is not configured" | "not found" | "was not found")
+    )
+}
+
+fn remove_codex_entry(root: &Path, cli: &str, entry: &str, marketplace: bool) -> Result<()> {
+    let mut args = vec!["plugin".into()];
+    if marketplace {
+        args.push("marketplace".into());
+    }
+    args.extend(["remove".into(), entry.into()]);
+    match run(root, cli, &args, 60) {
+        Ok(_) => Ok(()),
+        Err(error) if codex_already_absent(&error, cli, entry, marketplace) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn remove_codex_plugins(root: &Path, cli: &str, source: &mut Value) -> Result<()> {
@@ -1146,41 +1171,19 @@ pub(super) fn remove_codex_plugins(root: &Path, cli: &str, source: &mut Value) -
         .cloned()
         .unwrap_or_default();
     for selector in installed {
-        if let Err(error) = run(
+        remove_codex_entry(
             root,
             cli,
-            &[
-                "plugin".into(),
-                "remove".into(),
-                selector.as_str().context("invalid managed plugin")?.into(),
-            ],
-            60,
-        ) {
-            if !codex_already_absent(&error) {
-                return Err(error);
-            }
-        }
+            selector.as_str().context("invalid managed plugin")?,
+            false,
+        )?;
         source["codexInstalled"]
             .as_array_mut()
             .unwrap()
             .retain(|row| row != &selector);
     }
-    if let Some(name) = source["codexMarketplace"].as_str().map(str::to_owned) {
-        if let Err(error) = run(
-            root,
-            cli,
-            &[
-                "plugin".into(),
-                "marketplace".into(),
-                "remove".into(),
-                name,
-            ],
-            60,
-        ) {
-            if !codex_already_absent(&error) {
-                return Err(error);
-            }
-        }
+    if let Some(name) = source["codexMarketplace"].as_str() {
+        remove_codex_entry(root, cli, name, true)?;
         source.as_object_mut().unwrap().remove("codexMarketplace");
     }
     Ok(())

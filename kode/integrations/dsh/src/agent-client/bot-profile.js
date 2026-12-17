@@ -1,17 +1,26 @@
   // Bots ("伙伴"): named agents shared with Kode. A bot's contact opens its
   // main conversation; the first message starts it with the bot's persona.
   const BOT_CEILINGS = [{ value: 'plan', label: '只做计划' }, { value: 'default', label: '改动前询问' }, { value: 'acceptEdits', label: '可以改文件' }, { value: 'bypassPermissions', label: '完全访问' }]
-  async function botsCall(body) {
-    const response = await fetchHost('/api/kode/bots', body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { credentials: 'same-origin', cache: 'no-store' })
+  async function botsCall(body, host) {
+    const targetHost = host || undefined
+    const response = await fetchHost('/api/kode/bots', body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { credentials: 'same-origin', cache: 'no-store' }, targetHost)
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '伙伴暂不可用')
-    if (body && body.action !== 'resolve_workspace_path' && kodeEmbedded()) window.kodeHost?.request('bots-changed')
+    if ((!targetHost || targetHost === 'local') && body && body.action !== 'resolve_workspace_path' && kodeEmbedded()) window.kodeHost?.request('bots-changed')
     return value
   }
-  // One roster for the sidebar section and the Bots page.
+  // One roster for the sidebar section and the Bots page, plus per-host cache for remote hosts.
   let botsSnapshot = { data: null, error: '' }, botsPending
   const botsListeners = new Set()
   const botsStore = { subscribe: fn => { botsListeners.add(fn); return () => botsListeners.delete(fn) }, getSnapshot: () => botsSnapshot }
+  const EMPTY_REMOTE_BOTS = Object.freeze({ data: null, error: '' })
+  const remoteBotsCache = new Map()
+  const remoteBotsListeners = new Set()
+  const remoteBotsPending = new Map()
+  function getBotsSnapshot(host) {
+    if (!host || host === 'local') return botsSnapshot
+    return remoteBotsCache.get(host) ?? EMPTY_REMOTE_BOTS
+  }
   // A cold host answers with the roster first and fills the session directory,
   // watches and connectors in the background. Poll for the complete view with
   // exponential backoff and a tight attempt budget instead of hammering cold IO.
@@ -33,13 +42,27 @@
       void refreshBots()
     }, delay)
   }
-  function publishBots(next) {
+  function publishBots(next, host) {
+    if (host && host !== 'local') {
+      remoteBotsCache.set(host, next)
+      for (const listener of remoteBotsListeners) listener()
+      return
+    }
     botsSnapshot = next
     if (!next.data?.partial || next.error) stopBotsPartialPoll()
     for (const listener of botsListeners) listener()
     if (next.data?.partial && !next.error) followBotsPartial()
   }
-  async function refreshBots({ minIntervalMs = 0 } = {}) {
+  async function refreshBots({ minIntervalMs = 0, host } = {}) {
+    if (host && host !== 'local') {
+      if (remoteBotsPending.has(host)) return remoteBotsPending.get(host)
+      const req = botsCall(undefined, host).then(
+        data => { publishBots({ data, error: '' }, host) },
+        error => publishBots({ ...getBotsSnapshot(host), error: error.message }, host),
+      ).finally(() => { remoteBotsPending.delete(host) })
+      remoteBotsPending.set(host, req)
+      return req
+    }
     if (botsPending) return botsPending
     if (minIntervalMs > 0 && botsSnapshot.data && !botsSnapshot.data.partial && !botsSnapshot.error && botsLastFetchedAt > 0 && (Date.now() - botsLastFetchedAt) < minIntervalMs) {
       return botsSnapshot
@@ -205,10 +228,21 @@
   })
   // Rows that only decorate a session read the roster without fetching it;
   // the sidebar's 伙伴 group keeps it fresh.
-  function useBotsData() { return useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot).data }
-  function useBots() {
-    const snapshot = useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot)
-    useEffect(() => { followBotsFreshness(); followBotNotifications(); void refreshBots() }, [])
+  function useBotsData(host) { return useSyncExternalStore(host && host !== 'local' ? fn => { remoteBotsListeners.add(fn); return () => remoteBotsListeners.delete(fn) } : botsStore.subscribe, () => getBotsSnapshot(host)).data }
+  function useBots(host) {
+    const targetHost = host && host !== 'local' ? host : 'local'
+    const snapshot = useSyncExternalStore(
+      fn => {
+        const listeners = targetHost === 'local' ? botsListeners : remoteBotsListeners
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      () => getBotsSnapshot(targetHost),
+    )
+    useEffect(() => {
+      if (targetHost === 'local') { followBotsFreshness(); followBotNotifications(); void refreshBots() }
+      else void refreshBots({ host: targetHost })
+    }, [targetHost])
     return snapshot
   }
   // Lucide Heart, Users and Plug, rendered at the sidebar's native icon size.
@@ -1238,8 +1272,8 @@
           onChange: event => onChange({ tone: active.id, tone_note: event.target.value }),
         })))
   }
-  async function botsQuery(query) {
-    const response = await fetchHost(`/api/kode/bots?${query}`, { credentials: 'same-origin', cache: 'no-store' })
+  async function botsQuery(query, host) {
+    const response = await fetchHost(`/api/kode/bots?${query}`, { credentials: 'same-origin', cache: 'no-store' }, host || undefined)
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '技能暂不可用')
     return value
@@ -1882,7 +1916,11 @@
     const [needsReload, setNeedsReload] = useState(false)
     const [reloading, setReloading] = useState(false)
     const [reloadError, setReloadError] = useState('')
-    const [detailEntry, setDetailEntry] = useState(null)
+    const [detailTarget, setDetailTarget] = useState(null) // { sourceId, packagePath }
+    const detailSource = detailTarget ? (hubData?.sources ?? []).find(s => s.id === detailTarget.sourceId) : null
+    const detailPkg = detailSource && Array.isArray(detailSource.packages)
+      ? (detailSource.packages.find(p => p.path === detailTarget?.packagePath || (p.key && p.key === detailTarget?.packagePath)) ?? detailSource.packages[0] ?? null)
+      : null
 
     const botScopedPlugins = typeof supportsBotScopedPlugins === 'function' ? supportsBotScopedPlugins(hubData) : false
     const eff = typeof botEffectivePlugins === 'function'
@@ -1997,6 +2035,39 @@
         setNotice(`已清理重复技能副本「${conflict.skillSlug}」，统一使用插件版本。`)
       } catch (err) {
         setError(err?.message || '清理重复技能失败')
+      } finally {
+        setBusyKey('')
+      }
+    }
+
+    const toggleDetailPackage = async (source, pkg, enabled) => {
+      if (busyKey || typeof hubCall !== 'function') return
+      const packageKey = typeof sourcePackageKey === 'function' ? sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle)) : (pkg?.key ?? pkg?.path)
+      if (!packageKey) { setError('此主机的 Kode 服务版本较旧，更新 Kode 服务后才能逐项启停插件。'); return }
+      const info = typeof normalizePluginScope === 'function' ? normalizePluginScope(pkg, source) : { scope: 'global', botIds: [], lastBotIds: [], inheritToChildren: false }
+      const capId = `${source.id}:${packageKey}`
+      if (enabled && pkg.enabled !== false && info.scope === 'disabled' && botScopedPlugins) {
+        const remembered = typeof getRememberedScopeBots === 'function'
+          ? getRememberedScopeBots(capId, info.lastBotIds).filter(id => bots.some(b => b.id === id))
+          : []
+        await applyPluginPatch({ source, pkg, capId }, {
+          scope: 'bots',
+          botIds: remembered.length ? remembered : [bot.id],
+          inheritToChildren: info.inheritToChildren,
+          notice: `已重新启用「${pkg.displayName || pkg.name || packageKey}」（保持伙伴级作用域）。`,
+        }, capId)
+        return
+      }
+      setBusyKey(capId); setError(''); setNotice('')
+      try {
+        const next = await hubCall({ action: 'set-package-enabled', id: source.id, packageKey, enabled, release: source.release }, 'local')
+        if (next && typeof publishHubData === 'function') publishHubData('local', next)
+        if (bot.main_session_id) setNeedsReload(true)
+        setNotice(enabled
+          ? `已启用「${pkg.displayName || pkg.name || packageKey}」（保持原生效作用域）。`
+          : `已停用「${pkg.displayName || pkg.name || packageKey}」（已保留原生效作用域）。`)
+      } catch (err) {
+        setError(err?.message || '更新插件启停状态失败，请重试。')
       } finally {
         setBusyKey('')
       }
@@ -2124,7 +2195,7 @@
                           onResolve: conflict => handleResolveConflict(entry, conflict),
                         })),
                       h('div', { className: 'kode-bot-plugin-actions' },
-                        typeof SourcePreview === 'function' && h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => setDetailEntry(entry) }, '详情'),
+                        typeof SourcePreview === 'function' && h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => setDetailTarget({ sourceId: entry.source.id, packagePath: entry.pkg?.path ?? entry.packageKey }) }, '详情'),
                         renderSwitch(
                           true,
                           `从 ${bot.name} 移出 ${entry.name}`,
@@ -2159,16 +2230,16 @@
           h(BotSkillsPanel, { bot, providedByPlugin: eff.providedSkillSlugs }))),
 
       typeof Modal === 'function' && typeof SourcePreview === 'function' && h(Modal, {
-        open: Boolean(detailEntry),
-        title: detailEntry?.name ?? '插件详情',
+        open: Boolean(detailSource),
+        title: detailPkg?.displayName || detailPkg?.name || detailSource?.id || '插件详情',
         className: 'kode-source-dialog',
         closeLabel: '关闭',
-        onClose: () => setDetailEntry(null),
+        onClose: () => setDetailTarget(null),
       },
-        detailEntry && h(SourcePreview, {
-          source: detailEntry.source,
-          packagePath: detailEntry.pkg?.path ?? detailEntry.packageKey,
-          onPackageChange: () => {},
+        detailSource && h(SourcePreview, {
+          source: detailSource,
+          packagePath: detailTarget?.packagePath ?? null,
+          onPackageChange: path => setDetailTarget(prev => prev ? { ...prev, packagePath: path } : null),
           host: 'local',
           busy: Boolean(busyKey),
           packageToggle: Boolean(hubData?.capabilities?.packageToggle),
@@ -2176,7 +2247,12 @@
           bots,
           botAgents: agents,
           onUpdateService: updateService,
-          onChangePackageScope: (source, pkg, patch) => void applyPluginPatch(detailEntry, patch, detailEntry.capId),
+          onTogglePackage: (source, pkg, enabled) => void toggleDetailPackage(source, pkg, enabled),
+          onChangePackageScope: (source, pkg, patch) => {
+            const key = typeof sourcePackageKey === 'function' ? sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle)) : (pkg?.key ?? pkg?.path)
+            const capId = `${source.id}:${key ?? pkg?.path ?? pkg?.name ?? source.id}`
+            void applyPluginPatch({ source, pkg, capId }, patch, capId)
+          },
         })))
   }
   // Single unified partner settings page (Proposal A): lives inside the conversation's 设置 tab.

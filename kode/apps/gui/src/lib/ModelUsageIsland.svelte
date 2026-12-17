@@ -108,7 +108,19 @@
   })
 
   async function setOpen(next: boolean) {
-    if (next && panelClosing) return
+    if (next && panelClosing) {
+      if (panelCloseTimer != null) {
+        window.clearTimeout(panelCloseTimer)
+        panelCloseTimer = null
+      }
+      panelClosing = false
+      panelSettled = false
+      panelMounted = true
+      open = true
+      if (panelSettleTimer != null) window.clearTimeout(panelSettleTimer)
+      panelSettleTimer = window.setTimeout(settlePanelWindow, panelOpenDurationMs + 40)
+      return
+    }
     if (next ? open || opening : !open && !opening) return
     const sequence = ++resizeSequence
     if (next) {
@@ -199,8 +211,19 @@
     if (open || opening) void setOpen(false)
   }
 
+  function isInsideIsland(target: EventTarget | null) {
+    if (!(target instanceof Node)) return false
+    const rail = islandRoot?.querySelector('.kode-token-rail')
+    return rail ? rail.contains(target) : Boolean(islandRoot?.contains(target))
+  }
+
+  function onWindowPointerDown(event: PointerEvent) {
+    if (isInsideIsland(event.target)) return
+    dismiss()
+  }
+
   function onWindowClick(event: MouseEvent) {
-    if (islandRoot?.contains(event.target as Node)) return
+    if (isInsideIsland(event.target)) return
     dismiss()
   }
 
@@ -281,7 +304,7 @@
   })
 </script>
 
-<svelte:window onclick={onWindowClick} onkeydown={onWindowKeydown} />
+<svelte:window onpointerdown={onWindowPointerDown} onclick={onWindowClick} onkeydown={onWindowKeydown} />
 
 <div class="model-island" bind:this={islandRoot}>
   <div bind:this={islandContent}></div>

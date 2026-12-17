@@ -339,18 +339,6 @@ export async function alignSharedTabs(expected: OpenIdentity[], candidates?: Rea
     && !openIdentityKeys({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }).some((key) => open.has(key)))
   await Promise.all(extra.map((tab) => closeTab(tab.id).catch((error) => console.warn('closing a session the open list no longer has failed:', error))))
 }
-
-/** Align once the view's runtime comes online, for a start in the terminal
- *  mode that still brought it up (it hosts conversations of its own). */
-export function alignWhenOnline(expected: OpenIdentity[], onSettled?: () => void) {
-  const runtime = dshTarget()?.view.runtime
-  if (!runtime) { onSettled?.(); return }
-  void waitFor('view runtime offline', 120_000, async () => Boolean((await runtimeProbe()).runtimes?.[runtime]))
-    .then(() => syncSharedSessions())
-    .then(() => alignSharedTabs(expected))
-    .catch((error) => diagError('switch', 'aligning conversations once the view runtime came online failed', error))
-    .finally(() => onSettled?.())
-}
 /**
  * Batch PTY → extension runtime.
  * Stops all eligible terminals concurrently so the GUI bridge coalesces their

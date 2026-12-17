@@ -38,6 +38,7 @@ export class Views {
     this.intents = new Map()
     this.hideTimers = new Map()
     this.seq = 0
+    this.destroyed = false
     this.hideDebounceMs = Number.isFinite(options.hideDebounceMs) ? Math.max(0, options.hideDebounceMs) : DEFAULT_HIDE_DEBOUNCE_MS
     this.now = typeof options.now === 'function' ? options.now : () => Date.now()
     this.log = options.log ?? createViewDiagnostics(join(app.getPath('userData'), 'view-diagnostics.jsonl'), () => ({
@@ -66,11 +67,15 @@ export class Views {
     return generation
   }
   isCurrentShow(id, generation) {
-    return this.generations.get(id) === generation && this.intents.get(id) === 'show'
+    return !this.destroyed && this.generations.get(id) === generation && this.intents.get(id) === 'show'
+  }
+  isCreateAborted(id) {
+    return this.destroyed || this.intents.get(id) === 'hide'
   }
   async createView({ id, extension, view, bounds, fragment, parent }) {
+    if (this.isCreateAborted(id)) return null
     const resolved = await this.engine.invoke('extension_resolve_view', { extension, view })
-    if (this.intents.get(id) === 'hide') return null
+    if (this.isCreateAborted(id)) return null
     const url = extensionUrl(resolved.url)
     if (fragment != null) url.hash = fragment
     const contribution = resolved.contribution
@@ -81,20 +86,25 @@ export class Views {
       this.extensionProxy = undefined
       throw error
     }))
+    if (this.isCreateAborted(id)) return null
     let bootId
     if (config.localDsh) {
       const configDir = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
         : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
       const connection = process.env.KODE_WORKBENCH_CONNECTION ?? (configDir && join(configDir, 'kode', 'workbench-connection.json'))
       const owner = connection && await readFile(connection + '.dsh-view.json', 'utf8').then(JSON.parse).catch(() => null)
+      if (this.isCreateAborted(id)) return null
       try {
         if (new URL(owner?.url).origin === url.origin && /^[a-f0-9-]{36}$/i.test(owner?.bootId)) bootId = owner.bootId
       } catch {}
       const prepare = (this.extensionAssets ?? Promise.resolve()).catch(() => {}).then(async () => {
+        if (this.destroyed) return
         const installed = (await this.engine.invoke('extension_list')).find(row => row.id === extension)
+        if (this.destroyed) return
         if (!installed) throw new Error('DSH extension metadata unavailable')
         const build = await readFile(join(installed.dir, 'vendor/kode-dsh.json'), 'utf8')
           .then(JSON.parse).catch(() => null)
+        if (this.destroyed) return
         this.bundleCommit = /^[a-f0-9]{7,64}$/i.test(build?.commit ?? '') ? build.commit : undefined
         if (await prepareExtensionAssets(extensionSession, join(app.getPath('userData'), 'dsh-extension-assets.sha256'),
           { version: app.getVersion(), extension: installed })) {
@@ -104,9 +114,9 @@ export class Views {
       this.extensionAssets = prepare
       await prepare
     }
-    if (this.intents.get(id) === 'hide') return null
+    if (this.isCreateAborted(id)) return null
     const embed = (await readFile(this.paths.embed, 'utf8')).replace('__KODE_EMBED_CONFIG__', JSON.stringify(config))
-    if (this.intents.get(id) === 'hide') return null
+    if (this.isCreateAborted(id)) return null
     const native = new WebContentsView({
       webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
     })
@@ -169,6 +179,7 @@ export class Views {
     })
     contents.on('did-create-window', (child, details) => this.desktop.childCreated(current, child, details))
     contents.on('dom-ready', () => {
+      if (this.destroyed || contents.isDestroyed()) return
       const now = this.now()
       current.metrics.domReadyAt ??= now
       this.log('dom-ready', current, { phase: 'electron-load', ...viewTiming(current, now) })
@@ -202,6 +213,7 @@ export class Views {
     const loading = contents.loadURL(url.href).catch(error => {
       this.log('load-rejected', current, { phase: 'electron-load', ...viewTiming(current, this.now()), ...rendererError(error.stack) })
       if (this.items.get(id) === current) this.close(current)
+      else if (this.destroyed && !contents.isDestroyed()) contents.close()
       throw error
     }).finally(() => { current.loading = undefined })
     loading.catch(() => {})
@@ -222,6 +234,7 @@ export class Views {
     })
   }
   async show({ extension, view, rect, fragment, hostExtension, hostView, restack }) {
+    if (this.destroyed) return
     const id = key(extension, view)
     const parent = hostExtension ? this.get(hostExtension, hostView) : null
     if (hostExtension && !parent?.visible) throw new Error('Host view is not open')
@@ -241,6 +254,10 @@ export class Views {
         this.creating.set(id, creating)
       }
       current = await creating
+      if (this.destroyed) {
+        if (current) this.close(current)
+        return
+      }
       if (!current || !this.isCurrentShow(id, generation)) return
       await current.loading
       if (!this.isCurrentShow(id, generation)) return
@@ -286,7 +303,7 @@ export class Views {
     }
   }
   commitHide(id, generation, { focusWindow = false } = {}) {
-    if (this.generations.get(id) !== generation || this.intents.get(id) !== 'hide') return
+    if (this.destroyed || this.generations.get(id) !== generation || this.intents.get(id) !== 'hide') return
     const record = this.items.get(id)
     if (record && record.visible) {
       this.log('hide', record, { phase: 'electron-load', ...viewTiming(record, this.now()) })
@@ -301,6 +318,7 @@ export class Views {
     }
   }
   hide(extension, view, options = {}) {
+    if (this.destroyed) return
     const known = new Set([...this.items.keys(), ...this.creating.keys(), ...this.generations.keys()])
     const matching = [...known].filter(id => {
       const [e, v] = JSON.parse(id)
@@ -384,6 +402,7 @@ export class Views {
     return true
   }
   destroy() {
+    this.destroyed = true
     for (const id of [...this.hideTimers.keys()]) this.cancelPendingHide(id)
     this.generations.clear()
     this.intents.clear()

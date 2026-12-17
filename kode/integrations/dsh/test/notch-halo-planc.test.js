@@ -344,3 +344,287 @@ document.getElementById('out').textContent = JSON.stringify({
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('usage island hover opens, leave collapses with debounce, internal click pins, and a single outside click/blur/IPC dismisses cleanly', async () => {
+  const quotaPayload = {
+    fetched_at_ms: Date.now(),
+    backends: [
+      { backend: 'codex', windows: [{ group: 'Codex', label: '5h', window_minutes: 300, remaining_percent: 80 }] },
+    ],
+  }
+  const usagePayload = {
+    totals: { input_tokens: 100, output_tokens: 20, cached_tokens: 10, total_tokens: 130, requests: 2, cost_usd: 0.1 },
+    rows: [], timeline: [], devices: [],
+  }
+
+  const createEnv = ({ native = false } = {}) => {
+    const state = []
+    let idx = 0
+    const effects = []
+    const cleanups = new Map()
+    const docListeners = new Map()
+    const popupDocListeners = new Map()
+    const popupDocElListeners = new Map()
+    const popupWinListeners = new Map()
+    let desktopDismissHandler = null
+    let nextTimerId = 1
+    const timers = new Map()
+    const fakeSetTimeout = (fn, ms = 0) => {
+      const id = nextTimerId++
+      timers.set(id, { fn, ms })
+      return id
+    }
+    const fakeClearTimeout = id => { timers.delete(id) }
+    const flushTimers = (minMs = 0) => {
+      for (const [id, entry] of [...timers.entries()]) {
+        if (entry.ms >= minMs) {
+          timers.delete(id)
+          entry.fn()
+        }
+      }
+    }
+    let nowMs = 1_000_000
+    class FakeDate extends Date {
+      constructor(...args) { super(...(args.length ? args : [nowMs])) }
+      static now() { return nowMs }
+    }
+    const addMap = (map, type, fn) => {
+      if (!map.has(type)) map.set(type, new Set())
+      map.get(type).add(fn)
+    }
+    const removeMap = (map, type, fn) => { map.get(type)?.delete(fn) }
+    const popup = native ? {
+      closed: false,
+      close() { this.closed = true },
+      screen: { availHeight: 900 },
+      addEventListener: (type, fn) => addMap(popupWinListeners, type, fn),
+      removeEventListener: (type, fn) => removeMap(popupWinListeners, type, fn),
+      document: {
+        title: '',
+        hidden: false,
+        body: {},
+        documentElement: {
+          dataset: { kodeMenuCamera: 'false' },
+          getAttribute: k => (k === 'data-kode-menu-camera' ? 'false' : null),
+          addEventListener: (type, fn) => addMap(popupDocElListeners, type, fn),
+          removeEventListener: (type, fn) => removeMap(popupDocElListeners, type, fn),
+        },
+        addEventListener: (type, fn) => addMap(popupDocListeners, type, fn),
+        removeEventListener: (type, fn) => removeMap(popupDocListeners, type, fn),
+      },
+    } : null
+    const rootDoc = {
+      hidden: false,
+      querySelector: () => null,
+      addEventListener: (type, fn) => addMap(docListeners, type, fn),
+      removeEventListener: (type, fn) => removeMap(docListeners, type, fn),
+      documentElement: {
+        dataset: { kodeMenuCamera: 'false' },
+        getAttribute: k => (k === 'data-kode-menu-camera' ? 'false' : null),
+      },
+    }
+    const sandbox = {
+      Intl,
+      Date: FakeDate,
+      Math,
+      JSON,
+      AbortController,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      setInterval: () => 1,
+      clearInterval() {},
+      document: rootDoc,
+      window: native ? { open: () => popup } : {},
+      kodeDesktop: native ? {
+        island: true,
+        resizeIsland() {},
+        onIslandDismiss: cb => {
+          desktopDismissHandler = cb
+          return () => { if (desktopDismissHandler === cb) desktopDismissHandler = null }
+        },
+      } : undefined,
+      fetch: async url => {
+        if (url.startsWith('/api/kode/model-quota')) return createFetchResponse(200, quotaPayload)
+        if (url.startsWith('/api/kode/model-usage')) return createFetchResponse(200, usagePayload)
+        return createFetchResponse(404, {})
+      },
+    }
+    const react = {
+      Fragment: 'Fragment',
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(c => c !== false && c !== null && c !== undefined) }),
+      useId: () => 'island-hover-test',
+      useRef: initial => {
+        const slot = idx++
+        if (slot >= state.length) state.push({ current: initial })
+        return state[slot]
+      },
+      useState: initial => {
+        const slot = idx++
+        if (slot >= state.length) state.push(typeof initial === 'function' ? initial() : initial)
+        return [state[slot], next => { state[slot] = typeof next === 'function' ? next(state[slot]) : next }]
+      },
+      useEffect: (fn, deps) => {
+        const slot = idx++
+        const prev = state[slot]
+        const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
+        if (changed) {
+          state[slot] = { deps }
+          effects.push(() => {
+            cleanups.get(slot)?.()
+            const c = fn?.()
+            if (typeof c === 'function') cleanups.set(slot, c); else cleanups.delete(slot)
+          })
+        }
+      },
+      useLayoutEffect: () => {},
+      useSyncExternalStore: (_sub, snap) => {
+        const slot = idx++
+        if (slot >= state.length) state.push(snap())
+        state[slot] = snap()
+        return state[slot]
+      },
+    }
+    const fn = vm.runInNewContext(source + '\nrenderUsageIsland', sandbox)
+    const render = () => {
+      idx = 0
+      const tree = fn(react, { createPortal: node => node }, {}, {
+        appearance: { subscribe: () => () => {}, getSnapshot: () => ({ tokenIsland: true, tokenPeriod: 'today' }) },
+      })
+      while (effects.length) effects.shift()?.()
+      return tree
+    }
+    const find = (node, pred) => {
+      if (!node || typeof node !== 'object') return undefined
+      if (pred(node)) return node
+      for (const ch of (node.children ?? [])) {
+        const hit = find(ch, pred)
+        if (hit) return hit
+      }
+      return undefined
+    }
+    return {
+      render, find, flushTimers, timers,
+      advance: ms => { nowMs += ms },
+      docListeners, popupDocListeners, popupDocElListeners, popupWinListeners,
+      emitDesktopDismiss: payload => desktopDismissHandler?.(payload),
+    }
+  }
+
+  // 1. Same-document mode: hover open, debounced leave collapse, internal click pin, single outside pointerdown dismiss, close cooldown
+  const web = createEnv({ native: false })
+  let tree = web.render()
+  await new Promise(r => setImmediate(r))
+  tree = web.render()
+  const rail = () => web.find(tree, n => n.props?.className === 'kode-token-rail')
+  const notch = () => web.find(tree, n => n.props?.className === 'kode-token-notch')
+  const attachRoot = () => { rail().props.ref.current = { contains: target => Boolean(target?.inside) } }
+  attachRoot()
+
+  assert.equal(notch().props['aria-expanded'], false)
+  // Hover opens immediately (unpinned)
+  notch().props.onPointerEnter()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], true, 'hovering collapsed notch opens island immediately')
+
+  // Moving out briefly then re-entering before debounce cancels collapse
+  rail().props.onPointerLeave()
+  rail().props.onPointerEnter()
+  web.flushTimers()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], true, 're-entering before leave debounce keeps island open')
+
+  // Leaving completely while unpinned collapses after debounce
+  rail().props.onPointerLeave()
+  web.flushTimers()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], false, 'leaving unpinned island collapses it')
+
+  // Hover reopen after cooldown -> click inside panel pins it -> leaving no longer collapses
+  web.advance(200)
+  notch().props.onPointerEnter()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], true)
+  rail().props.onPointerDownCapture({ target: { closest: sel => sel.includes('.kode-token-panel') ? {} : null } })
+  rail().props.onPointerLeave()
+  web.flushTimers()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], true, 'clicking inside panel pins island against pointerleave')
+
+  // Single outside pointerdown immediately collapses and unpins
+  for (const fn of web.docListeners.get('pointerdown') ?? []) fn({ target: { inside: false } })
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], false, 'single outside pointerdown dismisses pinned island')
+
+  // Explicit close button suppresses immediate hover re-open during cooldown
+  web.advance(200)
+  notch().props.onPointerEnter()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], true)
+  web.find(tree, n => n.props?.className === 'kode-token-close').props.onClick()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], false)
+  notch().props.onPointerEnter()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], false, 'close button cooldown suppresses immediate hover reopen')
+  web.advance(400)
+  notch().props.onPointerEnter()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], true, 'hover reopens normally after cooldown')
+
+  // Top-strip collapse button suppresses hover until pointer leaves
+  const topCollapse = web.find(tree, n => n.props?.className === 'kode-n1-top-readout')
+  topCollapse.props.onClick()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], false)
+  web.advance(500)
+  notch().props.onPointerEnter()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], false, 'top-strip collapse suppresses hover until pointer leaves')
+  rail().props.onPointerLeave()
+  notch().props.onPointerEnter()
+  tree = web.render()
+  assert.equal(notch().props['aria-expanded'], true, 'hover reopens after pointer leaves and re-enters')
+
+  // 2. Electron nativeWindow mode: blur, IPC dismiss, popup outside pointerdown, and datetime-local picker guard
+  const elec = createEnv({ native: true })
+  tree = elec.render()
+  await new Promise(r => setImmediate(r))
+  tree = elec.render()
+  const eRail = () => elec.find(tree, n => n.props?.className === 'kode-token-rail')
+  const eNotch = () => elec.find(tree, n => n.props?.className === 'kode-token-notch')
+  eRail().props.ref.current = { contains: target => Boolean(target?.inside) }
+
+  // Click notch -> open & pinned
+  eNotch().props.onClick()
+  tree = elec.render()
+  assert.equal(eNotch().props['aria-expanded'], true)
+
+  // Clicking a native datetime-local input guards against immediate transient blur
+  eRail().props.onPointerDownCapture({ target: { closest: sel => sel.includes('datetime-local') || sel.includes('.kode-token-panel') ? {} : null } })
+  for (const fn of elec.popupWinListeners.get('blur') ?? []) fn()
+  tree = elec.render()
+  assert.equal(eNotch().props['aria-expanded'], true, 'transient blur right after clicking datetime-local does not collapse island')
+
+  // Explicit owner-focus IPC from native-desktop.mjs ALWAYS dismisses even inside picker guard
+  elec.emitDesktopDismiss({ reason: 'owner-focus' })
+  tree = elec.render()
+  assert.equal(eNotch().props['aria-expanded'], false, 'owner-focus dismisses immediately on first click in main window')
+
+  // Reopen & pin, then after picker guard expires, single nativeWindow blur dismisses immediately
+  elec.advance(600)
+  eNotch().props.onClick()
+  tree = elec.render()
+  assert.equal(eNotch().props['aria-expanded'], true)
+  for (const fn of elec.popupWinListeners.get('blur') ?? []) fn()
+  tree = elec.render()
+  assert.equal(eNotch().props['aria-expanded'], false, 'single nativeWindow blur dismisses pinned Electron panel')
+
+  // Reopen & pin, then single pointerdown on transparent margin of nativeWindow dismisses immediately
+  elec.advance(200)
+  eNotch().props.onClick()
+  tree = elec.render()
+  assert.equal(eNotch().props['aria-expanded'], true)
+  for (const fn of elec.popupDocListeners.get('pointerdown') ?? []) fn({ target: { inside: false } })
+  tree = elec.render()
+  assert.equal(eNotch().props['aria-expanded'], false, 'single pointerdown outside rail in nativeWindow dismisses immediately')
+})

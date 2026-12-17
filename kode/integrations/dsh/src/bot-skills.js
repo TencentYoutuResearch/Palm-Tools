@@ -5,13 +5,18 @@ import { dirname, join, relative } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { deduplicateSkillCopies } from './codex-skills.js'
+import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 
 export const SKILLHUB = 'https://lightmake.site'
 // SkillHub hands downloads to its object storage.
 const DOWNLOAD_HOSTS = /^(lightmake\.site|skillhub-[a-z0-9-]+\.cos\.(accelerate|[a-z0-9-]+)\.myqcloud\.com)$/
 /** Where each Agent family looks for project skills, relative to its working directory. */
 export const SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codebuddy/skills', '.cursor/skills']
+/** Where each Agent family looks for user-global skills, relative to the user's home directory. */
+export const GLOBAL_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codex/skills', '.codebuddy/skills', '.cursor/skills', '.tclaude/skills', '.tcodex/skills', '.gemini/config/skills']
 const STORE = '.kode/skills'
+export const GLOBAL_SKILL_STORE = '.kode/global-skills'
+const GLOBAL_SKILLS_DOC = 'global-skills'
 const MAX_JSON = 2 * 1024 * 1024, MAX_ZIP = 20 * 1024 * 1024, MAX_UNPACKED = 50 * 1024 * 1024, MAX_FILES = 1000
 
 export function validSlug(slug) {
@@ -114,14 +119,14 @@ export function unzipSkill(bytes) {
   return files
 }
 
-const storeOf = (home, slug) => join(home, STORE, slug)
+const storeOf = (home, slug, store = STORE) => join(home, store, slug)
 
 /** Link the stored copy into every Agent's skill folder. A real folder the
  *  user put there is left alone. */
-export async function linkSkill(home, slug) {
+export async function linkSkill(home, slug, { dirs = SKILL_DIRS, store = STORE } = {}) {
   const skipped = []
-  for (const dir of SKILL_DIRS) {
-    const link = join(home, dir, slug), target = relative(dirname(link), storeOf(home, slug))
+  for (const dir of dirs) {
+    const link = join(home, dir, slug), target = relative(dirname(link), storeOf(home, slug, store))
     await mkdir(dirname(link), { recursive: true })
     const existing = await lstat(link).catch(() => null)
     if (existing?.isSymbolicLink()) { if (await readlink(link) === target) continue; await rm(link) }
@@ -131,19 +136,19 @@ export async function linkSkill(home, slug) {
   return skipped
 }
 
-async function place(home, slug, write) {
+async function place(home, slug, write, { dirs = SKILL_DIRS, store = STORE } = {}) {
   if (!validSlug(slug)) throw new Error('无效的技能标识')
-  const final = storeOf(home, slug), staging = join(home, STORE, `.tmp-${randomUUID()}`)
+  const final = storeOf(home, slug, store), staging = join(home, store, `.tmp-${randomUUID()}`)
   await mkdir(staging, { recursive: true })
   try {
     await write(staging)
     await rm(final, { recursive: true, force: true })
     await rename(staging, final)
   } catch (error) { await rm(staging, { recursive: true, force: true }); throw error }
-  return linkSkill(home, slug)
+  return linkSkill(home, slug, { dirs, store })
 }
 
-export async function installSkillHub(home, slug, { fetcher = globalThis.fetch } = {}) {
+export async function installSkillHub(home, slug, { fetcher = globalThis.fetch, dirs = SKILL_DIRS, store = STORE } = {}) {
   if (!validSlug(slug)) throw new Error('无效的技能标识')
   const files = unzipSkill(await fetchLimited(fetcher, `${SKILLHUB}/api/v1/download?${new URLSearchParams({ slug })}`, MAX_ZIP, { binary: true }))
   return place(home, slug, async staging => {
@@ -151,7 +156,7 @@ export async function installSkillHub(home, slug, { fetcher = globalThis.fetch }
       await mkdir(dirname(join(staging, name)), { recursive: true })
       await writeFile(join(staging, name), data)
     }
-  })
+  }, { dirs, store })
 }
 
 function frontmatter(text) {
@@ -173,7 +178,7 @@ export async function localSkills({ home = homedir() } = {}) {
       try {
         if (entry.isSymbolicLink()) {
           const resolved = (await realpath(file)).replaceAll('\\', '/')
-          if (/(?:^|[/.])agent-hub\/(?:sources|staging)\/|\/\.kode\/bots-runtime\//.test(resolved)) continue
+          if (/(?:^|[/.])agent-hub\/(?:sources|staging)\/|\/\.kode\/(?:bots-runtime|global-skills)\//.test(resolved)) continue
         }
         if ((await stat(file)).size > 1024 * 1024) continue
         const meta = frontmatter(await readFile(file, 'utf8'))
@@ -185,33 +190,111 @@ export async function localSkills({ home = homedir() } = {}) {
   return unique.map(({ file: _file, ...row }) => ({ ...row, path: dirname(row.path) }))
 }
 
-/** Copy a listed local skill. Only folders `localSkills` reports are accepted. */
-export async function installLocal(home, slug, path, { userHome = homedir() } = {}) {
-  const listed = (await localSkills({ home: userHome })).find(row => row.slug === slug && row.path === path)
-  if (!listed) throw new Error('这个本机技能已不存在，请刷新后重试')
-  const source = await realpath(path)
-  return place(home, slug, staging => cp(source, staging, { recursive: true, dereference: true, force: true }))
+/** Copy a listed local skill. Only folders `localSkills` reports are accepted unless a trusted `fromStorePath` is supplied. */
+export async function installLocal(home, slug, path, { userHome = homedir(), dirs = SKILL_DIRS, store = STORE, fromStorePath = null } = {}) {
+  let source
+  if (fromStorePath && await stat(join(fromStorePath, 'SKILL.md')).then(info => info.isFile(), () => false)) {
+    source = await realpath(fromStorePath)
+  } else {
+    const listed = (await localSkills({ home: userHome })).find(row => row.slug === slug && row.path === path)
+    if (!listed) throw new Error('这个本机技能已不存在，请刷新后重试')
+    source = await realpath(path)
+  }
+  return place(home, slug, staging => cp(source, staging, { recursive: true, dereference: true, force: true }), { dirs, store })
 }
 
-export async function removeSkill(home, slug) {
+export async function removeSkill(home, slug, { dirs = SKILL_DIRS, store = STORE } = {}) {
   if (!validSlug(slug)) throw new Error('无效的技能标识')
-  for (const dir of SKILL_DIRS) {
+  for (const dir of dirs) {
     const link = join(home, dir, slug)
     if ((await lstat(link).catch(() => null))?.isSymbolicLink() &&
-        await readlink(link) === relative(dirname(link), storeOf(home, slug))) await rm(link)
+        await readlink(link) === relative(dirname(link), storeOf(home, slug, store))) await rm(link)
   }
-  await rm(storeOf(home, slug), { recursive: true, force: true })
+  await rm(storeOf(home, slug, store), { recursive: true, force: true })
 }
 
 /** Restore missing links for skills whose stored copy is still there. */
-export async function repairSkillLinks(home, skills = []) {
+export async function repairSkillLinks(home, skills = [], { dirs = SKILL_DIRS, store = STORE } = {}) {
   for (const skill of skills) {
     if (!validSlug(skill.slug)) continue
-    if (await stat(storeOf(home, skill.slug)).then(info => info.isDirectory(), () => false)) await linkSkill(home, skill.slug).catch(() => {})
+    if (await stat(storeOf(home, skill.slug, store)).then(info => info.isDirectory(), () => false)) await linkSkill(home, skill.slug, { dirs, store }).catch(() => {})
   }
 }
 
 export const skillRecord = (source, row) => ({
   slug: row.slug, source, name: String(row.name || row.slug).trim().slice(0, 120),
   ...(row.description ? { description: String(row.description).slice(0, 1024) } : {}),
+  ...(row.inheritToChildren === true ? { inheritToChildren: true } : {}),
 })
+
+export class GlobalSkillStore {
+  constructor(backend, { storageFile } = {}) {
+    this.backend = backend
+    const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-global-skills.json') : storageFile
+    this.doc = backend?.call ? new BackendDocument(backend, GLOBAL_SKILLS_DOC, { fallbackFile, migrateFallback: storageFile !== undefined }) : null
+    this.memory = []
+    this.chain = Promise.resolve()
+  }
+
+  serial(task) {
+    const run = this.chain.then(task)
+    this.chain = run.catch(() => {})
+    return run
+  }
+
+  async readAll() {
+    return this.serial(() => this.#readList())
+  }
+
+  async #readList() {
+    if (!this.doc) return structuredClone(this.memory)
+    const raw = await this.doc.read()
+    const list = Array.isArray(raw?.skills) ? raw.skills : []
+    return list.filter(row => row && validSlug(row.slug)).map(row => ({
+      slug: row.slug,
+      source: row.source === 'local' ? 'local' : 'skillhub',
+      name: String(row.name || row.slug).trim().slice(0, 120),
+      ...(row.description ? { description: String(row.description).slice(0, 1024) } : {}),
+      ...(typeof row.path === 'string' && row.path ? { path: row.path } : {}),
+      scope: 'global',
+      inheritToChildren: row.inheritToChildren === true,
+      ...(Number.isFinite(row.updated_at) ? { updated_at: row.updated_at } : {}),
+    }))
+  }
+
+  #update(change) {
+    return this.serial(async () => {
+      for (let attempt = 0; ; attempt++) {
+        const current = await this.#readList()
+        const next = change(current)
+        if (!this.doc) {
+          this.memory = structuredClone(next)
+          return next
+        }
+        try {
+          await this.doc.write({ version: 1, skills: next })
+          return next
+        } catch (error) {
+          if (attempt >= 3 || !isDocumentConflictError(error)) throw error
+        }
+      }
+    })
+  }
+
+  async upsert(record) {
+    if (!validSlug(record?.slug)) throw new Error('无效的技能标识')
+    const clean = {
+      ...skillRecord(record.source === 'local' ? 'local' : 'skillhub', record),
+      ...(typeof record.path === 'string' && record.path ? { path: record.path } : {}),
+      scope: 'global',
+      inheritToChildren: Boolean(record.inheritToChildren === true),
+      updated_at: Date.now(),
+    }
+    return this.#update(list => [...list.filter(row => row.slug !== clean.slug), clean])
+  }
+
+  async remove(slug) {
+    if (!validSlug(slug)) throw new Error('无效的技能标识')
+    return this.#update(list => list.filter(row => row.slug !== slug))
+  }
+}

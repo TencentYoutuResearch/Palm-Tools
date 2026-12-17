@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ViewClaimCoordinator, sameShowSignature } from '../src/lib/extension_view_port.ts'
+import { ViewClaimCoordinator, sameShowSignature, viewClaimKey } from '../src/lib/extension_view_port.ts'
 
 function createManualMicrotaskQueue() {
   const queue: Array<() => void> = []
@@ -42,6 +42,31 @@ test('modal overlay or switch to TUI hides the view once microtask flushes when 
   mt.flush()
 
   assert.deepEqual(hides, ['kode.new-ui'])
+})
+
+test('claims keyed by viewClaimKey isolate multiple views/panels of the same extension', () => {
+  const mt = createManualMicrotaskQueue()
+  const coordinator = new ViewClaimCoordinator(mt.schedule)
+  const hides: Array<[string, string]> = []
+
+  const mainKey = viewClaimKey('kode.new-ui', 'dsh')
+  const panelKey = viewClaimKey('kode.new-ui', 'panel')
+  assert.notEqual(mainKey, panelKey)
+
+  const mainClaim = coordinator.acquire(mainKey)
+  // Switching from dsh view to another panel in the same extension must NOT cancel hiding dsh.
+  coordinator.release(mainKey, mainClaim, () => hides.push(['kode.new-ui', 'dsh']))
+  const panelClaim = coordinator.acquire(panelKey)
+  mt.flush()
+
+  assert.deepEqual(hides, [['kode.new-ui', 'dsh']])
+  assert.equal(coordinator.isLatest(panelKey, panelClaim), true)
+
+  // A late show for the old view still hides only that old view without touching the active panel.
+  coordinator.settleLate(mainKey, mainClaim, () => hides.push(['kode.new-ui', 'dsh-late']))
+  mt.flush()
+  assert.deepEqual(hides, [['kode.new-ui', 'dsh'], ['kode.new-ui', 'dsh-late']])
+  assert.equal(coordinator.isLatest(panelKey, panelClaim), true)
 })
 
 test('stale port release cannot hide a view already claimed by a newer port', () => {
@@ -90,6 +115,31 @@ test('claims are isolated per extension so mounting another extension panel stil
   mt.flush()
 
   assert.deepEqual(hides, ['kode.new-ui'])
+})
+
+test('claims keyed by viewClaimKey isolate multiple views/panels of the same extension', () => {
+  const mt = createManualMicrotaskQueue()
+  const coordinator = new ViewClaimCoordinator(mt.schedule)
+  const hides: Array<[string, string]> = []
+
+  const mainKey = viewClaimKey('kode.new-ui', 'dsh')
+  const panelKey = viewClaimKey('kode.new-ui', 'panel')
+  assert.notEqual(mainKey, panelKey)
+
+  const mainClaim = coordinator.acquire(mainKey)
+  // Switching from dsh view to another panel in the same extension must NOT cancel hiding dsh.
+  coordinator.release(mainKey, mainClaim, () => hides.push(['kode.new-ui', 'dsh']))
+  const panelClaim = coordinator.acquire(panelKey)
+  mt.flush()
+
+  assert.deepEqual(hides, [['kode.new-ui', 'dsh']])
+  assert.equal(coordinator.isLatest(panelKey, panelClaim), true)
+
+  // A late show for the old view still hides only that old view without touching the active panel.
+  coordinator.settleLate(mainKey, mainClaim, () => hides.push(['kode.new-ui', 'dsh-late']))
+  mt.flush()
+  assert.deepEqual(hides, [['kode.new-ui', 'dsh'], ['kode.new-ui', 'dsh-late']])
+  assert.equal(coordinator.isLatest(panelKey, panelClaim), true)
 })
 
 test('sameShowSignature detects redundant $effect re-entries versus real target or fragment changes', () => {

@@ -224,3 +224,102 @@ fn remove_codex_plugins_ignores_missing_marketplace_when_already_removed() {
     assert_eq!(source["codexInstalled"], json!([]));
     assert!(source.get("codexMarketplace").is_none());
 }
+
+#[test]
+fn remove_codex_plugins_only_accepts_the_expected_missing_entry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("tcodex");
+    let remove = |source: &mut Value| {
+        extension_files::remove_codex_plugins(root.path(), cli.to_str().unwrap(), source)
+    };
+    let original = json!({"codexInstalled":["sample@kode-team"],"codexMarketplace":"kode-team"});
+    let mut source = original.clone();
+    assert!(
+        remove(&mut source).is_err(),
+        "missing CLI is not a missing plugin"
+    );
+    for message in [
+        "config file not found",
+        "authentication is not configured",
+        "dependency not installed",
+        "plugin `other@kode-team` is not installed",
+        "marketplace `kode-other` is not configured or installed",
+        "plugin `sample@kode-team` not found: permission denied",
+        "marketplace `kode-team` is not configured or installed\nerror writing config",
+    ] {
+        fs::write(
+            &cli,
+            format!("#!/bin/sh\necho 'Error: {message}' >&2\nexit 1\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(remove(&mut source).is_err(), "{message}");
+        assert_eq!(source, original);
+    }
+    fs::write(
+        &cli,
+        "#!/bin/sh\necho 'Error: plugin `sample@kode-team` is not installed' >&2\nexit 1\n",
+    )
+    .unwrap();
+    assert!(
+        remove(&mut source).is_err(),
+        "plugin error cannot clear the marketplace"
+    );
+    assert_eq!(
+        source,
+        json!({"codexInstalled":[],"codexMarketplace":"kode-team"})
+    );
+}
+
+#[tokio::test]
+async fn bots_delete_warns_only_for_failed_cleanup_after_committing_roster_and_scope() {
+    let s = server("bots-cleanup", vec![]).await;
+    let client = reqwest::Client::new();
+    let delete = |id: &str| {
+        client
+            .post(format!("{}/api/v1/messaging/workbench/bots", s.url))
+            .bearer_auth("admin-test")
+            .json(&json!({"action":"delete","id":id}))
+            .send()
+    };
+    for obstructed in [true, false] {
+        let bot = serde_json::from_value(json!({"name":"Partner","backend_key":"claude"})).unwrap();
+        let roster = bots::change(&s.hub, bots::Change::Upsert { bot }).unwrap();
+        let id = &roster.bots[0].id;
+        let ext = &s.hub.extensions;
+        ext.change(&s.hub, json!({"action":"save-source","source":{"id":"team","kind":"local",
+            "location":s._root.path(),"targets":["claude"],"installScope":{"mode":"selected","botIds":[id]}}})).unwrap();
+        let runtime = extensions::scope::runtime(&ext.home, id).unwrap();
+        if obstructed {
+            fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+            fs::write(&runtime, "not a directory").unwrap();
+        }
+        let response: Value = delete(id)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(response["bots"], json!([]));
+        assert!(bots::roster(&s.hub).unwrap().1.bots.is_empty());
+        assert_eq!(
+            ext.view(&s.hub).unwrap()["sources"][0]["installScope"]["botIds"],
+            json!([])
+        );
+        if obstructed {
+            assert_eq!(
+                response["warnings"][0]["code"],
+                "bot_runtime_cleanup_failed"
+            );
+            assert_eq!(response["warnings"][0]["botId"], *id);
+            assert!(runtime.is_file());
+        } else {
+            assert!(response.get("warnings").is_none());
+        }
+        assert_eq!(delete(id).await.unwrap().status(), 400);
+    }
+}

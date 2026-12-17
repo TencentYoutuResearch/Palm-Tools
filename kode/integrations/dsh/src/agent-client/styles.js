@@ -2294,6 +2294,9 @@ body[data-ds-dark-theme] .kode-norm-family{color:#93c5fd}
 .kode-matrix-cell-btn[data-global="true"]{border-color:var(--dsw-alias-state-success-primary);background:var(--dsw-alias-state-success-primary);color:#fff}
 .kode-matrix-cell-btn:disabled{opacity:.45;cursor:not-allowed}
 .kode-matrix-inherited-dot{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:11px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent);color:var(--dsw-alias-state-success-primary)}
+.kode-matrix-inherited-btn{display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;background:transparent;cursor:pointer;border-radius:999px}
+.kode-matrix-inherited-btn:hover:not(:disabled) .kode-matrix-inherited-dot{box-shadow:0 0 0 1px var(--dsw-alias-state-business-primary)}
+.kode-matrix-inherited-btn:disabled{opacity:.45;cursor:not-allowed}
 .kode-matrix-footnote{margin-top:8px}
 .kode-skill-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:12px}
 .kode-skill-market-card{position:relative;display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border-radius:var(--dsw-radius-xl,14px);border:.5px solid var(--dsw-alias-settings-card-stroke);background:var(--dsw-alias-settings-card-fill);transition:border-color 140ms ease}

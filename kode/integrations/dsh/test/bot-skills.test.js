@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
-import { installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, SKILL_DIRS, skillhub, unzipSkill } from '../src/bot-skills.js'
+import { GLOBAL_SKILL_DIRS, installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, SKILL_DIRS, skillhub, unzipSkill } from '../src/bot-skills.js'
 import { registerBotsApi } from '../src/bots-api.js'
 
 /** A minimal zip writer: `entries` is [name, text, { deflate, mode }]. */
@@ -242,4 +242,64 @@ test('ScopeInstallPopover selects multiple bots with inheritToChildren default O
   const dupBtn = findAll(panelTree, n => n.type === 'Button' && textOf(n) === '已由插件提供')[0]
   assert.ok(dupBtn, 'duplicate skill button shows 已由插件提供')
   assert.equal(dupBtn.props.disabled, true, 'duplicate skill install button is disabled')
+})
+
+test('global standalone skill install/remove round-trips in GlobalSkillStore, links global Agent dirs, and projects via bots API', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-global-skill-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const globalHome = join(root, 'home')
+  const storageDir = join(root, 'storage')
+  await mkdir(globalHome, { recursive: true })
+  const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', skills: [] }], homes: { b1: join(root, 'bots/b1') } }
+  let handler
+  const ctx = {
+    get: () => null,
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => { handler = route.handler; return () => {} } },
+  }
+  const backend = {
+    call: async path => {
+      if (path.includes('/documents/')) throw Object.assign(new Error('Unknown workbench document'), { status: 404 })
+      if (path.endsWith('/watches')) return { watches: [], runs: [] }
+      return roster
+    },
+  }
+  const fetcher = async () => response(200, { body: zip([['SKILL.md', skill]]) })
+  registerBotsApi(ctx, backend, { fetcher, storageDir, globalHome })
+  const request = async (method, body) => {
+    const req = { method, url: '/api/kode/bots', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { if (body) yield JSON.stringify(body) } }
+    const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
+    await handler(req, res)
+    return res
+  }
+
+  const installed = await request('POST', {
+    action: 'skill_install', scope: 'global', source: 'skillhub',
+    slug: 'code-review', name: 'Code Review', description: 'Reviews code', inheritToChildren: true,
+  })
+  assert.equal(installed.statusCode, 200)
+  assert.equal(installed.body.global_skills.length, 1)
+  assert.equal(installed.body.global_skills[0].slug, 'code-review')
+  assert.equal(installed.body.global_skills[0].scope, 'global')
+  assert.equal(installed.body.global_skills[0].inheritToChildren, true)
+  assert.equal(await readFile(join(globalHome, '.kode/global-skills/code-review/SKILL.md'), 'utf8'), skill)
+  for (const dir of GLOBAL_SKILL_DIRS) {
+    assert.ok((await lstat(join(globalHome, dir, 'code-review'))).isSymbolicLink(), dir)
+  }
+  // Managed global skill symlinks must not reappear as unmanaged local skills
+  assert.deepEqual(await localSkills({ home: globalHome }), [])
+
+  // GET /api/kode/bots projects the persisted global skill
+  const fetched = await request('GET')
+  assert.equal(fetched.statusCode, 200)
+  assert.equal(fetched.body.global_skills.length, 1)
+  assert.equal(fetched.body.global_skills[0].scope, 'global')
+
+  // Remove global skill cleans links and persisted metadata
+  const removed = await request('POST', { action: 'skill_remove', scope: 'global', slug: 'code-review' })
+  assert.equal(removed.statusCode, 200)
+  assert.deepEqual(removed.body.global_skills, [])
+  for (const dir of GLOBAL_SKILL_DIRS) {
+    await assert.rejects(lstat(join(globalHome, dir, 'code-review')))
+  }
 })

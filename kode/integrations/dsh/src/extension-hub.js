@@ -56,14 +56,38 @@ export class ExtensionHub {
     const hub = await this.read()
     const source = hub.sources?.find(row => row.id === input.id)
     if (!source) return
-    const policies = [policyFor(source, input.packageKey)]
-    if (input.packageKey == null) for (const pkg of source.packages ?? []) policies.push(policyFor(source, pkg.key ?? pkg.path))
-    const botId = input.botId ?? policies.find(scope => scope.mode === 'selected' && scope.botIds?.length)?.botIds[0]
-    if (!botId) return
-    const context = contextOf(await this.backend.call(BOTS), botId, false)
-    if (!context) throw new Error('伙伴不存在')
-    const resolved = await this.nativeProfile(profile, context, hub)
-    input.botId = botId
-    return resolved
+    const pkgs = Array.isArray(source.packages) && source.packages.length ? source.packages : null
+    const targetPkgs = pkgs
+      ? pkgs.filter(pkg => pkg.enabled !== false && !source.disabledPackages?.includes(pkg.key ?? pkg.path) && (input.packageKey == null || pkg.key === input.packageKey || pkg.path === input.packageKey))
+      : []
+    const policies = targetPkgs.length
+      ? targetPkgs.map(pkg => policyFor(source, pkg.key ?? pkg.path))
+      : [policyFor(source, input.packageKey)]
+    const explicitBotId = typeof input.botId === 'string' && input.botId.trim() ? input.botId.trim() : null
+    const botIds = explicitBotId
+      ? [explicitBotId]
+      : [...new Set(policies.filter(scope => scope.mode === 'selected').flatMap(scope => scope.botIds ?? []))]
+    if (!botIds.length) return
+    const roster = await this.backend.call(BOTS)
+    if (explicitBotId) {
+      const context = contextOf(roster, explicitBotId, false)
+      if (!context) throw new Error('伙伴不存在')
+      const resolved = await this.nativeProfile(profile, context, hub)
+      input.botId = explicitBotId
+      return resolved
+    }
+    if (input.action === 'mcp-login' && botIds.length > 1) return
+    const overlaysByBot = new Map()
+    for (const botId of botIds) {
+      const context = contextOf(roster, botId, false)
+      if (!context) continue
+      overlaysByBot.set(botId, await this.nativeProfile(profile, context, hub))
+    }
+    if (!overlaysByBot.size) throw new Error('伙伴不存在')
+    if (overlaysByBot.size === 1) {
+      const [[onlyBotId, resolved]] = overlaysByBot
+      return { ...resolved, botId: onlyBotId, overlaysByBot }
+    }
+    return { overlaysByBot }
   }
 }

@@ -1,11 +1,12 @@
 /**
  * Pure claim and deferred-hide coordination for ExtensionViewPort instances.
  *
- * Every mounted port drives the same native webview per extension. Only the
- * most recent claimant for that extension may hide it, and releases defer by
- * one microtask so a sibling port mounting in the same flush (tab switches,
- * viewHome -> tab transitions, or reactive re-entry) claims ownership before
- * any `hideViews` IPC is sent.
+ * Every mounted port drives a native webview identified by `(extension, view)`.
+ * Only the most recent claimant for that view identity may hide it, and releases
+ * defer by one microtask so a sibling port mounting for the same view in the
+ * same flush (tab switches, viewHome -> tab transitions, or reactive re-entry)
+ * claims ownership before any `hideViews` IPC is sent, while switching to a
+ * different view/panel of the same extension still hides the old native view.
  */
 
 export type ShowSignature = {
@@ -13,6 +14,10 @@ export type ShowSignature = {
   view: string
   fragment: string | null
   attempt: number
+}
+
+export function viewClaimKey(extension: string, view: string): string {
+  return JSON.stringify([extension, view])
 }
 
 export function sameShowSignature(a: ShowSignature | null, b: ShowSignature): boolean {

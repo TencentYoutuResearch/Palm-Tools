@@ -134,8 +134,9 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
             await service.profiles.reload?.()
             const profile = service.profiles.list().find(row => row.id === input.profileId && row.type === 'antigravity')
             if (!profile) throw new Error('Antigravity Agent 配置不存在。')
-            const terminalProfile = overlay?.geminiDir ? { ...overlay, env: { ...overlay.env, HOME: dirname(overlay.geminiDir) } } : profile
-            return send(res, 200, { interactive: { plugin: value.interactive.plugin, ...await terminal.open(terminalProfile) } })
+            const resolvedOverlay = (value.interactive?.botId && overlay?.overlaysByBot?.get?.(value.interactive.botId)) || overlay
+            const terminalProfile = resolvedOverlay?.geminiDir ? { ...resolvedOverlay, env: { ...resolvedOverlay.env, HOME: dirname(resolvedOverlay.geminiDir) } } : profile
+            return send(res, 200, { interactive: { plugin: value.interactive.plugin, ...(value.interactive.botId ? { botId: value.interactive.botId } : {}), ...await terminal.open(terminalProfile) } })
           }
           return send(res, 200, value)
         }

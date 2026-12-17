@@ -406,3 +406,63 @@ test('DSH keeps native view hidden until initial load completes and failed navig
   assert.equal(h.views.get('kode.new-ui', 'dsh'), undefined)
   assert.equal(h.views.creating.size, 0)
 })
+
+test('multiple views of the same extension hide and show independently without cancelling each other', async t => {
+  const h = createHarness({ hideDebounceMs: 20 })
+  t.after(() => h.views.destroy())
+
+  await h.views.show({ extension: 'kode.multi', view: 'main', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  await h.views.show({ extension: 'kode.multi', view: 'panel', rect: { x: 0, y: 0, width: 400, height: 600 } })
+  assert.equal(h.views.get('kode.multi', 'main').visible, true)
+  assert.equal(h.views.get('kode.multi', 'panel').visible, true)
+
+  // Hiding main while re-showing panel must still hide main and keep panel visible.
+  h.views.hide('kode.multi', 'main')
+  await h.views.show({ extension: 'kode.multi', view: 'panel', rect: { x: 10, y: 0, width: 400, height: 600 } })
+  await new Promise(r => setTimeout(r, 35))
+
+  assert.equal(h.views.get('kode.multi', 'main').visible, false)
+  assert.equal(h.views.get('kode.multi', 'panel').visible, true)
+})
+
+test('Views.destroy() during in-flight createView aborts at every async boundary and blocks late attaches', async () => {
+  // 1. destroy() while extension_resolve_view is pending
+  {
+    const h = createHarness({ hideDebounceMs: 10, resolveDelayMs: 30 })
+    const showing = h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+    await new Promise(r => setTimeout(r, 5))
+    h.views.destroy()
+    await showing
+
+    assert.equal(h.createdViews.length, 0, 'destroyed Views must not construct WebContentsView after late resolve')
+    assert.equal(h.views.items.size, 0)
+    assert.equal(h.calls.some(([op]) => op === 'addChildView'), false)
+
+    // Subsequent show() after destroy() must remain a no-op.
+    await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+    assert.equal(h.createdViews.length, 0)
+  }
+
+  // 2. destroy() while loadURL is in flight
+  {
+    let resolveLoad
+    const h = createHarness({
+      hideDebounceMs: 10,
+      loadController: () => new Promise(resolve => { resolveLoad = resolve }),
+    })
+    const showing = h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+    while (!h.createdViews.length) await new Promise(r => setTimeout(r, 5))
+    const native = h.createdViews[0]
+    h.views.destroy()
+    assert.equal(native.webContents.isDestroyed(), true)
+    assert.equal(h.views.items.size, 0)
+
+    const callsAfterDestroy = h.calls.length
+    resolveLoad()
+    await showing
+    assert.equal(h.views.items.size, 0)
+    assert.equal(native.visible, false)
+    assert.equal(h.calls.slice(callsAfterDestroy).some(([op, arg]) => op === 'setVisible' && arg === true), false)
+    assert.equal(h.calls.slice(callsAfterDestroy).some(([op]) => op === 'addChildView'), false)
+  }
+})
