@@ -18,6 +18,23 @@ const tokenPeriods = new Set(['today', 'month', 'all', 'follow'])
 const tokenMetrics = new Set(['tokens', 'tokens_cost', 'cost', 'none'])
 const quotaModes = new Set(['auto', 'custom'])
 const preferenceIds = value => Array.isArray(value) && value.every(id => typeof id === 'string')
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const validQuotaRings = value => isPlainObject(value) && Object.entries(value).length <= 24 && Object.entries(value).every(([backend, spec]) => {
+  if (typeof backend !== 'string' || !backend.trim() || backend.length > 48 || !isPlainObject(spec)) return false
+  if (Object.keys(spec).some(k => k !== 'outer' && k !== 'inner')) return false
+  if (typeof spec.outer !== 'string' || !spec.outer.trim() || spec.outer.length > 80) return false
+  return spec.inner === undefined || spec.inner === null || (typeof spec.inner === 'string' && spec.inner.trim().length > 0 && spec.inner.length <= 80)
+})
+const normalizeQuotaRings = value => {
+  if (!validQuotaRings(value)) return undefined
+  const out = {}
+  for (const [rawKey, spec] of Object.entries(value)) {
+    const k = rawKey.trim().toLowerCase() === 'agy' ? 'antigravity' : rawKey.trim().toLowerCase()
+    const inner = typeof spec.inner === 'string' && spec.inner.trim() && spec.inner.trim() !== 'none' ? spec.inner.trim() : null
+    out[k] = { outer: spec.outer.trim(), inner }
+  }
+  return out
+}
 const interfaceFields = {
   tokenIsland: value => typeof value === 'boolean',
   tokenPeriod: value => tokenPeriods.has(value),
@@ -26,6 +43,7 @@ const interfaceFields = {
   autoIncludeNew: value => typeof value === 'boolean',
   excluded: preferenceIds,
   included: preferenceIds,
+  quotaRings: validQuotaRings,
   avatarBackground: value => value === 'off' || value === 'still' || value === 'motion',
 }
 const MAX_INTERFACE_PREFERENCES_BYTES = 4096
@@ -164,7 +182,8 @@ function interfacePreferences(value) {
   const preferences = value?.presentation?.interface
   const result = { tokenIsland: true, tokenPeriod: 'today' }
   for (const [key, valid] of Object.entries(interfaceFields)) {
-    if (valid(preferences?.[key])) result[key] = preferences[key]
+    if (!valid(preferences?.[key])) continue
+    result[key] = key === 'quotaRings' ? normalizeQuotaRings(preferences[key]) : preferences[key]
   }
   return result
 }
