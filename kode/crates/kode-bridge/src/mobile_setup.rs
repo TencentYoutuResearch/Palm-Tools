@@ -26,6 +26,11 @@ struct MobileCreate {
 /// Build arguments only from the configured protocol and the target CLI's own catalogue.
 pub(crate) fn desktop_effort_args(protocol: &str, model: &model_discovery::DiscoveredModel, effort: &str) -> Result<Vec<String>, ApiError> {
     use kode_core::session::jsonl_tail::Backend;
+    // A DSH route may ask for the model's own effort; a terminal session
+    // simply launches without an effort flag.
+    if model_discovery::is_model_default_effort(effort) {
+        return Ok(vec![]);
+    }
     if !model.reasoning_efforts.iter().any(|value| value == effort)
         || effort.is_empty() || !effort.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
@@ -33,7 +38,8 @@ pub(crate) fn desktop_effort_args(protocol: &str, model: &model_discovery::Disco
     }
     match Backend::from_backend_key(protocol) {
         Some(Backend::Codex | Backend::Tcodex) => Ok(vec!["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]),
-        Some(Backend::Claude) => Ok(vec!["--effort".into(), effort.into()]),
+        // tclaude and CodeBuddy accept the upstream `--effort` flag.
+        Some(Backend::Claude | Backend::Tclaude | Backend::Codebuddy) => Ok(vec!["--effort".into(), effort.into()]),
         _ => Err(ApiError::BadRequest("This CLI cannot set reasoning effort in a terminal session; select the DSH runtime or use its default effort".into())),
     }
 }
@@ -532,7 +538,9 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                 if let Some(model) = &req.model {
                     let advertised = model_discovery::discover_models_with_config_cached(&req.backend_key, &cfg, true)
                         .await.map_err(ApiError::BadRequest)?;
-                    advertised.models.iter().find(|row| row.id == *model)
+                    // DSH names effort-qualified CLIs (`gemini-4-carbon-medium`)
+                    // by a base id plus the effort.
+                    model_discovery::resolve_terminal_route(&advertised.models, model, req.reasoning_effort.as_deref())
                         .ok_or_else(|| ApiError::BadRequest(format!("Model {model} is not advertised by this Agent on this desktop")))?;
                 }
             }
@@ -758,9 +766,199 @@ mod tests {
         };
         assert_eq!(desktop_effort_args("tcodex", &model, "high").unwrap(), ["-c", "model_reasoning_effort=\"high\""]);
         assert_eq!(desktop_effort_args("claude", &model, "high").unwrap(), ["--effort", "high"]);
+        // tclaude and CodeBuddy accept the same flag once the model advertises the level.
+        assert_eq!(desktop_effort_args("tclaude", &model, "high").unwrap(), ["--effort", "high"]);
+        assert_eq!(desktop_effort_args("codebuddy", &model, "high").unwrap(), ["--effort", "high"]);
+        // DSH's "leave it to the model" values launch without a flag.
+        for protocol in ["codex", "tclaude", "antigravity"] {
+            for effort in ["default", "enabled"] {
+                assert!(desktop_effort_args(protocol, &model, effort).unwrap().is_empty());
+            }
+        }
         assert!(desktop_effort_args("codex", &model, "max").is_err());
-        assert!(desktop_effort_args("codebuddy", &model, "high").is_err());
+        assert!(desktop_effort_args("antigravity", &model, "high").is_err());
         assert!(desktop_effort_args("codex", &model, "--help").is_err());
+    }
+
+    /// A shared-registry launch catalog: one Agent with a DSH default selection.
+    fn catalog_with_default(backend_key: &str, config: &BackendConfig, profile_id: &str, selection: Value) -> crate::messaging::agents::Catalog {
+        use std::collections::HashMap;
+        crate::messaging::agents::Catalog {
+            backends: HashMap::from([(backend_key.into(), config.clone())]),
+            names: HashMap::from([(backend_key.into(), "Fixture".into())]),
+            ids: HashMap::from([(profile_id.into(), backend_key.into())]),
+            active_ids: [profile_id].into_iter().map(str::to_owned).collect(),
+            bindings: json!({}),
+            extension_args: HashMap::new(),
+            read_only: Default::default(),
+            aliases: HashMap::new(),
+            default_profile_id: Some(profile_id.into()),
+            model_defaults: json!({ (profile_id): selection }),
+        }
+    }
+
+    async fn recorded_arguments(dir: &std::path::Path) -> String {
+        let path = dir.join("arguments");
+        for _ in 0..100 {
+            if let Ok(value) = std::fs::read_to_string(&path) {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the fixture CLI was never launched");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_sessions_follow_dsh_default_model_selections() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // A tclaude stand-in that answers both model probes and records its launch arguments.
+        let cli = dir.path().join("tclaude-fixture");
+        std::fs::write(&cli, r#"#!/bin/sh
+if [ "$1" = --model ] && [ "$2" = kode-model-discovery ]; then
+  printf 'model "%s" is not available.\nAvailable models: claude-a[1m], claude-b[1m]\n' "$2"
+  exit 1
+fi
+if [ "$1" = --print ]; then
+  read -r request
+  printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"kode-models","response":{"models":[{"value":"claude-a[1m]","displayName":"claude-a[1m]","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-b[1m]","displayName":"claude-b[1m]","supportsEffort":true,"supportedEffortLevels":["low","high","max"]}]}}}'
+  exit 0
+fi
+printf '%s\n' "$@" > "$(dirname "$0")/arguments"
+while read -r line; do :; done
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = Config::default();
+        let mut cfg = config.backends.get_mut("tclaude").unwrap().clone();
+        cfg.enabled = Some(true);
+        cfg.command = cli.to_str().unwrap().into();
+        cfg.args.clear();
+        let launch = |command: &str, selection: &Value| {
+            let mut cfg = cfg.clone();
+            cfg.command = command.into();
+            let base = config.clone();
+            let ctx = build_test_ctx(base, "test-terminal-defaults".into());
+            *ctx.agent_backends.write() = Some(catalog_with_default("tclaude", &cfg, "kode-tclaude", selection.clone()));
+            ctx
+        };
+        let create = |ctx: Arc<Ctx>, input: Value| execute(ctx, "create_session", input);
+
+        // DSH's "default" effort means the model's own effort: no flag is passed.
+        let working = cli.to_str().unwrap();
+        let ctx = launch(working, &json!({"model": "claude-a[1m]", "reasoningEffort": "default"}));
+        let (status, dto) = create(ctx.clone(), json!({"backend_key":"tclaude","cwd":dir.path()})).await;
+        assert_eq!(status, 200, "{dto}");
+        let argv = recorded_arguments(dir.path()).await;
+        std::fs::remove_file(dir.path().join("arguments")).unwrap();
+        kill_session(Extension(ctx), Path(dto["id"].as_u64().unwrap())).await.unwrap();
+        assert!(argv.contains("--model\nclaude-a[1m]\n"), "{argv}");
+        assert!(!argv.contains("--effort"), "{argv}");
+        assert_eq!(dto["model"], "claude-a[1m]");
+        assert_eq!(dto["reasoning_effort"], "default");
+
+        // A default effort this CLI cannot honor in a terminal is a preference,
+        // not a reason to refuse the session.
+        let ctx = launch(working, &json!({"model": "claude-b[1m]", "reasoningEffort": "medium"}));
+        let (status, dto) = create(ctx.clone(), json!({"backend_key":"tclaude","cwd":dir.path()})).await;
+        assert_eq!(status, 200, "{dto}");
+        let argv = recorded_arguments(dir.path()).await;
+        std::fs::remove_file(dir.path().join("arguments")).unwrap();
+        kill_session(Extension(ctx), Path(dto["id"].as_u64().unwrap())).await.unwrap();
+        assert!(argv.contains("--model\nclaude-b[1m]\n"), "{argv}");
+        assert!(!argv.contains("--effort"), "{argv}");
+        assert!(dto["reasoning_effort"].is_null(), "{dto}");
+
+        // An inherited effort the model advertises reaches the CLI.
+        let ctx = launch(working, &json!({"model": "claude-b[1m]", "reasoningEffort": "max"}));
+        let (status, dto) = create(ctx.clone(), json!({"backend_key":"tclaude","cwd":dir.path()})).await;
+        assert_eq!(status, 200, "{dto}");
+        let argv = recorded_arguments(dir.path()).await;
+        kill_session(Extension(ctx), Path(dto["id"].as_u64().unwrap())).await.unwrap();
+        assert!(argv.contains("--effort\nmax\n"), "{argv}");
+        assert_eq!(dto["reasoning_effort"], "max");
+        std::fs::remove_file(dir.path().join("arguments")).unwrap();
+
+        // A CLI whose catalogue cannot be read at all is no reason to refuse
+        // the session either.
+        let broken = dir.path().join("tclaude-broken-fixture");
+        std::fs::write(&broken, r#"#!/bin/sh
+case "$1" in --model| --print) exit 4 ;; esac
+printf '%s\n' "$@" > "$(dirname "$0")/arguments"
+while read -r line; do :; done
+"#).unwrap();
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = launch(broken.to_str().unwrap(), &json!({"model": "claude-c[1m]", "reasoningEffort": "high"}));
+        let (status, dto) = create(ctx.clone(), json!({"backend_key":"tclaude","cwd":dir.path()})).await;
+        assert_eq!(status, 200, "{dto}");
+        let argv = recorded_arguments(dir.path()).await;
+        std::fs::remove_file(dir.path().join("arguments")).unwrap();
+        kill_session(Extension(ctx), Path(dto["id"].as_u64().unwrap())).await.unwrap();
+        assert!(argv.contains("--model\nclaude-c[1m]\n"), "{argv}");
+        assert!(!argv.contains("--effort"), "{argv}");
+        assert!(dto["reasoning_effort"].is_null(), "{dto}");
+        // An explicit selection on the same CLI stays strict.
+        let mut strict_config = Config::default();
+        let broken_cfg = strict_config.backends.get_mut("tclaude").unwrap();
+        broken_cfg.enabled = Some(true);
+        broken_cfg.command = broken.to_str().unwrap().into();
+        broken_cfg.args.clear();
+        let ctx = build_test_ctx(strict_config, "test-terminal-defaults-strict".into());
+        let (status, body) = execute(ctx, "create_session", json!({"backend_key":"tclaude","cwd":dir.path(),
+            "model":"claude-c[1m]","reasoning_effort":"high"})).await;
+        assert_eq!(status, 400, "{body}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delegated_terminal_selection_accepts_dsh_model_routes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // An Antigravity stand-in publishing one row per effort level.
+        let cli = dir.path().join("agy-fixture");
+        std::fs::write(&cli, r#"#!/bin/sh
+if [ "$1" = models ]; then
+  printf 'Fetching available models...\ngemini-4-carbon-medium\tGemini 4 Carbon (Medium)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-carbon-low\tGemini 4 Carbon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\n'
+  exit 0
+fi
+printf '%s\n' "$@" > "$(dirname "$0")/arguments"
+while read -r line; do :; done
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = Config::default();
+        let cfg = config.backends.get_mut("antigravity").unwrap();
+        cfg.enabled = Some(true);
+        cfg.command = cli.to_str().unwrap().into();
+        cfg.args.clear();
+        cfg.acp = None;
+        let ctx = build_test_ctx(config, "test-terminal-routes".into());
+        let run = |input: Value| execute(ctx.clone(), "create_session", input);
+        let cwd = dir.path().to_str().unwrap();
+        // The DSH route `gemini-4-carbon` + `medium` launches the row that carries it.
+        let (status, dto) = run(json!({"backend_key":"antigravity","cwd":cwd,"model":"gemini-4-carbon",
+            "reasoning_effort":"medium","strict_selection":true})).await;
+        assert_eq!(status, 200, "{dto}");
+        let argv = recorded_arguments(dir.path()).await;
+        kill_session(Extension(ctx.clone()), Path(dto["id"].as_u64().unwrap())).await.unwrap();
+        assert!(argv.contains("--model\ngemini-4-carbon-medium\n"), "{argv}");
+        assert!(!argv.contains("--effort"), "{argv}");
+        assert_eq!(dto["reasoning_effort"], "medium");
+        std::fs::remove_file(dir.path().join("arguments")).unwrap();
+        // The base id alone is launched as addressed, for the CLI's default effort.
+        let (status, dto) = run(json!({"backend_key":"antigravity","cwd":cwd,"model":"gemini-4-carbon",
+            "strict_selection":true})).await;
+        assert_eq!(status, 200, "{dto}");
+        let argv = recorded_arguments(dir.path()).await;
+        kill_session(Extension(ctx.clone()), Path(dto["id"].as_u64().unwrap())).await.unwrap();
+        assert!(argv.contains("--model\ngemini-4-carbon\n"), "{argv}");
+        // An effort this CLI publishes no row for stays unadvertised.
+        let (status, body) = run(json!({"backend_key":"antigravity","cwd":cwd,"model":"gemini-4-carbon",
+            "reasoning_effort":"xhigh","strict_selection":true})).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body["detail"].as_str().unwrap().contains("not advertised"), "{body}");
+        let (status, body) = run(json!({"backend_key":"antigravity","cwd":cwd,"model":"claude-opus-5-5",
+            "strict_selection":true})).await;
+        assert_eq!(status, 400, "{body}");
     }
 
     #[cfg(unix)]
