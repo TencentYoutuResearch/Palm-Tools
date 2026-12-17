@@ -1,10 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import vm from 'node:vm'
+import { zstdCompressSync } from 'node:zlib'
 import { RuntimeBridge, installRuntimeBridge } from '../src/runtime-bridge.js'
-import { invalidateSessionList, readSessionList, sessionListRevision } from '../src/session-list-read.js'
+import { invalidateSessionList, readSessionList, readSessionListSnapshot, sessionListRevision, sessionListStats } from '../src/session-list-read.js'
+import { ByteBudgetLruCache } from '../src/byte-lru-cache.js'
+import { sessionInspector, oversizedNegativeCacheHit } from '../src/empty-session.js'
+import { registerBotsApi } from '../src/bots-api.js'
+import { perfSnapshot } from '../src/startup-trace.js'
 import { importSavedSession } from '../src/workbench-import.js'
 import { registerWorktreeApi } from '../src/worktree-api.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
@@ -68,9 +76,15 @@ test('RuntimeBridge start() decouples fast command claim loop from a stalled pub
   )
   bridge.start()
   try {
+    // Wait until initial directory publish completes, then trigger a structural
+    // refresh that stalls inside slowPublishGate.
+    for (let i = 0; i < 40 && !bridge.initialPublishDone; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(bridge.initialPublishDone, true)
+    bridge.markDirty('s1', { structural: true })
     // Wait until the background publish loop is blocked inside slowPublishGate.
     await slowPublishStarted
-    assert.equal(bridge.initialPublishDone, true)
     assert.ok(bridge.publishActive, 'background publish is actively stalled on slow IO')
 
     // Enqueue a command while publish is completely blocked; command loop must still claim & settle quickly.
@@ -481,5 +495,437 @@ test('installRuntimeBridge marks session/event and agent/status as incremental d
     assert.equal(bridge.fullPublishNeeded, true, 'session/created triggers structural full publish')
   } finally {
     await bridge.close()
+  }
+})
+
+test('RuntimeBridge 60-warm-session fixture and read-error exponential backoff stay idle/bounded over 6.5s', async () => {
+  // Run both 6.5s real-clock scenarios concurrently so total runtime stays ~6.6s.
+  const runWarmFixture = async () => {
+    const now = Date.now()
+    const warmRows = Array.from({ length: 60 }, (_, i) => ({
+      sessionId: `warm-${i}`,
+      cwd: '/repo',
+      title: `Warm ${i}`,
+      blank: false,
+      running: false,
+      updatedAt: now - (2 * 24 * 60 * 60 * 1000) - i * 1000,
+    }))
+    let listCalls = 0
+    let inspectCalls = 0
+    let claimCalls = 0
+    let heartbeatCalls = 0
+    const services = {
+      sessionController: {
+        list: async () => { listCalls++; return { items: warmRows } },
+        inspect: async () => { inspectCalls++; return { events: [] } },
+      },
+      agents: { get: () => undefined, values: () => [] },
+      workspaceRegistry: { archivedSessionIds: [], list: () => [] },
+      kodeAgents: { profiles: { binding: () => undefined } },
+    }
+    const backend = {
+      call: async (path, body) => {
+        if (path.endsWith('/cloud/status')) return { sync_enabled: false, binding_count: 0 }
+        if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: { gui: false } }
+        if (path.endsWith('/claim')) { claimCalls++; return { commands: [] } }
+        if (path.endsWith('/publish')) {
+          if (!body.sessions?.length) heartbeatCalls++
+          return { sessions: (body.sessions ?? []).map((row, idx) => ({ session_id: row.session_id, id: idx + 1 })) }
+        }
+        return {}
+      },
+    }
+    const bridge = new RuntimeBridge(
+      { get: key => services[key], logger: { warn() {}, info() {} } },
+      backend,
+      { intervalMs: 500, idlePublishIntervalMs: 5000, fullPublishIntervalMs: 60_000 },
+    )
+    bridge.start()
+    try {
+      await new Promise(resolve => setTimeout(resolve, 6500))
+      assert.equal(bridge.initialPublishDone, true)
+      assert.equal(listCalls, 1, `expected exactly 1 initial scan across 60 warm sessions in 6.5s, got ${listCalls}`)
+      assert.equal(inspectCalls, 0, 'warm sessions waiting for 10s tier deadline must not be inspected early')
+      assert.equal(bridge.needsFullPublish(), false, 'deferred warm sessions must never mark directory dirty')
+      assert.ok(claimCalls >= 5, `independent command claim loop must keep running, got ${claimCalls}`)
+      assert.ok(heartbeatCalls >= 1, `independent heartbeat must keep firing, got ${heartbeatCalls}`)
+    } finally {
+      await bridge.close()
+    }
+  }
+
+  const runErrorBackoff = async () => {
+    const now = Date.now()
+    const rows = [{
+      sessionId: 'broken-recent',
+      cwd: '/repo',
+      title: 'Broken',
+      blank: false,
+      running: false,
+      updatedAt: now,
+    }]
+    let listCalls = 0
+    const errorAttemptTimes = []
+    const services = {
+      sessionController: {
+        list: async () => { listCalls++; return { items: rows } },
+        inspect: async () => {
+          errorAttemptTimes.push(Date.now())
+          throw new Error('corrupt session log')
+        },
+      },
+      agents: { get: () => undefined, values: () => [] },
+      workspaceRegistry: { archivedSessionIds: [], list: () => [] },
+      kodeAgents: { profiles: { binding: () => undefined } },
+    }
+    const backend = {
+      call: async (path, body) => {
+        if (path.endsWith('/cloud/status')) return { sync_enabled: false, binding_count: 0 }
+        if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: { gui: false } }
+        if (path.endsWith('/claim')) return { commands: [] }
+        if (path.endsWith('/publish')) {
+          return { sessions: (body.sessions ?? []).map((row, idx) => ({ session_id: row.session_id, id: idx + 1 })) }
+        }
+        return {}
+      },
+    }
+    const bridge = new RuntimeBridge(
+      { get: key => services[key], logger: { warn() {}, info() {} } },
+      backend,
+      { intervalMs: 500, idlePublishIntervalMs: 5000, fullPublishIntervalMs: 60_000 },
+    )
+    bridge.start()
+    try {
+      await new Promise(resolve => setTimeout(resolve, 6500))
+      assert.equal(listCalls, 1, `read errors must not trigger full directory rescans, got ${listCalls}`)
+      assert.ok(errorAttemptTimes.length >= 2 && errorAttemptTimes.length <= 4,
+        `expected exponential backoff (2-4 attempts in 6.5s, not 13), got ${errorAttemptTimes.length}`)
+      if (errorAttemptTimes.length >= 3) {
+        const gap1 = errorAttemptTimes[1] - errorAttemptTimes[0]
+        const gap2 = errorAttemptTimes[2] - errorAttemptTimes[1]
+        assert.ok(gap1 >= 1500, `first error backoff should be ~2000ms, got ${gap1}ms`)
+        assert.ok(gap2 >= gap1 * 1.5, `second error backoff (${gap2}ms) should grow exponentially from first (${gap1}ms)`)
+      }
+    } finally {
+      await bridge.close()
+    }
+  }
+
+  await Promise.all([runWarmFixture(), runErrorBackoff()])
+})
+
+test('RuntimeBridge deletes empty extra keys on publish/archive so dirty updates on A cause 0 full scans after archiving B', async () => {
+  const archived = new Set()
+  const rows = [
+    { sessionId: 'A', cwd: '/repo', title: 'Session A', blank: false, running: false, updatedAt: Date.now() },
+    { sessionId: 'B', cwd: '/repo', title: 'Session B', blank: false, running: false, updatedAt: Date.now() },
+  ]
+  const eventsById = {
+    A: [{ seq: 0, type: 'user/message', data: { id: 'ua', content: [{ type: 'text', text: 'A' }] } }],
+    B: [{ seq: 0, type: 'user/message', data: { id: 'ub', content: [{ type: 'text', text: 'B' }] } }],
+  }
+  const agentA = {
+    id: 'A',
+    status: 'running',
+    session: { snapshotEvents: () => eventsById.A, header: { cwd: '/repo' }, requestHeader: () => ({ config: { model: 'm' } }) },
+    ctx: { sessionProjections: { stateOf: () => undefined } },
+  }
+  const agents = new Map([['A', agentA]])
+  let listCalls = 0
+  const services = {
+    sessionController: {
+      list: async () => { listCalls++; return { items: rows } },
+      inspect: async id => ({ events: eventsById[id] }),
+    },
+    agents: { get: id => agents.get(id), values: () => agents.values() },
+    workspaceRegistry: {
+      get archivedSessionIds() { return [...archived] },
+      list: () => [],
+      archiveSession: async id => { archived.add(id) },
+    },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const backend = {
+    call: async (path, body) => {
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: {} }
+      if (path.endsWith('/publish')) {
+        return { sessions: (body.sessions ?? []).map((row, idx) => ({ session_id: row.session_id, id: idx + 1 })) }
+      }
+      return {}
+    },
+  }
+  const bridge = new RuntimeBridge(
+    { get: key => services[key], logger: { warn() {}, info() {} } },
+    backend,
+    { fullPublishIntervalMs: 60_000 },
+  )
+  await bridge.publish()
+  assert.equal(listCalls, 1)
+
+  // Emit an extra event on B and publish it: B's empty extra key must be removed.
+  bridge.emit('B', { key: 'meta:b', kind: 'meta', payload: { model: 'm' } })
+  assert.equal(bridge.extra.has('B'), true)
+  await bridge.publish({ dirtyOnly: true, coldLimit: 1, priorityIds: ['B'] })
+  assert.equal(bridge.extra.has('B'), false, 'draining extra events must delete the empty key instead of leaving []')
+
+  // Archive B via RuntimeBridge delete command (structural publish retires B).
+  await bridge.execute({ id: 'del-b', kind: 'delete', session_id: 'B', payload: {} })
+  assert.equal(bridge.extra.has('B'), false)
+  // Even if an empty array key is defensively present for an archived session,
+  // incremental publish must prune it instead of falling back to full scans.
+  bridge.extra.set('B', [])
+  const listCallsAfterArchive = listCalls
+
+  // Trigger 5 dirty updates on A: must all use incremental publish with 0 full scans.
+  for (let i = 1; i <= 5; i++) {
+    eventsById.A.push({ seq: i, type: 'assistant/message', data: { turn: i, step: 0, message: { id: `a-${i}`, content: [{ type: 'text', text: `msg ${i}` }] } } })
+    bridge.markDirty('A')
+    assert.equal(bridge.needsIncrementalPublish(), true)
+    await bridge.publish({ dirtyOnly: true, coldLimit: 0 })
+  }
+  assert.equal(listCalls, listCallsAfterArchive, '5 dirty updates on A after archiving B must cause 0 extra full scans')
+})
+
+test('oversized zstd log hits size+mtime negative cache without reopening file and invalidates when mtime changes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-oversized-negcache-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'huge.v4.jsonl.zstd')
+  const frame = zstdCompressSync(Buffer.from(JSON.stringify({ text: 'x'.repeat(6 * 1024 * 1024) }) + '\n'))
+  const compressed = Buffer.concat([frame, frame])
+  await writeFile(path, compressed)
+
+  let mtimeMs = 1_700_000_000_000
+  let sizeBytes = compressed.length
+  let observedCalls = 0
+  const controller = {}
+  const query = {
+    observeSession: async () => {
+      observedCalls++
+      return { events: [{ seq: 0, type: 'user/message', data: { id: 'u1', content: [{ type: 'text', text: 'now small' }] } }], [Symbol.dispose]() {} }
+    },
+  }
+  const persistence = {
+    stat: async () => ({ location: { kind: 'jsonl', path }, sizeBytes, mtimeMs }),
+  }
+  const inspect = sessionInspector(controller, query, persistence)
+
+  // First probe streams zstd, detects >10MiB decoded size, and populates negative cache.
+  const first = await inspect('huge')
+  assert.equal(first, null)
+  assert.equal(observedCalls, 0)
+  const cached = oversizedNegativeCacheHit(controller, query, 'huge')
+  assert.ok(cached?.versionKey?.includes(String(mtimeMs)))
+
+  // Delete file on disk: if a second probe with identical size+mtime tried to
+  // open/decompress the file, it would fail with ENOENT. Negative cache must short-circuit.
+  await unlink(path)
+  const second = await inspect('huge')
+  assert.equal(second, null, 'unchanged size+mtime must hit negative cache without opening the file')
+  assert.equal(observedCalls, 0)
+
+  // Write a small replacement file and bump mtime+size -> negative cache invalidates and reads normally.
+  const smallCompressed = zstdCompressSync(Buffer.from(JSON.stringify({ text: 'tiny' }) + '\n'))
+  await writeFile(path, smallCompressed)
+  sizeBytes = smallCompressed.length
+  mtimeMs += 5000
+  const third = await inspect('huge')
+  assert.ok(third, 'changed size+mtime must bypass negative cache and read the session')
+  assert.equal(observedCalls, 1)
+})
+
+test('readSessionListSnapshot enforces strict revision fencing so stale in-flight results never overwrite newer snapshots', async () => {
+  let resolveRev0
+  let callIndex = 0
+  const controller = {
+    list: async () => {
+      const idx = ++callIndex
+      if (idx === 1) {
+        return new Promise(resolve => { resolveRev0 = resolve })
+      }
+      return { items: [{ sessionId: `fresh-rev-${idx}` }] }
+    },
+  }
+
+  // Start rev-0 read (stays in-flight).
+  const rev0Promise = readSessionListSnapshot(controller, undefined, { source: 'test:rev0' })
+  await Promise.resolve()
+  assert.equal(callIndex, 1)
+
+  // Invalidate -> bumps revision to 1 and detaches stale rev-0 in-flight promise.
+  const newRev = invalidateSessionList(controller)
+  assert.equal(newRev, 1)
+
+  // Start rev-1 read -> must NOT join stale rev-0 promise; resolves immediately with rev-1 data.
+  const rev1Snap = await readSessionListSnapshot(controller, undefined, { maxAgeMs: 5000, source: 'test:rev1' })
+  assert.equal(callIndex, 2)
+  assert.equal(rev1Snap.revision, 1)
+  assert.equal(rev1Snap.stale, false)
+  assert.deepEqual(rev1Snap.directory.items, [{ sessionId: 'fresh-rev-2' }])
+
+  // Now resolve the older rev-0 in-flight read -> must be marked stale and MUST NOT overwrite rev-1 cache.
+  resolveRev0({ items: [{ sessionId: 'stale-rev-0' }] })
+  const rev0Snap = await rev0Promise
+  assert.equal(rev0Snap.revision, 0)
+  assert.equal(rev0Snap.stale, true)
+
+  const cachedAfter = await readSessionList(controller, undefined, { maxAgeMs: 5000, source: 'test:after' })
+  assert.equal(callIndex, 2, 'cached rev-1 snapshot must remain intact without rescanning')
+  assert.deepEqual(cachedAfter.items, [{ sessionId: 'fresh-rev-2' }])
+
+  const stats = sessionListStats(controller)
+  assert.equal(stats.staleDiscarded, 1)
+  assert.equal(stats.bySource['test:rev0'], 1)
+  assert.equal(stats.bySource['test:rev1'], 1)
+
+  const perf = perfSnapshot()
+  assert.equal(typeof perf.el_lag_ms, 'number')
+  assert.equal(typeof perf.heap_mb, 'number')
+  assert.equal(typeof perf.external_mb, 'number')
+  assert.equal(typeof perf.queue_wait_ms, 'number')
+  assert.ok(perf.list_sources['test:rev1'] >= 1)
+})
+
+test('ByteBudgetLruCache and RuntimeBridge history/DTO caches enforce explicit byte budgets with LRU eviction', async () => {
+  const lru = new ByteBudgetLruCache({ maxBytes: 1000 })
+  assert.equal(lru.set('k1', 'a'.repeat(300), 400), true)
+  assert.equal(lru.set('k2', 'b'.repeat(300), 400), true)
+  assert.equal(lru.totalBytes, 800)
+  // Touch k1 so k2 becomes least-recently-used.
+  assert.ok(lru.get('k1'))
+  assert.equal(lru.set('k3', 'c'.repeat(300), 400), true)
+  assert.equal(lru.has('k2'), false, 'least-recently-used entry k2 must be evicted to stay within byte cap')
+  assert.equal(lru.has('k1'), true)
+  assert.equal(lru.has('k3'), true)
+  assert.equal(lru.totalBytes, 800)
+  assert.ok(lru.stats().evictions >= 1)
+  // Single payload larger than maxBytes must never blow the budget.
+  assert.equal(lru.set('giant', 'z'.repeat(2000), 1500), false)
+  assert.ok(lru.totalBytes <= 1000)
+
+  // Verify RuntimeBridge applies byte budget to its historyCache and knownDtoJson.
+  const rows = Array.from({ length: 8 }, (_, i) => ({
+    sessionId: `hist-${i}`,
+    cwd: '/repo',
+    title: `History ${i}`,
+    blank: false,
+    running: false,
+    updatedAt: Date.now() - i * 100,
+  }))
+  const services = {
+    sessionController: {
+      list: async () => ({ items: rows }),
+      inspect: async id => ({
+        events: [{ seq: 0, time: 100, type: 'user/message', data: { id: `u-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: `${id}: ${'p'.repeat(90)}` }] } }],
+      }),
+    },
+    agents: { get: () => undefined, values: () => [] },
+    workspaceRegistry: { archivedSessionIds: [], list: () => [] },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const backend = {
+    call: async (path, body) => {
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: {} }
+      if (path.endsWith('/publish')) {
+        return { sessions: (body.sessions ?? []).map((row, idx) => ({ session_id: row.session_id, id: idx + 1 })) }
+      }
+      return {}
+    },
+  }
+  const bridge = new RuntimeBridge(
+    { get: key => services[key], logger: { warn() {}, info() {} } },
+    backend,
+    { historyCacheMaxBytes: 900, dtoJsonCacheMaxBytes: 1200 },
+  )
+  await bridge.publish()
+  assert.ok(bridge.historyCache.totalBytes <= 900, `historyCache must stay <= 900 bytes, got ${bridge.historyCache.totalBytes}`)
+  assert.ok(bridge.historyCache.stats().evictions > 0, 'historyCache must evict older entries when byte cap is reached')
+  assert.ok(bridge.knownDtoJson.totalBytes <= 1200, `knownDtoJson must stay <= 1200 bytes, got ${bridge.knownDtoJson.totalBytes}`)
+  assert.ok(bridge.knownDtoJson.stats().evictions > 0, 'knownDtoJson must evict older entries when byte cap is reached')
+})
+
+test('bots-api decouples directory, session-tree, and environment so any single slow branch never blocks the others', async () => {
+  const runtime = {
+    hasRuntime: () => true,
+    profiles: { list: () => [{ id: 'p-claude', name: 'Claude Code', type: 'claude' }], sharedState: { desktop_ids: { 'p-claude': 'claude' } }, binding: () => undefined },
+  }
+  const makeApi = ({ slowDirectory = false, slowTree = false, slowEnv = false }) => {
+    let handler
+    const never = new Promise(() => {})
+    const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'main' } }] }
+    const backend = {
+      call: async path => {
+        if (path === '/api/v1/messaging/workbench/bots') return roster
+        if (path === '/api/v1/messaging/workbench/watches') return { watches: [], runs: [] }
+        if (path === '/api/v1/messaging/workbench/documents/session-tree') {
+          if (slowTree) await never
+          return { value: { links: { 'sub-1': { kind: 'subtask', parent: 'main', title: 'Child Task' } } } }
+        }
+        if (path === '/api/v1/messaging/runtime/sessions') {
+          return { sessions: [{ runtime: 'dsh', runtime_session_id: 'sub-1', title: 'Child Task', status: 'idle' }] }
+        }
+        return {}
+      },
+    }
+    const services = {
+      kodeAgents: runtime,
+      sessionController: {
+        list: async () => {
+          if (slowDirectory) await never
+          return { items: [{ sessionId: 'main', title: 'Main Chat', blank: false, updatedAt: 1000 }] }
+        },
+      },
+      workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+    }
+    const ctx = {
+      get: name => services[name],
+      connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+      webServer: { register: route => { if (route.path === '/api/kode/bots') handler = route.handler; return () => {} } },
+    }
+    registerBotsApi(ctx, backend, {
+      execFile: async () => {
+        if (slowEnv) await never
+        return { stdout: 'Logged in to github.com account octocat', stderr: '' }
+      },
+    })
+    return async () => {
+      const req = { method: 'GET', url: '/api/kode/bots', headers: {} }
+      const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }
+      await handler(req, res)
+      return res.body
+    }
+  }
+
+  // Case 1: slow environment must NOT block directory (main_session_id) or session-tree (sub-1).
+  {
+    const get = makeApi({ slowEnv: true })
+    await get()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const view = await get()
+    assert.equal(view.partial, true)
+    assert.equal(view.bots[0].main_session_id, 'main', 'directory must deliver while environment is stalled')
+    assert.ok(view.bots[0].sessions.some(s => s.id === 'sub-1'), 'session-tree must deliver while environment is stalled')
+    assert.equal(view.connector_env, null)
+  }
+
+  // Case 2: slow session-tree must NOT block directory or environment.
+  {
+    const get = makeApi({ slowTree: true })
+    await get()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const view = await get()
+    assert.equal(view.partial, true)
+    assert.equal(view.bots[0].main_session_id, 'main', 'directory must deliver while session-tree is stalled')
+    assert.equal(view.connector_env?.github?.authenticated, true, 'environment must deliver while session-tree is stalled')
+  }
+
+  // Case 3: slow directory must NOT block environment or session-tree.
+  {
+    const get = makeApi({ slowDirectory: true })
+    await get()
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const view = await get()
+    assert.equal(view.partial, true)
+    assert.equal(view.connector_env?.github?.authenticated, true, 'environment must deliver while directory is stalled')
+    assert.ok(view.bots[0].sessions.some(s => s.id === 'sub-1'), 'session-tree must deliver via fallback while directory is stalled')
   }
 })

@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs'
-import { readSessionList } from './session-list-read.js'
-import { startupTrace } from './startup-trace.js'
+import { invalidateSessionList, readSessionList, readSessionListSnapshot, sessionListRevision } from './session-list-read.js'
+import { eventLoopLagMs, memoryUsageMb, startupTrace } from './startup-trace.js'
 import { markViewInteractive } from './startup-priority.js'
 /**
  * Bots ("伙伴") in the dsh view. The roster lives in the Kode backend and is
@@ -368,7 +368,7 @@ export async function launchBot(ctx, roster, bot, { task, workspace, permission,
 async function liveMainRow(ctx, bot, roster, { includeArchived = false } = {}) {
   const runtime = ctx.get('kodeAgents'), controller = ctx.get('sessionController')
   if (!mainAliases(roster, runtime, bot).length || !controller) return null
-  const sessions = (await readSessionList(controller))?.items ?? []
+  const sessions = (await readSessionList(controller, undefined, { source: 'partners:live-main' }))?.items ?? []
   const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
   const rosterView = roster ?? { bots: [bot] }
   const live = mainSessions(rosterView, runtime, sessions, archived).resolved.get(bot.id)
@@ -528,8 +528,29 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-voice.json') } : {}),
   })
   if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore })
-  let firstView = true, details = null, detailsPending = null, tracedDetails = false
-  const invalidateDetails = () => { details = detailsPending = null }
+  const DETAIL_STAGES = ['directory', 'sessionTree', 'connectors', 'environment', 'voices', 'templates', 'routines', 'workspaceFilters']
+  const createDetailsState = revision => ({
+    revision,
+    ready: new Set(),
+    pending: new Map(),
+    sessions: [],
+    sessionLinks: [],
+    runs: [],
+    rawConnectors: [],
+    connectorEnv: null,
+    voices: {},
+    templates: [],
+    routines: [],
+    filters: {},
+    directoryPromise: null,
+    directoryResolved: false,
+    sessionTreeNeedsDirRecompute: false,
+  })
+  let firstView = true, detailsRevision = 0, detailsState = createDetailsState(0), tracedDetails = false
+  const invalidateDetails = () => {
+    detailsRevision++
+    detailsState = createDetailsState(detailsRevision)
+  }
   const timed = (stage, operation, started, trace) => {
     const at = performance.now()
     return Promise.resolve(operation).finally(() => {
@@ -547,52 +568,118 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ])
     return { worktreeRoot: settings?.worktree_root_dir, worktreeParents: index?.worktreeParents }
   }
-  /** The slow, independent reads behind a full roster view. On a cold start
-   *  the session directory, watches and connector documents can all be queued
-   *  behind the workbench service's startup IO; they are loaded once in the
-   *  background instead of gating the first paint of the partner sidebar. */
+  /** The slow, independent reads behind a full roster view. Directory,
+   *  session-tree, connector environment, watches and catalog data run as
+   *  decoupled async pipelines so whichever branch settles first is delivered
+   *  immediately instead of being stalled behind a single Promise.all barrier. */
   const readDetails = ({ freshSessionList = false } = {}) => {
-    if (!freshSessionList && detailsPending) return detailsPending
-    const started = performance.now(), trace = !tracedDetails
-    tracedDetails = true
-    if (trace) startupTrace('partners details-start')
-    const step = (stage, operation) => timed(stage, operation, started, trace)
     const controller = ctx.get('sessionController')
-    const directoryRead = controller
-      ? (freshSessionList ? controller.list({}) : readSessionList(controller, undefined, { maxAgeMs: 5000 }))
-      : Promise.resolve(null)
-    // Keep the connector read after pruning, which may update that document.
-    const connectorsRead = (async () => {
-      const watchData = await backend.call(WATCHES).catch(() => null)
-      if (watchData?.watches?.length) await connectorsStore.pruneOrphanWatches(watchData.watches).catch(() => {})
-      return { runs: watchData?.runs ?? [], rawConnectors: await connectorsStore.readAll().catch(() => []) }
-    })()
-    const pending = Promise.all([
-        step('session-list', directoryRead),
-        step('session-tree', readSessionTree(ctx, backend, directoryRead).catch(() => [])),
-        step('connectors', connectorsRead),
-        step('connector-environment', connectorsStore.environment().catch(() => null)),
-        step('voices', voiceStore.readAll()),
-        step('templates', botTemplates().catch(() => [])),
-        step('routines', botRoutines().catch(() => [])),
-      step('workspace-filters', workspaceFilters()),
-    ]).then(([sessionPage, sessionLinks, connectors, connectorEnv, voices, templates, routines, filters]) => {
-      if (detailsPending !== pending) return null
-      details = {
-        sessions: sessionPage?.items ?? [],
-        sessionLinks,
-        runs: connectors.runs,
-        rawConnectors: connectors.rawConnectors,
-        connectorEnv, voices, templates, routines, filters,
+    if (freshSessionList && controller) invalidateSessionList(controller)
+    const state = detailsState
+    const gen = state.revision
+    const started = performance.now(), trace = !tracedDetails
+    if (trace && state.ready.size === 0 && state.pending.size === 0) {
+      tracedDetails = true
+      startupTrace('partners details-start')
+    }
+    const checkAllReady = () => {
+      if (trace && state.ready.size === DETAIL_STAGES.length) {
+        startupTrace('partners details-ready', {
+          total_ms: performance.now() - started,
+          sessions: state.sessions.length,
+          el_lag_ms: eventLoopLagMs(),
+          ...memoryUsageMb(),
+        })
       }
-      if (trace) startupTrace('partners details-ready', { total_ms: performance.now() - started, sessions: details.sessions.length })
-      return details
-    }).catch(error => {
-      ctx.logger?.warn?.('Kode partners: reading startup details failed: %s', error.message)
-      return null
-    }).finally(() => { if (detailsPending === pending) detailsPending = null })
-    detailsPending = pending
-    return pending
+    }
+    const runStage = (stage, traceStage, fn, onValue) => {
+      if (state.ready.has(stage)) return Promise.resolve()
+      const existing = state.pending.get(stage)
+      if (existing) return existing
+      const task = timed(traceStage, fn(), started, trace)
+        .then(value => {
+          // Strict revision fencing: stale in-flight results from an older
+          // revision must never overwrite a newer detailsState.
+          if (detailsRevision !== gen || detailsState !== state) return
+          const committed = onValue(value)
+          if (committed !== false) {
+            state.ready.add(stage)
+            checkAllReady()
+          }
+        })
+        .catch(error => {
+          if (detailsRevision !== gen || detailsState !== state) return
+          ctx.logger?.warn?.('Kode partners: reading %s failed: %s', traceStage, error.message)
+          state.ready.add(stage)
+          checkAllReady()
+        })
+        .finally(() => {
+          if (state.pending.get(stage) === task) state.pending.delete(stage)
+        })
+      state.pending.set(stage, task)
+      return task
+    }
+    if (!state.directorySnapshotPromise) {
+      state.directorySnapshotPromise = controller
+        ? readSessionListSnapshot(controller, undefined, {
+          maxAgeMs: freshSessionList ? 0 : 5000,
+          source: freshSessionList ? 'partners:fresh' : 'partners:directory',
+        })
+        : Promise.resolve({ directory: null, stale: false })
+      state.directoryPromise = state.directorySnapshotPromise.then(snap => snap?.directory ?? null, () => null)
+    }
+    const tasks = [
+      runStage('directory', 'session-list', () => state.directorySnapshotPromise, snap => {
+        if (controller && snap && (snap.stale || snap.revision !== sessionListRevision(controller))) {
+          state.directorySnapshotPromise = null
+          state.directoryPromise = null
+          return false
+        }
+        const directory = snap?.directory ?? null
+        state.sessions = directory?.items ?? []
+        state.directoryResolved = true
+        if (state.sessionTreeNeedsDirRecompute && directory) {
+          state.sessionTreeNeedsDirRecompute = false
+          void readSessionTree(ctx, backend, Promise.resolve(directory), { source: 'partners:session-tree-enrich' })
+            .then(links => {
+              if (detailsRevision === gen && detailsState === state && Array.isArray(links)) state.sessionLinks = links
+            })
+            .catch(() => {})
+        }
+        return true
+      }),
+      runStage('sessionTree', 'session-tree', () => readSessionTree(ctx, backend, state.directoryPromise, {
+        directoryTimeoutMs: 50,
+        source: 'partners:session-tree',
+      }).catch(() => []), links => {
+        state.sessionLinks = Array.isArray(links) ? links : []
+        if (!state.directoryResolved) state.sessionTreeNeedsDirRecompute = true
+      }),
+      runStage('connectors', 'connectors', async () => {
+        const watchData = await backend.call(WATCHES).catch(() => null)
+        if (watchData?.watches?.length) await connectorsStore.pruneOrphanWatches(watchData.watches).catch(() => {})
+        return { runs: watchData?.runs ?? [], rawConnectors: await connectorsStore.readAll().catch(() => []) }
+      }, connectors => {
+        state.runs = connectors?.runs ?? []
+        state.rawConnectors = connectors?.rawConnectors ?? []
+      }),
+      runStage('environment', 'connector-environment', () => connectorsStore.environment().catch(() => null), env => {
+        state.connectorEnv = env ?? null
+      }),
+      runStage('voices', 'voices', () => voiceStore.readAll().catch(() => ({})), voices => {
+        state.voices = voices ?? {}
+      }),
+      runStage('templates', 'templates', () => botTemplates().catch(() => []), templates => {
+        state.templates = Array.isArray(templates) ? templates : []
+      }),
+      runStage('routines', 'routines', () => botRoutines().catch(() => []), routines => {
+        state.routines = Array.isArray(routines) ? routines : []
+      }),
+      runStage('workspaceFilters', 'workspace-filters', () => workspaceFilters().catch(() => ({})), filters => {
+        state.filters = filters ?? {}
+      }),
+    ]
+    return Promise.all(tasks).then(() => (detailsRevision === gen && detailsState === state ? state : null))
   }
   const view = async (roster, { waitForDetails = true, afterWrite = false } = {}) => {
     const started = performance.now(), trace = firstView
@@ -606,7 +693,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       try { await Promise.race([pending, delay(1500, null, { signal: timer.signal })]) }
       finally { timer.abort() }
     }
-    const snapshot = details ?? {}
+    const snapshot = detailsState
     const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
     const connectors = (snapshot.rawConnectors ?? []).map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
     const registry = ctx.get('workspaceRegistry')
@@ -629,7 +716,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       connectorEnv: snapshot.connectorEnv ?? null,
       voices: snapshot.voices ?? {},
     })
-    if (!details) result.partial = true
+    if (snapshot.ready.size < DETAIL_STAGES.length) result.partial = true
     if (trace) startupTrace('partners view-ready', { bots: result.bots.length, total_ms: performance.now() - started })
     markViewInteractive()
     return result
@@ -947,7 +1034,8 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       if (input?.action === 'restore_main') {
         return send(res, 200, await withBot(input.id, async () => {
           const roster = await backend.call(BOTS)
-          const list = ctx.get('sessionController')?.list({})
+          const controller = ctx.get('sessionController')
+          const list = controller ? readSessionList(controller, undefined, { source: 'partners:restore-main' }) : Promise.resolve(null)
           const [page, sessionLinks] = await Promise.all([list, readSessionTree(ctx, backend, list).catch(() => [])])
           const sessions = page?.items ?? []
           const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
