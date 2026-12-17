@@ -75,3 +75,41 @@ export function memoryPromptInput({ cwd, scope = memoryScope(cwd), backend = 'ds
 
   return { type: 'text', text, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) }
 }
+
+export function requestsMemory(messages) {
+  return messages.some(m => ['human', 'user'].includes(m.source?.kind)
+    && m.content.some(p => p.type === 'text' && /记住|以后都|这是规范|\bremember\b/i.test(p.text)))
+}
+
+export function compactBoundary({ method, params }) {
+  const item = params?.item
+  return method === 'compact_boundary' || method === 'thread/compacted'
+    || params?.type === 'compact_boundary'
+    || (method === 'item/completed' && item?.status !== 'failed' && (item?.type === 'contextCompaction'
+      || item?.type === 'compact_boundary' || item?.kind === 'think' && item.title === 'Compact conversation'))
+}
+
+export function appendMemoryReminder(input, codex, missed) {
+  if (input.some(part => part.text?.includes('<kode-memory-reminder>'))) return
+  const text = [
+    '<kode-memory-reminder>',
+    (missed ? '上轮有记忆请求未见提议，若仍适用请核对。' : '') +
+      '用户说“记住/以后都/这是规范/remember”时，先 memory_search 查重，再用 memory_propose 送审新规则，勿仅写本地 MEMORY.md。跳过重复、敏感或临时内容。',
+    '</kode-memory-reminder>',
+  ].join('\n')
+  input.push({ type: 'text', text, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })
+}
+
+export function missedProposal(requested, events) {
+  return requested && !events.some(e => {
+    if (e.type !== 'tool/call') return false
+    let name = e.data.name
+    if (name === 'kode_native_mcpToolCall' || name === 'kode_native_commandExecution') {
+      try {
+        const item = JSON.parse(e.data.arguments)
+        name = item.tool ?? item.title
+      } catch { return false }
+    }
+    return /(?:^|__)memory_propose$/.test(name)
+  })
+}
