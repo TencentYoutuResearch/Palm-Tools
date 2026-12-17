@@ -1,3 +1,4 @@
+import { desktopFiles } from './desktop-files.js'
 import { installConnection } from '@deepseek-ai/dsh-client-connection/client'
 import { waitForSessionService } from './readiness.js'
 import { createModelCatalogReader } from './model-catalog.js'
@@ -27,6 +28,8 @@ export async function apply(ctx) {
   const lastSessions = new Map()
   const listeners = new Set(), publish = () => { snapshot = { current, switching, revision, catalogHost, priorSessionIds }; for (const fn of listeners) fn() }
   let snapshot = { current, switching, revision, catalogHost, priorSessionIds }
+  const desktop = globalThis.kodeDesktop?.filePath ? desktopFiles(globalThis, () => snapshot) : {}
+  if (desktop.dispose) ctx.effect(() => desktop.dispose, 'kode.desktop-files')
   const pathFor = (input, host = current) => {
     const url = new URL(input, window.location.href)
     if (url.origin !== window.location.origin && !['ws:', 'wss:'].includes(url.protocol)) throw new Error('Unsupported cross-origin Host path')
@@ -128,6 +131,7 @@ export async function apply(ctx) {
   }
 
   const service = {
+    desktop,
     get current() { return current }, path: pathFor, fetch: fetchHost,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
     async select(host, target = {}) {

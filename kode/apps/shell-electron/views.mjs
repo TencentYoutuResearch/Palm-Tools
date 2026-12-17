@@ -1,4 +1,5 @@
-import { WebContentsView, app, session, shell } from 'electron'
+import { previewAllowed } from './web-policy.mjs'
+import { BrowserWindow, WebContentsView, app, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -108,6 +109,20 @@ export class Views {
       contents.setWindowOpenHandler(details => {
         const island = this.desktop.windowOpen(current, details)
         if (island) return island
+        if (previewAllowed(current, details.url) && !details.postBody) {
+          current.preview?.destroy()
+          const preview = new BrowserWindow({ parent: this.window, width: 960, height: 720,
+            webPreferences: { session: extensionSession, sandbox: true, contextIsolation: true, nodeIntegration: false } })
+          current.preview = preview
+          const wc = preview.webContents
+          wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+          const guard = (event, target) => { if (!previewAllowed(current, event.url ?? target)) event.preventDefault() }
+          wc.on('will-navigate', guard)
+          wc.on('will-redirect', guard)
+          preview.on('closed', () => { if (current.preview === preview) current.preview = null })
+          void preview.loadURL(details.url).catch(() => { if (!preview.isDestroyed()) preview.destroy() })
+          return { action: 'deny' }
+        }
         // Explicit page links use the system browser; never give them a Kode preload.
         if (/^https?:\/\//.test(details.url) && new URL(details.url).origin !== url.origin) void shell.openExternal(details.url)
         return { action: 'deny' }
@@ -160,6 +175,7 @@ export class Views {
     if (!record) return
     this.log('close', record)
     this.items.delete(key(record.extension, record.name))
+    record.preview?.destroy()
     this.browser.closeOwner(record)
     this.desktop.closeOwner(record)
     this.window.contentView.removeChildView(record.view)

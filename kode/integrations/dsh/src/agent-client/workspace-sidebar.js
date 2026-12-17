@@ -39,6 +39,24 @@
     return { data, setData, error, setError, loaded: projectHostsCache !== undefined }
   }
   // Use the shipped native/browse flow without recursing into our project dialog.
+  function DesktopDirectoryFlow(props) {
+    const latest = useRef(props)
+    latest.current = props
+    useEffect(() => {
+      if (!props.open) return
+      let live = true
+      Promise.resolve().then(async () => {
+        if (!live) return
+        const path = await props.pick()
+        if (live) {
+          if (path) latest.current.onPicked(path)
+          else latest.current.onCancel()
+        }
+      }).catch(error => { if (live) latest.current.onError(error.message) })
+      return () => { live = false }
+    }, [props.open, props.pick])
+    return null
+  }
   function DirectoryFlow({ slots, renderFactorySlot, ...owner }) {
     const entries = useSyncExternalStore(fn => slots.subscribe('sidebar.workspaces.directoryFlow', fn), () => slots.entries('sidebar.workspaces.directoryFlow'))
     const readFactory = name => typeof slots.factory === 'function' ? slots.factory(name) : undefined
@@ -47,6 +65,8 @@
     const nativeFactory = useSyncExternalStore(subscribeFactory('directory.browser.native'), () => readFactory('directory.browser.native'))
     const remote = transport?.current && transport.current !== 'local'
     const host = transport?.current ?? 'local'
+    if (!remote && transport?.desktop?.pick && globalThis.kodeDesktop?.pickDirectory)
+      return h(DesktopDirectoryFlow, { ...owner, pick: transport.desktop.pick })
     if (typeof renderFactorySlot === 'function') {
       if (remote) return renderFactorySlot('directory.browser.web', owner, { fallback: null })
       return renderFactorySlot('directory.browser', owner, {
