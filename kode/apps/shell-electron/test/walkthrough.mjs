@@ -143,8 +143,11 @@ export async function runWalkthrough(profile, signal) {
       assert.equal(await usingTarget(dsh, send => evaluate(send,
         "!!window.kodeDesktop && !!window.kodeHost && document.documentElement.dataset.kodeEmbed === '1'")), true)
     })
+    const shell = (await targets()).find(target => target.url.startsWith('kode-app://gui/'))
+    assert.ok(shell, 'Svelte shell is missing')
+    const inShell = expression => usingTarget(shell, send => evaluate(send, expression))
+    const inDsh = expression => usingTarget(dsh, send => evaluate(send, expression))
     await scan('view-restack', async () => {
-      const shell = (await targets()).find(target => target.url.startsWith('kode-app://gui/'))
       await usingTarget(shell, send => evaluate(send, `(async () => {
         const port = document.querySelector('.ext-port')
         if (!port) throw new Error('ExtensionViewPort is missing')
@@ -183,6 +186,48 @@ export async function runWalkthrough(profile, signal) {
           '!document.hasFocus() && !window.kodeShell && !window.kodeDesktop')), true)
       })
     }
+    await scan('modal-occlusion', async () => {
+      const snapshot = () => inShell("window.kodeShell.invoke('walkthrough_view_snapshot')")
+      const visible = async (expected) => {
+        const state = await snapshot()
+        return state.dsh?.visible === expected &&
+          state.sidebar.find(page => page.id === 'walkthrough')?.visible === expected
+      }
+      await until(() => visible(true), 'visible native views before Settings')
+      await inShell("window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, ctrlKey: true }))")
+      await until(() => inShell("!!document.querySelector('[role=dialog][aria-modal=true] .nav-close')"), 'Settings dialog')
+      await until(() => visible(false), 'native views hidden behind Settings')
+      await inShell("document.querySelector('[role=dialog] .nav-close').click()")
+      await until(() => visible(true), 'native views restored after Settings')
+      await inDsh("window.kodeDesktop.browser.request('close', { id: 'walkthrough' })")
+    })
+
+    await scan('shared-memory-panel', async () => {
+      const body = 'The walkthrough memory fixture is visible in the shared memory panel.'
+      await inShell(`window.kodeShell.invoke('memory_propose', { args: { scope: 'shared', body: ${JSON.stringify(body)} } })`)
+      const fact = 'The approved fixture documents Kode renderer diagnostics.'
+      await inShell(`(async () => {
+        const id = await window.kodeShell.invoke('memory_propose', { args: { scope: 'shared', body: ${JSON.stringify(fact)} } })
+        await window.kodeShell.invoke('memory_review', { id, verdict: { kind: 'approve' } })
+      })()`)
+      await inDsh("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, shiftKey: true }))")
+      await until(() => inDsh(`document.querySelector('#kode-memory-pending')?.textContent.includes(${JSON.stringify(body)})`), 'pending memory fixture')
+      await inDsh("document.querySelector('#kode-memory-tab-facts').click()")
+      await until(() => inDsh("!!document.querySelector('#kode-memory-facts')"), 'approved memory tab')
+      for (const label of ['列表', '图谱']) {
+        assert.ok(await inDsh(`(() => {
+          const mode = [...document.querySelectorAll('.kode-memory-modes button')]
+            .find(button => button.textContent.trim() === ${JSON.stringify(label)})
+          mode?.click()
+          return Boolean(mode)
+        })()`), label + ' control is missing')
+        await until(() => inDsh(`document.querySelector('.kode-memory-modes [aria-pressed=true]')?.textContent.trim() === ${JSON.stringify(label)}`), label + ' memory mode')
+        const rendered = label === '列表'
+          ? `document.querySelector('#kode-memory-facts .kode-agent-rows')?.textContent.includes(${JSON.stringify(fact)})`
+          : "!!document.querySelector('#kode-memory-facts canvas.kode-memory-sphere')"
+        await until(() => inDsh(rendered), label + ' memory content')
+      }
+    })
   } finally {
     fixture.closeAllConnections()
     await new Promise(done => fixture.close(done))

@@ -180,6 +180,14 @@ async function start() {
     if (!trustedGui(event) || typeof command !== 'string' || !/^[a-zA-Z0-9_.]+$/.test(command) || !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Untrusted desktop RPC')
     if (Object.hasOwn(native, command)) return native[command](args)
     switch (command) {
+      case 'walkthrough_view_snapshot': {
+        if (!walkthrough) throw new Error('Unsupported desktop RPC')
+        const dsh = views.get('kode.new-ui', 'dsh')
+        return {
+          dsh: dsh ? { visible: dsh.view.getVisible(), bounds: dsh.view.getBounds() } : null,
+          sidebar: dsh ? browser.ownerPages(dsh).map(page => ({ id: page.id, visible: page.view.getVisible() })) : [],
+        }
+      }
       case 'take_bot_notification_clicks': return botNotices.takeClicks()
       case 'extension_view_show':
       case 'extension_view_show_in': return views.show(args)
