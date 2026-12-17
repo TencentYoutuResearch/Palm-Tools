@@ -383,17 +383,13 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(railTree.children.find(c => c?.type?.name === 'BotsSidebarSection').props.workspacesHidden, false, 'narrow rail keeps divider before native workspace icons')
   assert.equal(renderCollapseControl(railTree), null, 'narrow rail does not inject wide collapse button')
 
-  // 4. KodeSettings → 个性化 reflects collapsed state with updated copy and toggles it in real time
-  const KodeSettings = harness.ctx.slots.entries('settings.section').find(e => e.options.id === 'agent-presets').component
+  // 4. Personalization settings section reflects collapsed state with updated copy and toggles it in real time
+  const PersonalizationSection = harness.ctx.slots.entries('settings.section').find(e => e.options.id === 'kode-personalization').component
   const renderPersonalizationSwitch = () => {
     harness.beginRender('settings')
-    const settingsTree = KodeSettings({ sessions: harness.services.sessions, slots: harness.ctx.slots })
-    const tabBtn = findAll(settingsTree, n => n.props?.id === 'kode-settings-tab-personalization')[0]
-    tabBtn.props.onClick()
-    harness.beginRender('settings')
-    const pTree = KodeSettings({ sessions: harness.services.sessions, slots: harness.ctx.slots })
+    const pTree = PersonalizationSection({ sessions: harness.services.sessions, slots: harness.ctx.slots })
     const layoutBody = findAll(pTree, n => n.type?.name === 'SidebarLayoutSettingsBody')[0]
-    assert.ok(layoutBody, 'SidebarLayoutSettingsBody renders inside personalization tab')
+    assert.ok(layoutBody, 'SidebarLayoutSettingsBody renders inside personalization section')
     const bodyTree = layoutBody.type(layoutBody.props)
     const bodyText = textOf(bodyTree)
     assert.match(bodyText, /在侧边栏展开工作区/)

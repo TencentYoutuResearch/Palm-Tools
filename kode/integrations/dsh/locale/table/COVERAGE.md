@@ -4,8 +4,8 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2220** 条（其中带占位符的模板 key 259 条）
-- 尚未收录的 UI 文案：**221** 条（出现 243 次）
+- 字典收录源文案：**2223** 条（其中带占位符的模板 key 259 条）
+- 尚未收录的 UI 文案：**218** 条（出现 240 次）
 - 需人工判断的中文字符串：**136** 条（出现 138 次）
 - 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
@@ -23,7 +23,7 @@
 | 文件 | 未收录（独立 / 出现） |
 | --- | --- |
 | src/agent-client/bot-profile.js | 62 / 63 |
-| src/agent-client/settings-page.js | 46 / 50 |
+| src/agent-client/settings-page.js | 43 / 47 |
 | src/agent-client/delegation-settings.js | 25 / 33 |
 | src/agent-client/host-settings.js | 18 / 22 |
 | src/agent-client/session-panel.js | 15 / 15 |
@@ -276,24 +276,21 @@
 - `227` 自定义白名单（仅显示已勾选的 CLI）。
 - `229` 仅控制刘海与展开面板顶部的订阅额度项；下方跨设备 Token 与费用汇总仍统计全部 CLI。
 - `253` 管理 macOS 通知授权以及完成或等待操作时的提醒。
-- `283` Agent 与模型
-- `284` 协作与委派
-- `285` 会话与通知
-- `324` 服务与电源
-- `324` 查看主机服务版本、重启恢复与息屏保持唤醒。
-- `331` 状态栏与刘海
-- `338` 会话生命周期
-- `344` 头像与会话背景
-- `514` 新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。
-- `515` 新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。
-- `516` 新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。
-- `517` 新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。
-- `518` 新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。
-- `538` 独立会话存储
-- `574` Agent 配置由连接此主机的 Kode 管理。
-- `574` 本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。
-- `576` 检查 CLI 的主机
-- `577` 默认执行器
+- `325` 服务与电源
+- `325` 查看主机服务版本、重启恢复与息屏保持唤醒。
+- `332` 状态栏与刘海
+- `339` 会话生命周期
+- `345` 头像与会话背景
+- `526` 新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。
+- `527` 新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。
+- `528` 新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。
+- `529` 新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。
+- `530` 新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。
+- `550` 独立会话存储
+- `586` Agent 配置由连接此主机的 Kode 管理。
+- `586` 本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。
+- `588` 检查 CLI 的主机
+- `589` 默认执行器
 
 ### src/agent-client/workspace-sidebar.js
 
@@ -396,7 +393,7 @@
 | src/agent-client/integration-hub.js | 313 | ${packages.length} 个插件 |
 | src/agent-client/integration-hub.js | 457 | ${pair.profile.name} 状态读取失败：${pair.state.error} |
 | src/agent-client/integration-hub.js | 456 | ${pair.profile.name} 登录失败：${pair.failure} |
-| src/agent-client/settings-page.js | 543 | ${profile.name} 独立会话存储 |
+| src/agent-client/settings-page.js | 555 | ${profile.name} 独立会话存储 |
 | src/agent-client/wecom-settings.js | 121 | ${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ?  |
 | src/agent-client/integration-hub.js | 414 | ${row.profile} 状态读取 |
 | src/agent-client/subagents-pill.js | 185 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
@@ -417,13 +414,13 @@
 | src/agent-client/cli-access-ui.js | 231 | ) ? `安装 ${profile.name} CLI` : `登录 ${profile.name}`, className:  |
 | src/agent-client/bot-connectors.js | 730 | , { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy ===  |
 | src/agent-client/agent-controls.js | 44 | : `dsh 模式：${label(roster.find(p => p.id === current))}`,  |
-| src/agent-client/settings-page.js | 445 | : `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h( |
-| src/agent-client/settings-page.js | 444 | : `已安装 ${current}` }, `v${current}`) : h( |
+| src/agent-client/settings-page.js | 457 | : `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h( |
+| src/agent-client/settings-page.js | 456 | : `已安装 ${current}` }, `v${current}`) : h( |
 | src/agent-client/integration-hub.js | 327 | : `更新并同步 ${source.id}`, onClick: () => void operate({ action:  |
 | src/agent-client/integration-hub.js | 324 | : `查看 ${source.id} 详情`, onClick: () => openPreview(source.id) },  |
-| src/agent-client/settings-page.js | 612 | : `编辑 ${p.name}`,  |
+| src/agent-client/settings-page.js | 624 | : `编辑 ${p.name}`,  |
 | src/agent-client/integration-hub.js | 325 | : `编辑 ${source.id}`,  |
-| src/agent-client/settings-page.js | 508 | : `设置 ${profile.name} 默认模型`,  |
+| src/agent-client/settings-page.js | 520 | : `设置 ${profile.name} 默认模型`,  |
 | src/agent-client/agent-controls.js | 15 | : agent ? `Agent：${label}` : `模型：${label}`,  |
 | src/agent-client/integration-hub.js | 441 | 一键授权 ${loginable.length} 项 |
 | src/agent-client/integration-hub.js | 416 | 一键授权完成：成功 ${ok.length} 项 |
@@ -435,11 +432,11 @@
 | src/agent-client/remote-device-conversation.js | 11 | 信号 ${value} |
 | src/agent-client/mentions.js | 471 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
 | src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
-| src/agent-client/settings-page.js | 618 | 删除 ${draft.name}？ |
+| src/agent-client/settings-page.js | 630 | 删除 ${draft.name}？ |
 | src/agent-client/bot-profile.js | 1613 | 删除伙伴「${bot.name}」 |
-| src/agent-client/settings-page.js | 456 | 到 ${outcome.to} |
+| src/agent-client/settings-page.js | 468 | 到 ${outcome.to} |
 | src/agent-client/remote-device-conversation.js | 946 | 发送到 ${device.name \|\| device.device_id} |
-| src/agent-client/settings-page.js | 457 | 可更新到 ${outcome.latest} |
+| src/agent-client/settings-page.js | 469 | 可更新到 ${outcome.latest} |
 | src/agent-client/remote-device-conversation.js | 10 | 命令第 ${n} 行 |
 | src/agent-client/cli-access-ui.js | 259 | 在 ${hostName} 上操作；完成后返回此处验证。 |
 | src/agent-client/integration-hub.js | 393 | 在 ${name} 中登录 ${row.name} |
@@ -452,10 +449,10 @@
 | src/agent-client/mentions.js | 470 | 展开更多远程会话 (+${hidden}) |
 | src/agent-client/mentions.js | 578 | 工作区: ${data.workspaces} |
 | src/agent-client/tapd-settings.js | 76 | 已保存并通过 ${res.verified.channel === 'mcp' ? 'TAPD MCP' : 'TAPD OpenAPI'} 验证（可访问 ${res.verified.workspace_count ?? 0} 个项目） |
-| src/agent-client/settings-page.js | 528 | 已在启动参数中自定义 ${spec.argFlag}，此开关不生效。 |
-| src/agent-client/settings-page.js | 528 | 已在环境变量中自定义 ${spec.envVar}，此开关不生效。 |
+| src/agent-client/settings-page.js | 540 | 已在启动参数中自定义 ${spec.argFlag}，此开关不生效。 |
+| src/agent-client/settings-page.js | 540 | 已在环境变量中自定义 ${spec.envVar}，此开关不生效。 |
 | src/agent-client/remote-device-conversation.js | 418 | 已完成，用时 ${formatRemoteDuration(entry.durationMs)} |
-| src/agent-client/settings-page.js | 456 | 已更新${outcome.from ?  |
+| src/agent-client/settings-page.js | 468 | 已更新${outcome.from ?  |
 | src/agent-client/wecom-settings.js | 48 | 已获取 ${(res.sessions ?? []).length} 个企微会话 |
 | src/agent-client/bot-profile.js | 801 | 打开 ${row.bot.name} 设置 |
 | src/agent-client/bot-profile.js | 802 | 打开 ${row.bot.name} 设置 |

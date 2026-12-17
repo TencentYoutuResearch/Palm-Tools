@@ -4,14 +4,20 @@ import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
+const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', IconShieldOutlineMedium: 'shield-medium', IconAgentPresetOutlineMedium: 'agent-preset-medium', IconHubOutlineMedium: 'hub-medium', IconNewChatOutlineMedium: 'new-chat-medium', IconSparkleMedium: 'sparkle-medium', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function fixture(open = () => {}) {
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
+  const listeners = new Map()
   const scope = {
     h, React: { Fragment: 'fragment', useRef: value => ({ current: value }) },
     useState: value => [typeof value === 'function' ? value() : value, () => {}], useEffect(fn) { fn() },
     transport: { current: 'local' }, requestedServiceHost: undefined, requestedSettingsSection: undefined,
-    window: { dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }, CustomEvent: class {}, requestAnimationFrame() {},
+    window: {
+      dispatchEvent(event) { for (const fn of listeners.get(event.type) ?? []) fn(event) },
+      addEventListener(type, fn) { const set = listeners.get(type) ?? new Set(); set.add(fn); listeners.set(type, set) },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
+    },
+    CustomEvent: class { constructor(type) { this.type = type } }, requestAnimationFrame() {},
     AccountSettingsBody: 'account', WorktreeSettings: 'worktrees', SessionBehaviorSettings: 'behavior', DelegationSettingsBody: 'delegation',
     NotificationSettingsBody: 'notifications', InterfaceSettingsBody: 'appearance', HubSettings: 'hub', AgentSettingsBody: 'agents', PersonalizationSettings: 'personalization', PowerSettings: 'power',
     useProjectHosts: () => ({ data: { current: 'local', hosts: [{ id: 'local', name: 'This computer' }, { id: 'worker', name: 'Worker' }] } }),
@@ -32,8 +38,8 @@ const nodes = tree => [tree, ...tree.children.filter(child => child && typeof ch
 test('service recovery navigation selects the failing Host without switching the workspace', () => {
   const opened = [], { scope, slots } = fixture(id => opened.push(id))
   nodes(scope.ServiceRecoveryLink({ host: 'worker', slots })).find(node => node.type === 'button').props.onClick()
-  assert.deepEqual(opened, ['agent-presets'])
-  const page = scope.KodeSettings({ slots })
+  assert.deepEqual(opened, ['kode-account'])
+  const page = scope.KodeAccountSettings({ slots })
   const hostStatus = nodes(page).find(node => node.type === scope.HostServiceStatus)
   const power = nodes(page).find(node => node.type === 'power')
   const ssh = nodes(page).find(node => node.type === scope.SshSettings)
@@ -42,45 +48,80 @@ test('service recovery navigation selects the failing Host without switching the
   assert.equal(power.props.host, 'worker')
   assert.equal(power.props.bare, true)
   assert.equal(ssh.props.host, 'worker')
-  for (const [section, type, expectedHost] of [
-    ['agents', 'agents', undefined],
-    ['interface', 'agents', undefined],
-    ['integrations', scope.IntegrationSettingsBody, 'local'],
-    ['delegation', 'delegation', undefined],
-    ['worktrees', scope.WorktreeSettings, 'local'],
-    ['mobile', scope.MobileSettingsBody, 'local'],
-    ['behavior', scope.SessionBehaviorSettings, 'local'],
-    ['notifications', 'notifications', undefined],
-    ['personalization', 'personalization', undefined],
-    ['appearance', 'personalization', undefined],
+  for (const [section, component, type, expectedHost] of [
+    ['agents', scope.KodeAgentsSettings, 'agents', undefined],
+    ['interface', scope.KodeAgentsSettings, 'agents', undefined],
+    ['integrations', scope.KodeCollabSettings, scope.IntegrationSettingsBody, 'local'],
+    ['delegation', scope.KodeCollabSettings, 'delegation', undefined],
+    ['worktrees', scope.KodeCollabSettings, scope.WorktreeSettings, 'local'],
+    ['mobile', scope.KodeAccountSettings, scope.MobileSettingsBody, 'local'],
+    ['behavior', scope.KodeSessionsSettings, scope.SessionBehaviorSettings, 'local'],
+    ['notifications', scope.KodeSessionsSettings, 'notifications', undefined],
+    ['personalization', scope.KodePersonalizationSettings, 'personalization', undefined],
+    ['appearance', scope.KodePersonalizationSettings, 'personalization', undefined],
   ]) {
     scope.requestedServiceHost = 'worker'; scope.requestedSettingsSection = section
-    const scoped = scope.KodeSettings({ slots })
+    const scoped = component({ slots })
     const body = nodes(scoped).find(node => node.type === type)
     assert.ok(body, `${section} mounts ${String(type)}`)
     assert.equal(body.props.host ?? body.props.settingsHost, expectedHost)
+    if (section === 'integrations') assert.equal(body.props.hubHost, 'worker', 'integrations section receives requested host via hubHost')
     const hostSelector = nodes(scoped).filter(node => node.type === 'select' && node.props.label === '配置主机')
     assert.equal(hostSelector.length, 0, 'configuration has no Host selector')
     if (section === 'agents' || section === 'interface') assert.equal(body.props.executionHosts[1].id, 'worker', 'SSH hosts are available for CLI checks')
+    assert.equal(nodes(scoped).filter(node => node.type === 'nav').length, 0, 'flat top-level settings section renders without inner tab nav')
     assert.equal(nodes(scoped).filter(node => node.type === 'section' && String(node.props?.id ?? '').startsWith('kode-settings-')).length, 1, 'only the active settings panel mounts')
     const content = typeof body.type === 'function' ? nodes(body.type(body.props)) : nodes(scoped)
     const groupHeading = { integrations: '会话协作与记忆', mobile: '手机配对' }[section]
     if (groupHeading) assert.ok(content.some(node => node.type === 'SettingsTitle' && node.children.includes(groupHeading)))
   }
-  // Verify resolveSettingsSection backward-compatible mapping table
+  // Verify resolveSettingsSection & openSettings external routing table
   for (const [input, expected] of [
     [undefined, 'account'], ['account', 'account'], ['devices', 'account'], ['mobile', 'account'], ['ssh', 'account'],
-    ['agents', 'agents'], ['interface', 'agents'],
+    ['kode-account', 'account'], ['kode-devices', 'account'], ['kode-mobile', 'account'], ['kode-ssh', 'account'],
+    ['agents', 'agents'], ['interface', 'agents'], ['kode-agents', 'agents'], ['kode-interface', 'agents'],
     ['collab', 'collab'], ['delegation', 'collab'], ['integrations', 'collab'], ['worktrees', 'collab'],
+    ['kode-collab', 'collab'], ['kode-delegation', 'collab'], ['kode-integrations', 'collab'], ['kode-worktrees', 'collab'],
     ['sessions', 'sessions'], ['behavior', 'sessions'], ['notifications', 'sessions'],
+    ['kode-sessions', 'sessions'], ['kode-behavior', 'sessions'], ['kode-notifications', 'sessions'],
     ['personalization', 'personalization'], ['appearance', 'personalization'],
+    ['kode-personalization', 'personalization'], ['kode-appearance', 'personalization'],
   ]) {
     assert.equal(scope.resolveSettingsSection(input), expected, `resolveSettingsSection(${String(input)}) -> ${expected}`)
   }
+  const routeChecks = []
+  const routeFixture = fixture(id => routeChecks.push(id))
+  routeFixture.scope.openSettings(routeFixture.slots)
+  for (const [input, expected] of [
+    ['kode-account', 'kode-account'], ['kode-devices', 'kode-account'], ['kode-mobile', 'kode-account'], ['kode-ssh', 'kode-account'],
+    ['kode-agents', 'kode-agents'], ['kode-interface', 'kode-agents'], ['agent-presets', 'kode-agents'],
+    ['kode-collab', 'kode-collab'], ['kode-delegation', 'kode-collab'], ['kode-integrations', 'kode-collab'], ['kode-worktrees', 'kode-collab'],
+    ['kode-sessions', 'kode-sessions'], ['kode-behavior', 'kode-sessions'], ['kode-notifications', 'kode-sessions'],
+    ['kode-personalization', 'kode-personalization'], ['kode-appearance', 'kode-personalization'],
+    ['general', 'general'], ['models', 'models'],
+  ]) {
+    routeFixture.scope.openSettings(routeFixture.slots, input)
+    assert.equal(routeChecks.at(-1), expected, `openSettings(${input}) -> ${expected}`)
+  }
+  assert.equal(routeChecks[0], 'kode-agents', 'openSettings(slots) defaults to kode-agents')
   assert.equal(scope.transport.current, 'local')
   assert.equal(scope.requestedServiceHost, undefined, 'consume the navigation target once')
   scope.requestedSettingsSection = 'agents'
-  assert.equal(nodes(scope.KodeSettings({ slots })).find(node => node.type === 'agents').props.host, undefined)
+  assert.equal(nodes(scope.KodeAgentsSettings({ slots })).find(node => node.type === 'agents').props.host, undefined)
+})
+
+test('cross-section navigation preserves requestedServiceHost when another Kode section is currently mounted', () => {
+  const opened = [], { scope, slots } = fixture(id => opened.push(id))
+  // Mount collab section first so its kode-settings-navigate listener is active
+  scope.KodeCollabSettings({ slots })
+  // Now trigger navigation to kode-ssh (maps to kode-account) for host 'worker'
+  scope.requestedServiceHost = 'worker'
+  scope.openSettings(slots, 'kode-ssh')
+  assert.deepEqual(opened, ['kode-account'])
+  assert.equal(scope.requestedServiceHost, 'worker', 'collab section must not consume requestedServiceHost meant for kode-account')
+  const accountPage = scope.KodeAccountSettings({ slots })
+  assert.equal(nodes(accountPage).find(node => node.type === scope.SshSettings).props.host, 'worker')
+  assert.equal(scope.requestedServiceHost, undefined, 'kode-account consumes requestedServiceHost on mount')
 })
 
 test('failed navigation cannot leave a stale service Host for a later settings visit', () => {

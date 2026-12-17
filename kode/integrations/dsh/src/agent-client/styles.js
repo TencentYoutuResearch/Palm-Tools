@@ -1315,6 +1315,8 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-source-target-picker .kode-config-note{margin:8px 0 0}
 .kode-source-editor-actions>button{width:auto;min-width:88px}
 .kode-settings-page{gap:0;padding-bottom:16px;max-width:720px;width:100%;min-height:0;--kode-settings-hairline:.5px solid var(--dsw-alias-border-l2)}
+.kode-settings-page.kode-settings-flat{max-width:none;width:100%;min-width:0;padding:8px 0 16px;box-sizing:border-box}
+.kode-settings-section-title{margin:0 0 -4px;font-size:18px;font-weight:500;line-height:28px;color:var(--dsw-alias-label-primary)}
 .kode-settings-page>header.kode-settings-brand{display:flex;align-items:center;gap:12px;margin:0;padding:0 0 4px}
 .kode-settings-page .kode-settings-layout{margin-top:20px}
 .kode-settings-page .kode-settings-nav{display:inline-flex;flex-wrap:nowrap;gap:2px;max-width:100%;box-sizing:border-box;margin:0 0 24px;padding:3px;overflow-x:auto;scrollbar-width:none;border:var(--kode-settings-hairline);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform)}

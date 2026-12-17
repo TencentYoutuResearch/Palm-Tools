@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2220 / 2220 | 100.0% |
-| en | English | 2220 / 2220 | 100.0% |
-| ja | 日本語 | 2115 / 2220 | 95.3% |
-| es | Español | 2107 / 2220 | 94.9% |
-| fr | Français | 2107 / 2220 | 94.9% |
-| de | Deutsch | 2107 / 2220 | 94.9% |
-| ru | Русский | 2107 / 2220 | 94.9% |
-| pt | Português (Brasil) | 2107 / 2220 | 94.9% |
+| zh | 中文 | 2223 / 2223 | 100.0% |
+| en | English | 2223 / 2223 | 100.0% |
+| ja | 日本語 | 2118 / 2223 | 95.3% |
+| es | Español | 2110 / 2223 | 94.9% |
+| fr | Français | 2110 / 2223 | 94.9% |
+| de | Deutsch | 2110 / 2223 | 94.9% |
+| ru | Русский | 2110 / 2223 | 94.9% |
+| pt | Português (Brasil) | 2110 / 2223 | 94.9% |
 
-源文案 2220 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2223 条；Client 源码中尚未收录的中文文案 218 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2248,3 +2248,6 @@
 | 未推送的 Git 历史包含待审批记忆，推送已暂停。 | Push paused because unpublished Git history includes pending memories. | 未プッシュの Git 履歴に承認待ちのメモリが含まれるため、プッシュを停止しました。 | El envío se pausó porque el historial Git sin publicar incluye memorias pendientes. | Le push est suspendu car l’historique Git non publié contient des mémoires en attente. | Der Push wurde angehalten, da der unveröffentlichte Git-Verlauf ausstehende Erinnerungen enthält. | Отправка приостановлена: неопубликованная история Git содержит записи, ожидающие одобрения. | O push foi pausado porque o histórico Git não publicado contém memórias pendentes. |
 | 上次 Git 操作失败：{operation} | Last Git operation failed: {operation} | 前回の Git 操作に失敗: {operation} | Falló la última operación Git: {operation} | Dernière opération Git en échec : {operation} | Letzter Git-Vorgang fehlgeschlagen: {operation} | Последняя операция Git завершилась ошибкой: {operation} | Falha na última operação Git: {operation} |
 | Git 分支 | Git branch | Git ブランチ | Rama de Git | Branche Git | Git-Branch | Ветка Git | Branch do Git |
+| Agent 与模型 | Agents & models | Agent とモデル | Agentes y modelos | Agents et modèles | Agents & Modelle | Агенты и модели | Agentes e modelos |
+| 协作与委派 | Collaboration & delegation | コラボと委任 | Colaboración y delegación | Collaboration et délégation | Zusammenarbeit & Delegation | Совместная работа и делегирование | Colaboração e delegação |
+| 会话与通知 | Sessions & notifications | セッションと通知 | Sesiones y notificaciones | Sessions et notifications | Sitzungen & Benachrichtigungen | Сессии и уведомления | Sessões e notificações |

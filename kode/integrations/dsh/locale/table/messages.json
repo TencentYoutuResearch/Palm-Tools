@@ -19331,6 +19331,33 @@
       "de": "Git-Branch",
       "ru": "Ветка Git",
       "pt": "Branch do Git"
+    },
+    "Agent 与模型": {
+      "en": "Agents & models",
+      "ja": "Agent とモデル",
+      "es": "Agentes y modelos",
+      "fr": "Agents et modèles",
+      "de": "Agents & Modelle",
+      "ru": "Агенты и модели",
+      "pt": "Agentes e modelos"
+    },
+    "协作与委派": {
+      "en": "Collaboration & delegation",
+      "ja": "コラボと委任",
+      "es": "Colaboración y delegación",
+      "fr": "Collaboration et délégation",
+      "de": "Zusammenarbeit & Delegation",
+      "ru": "Совместная работа и делегирование",
+      "pt": "Colaboração e delegação"
+    },
+    "会话与通知": {
+      "en": "Sessions & notifications",
+      "ja": "セッションと通知",
+      "es": "Sesiones y notificaciones",
+      "fr": "Sessions et notifications",
+      "de": "Sitzungen & Benachrichtigungen",
+      "ru": "Сессии и уведомления",
+      "pt": "Sessões e notificações"
     }
   }
 }
