@@ -305,3 +305,41 @@ test('offline connector bots send and list sessions through an isolated wecom-cl
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('connector bot long connections recover after the server closes them for a newer connection', async t => {
+  const { EventEmitter } = await import('node:events')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-recover-'))
+  const clients = []
+  const createLongClient = ({ botId }) => {
+    const client = new EventEmitter()
+    client.connect = () => client.emit('authenticated')
+    client.disconnect = () => client.emit('disconnected')
+    client.sendMessage = async () => {}
+    clients.push({ botId, client })
+    return client
+  }
+  const bridge = new WeComBridge(null, { storageFile: join(dir, 'bridge.json'), createLongClient })
+  try {
+    await bridge.ensureBotSecret('aib-alpha', 'alpha-secret')
+    await bridge.syncBots(['aib-alpha'])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(clients.length, 1)
+    assert.equal(bridge.botStates()[0].phase, 'connected')
+
+    clients[0].client.emit('event.disconnected_event', {})
+    clients[0].client.emit('disconnected', 'New connection established, server disconnected this connection')
+    assert.equal(bridge.botStates()[0].phase, 'disconnected')
+
+    t.mock.timers.tick(5000)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(clients.length, 2)
+    assert.equal(bridge.botStates()[0].phase, 'connected')
+  } finally {
+    bridge.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
