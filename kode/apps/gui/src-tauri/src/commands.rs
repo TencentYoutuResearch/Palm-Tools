@@ -442,6 +442,11 @@ pub fn get_session_view() -> String {
 }
 
 #[tauri::command]
+pub fn get_startup_mode() -> &'static str {
+    kode_engine::commands::get_startup_mode()
+}
+
+#[tauri::command]
 pub fn set_session_view(mode: String, app: AppHandle) -> Result<(), String> {
     kode_engine::commands::set_session_view(mode, crate::engine(&app).require::<AppState>()?)
 }

@@ -463,8 +463,9 @@ test('Scheme B violet double-core dot styles stay on partner sidebar and usage-i
   assert.match(styles, /@media\(prefers-reduced-motion:reduce\)\{[^}]*\.kode-workspace-status\[data-status\],\.kode-bots-activity-dot\[data-status\]/)
 
   const islandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
-  assert.match(islandCss, /\.kode-island-host>i\[data-state=delegating\]\{background:#a78bfa;display:grid;place-items:center\}/)
-  assert.match(islandCss, /\.kode-island-host>i\[data-state=delegating\]::before\{content:"";width:2\.2px;height:2\.2px;border-radius:50%;corner-shape:round;background:#ede9fe\}/)
+  assert.doesNotMatch(islandCss, /\.kode-island-host>i\b/)
+  assert.doesNotMatch(islandCss, /\.kode-n1-top-dot\b/)
+  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim\{[^}]*kode-notch-aura-stream-dual/)
 })
 
 test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background preview whitespace, and softens sticky topbar', () => {

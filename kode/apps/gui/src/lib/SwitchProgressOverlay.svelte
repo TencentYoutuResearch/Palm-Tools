@@ -11,7 +11,11 @@
   import type { SwitchProgress, SwitchStep } from './runtime_switch'
   import { currentLocale, t } from './i18n'
 
-  let { progress }: { progress: SwitchProgress } = $props()
+  let { progress, launch = false }: {
+    progress: SwitchProgress
+    launch?: boolean
+  } = $props()
+  const name = $derived(progress.viewTitle.toLowerCase() === 'dsh' ? 'DSH' : progress.viewTitle)
 
   const tr = (key: string, params?: Record<string, string | number>) => {
     void $currentLocale
@@ -19,7 +23,10 @@
   }
 
   const labels: Record<SwitchStep, string> = {
+    discover: 'extensions.progress.discover',
     start: 'extensions.progress.start',
+    connect: 'extensions.progress.connect',
+    sync: 'extensions.progress.sync',
     ready: 'extensions.progress.ready',
     stop: 'extensions.progress.stop',
     import: 'extensions.progress.import',
@@ -28,7 +35,7 @@
   }
 
   const currentIndex = $derived(progress.steps.indexOf(progress.current))
-  const startup = $derived(progress.extension ? $extensionProgress[progress.extension] : undefined)
+  const startup = $derived(progress.current === 'start' && progress.extension ? $extensionProgress[progress.extension] : undefined)
   const startupPercent = $derived(startup?.percent == null ? null : Math.max(0, Math.min(100, startup.percent)))
   // Determinate only when something is measurable: a download, or how many
   // conversations have moved. Otherwise the bar runs indeterminate.
@@ -42,27 +49,40 @@
 
   // Installs can sit on one step for minutes; a ticking clock shows it is alive.
   const startedAt = Date.now()
-  let elapsed = $state(0)
+  let now = $state(startedAt)
+  let stepStartedAt = $state(startedAt)
+  const stage = $derived(`${progress.current}/${startup?.step ?? 0}`)
+  $effect(() => {
+    void stage
+    stepStartedAt = Date.now()
+  })
   onMount(() => {
-    const timer = setInterval(() => (elapsed = Math.floor((Date.now() - startedAt) / 1000)), 1000)
+    const timer = setInterval(() => { now = Date.now() }, 1000)
     return () => clearInterval(timer)
   })
-  const elapsedLabel = $derived(elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`)
+  function duration(ms: number) {
+    const seconds = Math.max(0, Math.floor(ms / 1000))
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  }
+  const heading = $derived(progress.to === 'view'
+    ? tr(launch ? 'extensions.progress.launch' : 'extensions.progress.toView', { name })
+    : tr('extensions.progress.toTui'))
 </script>
 
 <div class="switch-overlay" role="status" aria-live="polite">
   <div class="card">
     <div class="head">
       <Icon name={progress.to === 'view' ? 'message-square' : 'terminal'} size={16} />
-      <span>{progress.to === 'view' ? tr('extensions.progress.toView', { name: progress.viewTitle }) : tr('extensions.progress.toTui')}</span>
-      <small class="count">
-        {#if progress.count}{progress.count.current}/{progress.count.total} · {/if}{elapsedLabel}
+      <span>{heading}</span>
+      <small class="count" aria-live="off">
+        {#if progress.count}{progress.count.current}/{progress.count.total} · {/if}{duration(now - startedAt)}
       </small>
     </div>
     <div
       class="bar"
       class:indeterminate={barPercent == null}
       role="progressbar"
+      aria-label={heading}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={barPercent == null ? undefined : Math.round(barPercent)}
@@ -81,12 +101,16 @@
             {/if}
           </span>
           <span class="label">
-            {tr(labels[step], { name: progress.viewTitle })}
+            {tr(labels[step], { name })}
             {#if step === 'start' && index === currentIndex && startup}
-              <small>
+              <small class="detail">
                 {#if startup.step && startup.total}<b>{startup.step}/{startup.total}</b>{/if}
                 {startup.message}
+                {#if startupPercent != null} · {Math.round(startupPercent)}%{/if}
               </small>
+            {/if}
+            {#if index === currentIndex && now - stepStartedAt >= 5000}
+              <small aria-live="off">{tr('extensions.progress.duration', { time: duration(now - stepStartedAt) })}</small>
             {/if}
           </span>
         </li>
@@ -106,7 +130,8 @@
     backdrop-filter: blur(2px);
   }
   .card {
-    width: min(380px, calc(100% - 48px));
+    width: min(420px, calc(100% - 48px));
+    box-sizing: border-box;
     padding: var(--sp-4);
     border: 1px solid var(--bd-muted);
     border-radius: var(--rad-lg);
@@ -123,6 +148,7 @@
   }
   .count {
     margin-left: auto;
+    white-space: nowrap;
     color: var(--fg-tertiary);
     font-size: var(--fs-xs);
     font-weight: var(--fw-med);
@@ -214,7 +240,14 @@
     color: var(--fg-tertiary);
     font-size: var(--fs-xs);
   }
-  small b {
+  .detail {
+    color: var(--fg-secondary);
+    font-size: var(--fs-sm);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .detail b {
+    color: var(--acc);
     margin-right: 4px;
     font-weight: var(--fw-med);
     font-variant-numeric: tabular-nums;
@@ -231,5 +264,9 @@
     to {
       transform: rotate(360deg);
     }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner, .bar.indeterminate span { animation: none; }
+    .bar span { transition: none; }
   }
 </style>

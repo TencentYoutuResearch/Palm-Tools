@@ -107,7 +107,9 @@ test('sidebar partner cards remove pin/group headers, support rail/sections layo
   assert.match(source, /\.kode-bot-avatar-frame\{[^}]*border-radius:50%;corner-shape:round/)
   assert.match(source, /\.kode-bot-row\{[^}]*border-radius:var\(--dsw-radius-md,8px\);corner-shape:round/)
   assert.match(source, /\.kode-bot-row\.is-selected:not\(\.has-banner\)\{background:var\(--dsw-specific-sidebar-nav-item-active/)
-  assert.match(source, /\.kode-bot-row\.has-banner\.is-selected\{[^}]*border-color:#7c3aed/)
+  assert.doesNotMatch(source, /\.kode-bot-row\.has-banner\.is-selected\{[^}]*border-color:#7c3aed/, 'selected banner card yields outer border to status aura')
+  assert.match(source, /\.kode-bot-row\.has-banner\.is-selected\{color:var\(--dsw-alias-label-primary\);border-color:color-mix\(in srgb,var\(--dsw-alias-border-l1,var\(--dsw-alias-border-l2\)\) 85%,transparent\)\}/)
+  assert.match(source, /\.kode-bot-row\.is-selected::after\{[^}]*left:2px;top:7px;bottom:7px;width:2\.5px;/)
   assert.match(source, /\.kode-bot-item\.has-banner\.is-image\.is-selected::before\{opacity:\.82\}/)
   assert.match(source, /\.kode-bots-list\.is-rail \.kode-bot-pin-rail\{display:flex;flex-wrap:wrap;/)
   assert.match(source, /\.kode-bots-list\.is-rail \.kode-bot-rail-item\.is-selected \.kode-bot-avatar-frame\{box-shadow:0 0 0 2px #7c3aed\}/)
@@ -174,7 +176,7 @@ test('the 设置 view is registered only while a partner conversation is open an
   assert.match(source, /function BotSessionSettingsView/)
   assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/, 'settings view uses kode-settings-main scroll container')
   assert.match(source, /className: `kode-bot-settings-topbar\$\{dirty \? ' is-dirty-bar' : ''\}\$\{topbarBanner \? ` has-banner is-\$\{topbarBanner\.kind\}` : ''\}`/, 'Plan A sticky topbar with coaxial dirty indicator and banner')
-  assert.match(source, /\['identity', '身份与人设'\], \['appearance', '个性化设置'\], \['runtime', '运行与权限'\], \['connectors', '连接器'\], \['automation', '自动化与看板'\], \['skills', '技能与高级'\]/)
+  assert.match(source, /\['identity', '身份'\][\s\S]*?\['appearance', '外观'\][\s\S]*?\['runtime', '模型与运行'\][\s\S]*?\['delegation', '委派'\][\s\S]*?\['memory', '记忆'\][\s\S]*?\['channels', '连接渠道'\][\s\S]*?\['skills', '技能'\][\s\S]*?\['routines', '关注与定时'\][\s\S]*?\['advanced', '更多'\]/)
   assert.doesNotMatch(source, /h\(AdvancedSection,\s*\{[^}]*title:\s*'伙伴设置'/, 'redundant AdvancedSection 伙伴设置 is removed from BotsPage')
   assert.doesNotMatch(source, /kode-bot-settings-foot/, 'legacy bottom footer bar is removed in favor of Plan A sticky topbar')
   assert.match(source, /className: 'kode-bot-pop-top-gear'/, 'BotProfilePopover exposes explicit top-right ⚙ 伙伴设置 capsule')
@@ -559,8 +561,8 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
     },
     get requestedBotStart() { return requestedBotStartVal },
     set requestedBotStart(v) { requestedBotStartVal = v },
-    BOT_SETTINGS_TABS: [['identity', '身份与人设'], ['appearance', '个性化设置'], ['runtime', '运行与权限'], ['connectors', '连接器'], ['automation', '自动化与看板'], ['skills', '技能与高级']],
-    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', tasks: 'automation', watches: 'automation', advanced: 'skills' },
+    BOT_SETTINGS_TABS: [['identity', '身份'], ['appearance', '外观'], ['runtime', '模型与运行'], ['delegation', '委派'], ['memory', '记忆'], ['channels', '连接渠道'], ['skills', '技能'], ['routines', '关注与定时'], ['advanced', '更多']],
+    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', delegate: 'delegation', roles: 'delegation', memories: 'memory', connectors: 'channels', automation: 'routines', tasks: 'routines', watches: 'routines', more: 'advanced' },
     BotSettingsPage: props => {
       renderedSettingsPages.push({ botId: props.bot?.id, initialTab: props.initialTab, requestSeq: props.requestSeq })
       return h('BotSettingsPage', props)
@@ -703,13 +705,16 @@ test('sidebar .kode-bot-gear and PendingBadge are non-nested sibling buttons ins
     const lines = harness.findAll(nestTree, n => n.props?.className === 'kode-bot-line')
     assert.equal(lines.length, 1)
     const directChildren = lines[0].children
-    assert.equal(directChildren.length, 2, '.kode-bot-line has .kode-bot-row container and sibling .kode-bot-gear')
-    assert.equal(directChildren[0].type, 'div', '.kode-bot-row is a non-button container so badges never nest inside a button')
-    assert.ok(directChildren[0].props.className.includes('kode-bot-row'))
-    const openBtn = harness.findAll(directChildren[0], n => n.type === 'button' && n.props?.className === 'kode-bot-open')
+    assert.equal(directChildren.length, 3, '.kode-bot-line has outer aura glow, .kode-bot-row container and sibling .kode-bot-gear')
+    assert.equal(directChildren[0].props.className, 'kode-bot-aura-glow')
+    assert.equal(directChildren[0].props['aria-hidden'], true)
+    assert.equal(directChildren[0].children[0].props.className, 'kode-bot-outer-aura')
+    assert.equal(directChildren[1].type, 'div', '.kode-bot-row is a non-button container so badges never nest inside a button')
+    assert.ok(directChildren[1].props.className.includes('kode-bot-row'))
+    const openBtn = harness.findAll(directChildren[1], n => n.type === 'button' && n.props?.className === 'kode-bot-open')
     assert.equal(openBtn.length, 1, '.kode-bot-row contains an overlay primary .kode-bot-open button')
-    assert.equal(directChildren[1].type, 'button')
-    assert.equal(directChildren[1].props.className, 'kode-bot-gear')
+    assert.equal(directChildren[2].type, 'button')
+    assert.equal(directChildren[2].props.className, 'kode-bot-gear')
     const allButtons = harness.findAll(lines[0], n => n.type === 'button')
     for (const btn of allButtons) {
       const nested = harness.findAll(btn, n => n !== btn && (n.type === 'button' || n.props?.role === 'button'))
@@ -771,17 +776,17 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     const footerSettingsBtn = buttons.find(b => b.children.includes('伙伴设置'))
     assert.ok(topGear && cardBody && noticeBar && boardBtn && connectorsBtn && footerSettingsBtn)
 
-    // Notice bar -> automation
+    // Notice bar -> automation (normalized to routines)
     noticeBar.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
 
-    // Footer 连接器 -> connectors
+    // Footer 连接器 -> connectors (normalized to channels)
     connectorsBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'connectors')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'channels')
 
     // Top gear -> identity
     topGear.props.onClick({ stopPropagation() {} })
@@ -789,11 +794,11 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'identity')
 
-    // Footer 看板 -> automation
+    // Footer 看板 -> automation (normalized to routines)
     boardBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
 
     // Card body -> identity
     cardBody.props.onClick()
@@ -840,7 +845,7 @@ test('cross-session settings click from plain session and another partner opens 
     assert.equal(harness.getActiveView('m1'), 'kode-bot-settings')
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b1')
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'connectors')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'channels')
     assert.equal(harness.scope.getPendingBotSettings(), null, 'pending target is cleared once BotSessionSettingsView resolves bot')
 
     // Case B: Switching from partner b1 (m1) to partner b2 (m2)
@@ -854,7 +859,7 @@ test('cross-session settings click from plain session and another partner opens 
     assert.equal(harness.getActiveView('m2'), 'kode-bot-settings')
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b2')
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
     assert.equal(harness.openViewCalls.length, 0)
   } finally {
     harness.unmountAll()
@@ -910,7 +915,7 @@ test('partner without main_session_id greeted into settings stays on kode-bot-se
     const failedResult = await harness.scope.openBotSettings(botBroken, 'connectors')
     assert.equal(failedResult, false)
     assert.equal(harness.botsPageOpens.length, 1, 'opens KodeBotsPage fallback instead of failing silently')
-    assert.deepEqual({ ...harness.getRequestedBotStart() }, { id: 'b-broken', tab: 'connectors', error: 'Agent 未就绪' })
+    assert.deepEqual({ ...harness.getRequestedBotStart() }, { id: 'b-broken', tab: 'channels', error: 'Agent 未就绪' })
   } finally {
     harness.unmountAll()
   }

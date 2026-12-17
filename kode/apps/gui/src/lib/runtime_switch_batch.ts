@@ -3,7 +3,8 @@
  * Kept free of Tauri/Svelte imports so Node unit tests can exercise them directly.
  */
 
-export type SwitchStep = 'start' | 'ready' | 'stop' | 'import' | 'open' | 'resume'
+export type ViewStep = 'discover' | 'start' | 'connect' | 'sync' | 'ready'
+export type SwitchStep = ViewStep | 'stop' | 'import' | 'open' | 'resume'
 
 /**
  * Concurrency semaphore for bounding one heavy phase (such as spawning PTYs or
@@ -251,6 +252,15 @@ export function isProtectedBotMain(
     (tab.dshSessionId && protectedIds.has(tab.dshSessionId))
     || (tab.sessionId && protectedIds.has(tab.sessionId)),
   )
+}
+
+/** A public ID can be rebound during startup. The DSH conversation ID stays
+ * stable even when the underlying CLI thread rotates. */
+export function isSharedCleanupCandidate(
+  tab: { id: number; dshSessionId?: string | null },
+  candidates?: ReadonlyMap<number, string>,
+): boolean {
+  return !!tab.dshSessionId && (!candidates || candidates.get(tab.id) === tab.dshSessionId)
 }
 
 /**

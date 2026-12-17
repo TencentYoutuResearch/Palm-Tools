@@ -12,14 +12,17 @@
  */
 import { get, writable } from 'svelte/store'
 import { invoke } from './host_bridge.ts'
-import { diag, diagError, flushDiag } from './diagnostics'
-import { ENDPOINT_LOCAL, extensionIpc, ipc, type PersistedTab, type SessionId } from './ipc'
-import { activeId, adoptColdTab, closeTab, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
-import { extensions, sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
+import { diag, diagError } from './diagnostics'
+import { ENDPOINT_LOCAL, extensionIpc, ipc, type ExtensionInfo, type PersistedTab, type SessionId } from './ipc'
+import { activeId, adoptColdTab, closeTab, dshOnline, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
+import { initialMode, type StartupMode, type UiMode } from './startup_mode'
+import { effectiveLocale, t } from './i18n'
+import { extensionProgress, extensions, refreshExtensions, sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
 import {
   batchCurrentStep,
   createLimiter,
   isProtectedBotMain,
+  isSharedCleanupCandidate,
   openIdentityKeys,
   partitionTuiTargets,
   protectedBotMainIds,
@@ -30,9 +33,10 @@ import {
   targetActiveAfterBatch,
   type OpenIdentityLike,
   type SwitchStep,
+  type ViewStep,
 } from './runtime_switch_batch'
 
-export type { SwitchStep }
+export type { SwitchStep, UiMode }
 
 type RuntimeRow = {
   id: number
@@ -44,28 +48,32 @@ type RuntimeRow = {
 }
 type RuntimeSnapshot = { sessions: RuntimeRow[]; runtimes: Record<string, boolean> }
 
-export type UiMode = 'tui' | 'view'
 /** Where builds before state.json kept the mode; read once to carry it over. */
 const LEGACY_MODE_KEY = 'kode.sessionView'
 export const uiMode = writable<UiMode>('tui')
 
-/**
- * Restore the last session view mode before conversations come back, so a
- * Kode quit in dsh reopens in dsh. The backend keeps it in state.json and
- * writes it at once: WebKit's localStorage may not reach disk when Kode quits
- * right after a switch.
- */
-export async function loadUiMode(): Promise<void> {
-  let stored = await invoke<string>('get_session_view').catch(() => 'tui')
-  try {
-    const legacy = localStorage.getItem(LEGACY_MODE_KEY)
-    if (legacy === 'view' && stored !== 'view') {
-      await invoke('set_session_view', { mode: 'view' })
-      stored = 'view'
-    }
-    localStorage.removeItem(LEGACY_MODE_KEY)
-  } catch { /* best effort */ }
-  uiMode.set(stored === 'view' ? 'view' : 'tui')
+// Confirm the write before publishing a choice or dismissing setup. The app
+// may quit immediately after the click, before localStorage reaches disk.
+export async function saveUiMode(mode: UiMode) {
+  await invoke('set_session_view', { mode })
+  uiMode.set(mode)
+  try { localStorage.removeItem(LEGACY_MODE_KEY) } catch { /* optional */ }
+}
+
+export async function loadUiMode(): Promise<UiMode | null> {
+  // Older engines expose only the resolved mode, with no first-run signal.
+  const stored = await invoke<StartupMode>('get_startup_mode').catch((error) => {
+    if (!/unsupported engine command|unknown command|command .*not found/i.test(String(error))) throw error
+    return invoke<UiMode>('get_session_view')
+  })
+  let legacy: string | null = null
+  try { legacy = localStorage.getItem(LEGACY_MODE_KEY) } catch { /* optional */ }
+  const mode = initialMode(stored, legacy)
+  if (mode && mode !== stored) {
+    await saveUiMode(mode).catch((error) => console.warn('could not migrate session view:', error))
+  }
+  if (mode) uiMode.set(mode)
+  return mode
 }
 
 export type SwitchProgress = {
@@ -205,14 +213,48 @@ function createBatchProgress(
   }
 }
 
-async function startHost(target: SessionViewTarget) {
+// Keep host startup separate from batch progress. A background reconciliation
+// finishing during an install must not clear the current installation step.
+export const viewStartup = writable<SwitchProgress | null>(null)
+export function viewProgress(current: ViewStep, target: SessionViewTarget | null): SwitchProgress {
+  return {
+    to: 'view', title: '', count: null, current,
+    steps: ['discover', 'start', 'connect', 'sync', 'ready'],
+    extension: target?.extension ?? null,
+    viewTitle: target?.view.title || 'DSH',
+  }
+}
+
+export function dshUnavailable(installed: ExtensionInfo[]) {
+  const ext = installed.find((entry) => entry.id === 'kode.new-ui')
+  return ext?.error || t(ext && !ext.enabled ? 'extensions.switch.disabled' : 'extensions.switch.unavailable')
+}
+
+async function resolveView() {
+  // Initial registry discovery has already completed. A manual retry can
+  // pick up a repaired extension, even if the change event was missed.
+  if (!dshTarget()) await refreshExtensions()
+  const target = dshTarget()
+  if (!target?.view.runtime) throw new Error(dshUnavailable(get(extensions)))
+  return target
+}
+
+async function startHost(target: SessionViewTarget, report = false) {
   const runtime = target.view.runtime!
-  if ((await runtimeSnapshot().catch(() => null))?.runtimes[runtime]) return
   const started = Date.now()
   diag('info', 'dsh', 'starting the view runtime', { extension: target.extension, runtime })
   try {
-    await extensionIpc.start(target.extension)
-    await waitFor(`${target.extensionName} did not come online`, 60_000, async () => (await runtimeSnapshot()).runtimes[runtime])
+    extensionProgress.update((all) => {
+      const next = { ...all }
+      delete next[target.extension]
+      return next
+    })
+    if (report) viewStartup.set(viewProgress('start', target))
+    // ensure_backend reuses a running host and validates a shared host. A
+    // workbench snapshot alone does not guarantee the webview is available.
+    await extensionIpc.start(target.extension, effectiveLocale())
+    if (report) viewStartup.set(viewProgress('connect', target))
+    await waitFor(t('extensions.switch.offline'), 60_000, async () => (await runtimeSnapshot()).runtimes[runtime])
   } catch (error) {
     diagError('dsh', 'starting the view runtime failed', error, { extension: target.extension, runtime, elapsedMs: Date.now() - started })
     throw error
@@ -220,50 +262,36 @@ async function startHost(target: SessionViewTarget) {
   diag('info', 'dsh', 'the view runtime is online', { extension: target.extension, runtime, elapsedMs: Date.now() - started })
 }
 
-/**
- * Starting in the view mode: bring the view's runtime up before conversations
- * are restored, so they open there directly instead of as terminals first.
- * Resolves with the backends it hosts, or null to restore as terminals.
- * If startup fails, self-heal back into TUI mode so the app is never stranded
- * in a broken view mode across restarts.
- */
-export async function prepareViewRestore(onFallback?: (detail: string) => void): Promise<string[] | null> {
-  if (get(uiMode) !== 'view') return null
-  const target = dshTarget()
-  if (!target?.view.runtime) {
-    const installed = get(extensions)
-    const dshExt = installed.find((ext) => ext.id === 'kode.new-ui' || ext.manifest?.contributes.sessionViews.some((v) => v.runtime === 'dsh'))
-    diag('warn', 'dsh', 'view mode requested at startup, but dsh extension is unavailable', {
-      extensionCount: installed.length,
-      dshEnabled: dshExt?.enabled ?? null,
-      dshCompatible: dshExt?.compatible ?? null,
-      dshError: dshExt?.error ?? null,
-    })
-    return null
-  }
+/** Shared entry for direct launch and explicit switches. The caller owns
+ *  recovery and the preference, so failure never silently changes the mode. */
+export async function prepareViewRestore(): Promise<string[]> {
+  viewStartup.set(viewProgress('discover', null))
   try {
-    await startHost(target)
+    // Returning from TUI can reuse the hidden page. Verify both the managed
+    // process and its workbench connection before skipping host startup.
+    if (get(dshOnline)) await refreshExtensions()
+    const target = await resolveView()
+    if (get(extensions).some((ext) => ext.id === target.extension && ext.running)) {
+      viewStartup.set(viewProgress('sync', target))
+      await syncSharedSessions()
+      if (get(dshOnline)) return target.view.backends
+    }
+    await startHost(target, true)
+    viewStartup.set(viewProgress('sync', target))
     await syncSharedSessions()
     return target.view.backends
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    diagError('dsh', 'startup restore in view mode failed; falling back to terminals', error)
-    void flushDiag()
-    console.warn('view runtime unavailable; falling back to terminals:', error)
-    uiMode.set('tui')
-    void invoke('set_session_view', { mode: 'tui' }).catch((e) => console.warn('session view fallback not saved:', e))
-    onFallback?.(detail)
-    return null
+  } finally {
+    viewStartup.set(null)
   }
 }
 
 /** Open a saved conversation in the view's runtime without a terminal. */
 export async function openInView(saved: PersistedTab): Promise<TabInfo | null> {
   const target = dshTarget()
-  if (!target?.view.runtime || !saved.session_id) return null
+  if (get(uiMode) !== 'view' || !target?.view.runtime || !saved.session_id) return null
   const probe = { backendKey: saved.backend_key, sessionId: saved.session_id, cwd: saved.cwd } as TabInfo
   // A never-prompted terminal has nothing to show in the view.
-  if (!await hasTranscript(probe)) return null
+  if (!await hasTranscript(probe) || get(uiMode) !== 'view') return null
   try {
     const imported = await extensionIpc.runtimeImport(target.view.runtime, {
       backend_key: saved.backend_key,
@@ -292,29 +320,18 @@ type OpenIdentity = OpenIdentityLike
  * `expected` (left from before the list was shared, or closed while the
  * runtime was down) is closed here too. Busy sessions stay.
  */
-export async function alignSharedTabs(expected: OpenIdentity[]) {
+export async function alignSharedTabs(expected: OpenIdentity[], candidates?: ReadonlyMap<SessionId, string>) {
   const open = new Set(expected.flatMap(openIdentityKeys))
   // Closing a runtime tab archives its conversation. A bot's main conversation
   // must survive that even when no tab had it open, or the bot starts a new one.
   const roster = await ipc.listBots().catch(() => null)
-  if (!roster) return
+  if (!roster || get(uiMode) !== 'view' || preparingMode) return
   const botMains = protectedBotMainIds(roster)
   const extra = get(tabs).filter((tab) => tab.sharedRuntime && settled(tab)
+    && isSharedCleanupCandidate(tab, candidates)
     && !isProtectedBotMain(tab, botMains)
     && !openIdentityKeys({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }).some((key) => open.has(key)))
   await Promise.all(extra.map((tab) => closeTab(tab.id).catch((error) => console.warn('closing a session the open list no longer has failed:', error))))
-}
-
-/** Align once the view's runtime comes online, for a start in the terminal
- *  mode that still brought it up (it hosts conversations of its own). */
-export function alignWhenOnline(expected: OpenIdentity[], onSettled?: () => void) {
-  const runtime = dshTarget()?.view.runtime
-  if (!runtime) { onSettled?.(); return }
-  void waitFor('view runtime offline', 120_000, async () => (await runtimeSnapshot()).runtimes[runtime])
-    .then(() => syncSharedSessions())
-    .then(() => alignSharedTabs(expected))
-    .catch((error) => diagError('switch', 'aligning conversations once the view runtime came online failed', error))
-    .finally(() => onSettled?.())
 }
 
 /**
@@ -437,6 +454,7 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
   restoreOrderAndFocus(initialOrder, previousActive, replacements)
 }
 
+let preparingMode = false
 let running: Promise<void> | null = null
 let again = false
 let pendingAnnounce = false
@@ -492,7 +510,7 @@ async function restoreRoster() {
   if (toRestore.length) {
     const previous = get(activeId)
     await runPool(toRestore, TUI_RESUME_CONCURRENCY, async (row) => {
-      if (get(uiMode) !== 'tui') { kept.push(row); return }
+      if (preparingMode || get(uiMode) !== 'tui') { kept.push(row); return }
       if (get(tabs).some((tab) => tab.sessionId === row.sessionId)) return
       const key = `${row.backendKey}:${row.sessionId}`
       try {
@@ -511,12 +529,15 @@ async function restoreRoster() {
 }
 
 async function reconcileOnce(announce: boolean) {
+  // Newly published DSH sessions belong to the requested mode. The previous
+  // TUI watcher must not archive them during an explicit transition.
+  if (preparingMode) return
   const mode = get(uiMode)
   const target = dshTarget()
   try {
     if (target?.view.runtime) await moveAll(mode, announce, target)
   } finally {
-    if (mode === 'tui') await restoreRoster()
+    if (mode === 'tui' && !preparingMode) await restoreRoster()
   }
 }
 
@@ -545,11 +566,12 @@ async function dropCopy(tab: TabInfo) {
  * they are. Without this they would stay terminals after a switch, since the
  * regular move only takes settled, running conversations.
  */
-async function openColdInView(target: SessionViewTarget) {
+async function openColdInView(target: SessionViewTarget, announce: boolean) {
   const failed = get(migrationFailures)
   const cold = get(tabs).filter((tab) => tab.cold && tab.coldLaunch && !tab.sharedRuntime
     && tab.endpointId?.kind !== 'remote' && !!tab.sessionId && !!tab.cwd
     && target.view.backends.includes(tab.backendKey) && !failed[nativeKey(tab)])
+  const progress = createBatchProgress('view', announce && cold.length > 0, target, cold, ['import'])
   await runPool(cold, VIEW_IMPORT_CONCURRENCY, async (tab) => {
     if (get(uiMode) !== 'view') return
     try {
@@ -558,6 +580,8 @@ async function openColdInView(target: SessionViewTarget) {
     } catch (error) {
       diagError('switch', 'opening saved conversation in view failed', error, { title: tab.title, backend: tab.backendKey })
       migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: error instanceof Error ? error.message : String(error) }))
+    } finally {
+      progress.finish(tab.id, tab.title)
     }
   })
 }
@@ -567,6 +591,8 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
   let due = get(tabs).filter((tab) =>
     (mode === 'view' ? movableToView(tab, target) : movableToTui(tab, target)) && settled(tab) && !failed[nativeKey(tab)],
   )
+  // TUI startup must not boot DSH or try to archive offline sessions.
+  if (mode === 'tui' && (!due.length || !get(dshOnline))) return
   // A never-prompted terminal has nothing to show in the view; it simply
   // stays a terminal instead of failing the move.
   if (mode === 'view') {
@@ -578,7 +604,7 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
     // bot's main_session binding; skip them (and fail safe if the roster is
     // temporarily unreachable).
     const roster = await ipc.listBots().catch(() => null)
-    if (!roster) return
+    if (!roster || preparingMode) return
     const botMains = protectedBotMainIds(roster)
     due = due.filter((tab) => !isProtectedBotMain(tab, botMains))
   }
@@ -587,22 +613,18 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
   }
   if (!due.length && !(announce && mode === 'view')) return
   if (mode === 'view') {
-    if (announce) switchProgress.set({
-      to: mode, title: due.length === 1 ? (due[0]?.title ?? '') : '', steps: ['start'], current: 'start',
-      count: due.length > 1 ? { current: 0, total: due.length } : null,
-      extension: target.extension, viewTitle: target.view.title,
-    })
-    const before = get(tabs).map((tab) => ({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }))
-    await startHost(target)
-    // The runtime publishes what it last had open. The open list is shared
-    // (the view edits it too), so keep what it holds as well as what Kode had
-    // in front before the switch.
-    const saved = await ipc.getPersistedTabs().catch(() => null)
-    await syncSharedSessions()
-    if (saved) await alignSharedTabs([...before, ...saved])
-    await openColdInView(target)
+    // An explicit switch just synchronized the shared list in
+    // prepareViewRestore(). Background passes may need to reconnect.
+    if (!announce || !get(dshOnline)) {
+      const before = get(tabs).map((tab) => ({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }))
+      if (!get(dshOnline)) await startHost(target)
+      const saved = await ipc.getPersistedTabs().catch(() => null)
+      await syncSharedSessions()
+      if (saved) await alignSharedTabs([...before, ...saved])
+    }
+    await openColdInView(target, announce)
   }
-  if (get(uiMode) !== mode) return
+  if (preparingMode || get(uiMode) !== mode) return
   const liveById = new Map(get(tabs).map((tab) => [tab.id, tab]))
   const activeDue = due
     .map((stale) => liveById.get(stale.id))
@@ -630,43 +652,26 @@ export function startModeWatch(failure: (tab: TabInfo, message: string) => void)
   }
   tabs.subscribe(schedule)
   sessionViews.subscribe(schedule)
-  if (get(uiMode) === 'view') {
-    const target = dshTarget()
-    if (target) void startHost(target).catch((error) => diagError('dsh', 'starting the view runtime in the background failed', error))
-  }
+  dshOnline.subscribe(schedule)
 }
 
-/** Switch every conversation to `mode`. Resolves once the settled ones moved. */
+/** Switch every conversation to `mode`. Resolve once the settled ones moved. */
 export async function setUiMode(mode: UiMode): Promise<void> {
   const previous = get(uiMode)
   const started = Date.now()
   diag('info', 'switch', 'switching', { to: mode, from: previous })
-  if (mode === 'view' && previous !== 'view') {
-    const target = dshTarget()
-    if (!target?.view.runtime) throw new Error('dsh extension is not available')
-    // Start the runtime BEFORE committing `view` mode to memory or state.json,
-    // so a startup failure (e.g. missing/old Node or install error) never
-    // strands the app in a broken view mode.
-    switchProgress.set({
-      to: 'view',
-      title: '',
-      steps: ['start'],
-      current: 'start',
-      count: null,
-      extension: target.extension,
-      viewTitle: target.view.title,
-    })
-    try {
-      await startHost(target)
-    } catch (error) {
-      switchProgress.set(null)
-      throw error
-    }
+  // Drain moves that already own a CLI, then pause the old mode's watcher
+  // through the preference write. It could otherwise archive sessions just
+  // published by DSH while state.json still says TUI.
+  preparingMode = true
+  try {
+    if (running) await running
+    if (mode === 'view') await prepareViewRestore()
+    await saveUiMode(mode)
+    if (previous !== mode) migrationFailures.set({})
+  } finally {
+    preparingMode = false
   }
-  void invoke('set_session_view', { mode }).catch((error) => console.warn('session view not saved:', error))
-  const changed = previous !== mode
-  uiMode.set(mode)
-  if (changed) migrationFailures.set({})
   await reconcile(true)
   diag('info', 'switch', 'switched', { to: mode, elapsedMs: Date.now() - started })
 }

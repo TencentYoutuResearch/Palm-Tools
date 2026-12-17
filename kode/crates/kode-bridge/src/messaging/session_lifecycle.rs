@@ -1547,6 +1547,22 @@ pub(super) fn inventory_tree(hub: &super::Hub, now: u64) -> Result<TreeView> {
 }
 
 fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Result<Snapshot> {
+    read_inventory(hub, now, if include_plan_inputs { Inventory::Fresh } else { Inventory::Tree })
+}
+
+pub(super) fn preview(hub: &std::sync::Arc<super::Hub>, now: u64) -> Result<Snapshot> {
+    read_inventory(hub, now, Inventory::Preview(hub))
+}
+
+enum Inventory<'a> {
+    Tree,
+    Preview(&'a std::sync::Arc<super::Hub>),
+    Background,
+    Fresh,
+}
+
+fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Result<Snapshot> {
+    let include_plan_inputs = !matches!(inventory, Inventory::Tree);
     let policy = Policy::from_settings(&super::integrations::settings(hub)?);
     let doc = hub.store.document(DOCUMENT)?;
     let revision = doc["revision"].as_u64().unwrap_or(0);
@@ -1599,7 +1615,13 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
     if include_plan_inputs {
         // A scan failure must not hide the inventory. Decisions that can
         // release or archive a session need current worktree state.
-        if let Ok(scanned) = super::worktrees::scan_fresh(hub, &Default::default()) {
+        let scan = match inventory {
+            Inventory::Preview(hub) => super::worktrees::scan_http(hub, &Default::default(), false),
+            Inventory::Background => super::worktrees::scan(hub, &Default::default()),
+            Inventory::Fresh => super::worktrees::scan_fresh(hub, &Default::default()),
+            Inventory::Tree => unreachable!(),
+        };
+        if let Ok(scanned) = scan {
             for repo in scanned["repositories"].as_array().into_iter().flatten() {
                 for row in repo["worktrees"].as_array().into_iter().flatten() {
                     if let Some(owner) = row["owner_session_id"].as_str() {
@@ -2008,7 +2030,9 @@ pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// worktrees (those stay explicit) and writes nothing when there is no work.
 pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     let now = crate::now_ms();
-    let snapshot = snapshot(hub, now)?;
+    // A completion signal often has no effects. Recheck live Git state in
+    // execute() before applying a candidate plan, not on every signal.
+    let snapshot = read_inventory(hub, now, Inventory::Background)?;
     let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
     if !has_work(&planned) {
         return Ok(None);

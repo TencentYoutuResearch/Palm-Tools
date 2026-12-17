@@ -45,8 +45,12 @@ pub async fn extension_set_enabled(
 }
 
 #[tauri::command]
-pub async fn extension_start(id: String, app: AppHandle) -> Result<Running, String> {
-    kode_engine::extensions::extension_start(crate::engine(&app).clone(), id).await
+pub async fn extension_start(
+    id: String,
+    locale: Option<String>,
+    app: AppHandle,
+) -> Result<Running, String> {
+    kode_engine::extensions::extension_start(crate::engine(&app).clone(), id, locale).await
 }
 
 #[tauri::command]

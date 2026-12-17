@@ -99,8 +99,7 @@ pub struct PersistedState {
     /// 只影响 GUI / SpecOps console 的用户可见 UI;agent 生成文档仍按请求语言。
     #[serde(default)]
     pub locale: Option<String>,
-    /// 会话视图模式:`"tui"`(默认)/ `"view"`(dsh 等扩展视图)。
-    /// 重启后直接回到上次的模式;老文件没有 → None,前端按 tui 处理。
+    /// 上次选定的工作模式。未选择时由 startup_mode 区分新安装和旧版用户。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_view: Option<String>,
     /// 用户在 memory MCP 设置 banner 上点了"暂不提示"的 unix 秒时间戳。
@@ -202,6 +201,28 @@ pub struct MemoryBrowseState {
     pub last_kinds: Vec<String>,
     #[serde(default)]
     pub include_deprecated: bool,
+}
+
+impl PersistedState {
+    /// The bridge writes its token before the first window opens. A state
+    /// file alone therefore tells us nothing about onboarding.
+    pub fn startup_mode(&self) -> &'static str {
+        match self.session_view.as_deref() {
+            Some("view") => "view",
+            Some("tui") => "tui",
+            _ if !self.tabs.is_empty()
+                || !self.cwd_history.is_empty()
+                || !self.session_titles.is_empty()
+                || self.session_cwd.is_some()
+                || self.endpoints.as_ref().is_some_and(|list| !list.is_empty())
+                || self.mcp_prompt_dismissed_at.is_some()
+                || self.memory_browse_state.is_some()
+                || self.kode_memory_prompt_enabled.is_some()
+                || self.theme.is_some()
+                || self.locale.is_some() => "legacy",
+            _ => "choose",
+        }
+    }
 }
 
 impl Default for PersistedState {
@@ -429,6 +450,25 @@ impl Default for PersistWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_mode_distinguishes_fresh_legacy_and_explicit_choices() {
+        let mut state = PersistedState::default();
+        assert_eq!(state.startup_mode(), "choose");
+        state.bridge_token = Some("bootstrap".into());
+        assert_eq!(state.startup_mode(), "choose");
+        push_cwd_history(&mut state, "local", "/example");
+        assert_eq!(state.startup_mode(), "legacy");
+        state.session_view = Some("view".into());
+        assert_eq!(state.startup_mode(), "view");
+        let mut saved = PersistedState::default();
+        saved.session_view = Some("tui".into());
+        assert_eq!(saved.startup_mode(), "tui");
+        let previous: PersistedState = serde_json::from_str(
+            r#"{"version":1,"tabs":[{"backend_key":"example","title":"Saved","cwd":"/example"}]}"#,
+        ).unwrap();
+        assert_eq!(previous.startup_mode(), "legacy");
+    }
 
     #[test]
     fn schema_round_trip() {

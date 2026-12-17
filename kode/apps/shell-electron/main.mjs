@@ -118,10 +118,16 @@ async function start() {
     console.error(error)
     if (!quitting) dialog.showErrorBox('Kode engine disconnected', 'The desktop connection ended. Quit and reopen Kode before continuing.')
   })
-  await engine.start(paths.engine, { ...daemonEnvironment(process.env), KODE_ENGINE_RESOURCES: paths.resources,
+  const engineReady = engine.start(paths.engine, { ...daemonEnvironment(process.env), KODE_ENGINE_RESOURCES: paths.resources,
     KODE_ENGINE_LOG_DIR: process.env.KODE_ENGINE_LOG_DIR ?? join(app.getPath('logs'), 'engine'),
     ...(app.isPackaged ? { KODE_SPECOPS_BIN: join(process.resourcesPath, process.platform === 'win32' ? 'bin/specops.exe' : 'bin/specops') } : { KODE_SPECOPS_BIN: process.env.KODE_SPECOPS_BIN ?? join(root, 'target/electron-sidecars', process.platform === 'win32' ? 'specops.exe' : 'specops') }),
   })
+  // Listen for startup errors immediately, including during the Windows
+  // updater import. The renderer can load while the daemon handshakes.
+  await Promise.all([engineReady, loadGui(engineReady, guiReady, renderAvatar, botNotices)])
+}
+
+async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
   window = new BrowserWindow({
     width: 1280, height: 820, minWidth: 700, minHeight: 420, show: false,
     title: 'Kode', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
@@ -172,6 +178,8 @@ async function start() {
     if (quitting) return null
     if (!trustedGui(event) || typeof command !== 'string' || !/^[a-zA-Z0-9_.]+$/.test(command) || !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Untrusted desktop RPC')
     if (Object.hasOwn(native, command)) return native[command](args)
+    await engineReady
+    if (quitting || !trustedGui(event)) return null
     switch (command) {
       case 'take_bot_notification_clicks': return botNotices.takeClicks()
       case 'extension_view_show':
@@ -218,9 +226,10 @@ async function start() {
   ipcMain.on('kode-desktop:island-size', (event, size) => { try { desktop.resizeIsland(own(event), size) } catch {} })
   ipcMain.handle('kode-browser:request', (event, action, data) => browser.command(own(event), action, data))
   await window.loadURL('kode-app://gui/')
-  guiReady.resolve(desktop)
   const style = '[data-tauri-drag-region] { -webkit-app-region: drag; } button, a, input, textarea, select, [role=button], .no-drag { -webkit-app-region: no-drag; }'
-  await contents.insertCSS(style)
+  await Promise.all([engineReady, contents.insertCSS(style)])
+  if (quitting || window.isDestroyed()) return
+  guiReady.resolve(desktop)
   if (process.env.KODE_ELECTRON_SMOKE !== '1') window.show()
   else {
     await smoke(contents, browser, desktop)

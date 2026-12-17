@@ -269,13 +269,6 @@ fn memory_vault(hub: &Hub) -> Result<Arc<crate::MemoryHandle>> {
         .context("Kode memory vault could not open; check the backend log")
 }
 
-fn memory(hub: &Hub) -> Result<Arc<crate::MemoryHandle>> {
-    if !settings(hub)?.memory_enabled {
-        bail!("Shared memory is disabled in Kode settings")
-    }
-    memory_vault(hub)
-}
-
 fn memory_git_snapshot(root: &std::path::Path) -> Result<Value> {
     use kode_memory::git_sync;
     let mut status = serde_json::to_value(git_sync::load_config(root)?)?;
@@ -419,16 +412,23 @@ async fn route_memory(
 }
 
 /// Owner-only pending queue + stats + author energy snapshot (shared by dsh and remote frontends).
-pub async fn memory_pending(hub: &Hub) -> Result<Value> {
+pub async fn memory_pending(hub: &Hub, scope: Option<&str>) -> Result<Value> {
     let mem = memory_vault(hub)?;
     let routing = route_memory(hub, &mem).await?;
+    let scope = scope.map(str::trim).filter(|s| !s.is_empty()).map(|s| routing.scope(s));
     let (mut pending, (active_facts, facts_count)) = {
         let store = mem.store.lock().await;
-        let rows = store.list_pending()?.into_iter().map(|pending| {
-            let old_body = pending.meta.supersedes.as_deref().and_then(|id| store.read(id).ok()).map(|f| f.body);
-            (pending, old_body)
-        }).collect::<Vec<_>>();
-        (rows, store.fact_counts()?)
+        let rows = store.list_pending()?.into_iter()
+            .filter(|p| scope.as_ref().is_none_or(|scope| p.meta.scope == *scope))
+            .map(|pending| {
+                let old_body = pending.meta.supersedes.as_deref().and_then(|id| store.read(id).ok()).map(|f| f.body);
+                (pending, old_body)
+            }).collect::<Vec<_>>();
+        let counts = match scope.as_deref() {
+            Some(scope) => store.fact_counts_in_scope(scope)?,
+            None => store.fact_counts()?,
+        };
+        (rows, counts)
     };
     pending.sort_by(|a, b| b.0.meta.created.cmp(&a.0.meta.created));
     let max_energy = kode_memory::budget::MAX_ENERGY;
@@ -466,8 +466,11 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
                 })
             })
             .collect();
-        let energy_by_author: Vec<Value> = budget
-            .iter_authors()
+        let authors = match scope.as_deref().filter(|s| s.starts_with("bot:")) {
+            Some(bot) => vec![(bot.to_owned(), budget.peek_energy(bot))],
+            None => budget.iter_authors(),
+        };
+        let energy_by_author: Vec<Value> = authors
             .into_iter()
             .map(|(author, energy)| json!({"author": author, "energy": energy, "max": max_energy, "subject": routing.presentation(&author)}))
             .collect();
@@ -596,9 +599,22 @@ pub async fn memory_deprecate(hub: &Hub, id: &str, reason: &str) -> Result<Value
 /// Resolve the authenticated session on every call, but keep migration of
 /// historical facts and pending files out of the Agent read path.
 pub async fn tool(hub: &Hub, source: &str, name: &str, mut args: Value) -> Result<Value> {
-    let memory = memory(hub)?;
+    let owner = super::ext::session_tools::session_owner(hub, source)?;
+    let global = settings(hub)?.memory_enabled;
+    if !super::bots::memory_policy(owner.as_ref(), global).enabled {
+        bail!("Shared memory is disabled for this session in Kode settings")
+    }
+    let memory = memory_vault(hub)?;
     let routing = super::memory_routing::Routing::new(hub, &memory.root);
-    let identity = routing.identity(source);
+    let bot = owner.as_ref().or_else(|| routing.session_bot(source));
+    let policy = super::bots::memory_policy(bot, global);
+    if !policy.enabled {
+        bail!("Shared memory is disabled for this session in Kode settings")
+    }
+    if !policy.auto_recall && name == "memory_search" && args["preload"] == true {
+        return Ok(json!({"hits":[]}));
+    }
+    let identity = routing.identity(source, bot);
     if let Some(scope) = args["scope"].as_str() {
         args["scope"] = Value::String(routing.request_scope(source, scope));
     }
@@ -858,7 +874,7 @@ mod tests {
         let id2 = p2["id"].as_str().unwrap().to_string();
 
         // Pending list includes both items and energy snapshot
-        let pending = memory_pending(&hub).await.unwrap();
+        let pending = memory_pending(&hub, None).await.unwrap();
         assert_eq!(pending["stats"]["pending"], 2);
         assert_eq!(pending["max_energy"], kode_memory::budget::MAX_ENERGY);
         assert_eq!(pending["pending"].as_array().unwrap().len(), 2);

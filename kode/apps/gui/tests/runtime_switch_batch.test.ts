@@ -4,6 +4,7 @@ import {
   batchCurrentStep,
   createLimiter,
   isProtectedBotMain,
+  isSharedCleanupCandidate,
   openIdentityKeys,
   partitionTuiTargets,
   protectedBotMainIds,
@@ -125,6 +126,24 @@ test('batchCurrentStep advances only after every active item passes the earlier 
   assert.equal(batchCurrentStep(steps, ['import', 'open']), 'import')
   assert.equal(batchCurrentStep(steps, ['open']), 'open')
   assert.equal(batchCurrentStep(steps, []), 'open')
+})
+
+test('startup cleanup requires the original public and DSH IDs across native thread changes', () => {
+  const original = { id: 12, dshSessionId: 'session-before', sessionId: 'native-before' }
+  const candidates = new Map([[original.id, original.dshSessionId]])
+  const rotated = { ...original, sessionId: 'native-after' }
+  assert.equal(isSharedCleanupCandidate(rotated, candidates), true)
+  assert.equal(isSharedCleanupCandidate({ ...original, dshSessionId: 'session-after' }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ ...original, id: 13 }, candidates), false)
+})
+
+test('cleanup skips missing stable identities even when both lookups would return undefined', () => {
+  const candidates = new Map([[12, 'session-before'], [13, '']])
+  assert.equal(isSharedCleanupCandidate({ id: 14 }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ id: 12, dshSessionId: null }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ id: 13, dshSessionId: '' }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ id: 12 }), false)
+  assert.equal(isSharedCleanupCandidate({ id: 12, dshSessionId: 'session-before' }), true)
 })
 
 test('openIdentityKeys matches a shared dsh conversation even after backend_key or native_thread_id binds', () => {

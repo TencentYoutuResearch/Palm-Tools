@@ -366,7 +366,7 @@ pub fn build_report_with_runtime(
     let _ = writeln!(
         out,
         "session_view={} tabs_total={} runtime_tabs={runtime_tabs}",
-        persisted.session_view.as_deref().unwrap_or("unset (tui)"),
+        persisted.startup_mode(),
         persisted.tabs.len()
     );
     if let Some(info) = runtime_info {

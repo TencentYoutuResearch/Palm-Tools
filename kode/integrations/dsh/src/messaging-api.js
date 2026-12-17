@@ -1,4 +1,5 @@
-import { readSessionList } from './session-list-read.js'
+import { matchesPublicSessionId } from './session-tree-link.js'
+import { getCachedSessionList, readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 import { profileRoute } from './agent-profiles.js'
 import { importedSessionId } from './saved-session-state.js'
@@ -53,10 +54,32 @@ function directoryProfiles(profiles) {
   }
 }
 
-async function readContext(ctx, client, directoryRead, signal) {
+async function resolveDirectoryWithBudget(controller, directoryRead, signal, { listMaxAgeMs = 5000, directoryTimeoutMs = 0, source = 'messaging:context' } = {}) {
+  if (directoryRead) {
+    if (Number.isFinite(directoryTimeoutMs) && directoryTimeoutMs > 0) {
+      return new Promise(resolve => {
+        let settled = false
+        const finish = value => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve(value)
+        }
+        const timer = setTimeout(() => {
+          finish(getCachedSessionList(controller)?.directory ?? null)
+        }, directoryTimeoutMs)
+        Promise.resolve(directoryRead).then(finish, () => finish(getCachedSessionList(controller)?.directory ?? null))
+      })
+    }
+    return Promise.resolve(directoryRead).catch(() => null)
+  }
+  return controller?.list ? readSessionList(controller, signal, { maxAgeMs: listMaxAgeMs, source }).catch(() => null) : null
+}
+
+async function readContext(ctx, client, directoryRead, signal, options = {}) {
   const controller = ctx.get?.('sessionController'), service = ctx.get?.('kodeAgents')
   const [directory, runtime, artwork] = await Promise.all([
-    directoryRead ?? (controller?.list ? readSessionList(controller, signal).catch(() => null) : null),
+    resolveDirectoryWithBudget(controller, directoryRead, signal, options),
     client.call('/api/v1/messaging/runtime/sessions', undefined, signal).catch(() => null),
     readAppearance(service?.appearance, client, signal).catch(() => ({})),
   ])
@@ -101,11 +124,11 @@ export function registerSessionTreeApi(ctx, client) {
 
 const isChildLink = row => typeof row?.parent === 'string' && ['helper', 'subtask', 'watch'].includes(row.kind)
 
-export async function readSessionTree(ctx, client, directoryRead) {
+export async function readSessionTree(ctx, client, directoryRead, options = {}) {
   const document = await client.call('/api/v1/messaging/workbench/documents/session-tree')
   if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return []
   const [context, workspaces] = await Promise.all([
-    readContext(ctx, client, directoryRead),
+    readContext(ctx, client, directoryRead, undefined, { ...options, source: options?.source ?? 'messaging:session-tree' }),
     // The runtime snapshot omits archived children; the archive index still has their aliases.
     client.call('/api/v1/messaging/workbench/documents/workspaces').catch(() => null),
   ])
@@ -220,16 +243,23 @@ export function sessionTreeLinks(value, context = {}) {
   const links = Object.entries(value?.links ?? {}).filter(([, row]) => isChildLink(row))
   // Follow references to the same GUI child even when a grandchild uses a
   // different alias. Keep the child key already recorded in the tree.
+  const resolveChildRuntime = (key, row) => {
+    const exact = runtimeByKey.get(key)
+    if (exact) return exact
+    const id = row.child_id ?? key
+    const rt = runtimeById.get(String(id))
+    if (rt && matchesPublicSessionId(key, id, [rt.runtime_session_id, rt.session_uuid, rt.native_thread_id])) return rt
+  }
   const guiChildKeys = new Map()
   for (const [key, row] of links) {
-    const rt = runtimeByKey.get(key) ?? runtimeById.get(String(row.child_id ?? key))
+    const rt = resolveChildRuntime(key, row)
     if (rt?.runtime === 'gui' && (!guiChildKeys.has(rt) || key === `kode:runtime:gui:${rt.id}`)) guiChildKeys.set(rt, key)
   }
   const resolveKey = (key, rt) => dshIdByAlias.get(key)
     ?? (rt?.runtime === 'dsh' ? rt.runtime_session_id : guiChildKeys.get(rt)) ?? key
   return links
     .map(([rawChild, row]) => {
-      const childRuntime = runtimeByKey.get(rawChild) ?? runtimeById.get(String(row.child_id ?? rawChild))
+      const childRuntime = resolveChildRuntime(rawChild, row)
       const child = resolveKey(rawChild, childRuntime)
       const rt = runtimeByKey.get(child) ?? childRuntime
       const projectedParent = dshIdByAlias.get(String(rt?.parent_session_id))
@@ -274,7 +304,7 @@ export function sessionTreeLinks(value, context = {}) {
 /** Backfill display names for previously registered, inactive sessions without resuming them. */
 export async function syncSessionTitles(controller, client, ownedIds, signal) {
   if (!controller.list) return
-  const { items } = await readSessionList(controller, signal)
+  const { items } = await readSessionList(controller, signal, { maxAgeMs: 5000, source: 'messaging:sync-titles' })
   for (const session of items) {
     signal?.throwIfAborted()
     const title = session.projections?.values?.title

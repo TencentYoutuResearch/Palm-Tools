@@ -366,7 +366,7 @@ test('workspace menu reads the bound native source and adopts the picked directo
 
 
 test('Agent list keeps editors collapsed until requested', () => {
-  const c = client(undefined, { settingsSection: 'agents' }, { layout: { selectPanel() {} } }), render = c.entryById('agent-presets')
+  const c = client(undefined, {}, { layout: { selectPanel() {} } }), render = c.entryById('kode-agents')
   const tree = render({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const settings = findNode(tree, child => child.type?.name === 'AgentSettingsBody')
   const body = settings.type(settings.props)
@@ -392,7 +392,7 @@ test('every Agent owns independent model, effort and Fast defaults while the def
     defaultModelSelection: { model: 'fixture', reasoningEffort: 'high', fast: false },
     models: [{ id: 'fixture', name: 'Fixture', reasoningEfforts: [{ id: 'high', name: 'High' }, { id: 'medium', name: 'Medium' }], fastCapability: { transport: 'service-tier', defaultEnabled: false } }, { id: 'plain', name: 'Plain' }],
   }
-  const c = client(undefined, { agentDirectory, settingsSection: 'agents' }, { layout: { selectPanel() {} } }), outer = c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+  const c = client(undefined, { agentDirectory }, { layout: { selectPanel() {} } }), outer = c.entryById('kode-agents')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   component(props); await new Promise(resolve => setImmediate(resolve))
   const body = component(props)
@@ -897,10 +897,46 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.match(source, /\.kode-source-target-option:focus-visible\{outline:/)
 })
 
-test('Kode configuration lives in the native settings shell', () => {
+test('Kode configuration registers five flat top-level settings sections with distinct icons in the native settings shell', () => {
   const c = client(undefined, {}, { layout: { selectPanel() {} } })
-  const settings = c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets')
-  assert.equal(settings.options.label(), 'Kode 配置')
+  const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
+  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets'), undefined, 'legacy single agent-presets section is replaced by 5 flat sections')
+  assert.deepEqual(
+    sections.map(row => ({ id: row.options.id, order: row.options.order, label: row.options.label() })),
+    [
+      { id: 'kode-account', order: 1, label: '账号与设备' },
+      { id: 'kode-agents', order: 2, label: 'Agent 与模型' },
+      { id: 'kode-collab', order: 3, label: '协作与委派' },
+      { id: 'kode-sessions', order: 4, label: '会话与通知' },
+      { id: 'kode-personalization', order: 5, label: '个性化' },
+    ],
+  )
+  const icons = c.ctx.slots.entries('settings.section.icon')
+  const builtInIcons = new Set([
+    'IconUserOutlineMedium',
+    'IconSettingsOutlineMedium',
+    'IconDataOutlineMedium',
+    'IconPersonalizationOutlineMedium',
+    'IconArchiveOutlineMedium',
+    'IconRemoteConnectionOutlineMedium',
+  ])
+  const chosenIcons = new Set()
+  for (const [id, expectedIcon] of [
+    ['kode-account', 'IconShieldOutlineMedium'],
+    ['kode-agents', 'IconAgentPresetOutlineMedium'],
+    ['kode-collab', 'IconHubOutlineMedium'],
+    ['kode-sessions', 'IconNewChatOutlineMedium'],
+    ['kode-personalization', 'IconSparkleMedium'],
+  ]) {
+    const iconEntry = icons.find(row => row.options.id === id)
+    assert.ok(iconEntry, `settings.section.icon registered for ${id}`)
+    const iconNode = iconEntry.component({ size: 16, active: true })
+    assert.equal(iconNode.type, expectedIcon, `${id} renders ${expectedIcon}`)
+    assert.equal(iconNode.props.size, 16)
+    assert.equal(builtInIcons.has(iconNode.type), false, `${id} icon does not collide with built-in settings icons`)
+    chosenIcons.add(iconNode.type)
+  }
+  assert.equal(chosenIcons.size, 5, 'all 5 flat Kode sections use distinct icons')
   assert.ok(!c.ctx.slots.entries('sidebar.panellist').some(row => row.options.id === 'kode-settings'))
   assert.ok(!c.ctx.slots.entries('main').some(row => row.options.key === 'kode-settings'))
   assert.equal(c.shell.component, c.native)
@@ -1516,7 +1552,7 @@ test('CLI checks can switch to SSH while the Agent registry and defaults stay on
       return [initial, () => {}]
     },
   })
-  const outer = c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+  const outer = c.entryById('kode-agents')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   props.executionHosts = [{ id: 'local', name: 'This computer' }, { id: 'ssh-test', name: 'SSH fixture' }]
   const render = () => component(props)
@@ -1588,22 +1624,24 @@ test('running sessions use one steady avatar marker for default and custom artwo
  assert.match(css,/\[data-kode-status-avatar\]\{position:relative\}/,'native seat keeps its idle dimensions')
  assert.match(css,/\.kode-agent-avatar-art\{position:absolute;inset:0;[^}]*overflow:hidden;border-radius:50%\}/,'artwork is clipped to a circle inside the face')
  assert.match(css,/\.kode-agent-avatar-face,\.kode-agent-avatar-art,\.kode-agent-avatar-art::after,\.kode-agent-avatar-dot\{corner-shape:round\}/,'circles opt out of the DSH superellipse corner-shape')
- assert.match(css,/\[data-avatar-state=running\]>\.kode-agent-avatar-face,[^{]*\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face,[^{]*\[data-avatar-state=done\]>\.kode-agent-avatar-face\{[^}]*border-color:var\(--kode-avatar-ring\);-webkit-mask:var\(--kode-avatar-notch\);mask:var\(--kode-avatar-notch\)\}/,'every state rings the face and notches it for the dot')
+ assert.match(css,/\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\],\[data-avatar-state=awaiting\],\[data-avatar-state=done\]\)>\.kode-agent-avatar-face\{[^}]*-webkit-mask:var\(--kode-avatar-notch\);mask:var\(--kode-avatar-notch\)\}/,'every active state notches the face ring for the dot')
+ assert.match(css,/\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\],\[data-avatar-state=done\]\)>\.kode-agent-avatar-face::before\{[^}]*inset:0;border-radius:50%;corner-shape:round;padding:var\(--kode-avatar-ring-w,1\.5px\);[^}]*-webkit-mask-composite:xor;[^}]*mask-composite:exclude\}/,'working orbits and stationary done specular rim share the hollow masked ring layer')
  assert.match(css,/\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face\{border-style:dashed\}/,'awaiting differs by stroke, not only by color')
  assert.match(css,/\[data-avatar-state=awaiting\]>\.kode-agent-avatar-dot\{background:transparent;box-shadow:inset/,'awaiting dot is hollow')
  assert.match(css,/\.kode-agent-avatar-dot\{position:absolute;right:-3px;bottom:-3px;/)
  assert.match(css,/--kode-avatar-ring:var\(--dsw-alias-brand-primary-new-colorprimary-new-color/,'running uses the DSH brand token')
- assert.doesNotMatch(css,/@keyframes kode-avatar-(ring|dot)-fade\{[^}]*(scale|inset|outline-offset|width)/,'running fades, nothing grows')
- // The pause/reduced selectors must match the running rule's specificity or its animation shorthand wins.
- assert.match(css,/prefers-reduced-motion:reduce\)\{[^}]*\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot\{animation:none\}/)
- assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot\{animation-play-state:paused\}/)
+ assert.doesNotMatch(css,/@keyframes kode-(?:aura-(?:orbit|breathe)|beacon|serene)-[^\{]*\{[^}]*(scale|inset|outline-offset|width)/,'status motion keyframes animate angle and opacity only, nothing grows')
+ // The pause/reduced selectors must match the active rules so motion halts cleanly.
+ assert.match(css,/prefers-reduced-motion:reduce\)\{[^}]*\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot::before\{animation:none\}/)
+ assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face::before,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot::before,\.kode-motion-paused \.kode-bot-outer-aura\{animation-play-state:paused\}/)
  assert.match(css,/\.kode-status-avatar-body::after\{content:none\}/,'the sidebar overlay adds no second frame')
  assert.match(css,/\.kode-workspace-status\[data-status=ongoing\]\{background:#3b82f6;/,'workspace summary dots keep their own semantics')
- // Every running marker animates a composited property only: a border-color or
- // color-mix() keyframe repaints the masked ring on the main thread every frame.
- assert.doesNotMatch(css,/@keyframes kode-avatar-ring-fade\{[^}]*border-color/)
- assert.doesNotMatch(css,/@keyframes kode-avatar-ring-fade\{[^}]*color-mix/)
- assert.match(css,/@keyframes kode-avatar-ring-fade\{0%,100%\{opacity:1\}50%\{opacity:\.5\}\}/,'the running ring fades through opacity')
+ // Orbital and stationary pulse keyframes animate only @property --kode-aura-angle or opacity, never border-color or color-mix.
+ assert.doesNotMatch(css,/@keyframes kode-(?:aura|beacon|serene)-[^\{]*\{[^}]*(border-color|color-mix)/)
+ assert.match(css,/@keyframes kode-aura-orbit-flow\{0%\{--kode-aura-angle:0deg\}[^\n]*100%\{--kode-aura-angle:360deg\}\}/,'fluid non-linear orbital flow drives running')
+ assert.match(css,/@keyframes kode-beacon-double\{0%,100%\{opacity:\.36\}20%\{opacity:1\}36%\{opacity:\.56\}52%\{opacity:\.96\}76%\{opacity:\.4\}\}/,'Plan A awaiting uses a 2.0s stationary double-beat beacon without rotation')
+ assert.match(css,/@keyframes kode-serene-twinkle\{0%,100%\{opacity:\.34\}46%\{opacity:\.94\}58%\{opacity:\.88\}\}/,'Plan A done uses a 3.6s stationary serene twinkle without rotation')
+ assert.doesNotMatch(css,/kode-aura-orbit-serene/,'done no longer rotates')
  assert.match(css,/\.kode-workspace-status\[data-status=done\]\{background:#65c799;opacity:\.85\}/,'a completed workspace dot no longer pulses')
  assert.match(source,/marked && h\('span', \{ className: 'kode-agent-avatar-dot' \}\)/,'the dot is a sibling of the clipped face, so the circle never hides it')
 })
@@ -1740,7 +1778,7 @@ test('existing session identity remains visible when its runtime is idle or unlo
  const worn=scope.AgentIdentity(props)
  assert.equal(worn.children[1].children[0],'柚子 PM','a bot session shows the bot, not its Agent')
  assert.equal(worn.children[0].children[0].props.profile.avatar.id,'gallery/yuzu')
- assert.equal(worn.children[0].props['aria-label'],'编辑伙伴')
+ assert.equal(worn.children[0].props['aria-label'],'设置会话头像与背景')
  const clicks = []
  Object.assign(scope, {
    SessionPanelRow: 'panel-row', HandoffAction: 'handoff', Tooltip: 'tooltip', Button: 'button',
@@ -1753,6 +1791,7 @@ test('existing session identity remains visible when its runtime is idle or unlo
    const [avatarSeat, lines, actions] = scope.AgentIdentity(panelProps).children[0].children
    return {
      avatar: avatarSeat.children[0].props,
+     editTooltip: lines.children[0].children[1].props,
      edit: lines.children[0].children[1].children[0].props,
      name: lines.children[0].children[0].children[0],
      settingsBtn: actions?.props?.className === 'kode-identity-actions' ? actions.children[0].props : null,
@@ -1760,12 +1799,18 @@ test('existing session identity remains visible when its runtime is idle or unlo
  }
  const companionRow = panelParts()
  assert.equal(companionRow.name, '柚子 PM')
- assert.equal(companionRow.edit['aria-label'], '打开伙伴 柚子 PM 设置')
+ assert.equal(companionRow.editTooltip.label, '头像与背景')
+ assert.equal(companionRow.edit['aria-label'], '设置 柚子 PM 的头像与背景')
  assert.equal(companionRow.avatar.profile.avatar.id, 'gallery/yuzu')
  assert.ok(companionRow.settingsBtn, 'partner panel identity exposes explicit ⚙ 设置 capsule')
  companionRow.edit.onClick()
  companionRow.settingsBtn.onClick()
- assert.deepEqual(clicks, ['close panel', ['bot-settings', 'b1', 'identity'], 'close panel', ['bot-settings', 'b1', 'identity']])
+ assert.equal(clicks[0], 'close panel')
+ assert.equal(clicks[1].sessionId, 'saved-session')
+ assert.equal(clicks[1].host, 'local')
+ assert.equal(clicks[1].profile.avatar.id, 'gallery/yuzu')
+ assert.equal(clicks[1].bot.id, 'b1')
+ assert.deepEqual(clicks.slice(2), ['close panel', ['bot-settings', 'b1', 'identity']])
 
  scope.useWorkspaceDirectory = () => ({ current: 'remote-fixture', hosts: [{ id: 'remote-fixture', sessions: [{ id: 'saved-session', running: true, agent: { avatar: { id: 'gallery/remote' } } }] }] })
  const avatarRow = panelParts()
@@ -1843,13 +1888,23 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   const mainHeader = scope.AgentIdentity({ sessionId: 's-main', sessions })
   assert.equal(mainHeader.children[1].children[0], '小奏-Kode')
   assert.equal(mainHeader.children[0].children[0].props.profile.avatar.id, 'gallery/立华奏')
-  assert.equal(mainHeader.children[0].props['aria-label'], '编辑伙伴')
+  assert.equal(mainHeader.children[0].props['aria-label'], '设置会话头像与背景')
+  mainHeader.children[0].props.onClick()
+  assert.deepEqual(clicks.pop(), ['avatar-dialog', 's-main', 'gallery/立华奏'])
 
   const mainPanel = scope.AgentIdentity({ sessionId: 's-main', sessions, panel: true, dismissOverlay: () => clicks.push('dismiss') })
   const [mainAvatarSeat, mainLines, mainActions] = mainPanel.children[0].children
   assert.equal(mainAvatarSeat.children[0].props.profile.avatar.id, 'gallery/立华奏')
   assert.equal(mainLines.children[0].children[0].children[0], '小奏-Kode')
+  assert.equal(mainLines.children[0].children[1].props.label, '头像与背景')
+  assert.equal(mainLines.children[0].children[1].children[0].props['aria-label'], '设置 小奏-Kode 的头像与背景')
   assert.equal(mainActions.props.className, 'kode-identity-actions')
+  mainLines.children[0].children[1].children[0].props.onClick()
+  mainActions.children[0].props.onClick()
+  assert.deepEqual(clicks.splice(0), [
+    'dismiss', ['avatar-dialog', 's-main', 'gallery/立华奏'],
+    'dismiss', ['bot-settings', 'bot-kanade', 'identity'],
+  ])
 
   // AgentIdentity on s-child (adopted partner child): compact right-side identity with own DeepSeek娘 avatar + model pill (no duplicate title or parent crumb)
   const childHeader = scope.AgentIdentity({ sessionId: 's-child', sessions })
@@ -1896,6 +1951,166 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   assert.equal(childSidebar.type, 'AgentAvatar')
   assert.equal(childSidebar.props.profile.avatar.id, 'gallery/DeepSeek娘')
   assert.equal(childSidebar.props.status, 'running')
+})
+
+test('partner main avatar modal upserts bot config, publishes bots, reloads main directory, clears override on reset, and syncs BotSettingsPage draft', async () => {
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)))
+  let dialogListener
+  let dialogTarget = null
+  const botCalls = []
+  const published = []
+  let refreshBotsCount = 0
+  let refreshWorkspaceCount = 0
+  const projectCalls = []
+  const dirLoads = []
+  const mainStore = { load: async force => { dirLoads.push(['main', force]) } }
+  const otherStore = { load: async force => { dirLoads.push(['other', force]) } }
+  const initialBot = {
+    id: 'bot-kanade',
+    name: '小奏-Kode',
+    tagline: ' 负责研发协作 ',
+    avatar: 'gallery/立华奏',
+    backend_key: 'codex',
+    model: ' gpt-5 ',
+    workspaces: ['/repo/b', '/repo/a'],
+    skills: [{ slug: 'review' }],
+    main_session_id: 's-main',
+    agent: 'Codex',
+    agent_type: 'codex',
+    sessions: [{ id: 's-main', kind: 'main' }, { id: 's-child', kind: 'subtask' }],
+  }
+  const latestBot = { ...initialBot, tagline: '最新定位' }
+  let botsResponse = { bots: [{ ...latestBot, avatar: 'gallery/小埋' }], agents: [] }
+  const scope = vm.createContext({
+    h,
+    useState: initial => [dialogTarget ?? initial, value => { dialogTarget = value }],
+    useEffect: fn => fn(),
+    window: {
+      addEventListener: (event, cb) => { if (event === 'kode-avatar-dialog') dialogListener = cb },
+      removeEventListener() {},
+      dispatchEvent: event => { if (event.type === 'kode-avatar-dialog') dialogListener?.(event) },
+    },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    Modal: 'Modal',
+    AvatarChoices: 'AvatarChoices',
+    botsSnapshot: { data: { bots: [latestBot], agents: [] } },
+    botOfSession: (roster, sid) => roster?.bots?.find(b => b.main_session_id === sid || b.sessions?.some(s => s.id === sid)),
+    botsCall: async body => { botCalls.push(body); return botsResponse },
+    publishBots: next => { published.push(next); scope.botsSnapshot = next },
+    refreshBots: async () => { refreshBotsCount += 1 },
+    directory: (sid, host) => { dirLoads.push(['lookup', sid, host]); return mainStore },
+    refreshWorkspaceDirectory: async () => { refreshWorkspaceCount += 1 },
+    stores: new Map([['local:s-main', mainStore], ['local:s-other', otherStore]]),
+    projectCall: async body => { projectCalls.push(body) },
+    call: async body => { projectCalls.push(body) },
+  })
+  vm.runInContext([
+    between('  const BOT_VIEW_FIELDS =', '  function BotWorkspacePicker('),
+    between('  function sortedBotWorkspaces(', '  const BOT_TONE_FALLBACK ='),
+    between('  function openAvatarDialog(', '  function EditableAgentAvatar('),
+  ].join('\n'), scope)
+
+  scope.AvatarDialog()
+  scope.openAvatarDialog({
+    sessionId: 's-main',
+    host: 'local',
+    profile: { id: 'codex', name: '小奏-Kode', type: 'codex', avatar: { id: 'gallery/立华奏' } },
+    bot: initialBot,
+  })
+  const modal = scope.AvatarDialog()
+  assert.equal(modal.props.open, true)
+  assert.equal(modal.props.title, '会话头像与背景')
+  const choices = modal.children[0]
+  assert.equal(choices.type, 'AvatarChoices')
+  assert.equal(choices.props.sessionId, 's-main')
+  assert.equal(choices.props.bot.id, 'bot-kanade')
+  assert.equal(choices.props.profile.avatar.id, 'gallery/立华奏')
+
+  // 1. Selecting a new gallery avatar writes back partner config (stripping view fields, keeping latest tagline + skills).
+  await choices.props.onChoose('gallery/小埋')
+  assert.equal(dialogTarget, null, 'dialog closes after save')
+  assert.equal(botCalls.length, 1)
+  assert.equal(botCalls[0].action, 'upsert')
+  assert.equal(botCalls[0].bot.id, 'bot-kanade')
+  assert.equal(botCalls[0].bot.avatar, 'gallery/小埋')
+  assert.equal(botCalls[0].bot.tagline, '最新定位', 'prefers freshest bot snapshot over stale modal open snapshot')
+  assert.equal(botCalls[0].bot.model, 'gpt-5')
+  assert.deepEqual(Array.from(botCalls[0].bot.workspaces), ['/repo/a', '/repo/b'])
+  assert.deepEqual(Array.from(botCalls[0].bot.skills), [{ slug: 'review' }])
+  assert.equal('main_session_id' in botCalls[0].bot, false, 'strips view-only fields via storedBotFields')
+  assert.equal('sessions' in botCalls[0].bot, false)
+  assert.equal(published.length, 1)
+  assert.equal(published[0].data.bots[0].avatar, 'gallery/小埋')
+  assert.equal(refreshBotsCount, 0)
+  assert.deepEqual(projectCalls, [], 'does not write a separate session-avatar override when selecting a partner avatar')
+  assert.deepEqual(dirLoads, [['lookup', 's-main', 'local'], ['main', true], ['other', undefined]])
+  assert.equal(refreshWorkspaceCount, 1)
+
+  // 2. Resetting partner avatar to default (null) also clears any legacy session-avatar override and falls back to refreshBots if bots array omitted.
+  botCalls.length = 0; dirLoads.length = 0; projectCalls.length = 0
+  botsResponse = { saved_id: 'bot-kanade' }
+  await scope.saveAvatarChoice({ sessionId: 's-main', host: 'local', profile: { id: 'codex', name: '小奏-Kode' } }, null)
+  assert.equal(botCalls.length, 1, 'resolves partner main session via botsSnapshot even when target.bot is omitted')
+  assert.equal(botCalls[0].bot.avatar, null)
+  assert.equal(refreshBotsCount, 1, 'falls back to refreshBots when upsert response omits bots array')
+  assert.deepEqual(JSON.parse(JSON.stringify(projectCalls)), [{ action: 'host-operation', id: 'local', operation: 'session-avatar', args: { sessionId: 's-main', avatarId: null } }])
+
+  // 3. Partner child session keeps ordinary session-avatar save path without mutating bot config.
+  botCalls.length = 0; projectCalls.length = 0
+  await scope.saveAvatarChoice({ sessionId: 's-child', host: 'local', profile: { id: 'codex', name: '子会话' } }, 'gallery/DeepSeek娘')
+  assert.equal(botCalls.length, 0)
+  assert.deepEqual(JSON.parse(JSON.stringify(projectCalls)), [{ action: 'host-operation', id: 'local', operation: 'session-avatar', args: { sessionId: 's-child', avatarId: 'gallery/DeepSeek娘' } }])
+
+  // 4. BotSettingsPage syncs untouched draft.avatar when bot.avatar changes externally (e.g. from AvatarDialog).
+  const settingsState = []
+  const settingsDeps = []
+  let settingsCursor = 0
+  const settingsScope = vm.createContext({
+    React: { Fragment: 'fragment' },
+    h,
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (_m, name) => String(params[name] ?? '')) : key,
+    useState(initial) {
+      const index = settingsCursor++
+      if (!(index in settingsState)) settingsState[index] = typeof initial === 'function' ? initial() : initial
+      return [settingsState[index], value => { settingsState[index] = typeof value === 'function' ? value(settingsState[index]) : value }]
+    },
+    useRef(initial) {
+      const index = settingsCursor++
+      return settingsState[index] ??= { current: initial }
+    },
+    useEffect(fn, deps) {
+      const index = settingsCursor++
+      const prev = settingsDeps[index]
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))
+      if (changed) { settingsDeps[index] = deps; fn() }
+    },
+    useWatches: () => ({}),
+    useAvatarLibrary: () => ({ avatars: [], loaded: true }),
+    botBannerStyle: () => null,
+    botsCall: async () => ({}),
+    storedBotFields: bot => bot,
+    normalizeBotSettingsTab: tab => tab,
+    ceilingLabel: () => '常规',
+    Button: 'Button', SelectField: 'SelectField', SettingsTag: 'SettingsTag', BotModelPicker: 'BotModelPicker',
+    BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel', BotTonePicker: 'BotTonePicker',
+    BotAppearanceInline: 'BotAppearanceInline', BotBannerCard: 'BotBannerCard', BotConnectorsPanel: 'BotConnectorsPanel',
+    BotsKanbanBoard: 'BotsKanbanBoard', BotWatches: 'BotWatches', BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
+  })
+  vm.runInContext(
+    between('  function sortedBotWorkspaces(', '  function storedBotFields(') +
+    between('  const BOT_OUTBOUND =', '  // Where bots without'),
+    settingsScope,
+  )
+  const renderSettings = bot => {
+    settingsCursor = 0
+    return settingsScope.BotSettingsPage({ bot, data: { agents: [], workspaces: [], tone_presets: [] }, initialTab: 'identity' })
+  }
+  const firstRender = renderSettings({ id: 'bot-kanade', name: '小奏-Kode', backend_key: 'codex', avatar: 'gallery/立华奏', workspaces: [] })
+  assert.doesNotMatch(firstRender.children[0].props.className, /\bis-dirty-bar\b/)
+  renderSettings({ id: 'bot-kanade', name: '小奏-Kode', backend_key: 'codex', avatar: 'gallery/小埋', workspaces: [] })
+  const syncedRender = renderSettings({ id: 'bot-kanade', name: '小奏-Kode', backend_key: 'codex', avatar: 'gallery/小埋', workspaces: [] })
+  assert.doesNotMatch(syncedRender.children[0].props.className, /\bis-dirty-bar\b/, 'external avatar update syncs draft without flagging dirty')
 })
 
 test('goal dock reuses the queued composer width and panel presentation',()=>{
@@ -2162,34 +2377,36 @@ test('interface settings toggle the device service directly and report save fail
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
-test('Kode configuration groups settings in five switchable pages with unified titles', () => {
-  let active = 'account'
-  const c = client(undefined, {}, {}, { requestAnimationFrame() {} }, {
-    useState(value) {
-      const initial = typeof value === 'function' ? value() : value
-      return initial === 'account' ? [active, next => { active = next }] : [initial, () => {}]
-    },
-  })
-  const draw = () => c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
-  const tabs = () => findNode(draw(), node => node.type === 'nav').children
-  assert.deepEqual(Array.from(tabs(), tab => tab.children[0]), ['账号与设备', 'Agent 与模型', '协作与委派', '会话与通知', '个性化'])
-  for (const [index, names] of [
-    [0, ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
-    [1, ['AgentSettingsBody', 'InterfaceSettingsBody']],
-    [2, ['DelegationSettingsBody', 'WorktreeSettings', 'IntegrationSettingsBody']],
-    [3, ['SessionBehaviorSettings', 'NotificationSettingsBody']],
-    [4, ['PersonalizationSettings']],
+test('Kode configuration splits settings into five flat top-level sections with unified titles and external navigation', () => {
+  const c = client(undefined, { dispatchEvent() {} }, {}, { requestAnimationFrame() {}, CustomEvent: class { constructor(type) { this.type = type } } })
+  const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
+  assert.deepEqual(sections.map(row => row.options.label()), ['账号与设备', 'Agent 与模型', '协作与委派', '会话与通知', '个性化'])
+  for (const [id, title, names] of [
+    ['kode-account', '账号与设备', ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
+    ['kode-agents', 'Agent 与模型', ['AgentSettingsBody', 'InterfaceSettingsBody']],
+    ['kode-collab', '协作与委派', ['DelegationSettingsBody', 'WorktreeSettings', 'IntegrationSettingsBody']],
+    ['kode-sessions', '会话与通知', ['SessionBehaviorSettings', 'NotificationSettingsBody']],
+    ['kode-personalization', '个性化', ['SidebarLayoutSettingsBody', 'AvatarRulesSettings', 'PersonalizationSettings']],
   ]) {
-    tabs()[index].props.onClick()
-    assert.equal(tabs()[index].props['aria-current'], 'page')
-    const tree = draw()
-    // For agents tab, InterfaceSettingsBody is passed via afterDefault into AgentSettingsBody
+    const entry = c.ctx.slots.entries('settings.section').find(row => row.options.id === id)
+    assert.ok(entry, id)
+    const tree = entry.component({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+    assert.match(tree.props.className, /\bkode-settings-flat\b/)
+    assert.equal(findNode(tree, node => node.type === 'nav'), undefined, `${id} renders no nested inner tab nav`)
+    assert.equal(findNode(tree, node => node.props?.className === 'kode-settings-layout'), undefined, `${id} renders no nested layout wrapper`)
+    const pageTitle = findNode(tree, node => node.type === 'h2' && node.props?.className === 'kode-settings-section-title')
+    assert.equal(pageTitle?.children?.[0], title, `${id} renders matching section heading`)
+    // For agents section, InterfaceSettingsBody is passed via afterDefault into AgentSettingsBody
     for (const name of names) assert.ok(
       findNode(tree, node => node.type?.name === name || node.props?.afterDefault && findNode(node.props.afterDefault, child => child.type?.name === name)),
       name,
     )
     assert.doesNotMatch(JSON.stringify(tree), /原生设置|二级管理/)
   }
+  const agentsTree = c.ctx.slots.entries('settings.section').find(row => row.options.id === 'kode-agents').component({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+  const agentBody = findNode(agentsTree, node => node.type?.name === 'AgentSettingsBody')
+  agentBody.props.onOpenPersonalization()
+  assert.equal(c.openedSections.at(-1), 'kode-personalization', 'AgentSettingsBody personalization jump switches external settings section')
   assert.doesNotMatch(source, /kode-account-group-head/, 'AccountSettingsBody uses unified SettingsTitle instead of custom .kode-account-group-head')
   assert.match(source, /SettingsTitle, \{ icon: IconHubOutlineRegular[^}]*\}, '委派触发与职责'/)
   assert.match(source, /SettingsTitle, \{ icon: IconChecklistOutlineRegular[^}]*\}, '委派触发规则'/)
@@ -2699,16 +2916,18 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.equal(actions.props.className, 'kode-memory-header-actions')
   assert.equal(nav.type, 'nav')
   assert.equal(nav.props.className, 'kode-settings-nav')
-  assert.equal(nav.children.length, 2)
+  assert.equal(nav.children.length, 3)
   assert.equal(nav.children[0].props['aria-current'], 'page')
   assert.equal(nav.children[0].props['aria-controls'], 'kode-memory-pending')
   assert.equal(nav.children[1].props['aria-controls'], 'kode-memory-facts')
+  assert.equal(nav.children[2].props.id, 'kode-memory-tab-audit')
+  assert.equal(nav.children[2].props['aria-controls'], 'kode-memory-audit')
   assert.equal(section.type, 'section')
   assert.equal(section.props.id, 'kode-memory-pending')
   assert.equal(section.props.className, 'kode-settings-section')
   assert.ok(findNode(section, node => node.props?.className === 'kode-memory-content'))
   // Before this host answers the counts are unknown (never a false 0) and the list holds card-shaped placeholders.
-  assert.deepEqual(nav.children.map(tab => tab.children.join('')), ['待审批 (—)', '已入库 (—)'])
+  assert.deepEqual(nav.children.map(tab => tab.children.join('')), ['待审批 (—)', '已入库 (—)', '整理与审计'])
   const placeholder = findNode(section, node => node.type?.name === 'MemoryCardsPlaceholder')
   assert.ok(placeholder, 'pending memories show a placeholder while reading')
   assert.equal(placeholder.props.label, '正在读取待审批记忆')
@@ -3184,8 +3403,8 @@ test('a proposal parses connectors, creation binds connectors and greets, and th
   assert.match(source, /function BotsKanbanBoard/)
   assert.match(source, /function BotConnectorsPanel/)
   assert.match(source, /function BotQuickCreateForm/)
-  assert.match(source, /\['connectors', '连接器'\]/)
-  assert.match(source, /\['automation', '自动化与看板'\]/)
+  assert.match(source, /\['channels', '连接渠道'\]/)
+  assert.match(source, /\['routines', '关注与定时'\]/)
 })
 
 test('the inbox gathers plans, drafted messages, tasks and runs that need the user', () => {

@@ -97,10 +97,12 @@ test('rendered display copy follows the active locale while protocol values stay
     menu: h('Menu', { items: [{ id: 'kode-settings', label: 'Kode 设置' }], submenuBackLabel: '模型与参数' }),
     button: h('button', { title: '取消', 'data-action': '取消' }, '保存', ['复制', '关闭']),
     nested: h('div', { children: '编辑' }),
+    workMode: h('div', {}, '工作模式', '当前为 DSH 对话模式', '切换到 TUI'),
     aria: h('div', { 'aria-label': '刷新', placeholder: '查找会话' }),
     t: kodeT('复制'),
   })
   const chinese = render()
+  assert.deepEqual(chinese.workMode.children, ['工作模式', '当前为 DSH 对话模式', '切换到 TUI'])
   assert.equal(chinese.button.children[0], '保存')
   assert.equal(chinese.button.children[1][0], '复制')
   assert.deepEqual(chinese.button.props, { title: '取消', 'data-action': '取消' })
@@ -112,6 +114,7 @@ test('rendered display copy follows the active locale while protocol values stay
   const before = useKodeLocale()
   locale.setActive('en')
   const english = render()
+  assert.deepEqual(english.workMode.children, ['Work mode', 'Currently using DSH chat', 'Switch to TUI'])
   assert.equal(english.button.children[0], table.messages['保存'].en)
   assert.equal(english.button.props.title, table.messages['取消'].en)
   assert.equal(english.button.props['data-action'], '取消', 'non-display props are never translated')
