@@ -28,21 +28,12 @@ impl Directory {
             .unwrap_or_else(|| path.to_owned())
     }
 
-    fn lookup(
-        &self,
-        repo: Option<&Path>,
-        since: Option<Instant>,
-    ) -> Option<(Instant, Vec<Arc<View>>)> {
+    fn lookup(&self, repo: Option<&Path>) -> Option<(Instant, Vec<Arc<View>>)> {
         if let Some(path) = repo {
             let (at, view) = self.repos.get(&self.primary(path))?;
-            return since
-                .is_none_or(|t| *at >= t)
-                .then(|| (*at, vec![view.clone()]));
+            return Some((*at, vec![view.clone()]));
         }
         let (at, keys) = self.inventory.as_ref()?;
-        if since.is_some_and(|t| *at < t) {
-            return None;
-        }
         let mut rows = Vec::with_capacity(keys.len());
         for key in keys {
             rows.push(self.repos.get(key)?.1.clone());
@@ -122,7 +113,6 @@ impl Cache {
         force: bool,
         background: Option<&Arc<Hub>>,
     ) -> Result<Vec<Arc<View>>> {
-        let started = Instant::now();
         let key = repo.map(|path| {
             let path = normal(path);
             // Sessions may point into subdirectories of the same checkout.
@@ -140,7 +130,7 @@ impl Cache {
         let repo = key.as_deref();
         if !force {
             let mut dir = self.directory.lock();
-            if let Some((at, rows)) = dir.lookup(repo, None) {
+            if let Some((at, rows)) = dir.lookup(repo) {
                 if at.elapsed() < VIEW_TTL {
                     return Ok(rows);
                 }
@@ -162,27 +152,35 @@ impl Cache {
             }
         }
         let _scan = self.scan.lock();
-        let epoch = loop {
+        let (epoch, cache) = loop {
             let dir = self.directory.lock();
-            // A force request joins a scan that completed while it was waiting.
-            if let Some((at, rows)) = dir.lookup(repo, force.then_some(started)) {
+            // A scan completed while we waited may itself have been incremental.
+            // A force request must always take a new status in every checkout.
+            if force {
+                break (dir.epoch, ScanCaches::default());
+            }
+            if let Some((at, rows)) = dir.lookup(repo) {
                 if at.elapsed() < VIEW_TTL {
                     return Ok(rows);
                 }
             }
-            let Some((_, keys)) = dir
+            let missing = dir
                 .inventory
                 .as_ref()
-                .filter(|(at, _)| repo.is_none() && !force && at.elapsed() < VIEW_TTL)
-            else {
-                break dir.epoch;
-            };
-            let Some(primary) = keys
-                .iter()
-                .find(|key| !dir.repos.contains_key(*key))
-                .cloned()
-            else {
-                break dir.epoch;
+                .filter(|(at, _)| repo.is_none() && at.elapsed() < VIEW_TTL)
+                .and_then(|(_, keys)| keys.iter().find(|key| !dir.repos.contains_key(*key)));
+            let Some(primary) = missing.cloned() else {
+                // Watermarks live on the published view. An epoch mismatch
+                // therefore discards both the view and its status evidence.
+                let primary = repo.map(|path| dir.primary(path));
+                let previous = dir
+                    .repos
+                    .iter()
+                    .filter(|(key, _)| primary.as_ref().is_none_or(|p| p == *key))
+                    .flat_map(|(_, (_, view))| &view.repo.listed)
+                    .filter_map(|entry| Some((entry.path.clone(), entry.status.get()?.clone())))
+                    .collect();
+                break (dir.epoch, ScanCaches { previous });
             };
             let epoch = dir.epoch;
             drop(dir);
@@ -208,7 +206,7 @@ impl Cache {
                 }
             }
         };
-        let rows: Vec<_> = read_views(hub, repo, Some(&ScanCaches::default()))?
+        let rows: Vec<_> = read_views(hub, repo, Some(&cache))?
             .into_iter()
             .map(Arc::new)
             .collect();

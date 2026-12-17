@@ -238,7 +238,7 @@ async fn default_branch_follows_a_remote_head_without_origin() {
     sh(&repo, &["remote", "set-head", "github", "trunk"]);
     assert_eq!(default_remote(&repo).as_deref(), Some("github"));
     assert_eq!(default_branch(&repo, None), "trunk");
-    assert_eq!(RepoRefs::collect(&repo).default_branch(&repo, None), "trunk");
+    assert_eq!(RepoRefs::collect(&Repo::open(&repo).unwrap()).default_branch(&repo, None), "trunk");
     let view = policy(&f.hub, PolicyInput { repo_path: Some(repo.to_string_lossy().into()), ..Default::default() }).unwrap();
     assert_eq!(view["repository"]["default_branch"], "trunk", "{view}");
 }
@@ -1108,6 +1108,119 @@ fn count_subcommand(cmds: &[Vec<String>], subcommand: &str) -> usize {
     cmds.iter().filter(|args| args.first().map(String::as_str) == Some(subcommand)).count()
 }
 
+// A concurrent test clearing the process-wide memo between two measurements
+// would turn an expected hit into a spurious miss.
+static GRAPH_MEASUREMENT: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[tokio::test]
+async fn scan_batches_candidates_metadata_and_graph_by_store_and_oid() {
+    let _guard = GRAPH_MEASUREMENT.lock();
+    let f = Fixture::new();
+    let repo = f.repo("scale");
+    sh(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    sh(&repo, &["config", "--local", "kode.ownerSession", "never-inherit"]);
+    let mut roots = json!({"0":{"path":repo}});
+    for i in 1..=10 {
+        let path = f.path(&format!("checkout-{i}"));
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+        sh(&path, &["config", "--worktree", "kode.ownerSession", &format!("owner {i} # \"quoted\"")]);
+        roots[i.to_string()] = json!({"path":path});
+    }
+    f.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":roots}})).unwrap();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let force = || scan_http(&f.hub, &ScanQuery::default(), true).unwrap();
+    let result = force();
+    let commands = trace.take();
+    assert_eq!(result["repositories"].as_array().unwrap().len(), 1);
+    let rows = result["repositories"][0]["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 11);
+    assert!(rows[0]["owner_session_id"].is_null());
+    for i in 1..=10 {
+        let row = rows.iter().find(|r| r["path"] == roots[i.to_string()]["path"]).unwrap();
+        assert_eq!(row["owner_session_id"], format!("owner {i} # \"quoted\""));
+    }
+    for (cmd, n) in [("rev-parse", 1), ("config", 2), ("worktree", 1), ("for-each-ref", 1), ("cat-file", 1), ("status", 11)] {
+        assert_eq!(count_subcommand(&commands, cmd), n, "{commands:?}");
+    }
+    assert_eq!(commands.len(), 17, "{commands:?}");
+    assert!(commands.iter().any(|args| args.iter().any(|s| s == "--git-common-dir")));
+    assert!(commands.iter().any(|args| args.iter().any(|s| s.starts_with("--batch-check"))));
+
+    // Every detached checkout has the same new HEAD. Race the first cold
+    // computation across workers, then repeat with a forced status refresh.
+    let first = f.path("checkout-1");
+    write(&first, "unique.txt", &uuid::Uuid::new_v4().to_string());
+    let oid = commit_all(&first, "new head");
+    for i in 2..=10 {
+        sh(&f.path(&format!("checkout-{i}")), &["reset", "--hard", &oid]);
+    }
+    trace.take();
+    for expected in [1, 0] {
+        let result = force();
+        let commands = trace.take();
+        for cmd in ["merge-base", "cherry", "merge-tree"] {
+            assert_eq!(count_subcommand(&commands, cmd), expected, "{commands:?}");
+        }
+        assert_eq!(count_subcommand(&commands, "rev-list"), 2 * expected, "{commands:?}");
+        assert_eq!(count_subcommand(&commands, "rev-parse"), 1, "{commands:?}");
+        assert_eq!(count_subcommand(&commands, "status"), 11, "{commands:?}");
+        for row in &result["repositories"][0]["worktrees"].as_array().unwrap()[1..] {
+            assert_eq!(row["ahead_of_base"], 1);
+            assert_eq!(row["unpushed_count"], 1);
+        }
+    }
+    sh(&repo, &["update-ref", "refs/remotes/origin/topic", &oid]);
+    trace.take();
+    let updated = force();
+    assert_eq!(updated["repositories"][0]["worktrees"][1]["unpushed_count"], 0);
+    assert_eq!(count_subcommand(&trace.take(), "rev-list"), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expired_views_validate_nested_edits_index_and_missing_watermarks() {
+    let f = Fixture::new();
+    let repo = f.repo("watermarks");
+    let checkout = f.path("linked");
+    let other = f.path("other");
+    for path in [&checkout, &other] {
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+    }
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let read = |force, expected| {
+        trace.take();
+        let views = f.hub.worktree_cache.read(&f.hub, Some(&repo), force, None).unwrap();
+        let cmds = trace.take();
+        assert_eq!(count_subcommand(&cmds, "status"), expected, "{cmds:?}");
+        assert_eq!(count_subcommand(&cmds, "worktree"), 1);
+        views[0].clone()
+    };
+    read(false, 3);
+    let expire = || f.hub.worktree_cache.expire();
+    expire();
+    read(false, 0);
+    let nested = "apps/palmx-products/README.md";
+    write(&checkout, nested, "modified\n");
+    expire();
+    assert!(read(false, 1).find(&checkout).unwrap().dirty);
+    sh(&other, &["rm", "--cached", "-q", "README.md"]);
+    expire();
+    assert!(read(false, 1).find(&other).unwrap().dirty);
+    write(&checkout, nested, "products\n");
+    assert!(!read(true, 3).find(&checkout).unwrap().dirty);
+    read(true, 3);
+    // An invalidation discards all published watermarks for this repo.
+    f.hub.worktree_cache.invalidate(&repo);
+    read(false, 3);
+    // A missing index cannot prove freshness, even on successive reads.
+    let admin = PathBuf::from(removal::gitdir(&checkout).unwrap());
+    std::fs::remove_file(admin.join("index")).unwrap();
+    for _ in 0..2 {
+        expire();
+        assert!(read(false, 1).find(&checkout).unwrap().dirty);
+    }
+}
+
 #[tokio::test]
 async fn concurrent_scans_share_views_status_and_config_reads() {
     let f = Fixture::new();
@@ -1126,7 +1239,8 @@ async fn concurrent_scans_share_views_status_and_config_reads() {
     let commands = trace.take();
     assert_eq!(commands.iter().filter(|args| args.starts_with(&["worktree".into(), "list".into()])).count(), 1, "{commands:?}");
     assert_eq!(count_subcommand(&commands, "status"), 2, "{commands:?}");
-    assert_eq!(commands.iter().filter(|args| args.starts_with(&["config".into(), "--worktree".into(), "--get-regexp".into()])).count(), 2, "{commands:?}");
+    assert_eq!(count_subcommand(&commands, "config"), 2, "{commands:?}");
+    assert_eq!(commands.iter().filter(|args| args.starts_with(&["config".into(), "--worktree".into(), "--get-regexp".into()])).count(), 0, "{commands:?}");
 
     assert_eq!(read(&path), results[0]);
     assert_eq!(count_subcommand(&trace.take(), "status"), 0, "a second view reuses checkout status");
@@ -1216,7 +1330,55 @@ async fn inventory_polling_63_checkouts() {
     }
     let commands = trace.take();
     eprintln!("expire={expire}, elapsed={:?}, Git subprocesses={}", started.elapsed(), commands.len());
-    assert_eq!(count_subcommand(&commands, "status"), if expire { 630 } else { 63 });
+    assert_eq!(count_subcommand(&commands, "status"), if expire && !cfg!(unix) { 630 } else { 63 });
+    assert_eq!(count_subcommand(&commands, "worktree"), if expire { 10 } else { 1 });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "isolated forced and incremental scan benchmark with 63 checkouts"]
+async fn inventory_refresh_63_checkouts() {
+    let f = Fixture::new();
+    let repo = f.repo("scale");
+    sh(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let mut roots = json!({"0":{"path":repo}});
+    for i in 1..63 {
+        let path = f.path(&format!("linked-{i}"));
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+        sh(&path, &["config", "--worktree", "kode.instanceId", &format!("id-{i}")]);
+        roots[i.to_string()] = json!({"path":path});
+    }
+    f.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":roots}})).unwrap();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let measure = |label, force, expected| {
+        let started = Instant::now();
+        let views = f.hub.worktree_cache.read(&f.hub, None, force, None).unwrap();
+        let elapsed = started.elapsed();
+        let cmds = trace.take();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].worktrees.len(), 63);
+        eprintln!("{label}: {elapsed:?}, git={}, status={}, config={}, common-dir={}",
+            cmds.len(), count_subcommand(&cmds, "status"), count_subcommand(&cmds, "config"), count_subcommand(&cmds, "rev-parse"));
+        assert_eq!(count_subcommand(&cmds, "status"), expected);
+        assert_eq!(cmds.len(), expected + 6);
+        elapsed
+    };
+    measure("cold", false, 63);
+    let mut full = vec![];
+    let mut incremental = vec![];
+    for i in 0..5 {
+        full.push(measure("force", true, 63));
+        write(&f.path("linked-42"), "apps/palmx-products/README.md", &format!("edited {i}\n"));
+        f.hub.worktree_cache.expire();
+        incremental.push(measure("one edit", false, 1));
+        f.hub.worktree_cache.expire();
+        measure("unchanged", false, 0);
+    }
+    full.sort_unstable();
+    incremental.sort_unstable();
+    let (full, incremental) = (full[2], incremental[2]);
+    eprintln!("medians: full={full:?}, incremental={incremental:?}");
+    assert!(incremental * 2 < full, "full={full:?}, incremental={incremental:?}");
 }
 
 #[tokio::test]
@@ -1238,6 +1400,10 @@ async fn stale_core_worktree_keeps_linked_checkout_usable_for_management() {
     let scan = f.scan(&store);
     assert_eq!(scan["repositories"][0]["primary_path"], key(&store));
     assert!(scan["repositories"][0]["primary_error"].is_string(), "{scan}");
+    let refreshed = f.hub.worktree_cache.read(&f.hub, Some(&store), true, None).unwrap();
+    assert_eq!(refreshed[0].repo.primary_path, store);
+    assert_eq!(refreshed[0].repo.dir(), linked);
+    assert!(refreshed[0].repo.primary_error.is_some());
     let error = sync_primary(&f.hub, SyncInput { repo_path: key(&linked), ..Default::default() }).unwrap_err();
     assert!(error.to_string().contains("cannot sync primary"), "{error}");
 
@@ -1449,8 +1615,10 @@ async fn lifecycle_tree_skips_git_and_full_snapshot_uses_fresh_worktree_state() 
 
 #[tokio::test]
 async fn merge_verdict_cache_skips_repeat_git_processes_and_respects_all_inputs() {
+    let _guard = GRAPH_MEASUREMENT.lock();
     clear_scan_caches();
-    assert_eq!(SCAN_CONCURRENCY, 2);
+    assert_eq!(SCAN_CONCURRENCY, 6);
+    assert_eq!(DEEP_CONCURRENCY, 2);
     let f = Fixture::new();
     let repo = f.repo("app");
     let path = f.create(&repo, "feat/cached-scan");
@@ -1519,6 +1687,7 @@ async fn merge_verdict_cache_skips_repeat_git_processes_and_respects_all_inputs(
 
 #[tokio::test]
 async fn equal_trees_skip_merge_tree_after_ancestor_and_cherry_miss() {
+    let _guard = GRAPH_MEASUREMENT.lock();
     clear_scan_caches();
     let f = Fixture::new();
     let repo = f.repo("app");
@@ -1546,6 +1715,7 @@ async fn equal_trees_skip_merge_tree_after_ancestor_and_cherry_miss() {
 
 #[tokio::test]
 async fn equal_trees_with_cherry_match_preserve_cherry_evidence() {
+    let _guard = GRAPH_MEASUREMENT.lock();
     clear_scan_caches();
     let f = Fixture::new();
     let repo = f.repo("app");

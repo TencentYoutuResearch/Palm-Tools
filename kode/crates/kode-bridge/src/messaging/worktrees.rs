@@ -29,6 +29,7 @@
 //! `docs/arch/worktree-lifecycle.md` for the lifecycle contract.
 use super::{integrations, model::{now, valid_id}, Hub};
 mod cache;
+mod scan;
 pub(super) use cache::Cache;
 #[path = "worktrees/creation.rs"]
 mod creation;
@@ -61,7 +62,8 @@ const MAX_CANDIDATES: usize = 512;
 const MAX_REQUESTS: usize = 1000;
 /// Automatic retries of a removal whose checkout was already moved aside.
 const MAX_REMOVAL_RETRIES: u32 = 3;
-const SCAN_CONCURRENCY: usize = 2;
+const SCAN_CONCURRENCY: usize = 6;
+const DEEP_CONCURRENCY: usize = 2;
 const VIEW_TTL: Duration = Duration::from_secs(180);
 /// Cap on in-process memo tables so a long-lived server does not grow without bound.
 const MAX_MEMO_ENTRIES: usize = 16_384;
@@ -79,34 +81,20 @@ static LEDGER_GATE: Mutex<()> = Mutex::new(());
 /// Full squash diffs are large. Concurrent scan workers must not run them at once.
 static SQUASH_DIFF_GATE: Mutex<()> = Mutex::new(());
 
-// Short-lived per pass: never reuse mutable Git facts across an explicit refresh.
-struct ScanCaches {
-    status: ScanCache<(PathBuf, String), Vec<String>>,
-    divergence: ScanCache<(PathBuf, String, String), (u64, u64)>,
-    counts: ScanCache<(PathBuf, Vec<String>), u64>,
-}
-
-impl Default for ScanCaches {
-    fn default() -> Self {
-        Self {
-            status: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
-            divergence: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
-            counts: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
-        }
-    }
-}
+use scan::ScanCaches;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct MergeCheckKey {
+    repo: PathBuf,
     head_oid: String,
     target_oid: String,
     skip_ancestor: bool,
 }
 
 struct MergeMemo {
-    /// Cached `merged_into_cached` verdicts by `(head_oid, target_oid, skip_ancestor)`.
+    /// Cached verdicts by `(common_dir, head_oid, target_oid, skip_ancestor)`.
     /// Only definitive results are stored; git command failures are never memoized.
-    verdicts: HashMap<MergeCheckKey, Option<&'static str>>,
+    verdicts: Arc<ScanCache<MergeCheckKey, Option<&'static str>>>,
     /// Commit OID -> tree OID. Immutable for a commit object.
     trees: HashMap<String, String>,
 }
@@ -115,7 +103,7 @@ fn merge_memo() -> &'static Mutex<MergeMemo> {
     static MEMO: OnceLock<Mutex<MergeMemo>> = OnceLock::new();
     MEMO.get_or_init(|| {
         Mutex::new(MergeMemo {
-            verdicts: HashMap::new(),
+            verdicts: Arc::new(ScanCache::new(Duration::MAX, MAX_MEMO_ENTRIES)),
             trees: HashMap::new(),
         })
     })
@@ -145,7 +133,7 @@ static GIT_TRACE: std::sync::LazyLock<Mutex<HashMap<PathBuf, Vec<Vec<String>>>>>
 #[cfg(test)]
 fn clear_scan_caches() {
     let mut merge = merge_memo().lock().unwrap_or_else(|p| p.into_inner());
-    merge.verdicts.clear();
+    merge.verdicts = Arc::new(ScanCache::new(Duration::MAX, MAX_MEMO_ENTRIES));
     merge.trees.clear();
     let mut squash = squash_memo().lock().unwrap_or_else(|p| p.into_inner());
     squash.combined.clear();
@@ -159,6 +147,10 @@ where
     F: Fn(usize, T) -> R + Sync,
 {
     let total = items.len();
+    let worker = |i, item| {
+        let _slot = scan::MAIN.acquire();
+        worker(i, item)
+    };
     if total <= 1 {
         return items.into_iter().enumerate().map(|(i, item)| worker(i, item)).collect();
     }
@@ -268,25 +260,19 @@ fn is_ancestor(dir: &Path, commit: &str, of: &str) -> bool {
     git_ok(dir, &["merge-base", "--is-ancestor", commit, of])
 }
 
-fn count(cache: Option<&ScanCaches>, dir: &Path, args: &[&str]) -> u64 {
-    let read = || -> Result<u64> { Ok(git(dir, args)?.parse()?) };
-    match cache {
-        Some(cache) => cache.counts.get_or_try_init((dir.to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect()), read).map(|n| *n),
-        None => read(),
-    }.unwrap_or(0)
-}
-
 /// `(behind, ahead)` of `head` against `base`.
-fn divergence(cache: Option<&ScanCaches>, dir: &Path, base: &str, head: &str) -> (u64, u64) {
+fn divergence(refs: &RepoRefs, dir: &Path, base: &str, head: &str) -> Result<(u64, u64)> {
+    if base == head { return Ok((0, 0)); }
     let read = || -> Result<(u64, u64)> {
         let text = git(dir, &["rev-list", "--left-right", "--count", &format!("{base}...{head}")])?;
         let mut counts = text.split_whitespace();
         Ok((counts.next().context("missing behind count")?.parse()?, counts.next().context("missing ahead count")?.parse()?))
     };
-    match cache {
-        Some(cache) => cache.divergence.get_or_try_init((dir.to_owned(), base.to_owned(), head.to_owned()), read).map(|counts| *counts),
-        None => read(),
-    }.unwrap_or((0, 0))
+    if is_oid(base) && is_oid(head) && refs.stable_graph {
+        scan::DIVERGENCE.get_or_try_init((refs.common.clone(), base.to_owned(), head.to_owned()), read).map(|counts| *counts)
+    } else {
+        read()
+    }
 }
 
 fn valid_branch(dir: &Path, branch: &str) -> Result<()> {
@@ -314,14 +300,6 @@ fn status_paths(dir: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(paths)
-}
-
-fn scan_status(cache: Option<&ScanCaches>, entry: &Listed) -> Arc<Vec<String>> {
-    let read = || status_paths(&entry.path);
-    match cache {
-        Some(cache) => cache.status.get_or_try_init((entry.path.clone(), entry.head.clone()), read),
-        None => read().map(Arc::new),
-    }.unwrap_or_default()
 }
 
 /// Dirty paths the move from HEAD to `target` would overwrite. An untracked
@@ -519,32 +497,37 @@ fn merged_into_cached(dir: &Path, head: &str, target: &str, base_commit: Option<
     let head_oid = resolve_commit_oid(dir, head, cache)?;
     let target_oid = resolve_commit_oid(dir, target, cache)?;
     let key = MergeCheckKey {
-        head_oid: head_oid.clone(),
-        target_oid: target_oid.clone(),
+        repo: cache.map_or_else(|| dir.to_owned(), |refs| refs.common.clone()),
+        head_oid,
+        target_oid,
         skip_ancestor,
     };
-    if let Some(&cached) = merge_memo().lock().unwrap_or_else(|p| p.into_inner()).verdicts.get(&key) {
-        return cached;
+    let compute = || {
+        let _slot = scan::DEEP.acquire();
+        merge_verdict(dir, &key.head_oid, &key.target_oid, skip_ancestor, cache)
+    };
+    if cache.is_some_and(|refs| !refs.stable_graph) {
+        return compute().unwrap_or_else(|verdict| verdict);
     }
+    let verdicts = merge_memo().lock().unwrap_or_else(|p| p.into_inner()).verdicts.clone();
+    verdicts.get_or_try_init(key.clone(), compute).map(|v| *v).unwrap_or_else(|verdict| verdict)
+}
+
+// Err carries a best-effort answer for this caller only, never for the memo.
+type Verdict = Option<&'static str>;
+fn merge_verdict(dir: &Path, head_oid: &str, target_oid: &str, skip_ancestor: bool, cache: Option<&RepoRefs>) -> std::result::Result<Verdict, Verdict> {
     let mut cacheable = true;
-    let store = |cacheable: bool, verdict: Option<&'static str>| -> Option<&'static str> {
-        if cacheable {
-            let mut memo = merge_memo().lock().unwrap_or_else(|p| p.into_inner());
-            if memo.verdicts.len() >= MAX_MEMO_ENTRIES {
-                memo.verdicts.clear();
-            }
-            memo.verdicts.insert(key.clone(), verdict);
-        }
-        verdict
+    let store = |cacheable: bool, verdict| {
+        if cacheable { Ok(verdict) } else { Err(verdict) }
     };
     if !skip_ancestor {
-        match run(dir, &["merge-base", "--is-ancestor", &head_oid, &target_oid]) {
+        match run(dir, &["merge-base", "--is-ancestor", head_oid, target_oid]) {
             Ok(out) if out.code == Some(0) => return store(cacheable, Some("ancestor")),
             Ok(out) if out.code == Some(1) => {}
             _ => cacheable = false,
         }
     }
-    match run(dir, &["cherry", &target_oid, &head_oid]) {
+    match run(dir, &["cherry", target_oid, head_oid]) {
         Ok(out) if out.ok() => {
             let lines: Vec<&str> = out.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
             if !lines.is_empty() && lines.iter().all(|l| l.starts_with("- ")) {
@@ -553,14 +536,14 @@ fn merged_into_cached(dir: &Path, head: &str, target: &str, base_commit: Option<
         }
         _ => cacheable = false,
     }
-    let head_tree = commit_tree(dir, &head_oid, cache);
-    let target_tree = commit_tree(dir, &target_oid, cache);
+    let head_tree = commit_tree(dir, head_oid, cache);
+    let target_tree = commit_tree(dir, target_oid, cache);
     match (&head_tree, &target_tree) {
         (Some(ht), Some(tt)) if ht == tt => return store(cacheable, Some("merge_tree")),
         (Some(_), Some(_)) => {}
         _ => cacheable = false,
     }
-    match run(dir, &["merge-tree", "--write-tree", &target_oid, &head_oid]) {
+    match run(dir, &["merge-tree", "--write-tree", target_oid, head_oid]) {
         Ok(out) => {
             let tree = out.stdout.lines().next().map(str::trim).unwrap_or_default();
             if out.code == Some(0) && !tree.is_empty() && target_tree.as_deref() == Some(tree) {
@@ -576,15 +559,15 @@ fn merged_into_cached(dir: &Path, head: &str, target: &str, base_commit: Option<
                 return store(cacheable, None);
             }
             if out.code != Some(1) {
-                return None;
+                return Err(None);
             }
         }
-        Err(_) => return None,
+        Err(_) => return Err(None),
     }
-    match squash_patch_merged(dir, &head_oid, &target_oid, cache) {
+    match squash_patch_merged(dir, head_oid, target_oid, cache) {
         Ok(true) => store(cacheable, Some("merge_tree")),
         Ok(false) => store(cacheable, None),
-        Err(()) => None,
+        Err(()) => Err(None),
     }
 }
 
@@ -974,6 +957,7 @@ fn write_config_with_existing(dir: &Path, meta: &Meta, existing: Option<&Meta>) 
 #[derive(Clone, Debug, Default)]
 struct Listed {
     path: PathBuf,
+    status: OnceLock<scan::Status>,
     head: String,
     branch: Option<String>,
     bare: bool,
@@ -1019,6 +1003,7 @@ fn store_git(common: &Path, args: &[&str]) -> Result<String> {
 #[derive(Clone)]
 struct Repo {
     common_dir: PathBuf,
+    status_config: Option<u64>,
     primary_path: PathBuf,
     command_dir: PathBuf,
     primary_error: Option<String>,
@@ -1071,8 +1056,8 @@ impl Repo {
             }
         };
         let command_dir = if primary_error.is_some() { path.to_owned() } else { primary_path.clone() };
-        let worktree_config = has_worktree_config(path);
-        Ok(Self { common_dir, primary_path, command_dir, primary_error, listed, worktree_config })
+        let (worktree_config, status_config) = scan::repo_config(path);
+        Ok(Self { common_dir, primary_path, command_dir, primary_error, listed, worktree_config, status_config })
     }
     /// Where repository-wide git commands run.
     fn dir(&self) -> &Path {
@@ -1319,7 +1304,7 @@ impl View {
         [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].into_iter().find(|r| resolve(dir, r).is_some())
     }
     /// Why the primary checkout cannot fast-forward to `target` now.
-    fn sync_blocker(&self, base: &str, target: &str) -> Option<(&'static str, Vec<String>)> {
+    fn sync_blocker(&self, base: &str, target: &str, refs: Option<&RepoRefs>) -> Option<(&'static str, Vec<String>)> {
         if self.repo.primary_error.is_some() {
             return Some(("primary_unavailable", vec![]));
         }
@@ -1327,7 +1312,13 @@ impl View {
             return Some(("branch_drifted", vec![]));
         }
         let dir = self.repo.dir();
-        if !is_ancestor(dir, &self.primary.head, target) {
+        let can_advance = if let Some(refs) = refs {
+            // No commits unique to the primary means it is an ancestor.
+            divergence(refs, dir, target, &self.primary.head).is_ok_and(|(_, ahead)| ahead == 0)
+        } else {
+            is_ancestor(dir, &self.primary.head, target)
+        };
+        if !can_advance {
             return Some(("not_fast_forward", vec![]));
         }
         let conflicts = dirty_conflicts(dir, &self.primary_dirty, target);
@@ -1341,6 +1332,10 @@ struct Env {
 }
 
 struct RepoRefs {
+    common: PathBuf,
+    stable_graph: bool,
+    complete: bool,
+    remotes: Vec<String>,
     /// Default branch advertised by a remote HEAD; `origin` wins over other names.
     remote_head: Option<String>,
     oids: HashMap<String, String>,
@@ -1350,7 +1345,10 @@ struct RepoRefs {
 }
 
 impl RepoRefs {
-    fn collect(dir: &Path) -> Self {
+    fn collect(repo: &Repo) -> Self {
+        let dir = repo.dir();
+        let mut complete = false;
+        let mut replacements = false;
         let mut oids = HashMap::new();
         let mut upstreams = HashMap::new();
         let mut remote_head = None;
@@ -1361,11 +1359,17 @@ impl RepoRefs {
                 "--format=%(refname)\t%(*objectname)\t%(objectname)\t%(upstream)\t%(symref)",
                 "refs/heads",
                 "refs/remotes",
+                "refs/replace",
             ],
         ) {
+            complete = true;
             for line in text.lines() {
                 let mut cols = line.split('\t');
                 let Some(refname) = cols.next().filter(|s| !s.is_empty()) else { continue };
+                if refname.starts_with("refs/replace/") {
+                    replacements = true;
+                    continue;
+                }
                 let peeled = cols.next().unwrap_or_default().trim();
                 let obj = cols.next().unwrap_or_default().trim();
                 let up = cols.next().unwrap_or_default().trim();
@@ -1388,7 +1392,16 @@ impl RepoRefs {
                 }
             }
         }
+        let stable_graph = complete && !replacements && !repo.common_dir.join("shallow").exists()
+            && !repo.common_dir.join("info/grafts").exists();
+        let mut remotes: Vec<_> = oids.iter().filter(|(name, _)| name.starts_with("refs/remotes/")).map(|(_, oid)| oid.clone()).collect();
+        remotes.sort_unstable();
+        remotes.dedup();
         Self {
+            common: repo.common_dir.clone(),
+            stable_graph,
+            complete,
+            remotes,
             remote_head,
             oids,
             upstreams,
@@ -1401,19 +1414,20 @@ impl RepoRefs {
         if let Some(oid) = self.oids.get(rev) {
             return Some(oid.clone());
         }
-        resolve(dir, rev)
+        // A successful enumeration is authoritative for absent branches too.
+        if self.complete { None } else { resolve(dir, rev) }
     }
 
     fn default_branch(&self, dir: &Path, current: Option<&str>) -> String {
         if let Some(branch) = &self.remote_head {
             return branch.clone();
         }
-        if let Some(branch) = remote_head_branch(dir) {
-            return branch;
+        if !self.complete {
+            return default_branch(dir, current);
         }
         for branch in ["main", "master"] {
             let full = format!("refs/heads/{branch}");
-            if self.oids.contains_key(&full) || resolve(dir, &full).is_some() {
+            if self.oids.contains_key(&full) {
                 return branch.to_owned();
             }
         }
@@ -1426,18 +1440,18 @@ impl RepoRefs {
 
     fn tree_of(&self, dir: &Path, target: &str) -> Option<String> {
         let key = self.oids.get(target).cloned().unwrap_or_else(|| target.to_owned());
-        if is_oid(&key) {
+        if let Some(cached) = self.trees.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned() {
+            return cached;
+        }
+        if self.stable_graph && is_oid(&key) {
             if let Some(cached) = merge_memo().lock().unwrap_or_else(|p| p.into_inner()).trees.get(&key).cloned() {
                 return Some(cached);
             }
         }
-        if let Some(cached) = self.trees.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned() {
-            return cached;
-        }
         let computed = git_opt(dir, &["rev-parse", &format!("{key}^{{tree}}")]);
         if let Some(tree) = &computed {
             self.trees.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), Some(tree.clone()));
-            if is_oid(&key) {
+            if self.stable_graph && is_oid(&key) {
                 let mut memo = merge_memo().lock().unwrap_or_else(|p| p.into_inner());
                 if memo.trees.len() >= MAX_MEMO_ENTRIES {
                     memo.trees.clear();
@@ -1501,14 +1515,14 @@ fn default_branch(dir: &Path, current: Option<&str>) -> String {
 
 fn prepare_view(repo: Repo, ledger: &Value, cache: Option<&ScanCaches>) -> (View, RepoRefs) {
     let dir = repo.dir().to_path_buf();
-    let refs = RepoRefs::collect(&dir);
+    let refs = RepoRefs::collect(&repo);
     let common = key(&repo.common_dir);
-    let first = repo.listed.first().cloned().unwrap_or_default();
+    let first = &repo.listed[0];
     let default_branch = refs.default_branch(&dir, first.branch.as_deref());
     let expected_branch = ledger["repos"][&common]["expected_primary_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned).unwrap_or_else(|| default_branch.clone());
-    let primary_dirty = if first.bare || repo.primary_error.is_some() { Arc::default() } else { scan_status(cache, &first) };
+    let primary_dirty = if first.bare || repo.primary_error.is_some() { Arc::default() } else { scan::status(cache, &repo, first) };
     let (behind_upstream, ahead_upstream) = refs.upstream_of(first.branch.as_deref())
-        .map(|up| divergence(cache, &dir, refs.oids.get(&up).unwrap_or(&up), &first.head)).unwrap_or((0, 0));
+        .and_then(|up| divergence(&refs, &dir, refs.oids.get(&up).unwrap_or(&up), &first.head).ok()).unwrap_or_default();
     let primary = Primary {
         path: key(&repo.primary_path),
         branch: first.branch.clone(),
@@ -1533,7 +1547,8 @@ struct ScanEnv<'a> {
 
 fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan: &ScanEnv<'_>) -> Worktree {
     let dir = view.repo.dir();
-    let path = key(&entry.path);
+    // parse_list already normalized these paths, including missing checkouts.
+    let path = entry.path.to_string_lossy().into_owned();
     let ScanEnv { env, ledger, configs, cache } = scan;
     let cache = *cache;
     let ledger_row = row(ledger, &path).unwrap_or_default();
@@ -1545,7 +1560,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     } else if is_primary {
         view.primary_dirty.len()
     } else {
-        scan_status(cache, entry).len()
+        scan::status(cache, &view.repo, entry).len()
     };
     let dirty = dirty_count > 0;
     let lock_owner = entry.locked.as_deref().and_then(|r| r.strip_prefix("kode:")).map(str::to_owned);
@@ -1566,7 +1581,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     let head = entry.head.clone();
     let branch_upstream = refs.upstream_of(entry.branch.as_deref());
     let (behind_base, ahead_of_base) = match &base_ref {
-        Some(base_ref) if !is_primary && !head.is_empty() => divergence(cache, dir, base_ref_oid.as_deref().unwrap_or(base_ref), &head),
+        Some(base_ref) if !is_primary && !head.is_empty() => divergence(refs, dir, base_ref_oid.as_deref().unwrap_or(base_ref), &head).unwrap_or_default(),
         _ => (0, 0),
     };
 
@@ -1617,21 +1632,14 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
                 unpushed_count = 0;
                 if primary_synced {
                     "synced"
-                } else if view.sync_target(&base).is_some_and(|target| view.sync_blocker(&base, &target).is_some()) {
+                } else if remote_base_oid.as_ref().or(local_base_oid.as_ref()).is_some_and(|target| view.sync_blocker(&base, target, Some(refs)).is_some()) {
                     "merged_pending_sync"
                 } else {
                     "merged"
                 }
             } else {
                 // Only unresolved work needs the potentially expensive history walk.
-                unpushed_count = match (&branch_upstream, &base_ref) {
-                    (Some(up), _) => {
-                        let up = refs.oids.get(up).unwrap_or(up);
-                        count(cache, dir, &["rev-list", "--count", &format!("{up}..{head}")])
-                    }
-                    (None, Some(base_ref)) => count(cache, dir, &["rev-list", "--count", &head, "--not", "--remotes", base_ref_oid.as_deref().unwrap_or(base_ref)]),
-                    (None, None) => count(cache, dir, &["rev-list", "--count", &head, "--not", "--remotes"]),
-                };
+                unpushed_count = refs.unpushed(&view.repo, &head, branch_upstream.as_deref(), base_ref_oid.as_deref());
                 if mr.as_ref().is_some_and(|mr| matches!(mr.state.as_deref(), Some("opened" | "open" | "draft" | "locked"))) {
                     "mr_open"
                 } else if branch_upstream.is_some() && unpushed_count == 0 {
@@ -1648,8 +1656,8 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     // the managed root stays unmanaged until `adopt` gives it an instance_id.
     let is_kode_managed = !meta.is_empty();
     Worktree {
-        common_dir: key(&view.repo.common_dir),
-        primary_path: key(&view.repo.primary_path),
+        common_dir: view.repo.common_dir.to_string_lossy().into_owned(),
+        primary_path: view.primary.path.clone(),
         is_primary,
         is_kode_managed: !is_primary && is_kode_managed,
         is_ephemeral_tmp: is_ephemeral(&entry.path, &env.temps),
@@ -1763,38 +1771,11 @@ fn scan_repositories(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>,
         None => candidates(hub, &ledger),
     };
     let candidate_count = paths.len();
-    // Resolve common dirs first: many historical session cwds are linked
-    // checkouts of the same repo. Listing all worktrees for each of them
-    // repeats identical Git subprocesses and filesystem traversal.
-    let identified = parallel_map(paths, |_, path| (Repo::identify(&path), path));
-    let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
-    let mut group_indices = HashMap::new();
-    for (result, candidate) in identified {
-        let Some((common, path)) = repo_step(result, &candidate, "discovery_failed", only.is_some(), skipped)? else { continue };
-        let index = *group_indices.entry(common.clone()).or_insert(groups.len());
-        if index == groups.len() {
-            groups.push((common, vec![path]));
-        } else if !groups[index].1.contains(&path) {
-            groups[index].1.push(path);
-        }
-    }
-    let opened = parallel_map(groups, |_, (common, paths)| {
-        // A checkout may disappear during discovery; try another in the same repo.
-        let mut result = Repo::open_known(&paths[0], common.clone());
-        for path in paths.iter().skip(1) {
-            if result.is_ok() { break; }
-            result = Repo::open_known(path, common.clone());
-        }
-        (result, paths[0].clone())
-    });
-    let mut repos = vec![];
-    for (result, path) in opened {
-        if let Some(mut repo) = repo_step(result, &path, "open_failed", only.is_some(), skipped)? {
-            // A turn-end reminder needs just its checkout and the primary.
-            if let Some(checkout) = checkout {
-                repo.listed.retain(|entry| entry.path == repo.primary_path || entry.path == checkout);
-            }
-            repos.push(repo);
+    let mut repos = scan::discover(paths, only.is_some(), skipped)?;
+    if let Some(checkout) = checkout {
+        // A turn-end reminder needs just its checkout and the primary.
+        for repo in &mut repos {
+            repo.listed.retain(|entry| entry.path == repo.primary_path || entry.path == checkout);
         }
     }
     let discovery_ms = started.elapsed().as_millis() as u64;
@@ -1805,26 +1786,26 @@ fn scan_repositories(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>,
         .flat_map(|(ri, (view, _))| (0..view.repo.listed.len()).map(move |ei| (ri, ei)))
         .collect();
     let worktree_count = tasks.len();
-    let read_configs = |worktree_configs: &[bool]| {
-        parallel_map(tasks.clone(), |_, (ri, ei)| {
-            let repo = &prepared[ri].0.repo;
-            let path = &repo.listed[ei].path;
-            let enabled = worktree_configs[ri];
-            (path.clone(), (enabled, read_config(path, enabled)))
-        }).into_iter().collect()
+    let read_configs = |recheck: bool| {
+        parallel_map(prepared.iter().collect(), |_, (view, _)| {
+            let repo = &view.repo;
+            let enabled = if recheck { has_worktree_config(repo.dir()) } else { repo.worktree_config };
+            scan::configs(repo, enabled)
+        }).into_iter().flatten().collect()
     };
-    let flags: Vec<_> = prepared.iter().map(|(view, _)| view.repo.worktree_config).collect();
-    let mut configs = read_configs(&flags);
+    let mut configs = read_configs(false);
     let (ledger, configs) = edit_ledger(hub, false, |ledger, current| {
         // A concurrent mutation may have replaced a checkout's identity after
         // discovery. Recheck before reconciling that newer ledger revision.
         if current != revision {
-            let flags: Vec<_> = prepared.iter().map(|(view, _)| has_worktree_config(view.repo.dir())).collect();
-            configs = read_configs(&flags);
+            configs = read_configs(true);
         }
         reconcile_identities(ledger, &mut configs);
         (ledger.clone(), configs)
     })?;
+    parallel_map(prepared.iter().collect(), |_, (view, refs)| {
+        refs.batch_trees(view, &configs, &ledger);
+    });
     let scan = ScanEnv { env, ledger: &ledger, configs: &configs, cache };
     let preparation_ms = started.elapsed().as_millis() as u64 - discovery_ms;
     let described = parallel_map(tasks, |_, (ri, ei)| {
@@ -2084,7 +2065,7 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
     if is_ancestor(&dir, &target_commit, &from) {
         return Ok(json!({"synced": true, "reason": "up_to_date", "conflicting_dirty_files": [], "primary": view.primary, "target": target, "from": from, "to": from}));
     }
-    if let Some((reason, conflicts)) = view.sync_blocker(&base, &target_commit) {
+    if let Some((reason, conflicts)) = view.sync_blocker(&base, &target_commit, None) {
         return Ok(refused(reason, conflicts, &view));
     }
     let primary = view.repo.primary_path.clone();
