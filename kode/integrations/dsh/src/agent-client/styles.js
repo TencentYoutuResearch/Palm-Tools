@@ -445,11 +445,21 @@ body[data-ds-dark-theme] .kode-agent-avatar[data-avatar-state=done]{--kode-avata
    The ring lives in a ::before layer so the face's own border, notch and three-state rules stay untouched. */
 .kode-agent-avatar[data-avatar-state=delegating]{--kode-avatar-ring:#7c3aed;--kode-avatar-core:#ffffff}
 body[data-ds-dark-theme] .kode-agent-avatar[data-avatar-state=delegating]{--kode-avatar-ring:#a78bfa;--kode-avatar-core:#ede9fe}
-.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-face{border-color:transparent}
+.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-face{border:0;--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + .5px) calc(100% - var(--kode-avatar-dot) / 2 + .5px),transparent calc(var(--kode-avatar-dot) / 2 + 2px),#000 calc(var(--kode-avatar-dot) / 2 + 2.5px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
+.kode-agent-avatar[data-avatar-compact][data-avatar-state=delegating]>.kode-agent-avatar-face{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off) - 2.25px) calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off) - 2.25px),transparent calc(var(--kode-avatar-dot) / 2 + 1.5px),#000 calc(var(--kode-avatar-dot) / 2 + 2px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
 .kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-art{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + 3px) calc(100% - var(--kode-avatar-dot) / 2 + 3px),transparent calc(var(--kode-avatar-dot) / 2 + 2px),#000 calc(var(--kode-avatar-dot) / 2 + 2.5px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
-.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-face::before{content:"";position:absolute;inset:0;border-radius:50%;corner-shape:round;padding:1.5px;background:conic-gradient(from 0deg,var(--kode-avatar-ring) 0deg 180deg,transparent 180deg 360deg);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;animation:kode-avatar-orbit-spin 2500ms linear infinite}
-.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-dot{display:grid;place-items:center}
+.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-face::before{content:"";position:absolute;inset:0;box-sizing:border-box;border-radius:50%;corner-shape:round;padding:var(--kode-avatar-ring-w,1.5px);background:conic-gradient(from 0deg,var(--kode-avatar-ring) 0deg 180deg,transparent 180deg 360deg),linear-gradient(color-mix(in srgb,var(--kode-avatar-ring) 24%,transparent) 0 0);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;animation:kode-avatar-orbit-spin 2500ms linear infinite}
+.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-dot{display:grid;place-items:center;animation:kode-workspace-delegating-calm 2800ms ease-in-out infinite}
 .kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-dot::before{content:"";width:38%;height:38%;min-width:2.2px;min-height:2.2px;border-radius:50%;corner-shape:round;background:var(--kode-avatar-core)}
+/* Large profile-card / nameplate avatars (e.g. 72px): proportional 2.5px ring over a 1.5px outer gap,
+   and a 16px status dot tucked onto the 45° circular rim with matching art & ring notches. */
+.kode-agent-avatar[data-avatar-size=lg],.kode-bot-nameplate-avatar>.kode-agent-avatar{--kode-avatar-dot:16px;--kode-avatar-dot-off:2px;--kode-avatar-ring-w:2.5px}
+.kode-agent-avatar[data-avatar-size=lg]>.kode-agent-avatar-face,.kode-bot-nameplate-avatar>.kode-agent-avatar>.kode-agent-avatar-face{inset:-4px;border-width:var(--kode-avatar-ring-w)}
+.kode-agent-avatar[data-avatar-size=lg][data-avatar-state=delegating]>.kode-agent-avatar-face,.kode-bot-nameplate-avatar>.kode-agent-avatar[data-avatar-state=delegating]>.kode-agent-avatar-face{border:0}
+.kode-agent-avatar[data-avatar-size=lg]>.kode-agent-avatar-dot,.kode-bot-nameplate-avatar>.kode-agent-avatar>.kode-agent-avatar-dot{right:var(--kode-avatar-dot-off);bottom:var(--kode-avatar-dot-off)}
+.kode-agent-avatar[data-avatar-size=lg][data-avatar-state=awaiting]>.kode-agent-avatar-dot,.kode-bot-nameplate-avatar>.kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-dot{box-shadow:inset 0 0 0 2.25px var(--kode-avatar-ring)}
+.kode-agent-avatar[data-avatar-size=lg]:not([data-avatar-state=idle])>.kode-agent-avatar-art,.kode-bot-nameplate-avatar>.kode-agent-avatar:not([data-avatar-state=idle])>.kode-agent-avatar-art{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off)) calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off)),transparent calc(var(--kode-avatar-dot) / 2 + 2.5px),#000 calc(var(--kode-avatar-dot) / 2 + 3px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
+.kode-agent-avatar[data-avatar-size=lg]:not([data-avatar-state=idle])>.kode-agent-avatar-face,.kode-bot-nameplate-avatar>.kode-agent-avatar:not([data-avatar-state=idle])>.kode-agent-avatar-face{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off) - 4px) calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off) - 4px),transparent calc(var(--kode-avatar-dot) / 2 + 2.5px),#000 calc(var(--kode-avatar-dot) / 2 + 3px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
 .kode-agent-avatar[data-avatar-state=running]>.kode-agent-avatar-face{animation:kode-avatar-ring-fade 2200ms ease-in-out infinite}
 .kode-agent-avatar[data-avatar-state=running]>.kode-agent-avatar-dot{animation:kode-avatar-dot-fade 2200ms ease-in-out infinite}
 /* The ring fades with opacity, not border-color: a color-mix() keyframe repaints the masked ring on the main thread every frame, while opacity is composited. */
@@ -561,15 +571,22 @@ nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data
     style.textContent += `
 [data-conversation-content][data-kode-scene]{
   --kode-scene-opacity:24%;
+  --kode-scene-video-opacity:.56;
   --kode-scene-scrim:color-mix(in srgb,var(--dsw-alias-bg-base),transparent var(--kode-scene-opacity));
   background-image:linear-gradient(var(--kode-scene-scrim),var(--kode-scene-scrim)),var(--kode-scene-image,none);
   background-size:cover;
   background-position:center;
 }
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]{
+  --kode-scene-video-opacity:.62;
+}
 [data-conversation-content]:has(>.kode-scene-video){position:relative;isolation:isolate}
 .kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--dsw-alias-bg-base);visibility:hidden}
-.kode-scene-video:has(video[data-frame-ready]){visibility:visible}
+.kode-scene-video:has(video[data-frame-ready]),.kode-scene-video:has(video[data-playing="true"]){visibility:visible}
 .kode-scene-video>video{display:block;width:100%;height:100%;object-fit:cover;opacity:var(--kode-scene-opacity)}
+.kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);filter:contrast(1.06) saturate(1.06)}
+.kode-scene-video[data-scene-mode="motion"]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 78%,transparent 100%)}
+body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 78%,transparent 100%)}
 [data-kode-scene] [data-kode-user-bubble]{background:var(--dsw-specific-bubble,var(--dsw-alias-bg-module-platform));border:.5px solid var(--dsw-alias-border-l2)}
 .kode-editable-avatar{display:inline-flex;position:relative;flex:none}
 .kode-avatar-edit-mark{position:absolute;right:-6px;bottom:-5px;display:flex;align-items:center;justify-content:center;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}

@@ -171,6 +171,7 @@
     const host = workspaceDirectory.current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
+    const partnerStatus = typeof useBotAvatarStatus === 'function' ? useBotAvatarStatus(bot, isPartnerMain) : undefined
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     const treeLinks = typeof useSessionTreeLinks === 'function'
@@ -263,7 +264,18 @@
         openAvatarDialog({ sessionId, host, profile })
       }
     }
-    const avatar = h(AgentAvatar, { profile, host, size: panel ? 32 : 24, status: status ?? (currentSession?.running ? 'running' : 'idle') })
+    const ownRunning = status === 'running' || (status === undefined && currentSession?.running === true)
+    const dirSessions = workspaceDirectory.hosts.find(item => item.id === host)?.sessions
+    const liveStatuses = typeof avatarContext === 'object' ? avatarContext?.get?.('uiSession')?.sessionStatus?.getSnapshot?.() : undefined
+    const delegatingFromTree = typeof sessionHasWorkingDescendant === 'function' && sessionHasWorkingDescendant(sessionId, liveStatuses, catalogById, treeLinks, dirSessions)
+    const avatarStatus = (status === 'awaiting' || (isPartnerMain && partnerStatus === 'awaiting'))
+      ? 'awaiting'
+      : (ownRunning || (isPartnerMain && partnerStatus === 'running'))
+        ? 'running'
+        : ((isPartnerMain && partnerStatus === 'delegating') || status === 'delegating' || delegatingFromTree)
+          ? 'delegating'
+          : (status ?? (currentSession?.running ? 'running' : 'idle'))
+    const avatar = h(AgentAvatar, { profile, host, size: panel ? 32 : 24, status: avatarStatus })
     if (panel) {
       // Two lines beside a 32px avatar: the name with its edit pencil right after it, then the Agent type.
       // Partner cards also expose an explicit ⚙ 设置 capsule on the identity header bar.
@@ -461,10 +473,17 @@
     const data = useWorkspaceDirectory(), status = useAvatarStatus(sessionId, useSessionStatus)
     const roster = useBotsData(), bot = data.current === 'local' ? botOfSession(roster, sessionId) : undefined
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
+    const partnerStatus = typeof useBotAvatarStatus === 'function' ? useBotAvatarStatus(bot, isPartnerMain) : undefined
     const hostId = data.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(hostId) : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
-    if (isPartnerMain) return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size: 20, status: status ?? 'idle' })
+    if (isPartnerMain) {
+      const resolvedStatus = status === 'awaiting' || partnerStatus === 'awaiting' ? 'awaiting'
+        : status === 'running' || partnerStatus === 'running' ? 'running'
+        : partnerStatus === 'delegating' || status === 'delegating' ? 'delegating'
+        : (status ?? 'idle')
+      return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size: 20, status: resolvedStatus })
+    }
     const botSession = bot ? bot.sessions?.find(item => String(item?.id) === String(sessionId)) : undefined
     for (const host of data.hosts ?? []) {
       const row = host.sessions?.find(row => (host.id === data.current ? row.id : foreignId(host.id, row.id)) === sessionId)
