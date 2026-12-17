@@ -311,6 +311,25 @@
     if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
     return undefined
   }
+  function botVisualState(bot, statuses, catalogById, watches, links, dirSessions) {
+    const directIds = botSessionIds(bot, catalogById)
+    const ids = botLinkedSessionIds(bot, catalogById, links)
+    const isPending = id => Boolean(statuses?.get?.(id)?.pendingInteraction ?? catalogById?.[id]?.pendingInteraction)
+    const isRunning = id => {
+      const live = statuses?.get?.(id)
+      if (live && typeof live.running === 'boolean') return live.running
+      if (typeof catalogById?.[id]?.running === 'boolean') return catalogById[id].running
+      return dirSessions?.find?.(row => row?.id === id)?.running === true
+    }
+    if (directIds.some(isPending)) return 'awaiting'
+    const mainId = bot?.main_session_id
+    if (mainId && isRunning(mainId)) return 'running'
+    const childWorking = ids.some(id => id !== mainId && (isRunning(id) || isPending(id)))
+    const watchWorking = Boolean(watches?.runs?.some(run => run.bot === bot?.id && ['starting', 'running', 'needs_user'].includes(run.status)))
+    if (childWorking || watchWorking) return 'delegating'
+    if (botNotificationUnread(bot, watches) > 0) return 'done'
+    return 'idle'
+  }
   function botsActivitySummary(bots, statuses, catalogById, watches, links) {
     let ongoing = 0, delegating = 0
     for (const bot of bots ?? []) {
@@ -344,7 +363,7 @@
     // Native list updates for unrelated sessions no longer rerender the section.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches)]))
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches), botVisualState(bot, statuses, rows, watches)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
     const bots = data?.bots ?? []
@@ -378,18 +397,20 @@
             const botPending = botPendingSessions(bot, statuses, catalogById)
             const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
             const busy = Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)))
+            const state = botVisualState(bot, statuses, catalogById, watches)
             return h('button', {
               key: bot.id,
               type: 'button',
               role: 'listitem',
               className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
+              'data-bot-state': state,
               title: bot.name,
               'aria-label': bot.name,
               'aria-current': selected ? 'page' : undefined,
               onClick: () => openCompactBot(bot),
             },
               h('span', { className: 'kode-bot-avatar-frame' },
-                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28 }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
+                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
               botPending.length > 0
                 ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
                 : unread > 0
@@ -621,35 +642,42 @@
       if (!enabled) return () => {}
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
+      const watches = typeof watchesListeners === 'object' ? watchesListeners : undefined
       tree?.add?.(listener)
+      watches?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
-      return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
+      return () => { a?.(); b?.(); tree?.delete?.(listener); watches?.delete?.(listener); dir?.() }
     }
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
       if (!enabled || !bot) return 'idle'
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
+      const watches = typeof watchesSnapshot === 'object' ? watchesSnapshot?.data : undefined
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
       const dirSessions = dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
+      if (typeof botVisualState === 'function') return botVisualState(bot, statuses, byId, watches, undefined, dirSessions)
       const ids = botLinkedSessionIds(bot, byId)
-      const running = id => {
+      const isPending = id => Boolean(statuses?.get?.(id)?.pendingInteraction ?? byId[id]?.pendingInteraction)
+      const isRunning = id => {
         const live = statuses?.get?.(id)
         if (live && typeof live.running === 'boolean') return live.running
         if (typeof byId[id]?.running === 'boolean') return byId[id].running
         return dirSessions?.find?.(row => row?.id === id)?.running === true
       }
-      if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
-      if (bot?.main_session_id && running(bot.main_session_id)) return 'running'
-      // The main conversation is idle while a subtask, watch run or side
-      // session works: the violet orbit half ring.
-      if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
+      const directIds = typeof botSessionIds === 'function' ? botSessionIds(bot, byId) : ids
+      if (directIds.some(isPending)) return 'awaiting'
+      if (bot?.main_session_id && isRunning(bot.main_session_id)) return 'running'
+      if (ids.some(id => id !== bot?.main_session_id && (isRunning(id) || isPending(id)))) return 'delegating'
+      if (watches?.runs?.some(run => run.bot === bot?.id && ['starting', 'running', 'needs_user'].includes(run.status))) return 'delegating'
+      if (typeof botNotificationUnread === 'function' && botNotificationUnread(bot, watches) > 0) return 'done'
       return 'idle'
     })
   }
-  function BotAvatar({ bot, size = 32, preview = false, showStatus = true }) {
-    const status = useBotAvatarStatus(bot, showStatus)
-    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: showStatus ? (status ?? 'idle') : 'idle', preview })
+  function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus }) {
+    const liveStatus = useBotAvatarStatus(bot, showStatus && explicitStatus === undefined)
+    const status = !showStatus ? 'idle' : (explicitStatus ?? liveStatus ?? 'idle')
+    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status, preview })
   }
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {
@@ -778,8 +806,13 @@
       const main = bot.main_session_id
       const pending = botPendingSessions(bot, statuses, catalogById)
       const banner = botBannerStyle(library, bot)
+      const state = typeof botVisualState === 'function'
+        ? botVisualState(bot, statuses, catalogById, watches)
+        : (pending.length > 0 ? 'awaiting'
+          : watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)) ? 'delegating'
+          : botNotificationUnread(bot, watches) > 0 ? 'done' : 'idle')
       return {
-        bot, main, pending, banner,
+        bot, main, pending, banner, state,
         bannerStyle: banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
           : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
@@ -805,9 +838,13 @@
     const card = row => h('div', {
       key: row.bot.id,
       className: 'kode-bot-line',
+      'data-bot-state': row.state,
+      'data-selected': row.selected ? 'true' : undefined,
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
     },
+      h('div', { className: 'kode-bot-aura-glow', 'aria-hidden': true },
+        h('div', { className: 'kode-bot-outer-aura' })),
       h('div', {
         className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
         style: row.bannerStyle,
@@ -819,7 +856,7 @@
           'aria-current': row.selected ? 'page' : undefined,
           onClick: () => openBot(row.bot),
         }),
-        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
+        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32, status: row.state })),
         h('span', { className: 'kode-bot-meta' },
           h('span', { className: 'kode-bot-meta-top' },
             h('span', { className: 'kode-bot-name' }, row.bot.name),
@@ -834,13 +871,14 @@
     const railItem = row => h('div', {
       key: row.bot.id,
       className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
+      'data-bot-state': row.state,
       title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
     },
       h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
         h('span', { className: 'kode-bot-avatar-frame' },
-          h(BotAvatar, { bot: row.bot, size: 36 }),
+          h(BotAvatar, { bot: row.bot, size: 36, status: row.state }),
           row.pending.length === 0 && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
           row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
         h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),

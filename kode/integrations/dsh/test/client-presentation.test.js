@@ -1624,22 +1624,22 @@ test('running sessions use one steady avatar marker for default and custom artwo
  assert.match(css,/\[data-kode-status-avatar\]\{position:relative\}/,'native seat keeps its idle dimensions')
  assert.match(css,/\.kode-agent-avatar-art\{position:absolute;inset:0;[^}]*overflow:hidden;border-radius:50%\}/,'artwork is clipped to a circle inside the face')
  assert.match(css,/\.kode-agent-avatar-face,\.kode-agent-avatar-art,\.kode-agent-avatar-art::after,\.kode-agent-avatar-dot\{corner-shape:round\}/,'circles opt out of the DSH superellipse corner-shape')
- assert.match(css,/\[data-avatar-state=running\]>\.kode-agent-avatar-face,[^{]*\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face,[^{]*\[data-avatar-state=done\]>\.kode-agent-avatar-face\{[^}]*border-color:var\(--kode-avatar-ring\);-webkit-mask:var\(--kode-avatar-notch\);mask:var\(--kode-avatar-notch\)\}/,'every state rings the face and notches it for the dot')
+ assert.match(css,/\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\],\[data-avatar-state=awaiting\],\[data-avatar-state=done\]\)>\.kode-agent-avatar-face\{[^}]*-webkit-mask:var\(--kode-avatar-notch\);mask:var\(--kode-avatar-notch\)\}/,'every active state notches the face ring for the dot')
+ assert.match(css,/\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\],\[data-avatar-state=awaiting\],\[data-avatar-state=done\]\)>\.kode-agent-avatar-face::before\{[^}]*inset:-1\.5px;border-radius:50%;corner-shape:round;padding:1\.5px;[^}]*-webkit-mask-composite:xor;[^}]*mask-composite:exclude\}/,'every active state uses a hollow masked orbital ring aligned to the 1.5px border box')
  assert.match(css,/\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face\{border-style:dashed\}/,'awaiting differs by stroke, not only by color')
  assert.match(css,/\[data-avatar-state=awaiting\]>\.kode-agent-avatar-dot\{background:transparent;box-shadow:inset/,'awaiting dot is hollow')
  assert.match(css,/\.kode-agent-avatar-dot\{position:absolute;right:-3px;bottom:-3px;/)
  assert.match(css,/--kode-avatar-ring:var\(--dsw-alias-brand-primary-new-colorprimary-new-color/,'running uses the DSH brand token')
- assert.doesNotMatch(css,/@keyframes kode-avatar-(ring|dot)-fade\{[^}]*(scale|inset|outline-offset|width)/,'running fades, nothing grows')
- // The pause/reduced selectors must match the running rule's specificity or its animation shorthand wins.
- assert.match(css,/prefers-reduced-motion:reduce\)\{[^}]*\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot\{animation:none\}/)
- assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot\{animation-play-state:paused\}/)
+ assert.doesNotMatch(css,/@keyframes kode-aura-(?:orbit|breathe)-[^\{]*\{[^}]*(scale|inset|outline-offset|width)/,'orbital auras animate angle and opacity only, nothing grows')
+ // The pause/reduced selectors must match the active rules so motion halts cleanly.
+ assert.match(css,/prefers-reduced-motion:reduce\)\{[^}]*\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot::before\{animation:none\}/)
+ assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face::before,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot::before,\.kode-motion-paused \.kode-bot-outer-aura\{animation-play-state:paused\}/)
  assert.match(css,/\.kode-status-avatar-body::after\{content:none\}/,'the sidebar overlay adds no second frame')
  assert.match(css,/\.kode-workspace-status\[data-status=ongoing\]\{background:#3b82f6;/,'workspace summary dots keep their own semantics')
- // Every running marker animates a composited property only: a border-color or
- // color-mix() keyframe repaints the masked ring on the main thread every frame.
- assert.doesNotMatch(css,/@keyframes kode-avatar-ring-fade\{[^}]*border-color/)
- assert.doesNotMatch(css,/@keyframes kode-avatar-ring-fade\{[^}]*color-mix/)
- assert.match(css,/@keyframes kode-avatar-ring-fade\{0%,100%\{opacity:1\}50%\{opacity:\.5\}\}/,'the running ring fades through opacity')
+ // Orbital keyframes animate only @property --kode-aura-angle or opacity, never border-color or color-mix.
+ assert.doesNotMatch(css,/@keyframes kode-aura-[^\{]*\{[^}]*(border-color|color-mix)/)
+ assert.match(css,/@keyframes kode-aura-orbit-flow\{0%\{--kode-aura-angle:0deg\}[^\n]*100%\{--kode-aura-angle:360deg\}\}/,'fluid non-linear orbital flow drives running and awaiting')
+ assert.match(css,/@keyframes kode-aura-orbit-serene\{0%\{--kode-aura-angle:0deg\}[^\n]*100%\{--kode-aura-angle:360deg\}\}/,'serene emerald shimmer keeps done alive without urgency')
  assert.match(css,/\.kode-workspace-status\[data-status=done\]\{background:#65c799;opacity:\.85\}/,'a completed workspace dot no longer pulses')
  assert.match(source,/marked && h\('span', \{ className: 'kode-agent-avatar-dot' \}\)/,'the dot is a sibling of the clipped face, so the circle never hides it')
 })

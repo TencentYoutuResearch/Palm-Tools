@@ -1,0 +1,440 @@
+/** Scheme 1 sidebar partner card outer hollow aura + orthogonal selected bar + unified fluid starlight avatar motion. */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import vm from 'node:vm'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
+
+const source = await readAgentClientSource()
+const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
+const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+
+const findAll = (node, predicate, out = []) => {
+  if (node == null || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const child of node) findAll(child, predicate, out); return out }
+  if (predicate(node)) out.push(node)
+  for (const child of node.children ?? []) findAll(child, predicate, out)
+  return out
+}
+
+function extractCss(fileSource) {
+  const chunks = []
+  const re = /style\.textContent\s*\+?=\s*`([\s\S]*?)`/g
+  let m
+  while ((m = re.exec(fileSource))) {
+    chunks.push(m[1]
+      .replaceAll('${sidebarIconSize}', '16')
+      .replaceAll('${automationMask}', '')
+      .replaceAll('${pluginMask}', ''))
+  }
+  return chunks.join('\n')
+}
+
+function createBotStateScope({ statuses = new Map(), catalogById = {}, watches = { runs: [] }, links = [] } = {}) {
+  const scope = {
+    h,
+    kodeT,
+    React: { Fragment: 'fragment' },
+    AgentAvatar: 'AgentAvatar',
+    PendingBadge: 'PendingBadge',
+    IconSettingsOutlineRegular: 'IconSettingsOutlineRegular',
+    pendingBadges: { approval: { label: '待确认', title: '待确认' }, question: { label: '待回答', title: '待回答' } },
+    emptyAvatarSubscribe: () => () => {},
+    emptyAvatarSnapshot: () => new Map(),
+    emptyAvatarStatuses: new Map(),
+    useSyncExternalStore: (_sub, get) => get(),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useRef: value => ({ current: value }),
+    useEffect() {},
+    useAvatarLibrary: () => ({ loaded: true, avatars: [] }),
+    botBannerStyle: () => ({ kind: 'gradient', css: 'linear-gradient(90deg,#253,#346)' }),
+    createPortal: child => child,
+    setTimeout,
+    clearTimeout,
+    localStorage: { getItem: () => null, setItem() {} },
+    sessionTreeStore: { links, listeners: new Set() },
+    watchesSnapshot: { data: watches, error: '' },
+    watchesListeners: new Set(),
+    avatarContext: {
+      get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) } },
+    },
+  }
+  vm.runInNewContext([
+    source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function BotsSidebarSection(')),
+    source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotModelPicker(')),
+    'Object.assign(globalThis, { botVisualState, useBotAvatarStatus, BotAvatar, BotsNest })',
+  ].join('\n'), scope)
+  return {
+    scope,
+    setStatuses(next) { statuses = next },
+    setCatalog(next) { catalogById = next },
+    setWatches(next) { watches = next; scope.watchesSnapshot.data = next },
+    setLinks(next) { links = next; scope.sessionTreeStore.links = next },
+  }
+}
+
+test('botVisualState and BotAvatar enforce awaiting > delegating > running > done > idle across main, child, tree, watches, and unread', () => {
+  const bot = {
+    id: 'kanade',
+    name: '小奏-Kode',
+    agent_type: 'claude',
+    avatar: 'gallery/kanade',
+    main_session_id: 'main-1',
+    sessions: [{ id: 'main-1' }, { id: 'child-1' }],
+    notification_unread: 0,
+  }
+  const env = createBotStateScope()
+  const check = () => ({
+    card: env.scope.botVisualState(bot, env.scope.avatarContext.get('uiSession').sessionStatus.getSnapshot(), env.scope.avatarContext.sessions.list.getSnapshot().byId, env.scope.watchesSnapshot.data, env.scope.sessionTreeStore.links),
+    avatar: env.scope.BotAvatar({ bot }).props.status,
+  })
+
+  // 1. Idle baseline
+  assert.deepEqual(check(), { card: 'idle', avatar: 'idle' })
+
+  // 2. Child completionUnread alone stays idle (Contract 3A/4A)
+  env.setStatuses(new Map([['child-1', { running: false, completionUnread: true }]]))
+  assert.deepEqual(check(), { card: 'idle', avatar: 'idle' })
+
+  // 3. Explicit partner notification_unread triggers done (Emerald)
+  bot.notification_unread = 2
+  env.setStatuses(new Map())
+  assert.deepEqual(check(), { card: 'done', avatar: 'done' })
+
+  // 4. Main running outranks done (Cobalt > Emerald)
+  env.setStatuses(new Map([['main-1', { running: true }]]))
+  assert.deepEqual(check(), { card: 'running', avatar: 'running' })
+
+  // 5. Delegating (child running while main idle) triggers purple delegating
+  env.setStatuses(new Map([['main-1', { running: false }], ['child-1', { running: true }]]))
+  assert.deepEqual(check(), { card: 'delegating', avatar: 'delegating' })
+
+  // 6. Own running keeps priority over delegating when main AND child are both active
+  env.setStatuses(new Map([['main-1', { running: true }], ['child-1', { running: true }]]))
+  assert.deepEqual(check(), { card: 'running', avatar: 'running' })
+
+  // 7. Tree-linked child waiting on user while main is idle triggers delegating
+  env.setStatuses(new Map([['tree-sub', { pendingInteraction: { kind: 'question' } }]]))
+  env.setLinks([{ parent: 'main-1', child: 'tree-sub' }])
+  assert.deepEqual(check(), { card: 'delegating', avatar: 'delegating' })
+
+  // 8. Watched run starting/running/needs_user while main is idle triggers delegating
+  env.setLinks([])
+  env.setStatuses(new Map())
+  for (const runStatus of ['starting', 'running', 'needs_user']) {
+    env.setWatches({ runs: [{ bot: 'kanade', status: runStatus }] })
+    assert.deepEqual(check(), { card: 'delegating', avatar: 'delegating' }, `watch run ${runStatus} maps to delegating`)
+  }
+
+  // 9. Direct partner pendingInteraction outranks everything -> awaiting (Amber)
+  env.setStatuses(new Map([['main-1', { running: true, pendingInteraction: { kind: 'approval' } }], ['child-1', { running: true }]]))
+  assert.deepEqual(check(), { card: 'awaiting', avatar: 'awaiting' })
+})
+
+test('BotsNest mounts Scheme 1 outer aura DOM, data-bot-state, data-selected, and syncs BotAvatar status', () => {
+  const bots = [
+    { id: 'b-await', name: 'AwaitBot', main_session_id: 'm-await', sessions: [{ id: 'm-await' }], last_active_at: 50 },
+    { id: 'b-del', name: 'DelegateBot', main_session_id: 'm-del', sessions: [{ id: 'm-del' }, { id: 'c-del' }], last_active_at: 40 },
+    { id: 'b-run', name: 'RunBot', main_session_id: 'm-run', sessions: [{ id: 'm-run' }], last_active_at: 30 },
+    { id: 'b-done', name: 'DoneBot', main_session_id: 'm-done', sessions: [{ id: 'm-done' }], notification_unread: 1, last_active_at: 20 },
+    { id: 'b-idle', name: 'IdleBot', main_session_id: 'm-idle', sessions: [{ id: 'm-idle' }], last_active_at: 10 },
+  ]
+  const statuses = new Map([
+    ['m-await', { pendingInteraction: { kind: 'approval' } }],
+    ['c-del', { running: true }],
+    ['m-run', { running: true }],
+  ])
+  const catalogById = { 'm-run': { id: 'm-run', retainedBy: { mainView: 1 } } }
+  const env = createBotStateScope({ statuses, catalogById })
+  const tree = env.scope.BotsNest({ collapsed: false, data: { bots }, watches: { runs: [] }, statuses, catalogById, openSession() {} })
+
+  const lines = findAll(tree, n => n.props?.className === 'kode-bot-line')
+  assert.equal(lines.length, 5)
+  assert.deepEqual(lines.map(n => n.props['data-bot-state']), ['awaiting', 'delegating', 'running', 'done', 'idle'])
+  assert.equal(lines[2].props['data-selected'], 'true', 'running selected card carries both data-bot-state=running and data-selected=true')
+  assert.equal(lines[0].props['data-selected'], undefined)
+
+  for (const [idx, expectedState] of ['awaiting', 'delegating', 'running', 'done', 'idle'].entries()) {
+    const line = lines[idx]
+    assert.equal(line.children[0].props.className, 'kode-bot-aura-glow')
+    assert.equal(line.children[0].props['aria-hidden'], true)
+    assert.equal(line.children[0].children[0].props.className, 'kode-bot-outer-aura')
+    const botAvatar = findAll(line, n => n.type === env.scope.BotAvatar)[0]
+    assert.equal(botAvatar.props.status, expectedState, 'BotAvatar status stays locked to card data-bot-state')
+  }
+})
+
+test('unified CSS declares @property --kode-aura-angle, hollow mask-composite rings, orthogonal selected Chrome bar, and lively done/delegating/running/awaiting keyframes', () => {
+  assert.match(stylesSource, /@property --kode-aura-angle\{syntax:"<angle>";initial-value:0deg;inherits:false\}/)
+  assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:var\(--dsw-radius-md,8px\);corner-shape:round\}/)
+  assert.match(stylesSource, /\.kode-bot-outer-aura\{position:absolute;inset:-2\.5px;border-radius:calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\);corner-shape:round;padding:1\.75px;pointer-events:none;-webkit-mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);-webkit-mask-composite:xor;mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude;/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=delegating\] \.kode-bot-outer-aura\{[^}]*kode-aura-orbit-delegating/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=done\] \.kode-bot-outer-aura\{[^}]*kode-aura-orbit-serene 4600ms/)
+  assert.match(stylesSource, /\.kode-agent-avatar\[data-avatar-state=done\]>\.kode-agent-avatar-face::before\{[^}]*kode-aura-orbit-serene 4600ms/)
+  assert.match(stylesSource, /\.kode-agent-avatar\[data-avatar-state=running\]>\.kode-agent-avatar-face::before\{[^}]*kode-aura-orbit-flow 3200ms/)
+  assert.match(stylesSource, /\.kode-agent-avatar\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{[^}]*kode-aura-orbit-delegating 3600ms/)
+  assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{[^}]*left:2px;top:7px;bottom:7px;width:2\.5px;/)
+  assert.match(stylesSource, /\.kode-bot-line:has\(>\.kode-bot-row>\.kode-bot-open:focus-visible\)\{[^}]*outline-offset:4px\}/)
+  // Reduced-motion degrades to static partial arcs (never a full solid closed ring).
+  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-outer-aura\{animation:none !important;transition:none\}\.kode-bot-line\[data-bot-state=running\] \.kode-bot-outer-aura\{background:conic-gradient\(from 24deg,var\(--kode-aura-color\) 0deg 86deg,transparent 98deg 360deg\)\}/)
+})
+
+const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+
+test('headless Chrome: Scheme 1 outer aura has 0px background occlusion, animates @property across all 4 states, coexists with selected Chrome bar, and keeps 16px-72px avatar dots unclipped', { skip: !existsSync(CHROME_PATH) }, async () => {
+  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-aura-audit-'))
+  const chrome = spawn(CHROME_PATH, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+
+  let ws
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
+      let stderr = ''
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString()
+        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+        if (match) { clearTimeout(timeout); resolve(match[1]) }
+      })
+      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
+    })
+
+    const port = new URL(wsUrl).port
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 960, height: 760, deviceScaleFactor: 2, mobile: false })
+
+    const css = extractCss(stylesSource)
+    const avatarHtml = (id, size, state, compact = false) => `
+      <span id="${id}" class="kode-agent-avatar" style="width:${size}px;height:${size}px;${compact ? '' : `--kode-avatar-dot:${size <= 24 ? 7 : size <= 32 ? 9 : 11}px`}" data-avatar-state="${state}" ${compact ? 'data-avatar-compact=""' : ''} data-avatar-artwork="gallery">
+        <span class="kode-agent-avatar-art"><span style="width:100%;height:100%;background:#334155;display:block"></span></span>
+        <span class="kode-agent-avatar-face"></span>
+        <span class="kode-agent-avatar-dot"></span>
+      </span>`
+
+    const cardHtml = (id, state, selected = false) => `
+      <div class="kode-bot-line" id="line-${id}" data-bot-state="${state}" ${selected ? 'data-selected="true"' : ''}>
+        <div class="kode-bot-aura-glow" aria-hidden="true"><div class="kode-bot-outer-aura" id="aura-${id}"></div></div>
+        <div class="kode-bot-row kode-bot-item has-banner is-gradient${selected ? ' is-selected' : ''}" id="row-${id}" style="--kode-bot-banner-bg:linear-gradient(105deg,rgba(88,101,242,.22),rgba(168,85,247,.52))">
+          <button type="button" class="kode-bot-open" id="open-${id}" aria-label="${id}"></button>
+          <span class="kode-bot-avatar-frame">${avatarHtml(`card-av-${id}`, 32, state)}</span>
+          <span class="kode-bot-meta">
+            <span class="kode-bot-meta-top"><span class="kode-bot-name">${id}</span><span class="kode-bot-time">刚刚</span></span>
+            <span class="kode-bot-meta-bottom"><span class="kode-bot-sub">${state}</span></span>
+          </span>
+        </div>
+        <button type="button" class="kode-bot-gear" aria-label="settings">G</button>
+      </div>`
+
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  :root {
+    --dsw-specific-sidebar-fill: #1c1d20;
+    --dsw-alias-bg-base: #141518;
+    --dsw-alias-bg-module-platform: #26282e;
+    --dsw-alias-interactive-bg-hover: rgba(255,255,255,0.08);
+    --dsw-alias-label-primary: #eef0f2;
+    --dsw-alias-label-secondary: #b0b5bc;
+    --dsw-alias-label-tertiary: #7e848d;
+    --dsw-alias-border-l1: rgba(255,255,255,0.22);
+    --dsw-alias-border-l2: rgba(255,255,255,0.12);
+    --dsw-alias-state-business-primary: #3d6ff5;
+    --dsw-focus-ring-color: #9bc0ff;
+    --dsw-radius-md: 8px;
+  }
+  body { margin: 0; padding: 16px; background: #141518; color: #eef0f2; font-family: -apple-system, sans-serif; }
+  .sidebar { width: 224px; padding: 8px; background: var(--dsw-specific-sidebar-fill); border-radius: 10px; }
+  .avatar-rack { display: flex; align-items: center; gap: 22px; margin-top: 24px; padding: 16px; }
+  ${css}
+</style>
+</head>
+<body data-ds-dark-theme="true">
+  <div class="sidebar">
+    <div class="kode-bots-list is-sections">
+      ${cardHtml('running-sel', 'running', true)}
+      ${cardHtml('delegating', 'delegating', false)}
+      ${cardHtml('awaiting-sel', 'awaiting', true)}
+      ${cardHtml('done', 'done', false)}
+      ${cardHtml('idle-sel', 'idle', true)}
+    </div>
+  </div>
+  <div class="avatar-rack">
+    ${avatarHtml('av-16-run', 16, 'running')}
+    ${avatarHtml('av-18-del-compact', 18, 'delegating', true)}
+    ${avatarHtml('av-20-done', 20, 'done')}
+    ${avatarHtml('av-32-await', 32, 'awaiting')}
+    ${avatarHtml('av-72-del', 72, 'delegating')}
+  </div>
+</body>
+</html>`
+
+    const loaded = new Promise(resolve => {
+      const onMsg = event => {
+        const msg = JSON.parse(String(event.data))
+        if (msg.method === 'Page.loadEventFired') { ws.removeEventListener('message', onMsg); resolve() }
+      }
+      ws.addEventListener('message', onMsg)
+    })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+    await Promise.race([loaded, new Promise(r => setTimeout(r, 300))])
+
+    const evalJs = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    // 1. Box-model check: 0px occlusion of inner card background + overflow split + selected Chrome bar coexistence
+    const boxAudit = await evalJs(`(() => {
+      const ids = ['running-sel', 'delegating', 'awaiting-sel', 'done', 'idle-sel'];
+      return Object.fromEntries(ids.map(id => {
+        const line = document.getElementById('line-' + id);
+        const row = document.getElementById('row-' + id);
+        const aura = document.getElementById('aura-' + id);
+        const lineCs = getComputedStyle(line);
+        const rowCs = getComputedStyle(row);
+        const auraCs = getComputedStyle(aura);
+        const afterCs = getComputedStyle(row, '::after');
+        const rr = row.getBoundingClientRect();
+        const ar = aura.getBoundingClientRect();
+        const pad = parseFloat(auraCs.paddingTop);
+        // Inner edge of the hollow aura ring relative to card outer edge (positive means strictly OUTSIDE the card -> 0px occlusion!)
+        const innerGapTop = rr.top - (ar.top + pad);
+        const innerGapLeft = rr.left - (ar.left + pad);
+        const innerGapRight = (ar.right - pad) - rr.right;
+        const innerGapBottom = (ar.bottom - pad) - rr.bottom;
+        const hit = document.elementFromPoint(rr.left + 20, rr.top + rr.height / 2);
+        return [id, {
+          lineOverflow: lineCs.overflow,
+          rowOverflow: rowCs.overflow,
+          auraOpacity: parseFloat(auraCs.opacity),
+          auraPointerEvents: auraCs.pointerEvents,
+          innerGapTop, innerGapLeft, innerGapRight, innerGapBottom,
+          afterContent: afterCs.content,
+          afterWidth: parseFloat(afterCs.width) || 0,
+          hitOpen: hit?.id === 'open-' + id,
+        }];
+      }));
+    })()`)
+
+    for (const id of ['running-sel', 'delegating', 'awaiting-sel', 'done']) {
+      const item = boxAudit[id]
+      assert.equal(item.lineOverflow, 'visible', `${id} outer .kode-bot-line must keep overflow:visible`)
+      assert.equal(item.rowOverflow, 'hidden', `${id} inner .kode-bot-row must clip wallpaper cleanly`)
+      assert.ok(item.auraOpacity > 0.5, `${id} outer aura is visible`)
+      assert.equal(item.auraPointerEvents, 'none')
+      assert.ok(item.innerGapTop > 0.5 && item.innerGapLeft > 0.5 && item.innerGapRight > 0.5 && item.innerGapBottom > 0.5,
+        `${id} hollow ring inner boundary sits strictly outside .kode-bot-row (0px wallpaper occlusion): ${JSON.stringify(item)}`)
+      assert.equal(item.hitOpen, true, `${id} outer aura does not intercept clicks on .kode-bot-open`)
+    }
+    assert.equal(boxAudit['idle-sel'].auraOpacity, 0, 'idle selected card has no status aura')
+    assert.equal(boxAudit['running-sel'].afterWidth, 2.5, 'selected + running card shows orthogonal 2.5px Chrome left bar')
+    assert.equal(boxAudit['awaiting-sel'].afterWidth, 2.5, 'selected + awaiting card shows orthogonal 2.5px Chrome left bar')
+    assert.equal(boxAudit['idle-sel'].afterWidth, 2.5, 'selected + idle card shows orthogonal 2.5px Chrome left bar')
+    assert.equal(boxAudit['delegating'].afterContent, 'none', 'unselected card renders no left Chrome bar')
+
+    // 2. Live @property --kode-aura-angle motion check across ALL 4 states on BOTH cards & avatars
+    const sampleAngles = () => evalJs(`(() => ({
+      cardRunning: getComputedStyle(document.getElementById('aura-running-sel')).getPropertyValue('--kode-aura-angle').trim(),
+      cardDelegating: getComputedStyle(document.getElementById('aura-delegating')).getPropertyValue('--kode-aura-angle').trim(),
+      cardAwaiting: getComputedStyle(document.getElementById('aura-awaiting-sel')).getPropertyValue('--kode-aura-angle').trim(),
+      cardDone: getComputedStyle(document.getElementById('aura-done')).getPropertyValue('--kode-aura-angle').trim(),
+      avRunning: getComputedStyle(document.querySelector('#av-16-run > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
+      avDelegating: getComputedStyle(document.querySelector('#av-72-del > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
+      avDone: getComputedStyle(document.querySelector('#av-20-done > .kode-agent-avatar-face'), '::before').getPropertyValue('--kode-aura-angle').trim(),
+    }))()`)
+    const t0 = await sampleAngles()
+    await new Promise(r => setTimeout(r, 260))
+    const t1 = await sampleAngles()
+    for (const key of Object.keys(t0)) {
+      assert.notEqual(t0[key], t1[key], `${key} @property --kode-aura-angle must actively animate (${t0[key]} -> ${t1[key]})`)
+    }
+
+    // 3. Avatar sizing & non-clipping check (16px, 18px compact, 20px, 32px, 72px)
+    const avatarAudit = await evalJs(`(() => {
+      const ids = ['av-16-run', 'av-18-del-compact', 'av-20-done', 'av-32-await', 'av-72-del'];
+      return Object.fromEntries(ids.map(id => {
+        const av = document.getElementById(id);
+        const face = av.querySelector('.kode-agent-avatar-face');
+        const dot = av.querySelector('.kode-agent-avatar-dot');
+        const ar = av.getBoundingClientRect();
+        const fr = face.getBoundingClientRect();
+        const dr = dot.getBoundingClientRect();
+        const fcs = getComputedStyle(face);
+        return [id, {
+          avOverflow: getComputedStyle(av).overflow,
+          dotWidth: dr.width,
+          dotHeight: dr.height,
+          faceSurroundsArt: fr.left < ar.left && fr.top < ar.top && fr.right > ar.right && fr.bottom > ar.bottom,
+          hasNotchMask: (fcs.maskImage || fcs.webkitMaskImage || '').includes('radial-gradient'),
+          awaitingDashed: fcs.borderTopStyle,
+        }];
+      }));
+    })()`)
+
+    for (const id of ['av-16-run', 'av-18-del-compact', 'av-20-done', 'av-32-await', 'av-72-del']) {
+      const a = avatarAudit[id]
+      assert.equal(a.avOverflow, 'visible', `${id} avatar must not clip its outer ring or status dot`)
+      assert.ok(a.dotWidth >= 7 && a.dotHeight >= 7, `${id} corner status dot stays crisp and unclipped`)
+      assert.equal(a.faceSurroundsArt, true, `${id} face ring sits strictly outside art`)
+      assert.equal(a.hasNotchMask, true, `${id} face ring carries radial notch mask for corner dot`)
+    }
+    assert.equal(avatarAudit['av-32-await'].awaitingDashed, 'dashed', 'awaiting avatar preserves dashed stroke cue')
+
+    // 4. Keyboard focus ring check (WCAG 2.4.7 / F78): Tab triggers :focus-visible on outer .kode-bot-line at outline-offset: 3.5px
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })
+    const focusAudit = await evalJs(`(() => {
+      const active = document.activeElement;
+      const line = document.getElementById('line-running-sel');
+      const cs = getComputedStyle(line);
+      return { activeId: active?.id, outlineOffset: parseFloat(cs.outlineOffset) || 0, outlineStyle: cs.outlineStyle };
+    })()`)
+    assert.equal(focusAudit.activeId, 'open-running-sel', 'Tab focuses the first partner card trigger')
+    assert.equal(focusAudit.outlineStyle, 'solid', 'keyboard focus renders a visible focus ring')
+    assert.equal(focusAudit.outlineOffset, 4, 'outermost focus ring sits outside the -2.5px status aura')
+  } finally {
+    try { ws?.close() } catch {}
+    try { chrome.kill('SIGKILL') } catch {}
+    await rm(userDataDir, { recursive: true, force: true })
+  }
+})

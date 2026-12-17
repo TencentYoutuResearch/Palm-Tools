@@ -169,12 +169,13 @@ test('the overlay renders the delegating state and the sidebar dropped the stati
 
 test('the delegating avatar state keeps the three native states intact', () => {
   const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  assert.match(styles, /@property --kode-aura-angle\{syntax:"<angle>";initial-value:0deg;inherits:false\}/, 'registers shared @property angle')
   assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=delegating\]\{--kode-avatar-ring:#7c3aed/, 'light iris violet')
   assert.match(styles, /body\[data-ds-dark-theme\] \.kode-agent-avatar\[data-avatar-state=delegating\]\{--kode-avatar-ring:#a78bfa/, 'dark iris violet')
-  assert.match(styles, /\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{[^}]*conic-gradient\(from 0deg,var\(--kode-avatar-ring\) 0deg 180deg,transparent 180deg 360deg\)/, 'a 180° orbit half ring')
-  assert.match(styles, /\[data-avatar-state=delegating\]>\.kode-agent-avatar-dot::before\{[^}]*background:var\(--kode-avatar-core\)/, 'a double-core target dot')
-  assert.match(styles, /@media\(prefers-reduced-motion:reduce\)\{[\s\S]*?\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{animation:none;background:conic-gradient\(from 135deg,var\(--kode-avatar-ring\) 0deg 180deg,transparent 180deg 360deg\)\}/, 'reduced motion degrades to a static arc')
-  // The three original states keep their own rules, ring notch and animations.
-  assert.match(styles, /\[data-avatar-state=running\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state=done\]>\.kode-agent-avatar-face\{[^}]*border-color:var\(--kode-avatar-ring\)/)
+  assert.match(styles, /\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{[^}]*conic-gradient\(from var\(--kode-aura-angle\),[^}]*kode-aura-orbit-delegating/, 'twin-petal feathered iris violet orbit')
+  assert.match(styles, /\[data-avatar-state=delegating\]>\.kode-agent-avatar-dot::before\{[^}]*background:var\(--kode-avatar-core\);animation:kode-avatar-core-pulse/, 'a rhythmic double-core target dot')
+  assert.match(styles, /@media\(prefers-reduced-motion:reduce\)\{[\s\S]*?\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{background:conic-gradient\(from 120deg,var\(--kode-avatar-ring\) 0deg 85deg,transparent 98deg 300deg,var\(--kode-avatar-ring\) 310deg 355deg,transparent 360deg\)\}/, 'reduced motion degrades to static partial arcs')
+  // All active states notch the face ring and awaiting preserves dashed stroke.
+  assert.match(styles, /\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\],\[data-avatar-state=awaiting\],\[data-avatar-state=done\]\)>\.kode-agent-avatar-face\{[^}]*-webkit-mask:var\(--kode-avatar-notch\);mask:var\(--kode-avatar-notch\)\}/)
   assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face\{border-style:dashed\}/)
 })

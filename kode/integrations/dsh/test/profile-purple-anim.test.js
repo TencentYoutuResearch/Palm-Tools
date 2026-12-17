@@ -533,9 +533,9 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
     assert.ok(result.run32.gapOutsideArtBorder >= 1, '32px running also keeps >= 1.0px positive gap outside art')
     assert.equal(result.del32.faceWidth, result.run32.faceWidth, '32px delegating and running share the same outer ring box')
     assert.match(result.del32.faceMask, /radial-gradient/, '32px delegating face carries corner notch mask')
-    assert.equal(result.del32.beforeAnimName, 'kode-avatar-orbit-spin')
-    assert.equal(result.del32.beforeAnimPlayState, 'running')
-    assert.equal(result.del32.dotAnimName, 'kode-workspace-delegating-calm')
+    assert.equal(result.del32.beforeAnimName, 'kode-aura-orbit-delegating, kode-aura-breathe-delegating')
+    assert.equal(result.del32.beforeAnimPlayState, 'running, running')
+    assert.equal(result.del32.dotAnimName, 'kode-avatar-dot-breathe')
     assert.equal(result.del32.dotAnimPlayState, 'running')
 
     // 72px nameplate delegating: border: 0, thicker 2.5px ring, +1.5px positive outer gap, rim-hugging 16px dot
@@ -544,9 +544,9 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
     assert.equal(result.del72.gapOutsideArtBefore, 1.5, '72px delegating has +1.5px positive outer gap')
     assert.match(result.del72.faceMask, /radial-gradient/, '72px delegating face carries aligned notch mask')
     assert.match(result.del72.artMask, /radial-gradient/, '72px delegating art carries aligned notch mask')
-    assert.equal(result.del72.beforeAnimName, 'kode-avatar-orbit-spin')
-    assert.equal(result.del72.beforeAnimPlayState, 'running')
-    assert.equal(result.del72.dotAnimName, 'kode-workspace-delegating-calm')
+    assert.equal(result.del72.beforeAnimName, 'kode-aura-orbit-delegating, kode-aura-breathe-delegating')
+    assert.equal(result.del72.beforeAnimPlayState, 'running, running')
+    assert.equal(result.del72.dotAnimName, 'kode-avatar-dot-breathe')
     assert.equal(result.del72.dotAnimPlayState, 'running')
     assert.equal(result.del72.dotWidth, 16, '72px dot scales to 16px')
     assert.ok(
