@@ -271,15 +271,19 @@ ${css}
 </style></head>
 <body>
 <div class="kode-token-rail" data-dsh="true" data-hoisted="true">
-  <button type="button" class="kode-token-notch" aria-expanded="false">
+  <button type="button" class="kode-token-notch" data-state="ongoing" aria-expanded="false">
+    <span class="kode-notch-aura-wash" aria-hidden="true"></span>
+    <span class="kode-notch-aura-rim" aria-hidden="true"></span>
     <span class="kode-token-notch-grid">
-      <span class="kode-island-host"><i data-state="ongoing"></i><span class="kode-c2-halo" data-backend="antigravity" style="width:23px;height:23px;display:inline-flex"></span></span>
+      <span class="kode-island-host"><span class="kode-c2-halo" data-backend="antigravity" style="width:23px;height:23px;display:inline-flex"></span></span>
       <span class="kode-island-camera-gap"></span>
       <span class="kode-island-usage"><strong>806.2M</strong><span>今日</span></span>
     </span>
   </button>
-  <div class="kode-n1-top-strip" data-open="true">
-    <span class="kode-n1-top-left"><i class="kode-n1-top-dot" data-state="ongoing"></i>
+  <div class="kode-n1-top-strip" data-open="true" data-state="ongoing">
+    <span class="kode-notch-aura-wash" aria-hidden="true"></span>
+    <span class="kode-notch-aura-rim" aria-hidden="true"></span>
+    <span class="kode-n1-top-left">
       <div class="kode-n1-tabs"><button class="kode-n1-tab" aria-selected="true"><span class="kode-c2-halo" data-backend="antigravity" style="width:23px;height:23px;display:inline-flex"></span><span class="kode-n1-tab-label">Antigravity</span></button></div>
     </span>
   </div>

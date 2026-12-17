@@ -472,12 +472,7 @@ fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde
 }
 async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
-    let preserve = body["bot"].get("workspaces").is_none();
-    let change = match serde_json::from_value(body).map_err(|error| Error(StatusCode::BAD_REQUEST, error.to_string()))? {
-        super::bots::Change::Upsert { bot } if preserve => super::bots::Change::UpsertPreservingWorkspaces { bot },
-        other => other,
-    };
-    let (roster, saved_id) = super::bots::change_with_saved_id(&hub, change)?;
+    let (roster, saved_id) = super::bots::change_request(&hub, body).await?;
     let mut result = json!({"bots":bots_with_unread(&hub, &roster)?});
     if let Some(id) = saved_id {
         result["saved_id"] = json!(id);
@@ -1289,16 +1284,32 @@ struct IntegrationStatus {
     kode_version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_delegation_trigger_prompt: Option<String>,
+    #[serde(rename = "memoryConfig", skip_serializing_if = "Option::is_none")]
+    memory_config: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct IntegrationQuery {
     delegation: Option<bool>,
+    caller_session: Option<String>,
 }
 
 async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<IntegrationQuery>) -> Result<Json<IntegrationStatus>> {
-    auth(&hub, &h)?;
+    let source = match auth(&hub, &h)? {
+        Principal::Admin => query.caller_session,
+        Principal::Session(source) => Some(source),
+    };
     let mut settings = super::integrations::settings(&hub)?;
+    // Session MCP reads this endpoint even with messaging turned off.
+    // An unqualified owner request must always see the global settings.
+    let memory_config = if let Some(source) = source {
+        let bot = super::ext::session_tools::session_owner(&hub, &source)?;
+        let policy = super::bots::memory_policy(bot.as_ref(), settings.memory_enabled);
+        settings.memory_enabled = policy.enabled;
+        Some(json!(policy))
+    } else {
+        None
+    };
     let policy = if query.delegation == Some(false) {
         None
     } else {
@@ -1315,7 +1326,7 @@ async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(que
         .map(|(prompt, default)| (prompt, Some(default)))
         .unwrap_or_default();
     settings.delegation_trigger_prompt = prompt;
-    Ok(Json(IntegrationStatus { settings, kode_version: env!("CARGO_PKG_VERSION"), default_delegation_trigger_prompt }))
+    Ok(Json(IntegrationStatus { settings, kode_version: env!("CARGO_PKG_VERSION"), default_delegation_trigger_prompt, memory_config }))
 }
 // Git runs synchronously, so every worktree call leaves the async executor.
 async fn worktree_call(hub: Arc<Hub>, h: &HeaderMap, call: impl FnOnce(&Hub) -> anyhow::Result<serde_json::Value> + Send + 'static) -> Result<Json<serde_json::Value>> {
@@ -1485,9 +1496,13 @@ async fn memory_git_sync(
     Ok(Json(super::integrations::memory_git_sync(&hub, input.pull_only).await?))
 }
 
-async fn memory_pending_list(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+#[derive(Deserialize)]
+struct MemoryPendingQuery {
+    scope: Option<String>,
+}
+async fn memory_pending_list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<MemoryPendingQuery>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    Ok(Json(super::integrations::memory_pending(&hub).await?))
+    Ok(Json(super::integrations::memory_pending(&hub, query.scope.as_deref()).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

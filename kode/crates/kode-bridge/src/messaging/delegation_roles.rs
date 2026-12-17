@@ -20,9 +20,9 @@ struct Document {
     roles: Vec<Role>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Role {
+pub struct Role {
     pub id: String,
     pub name: String,
     pub description: String,
@@ -61,12 +61,17 @@ fn text_ok(text: &str, max: usize, multiline: bool) -> bool {
 pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
     let doc: Document = serde_json::from_value(value.clone())?;
     ensure!(doc.version == 1, "unsupported delegation roles version");
+    validate_roles(&doc.roles)?;
+    Ok(doc.roles)
+}
+
+pub(super) fn validate_roles(roles: &[Role]) -> Result<()> {
     ensure!(
-        doc.roles.len() <= MAX_ROLES,
+        roles.len() <= MAX_ROLES,
         "at most 64 delegation roles are allowed"
     );
     let mut ids = HashSet::new();
-    for role in &doc.roles {
+    for role in roles {
         ensure!(
             valid_id(&role.id) && ids.insert(&role.id),
             "invalid or duplicate delegation role ID"
@@ -93,7 +98,7 @@ pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
             "modelConfig requires a model and valid model options"
         );
     }
-    Ok(doc.roles)
+    Ok(())
 }
 
 // Page by revision so a large catalog fits in peer frames without mixing edits.
@@ -143,20 +148,27 @@ pub(super) async fn document(hub: &Arc<Hub>) -> Result<Value> {
     }
 }
 
-pub(super) async fn enabled(hub: &Arc<Hub>) -> Result<Vec<Role>> {
-    let value = document(hub).await?["value"].take();
+pub(super) fn all(document: &Value) -> Result<Vec<Role>> {
+    let value = &document["value"];
     if value.is_null() {
         return Ok(Vec::new());
     }
-    Ok(validate(&value)?
-        .into_iter()
-        .filter(|role| role.enabled)
-        .collect())
+    validate(value)
+}
+
+pub(super) async fn enabled(hub: &Arc<Hub>, bot: Option<&super::bots::Bot>) -> Result<Vec<Role>> {
+    if let Some(config) = bot.and_then(|bot| bot.delegation.as_ref()) {
+        if config.enabled == Some(false) {
+            return Ok(Vec::new());
+        }
+        return Ok(config.roles.iter().filter(|role| role.enabled).cloned().collect());
+    }
+    Ok(all(&document(hub).await?)?.into_iter().filter(|role| role.enabled).collect())
 }
 
 /// Match the DSH settings projection. Never return runtime paths, args, or env.
-pub(super) async fn catalog(hub: &Arc<Hub>) -> Result<Vec<Value>> {
-    let roles = enabled(hub).await?;
+pub(super) async fn catalog(hub: &Arc<Hub>, bot: Option<&super::bots::Bot>) -> Result<Vec<Value>> {
+    let roles = enabled(hub, bot).await?;
     if roles.is_empty() {
         return Ok(Vec::new());
     }

@@ -48,7 +48,7 @@ const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', impo
 const BOT_FIELDS = [
   'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
   'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
-  'workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'created_at', 'updated_at',
+  'workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'created_at', 'updated_at',
 ]
 export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => BOT_FIELDS.includes(key)))
 let catalog
@@ -966,7 +966,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       }
       if (req.method !== 'POST') return send(res, 405, { error: 'GET or POST required' })
       let body = ''
-      for await (const chunk of req) { body += chunk; if (body.length > 64 * 1024) return send(res, 413, { error: 'Request too large' }) }
+      for await (const chunk of req) { body += chunk; if (body.length > 256 * 1024) return send(res, 413, { error: 'Request too large' }) }
       const input = JSON.parse(body)
       if (input?.action === 'resolve_workspace_path') {
         const raw = typeof input.path === 'string' ? input.path.trim() : ''

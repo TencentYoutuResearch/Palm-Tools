@@ -187,6 +187,133 @@
       h(SettingsTitle, { icon: IconChecklistOutlineRegular }, '委派触发规则'),
       ...parts)
   }
+  async function fetchGlobalDelegationConfig(signal) {
+    const reqInit = { method: 'GET', credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }
+    const [rolesData, intData] = await Promise.all([
+      fetchHost('/api/kode/delegation-roles', reqInit, 'local')
+        .then(async res => (res.ok ? await parseHostJson(res) : null))
+        .catch(() => null),
+      fetchHost('/api/kode/integrations', reqInit, 'local')
+        .then(async res => (res.ok ? await parseHostJson(res) : null))
+        .catch(() => null),
+    ])
+    const roles = Array.isArray(rolesData?.roles)
+      ? rolesData.roles.map(role => ({
+          ...role,
+          ...(role?.modelConfig && typeof role.modelConfig === 'object' ? { modelConfig: { ...role.modelConfig } } : {}),
+        }))
+      : null
+    const rawPrompt = typeof intData?.settings?.delegation_trigger_prompt === 'string'
+      ? intData.settings.delegation_trigger_prompt.trim()
+      : ''
+    const defaultPrompt = typeof intData?.delegationTrigger?.defaultPrompt === 'string'
+      ? intData.delegationTrigger.defaultPrompt.trim()
+      : ''
+    return {
+      roles,
+      triggerPrompt: rawPrompt || null,
+      defaultTriggerPrompt: defaultPrompt || null,
+      messagingEnabled: typeof intData?.settings?.messaging_enabled === 'boolean' ? intData.settings.messaging_enabled : undefined,
+    }
+  }
+  function renderDelegationRoleRow({ role, profiles, profilesLoaded, editingRole, blocked, avatarRules, avatarLibrary, onToggle, onEditToggle, onSave, onRemove, onCancel }) {
+    const cliName = (id) => {
+      const p = (profiles || []).find((x) => x.id === id)
+      return p ? p.name || p.id : id || '未指定 CLI'
+    }
+    const profileMissing = Boolean(profilesLoaded) && !(profiles || []).some(profile => profile.id === role.profileId)
+    const normalized = normalizeDelegationSelection(role)
+    // Reuse a completed editor scan; opening the tab must not start every CLI.
+    const scanned = normalized.model && (directory(undefined, 'local', true, role.profileId, normalized.model).getSnapshot().data
+      || (role.model && role.model !== normalized.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data))
+    const model = scanned?.models?.find(item => item.id === normalized.model) ?? scanned?.models?.find(item => item.id === role.model)
+    const configEntries = Object.entries(normalized.modelConfig ?? {}).filter(([, value]) => value != null && value !== '')
+    const configMissing = Boolean(model && configEntries.some(([key, value]) => {
+      const parameter = model.modelConfigOptions?.find(item => item.id === key)
+      return !parameter || !parameter.options?.some(opt => opt.value === value)
+    }))
+    const modelMissing = scanned && !scanned.modelError && (!model
+      || (normalized.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === normalized.reasoningEffort))
+      || configMissing)
+    const avatarProfile = delegationRoleAvatarProfile(role.profileId, normalized.model, profiles, avatarRules?.rules, avatarLibrary?.avatars)
+    const matchedAvatarName = avatarProfile?.avatar?.name || (typeof avatarProfile?.avatar?.id === 'string' && avatarProfile.avatar.id.startsWith('gallery/') ? avatarProfile.avatar.id.slice('gallery/'.length) : '')
+    return h('li', { key: role.id, className: 'kode-agent-row' },
+      h('div', { className: 'kode-delegation-row' },
+        h('div', { className: 'kode-agent-row-head kode-delegation-header-row' },
+          h('div', { className: 'kode-delegation-title-group' },
+            typeof AgentAvatar !== 'undefined' && AgentAvatar && h('span', { className: 'kode-delegation-avatar kode-delegation-avatar--inline', 'aria-hidden': true },
+              h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 24 })),
+            h('strong', { className: 'kode-agent-name' }, role.name),
+            matchedAvatarName && h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName)),
+          h('div', { className: 'kode-agent-row-actions' },
+            h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled !== false, disabled: blocked, onChange: onToggle }),
+            h(Button, { size: 'sm', variant: 'outline', 'aria-label': (editingRole ? '收起' : '编辑') + role.name,
+              'aria-expanded': editingRole, disabled: blocked, onClick: onEditToggle }, editingRole ? '收起' : '编辑'))),
+        h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
+          role.description && h('span', { className: 'kode-config-note' }, role.description),
+          h('span', { className: 'kode-agent-version-line' },
+            h(SettingsTag, null, cliName(role.profileId)),
+            normalized.model && h(SettingsTag, { tone: 'version' }, normalized.model),
+            normalized.reasoningEffort && h(SettingsTag, null, normalized.reasoningEffort),
+            normalized.fast === true && h(SettingsTag, { tone: 'info' }, 'Fast'),
+            ...configEntries.map(([key, value]) => {
+              const parameter = model?.modelConfigOptions?.find(item => item.id === key)
+              const option = parameter?.options?.find(opt => opt.value === value)
+              return h(SettingsTag, { key: 'cfg:' + key }, option?.name ?? value)
+            }),
+            (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复')))),
+      editingRole && h(DelegationRoleEditor, {
+        key: role.id, role, profiles, busy: blocked, isNew: false,
+        onSave, onRemove, onCancel,
+      }))
+  }
+  function DelegationRolesEditorList({ roles = [], profiles = [], profilesLoaded = true, busy = false, emptyText = '暂无委派职责', onChange }) {
+    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const [editing, setEditing] = useState(null)
+    const [draft, setDraft] = useState(null)
+    const upsert = (role) => {
+      const has = roles.some(r => r.id === role.id)
+      const next = has ? roles.map(r => r.id === role.id ? { ...role, enabled: r.enabled } : r) : [...roles, role]
+      onChange(next)
+      setEditing(null)
+      setDraft(null)
+      return true
+    }
+    const remove = (id) => {
+      onChange(roles.filter(r => r.id !== id))
+      setEditing(null)
+      return true
+    }
+    return h(React.Fragment, null,
+      h('div', { className: 'kode-settings-card kode-agent-list-card' },
+        roles.length
+          ? h('ul', { className: 'kode-agent-rows' }, roles.map(role => renderDelegationRoleRow({
+            role,
+            profiles,
+            profilesLoaded,
+            editingRole: editing === role.id,
+            blocked: busy,
+            avatarRules,
+            avatarLibrary,
+            onToggle: enabled => onChange(roles.map(item => item.id === role.id ? { ...item, enabled } : item)),
+            onEditToggle: () => { setDraft(null); setEditing(editing === role.id ? null : role.id) },
+            onSave: upsert,
+            onRemove: () => remove(role.id),
+            onCancel: () => setEditing(null),
+          })))
+          : h('p', { className: 'kode-config-note' }, emptyText)),
+      h(SettingsAddButton, {
+        disabled: busy || !!draft || !profiles.length || roles.length >= 64,
+        onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', profileId: profiles[0]?.id || '', enabled: true }) },
+      }, '添加职责'),
+      draft && h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-agent-row-head' }, h('strong', { className: 'kode-agent-version-identity' }, '新职责'),
+          h(DelegationRoleToggle, { label: '启用新职责', checked: draft.enabled, disabled: busy,
+            onChange: enabled => setDraft(value => ({ ...value, enabled })) })),
+        h(DelegationRoleEditor, { key: draft.id, role: draft, profiles, busy, isNew: true,
+          onSave: upsert, onCancel: () => setDraft(null) })))
+  }
   function DelegationSettingsBody({ slots } = {}) {
     const reg = directory(undefined, 'local', true)
     const snap = useSyncExternalStore(reg.subscribe, reg.getSnapshot)
@@ -277,61 +404,21 @@
 
     const { roles, loading, error, stale, busy } = st
     const blocked = busy || stale || rev.current === null
-    const cliName = (id) => {
-      const p = profiles.find((x) => x.id === id)
-      return p ? p.name || p.id : id || '未指定 CLI'
-    }
 
-    const row = role => {
-      const editingRole = editing === role.id
-      const profileMissing = snap.data && !profiles.some(profile => profile.id === role.profileId)
-      const normalized = normalizeDelegationSelection(role)
-      // Reuse a completed editor scan; opening the tab must not start every CLI.
-      const scanned = normalized.model && (directory(undefined, 'local', true, role.profileId, normalized.model).getSnapshot().data
-        || (role.model && role.model !== normalized.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data))
-      const model = scanned?.models?.find(item => item.id === normalized.model) ?? scanned?.models?.find(item => item.id === role.model)
-      const configEntries = Object.entries(normalized.modelConfig ?? {}).filter(([, value]) => value != null && value !== '')
-      const configMissing = Boolean(model && configEntries.some(([key, value]) => {
-        const parameter = model.modelConfigOptions?.find(item => item.id === key)
-        return !parameter || !parameter.options?.some(opt => opt.value === value)
-      }))
-      const modelMissing = scanned && !scanned.modelError && (!model
-        || (normalized.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === normalized.reasoningEffort))
-        || configMissing)
-      const avatarProfile = delegationRoleAvatarProfile(role.profileId, normalized.model, profiles, avatarRules?.rules, avatarLibrary?.avatars)
-      const matchedAvatarName = avatarProfile?.avatar?.name || (typeof avatarProfile?.avatar?.id === 'string' && avatarProfile.avatar.id.startsWith('gallery/') ? avatarProfile.avatar.id.slice('gallery/'.length) : '')
-      return h('li', { key: role.id, className: 'kode-agent-row' },
-        h('div', { className: 'kode-delegation-row' },
-          h('div', { className: 'kode-agent-row-head kode-delegation-header-row' },
-            h('div', { className: 'kode-delegation-title-group' },
-              typeof AgentAvatar !== 'undefined' && AgentAvatar && h('span', { className: 'kode-delegation-avatar kode-delegation-avatar--inline', 'aria-hidden': true },
-                h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 24 })),
-              h('strong', { className: 'kode-agent-name' }, role.name),
-              matchedAvatarName && h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName)),
-            h('div', { className: 'kode-agent-row-actions' },
-              h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled, disabled: blocked,
-                onChange: enabled => save(roles.map(item => item.id === role.id ? { ...item, enabled } : item)) }),
-              h(Button, { size: 'sm', variant: 'outline', 'aria-label': (editingRole ? '收起' : '编辑') + role.name,
-                'aria-expanded': editingRole, disabled: blocked,
-                onClick: () => { setDraft(null); setEditing(editingRole ? null : role.id) } }, editingRole ? '收起' : '编辑'))),
-          h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
-            role.description && h('span', { className: 'kode-config-note' }, role.description),
-            h('span', { className: 'kode-agent-version-line' },
-              h(SettingsTag, null, cliName(role.profileId)),
-              normalized.model && h(SettingsTag, { tone: 'version' }, normalized.model),
-              normalized.reasoningEffort && h(SettingsTag, null, normalized.reasoningEffort),
-              normalized.fast === true && h(SettingsTag, { tone: 'info' }, 'Fast'),
-              ...configEntries.map(([key, value]) => {
-                const parameter = model?.modelConfigOptions?.find(item => item.id === key)
-                const option = parameter?.options?.find(opt => opt.value === value)
-                return h(SettingsTag, { key: 'cfg:' + key }, option?.name ?? value)
-              }),
-              (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复')))),
-        editingRole && h(DelegationRoleEditor, {
-          key: role.id, role, profiles, busy: blocked, isNew: false,
-          onSave: upsert, onRemove: () => remove(role.id), onCancel: () => setEditing(null),
-        }))
-    }
+    const row = role => renderDelegationRoleRow({
+      role,
+      profiles,
+      profilesLoaded: Boolean(snap.data),
+      editingRole: editing === role.id,
+      blocked,
+      avatarRules,
+      avatarLibrary,
+      onToggle: enabled => save(roles.map(item => item.id === role.id ? { ...item, enabled } : item)),
+      onEditToggle: () => { setDraft(null); setEditing(editing === role.id ? null : role.id) },
+      onSave: upsert,
+      onRemove: () => remove(role.id),
+      onCancel: () => setEditing(null),
+    })
     return h('section', { className: 'kode-agent-settings', 'aria-label': '会话委派' },
       h('div', { className: 'kode-settings-group', 'aria-label': '委派触发与职责' },
         h(SettingsTitle, { icon: IconHubOutlineRegular, note: '定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。' }, '委派触发与职责'),

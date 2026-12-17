@@ -106,6 +106,7 @@
         renderFact(selected.fact, true),
         h('div', { className: 'kode-memory-neighbors' },
           h('strong', null, kodeT('关联记忆 ({n})', { n: neighbors.length })),
+          neighbors.length === 0 && h('span', { className: 'kode-memory-neighbors-empty' }, '当前过滤条件下无关联连线'),
           ...neighbors.map(e => {
             const from = e.source === selected.index
             const other = nodes[from ? e.target : e.source]
