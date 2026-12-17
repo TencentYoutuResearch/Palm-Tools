@@ -213,6 +213,13 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
     }
     send('extension-view-action', { extension: owner.extension, view: owner.name, action, params })
   })
+  ipcMain.handle('kode-desktop:pick-directory', async event => {
+    const owner = own(event)
+    if (owner.extension !== 'kode.new-ui' || owner.name !== 'dsh' || !owner.visible || owner.blocked ||
+        !window.isFocused() || event.senderFrame !== event.sender.mainFrame) return null
+    const result = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })
+    return result.canceled ? null : result.filePaths[0] ?? null
+  })
   ipcMain.handle('kode-desktop:workspace-file', (event, action, file) =>
     workspaceFileAction(own(event), event.senderFrame?.url, window, action, file))
   ipcMain.handle('kode-desktop:dictate', event => desktop.dictate(own(event)))

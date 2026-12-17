@@ -8,9 +8,12 @@ const listen = (channel, callback) => {
 contextBridge.exposeInMainWorld('kodeHost', { version: 1, request })
 contextBridge.exposeInMainWorld('kodeDesktop', {
   island: process.platform === 'darwin',
-  dictate: () => ipcRenderer.invoke('kode-desktop:dictate'),
+  pickDirectory: () => ipcRenderer.invoke('kode-desktop:pick-directory'),
+  ...(process.platform === 'darwin' ? {
+    dictate: () => ipcRenderer.invoke('kode-desktop:dictate'),
+    openNotificationSettings: () => ipcRenderer.invoke('kode-desktop:notification-settings'),
+  } : {}),
   notify: data => ipcRenderer.invoke('kode-desktop:notification', data),
-  openNotificationSettings: () => ipcRenderer.invoke('kode-desktop:notification-settings'),
   onNotificationClick: cb => listen('kode-desktop:notification-click', cb),
   resizeIsland: size => ipcRenderer.send('kode-desktop:island-size', size),
   browser: {
