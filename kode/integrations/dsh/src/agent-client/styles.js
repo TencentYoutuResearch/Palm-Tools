@@ -1957,6 +1957,24 @@ body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item.is-selected
 .kode-bot-appearance-inline .kode-avatar-preview[data-has-background=true]>img,.kode-bot-appearance-inline .kode-avatar-preview[data-has-background=true]>video{width:100%;height:auto;object-fit:contain}
 .kode-bot-sync-notice{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:10px 12px;border-radius:var(--dsw-radius-md);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warning-primary,#c98a12) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#c98a12) 10%,transparent);font-size:12px}
 .kode-bot-sync-notice>ul{margin:0;padding-left:18px}
+.kode-bot-delegation-inherit{flex-direction:row;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5865f2) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5865f2) 8%,transparent)}
+.kode-bot-delegation-inherit-copy{display:flex;flex-direction:column;gap:2px;flex:1 1 240px;min-width:0}
+.kode-bot-delegation-prompt-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%}
+.kode-bot-delegation-create-hint{margin:2px 0 0}
+.kode-bot-segmented{flex-wrap:wrap;padding:3px;gap:2px;border:.5px solid var(--dsw-alias-border-l3);border-radius:10px}
+.kode-bot-segmented>button{padding:5px 11px;font-size:12px;line-height:18px;white-space:nowrap;transition:background 150ms ease,color 150ms ease}
+.kode-bot-segmented>button[aria-checked=true],.kode-bot-segmented>button[aria-selected=true]{background:var(--dsw-alias-bg-surface-l1,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);box-shadow:0 1px 2px rgba(0,0,0,.18);font-weight:500}
+.kode-bot-segmented>button:not([aria-checked=true]):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.kode-bot-segmented>button:disabled{opacity:.55;cursor:default}
+.kode-bot-segmented>button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.kode-bot-memory-row{gap:10px 16px;flex-wrap:wrap}
+.kode-bot-memory-overview{display:flex;flex-direction:column;gap:10px}
+.kode-bot-memory-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:12px}
+.kode-bot-memory-stat{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);min-width:0}
+.kode-bot-memory-stat-val{font-size:20px;font-weight:600;line-height:1.25;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
+.kode-bot-memory-energy{display:flex;align-items:center;gap:8px;min-height:25px}
+.kode-bot-memory-energy-bar{flex:1 1 80px;width:auto;height:6px}
+.kode-bot-memory-energy-bar[data-low=true]>span{background:var(--dsw-alias-state-warning-primary,#c98a12)}
 /* ── Notch CLI multi-select trigger & popover (Plan C) ── */
 .kode-notch-cli-anchor{position:relative;flex:0 1 auto;min-width:0}
 .kode-notch-cli-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:10px;min-width:190px;max-width:100%;min-height:34px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease}

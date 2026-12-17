@@ -422,7 +422,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.effect(() => scope.layout.panelInfo?.subscribe(enforceDevicePanel), 'kode.device-panel-scope')
       closeKodePanel = () => { scope.layout.selectPanel(null) }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
-      openMemoryPage = () => { scope.layout.selectPanel('kode-memory') }
+      openMemoryPage = target => {
+        if (target && typeof requestMemoryPageTarget === 'function') requestMemoryPageTarget(target)
+        scope.layout.selectPanel('kode-memory')
+      }
       openWorktreesPage = () => { scope.layout.selectPanel('kode-worktrees') }
       const onMemoryShortcut = event => {
         if (!devicesSnapshot.activeDeviceId && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {

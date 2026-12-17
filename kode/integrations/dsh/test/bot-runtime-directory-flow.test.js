@@ -219,8 +219,8 @@ test('BotSessionSettingsView switching to runtime tab never crashes with or with
     useBots: () => ({ data, error: '' }),
   })
   let tree = withFactory.renderNode(withFactory.h(withFactory.scope.BotSessionSettingsView, { sessionId: 'sess-1', renderFactorySlot }))
-  const runtimeTabBtn = findAll(tree, n => n.type === 'button' && n.children?.includes?.('运行与权限'))[0]
-  assert.ok(runtimeTabBtn, 'settings nav includes 运行与权限 tab')
+  const runtimeTabBtn = findAll(tree, n => n.type === 'button' && n.children?.includes?.('模型与运行'))[0]
+  assert.ok(runtimeTabBtn, 'settings nav includes 模型与运行 tab')
   runtimeTabBtn.props.onClick()
   tree = withFactory.renderNode(withFactory.h(withFactory.scope.BotSessionSettingsView, { sessionId: 'sess-1', renderFactorySlot }))
 
@@ -238,7 +238,7 @@ test('BotSessionSettingsView switching to runtime tab never crashes with or with
     useBots: () => ({ data, error: '' }),
   })
   let safeTree = withoutFactory.renderNode(withoutFactory.h(withoutFactory.scope.BotSessionSettingsView, { sessionId: 'sess-1' }))
-  findAll(safeTree, n => n.type === 'button' && n.children?.includes?.('运行与权限'))[0].props.onClick()
+  findAll(safeTree, n => n.type === 'button' && n.children?.includes?.('模型与运行'))[0].props.onClick()
   safeTree = withoutFactory.renderNode(withoutFactory.h(withoutFactory.scope.BotSessionSettingsView, { sessionId: 'sess-1' }))
 
   assert.ok(findAll(safeTree, n => n.type === 'fieldset' && n.props.className?.includes('kode-bot-workspaces-field')).length === 1)

@@ -176,7 +176,7 @@ test('the 设置 view is registered only while a partner conversation is open an
   assert.match(source, /function BotSessionSettingsView/)
   assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/, 'settings view uses kode-settings-main scroll container')
   assert.match(source, /className: `kode-bot-settings-topbar\$\{dirty \? ' is-dirty-bar' : ''\}\$\{topbarBanner \? ` has-banner is-\$\{topbarBanner\.kind\}` : ''\}`/, 'Plan A sticky topbar with coaxial dirty indicator and banner')
-  assert.match(source, /\['identity', '身份与人设'\], \['appearance', '个性化设置'\], \['runtime', '运行与权限'\], \['connectors', '连接器'\], \['automation', '自动化与看板'\], \['skills', '技能与高级'\]/)
+  assert.match(source, /\['identity', '身份'\][\s\S]*?\['appearance', '外观'\][\s\S]*?\['runtime', '模型与运行'\][\s\S]*?\['delegation', '委派'\][\s\S]*?\['memory', '记忆'\][\s\S]*?\['channels', '连接渠道'\][\s\S]*?\['skills', '技能'\][\s\S]*?\['routines', '关注与定时'\][\s\S]*?\['advanced', '更多'\]/)
   assert.doesNotMatch(source, /h\(AdvancedSection,\s*\{[^}]*title:\s*'伙伴设置'/, 'redundant AdvancedSection 伙伴设置 is removed from BotsPage')
   assert.doesNotMatch(source, /kode-bot-settings-foot/, 'legacy bottom footer bar is removed in favor of Plan A sticky topbar')
   assert.match(source, /className: 'kode-bot-pop-top-gear'/, 'BotProfilePopover exposes explicit top-right ⚙ 伙伴设置 capsule')
@@ -561,8 +561,8 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
     },
     get requestedBotStart() { return requestedBotStartVal },
     set requestedBotStart(v) { requestedBotStartVal = v },
-    BOT_SETTINGS_TABS: [['identity', '身份与人设'], ['appearance', '个性化设置'], ['runtime', '运行与权限'], ['connectors', '连接器'], ['automation', '自动化与看板'], ['skills', '技能与高级']],
-    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', tasks: 'automation', watches: 'automation', advanced: 'skills' },
+    BOT_SETTINGS_TABS: [['identity', '身份'], ['appearance', '外观'], ['runtime', '模型与运行'], ['delegation', '委派'], ['memory', '记忆'], ['channels', '连接渠道'], ['skills', '技能'], ['routines', '关注与定时'], ['advanced', '更多']],
+    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', delegate: 'delegation', roles: 'delegation', memories: 'memory', connectors: 'channels', automation: 'routines', tasks: 'routines', watches: 'routines', more: 'advanced' },
     BotSettingsPage: props => {
       renderedSettingsPages.push({ botId: props.bot?.id, initialTab: props.initialTab, requestSeq: props.requestSeq })
       return h('BotSettingsPage', props)
@@ -776,17 +776,17 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     const footerSettingsBtn = buttons.find(b => b.children.includes('伙伴设置'))
     assert.ok(topGear && cardBody && noticeBar && boardBtn && connectorsBtn && footerSettingsBtn)
 
-    // Notice bar -> automation
+    // Notice bar -> automation (normalized to routines)
     noticeBar.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
 
-    // Footer 连接器 -> connectors
+    // Footer 连接器 -> connectors (normalized to channels)
     connectorsBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'connectors')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'channels')
 
     // Top gear -> identity
     topGear.props.onClick({ stopPropagation() {} })
@@ -794,11 +794,11 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'identity')
 
-    // Footer 看板 -> automation
+    // Footer 看板 -> automation (normalized to routines)
     boardBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
 
     // Card body -> identity
     cardBody.props.onClick()
@@ -845,7 +845,7 @@ test('cross-session settings click from plain session and another partner opens 
     assert.equal(harness.getActiveView('m1'), 'kode-bot-settings')
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b1')
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'connectors')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'channels')
     assert.equal(harness.scope.getPendingBotSettings(), null, 'pending target is cleared once BotSessionSettingsView resolves bot')
 
     // Case B: Switching from partner b1 (m1) to partner b2 (m2)
@@ -859,7 +859,7 @@ test('cross-session settings click from plain session and another partner opens 
     assert.equal(harness.getActiveView('m2'), 'kode-bot-settings')
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b2')
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
     assert.equal(harness.openViewCalls.length, 0)
   } finally {
     harness.unmountAll()
@@ -915,7 +915,7 @@ test('partner without main_session_id greeted into settings stays on kode-bot-se
     const failedResult = await harness.scope.openBotSettings(botBroken, 'connectors')
     assert.equal(failedResult, false)
     assert.equal(harness.botsPageOpens.length, 1, 'opens KodeBotsPage fallback instead of failing silently')
-    assert.deepEqual({ ...harness.getRequestedBotStart() }, { id: 'b-broken', tab: 'connectors', error: 'Agent 未就绪' })
+    assert.deepEqual({ ...harness.getRequestedBotStart() }, { id: 'b-broken', tab: 'channels', error: 'Agent 未就绪' })
   } finally {
     harness.unmountAll()
   }

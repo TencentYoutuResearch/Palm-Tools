@@ -3399,8 +3399,8 @@ test('a proposal parses connectors, creation binds connectors and greets, and th
   assert.match(source, /function BotsKanbanBoard/)
   assert.match(source, /function BotConnectorsPanel/)
   assert.match(source, /function BotQuickCreateForm/)
-  assert.match(source, /\['connectors', '连接器'\]/)
-  assert.match(source, /\['automation', '自动化与看板'\]/)
+  assert.match(source, /\['channels', '连接渠道'\]/)
+  assert.match(source, /\['routines', '关注与定时'\]/)
 })
 
 test('the inbox gathers plans, drafted messages, tasks and runs that need the user', () => {

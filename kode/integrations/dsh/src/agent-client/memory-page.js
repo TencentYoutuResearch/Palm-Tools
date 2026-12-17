@@ -171,9 +171,29 @@
   const MEMORY_HOST_PICKER_HINT = 'kode.memory.host-picker:v1'
   function memoryHostPickerHint() { try { return localStorage.getItem(MEMORY_HOST_PICKER_HINT) === '1' } catch { return false } }
   function rememberMemoryHostPicker(shown) { try { localStorage.setItem(MEMORY_HOST_PICKER_HINT, shown ? '1' : '0') } catch {} }
+  let pendingMemoryPageTarget = null
+  function requestMemoryPageTarget(target) {
+    if (!target || typeof target !== 'object') return
+    pendingMemoryPageTarget = {
+      ...(typeof target.scope === 'string' ? { scope: target.scope } : {}),
+      ...(target.tab === 'facts' || target.tab === 'pending' ? { tab: target.tab } : {}),
+      ...(typeof target.host === 'string' ? { host: target.host } : {}),
+    }
+    if (typeof window !== 'undefined') window.dispatchEvent?.(new CustomEvent('kode-memory-target'))
+  }
+  function consumeMemoryPageTarget() {
+    const next = pendingMemoryPageTarget
+    pendingMemoryPageTarget = null
+    return next
+  }
   function KodeMemoryPage({ slots, openSession }) {
     const { data: hostsData, loaded: hostsLoaded } = useProjectHosts()
-    const [host, setHost] = useState(() => transport?.current ?? 'local')
+    const initialTarget = useRef(undefined)
+    if (initialTarget.current === undefined) initialTarget.current = consumeMemoryPageTarget()
+    const initialHost = initialTarget.current?.host ?? transport?.current ?? 'local'
+    const initialTab = initialTarget.current?.tab ?? (initialTarget.current?.scope ? 'facts' : 'pending')
+    const initialScope = initialTarget.current?.scope ?? ''
+    const [host, setHost] = useState(initialHost)
     const localSummary = useMemorySummary()
     // Remote and facts reads carry the host they answer for: switching hosts shows a placeholder,
     // never the previous host's rows, while a refresh of the same host keeps its rows in place.
@@ -183,7 +203,7 @@
     const setRemoteData = (value, targetHost) => { if (targetHost === hostRef.current) setRemote({ host: targetHost, value }) }
     const [remoteError, setRemoteError] = useState('')
     const [remoteRecovery, setRemoteRecovery] = useState(false)
-    const [tab, setTab] = useState('pending')
+    const [tab, setTab] = useState(initialTab)
     const [gitRefresh, setGitRefresh] = useState(0)
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState('')
@@ -195,13 +215,15 @@
     const [facts, setFacts] = useState({ host: null, value: null })
     const factsData = facts.host === host ? facts.value : null
     const [factsQuery, setFactsQuery] = useState('')
-    const [factsScope, setFactsScope] = useState('')
+    const [factsScope, setFactsScope] = useState(initialScope)
+    const factsScopeRef = useRef(factsScope)
+    factsScopeRef.current = factsScope
     const [factsLoading, setFactsLoading] = useState(false)
     const [factsError, setFactsError] = useState('')
     const [display, setDisplay] = useState(memoryInitialDisplay)
     const [selectedFact, setSelectedFact] = useState(null)
     const [listCount, setListCount] = useState(60)
-    const factsRequest = useRef(0), tabChosen = useRef(false)
+    const factsRequest = useRef(0), tabChosen = useRef(Boolean(initialTarget.current?.tab || initialTarget.current?.scope))
     const camera = useRef(memorySphereCamera()), listTarget = useRef(null)
     const model = useMemo(() => memoryGraphModel(factsData?.facts, factsData?.edges), [factsData])
     const chooseFact = id => {
@@ -300,7 +322,36 @@
       void reloadPending(host)
     }, [host])
     useEffect(() => {
-      if (tab === 'facts') void loadFacts(factsQuery, factsScope, host)
+      const applyTarget = () => {
+        const target = consumeMemoryPageTarget()
+        if (!target) return
+        const nextHost = target.host ?? hostRef.current
+        if (target.host && target.host !== hostRef.current) {
+          hostRef.current = target.host
+          setHost(target.host)
+        }
+        const nextScope = typeof target.scope === 'string' ? target.scope : factsScopeRef.current
+        if (typeof target.scope === 'string') {
+          factsScopeRef.current = nextScope
+          setFactsScope(nextScope)
+          setFactsQuery('')
+        }
+        const nextTab = target.tab ?? (target.scope ? 'facts' : undefined)
+        if (nextTab) {
+          tabChosen.current = true
+          setTab(nextTab)
+        }
+        if (nextTab === 'facts' || (typeof target.scope === 'string' && (!nextTab || nextTab === 'facts'))) {
+          void loadFacts('', nextScope, nextHost)
+        }
+      }
+      applyTarget()
+      if (typeof window === 'undefined') return
+      window.addEventListener?.('kode-memory-target', applyTarget)
+      return () => window.removeEventListener?.('kode-memory-target', applyTarget)
+    }, [])
+    useEffect(() => {
+      if (tab === 'facts') void loadFacts(factsQuery, factsScopeRef.current, host)
       return () => { factsRequest.current++ }
     }, [host, tab])
 
@@ -641,6 +692,7 @@
             } })),
           h('select', { 'aria-label': '按作用域筛选', value: factsScope, onChange: e => { setFactsScope(e.target.value); void loadFacts(factsQuery, e.target.value, host) } },
             h('option', { value: '' }, '全部作用域'),
+            factsScope && !(factsData?.scopes ?? []).includes(factsScope) && h('option', { value: factsScope }, memorySubjectLabel(factsData?.scope_subjects?.[factsScope], factsScope)),
             ...[[scope => scope.startsWith('bot:'), kodeT('伙伴')],
               [scope => scope.startsWith('project:'), kodeT('项目')],
               [scope => !/^(bot|project):/.test(scope), kodeT('共享记忆')]].map(([belongs, label]) => {
