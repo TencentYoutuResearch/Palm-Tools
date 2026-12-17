@@ -1253,6 +1253,107 @@ fn toml_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
     issues
 }
 
+/// Refresh only existing Kode entries. Preserve owner options, markers and file permissions.
+pub fn refresh_memory_config(path: &Path, expected: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let toml = path.extension().is_some_and(|ext| ext == "toml");
+    let original = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let updated = if toml {
+        let mut doc = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| "invalid TOML")?;
+        let Some(server) = doc
+            .get_mut("mcp_servers")
+            .and_then(|s| s.get_mut("memory"))
+            .and_then(|s| s.as_table_like_mut())
+        else {
+            return Ok(());
+        };
+        let Some(command) = server
+            .get("command")
+            .and_then(|v| v.as_str())
+            .filter(|c| managed_command(c))
+        else {
+            return Ok(());
+        };
+        if Path::new(command) != expected {
+            server.insert("command", toml_edit::value(expected.display().to_string()));
+        }
+        let vars = server
+            .entry("env_vars")
+            .or_insert(toml_edit::value(toml_edit::Array::new()))
+            .as_array_mut()
+            .ok_or("invalid env_vars")?;
+        for name in ISOLATED_MCP_ENV {
+            if !vars.iter().any(|v| v.as_str() == Some(name)) {
+                vars.push(*name);
+            }
+        }
+        doc.to_string()
+    } else {
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&original).map_err(|_| "invalid JSON")?;
+        let Some(server) = doc.pointer_mut("/mcpServers/memory") else {
+            return Ok(());
+        };
+        if !server["command"].as_str().is_some_and(managed_command) {
+            return Ok(());
+        }
+        let before = server.clone();
+        server["command"] = serde_json::json!(expected);
+        if let Some(env) = server.get_mut("env").and_then(|e| e.as_object_mut()) {
+            if env
+                .values()
+                .any(|v| v.as_str().is_some_and(|s| s.contains("${env:")))
+            {
+                for name in ISOLATED_MCP_ENV {
+                    env.insert(
+                        name.to_string(),
+                        serde_json::json!(format!("${{env:{name}}}")),
+                    );
+                }
+            }
+        }
+        if *server == before {
+            return Ok(());
+        }
+        serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?
+    };
+    if original == updated {
+        return Ok(());
+    }
+    let write = || -> std::io::Result<()> {
+        let metadata = path.symlink_metadata()?;
+        if !metadata.is_file() || std::fs::read_to_string(path)? != original {
+            return Err(std::io::Error::other(
+                "config changed or not a regular file",
+            ));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        tmp.write_all(updated.as_bytes())?;
+        tmp.as_file().set_permissions(metadata.permissions())?;
+        tmp.persist(path)?;
+        Ok(())
+    };
+    write().map_err(|e| format!("refresh {}: {e}", path.display()))
+}
+
+pub fn heal_memory_configs() -> Result<(), String> {
+    if let Some(expected) = resolve_named_binary(MCP_SIDECAR_BINARY) {
+        for (_, path) in mcp_config_paths() {
+            let issues = if path.extension().is_some_and(|ext| ext == "toml") {
+                toml_mcp_env_issues(&path, &expected)
+            } else {
+                json_mcp_env_issues(&path, &expected)
+            };
+            if !issues.is_empty() {
+                refresh_memory_config(&path, &expected)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Read-only drift checklist for MCP/Hook configs of every backend family.
 pub fn runtime_config_report() -> Vec<RuntimeHealItem> {
     let hook_binary = resolve_named_binary(HOOK_BINARY_NAME);
@@ -1318,8 +1419,7 @@ pub fn runtime_config_report() -> Vec<RuntimeHealItem> {
     out
 }
 
-/// Apply the safe subset in place; MCP config refresh itself is owned by the
-/// GUI/headless setup paths so that backend-specific CLIs stay authoritative.
+/// Refresh existing hook commands independently of MCP config migration.
 pub fn heal_hook_commands() -> Vec<RuntimeHealItem> {
     let Some(expected) = resolve_named_binary(HOOK_BINARY_NAME) else { return Vec::new() };
     let mut out = Vec::new();
@@ -2314,5 +2414,48 @@ mod tests {
             .any(|e| e["command"]
                 .as_str()
                 .is_some_and(|s| s.contains("cursor-hook"))));
+    }
+}
+
+#[cfg(test)]
+mod memory_repair_tests {
+    use super::*;
+
+    #[test]
+    fn repair_preserves_claude_options_and_foreign_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude.json");
+        let expected = dir.path().join(MCP_SIDECAR_BINARY);
+        let mut doc = serde_json::json!({"other":0.12345678912345678,"mcpServers":{"memory":{
+            "command":"old/kode-memory-mcp","_kode_managed":true,"args":["custom"],
+            "env":{"CUSTOM":"keep"}
+        }}});
+        std::fs::write(&path, doc.to_string()).unwrap();
+        refresh_memory_config(&path, &expected).unwrap();
+        doc["mcpServers"]["memory"]["command"] = serde_json::json!(expected);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            doc
+        );
+        refresh_memory_config(&path, &expected).unwrap();
+        assert_eq!(bytes, std::fs::read(&path).unwrap());
+        doc["mcpServers"]["memory"]["command"] = serde_json::json!("foreign");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        refresh_memory_config(&path, &expected).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), doc.to_string());
+    }
+
+    #[test]
+    fn repair_toml_preserves_custom_env_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let expected = dir.path().join(MCP_SIDECAR_BINARY);
+        std::fs::write(&expected, "").unwrap();
+        std::fs::write(&path, "# keep\n[mcp_servers.memory]\ncommand='old/kode-memory-mcp'\nenv_vars=[\n'CUSTOM',\n]\n").unwrap();
+        refresh_memory_config(&path, &expected).unwrap();
+        assert!(toml_mcp_env_issues(&path, &expected).is_empty());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# keep") && text.contains("CUSTOM"));
     }
 }
