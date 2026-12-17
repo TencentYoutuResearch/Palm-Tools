@@ -1776,7 +1776,7 @@ test('existing session identity remains visible when its runtime is idle or unlo
  const worn=scope.AgentIdentity(props)
  assert.equal(worn.children[1].children[0],'柚子 PM','a bot session shows the bot, not its Agent')
  assert.equal(worn.children[0].children[0].props.profile.avatar.id,'gallery/yuzu')
- assert.equal(worn.children[0].props['aria-label'],'编辑伙伴')
+ assert.equal(worn.children[0].props['aria-label'],'设置会话头像与背景')
  const clicks = []
  Object.assign(scope, {
    SessionPanelRow: 'panel-row', HandoffAction: 'handoff', Tooltip: 'tooltip', Button: 'button',
@@ -1789,6 +1789,7 @@ test('existing session identity remains visible when its runtime is idle or unlo
    const [avatarSeat, lines, actions] = scope.AgentIdentity(panelProps).children[0].children
    return {
      avatar: avatarSeat.children[0].props,
+     editTooltip: lines.children[0].children[1].props,
      edit: lines.children[0].children[1].children[0].props,
      name: lines.children[0].children[0].children[0],
      settingsBtn: actions?.props?.className === 'kode-identity-actions' ? actions.children[0].props : null,
@@ -1796,12 +1797,18 @@ test('existing session identity remains visible when its runtime is idle or unlo
  }
  const companionRow = panelParts()
  assert.equal(companionRow.name, '柚子 PM')
- assert.equal(companionRow.edit['aria-label'], '打开伙伴 柚子 PM 设置')
+ assert.equal(companionRow.editTooltip.label, '头像与背景')
+ assert.equal(companionRow.edit['aria-label'], '设置 柚子 PM 的头像与背景')
  assert.equal(companionRow.avatar.profile.avatar.id, 'gallery/yuzu')
  assert.ok(companionRow.settingsBtn, 'partner panel identity exposes explicit ⚙ 设置 capsule')
  companionRow.edit.onClick()
  companionRow.settingsBtn.onClick()
- assert.deepEqual(clicks, ['close panel', ['bot-settings', 'b1', 'identity'], 'close panel', ['bot-settings', 'b1', 'identity']])
+ assert.equal(clicks[0], 'close panel')
+ assert.equal(clicks[1].sessionId, 'saved-session')
+ assert.equal(clicks[1].host, 'local')
+ assert.equal(clicks[1].profile.avatar.id, 'gallery/yuzu')
+ assert.equal(clicks[1].bot.id, 'b1')
+ assert.deepEqual(clicks.slice(2), ['close panel', ['bot-settings', 'b1', 'identity']])
 
  scope.useWorkspaceDirectory = () => ({ current: 'remote-fixture', hosts: [{ id: 'remote-fixture', sessions: [{ id: 'saved-session', running: true, agent: { avatar: { id: 'gallery/remote' } } }] }] })
  const avatarRow = panelParts()
@@ -1879,13 +1886,23 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   const mainHeader = scope.AgentIdentity({ sessionId: 's-main', sessions })
   assert.equal(mainHeader.children[1].children[0], '小奏-Kode')
   assert.equal(mainHeader.children[0].children[0].props.profile.avatar.id, 'gallery/立华奏')
-  assert.equal(mainHeader.children[0].props['aria-label'], '编辑伙伴')
+  assert.equal(mainHeader.children[0].props['aria-label'], '设置会话头像与背景')
+  mainHeader.children[0].props.onClick()
+  assert.deepEqual(clicks.pop(), ['avatar-dialog', 's-main', 'gallery/立华奏'])
 
   const mainPanel = scope.AgentIdentity({ sessionId: 's-main', sessions, panel: true, dismissOverlay: () => clicks.push('dismiss') })
   const [mainAvatarSeat, mainLines, mainActions] = mainPanel.children[0].children
   assert.equal(mainAvatarSeat.children[0].props.profile.avatar.id, 'gallery/立华奏')
   assert.equal(mainLines.children[0].children[0].children[0], '小奏-Kode')
+  assert.equal(mainLines.children[0].children[1].props.label, '头像与背景')
+  assert.equal(mainLines.children[0].children[1].children[0].props['aria-label'], '设置 小奏-Kode 的头像与背景')
   assert.equal(mainActions.props.className, 'kode-identity-actions')
+  mainLines.children[0].children[1].children[0].props.onClick()
+  mainActions.children[0].props.onClick()
+  assert.deepEqual(clicks.splice(0), [
+    'dismiss', ['avatar-dialog', 's-main', 'gallery/立华奏'],
+    'dismiss', ['bot-settings', 'bot-kanade', 'identity'],
+  ])
 
   // AgentIdentity on s-child (adopted partner child): compact right-side identity with own DeepSeek娘 avatar + model pill (no duplicate title or parent crumb)
   const childHeader = scope.AgentIdentity({ sessionId: 's-child', sessions })
@@ -1932,6 +1949,166 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   assert.equal(childSidebar.type, 'AgentAvatar')
   assert.equal(childSidebar.props.profile.avatar.id, 'gallery/DeepSeek娘')
   assert.equal(childSidebar.props.status, 'running')
+})
+
+test('partner main avatar modal upserts bot config, publishes bots, reloads main directory, clears override on reset, and syncs BotSettingsPage draft', async () => {
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)))
+  let dialogListener
+  let dialogTarget = null
+  const botCalls = []
+  const published = []
+  let refreshBotsCount = 0
+  let refreshWorkspaceCount = 0
+  const projectCalls = []
+  const dirLoads = []
+  const mainStore = { load: async force => { dirLoads.push(['main', force]) } }
+  const otherStore = { load: async force => { dirLoads.push(['other', force]) } }
+  const initialBot = {
+    id: 'bot-kanade',
+    name: '小奏-Kode',
+    tagline: ' 负责研发协作 ',
+    avatar: 'gallery/立华奏',
+    backend_key: 'codex',
+    model: ' gpt-5 ',
+    workspaces: ['/repo/b', '/repo/a'],
+    skills: [{ slug: 'review' }],
+    main_session_id: 's-main',
+    agent: 'Codex',
+    agent_type: 'codex',
+    sessions: [{ id: 's-main', kind: 'main' }, { id: 's-child', kind: 'subtask' }],
+  }
+  const latestBot = { ...initialBot, tagline: '最新定位' }
+  let botsResponse = { bots: [{ ...latestBot, avatar: 'gallery/小埋' }], agents: [] }
+  const scope = vm.createContext({
+    h,
+    useState: initial => [dialogTarget ?? initial, value => { dialogTarget = value }],
+    useEffect: fn => fn(),
+    window: {
+      addEventListener: (event, cb) => { if (event === 'kode-avatar-dialog') dialogListener = cb },
+      removeEventListener() {},
+      dispatchEvent: event => { if (event.type === 'kode-avatar-dialog') dialogListener?.(event) },
+    },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    Modal: 'Modal',
+    AvatarChoices: 'AvatarChoices',
+    botsSnapshot: { data: { bots: [latestBot], agents: [] } },
+    botOfSession: (roster, sid) => roster?.bots?.find(b => b.main_session_id === sid || b.sessions?.some(s => s.id === sid)),
+    botsCall: async body => { botCalls.push(body); return botsResponse },
+    publishBots: next => { published.push(next); scope.botsSnapshot = next },
+    refreshBots: async () => { refreshBotsCount += 1 },
+    directory: (sid, host) => { dirLoads.push(['lookup', sid, host]); return mainStore },
+    refreshWorkspaceDirectory: async () => { refreshWorkspaceCount += 1 },
+    stores: new Map([['local:s-main', mainStore], ['local:s-other', otherStore]]),
+    projectCall: async body => { projectCalls.push(body) },
+    call: async body => { projectCalls.push(body) },
+  })
+  vm.runInContext([
+    between('  const BOT_VIEW_FIELDS =', '  function BotWorkspacePicker('),
+    between('  function sortedBotWorkspaces(', '  const BOT_TONE_FALLBACK ='),
+    between('  function openAvatarDialog(', '  function EditableAgentAvatar('),
+  ].join('\n'), scope)
+
+  scope.AvatarDialog()
+  scope.openAvatarDialog({
+    sessionId: 's-main',
+    host: 'local',
+    profile: { id: 'codex', name: '小奏-Kode', type: 'codex', avatar: { id: 'gallery/立华奏' } },
+    bot: initialBot,
+  })
+  const modal = scope.AvatarDialog()
+  assert.equal(modal.props.open, true)
+  assert.equal(modal.props.title, '会话头像与背景')
+  const choices = modal.children[0]
+  assert.equal(choices.type, 'AvatarChoices')
+  assert.equal(choices.props.sessionId, 's-main')
+  assert.equal(choices.props.bot.id, 'bot-kanade')
+  assert.equal(choices.props.profile.avatar.id, 'gallery/立华奏')
+
+  // 1. Selecting a new gallery avatar writes back partner config (stripping view fields, keeping latest tagline + skills).
+  await choices.props.onChoose('gallery/小埋')
+  assert.equal(dialogTarget, null, 'dialog closes after save')
+  assert.equal(botCalls.length, 1)
+  assert.equal(botCalls[0].action, 'upsert')
+  assert.equal(botCalls[0].bot.id, 'bot-kanade')
+  assert.equal(botCalls[0].bot.avatar, 'gallery/小埋')
+  assert.equal(botCalls[0].bot.tagline, '最新定位', 'prefers freshest bot snapshot over stale modal open snapshot')
+  assert.equal(botCalls[0].bot.model, 'gpt-5')
+  assert.deepEqual(Array.from(botCalls[0].bot.workspaces), ['/repo/a', '/repo/b'])
+  assert.deepEqual(Array.from(botCalls[0].bot.skills), [{ slug: 'review' }])
+  assert.equal('main_session_id' in botCalls[0].bot, false, 'strips view-only fields via storedBotFields')
+  assert.equal('sessions' in botCalls[0].bot, false)
+  assert.equal(published.length, 1)
+  assert.equal(published[0].data.bots[0].avatar, 'gallery/小埋')
+  assert.equal(refreshBotsCount, 0)
+  assert.deepEqual(projectCalls, [], 'does not write a separate session-avatar override when selecting a partner avatar')
+  assert.deepEqual(dirLoads, [['lookup', 's-main', 'local'], ['main', true], ['other', undefined]])
+  assert.equal(refreshWorkspaceCount, 1)
+
+  // 2. Resetting partner avatar to default (null) also clears any legacy session-avatar override and falls back to refreshBots if bots array omitted.
+  botCalls.length = 0; dirLoads.length = 0; projectCalls.length = 0
+  botsResponse = { saved_id: 'bot-kanade' }
+  await scope.saveAvatarChoice({ sessionId: 's-main', host: 'local', profile: { id: 'codex', name: '小奏-Kode' } }, null)
+  assert.equal(botCalls.length, 1, 'resolves partner main session via botsSnapshot even when target.bot is omitted')
+  assert.equal(botCalls[0].bot.avatar, null)
+  assert.equal(refreshBotsCount, 1, 'falls back to refreshBots when upsert response omits bots array')
+  assert.deepEqual(JSON.parse(JSON.stringify(projectCalls)), [{ action: 'host-operation', id: 'local', operation: 'session-avatar', args: { sessionId: 's-main', avatarId: null } }])
+
+  // 3. Partner child session keeps ordinary session-avatar save path without mutating bot config.
+  botCalls.length = 0; projectCalls.length = 0
+  await scope.saveAvatarChoice({ sessionId: 's-child', host: 'local', profile: { id: 'codex', name: '子会话' } }, 'gallery/DeepSeek娘')
+  assert.equal(botCalls.length, 0)
+  assert.deepEqual(JSON.parse(JSON.stringify(projectCalls)), [{ action: 'host-operation', id: 'local', operation: 'session-avatar', args: { sessionId: 's-child', avatarId: 'gallery/DeepSeek娘' } }])
+
+  // 4. BotSettingsPage syncs untouched draft.avatar when bot.avatar changes externally (e.g. from AvatarDialog).
+  const settingsState = []
+  const settingsDeps = []
+  let settingsCursor = 0
+  const settingsScope = vm.createContext({
+    React: { Fragment: 'fragment' },
+    h,
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (_m, name) => String(params[name] ?? '')) : key,
+    useState(initial) {
+      const index = settingsCursor++
+      if (!(index in settingsState)) settingsState[index] = typeof initial === 'function' ? initial() : initial
+      return [settingsState[index], value => { settingsState[index] = typeof value === 'function' ? value(settingsState[index]) : value }]
+    },
+    useRef(initial) {
+      const index = settingsCursor++
+      return settingsState[index] ??= { current: initial }
+    },
+    useEffect(fn, deps) {
+      const index = settingsCursor++
+      const prev = settingsDeps[index]
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))
+      if (changed) { settingsDeps[index] = deps; fn() }
+    },
+    useWatches: () => ({}),
+    useAvatarLibrary: () => ({ avatars: [], loaded: true }),
+    botBannerStyle: () => null,
+    botsCall: async () => ({}),
+    storedBotFields: bot => bot,
+    normalizeBotSettingsTab: tab => tab,
+    ceilingLabel: () => '常规',
+    Button: 'Button', SelectField: 'SelectField', SettingsTag: 'SettingsTag', BotModelPicker: 'BotModelPicker',
+    BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel', BotTonePicker: 'BotTonePicker',
+    BotAppearanceInline: 'BotAppearanceInline', BotBannerCard: 'BotBannerCard', BotConnectorsPanel: 'BotConnectorsPanel',
+    BotsKanbanBoard: 'BotsKanbanBoard', BotWatches: 'BotWatches', BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
+  })
+  vm.runInContext(
+    between('  function sortedBotWorkspaces(', '  function storedBotFields(') +
+    between('  const BOT_OUTBOUND =', '  // Where bots without'),
+    settingsScope,
+  )
+  const renderSettings = bot => {
+    settingsCursor = 0
+    return settingsScope.BotSettingsPage({ bot, data: { agents: [], workspaces: [], tone_presets: [] }, initialTab: 'identity' })
+  }
+  const firstRender = renderSettings({ id: 'bot-kanade', name: '小奏-Kode', backend_key: 'codex', avatar: 'gallery/立华奏', workspaces: [] })
+  assert.doesNotMatch(firstRender.children[0].props.className, /\bis-dirty-bar\b/)
+  renderSettings({ id: 'bot-kanade', name: '小奏-Kode', backend_key: 'codex', avatar: 'gallery/小埋', workspaces: [] })
+  const syncedRender = renderSettings({ id: 'bot-kanade', name: '小奏-Kode', backend_key: 'codex', avatar: 'gallery/小埋', workspaces: [] })
+  assert.doesNotMatch(syncedRender.children[0].props.className, /\bis-dirty-bar\b/, 'external avatar update syncs draft without flagging dirty')
 })
 
 test('goal dock reuses the queued composer width and panel presentation',()=>{

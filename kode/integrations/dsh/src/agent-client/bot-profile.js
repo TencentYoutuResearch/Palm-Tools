@@ -1410,6 +1410,14 @@
         return { ...current, workspaces: sortedBotWorkspaces([...kept, ...added]) }
       })
     }, [workspaceKey])
+    const avatarBaseline = useRef(bot.avatar ?? null)
+    useEffect(() => {
+      const previous = avatarBaseline.current
+      const latest = bot.avatar ?? null
+      avatarBaseline.current = latest
+      if (previous === latest) return
+      setDraft(current => ((current.avatar ?? null) === previous ? { ...current, avatar: latest } : current))
+    }, [bot.avatar])
     const openTasks = (useWatches().data?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length
     const activeConnectors = (bot.connectors ?? []).filter(row => row.enabled !== false).length
     const dirty = JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces)) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
