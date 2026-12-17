@@ -146,7 +146,7 @@ pub async fn model_usage_snapshot(
     since_ms: Option<i64>,
     until_ms: Option<i64>,
 ) -> Result<ModelUsageSnapshot, String> {
-    let period = model_usage::normalize_period(&period)?.to_string();
+    let period = model_usage::normalize_period(&period)?;
     let now = chrono::Utc::now().timestamp_millis();
     let offset = chrono::Local::now().offset().local_minus_utc() / 60;
 
@@ -169,21 +169,22 @@ pub async fn model_usage_snapshot(
 
     // 2. Warm disk-cache fallback for preset periods while `kode.new-ui` is starting or disabled.
     if since_ms.is_none() && until_ms.is_none() {
-        if let Some(cached) = read_dsh_usage_disk_cache(&period, offset) {
+        if let Some(cached) = read_dsh_usage_disk_cache(period, offset) {
             return Ok(cached);
         }
     }
 
     // 3. Direct Rust collector fallback (local + connected GUI remote transports).
-    let since = since_ms.or_else(|| model_usage::period_start_ms(&period));
+    let since = since_ms.or_else(|| model_usage::period_start_ms(period));
     if until_ms.is_some_and(|at| at < 0 || at > now)
         || since.is_some_and(|at| at < 0 || at > until_ms.unwrap_or(now))
     {
         return Err("Invalid usage time range".into());
     }
-    let local_period = period.clone();
+    // Use the bridge collector directly: its directory listings are shared
+    // with ledger passes, independent of period and explicit time bounds.
     let mut combined = crate::runtime::spawn_blocking(move || {
-        model_usage::collect_snapshot(&local_period, since, until_ms, Some(offset))
+        model_usage::collect_snapshot(period, since, until_ms, Some(offset))
     })
     .await
     .map_err(|error| format!("model usage task failed: {error}"))??;
@@ -207,7 +208,7 @@ pub async fn model_usage_snapshot(
         let since_string = since.map(|value| value.to_string());
         let until_string = until_ms.map(|value| value.to_string());
         let mut query = vec![
-            ("period", period.as_str()),
+            ("period", period),
             ("timezone_offset_minutes", offset_string.as_str()),
         ];
         if let Some(value) = since_string.as_deref() {

@@ -916,11 +916,33 @@ export async function apply(ctx, config = {}) {
     let revision = { value: 0, at: 0 }
     service.adapter.extensionRevision = async () => {
       if (Date.now() - revision.at < 5000) return revision.value
-      revision = { value: (await hub.read()).revision, at: Date.now() }
+      const value = (await hub.read()).revision
+      // Direct bridge changes (including migrations) bypass the Host API.
+      // Detect them on reuse without scheduling an idle polling timer.
+      if (revision.at && value !== revision.value) await service.adapter.invalidateExtensions()
+      revision = { value, at: Date.now() }
       return revision.value
     }
     const resolveProfile = service.adapter.resolveProfile
-    service.adapter.resolveProfile = async (profile, agent) => hub.nativeProfile(await resolveProfile(profile, agent))
+    service.adapter.overlayContext = agent => hub.context(agent, service.profiles.binding(agent.id)?.threadId)
+    service.adapter.resolveProfile = async (profile, agent) => {
+      const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
+      return hub.nativeProfile(await resolveProfile(profile, agent), context)
+    }
+    service.adapter.resetExtensionRevision = () => { revision.at = 0 }
+    service.refreshBotOverlays = async botId => {
+      await service.adapter.invalidateExtensions(botId)
+      const roster = await admin.call('/api/v1/messaging/workbench/bots')
+      const bot = roster.bots.find(row => row.id === botId)
+      if (!bot) return
+      const snapshot = await hub.read()
+      for (const profile of service.profiles.list()) {
+        if (!snapshot.profileTargets?.[profile.id]) continue
+        for (const child of [false, true]) {
+          await hub.nativeProfile(profile, { botId, child, home: roster.homes?.[botId], skills: bot.skills }, snapshot)
+        }
+      }
+    }
     runtimeReady = true
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {

@@ -642,6 +642,11 @@ test('resolveEffectiveMemoryConfig and delegationTriggerInput honor per-bot over
     resolveEffectiveMemoryConfig({ memory_enabled: true }, { memoryConfig: { enabled: null, autoRecall: false } }),
     { enabled: true, autoRecall: false, defaultScope: null, botId: null },
   )
+  // Top-level catalog.botId fallback when memoryConfig omits botId
+  assert.deepEqual(
+    resolveEffectiveMemoryConfig({ memory_enabled: true }, { botId: 'b-top', memoryConfig: { enabled: null, autoRecall: false, defaultScope: 'bot' } }),
+    { enabled: true, autoRecall: false, defaultScope: 'bot', botId: 'b-top' },
+  )
 
   const globalSettings = {
     messaging_enabled: true,
@@ -841,4 +846,165 @@ test('session-create resolves role_id from caller bot delegationRoles in session
     creator.create({ title: 'Disabled-Role Test', task: 'Try disabled', role_id: 'bot-qa', idempotency_key: 'k-bot-3' }, source),
     /Delegation role unavailable/,
   )
+})
+
+test('BotSettingsPage skills tab upgrades to 插件与技能 with 4-stat overview, hub jump, exclusive/global separation, inheritToChildren sync and legacy downgrade', async () => {
+  const integrationHubSource = fragment('integration-hub')
+  const capabilityHubSource = fragment('capability-hub')
+  const hubWrites = []
+  const openedHub = []
+  let hubData = {
+    capabilities: { packageToggle: true, botScopedPlugins: true },
+    sources: [
+      {
+        id: 'palm-device-toolkit',
+        kind: 'git',
+        location: 'https://git.example/palm',
+        targets: ['claude'],
+        updatedAt: 1000,
+        release: 'r1',
+        packages: [
+          {
+            key: 'plugins/palm-device-plugin',
+            path: 'plugins/palm-device-plugin',
+            name: 'palm-device-plugin',
+            version: '1.8.2',
+            enabled: true,
+            scope: 'bots',
+            botIds: ['violet', 'fern'],
+            inheritToChildren: false,
+            skills: [{ name: 'testx-api' }],
+            mcp: [{ name: 'gongfeng', type: 'http' }],
+          },
+          {
+            key: 'plugins/git-workflow-pack',
+            path: 'plugins/git-workflow-pack',
+            name: 'git-workflow-pack',
+            version: '2.1.0',
+            enabled: true,
+            scope: 'global',
+            botIds: [],
+            inheritToChildren: false,
+            skills: [{ name: 'git-commit' }],
+            mcp: [],
+          },
+        ],
+      },
+    ],
+  }
+  const r = createRenderer()
+  const bot = {
+    id: 'violet',
+    name: '薇尔莉特',
+    backend_key: 'claude',
+    permission_ceiling: 'default',
+    main_session_id: 'sess-violet',
+    skills: [{ slug: 'testx-api', name: 'testx-api', source: 'local' }],
+  }
+  const fern = { id: 'fern', name: '菲伦', backend_key: 'claude', permission_ceiling: 'default', skills: [] }
+  const scope = {
+    React: { Fragment: 'fragment', ...r.hooks },
+    ...r.hooks,
+    h: r.h,
+    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key,
+    kodeEmbedded: () => false,
+    transport: { current: 'local', path: p => p },
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null
+      if (path.startsWith('/api/kode/agent-hub')) {
+        hubWrites.push(body)
+        if (body?.action === 'set-package-scope') {
+          const pkg = hubData.sources[0].packages.find(p => p.key === body.packageKey)
+          if (pkg) { pkg.scope = body.scope; pkg.botIds = body.botIds; pkg.inheritToChildren = body.inheritToChildren }
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(hubData) }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
+    },
+    botsCall: async () => ({ bots: [bot, fern] }),
+    useWatches: () => ({ data: { tasks: [], watches: [], runs: [] }, error: '' }),
+    useAvatarLibrary: () => ({ avatars: [], loaded: true, error: '' }),
+    useAvatarRules: () => ({ rules: [] }),
+    avatarContext: null,
+    avatarSnapshot: { loaded: false, avatars: [] },
+    avatarPending: false,
+    loadAvatars: async () => {},
+    emptyAvatarSubscribe: () => () => {},
+    emptyAvatarStatuses: new Map(),
+    AgentAvatar: 'AgentAvatar',
+    openHubPage: target => openedHub.push(target),
+    openSettings: () => {},
+    Button: 'Button', Modal: 'Modal', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Failure: 'Failure', LoadingStatus: 'LoadingStatus', SkeletonRows: 'SkeletonRows', SkeletonBar: 'SkeletonBar',
+    BotAvatar: 'BotAvatar', BotModelPicker: 'BotModelPicker', BotWorkspacePicker: 'BotWorkspacePicker', BotConnectorsPanel: 'BotConnectorsPanel',
+    BotsKanbanBoard: 'BotsKanbanBoard', BotWatches: 'BotWatches', SkillGlyph: 'SkillGlyph',
+    IconPlusOutlineRegular: 'IconPlus', IconWarningOutlineRegular: 'IconWarn', IconSearchOutlineRegular: 'IconSearch',
+    IconCheckOutlineRegular: 'IconCheck', IconCloseOutlineRegular: 'IconClose', IconInfoOutlineRegular: 'IconInfo',
+    IconLoadingOutlineRegular: 'IconSpin', IconRefreshOutlineRegular: 'IconRefresh', IconPluginPinwheelOutlineRegular: 'IconPlug',
+    IconClockOutlineRegular: 'IconClock', IconGlobeOutlineRegular: 'IconGlobe', IconGaugeOutlineRegular: 'IconGauge',
+    navigationStrokeWidth: 1.5,
+    sidebarIconSize: 18,
+  }
+  const botProfileSlice = botProfileSource.replace(/async function botsCall\(body\) \{[\s\S]*?\n  \}/, '')
+  vm.runInNewContext([
+    integrationHubSource,
+    botProfileSlice,
+    capabilityHubSource,
+    'Object.assign(globalThis, { publishHubData, BOT_SETTINGS_TABS, normalizeBotSettingsTab, BotSettingsPage, BotCapabilitiesPanel })',
+  ].join('\n'), scope)
+
+  assert.equal(scope.BOT_SETTINGS_TABS.find(([id]) => id === 'skills')?.[1], '插件与技能')
+  assert.equal(scope.normalizeBotSettingsTab('plugins'), 'skills')
+  assert.equal(scope.normalizeBotSettingsTab('capabilities'), 'skills')
+
+  scope.publishHubData('local', structuredClone(hubData))
+  const data = { bots: [bot, fern], agents: [{ backend_key: 'claude', name: 'Claude Code', profile_id: 'claude' }], workspaces: [] }
+  const render = () => r.expand(r.h(scope.BotSettingsPage, { bot, data, initialTab: 'skills', slots: {} }))
+
+  let tree = render()
+  const txt = r.textOf(tree)
+  assert.match(txt, /本伙伴能力概览/)
+  assert.match(txt, /普通工作区只加载全局能力，不加载伙伴专属插件/)
+  assert.match(txt, /palm-device-plugin/)
+  assert.match(txt, /git-workflow-pack/)
+  assert.match(txt, /全局继承/)
+  assert.match(txt, /同名技能冲突/)
+
+  // 4-stat overview bar: 1 exclusive, 1 global, 1 standalone skill, 1 MCP
+  const stats = r.findAll(tree, n => n.props?.className?.includes('kode-bot-memory-stat-val')).map(r.textOf)
+  assert.deepEqual(stats.slice(0, 3), ['1', '1', '1'])
+
+  // Jump button goes to Hub filtered to this bot
+  const jumpBtn = r.findAll(tree, n => n.type === 'Button' && r.textOf(n) === '在插件与技能中心管理 →')[0]
+  assert.ok(jumpBtn)
+  jumpBtn.props.onClick()
+  assert.deepEqual(plain(openedHub.at(-1)), { tab: 'installed', botId: 'violet' })
+
+  // Toggle inheritToChildren switch on exclusive plugin -> calls set-package-scope with inheritToChildren: true
+  const inheritSw = r.findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /子会话与定时 Watch 继承/.test(n.props['aria-label'] || ''))[0]
+  assert.equal(inheritSw.props['aria-checked'], false)
+  inheritSw.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await settle()
+  assert.equal(hubWrites.at(-1).action, 'set-package-scope')
+  assert.equal(hubWrites.at(-1).inheritToChildren, true)
+
+  // Turn off exclusive plugin switch for violet -> removes ONLY violet, keeps fern!
+  tree = render()
+  const removeSw = r.findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /从 薇尔莉特 移出/.test(n.props['aria-label'] || ''))[0]
+  assert.ok(removeSw)
+  removeSw.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await settle()
+  assert.equal(hubWrites.at(-1).action, 'set-package-scope')
+  assert.deepEqual(Array.from(hubWrites.at(-1).botIds), ['fern'], 'removing plugin from violet preserves fern')
+
+  // Legacy backend downgrade banner
+  hubData.capabilities.botScopedPlugins = false
+  scope.publishHubData('local', structuredClone(hubData))
+  tree = render()
+  assert.match(r.textOf(tree), /更新 Kode 服务后即可为本伙伴独立启停专属插件/)
 })

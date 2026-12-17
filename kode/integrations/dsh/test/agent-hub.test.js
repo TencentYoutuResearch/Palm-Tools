@@ -260,3 +260,268 @@ test('the backend owns and releases its screen-off idle inhibitor', { skip: !pro
   const released = await backend.call(HUB_PATH, { action: 'power', enabled: false })
   assert.equal(released.keepAwake, false); assert.equal(released.power.active, false)
 })
+
+test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-bot confirm, inheritToChildren default false, conflict resolution, MCP trimming and legacy downgrade', async () => {
+  const vm = await import('node:vm')
+  const { readFileSync } = await import('node:fs')
+  const integrationHubSrc = readFileSync(new URL('../src/agent-client/integration-hub.js', import.meta.url), 'utf8')
+  const capabilityHubSrc = readFileSync(new URL('../src/agent-client/capability-hub.js', import.meta.url), 'utf8')
+  const hostSettingsSrc = readFileSync(new URL('../src/agent-client/host-settings.js', import.meta.url), 'utf8')
+
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+  const findAll = (node, pred, out = []) => {
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out }
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
+  const textOf = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (node && typeof node === 'object') return (node.children ?? []).map(textOf).join('')
+    return ''
+  }
+
+  // Minimal stateful renderer
+  const hosts = new Map()
+  let current = null
+  const getHost = key => { if (!hosts.has(key)) hosts.set(key, { states: [], cursor: 0 }); return hosts.get(key) }
+  const hooks = {
+    useState: initial => {
+      const i = current.cursor++
+      if (!(i in current.states)) current.states[i] = typeof initial === 'function' ? initial() : initial
+      const host = current
+      return [host.states[i], next => { host.states[i] = typeof next === 'function' ? next(host.states[i]) : next }]
+    },
+    useRef: initial => { const i = current.cursor++; return current.states[i] ??= { current: initial } },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useEffect: () => {},
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const expand = (node, path = 'root') => {
+    if (Array.isArray(node)) return node.flatMap((c, idx) => expand(c, `${path}.${idx}`))
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const prev = current
+      const key = `${path}:${node.type.name || 'anon'}:${node.props?.key ?? ''}`
+      current = getHost(key)
+      current.cursor = 0
+      const out = node.type(node.props ?? {})
+      current = prev
+      return expand(out, key)
+    }
+    return { ...node, children: (node.children ?? []).flatMap((c, idx) => { const r = expand(c, `${path}.${idx}`); return Array.isArray(r) ? r : [r] }) }
+  }
+
+  const bots = [
+    { id: 'violet', name: '薇尔莉特', backend_key: 'antigravity', agent_type: 'antigravity', main_session_id: 'sess-violet', skills: [{ slug: 'testx-api', name: 'testx-api', source: 'local' }] },
+    { id: 'fern', name: '菲伦', backend_key: 'claude', agent_type: 'claude', main_session_id: null, skills: [] },
+    { id: 'kanade', name: '小奏', backend_key: 'codex', agent_type: 'codex', main_session_id: null, skills: [] },
+  ]
+  let hubState = {
+    capabilities: { packageToggle: true, botScopedPlugins: true },
+    targets: { antigravity: '~/.agy', claude: '~/.claude', codex: '~/.codex' },
+    profileTargets: { p_agy: 'antigravity', p_claude: 'claude', p_codex: 'codex' },
+    sources: [
+      {
+        id: 'palm-device-toolkit',
+        kind: 'git',
+        location: 'https://git.example/palm',
+        targets: ['antigravity', 'claude', 'codex'],
+        updatedAt: 1000,
+        release: 'r1',
+        packages: [
+          {
+            key: 'plugins/palm-device-plugin',
+            path: 'plugins/palm-device-plugin',
+            name: 'palm-device-plugin',
+            displayName: 'palm-device-plugin',
+            version: '1.8.2',
+            enabled: true,
+            scope: 'bots',
+            botIds: ['violet', 'fern'],
+            inheritToChildren: false,
+            skills: [{ name: 'analyse-log' }, { name: 'testx-api' }],
+            mcp: [{ name: 'gongfeng', type: 'http' }],
+          },
+        ],
+      },
+    ],
+  }
+  const hubRequests = []
+  const botRequests = []
+  const openedHubTargets = []
+
+  const scope = {
+    React: { Fragment: 'fragment', ...hooks },
+    ...hooks,
+    h, kodeT,
+    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    transport: { current: 'local', path: p => p },
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null
+      if (path.startsWith('/api/kode/agent-hub')) {
+        hubRequests.push(body)
+        if (body?.action === 'set-package-scope') {
+          const pkg = hubState.sources[0].packages[0]
+          pkg.scope = body.scope
+          pkg.botIds = body.botIds
+          pkg.enabled = body.scope !== 'disabled'
+          pkg.inheritToChildren = body.inheritToChildren
+        }
+        if (body?.action === 'set-package-enabled') {
+          const pkg = hubState.sources[0].packages[0]
+          pkg.enabled = body.enabled
+          pkg.scope = body.enabled ? 'global' : 'disabled'
+        }
+        if (body?.action === 'resolve-skill-conflict') {
+          bots[0].skills = bots[0].skills.filter(s => s.slug !== body.skillSlug)
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(hubState) }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
+    },
+    botsCall: async body => { botRequests.push(body); return { bots } },
+    botsQuery: async () => ({ categories: [], skills: [] }),
+    publishBots() {},
+    refreshBots: async () => {},
+    useBots: () => ({ data: { bots, agents: [{ backend_key: 'antigravity', profile_id: 'p_agy', type: 'antigravity' }, { backend_key: 'claude', profile_id: 'p_claude', type: 'claude' }, { backend_key: 'codex', profile_id: 'p_codex', type: 'codex' }] }, error: '' }),
+    useProjectHosts: () => ({ data: { hosts: [{ id: 'local', name: '此计算机' }] }, loaded: true }),
+    directory: () => ({
+      subscribe: () => () => {},
+      getSnapshot: () => ({ data: { profiles: [{ id: 'p_agy', name: 'Antigravity', type: 'antigravity' }, { id: 'p_claude', name: 'Claude Code', type: 'claude' }, { id: 'p_codex', name: 'Codex', type: 'codex' }] } }),
+      load: async () => {},
+    }),
+    openHubPage: target => openedHubTargets.push(target),
+    openSettings: () => {},
+    Button: 'Button', Modal: 'Modal', Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar',
+    IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
+    IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
+    IconCloseOutlineRegular: 'IconClose', IconRefreshOutlineRegular: 'IconRefresh', IconPluginPinwheelOutlineRegular: 'IconPlug',
+    IconClockOutlineRegular: 'IconClock', IconGlobeOutlineRegular: 'IconGlobe', IconGaugeOutlineRegular: 'IconGauge',
+    IconSkillOutlineRegular: 'IconSkill',
+    sidebarIconSize: 18,
+  }
+  vm.runInNewContext([
+    integrationHubSrc,
+    capabilityHubSrc,
+    hostSettingsSrc.slice(hostSettingsSrc.indexOf('  function IntegrationSettingsBody('), hostSettingsSrc.indexOf('  function MemoryApprovalRow(')),
+    'Object.assign(globalThis, { publishHubData, normalizePluginScope, computeCapabilityConflicts, sourceMcpProfilesForScope, buildHubCapabilities, writePackageScope, KodeHubPage, HubSummaryCard, IntegrationSettingsBody, SourcePreview, rememberedScopeBots })',
+  ].join('\n'), scope)
+
+  scope.publishHubData('local', structuredClone(hubState))
+
+  // 1. MCP trimming: palm-device-plugin is only assigned to violet (antigravity) + fern (claude) -> codex excluded!
+  const trimmedMcp = scope.sourceMcpProfilesForScope(
+    hubState.sources[0],
+    hubState.sources[0].packages[0],
+    hubState,
+    [{ id: 'p_agy', name: 'Antigravity', type: 'antigravity' }, { id: 'p_claude', name: 'Claude Code', type: 'claude' }, { id: 'p_codex', name: 'Codex', type: 'codex' }],
+    bots,
+    [{ backend_key: 'antigravity', profile_id: 'p_agy', type: 'antigravity' }, { backend_key: 'claude', profile_id: 'p_claude', type: 'claude' }, { backend_key: 'codex', profile_id: 'p_codex', type: 'codex' }],
+  )
+  assert.deepEqual(trimmedMcp.map(row => row.profile.id), ['p_agy', 'p_claude'], 'MCP checks trim to authorized partner CLIs only')
+  assert.deepEqual(trimmedMcp[0].matchedBots.map(b => b.id), ['violet'])
+
+  // 2. Render KodeHubPage: verify isolation strip, 3 tabs, inheritToChildren default OFF, conflict banner
+  const renderPage = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }))
+  let tree = renderPage()
+  const pageText = textOf(tree)
+  assert.match(pageText, /普通工作区只加载全局能力，不加载伙伴专属插件/)
+  assert.match(pageText, /已安装与分配/)
+  assert.match(pageText, /SkillHub 市场/)
+  assert.match(pageText, /插件来源/)
+  assert.match(pageText, /同名技能冲突/)
+
+  // Verify inheritToChildren switch defaults to false (aria-checked=false) and toggles to true
+  const inheritSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /子会话与定时 Watch 继承/.test(n.props['aria-label'] || ''))[0]
+  assert.ok(inheritSwitch, 'inheritToChildren 36x20 role=switch exists')
+  assert.equal(inheritSwitch.props['aria-checked'], false, 'inheritToChildren defaults to false')
+  await inheritSwitch.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).action, 'set-package-scope')
+  assert.equal(hubRequests.at(-1).inheritToChildren, true)
+  assert.equal(hubRequests.at(-1).includeNonBot, false)
+
+  // 3. Switch bots -> global -> bots restores remembered botIds ['violet', 'fern']
+  tree = renderPage()
+  const globalRadio = findAll(tree, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '全局')[0]
+  await globalRadio.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).scope, 'global')
+
+  tree = renderPage()
+  const botsRadio = findAll(tree, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  await botsRadio.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).scope, 'bots')
+  assert.deepEqual(Array.from(hubRequests.at(-1).botIds), ['violet', 'fern'], 'switching back to bots restores remembered botIds')
+
+  // 4. Zero-bot inline confirm: remove fern (now only violet remains), then click violet -> inline confirm!
+  tree = renderPage()
+  const fernPill = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-bot-scope-pill' && textOf(n).includes('菲伦'))[0]
+  await fernPill.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.deepEqual(Array.from(hubRequests.at(-1).botIds), ['violet'])
+
+  tree = renderPage()
+  const reqCountBeforeLast = hubRequests.length
+  const violetPill = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-bot-scope-pill' && textOf(n).includes('薇尔莉特'))[0]
+  await violetPill.props.onClick()
+  assert.equal(hubRequests.length, reqCountBeforeLast, 'clicking last partner does NOT silently disable')
+  tree = renderPage()
+  assert.match(textOf(tree), /取消最后一个伙伴后将停用/)
+  const confirmDisableBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '确认停用')[0]
+  assert.ok(confirmDisableBtn)
+  await confirmDisableBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).scope, 'disabled')
+  assert.deepEqual(Array.from(hubRequests.at(-1).botIds), [])
+
+  // Active partner session reload notice appears and triggers sync_main with reload_process: true
+  tree = renderPage()
+  const reloadBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '重载会话进程')[0]
+  assert.ok(reloadBtn, 'active partner session change renders 重载会话进程 button')
+  await reloadBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(botRequests.at(-1).action, 'sync_main')
+  assert.equal(botRequests.at(-1).id, 'violet')
+  assert.equal(botRequests.at(-1).reload_process, true)
+
+  // 5. Conflict resolution calls resolve-skill-conflict
+  // Re-enable for violet so conflict banner renders
+  hubState.sources[0].packages[0].scope = 'bots'
+  hubState.sources[0].packages[0].botIds = ['violet']
+  scope.publishHubData('local', structuredClone(hubState))
+  tree = renderPage()
+  const cleanBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '清理重复副本')[0]
+  assert.ok(cleanBtn)
+  await cleanBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).action, 'resolve-skill-conflict')
+  assert.equal(hubRequests.at(-1).botId, 'violet')
+  assert.equal(hubRequests.at(-1).skillSlug, 'testx-api')
+
+  // 6. Legacy backend downgrade (capabilities.botScopedPlugins = false)
+  hubState.capabilities.botScopedPlugins = false
+  scope.publishHubData('local', structuredClone(hubState))
+  tree = renderPage()
+  assert.match(textOf(tree), /尚未启用分伙伴插件作用域/)
+  const disabledBotsRadio = findAll(tree, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  assert.equal(disabledBotsRadio.props.disabled, true, 'legacy backend disables 仅指定伙伴 radio')
+
+  // 7. HubSummaryCard opens Hub page
+  const summaryTree = expand(h(scope.HubSummaryCard, { host: 'local', hosts: [{ id: 'local', name: '此计算机' }], slots: {} }), 'summary')
+  const openHubBtn = findAll(summaryTree, n => n.type === 'Button' && textOf(n).includes('打开插件与技能中心'))[0]
+  assert.ok(openHubBtn)
+  openHubBtn.props.onClick()
+  assert.deepEqual({ ...openedHubTargets.at(-1) }, { tab: 'installed', host: 'local' })
+})

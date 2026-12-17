@@ -1,13 +1,51 @@
 use super::{bots, session_visibility, Hub};
+use crate::scan_cache::ScanCache;
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, OnceLock, Weak},
+    time::Duration,
+};
 
-pub(super) struct Routing {
+#[derive(Default)]
+pub(super) struct Directory {
     roster: bots::Roster,
-    agents: Value,
+    store: Weak<super::Store>,
+    agents: OnceLock<Value>,
     parents: HashMap<String, String>,
-    sessions: HashMap<String, Value>,
-    scopes: HashMap<String, Option<String>>,
+    sessions: HashMap<String, Arc<Value>>,
+    worktrees: Vec<(String, String)>,
+}
+
+type Scopes = HashMap<String, Option<String>>;
+type Revision = (u64, u64, [u64; 6]);
+
+#[derive(Default)]
+pub(super) struct Routing {
+    directory: Arc<Directory>,
+    root: PathBuf,
+    projects: parking_lot::Mutex<HashMap<String, Option<String>>>,
+    scopes: OnceLock<Scopes>,
+    migration: OnceLock<u64>,
+}
+
+impl std::ops::Deref for Routing {
+    type Target = Directory;
+    fn deref(&self) -> &Directory {
+        &self.directory
+    }
+}
+
+fn revision(hub: &Hub) -> Option<Revision> {
+    let ctx = hub.ctx.upgrade()?;
+    let mut revisions = [0; 6];
+    for (slot, key) in revisions.iter_mut().zip([
+        "bots", "agents", "session-index", "workspaces", super::session_tree::DOCUMENT, "worktree-ledger",
+    ]) {
+        *slot = hub.store.document_revision(key).ok()?;
+    }
+    Some((ctx.runtimes.identity_key(), ctx.runtimes.generation(), revisions))
 }
 
 fn slug(path: &str) -> Option<&str> {
@@ -25,41 +63,43 @@ fn project(root: &Path, path: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-impl Routing {
-    pub fn new(hub: &Hub, root: &Path) -> Self {
-        let roster = bots::roster(hub)
-            .map(|(_, roster)| roster)
-            .unwrap_or_default();
+impl Directory {
+    fn agent_catalog(&self) -> &Value {
+        self.agents.get_or_init(|| {
+            let Some(store) = self.store.upgrade() else { return Value::Null };
+            let mut document = store.document("agents").unwrap_or_default();
+            let Some(fields) = document["value"].as_object_mut() else { return Value::Null };
+            fields.retain(|key, _| matches!(key.as_str(), "profiles" | "desktop_ids"));
+            document["value"].take()
+        })
+    }
+
+    fn build(hub: &Hub) -> Self {
+        let bots = hub.store.document("bots").unwrap_or_default();
+        let roster = serde_json::from_value(bots["value"].clone()).unwrap_or_default();
         let tree = hub
             .store
             .document(super::session_tree::DOCUMENT)
             .unwrap_or_default();
         let mut routing = Self {
             roster,
-            agents: hub.store.document("agents").unwrap_or_default()["value"].clone(),
+            store: Arc::downgrade(&hub.store),
+            agents: OnceLock::new(),
             parents: HashMap::new(),
             sessions: HashMap::new(),
-            scopes: HashMap::new(),
+            worktrees: super::worktrees::memory_worktree_paths(hub),
         };
         if let Some(ctx) = hub.ctx.upgrade() {
-            let mut snapshots = ctx.runtimes.snapshots();
-            let mut projects = HashMap::new();
+            let mut snapshots = ctx.runtimes.identity_snapshots();
             let index = hub.store.document("session-index").unwrap_or_default();
-            let bots = hub.store.document("bots").unwrap_or_default();
             let workspaces = hub.store.document("workspaces").unwrap_or_default();
             session_visibility::project_mobile_workspaces(&mut snapshots, &workspaces, &index);
             let main_aliases = session_visibility::main_aliases_for(&ctx, &bots, &index);
-            session_visibility::project_session_identity(
-                &mut snapshots,
-                &bots,
-                &index,
-                &routing.agents["desktop_ids"],
-                None,
-                &main_aliases,
+            let keys = session_visibility::project_routing_owners(
+                &mut snapshots, &routing.roster, &index, &main_aliases,
             );
-            let keys = session_visibility::snapshot_session_keys(&snapshots, &index);
-            for (snapshot, mut aliases) in snapshots.into_iter().zip(keys) {
-                let mut dto = snapshot["dto"].clone();
+            for (mut snapshot, mut aliases) in snapshots.into_iter().zip(keys) {
+                let mut dto = snapshot["dto"].take();
                 let canonical = dto["runtime_session_id"]
                     .as_str()
                     .or_else(|| aliases.first().map(String::as_str))
@@ -69,12 +109,11 @@ impl Routing {
                     aliases.push(id.to_string());
                     aliases.push(format!("kode:runtime:gui:{id}"));
                 }
-                if let Some(path) = dto["cwd"].as_str() {
-                    let name = projects
-                        .entry(path.to_owned())
-                        .or_insert_with(|| project(root, path));
-                    dto["memory_project"] = json!(&*name);
+                if let Some(fields) = dto.as_object_mut() {
+                    fields.retain(|key, _| matches!(key.as_str(),
+                        "id" | "runtime_session_id" | "bot_id" | "cwd" | "execution_cwd"));
                 }
+                let dto = Arc::new(dto);
                 for alias in aliases {
                     routing.sessions.insert(alias, dto.clone());
                 }
@@ -116,7 +155,44 @@ impl Routing {
         for (canonical, parent) in aliases {
             routing.parents.entry(canonical).or_insert(parent);
         }
-        for dto in routing.sessions.values() {
+        routing
+    }
+}
+
+impl Routing {
+    pub fn new(hub: &Hub, root: &Path) -> Self {
+        static CACHE: LazyLock<ScanCache<Revision, Directory>> =
+            LazyLock::new(|| ScanCache::new(Duration::from_secs(30), 4));
+        let directory = match revision(hub) {
+            Some(key) => CACHE.get_or_init(key, || Directory::build(hub)),
+            None => Arc::new(Directory::build(hub)),
+        };
+        // Agent requests must see new .kode-memory-scope and git boundaries
+        // immediately, even without a publication. Cache only within a request.
+        Self { directory, root: root.to_owned(), ..Default::default() }
+    }
+
+    pub fn for_owner(hub: &Hub, root: &Path) -> Arc<Self> {
+        static CACHE: LazyLock<ScanCache<(Revision, PathBuf), Routing>> =
+            LazyLock::new(|| ScanCache::new(Duration::from_secs(5), 2));
+        match revision(hub) {
+            Some(key) => CACHE.get_or_init((key, root.to_owned()), || Self::new(hub, root)),
+            None => Arc::new(Self::new(hub, root)),
+        }
+    }
+
+    fn project(&self, path: &str) -> Option<String> {
+        self.projects.lock().entry(path.to_owned())
+            .or_insert_with(|| project(&self.root, path)).clone()
+    }
+
+    fn aliases(&self) -> &Scopes {
+        self.scopes.get_or_init(|| self.build_aliases())
+    }
+
+    fn build_aliases(&self) -> Scopes {
+        let mut scopes = Scopes::new();
+        for dto in self.sessions.values() {
             let Some(old) = dto["execution_cwd"]
                 .as_str()
                 .or_else(|| dto["cwd"].as_str())
@@ -129,56 +205,53 @@ impl Routing {
             if dto["cwd"].as_str().and_then(slug) == Some(old) {
                 continue;
             }
-            let scope = dto["memory_project"]
-                .as_str()
-                .filter(|name| *name != old)
+            let scope = dto["cwd"].as_str().and_then(|path| self.project(path))
+                .filter(|name| name != old)
                 .map(|name| format!("project:{name}"));
             let Some(scope) = scope else { continue };
-            routing
-                .scopes
-                .entry(format!("project:{old}"))
-                .and_modify(|value| {
-                    if value.as_ref() != Some(&scope) {
-                        *value = None;
-                    }
-                })
-                .or_insert(Some(scope));
+            Self::add_scope_alias(&mut scopes, old, scope);
         }
-        for (checkout, primary) in super::worktrees::memory_worktree_paths(hub) {
-            if let (Some(old), Some(new)) = (slug(&checkout), project(root, &primary)) {
-                routing.add_scope_alias(old, format!("project:{new}"));
+        for (checkout, primary) in &self.worktrees {
+            if let (Some(old), Some(new)) = (slug(checkout), self.project(primary)) {
+                Self::add_scope_alias(&mut scopes, old, format!("project:{new}"));
             }
         }
-        routing.verify_aliases(root);
-        routing
-    }
-
-    fn verify_aliases(&mut self, root: &Path) {
-        if self.scopes.is_empty() {
-            return;
+        if scopes.is_empty() {
+            return scopes;
         }
         // An execution directory name can also be another project's slug.
         // Never move that project's facts merely because a session used it.
-        let verified = kode_memory::runtime_context::project_identity::verified_project_aliases(root)
+        let verified = kode_memory::runtime_context::project_identity::verified_project_aliases(&self.root)
             .unwrap_or_default();
-        self.scopes.retain(|from, to| {
+        scopes.retain(|from, to| {
             verified.iter().any(|(alias, target)| alias == from && to.as_ref() == Some(target))
         });
+        scopes
     }
 
     /// Only owner-side reconciliation needs to move historical records. A
     /// repeated refresh with the same session lineage must not scan the vault.
     pub fn migration_key(&self) -> u64 {
+        *self.migration.get_or_init(|| self.compute_migration_key())
+    }
+
+    fn compute_migration_key(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
+        // Register all project anchors before validating legacy aliases.
+        for dto in self.sessions.values() {
+            if let Some(path) = dto["cwd"].as_str() {
+                self.project(path);
+            }
+        }
         let mut keys = self.sessions.keys().chain(self.parents.keys())
-            .chain(self.roster.adopted.keys()).chain(self.scopes.keys()).collect::<Vec<_>>();
+            .chain(self.roster.adopted.keys()).chain(self.aliases().keys()).collect::<Vec<_>>();
         keys.sort_unstable();
         keys.dedup();
         let mut hash = DefaultHasher::new();
         for key in keys {
             key.hash(&mut hash);
             self.resolve(key).hash(&mut hash);
-            self.scopes.get(key).hash(&mut hash);
+            self.aliases().get(key).hash(&mut hash);
         }
         hash.finish()
     }
@@ -220,9 +293,9 @@ impl Routing {
         self.scope(scope)
     }
 
-    fn add_scope_alias(&mut self, old: &str, scope: String) {
+    fn add_scope_alias(scopes: &mut Scopes, old: &str, scope: String) {
         let key = format!("project:{old}");
-        self.scopes
+        scopes
             .entry(key)
             .and_modify(|value| {
                 if value.as_ref() != Some(&scope) {
@@ -281,11 +354,11 @@ impl Routing {
         let fallback_project = lineage
             .iter()
             .rev()
-            .find_map(|key| self.sessions.get(*key)?.get("memory_project")?.as_str());
-        let scope = fallback_project.map(|name| format!("project:{name}"));
+            .find_map(|key| self.project(self.sessions.get(*key)?.get("cwd")?.as_str()?));
+        let scope = fallback_project.as_ref().map(|name| format!("project:{name}"));
         if let Some(bot) = fallback_bot {
             let author = format!("bot:{}", bot.id);
-            let home_project = fallback_project == Some(bot.id.as_str());
+            let home_project = fallback_project.as_deref() == Some(bot.id.as_str());
             return (
                 author.clone(),
                 if home_project {
@@ -314,7 +387,10 @@ impl Routing {
         if let Some(id) = scope.strip_prefix("project:bot_") {
             return format!("bot:bot_{id}");
         }
-        self.scopes
+        if !scope.starts_with("project:") {
+            return scope.to_owned();
+        }
+        self.aliases()
             .get(scope)
             .and_then(Clone::clone)
             .unwrap_or_else(|| scope.to_owned())
@@ -346,7 +422,7 @@ impl Routing {
             return json!({"type":"bot", "bot_id": id,
                 "bot_name": bot.map(|b| b.name.as_str()).unwrap_or(id),
                 "bot_avatar": bot.and_then(|b| b.avatar.as_deref()),
-                "bot_agent_type": bot.and_then(|b| bots::agent_type(&self.agents, &b.backend_key))});
+                "bot_agent_type": bot.and_then(|b| bots::agent_type(self.agent_catalog(), &b.backend_key))});
         }
         json!({"type":"project", "project_name": key.strip_prefix("project:")})
     }
@@ -364,9 +440,7 @@ mod tests {
 
     #[test]
     fn resolves_nested_children_and_normalizes_legacy_scopes() {
-        let mut routing = Routing {
-            roster: bots::Roster::default(),
-            agents: Value::Null,
+        let directory = Directory {
             parents: HashMap::from([
                 ("leaf".into(), "child".into()),
                 ("child".into(), "root".into()),
@@ -374,16 +448,21 @@ mod tests {
             sessions: HashMap::from([
                 (
                     "leaf".into(),
-                    json!({"cwd":"/repos/worktree", "memory_project":"child-project"}),
+                    Arc::new(json!({"cwd":"/repos/worktree"})),
                 ),
                 (
                     "root".into(),
-                    json!({"cwd":"/repos/Project", "memory_project":"Project"}),
+                    Arc::new(json!({"cwd":"/repos/Project"})),
                 ),
             ]),
-            scopes: HashMap::new(),
+            ..Default::default()
         };
-        routing.add_scope_alias("worktree", "project:Project".into());
+        let mut routing = Routing { directory: Arc::new(directory), ..Default::default() };
+        routing.projects.lock().extend([
+            ("/repos/worktree".into(), Some("child-project".into())),
+            ("/repos/Project".into(), Some("Project".into())),
+        ]);
+        routing.scopes.set(HashMap::from([("project:worktree".into(), Some("project:Project".into()))])).unwrap();
         assert_eq!(
             routing.resolve("leaf"),
             ("project:Project".into(), Some("project:Project".into()))
@@ -393,7 +472,7 @@ mod tests {
             ("project:Project".into(), "project:Project".into())
         );
         assert_eq!(routing.scope("project:bot_example"), "bot:bot_example");
-        routing.parents.insert("root".into(), "leaf".into());
+        Arc::get_mut(&mut routing.directory).unwrap().parents.insert("root".into(), "leaf".into());
         assert_eq!(routing.resolve("leaf"), routing.resolve("child"));
     }
 
@@ -409,22 +488,57 @@ mod tests {
         let first_scope = project(root, first.to_str().unwrap()).unwrap();
         let second_scope = project(root, other.to_str().unwrap()).unwrap();
         assert_ne!(first_scope, second_scope);
-        let mut routing = Routing {
-            roster: bots::Roster::default(),
-            agents: Value::Null,
-            parents: HashMap::new(),
-            sessions: HashMap::from([(
-                "slot".into(), json!({"execution_cwd":other, "memory_project":second_scope}),
-            )]),
-            scopes: HashMap::new(),
+        let routing = Routing {
+            root: root.to_owned(),
+            directory: Arc::new(Directory {
+                sessions: HashMap::from([(
+                    "slot".into(), Arc::new(json!({"execution_cwd":other,"cwd":other})),
+                )]),
+                worktrees: vec![("demo".into(), other.to_string_lossy().into_owned())],
+                ..Default::default()
+            }),
+            ..Default::default()
         };
-        routing.add_scope_alias("demo", format!("project:{second_scope}"));
-        routing.verify_aliases(root);
         assert_eq!(routing.scope("project:demo"), "project:demo");
         assert_eq!(
             routing.rewrite("original", Some("slot"), "project:demo"),
             ("original".into(), "project:demo".into())
         );
+    }
+
+    #[tokio::test]
+    async fn directory_is_revision_scoped_and_project_resolution_is_lazy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&root.join("runtime.sqlite")).unwrap();
+        let hub = Hub::open(super::super::Config {
+            node_id: "memory-test".into(), database: root.join("hub.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        for name in ["one", "two"] {
+            std::fs::create_dir_all(root.join(name).join(".git")).unwrap();
+        }
+        let input = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"boot-1","sessions":[
+                {"session_id":"a","dto":{"runtime_session_id":"a","cwd":root.join("one"),"model":"gpt-6"},"events":[]},
+                {"session_id":"b","dto":{"runtime_session_id":"b","cwd":root.join("two")},"events":[]}
+            ]
+        })).unwrap();
+        ctx.runtimes.publish(&ctx, input).unwrap();
+        let first = Routing::new(&hub, root);
+        let second = Routing::new(&hub, root);
+        assert!(Arc::ptr_eq(&first.directory, &second.directory));
+        assert!(first.projects.lock().is_empty());
+        assert!(first.agents.get().is_none());
+        assert!(first.sessions["a"].get("avatar_image").is_none());
+        assert_eq!(first.resolve("a").1.as_deref(), Some("project:one"));
+        assert_eq!(first.projects.lock().len(), 1);
+        assert!(second.projects.lock().is_empty());
+        let owner = Routing::for_owner(&hub, root);
+        assert!(Arc::ptr_eq(&owner, &Routing::for_owner(&hub, root)));
+        hub.store.save_document("bots", 0, json!({"bots":[]})).unwrap();
+        assert!(!Arc::ptr_eq(&first.directory, &Routing::new(&hub, root).directory));
+        assert!(!Arc::ptr_eq(&owner, &Routing::for_owner(&hub, root)));
     }
 
     #[test]

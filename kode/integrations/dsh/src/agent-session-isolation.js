@@ -268,6 +268,9 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
   const generated = { ...previous }
   for (const entry of filteredEntries) delete generated[entry]
   for (const entry of spec.sharedEntries) {
+    // Overlay mounts are real directories (or a private config copy). Never
+    // create a symlink to a global directory and then write through it.
+    if (options.privateEntries?.includes(entry)) continue
     const external = { '.claude.json': join(homedir(), entry), '.codebuddy.json': join(homedir(), entry),
       'mcp_config.json': join(homedir(), '.gemini', 'config', entry) }[entry]
     const sourcePath = !options.sourceHome && external && !safeLstat(join(sourceHome, entry))
@@ -300,7 +303,7 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
       const filtered = stripManagedMemoryServer(source, entry)
       if (filtered === source) {
         if (targetStat?.isFile()) unlinkSync(targetPath)
-        restoreSymlink(sourcePath, targetPath, null, sourceStat)
+        restoreSymlink(sourcePath, targetPath, targetStat?.isSymbolicLink() ? targetStat : null, sourceStat)
         continue
       }
       if (targetStat?.isSymbolicLink()) unlinkSync(targetPath)

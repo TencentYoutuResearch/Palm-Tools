@@ -21,6 +21,7 @@ import { extensionProgress, extensions, refreshExtensions, sessionViews, viewFor
 import {
   batchCurrentStep,
   createLimiter,
+  createRuntimeProbe,
   isProtectedBotMain,
   isSharedCleanupCandidate,
   openIdentityKeys,
@@ -47,6 +48,7 @@ type RuntimeRow = {
   status: string
 }
 type RuntimeSnapshot = { sessions: RuntimeRow[]; runtimes: Record<string, boolean> }
+type RuntimeProbeSnapshot = { runtimes?: Record<string, boolean>; sessions?: RuntimeRow[] }
 
 /** Where builds before state.json kept the mode; read once to carry it over. */
 const LEGACY_MODE_KEY = 'kode.sessionView'
@@ -128,6 +130,10 @@ export const migrationFailures = writable<Record<string, string>>({})
 export const nativeKey = (tab: TabInfo) => `${tab.backendKey}:${tab.sessionId}`
 
 const runtimeSnapshot = () => invoke<RuntimeSnapshot>('shared_runtime_sessions')
+const runtimeProbe = createRuntimeProbe<RuntimeProbeSnapshot>(
+  () => invoke<RuntimeProbeSnapshot>('shared_runtime_runtimes'),
+  runtimeSnapshot,
+)
 const dshTarget = () => viewForRuntime(get(sessionViews), 'dsh')
 
 const SNAPSHOT_POLL_MS = 150
@@ -254,7 +260,7 @@ async function startHost(target: SessionViewTarget, report = false) {
     // workbench snapshot alone does not guarantee the webview is available.
     await extensionIpc.start(target.extension, effectiveLocale())
     if (report) viewStartup.set(viewProgress('connect', target))
-    await waitFor(t('extensions.switch.offline'), 60_000, async () => (await runtimeSnapshot()).runtimes[runtime])
+    await waitFor(t('extensions.switch.offline'), 60_000, async () => Boolean((await runtimeProbe()).runtimes?.[runtime]))
   } catch (error) {
     diagError('dsh', 'starting the view runtime failed', error, { extension: target.extension, runtime, elapsedMs: Date.now() - started })
     throw error
@@ -334,6 +340,17 @@ export async function alignSharedTabs(expected: OpenIdentity[], candidates?: Rea
   await Promise.all(extra.map((tab) => closeTab(tab.id).catch((error) => console.warn('closing a session the open list no longer has failed:', error))))
 }
 
+/** Align once the view's runtime comes online, for a start in the terminal
+ *  mode that still brought it up (it hosts conversations of its own). */
+export function alignWhenOnline(expected: OpenIdentity[], onSettled?: () => void) {
+  const runtime = dshTarget()?.view.runtime
+  if (!runtime) { onSettled?.(); return }
+  void waitFor('view runtime offline', 120_000, async () => Boolean((await runtimeProbe()).runtimes?.[runtime]))
+    .then(() => syncSharedSessions())
+    .then(() => alignSharedTabs(expected))
+    .catch((error) => diagError('switch', 'aligning conversations once the view runtime came online failed', error))
+    .finally(() => onSettled?.())
+}
 /**
  * Batch PTY → extension runtime.
  * Stops all eligible terminals concurrently so the GUI bridge coalesces their

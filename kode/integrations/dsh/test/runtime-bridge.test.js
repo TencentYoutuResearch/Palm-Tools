@@ -844,6 +844,77 @@ test('startup publishes usable metadata and claims commands before bounded cold 
 
 const historyStamp = (row, version = 4) => createHash('sha256').update(JSON.stringify([version, JSON.stringify([row, null, null])])).digest('hex').slice(0, 16)
 
+test('a large directory yields to heartbeat and a delayed heartbeat warns without overlapping requests', async () => {
+  const items = Array.from({ length: 160 }, (_, i) => ({ sessionId: String(i), title: `row ${i}`, blank: false }))
+  const warnings = [], sent = []
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const bridge = new RuntimeBridge({
+    logger: { warn: (...args) => warnings.push(args) },
+    sessionController: { list: async () => ({ items }) },
+    kodeAgents: { profiles: { binding() {} } },
+  }, { async call(path, body) {
+    if (path.endsWith('/publish')) {
+      sent.push(body.sessions.length)
+      if (!body.sessions.length) await gate
+    }
+    return { sessions: [] }
+  } })
+  bridge.heartbeatTick(0)
+  assert.deepEqual(sent, [])
+  await bridge.ensureInitialPublish()
+  bridge.lastHeartbeatAt = 0
+  let ran = false
+  setImmediate(() => { ran = true; bridge.heartbeatTick(6500); bridge.heartbeatTick(8000) })
+  await bridge.publish({ coldLimit: 0 })
+  assert.equal(ran, true, 'the scheduled callback runs before the scan completes')
+  assert.deepEqual(sent, [160, 0])
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0][0], /heartbeat gap_ms/)
+  assert.equal(warnings[0][1], 6500)
+  release()
+  await bridge.close()
+})
+
+test('empty backfill doubles to 15s, identical rescans preserve the deadline and actual work resets it', () => {
+  const bridge = new RuntimeBridge({}, {})
+  const now = Date.now()
+  const item = { row: { sessionId: 'one', updatedAt: now }, stampHash: 'a' }
+  bridge.syncColdQueueEntry(item, now, 'startup')
+  assert.equal(bridge.coldQueue.get('one').reason, 'startup')
+  for (const delay of [500, 1000, 2000, 4000, 8000, 15000, 15000]) {
+    bridge.noteColdBatch(0, now)
+    bridge.syncColdQueueEntry(item, now)
+    assert.equal(bridge.nextColdDueAt(now), now + delay)
+  }
+  bridge.syncColdQueueEntry({ ...item, stampHash: 'b' }, now)
+  assert.equal(bridge.coldQueue.get('one').reason, 'changed')
+  assert.ok(bridge.nextColdDueAt(now) <= now)
+  bridge.noteColdBatch(0, now)
+  bridge.syncColdQueueEntry({ ...item, row: { sessionId: 'two' } }, now)
+  assert.equal(bridge.coldIdleUntil, 0)
+  bridge.noteColdBatch(0, now)
+  bridge.noteColdBatch(1, now)
+  assert.equal(bridge.coldIdleMs, 0)
+})
+
+test('a cold row adopted by a live agent cannot monopolize the replay queue', async () => {
+  const agents = new Map()
+  const items = ['one', 'two'].map(sessionId => ({ sessionId, title: sessionId, blank: false }))
+  const bridge = new RuntimeBridge({
+    agents, sessionController: { list: async () => ({ items }) },
+    kodeAgents: { profiles: { binding() {} } },
+  }, { call: async () => ({ sessions: [] }) })
+  await bridge.ensureInitialPublish()
+  agents.set('one', { status: 'idle', session: { header: {}, snapshotEvents: () => [] } })
+  await bridge.publish({ coldOnly: true, coldLimit: 1 })
+  assert.deepEqual([...bridge.coldQueue.keys()], ['two'])
+  assert.equal(bridge.coldIdleMs, 500)
+  assert.equal(bridge.hasDueColdBackfill(), false)
+  bridge.markDirty('one')
+  assert.equal(bridge.needsIncrementalPublish(), true)
+})
+
 test('runtime replay shares the title with the sidebar before a missing checkpoint becomes visible', async () => {
   const { hostDirectory } = await import('../src/workspace-directory.js')
   const row = { sessionId: 'cold', blank: false, updatedAt: 1, projections: { values: { sessionListMetadata: { blank: false } } } }

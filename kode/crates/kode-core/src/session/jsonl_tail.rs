@@ -30,6 +30,8 @@ use super::codex_title;
 use crate::event::CoreEvent;
 use crate::session::SessionId;
 
+mod rollout_index;
+
 /// 哪种 jsonl 格式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -277,9 +279,31 @@ fn configured_codex_model_from_home(home: &Path, args: &[String]) -> Option<Stri
 }
 
 pub fn find_codex_session_by_id(backend: Backend, session_id: &str) -> Option<PathBuf> {
-    let home = codex_home(backend)?;
-    codex_title::thread_rollout_path(&home.join("state_5.sqlite"), session_id)
-        .or_else(|| find_codex_session_by_id_under(&home.join("sessions"), session_id))
+    codex_rollout(&codex_home(backend)?, session_id, false)
+}
+
+fn codex_rollout(home: &Path, session_id: &str, compressed: bool) -> Option<PathBuf> {
+    if let Some(recorded) = codex_title::recorded_rollout_path(&home.join("state_5.sqlite"), session_id) {
+        let zipped = recorded.extension().is_some_and(|e| e == "zst");
+        if !compressed && !zipped && recorded.is_file() {
+            return Some(recorded);
+        }
+        // Do not open every live rollout looking for an already archived thread.
+        let mut archive = recorded.into_os_string();
+        if !zipped {
+            archive.push(".zst");
+        }
+        let archive = PathBuf::from(archive);
+        if archive.is_file() {
+            return compressed.then_some(archive);
+        }
+    }
+    let root = home.join("sessions");
+    if compressed {
+        rollout_index::lookup(&root, session_id, true)
+    } else {
+        find_codex_session_by_id_under(&root, session_id)
+    }
 }
 
 /// Codex compresses older rollouts to `<rollout>.jsonl.zst` while its state db
@@ -289,36 +313,7 @@ pub fn find_compressed_codex_session(backend: Backend, session_id: &str) -> Opti
     if !backend.is_codex_family() {
         return None;
     }
-    let home = codex_home(backend)?;
-    if let Some(recorded) = codex_title::recorded_rollout_path(&home.join("state_5.sqlite"), session_id) {
-        let mut name = recorded.into_os_string();
-        name.push(".zst");
-        let compressed = PathBuf::from(name);
-        if compressed.is_file() {
-            return Some(compressed);
-        }
-    }
-    let suffix = format!("{session_id}.jsonl.zst");
-    let mut found = None;
-    collect_by_suffix(&home.join("sessions"), &suffix, &mut found);
-    found
-}
-
-fn collect_by_suffix(dir: &Path, suffix: &str, found: &mut Option<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if found.is_some() {
-            return;
-        }
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            collect_by_suffix(&path, suffix, found);
-        } else if path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(suffix)) {
-            *found = Some(path);
-        }
-    }
+    codex_rollout(&codex_home(backend)?, session_id, true)
 }
 
 /// 兼容旧 API 名(只用于 codebuddy);新代码请用 `Backend::session_path` 或 `session_path_for`。
@@ -1651,79 +1646,7 @@ pub(super) fn extract_codex_title_text(v: Option<&serde_json::Value>) -> Option<
 }
 
 fn find_codex_session_by_id_under(root: &Path, session_id: &str) -> Option<PathBuf> {
-    let mut found = None;
-    // The rollout filename (and session_meta.id) identifies the actual Codex
-    // conversation. A derived/sub-agent rollout may carry the parent's UUID in
-    // session_meta.session_id, so metadata fallback must never beat an exact
-    // filename match elsewhere in the tree.
-    collect_codex_session_by_filename(root, session_id, &mut found);
-    if found.is_some() {
-        return found;
-    }
-    collect_codex_session_by_id(root, session_id, &mut found);
-    found
-}
-
-fn collect_codex_session_by_filename(dir: &Path, session_id: &str, found: &mut Option<PathBuf>) {
-    if found.is_some() {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.is_dir() {
-            collect_codex_session_by_filename(&path, session_id, found);
-            if found.is_some() {
-                return;
-            }
-            continue;
-        }
-        if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let matches = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|stem| stem.ends_with(session_id));
-        if matches {
-            *found = Some(path);
-            return;
-        }
-    }
-}
-
-fn collect_codex_session_by_id(dir: &Path, session_id: &str, found: &mut Option<PathBuf>) {
-    if found.is_some() {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.is_dir() {
-            collect_codex_session_by_id(&path, session_id, found);
-            if found.is_some() {
-                return;
-            }
-            continue;
-        }
-        if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-            continue;
-        }
-        if codex_session_meta_id(&path).as_deref() == Some(session_id) {
-            *found = Some(path);
-            return;
-        }
-    }
+    rollout_index::lookup(root, session_id, false)
 }
 
 pub fn codex_session_meta_id(path: &Path) -> Option<String> {
@@ -3225,6 +3148,26 @@ mod tests {
         assert!(!Backend::Codex.accepts_transcript_path(codebuddy));
         assert!(Backend::Codex.accepts_transcript_path(codex));
         assert!(!Backend::Codebuddy.accepts_transcript_path(codex));
+    }
+
+    #[test]
+    fn codex_recorded_archive_beats_unrelated_metadata_and_is_never_tailed() {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let root = home.join("sessions");
+        fs::create_dir_all(&root).unwrap();
+        let archive = home.join("outside.jsonl.zst");
+        fs::write(&archive, []).unwrap();
+        fs::write(root.join("child.jsonl"), r#"{"type":"session_meta","payload":{"session_id":"parent"}}"#).unwrap();
+        let db = rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap();
+        db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT)", []).unwrap();
+        for path in [home.join("outside.jsonl"), archive.clone()] {
+            db.execute("DELETE FROM threads", []).unwrap();
+            db.execute("INSERT INTO threads VALUES ('parent', ?1)", [path.to_str().unwrap()]).unwrap();
+            assert_eq!(codex_rollout(&home, "parent", false), None);
+            assert_eq!(codex_rollout(&home, "parent", true).as_ref(), Some(&archive));
+        }
+        drop(db);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

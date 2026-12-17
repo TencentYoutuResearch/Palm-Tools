@@ -1,5 +1,7 @@
 //! Real HTTP/WS tests use isolated stores and loopback listeners, never user configuration.
 mod memory_graph;
+#[cfg(unix)]
+mod extension_scope;
 
 use super::*;
 use serde_json::{json, Value};
@@ -1536,6 +1538,19 @@ async fn extension_antigravity_real_cli_syncs_native_and_claude_packages() {
     assert!(installed()
         .iter()
         .any(|row| row["name"] == "fixture-native" && row["enabled"] == true));
+    let scope = |mode| json!({"action":"set-source-scope","id":"test-packages","mode":mode,"botIds":[]});
+    let private = success(post(scope("selected")).await.unwrap()).await;
+    assert!(!installed().iter().any(|r| r["name"] == "fixture-native" || r["name"] == "fixture-converted"));
+    assert!(!root.join("skills/test-packages--loose").is_symlink());
+    let staged = private["sources"][0]["stagedAntigravity"].as_array().unwrap();
+    assert_eq!(staged.len(), 2);
+    for pkg in staged {
+        let path = Path::new(pkg["path"].as_str().unwrap());
+        assert!(path.starts_with(s.hub.extensions.root.join("staging")));
+        assert!(path.join("plugin.json").is_file());
+    }
+    success(post(scope("all")).await.unwrap()).await;
+    assert!(root.join("skills/test-packages--loose").is_symlink());
     fs::write(
         native.join("plugin.json"),
         r#"{"name":"fixture-native","version":"1.1.0","description":"New release"}"#,

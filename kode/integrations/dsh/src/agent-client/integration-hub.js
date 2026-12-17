@@ -92,10 +92,202 @@
     })
   }
   const hubSettingsCache = new Map()
-  function HubSettings({ host, hosts = [], sessions, slots, embedded = false }) {
+  const hubStoreListeners = new Set()
+  const hubPendingReads = new Map()
+  function publishHubData(host, value) {
+    if (value) hubSettingsCache.set(host, value)
+    for (const listener of hubStoreListeners) listener()
+  }
+  function refreshHubData(host = 'local') {
+    const key = host || 'local'
+    if (hubPendingReads.has(key)) return hubPendingReads.get(key)
+    const req = hubCall(undefined, key).then(value => {
+      publishHubData(key, value)
+      return value
+    }).finally(() => { hubPendingReads.delete(key) })
+    hubPendingReads.set(key, req)
+    return req
+  }
+  function useHubData(host = 'local', { load = true, pollMs = 0 } = {}) {
+    const key = host || 'local'
+    const data = useSyncExternalStore(
+      fn => { hubStoreListeners.add(fn); return () => hubStoreListeners.delete(fn) },
+      () => hubSettingsCache.get(key) ?? null,
+    )
+    const [error, setError] = useState('')
+    useEffect(() => {
+      if (!load) return
+      let alive = true
+      const read = () => void refreshHubData(key)
+        .then(() => { if (alive) setError('') })
+        .catch(err => { if (alive) setError(err?.message ?? '无法读取插件与技能配置') })
+      read()
+      const timer = pollMs > 0 ? setInterval(() => { if (typeof document === 'undefined' || !document.hidden) read() }, pollMs) : null
+      return () => { alive = false; if (timer) clearInterval(timer) }
+    }, [key, load, pollMs])
+    return { data, error, refresh: () => refreshHubData(key) }
+  }
+  const rememberedScopeBots = new Map()
+  function rememberScopeBots(capId, botIds) {
+    if (!capId || !Array.isArray(botIds)) return
+    const clean = [...new Set(botIds.filter(id => typeof id === 'string' && id.trim()))]
+    if (clean.length) rememberedScopeBots.set(capId, clean)
+  }
+  function getRememberedScopeBots(capId, fallback = []) {
+    const saved = rememberedScopeBots.get(capId)
+    if (saved?.length) return [...saved]
+    return Array.isArray(fallback) ? [...new Set(fallback.filter(id => typeof id === 'string' && id.trim()))] : []
+  }
+  function supportsBotScopedPlugins(data) {
+    return Boolean(data?.capabilities?.botScopedPlugins)
+  }
+  function normalizePluginScope(pkg, source) {
+    const rawScope = pkg?.scope ?? source?.scope
+    const scope = rawScope === 'global' || rawScope === 'bots' || rawScope === 'disabled'
+      ? rawScope
+      : (pkg?.enabled === false ? 'disabled' : 'global')
+    const rawBots = pkg?.botIds ?? pkg?.bot_ids ?? source?.botIds ?? source?.bot_ids ?? []
+    const cleanBots = Array.isArray(rawBots) ? [...new Set(rawBots.filter(id => typeof id === 'string' && id.trim()))] : []
+    const rawLast = pkg?.lastBotIds ?? pkg?.last_bot_ids ?? source?.lastBotIds ?? source?.last_bot_ids ?? []
+    const lastBotIds = Array.isArray(rawLast) && rawLast.length
+      ? [...new Set(rawLast.filter(id => typeof id === 'string' && id.trim()))]
+      : (scope === 'bots' ? [...cleanBots] : [])
+    const inheritToChildren = (pkg?.inheritToChildren ?? pkg?.inherit_to_children ?? source?.inheritToChildren ?? source?.inherit_to_children) === true
+    const botSyncStatus = pkg?.botSyncStatus ?? pkg?.bot_sync_status ?? source?.botSyncStatus ?? {}
+    const rawConflicts = Array.isArray(pkg?.conflicts) ? pkg.conflicts : (Array.isArray(source?.conflicts) ? source.conflicts : [])
+    return {
+      scope,
+      botIds: scope === 'bots' ? cleanBots : [],
+      lastBotIds,
+      inheritToChildren,
+      includeNonBot: false,
+      botSyncStatus: botSyncStatus && typeof botSyncStatus === 'object' ? botSyncStatus : {},
+      rawConflicts,
+    }
+  }
+  function computeCapabilityConflicts(pkg, source, bots = []) {
+    const info = normalizePluginScope(pkg, source)
+    const out = []
+    const seen = new Set()
+    for (const row of info.rawConflicts) {
+      const botId = row?.botId ?? row?.bot_id
+      const skillSlug = row?.skillSlug ?? row?.skill_slug
+      if (!botId || !skillSlug) continue
+      const key = `${botId}:${skillSlug}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        id: row.id || key,
+        botId,
+        skillSlug,
+        existingSource: row.existingSource ?? row.existing_source ?? '本地技能',
+        existingPath: row.existingPath ?? row.existing_path ?? row.path ?? '',
+      })
+    }
+    if (info.scope !== 'disabled' && Array.isArray(bots) && bots.length) {
+      const skillNames = new Set((pkg?.skills ?? []).map(item => (typeof item === 'string' ? item : item?.slug ?? item?.name)).filter(Boolean))
+      if (skillNames.size) {
+        const covered = info.scope === 'global' ? bots : bots.filter(b => info.botIds.includes(b.id))
+        for (const bot of covered) {
+          for (const skill of bot.skills ?? []) {
+            if (!skill?.slug || !skillNames.has(skill.slug)) continue
+            const key = `${bot.id}:${skill.slug}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            out.push({
+              id: key,
+              botId: bot.id,
+              skillSlug: skill.slug,
+              existingSource: skill.source === 'local' ? '本地技能' : 'SkillHub',
+              existingPath: skill.path || '',
+            })
+          }
+        }
+      }
+    }
+    return out
+  }
+  function botMatchesProfile(bot, profile, agents = []) {
+    if (!bot || !profile) return false
+    const matchedAgent = Array.isArray(agents) ? agents.find(row => row.backend_key === bot.backend_key) : null
+    if (matchedAgent?.profile_id && matchedAgent.profile_id === profile.id) return true
+    if (bot.backend_key && (bot.backend_key === profile.id || bot.backend_key === `kode-agent-${profile.id}`)) return true
+    const botType = matchedAgent?.type ?? bot.agent_type
+    if (botType && profile.type && botType === profile.type) return true
+    return false
+  }
+  function sourceMcpProfilesForScope(source, pkg, data, profiles, bots = [], agents = []) {
+    const base = sourceMcpProfiles(source, data, profiles)
+    if (!Array.isArray(bots) || !bots.length) return base
+    const info = normalizePluginScope(pkg, source)
+    if (info.scope === 'disabled') return []
+    const activeBots = info.scope === 'bots' ? bots.filter(b => info.botIds.includes(b.id)) : bots
+    if (info.scope === 'bots') {
+      if (!activeBots.length) return []
+      return base.flatMap(entry => {
+        const matchedBots = activeBots.filter(bot => botMatchesProfile(bot, entry.profile, agents))
+        return matchedBots.length ? [{ ...entry, matchedBots }] : []
+      })
+    }
+    return base.map(entry => {
+      const matchedBots = activeBots.filter(bot => botMatchesProfile(bot, entry.profile, agents))
+      return matchedBots.length ? { ...entry, matchedBots } : entry
+    })
+  }
+  function botEffectivePlugins(hubData, botId) {
+    const exclusive = [], global = [], disabled = [], providedSkillSlugs = new Map()
+    const packageToggle = Boolean(hubData?.capabilities?.packageToggle)
+    for (const source of hubData?.sources ?? []) {
+      const pkgs = Array.isArray(source.packages) && source.packages.length
+        ? source.packages
+        : [{ key: source.id, path: '.', name: source.id, displayName: source.id, skills: (source.skills ?? []).map(name => ({ name })), agents: [], commands: [], hooks: [], rules: [], mcp: [] }]
+      for (const pkg of pkgs) {
+        const pkgKey = sourcePackageKey(pkg, packageToggle) ?? pkg.path ?? pkg.name ?? source.id
+        const info = normalizePluginScope(pkg, source)
+        const name = pkg.displayName || pkg.name || pkg.path || pkg.key || source.id
+        const entry = {
+          capId: `${source.id}:${pkgKey}`,
+          packageKey: pkgKey,
+          source,
+          pkg,
+          name,
+          version: pkg.version || '',
+          description: pkg.description || pkg.longDescription || '',
+          scope: info.scope,
+          botIds: info.botIds,
+          lastBotIds: info.lastBotIds,
+          inheritToChildren: info.inheritToChildren,
+          botSyncStatus: info.botSyncStatus,
+          skills: pkg.skills ?? [],
+          agents: pkg.agents ?? [],
+          hooks: pkg.hooks ?? [],
+          commands: pkg.commands ?? [],
+          rules: pkg.rules ?? [],
+          mcp: pkg.mcp ?? [],
+        }
+        if (info.scope === 'bots' && info.botIds.includes(botId)) {
+          exclusive.push(entry)
+          for (const s of entry.skills) {
+            const slug = typeof s === 'string' ? s : (s?.slug ?? s?.name)
+            if (slug && !providedSkillSlugs.has(slug)) providedSkillSlugs.set(slug, name)
+          }
+        } else if (info.scope === 'global') {
+          global.push(entry)
+          for (const s of entry.skills) {
+            const slug = typeof s === 'string' ? s : (s?.slug ?? s?.name)
+            if (slug && !providedSkillSlugs.has(slug)) providedSkillSlugs.set(slug, name)
+          }
+        } else {
+          disabled.push(entry)
+        }
+      }
+    }
+    return { exclusive, global, disabled, all: [...exclusive, ...global], providedSkillSlugs }
+  }
+  function HubSettings({ host, hosts = [], sessions, slots, embedded = false, bots = null }) {
     // Mounted per host (keyed by the caller); re-entering the same host starts from its last read.
     const [data, setHubData] = useState(() => hubSettingsCache.get(host) ?? null)
-    const setData = next => setHubData(prior => { const value = typeof next === 'function' ? next(prior) : next; if (value) hubSettingsCache.set(host, value); return value })
+    const setData = next => setHubData(prior => { const value = typeof next === 'function' ? next(prior) : next; if (value) publishHubData(host, value); return value })
     const [error, setError] = useState(''), [busy, setBusy] = useState(false)
     const [mcpStatuses, setMcpStatuses] = useState({}), [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({}), [mcpBulk, setMcpBulk] = useState({})
     const [draft, setDraft] = useState(null)
@@ -103,6 +295,7 @@
     const hubAlive = useRef(true)
     useEffect(() => { hubAlive.current = true; return () => { hubAlive.current = false } }, [])
     const [previewId, setPreviewId] = useState(null), [previewPackagePath, setPreviewPackagePath] = useState(null)
+    const [confirmRemoveId, setConfirmRemoveId] = useState(null)
     const store = directory(undefined, host, true)
     const { data: agents, error: agentError } = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
@@ -313,6 +506,15 @@
             source.updatedAt || packages.length ? `${packages.length} 个插件` : null,
             needsSync ? '待同步' : failed ? '原生插件同步失败' : mcpFailed ? 'MCP 登录失败' : null,
           ].filter(Boolean)
+          const impactedBotNames = Array.isArray(bots) && bots.length
+            ? [...new Set(packages.flatMap(pkg => {
+                const info = normalizePluginScope(pkg, source)
+                if (info.scope === 'global') return bots.map(b => b.name)
+                if (info.scope === 'bots') return info.botIds.map(id => bots.find(b => b.id === id)?.name).filter(Boolean)
+                return []
+              }))]
+            : []
+          const confirmingRemove = confirmRemoveId === source.id
           return h('li', { className: 'kode-agent-row kode-source-card', key: source.id },
             h('div', { className: 'kode-agent-row-head' },
               h('button', { type: 'button', className: 'kode-source-summary', 'aria-label': '查看 ' + source.id + ' 详情', 'aria-haspopup': 'dialog', 'aria-expanded': previewId === source.id, onClick: () => openPreview(source.id) },
@@ -326,8 +528,19 @@
                   onClick: () => editing ? setDraft(null) : edit(source) }, editing ? '收起' : '编辑'),
                 h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': `更新并同步 ${source.id}`, onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
                 h(Button, { size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': `移除 ${source.id}`,
-                  onClick: () => void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) }) },
+                  onClick: () => {
+                    if (impactedBotNames.length > 0 && !confirmingRemove) { setConfirmRemoveId(source.id); return }
+                    setConfirmRemoveId(null)
+                    void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
+                  } },
                 '移除'))),
+            confirmingRemove && h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
+              h('span', null, `移除后将从「${impactedBotNames.join('、')}」卸载此来源的插件，确认？`),
+              h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmRemoveId(null) }, '取消'),
+              h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy, onClick: () => {
+                setConfirmRemoveId(null)
+                void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
+              } }, '确认移除')),
             h(Failure, { text: source.error }),
             editing && form)
         }))),
@@ -340,7 +553,7 @@
         previewSource && h(Failure, { text: error }),
         previewSource && h(SourcePreview, {
           source: previewSource, packagePath: previewPackagePath, onPackageChange: setPreviewPackagePath, host, targetOptions: options,
-          busy, packageToggle, onTogglePackage: togglePackage, onUpdateService: updateService,
+          busy, packageToggle, botScopedPlugins: supportsBotScopedPlugins(data), bots, onTogglePackage: togglePackage, onUpdateService: updateService,
           mcpProfiles: previewProfiles, mcpStatuses, mcpErrors, mcpPending, mcpBulk,
           onSyncSource: () => void operate({ action: 'sync-source', id: previewSource.id }),
           syncBusy: busy || Boolean(draft),
@@ -379,8 +592,9 @@
   }
   const MCP_TAG_ACTIONS = { reading: '读取中…', unreported: '未报告', 'not-required': '无需授权', manual: '需手动配置', unknown: '状态未知',
     'pending-sync': '待同步', 'sync-failed': '同步失败' }
-  function McpAgentTag({ source, profile, row, tag, state, failure, pending, host, hostName, onRefreshMcp, onRetryMcp }) {
-    const name = profile.name, base = { className: 'kode-source-target-option kode-mcp-agent', 'data-status': tag }
+  function McpAgentTag({ source, profile, matchedBots, row, tag, state, failure, pending, host, hostName, onRefreshMcp, onRetryMcp }) {
+    const botSuffix = matchedBots?.length ? ` (${matchedBots.map(b => b.name).join('/')})` : ''
+    const name = profile.name + botSuffix, base = { className: 'kode-source-target-option kode-mcp-agent', 'data-status': tag }
     if (tag === 'ok') return h('span', { ...base, title: `${name}：${MCP_STATUS_LABELS[row.status]}` },
       h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }), name, h('span', { className: 'kode-sr-only' }, `：${MCP_STATUS_LABELS[row.status]}`))
     if (tag === 'interactive') return h('button', { ...base, type: 'button', disabled: pending, 'aria-busy': pending || undefined,
@@ -416,19 +630,19 @@
     return [`一键授权完成：成功 ${ok.length} 项`, failed.length && `失败 ${failed.length} 项（${failed.map(label).join('、')}），可单独点击重试`,
       skipped.length && `跳过 ${skipped.length} 项（正在登录）`].filter(Boolean).join('，') + '。'
   }
-  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, onRefreshMcp, onRetryMcp, onAuthorizePackage, onSyncSource, syncBusy }) {
+  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, scopeTrimmedNote = '', onRefreshMcp, onRetryMcp, onAuthorizePackage, onSyncSource, syncBusy }) {
     const declared = current.mcp ?? []
-    const enabled = current.enabled !== false
+    const enabled = current.enabled !== false && current.scope !== 'disabled'
     const rowsFor = profile => enabled && packageKey ? (mcpStatuses[mcpStatusKey(source.id, profile.id)]?.rows ?? []).filter(row => row.packageKey === packageKey) : []
     const names = [...new Set([...declared.map(item => item.name), ...mcpProfiles.flatMap(({ profile }) => rowsFor(profile).map(row => row.name))])]
     const note = !packageKey ? '更新 Kode 服务后可读取各 CLI 的实际授权状态。'
         : !enabled ? '启用此插件后可读取授权状态。'
-        : !mcpProfiles.length ? '将来源同步到可用 Agent 后读取各 CLI 的实际授权状态。' : null
+        : !mcpProfiles.length ? (scopeTrimmedNote || '将来源同步到可用 Agent 后读取各 CLI 的实际授权状态。') : null
     const needsSync = enabled && mcpProfiles.some(profile => profile.syncState)
-    const pairs = enabled && packageKey ? names.flatMap(name => mcpProfiles.map(({ profile, syncState }) => {
+    const pairs = enabled && packageKey ? names.flatMap(name => mcpProfiles.map(({ profile, matchedBots, syncState }) => {
       const state = mcpStatuses[mcpStatusKey(source.id, profile.id)], row = rowsFor(profile).find(item => item.name === name)
       const rowKey = row && mcpRowKey(source.id, profile.id, row)
-      return { name, profile, row, state, tag: syncState ?? mcpTagState(row, state, host), failure: rowKey && mcpErrors[rowKey], pending: Boolean(rowKey && mcpPending[rowKey]) }
+      return { name, profile, matchedBots, row, state, tag: syncState ?? mcpTagState(row, state, host), failure: rowKey && mcpErrors[rowKey], pending: Boolean(rowKey && mcpPending[rowKey]) }
     })) : []
     const loginable = pairs.filter(pair => pair.tag === 'login' && !pair.pending)
     const bulk = mcpBulk[mcpBulkKey(source.id, packageKey)]
@@ -439,6 +653,7 @@
         host === 'local' && (loginable.length > 0 || bulk?.running) && h(Button, { size: 'sm', variant: 'outline', className: 'kode-mcp-authorize-all',
           disabled: Boolean(bulk?.running), 'aria-busy': bulk?.running || undefined, onClick: () => void onAuthorizePackage(source, packageKey) },
         bulk?.running ? '授权中…' : `一键授权 ${loginable.length} 项`)),
+      scopeTrimmedNote && mcpProfiles.length > 0 && h('p', { className: 'kode-config-note' }, scopeTrimmedNote),
       note && h('p', { className: 'kode-config-note' }, note),
       needsSync && onSyncSource && h('div', { className: 'kode-package-sync-note' },
         h('span', { className: 'kode-config-note' }, '同步后即可查看这些 Agent 的授权状态。'),
@@ -457,15 +672,40 @@
           ...readErrors.map(pair => h('p', { key: 'read-' + pair.profile.id, className: 'kode-mcp-status-detail', 'data-failed': true }, `${pair.profile.name} 状态读取失败：${pair.state.error}`)))
       })))
   }
-  function SourcePreview({ source, packagePath, onPackageChange, host, targetOptions, busy = false, packageToggle = false, onTogglePackage = () => {}, onUpdateService = () => {}, ...mcp }) {
+  function SourcePreview({ source, packagePath, onPackageChange, host, targetOptions, busy = false, packageToggle = false, botScopedPlugins = false, bots = null, botAgents = null, onTogglePackage = () => {}, onChangePackageScope = null, onUpdateService = () => {}, ...mcp }) {
     const packages = Array.isArray(source.packages) ? source.packages : []
-    const selected = packagePath == null ? -1 : packages.findIndex(row => row.path === packagePath)
-    const selectedIndex = selected >= 0 ? selected : Math.max(0, packages.findIndex(row => row.enabled !== false))
+    const selected = packagePath == null ? -1 : packages.findIndex(row => row.path === packagePath || (row.key && row.key === packagePath))
+    const selectedIndex = selected >= 0 ? selected : Math.max(0, packages.findIndex(row => row.enabled !== false && row.scope !== 'disabled'))
     const current = packages[selectedIndex] ?? {
       name: source.id, displayName: source.id,
       skills: (source.skills ?? []).map(name => ({ name })), agents: [], commands: [], mcp: [],
     }
     const keyOf = pkg => sourcePackageKey(pkg, packageToggle)
+    const currentScope = normalizePluginScope(current, source)
+    const authorizedBots = Array.isArray(bots) && currentScope.scope === 'bots'
+      ? bots.filter(b => currentScope.botIds.includes(b.id))
+      : []
+    const scopedMcpProfiles = (() => {
+      const base = mcp.mcpProfiles ?? []
+      if (!Array.isArray(bots) || !bots.length) return base
+      if (currentScope.scope === 'disabled') return []
+      if (currentScope.scope === 'bots') {
+        if (!authorizedBots.length) return []
+        return base.flatMap(entry => {
+          const matchedBots = authorizedBots.filter(bot => botMatchesProfile(bot, entry.profile, botAgents))
+          return matchedBots.length ? [{ ...entry, matchedBots }] : []
+        })
+      }
+      return base.map(entry => {
+        const matchedBots = bots.filter(bot => botMatchesProfile(bot, entry.profile, botAgents))
+        return matchedBots.length ? { ...entry, matchedBots } : entry
+      })
+    })()
+    const mcpTrimNote = Array.isArray(bots) && currentScope.scope === 'bots'
+      ? (authorizedBots.length
+        ? `已按授权伙伴（${authorizedBots.map(b => b.name).join('、')}）绑定的 Agent CLI 自动裁剪，不打扰未安装此插件的伙伴。`
+        : '当前尚未分配给任何伙伴，跳过 MCP 授权检测。')
+      : ''
     const sync = (source.targets ?? []).map(target => {
       const status = source.nativeStatus?.[target]
       const failed = status?.startsWith('failed:')
@@ -491,7 +731,7 @@
           h('span', { className: 'kode-config-note' }, '此主机的 Kode 服务版本较旧，暂不支持逐项启停插件。'),
           h(Button, { size: 'sm', variant: 'outline', onClick: onUpdateService }, '更新 Kode 服务')),
         h('ul', { className: 'kode-package-list' }, ...packages.map((pkg, index) => {
-          const name = pkg.displayName || pkg.name || pkg.path || pkg.key, enabled = pkg.enabled ?? true, key = keyOf(pkg)
+          const name = pkg.displayName || pkg.name || pkg.path || pkg.key, enabled = pkg.enabled !== false && pkg.scope !== 'disabled', key = keyOf(pkg)
           return h('li', { key: pkg.path ?? pkg.key ?? index, className: 'kode-package-item', 'data-selected': index === selectedIndex ? 'true' : 'false', 'data-enabled': enabled ? 'true' : 'false' },
             h('button', { type: 'button', className: 'kode-package-select', 'aria-pressed': index === selectedIndex, onClick: () => onPackageChange(pkg.path) },
               h('strong', { className: 'kode-package-name' }, name,
@@ -508,8 +748,33 @@
           h(SourceLogo, { source, packageIndex: selectedIndex, host, name: current.displayName || current.name }),
           h('div', null, h('strong', null, current.displayName || current.name || source.id),
             (current.longDescription || current.description) && h('p', null, current.longDescription || current.description))),
+        (botScopedPlugins || currentScope.scope === 'bots') && h('section', { className: 'kode-source-preview-section kode-source-scope-summary' },
+          h('h3', null, '生效边界与子会话继承'),
+          h('div', { className: 'kode-source-scope-box' },
+            h('p', { className: 'kode-config-note' },
+              currentScope.scope === 'global'
+                ? '当前为全局生效：普通工作区与全部伙伴均加载此能力。'
+                : currentScope.scope === 'bots'
+                  ? `当前仅限指定伙伴：${authorizedBots.length ? authorizedBots.map(b => b.name).join('、') : (currentScope.botIds.join('、') || '未分配')}（普通工作区只加载全局能力，不加载伙伴专属插件）。`
+                  : '当前已停用，不向普通工作区或任何伙伴加载。'),
+            currentScope.scope !== 'disabled' && typeof onChangePackageScope === 'function' && h('div', { className: 'kode-inherit-toggle-wrap', 'data-on': currentScope.inheritToChildren ? 'true' : 'false' },
+              h('strong', null, '子会话 / 定时 Watch 继承'),
+              h('span', { className: 'kode-inherit-state-text' }, currentScope.inheritToChildren ? '已开启' : '默认不继承'),
+              h('button', {
+                type: 'button',
+                role: 'switch',
+                className: 'kode-hub-switch',
+                'aria-checked': currentScope.inheritToChildren,
+                'aria-label': `${current.displayName || current.name || source.id} 子会话与定时 Watch 继承开关`,
+                disabled: busy || !botScopedPlugins,
+                onClick: () => onChangePackageScope(source, current, {
+                  scope: currentScope.scope,
+                  botIds: currentScope.botIds,
+                  inheritToChildren: !currentScope.inheritToChildren,
+                }),
+              })))),
         ...contents.filter(row => row.items.length).map(row => h(SourcePreviewSection, { key: row.title, ...row })),
-        (current.mcp ?? []).length > 0 && h(McpList, { source, current, packageKey: keyOf(current), host, ...mcp }),
+        (current.mcp ?? []).length > 0 && h(McpList, { source, current, packageKey: keyOf(current), host, ...mcp, mcpProfiles: scopedMcpProfiles, scopeTrimmedNote: mcpTrimNote }),
         // Declared content lists itself; one line only when there is nothing yet: sync guidance before the first sync, else an empty state.
         (!source.updatedAt || empty) && h('p', { className: 'kode-config-note kode-source-undeclared' },
           !source.updatedAt ? '更新并同步后可查看完整详情。' : '此插件未声明可用内容。'),

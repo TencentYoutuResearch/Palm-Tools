@@ -3,7 +3,9 @@
 // 组件依赖 Tauri IPC,Node 测试不挂载组件,只断言源码调用形状与纯函数行为。
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
+import vm from 'node:vm'
 import { isMacPlatform } from '../src/lib/platform.ts'
 
 const island = readFileSync(new URL('../src/lib/ModelUsageIsland.svelte', import.meta.url), 'utf8')
@@ -56,4 +58,70 @@ test('non-camera notch metrics allow compact widths below 250px and forward isNo
   assert.match(island, /const nextWidth = Math\.max\(96, Math\.round\(width\)\)/, 'collapsed width floor matches the compact non-camera pill')
   assert.match(island, /isNotched:\s*monitorLayout\.isNotched/, 'physical notch layout state is forwarded into mountUsageIsland')
   assert.match(bridge, /isNotched\?: boolean/, 'WindowControls declares optional isNotched for camera-split gating')
+})
+
+test('desktop notch activity ignores child sessions while preserving main-session delegating state', () => {
+  const start = bridge.indexOf('function runtimeRowParentId(')
+  const end = bridge.indexOf('async function pollDesktopActivity(')
+  assert.ok(start >= 0 && end > start, 'summarizeDesktopActivity block exists in desktop_usage_island.ts')
+  const js = stripTypeScriptTypes(
+    bridge.slice(start, end).replace('export function summarizeDesktopActivity', 'function summarizeDesktopActivity'),
+    { mode: 'transform' },
+  )
+  const { summarizeDesktopActivity: rawSummarize } = vm.runInNewContext(`${js}\n({ summarizeDesktopActivity })`)
+  const summarizeDesktopActivity = (rows: unknown[]) => ({ ...rawSummarize(rows) })
+
+  // Child sessions (parent_session_id, parentSessionId, child_kind, origin:subagent) never count directly as awaiting or ongoing.
+  assert.deepEqual(
+    summarizeDesktopActivity([
+      { id: 1, status: 'idle' },
+      { id: 2, status: 'busy', origin: 'subagent' },
+      { id: 3, status: 'awaiting', attention: true, child_kind: 'helper' },
+      { id: 4, status: 'running', parent_session_id: 999 },
+      { id: 5, status: 'awaiting', parentSessionId: 'missing-parent' },
+    ]),
+    { state: 'idle', label: '全局：所有会话空闲' },
+  )
+
+  // Idle main session with a working child (running or awaiting) shows delegating, never child awaiting/ongoing.
+  assert.deepEqual(
+    summarizeDesktopActivity([
+      { id: 7, status: 'idle' },
+      { id: 9, status: 'busy', parent_session_id: 7, child_kind: 'subtask' },
+    ]),
+    { state: 'delegating', label: '全局：1 个会话委派中' },
+  )
+  assert.deepEqual(
+    summarizeDesktopActivity([
+      { id: 7, status: 'idle' },
+      { id: 9, status: 'awaiting', attention: true, parentSessionId: 7 },
+    ]),
+    { state: 'delegating', label: '全局：1 个会话委派中' },
+  )
+
+  // Multi-hop descendant (main -> child -> grandchild): idle child + running grandchild delegates to top-level main.
+  assert.deepEqual(
+    summarizeDesktopActivity([
+      { id: 7, status: 'idle' },
+      { id: 8, status: 'idle', parent_session_id: 7 },
+      { id: 9, status: 'running', parent_session_id: 8 },
+    ]),
+    { state: 'delegating', label: '全局：1 个会话委派中' },
+  )
+
+  // Main session direct awaiting/ongoing still takes priority over delegating.
+  assert.deepEqual(
+    summarizeDesktopActivity([
+      { id: 7, status: 'busy' },
+      { id: 9, status: 'awaiting', attention: true, parent_session_id: 7 },
+    ]),
+    { state: 'ongoing', label: '全局：1 个会话运行中' },
+  )
+  assert.deepEqual(
+    summarizeDesktopActivity([
+      { id: 7, status: 'awaiting', attention: true },
+      { id: 9, status: 'busy', parent_session_id: 7 },
+    ]),
+    { state: 'awaiting', label: '全局：1 个会话等待确认' },
+  )
 })

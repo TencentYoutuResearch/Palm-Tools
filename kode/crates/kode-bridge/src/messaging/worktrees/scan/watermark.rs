@@ -1,6 +1,5 @@
-//! Only expired reads can reuse status. Check the filesystem synchronously:
-//! a quiet watcher (or even an unchanged directory mtime) does not rule out
-//! an in-place edit of a tracked file. No event queue can lose an edit here.
+//! Only expired, read-only views can reuse status. Small checkouts must
+//! prove freshness (including in-place edits); large ones go straight to Git.
 use super::*;
 use std::time::SystemTime;
 
@@ -56,6 +55,9 @@ fn unchanged(_: &Repo, _: &Listed, _: &Status) -> bool {
 }
 
 #[cfg(unix)]
+const WALK_BUDGET: usize = 256;
+
+#[cfg(unix)]
 fn unchanged(repo: &Repo, entry: &Listed, old: &Status) -> bool {
     use std::os::unix::fs::MetadataExt;
     let age = old.observed.elapsed();
@@ -83,11 +85,14 @@ fn unchanged(repo: &Repo, entry: &Listed, old: &Status) -> bool {
         return false;
     };
     let common = &repo.common_dir;
-    for path in [
-        admin.join("index"),
-        admin.join("HEAD"),
-        entry.path.join(".git"),
-    ] {
+    // Size is just a cost hint, never evidence of freshness. Skip even the
+    // first read_dir for large tracked trees, and cap ignored/untracked trees.
+    if !fs::symlink_metadata(admin.join("index")).is_ok_and(|m| {
+        m.is_file() && m.len() <= (WALK_BUDGET * 64) as u64 && older(&m)
+    }) {
+        return false;
+    }
+    for path in [admin.join("HEAD"), entry.path.join(".git")] {
         if !fs::symlink_metadata(path).is_ok_and(|m| !m.is_symlink() && older(&m)) {
             return false;
         }
@@ -118,7 +123,7 @@ fn unchanged(repo: &Repo, entry: &Listed, old: &Status) -> bool {
         }
     }
     let mut stack = vec![entry.path.clone()];
-    let mut budget = 8192;
+    let mut budget = WALK_BUDGET;
     while let Some(dir) = stack.pop() {
         if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && older(&m)) {
             return false;

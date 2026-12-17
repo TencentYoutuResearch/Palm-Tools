@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import vm from 'node:vm'
 import { relayInput } from '../src/message-pages.js'
 import { reviewReference, sessionPanelProjection } from '../src/session-panel-data.js'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const text = value => [{ type: 'text', text: value }]
 const assistant = value => ({ type: 'assistant/message', surfaceOp: 'append', data: { message: { content: text(value) } } })
@@ -126,4 +128,105 @@ test('removal survives replay, provider URL variants and later mentions, scoped 
   const native=action=>({type:'plugin:forge-session/binding',data:{url,action}})
   assert.deepEqual(project(mention,native('dismiss'),other).reviews,[])
   assert.equal(project(mention,native('dismiss'),native('track')).reviews.length,1)
+})
+
+test('panelAvatarState downgrades stale running snapshot when live running is false, and PanelAgentRow overlays live status/catalog', async () => {
+  const source = await readAgentClientSource()
+  const panelSlice = source.slice(source.indexOf('  // ── Profile-card child rows'), source.indexOf('  function useSlotEntry('))
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+  const makeScope = ({ directory = { current: 'local', hosts: [] }, roster, statuses = new Map(), catalog = {} } = {}) => {
+    const scope = {
+      h, kodeT, SettingsTag: 'SettingsTag', AgentAvatar: 'AgentAvatar', SessionPanelRow: 'SessionPanelRow',
+      useWorkspaceDirectory: () => directory,
+      useBotsData: () => roster,
+      useSessionStatuses: () => statuses,
+      useSessionCatalog: () => catalog,
+    }
+    vm.runInNewContext(panelSlice, scope)
+    return scope
+  }
+
+  const { panelAvatarState } = makeScope()
+  assert.equal(panelAvatarState('busy', { running: false, unread: false }), 'idle')
+  assert.equal(panelAvatarState('busy', { running: false, unread: true }), 'done')
+  assert.equal(panelAvatarState('running', { running: false }), 'idle')
+  assert.equal(panelAvatarState('starting', { running: false, unread: true }), 'done')
+  assert.equal(panelAvatarState('working', { running: false, unread: false }), 'idle')
+  assert.equal(panelAvatarState('in_progress', { running: false, unread: true }), 'done')
+  // Unspecified running preserves reported running; non-running states stay intact.
+  assert.equal(panelAvatarState('busy', { unread: true }), 'running')
+  assert.equal(panelAvatarState('failed', { running: false, unread: true }), 'failed')
+  assert.equal(panelAvatarState('waiting', { running: false, unread: true }), 'awaiting')
+  assert.equal(panelAvatarState('delegating', { running: false, unread: true }), 'delegating')
+  assert.equal(panelAvatarState('busy', { pending: { kind: 'approval' }, running: false }), 'awaiting')
+
+  // PanelAgentRow: stale row.status='busy' downgrades via live uiSession.sessionStatus.
+  const idleRow = makeScope({
+    statuses: new Map([['c1', { running: false, completionUnread: false }]]),
+  }).PanelAgentRow({ row: { id: 'c1', status: 'busy', kind: 'subtask' }, title: 'Child', kind: '子任务' })
+  assert.equal(idleRow.props.icon.props.status, 'idle')
+
+  const doneRow = makeScope({
+    statuses: new Map([['c1', { running: false, completionUnread: true }]]),
+  }).PanelAgentRow({ row: { id: 'c1', status: 'busy', kind: 'subtask' }, title: 'Child', kind: '子任务' })
+  assert.equal(doneRow.props.icon.props.status, 'done')
+
+  // PanelAgentRow: falls back to live useSessionCatalog() running=false when sessionStatus has no entry.
+  const catalogIdleRow = makeScope({
+    catalog: { c2: { running: false, title: 'Live Title' } },
+  }).PanelAgentRow({ row: { id: 'c2', status: 'busy', kind: 'helper' }, title: 'Live Title', kind: '子会话' })
+  assert.equal(catalogIdleRow.props.icon.props.status, 'idle')
+})
+
+test('BotSessionsSection triggers light-throttled refreshBots on mount (even when initially empty) and overlays live catalog titles', async () => {
+  const source = await readAgentClientSource()
+  const botSessionsSlice = source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  // ── P0: the session tree'))
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+
+  const refreshCalls = []
+  let host = 'local'
+  let roster = { bots: [{ id: 'b1', main_session_id: 'm1', sessions: [{ id: 'm1' }] }] }
+  let catalog = { c1: { title: '最新子任务标题', running: false } }
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT,
+    PanelList: 'PanelList',
+    PanelAgentRow: 'PanelAgentRow',
+    panelKindLabels: { subtask: '子任务', helper: '子会话' },
+    cardKey: id => id,
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: fn => fn(),
+    useWorkspaceDirectory: () => ({ current: host, hosts: [] }),
+    useBotsData: () => roster,
+    useSessionCatalog: () => catalog,
+    botOfSession: (data, id) => data?.bots?.find(b => b.main_session_id === id || b.sessions?.some(s => s.id === id)),
+    avatarContext: { get: () => ({ openSession() {} }) },
+    refreshBots: opts => { refreshCalls.push(opts); return Promise.resolve() },
+    botsCall: async () => roster,
+    publishBots() {},
+  }
+  vm.runInNewContext(`${botSessionsSlice}\nglobalThis.BotSessionsSection = BotSessionsSection`, scope)
+
+  // 1. Mount with initially empty child list still triggers refreshBots({ minIntervalMs: 2000 }).
+  const emptyTree = scope.BotSessionsSection({ sessionId: 'm1' })
+  assert.equal(emptyTree, null)
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls)), [{ minIntervalMs: 2000 }])
+
+  // 2. Remote host does not trigger local refreshBots.
+  host = 'ssh/remote'
+  scope.BotSessionsSection({ sessionId: 'm1' })
+  assert.equal(refreshCalls.length, 1)
+
+  // 3. Local host with child row overlays live catalog title over stale snapshot title.
+  host = 'local'
+  const child = { id: 'c1', kind: 'subtask', status: 'busy', title: '旧标题', adopted: true }
+  roster = { bots: [{ id: 'b1', main_session_id: 'm1', sessions: [{ id: 'm1' }, child] }] }
+  const tree = scope.BotSessionsSection({ sessionId: 'm1' })
+  assert.equal(refreshCalls.length, 2)
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls[1])), { minIntervalMs: 2000 })
+  const rowEl = tree.props.renderRow(child)
+  assert.equal(rowEl.props.title, '最新子任务标题')
+  assert.equal(rowEl.props.remove.label, '移出 最新子任务标题')
 })

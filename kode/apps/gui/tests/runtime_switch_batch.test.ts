@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   batchCurrentStep,
   createLimiter,
+  createRuntimeProbe,
   isProtectedBotMain,
   isSharedCleanupCandidate,
   openIdentityKeys,
@@ -190,6 +192,46 @@ test('protectedBotMainIds and isProtectedBotMain keep bot main conversations out
   assert.equal(isProtectedBotMain({ dshSessionId: 'session-bot-main-1', sessionId: 'other' }, protectedIds), true)
   assert.equal(isProtectedBotMain({ dshSessionId: 'session-copy', sessionId: 'native-thread-bot-1' }, protectedIds), true)
   assert.equal(isProtectedBotMain({ dshSessionId: 'session-side', sessionId: 'native-side' }, protectedIds), false)
+})
+
+test('createRuntimeProbe prefers lightweight shared_runtime_runtimes and falls back gracefully', async () => {
+  let probeCalls = 0
+  let fallbackCalls = 0
+  const light = createRuntimeProbe(
+    async () => {
+      probeCalls += 1
+      return { runtimes: { dsh: true } }
+    },
+    async () => {
+      fallbackCalls += 1
+      return { runtimes: { dsh: false } }
+    },
+  )
+  assert.deepEqual(await light(), { runtimes: { dsh: true } })
+  assert.equal(probeCalls, 1)
+  assert.equal(fallbackCalls, 0)
+
+  const degraded = createRuntimeProbe(
+    async () => {
+      probeCalls += 1
+      throw new Error('unknown command: shared_runtime_runtimes')
+    },
+    async () => {
+      fallbackCalls += 1
+      return { runtimes: { dsh: true } }
+    },
+  )
+  assert.deepEqual(await degraded(), { runtimes: { dsh: true } })
+  assert.equal(probeCalls, 2)
+  assert.equal(fallbackCalls, 1)
+})
+
+test('runtime_switch uses lightweight runtimeProbe for online checks and keeps runtimeSnapshot for session reads', async () => {
+  const source = await readFile(new URL('../src/lib/runtime_switch.ts', import.meta.url), 'utf8')
+  assert.match(source, /invoke<RuntimeProbeSnapshot>\('shared_runtime_runtimes'\)/)
+  assert.match(source, /async function startHost[\s\S]*?runtimeProbe\(\)/)
+  assert.match(source, /export function alignWhenOnline[\s\S]*?runtimeProbe\(\)/)
+  assert.match(source, /new SnapshotPoller\(SNAPSHOT_POLL_MS, runtimeSnapshot\)/)
 })
 
 

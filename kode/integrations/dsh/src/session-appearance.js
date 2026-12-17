@@ -381,7 +381,7 @@ export class SessionAppearance {
     return { ...(profilePresentations([profile], this.profiles.sharedState)[0] ?? profile), avatar: this.avatarForSession(sessionId, profile.type, index, profile.id, model, { defaultModel }) }
   }
   async _fingerprintPaths(paths) {
-    const tokens = await Promise.all(paths.map(path => stat(path, { bigint: true }).then(statToken, () => 'ENOENT')))
+    const tokens = await mapConcurrent(paths, 16, path => stat(path, { bigint: true }).then(statToken, () => 'ENOENT'))
     return tokens.join('|')
   }
   async gallerySnapshot({ force = false } = {}) {
@@ -441,7 +441,7 @@ export class SessionAppearance {
     if (this.bundled) for (const id of modelIds) if (!catalog.renamed?.[id]) ids.add(id)
 
     const sortedIds = [...ids].sort((a, b) => a.localeCompare(b))
-    const rows = await mapConcurrent(sortedIds, 8, async id => {
+    const rows = await mapConcurrent(sortedIds, 6, async id => {
       if (hidden.includes(id) || resolveGalleryId(id, catalog) !== id) return null
       const userIdle = await this.userFrames(id, 'idle', boundaries)
       const idlePaths = userIdle.length ? userIdle : await this.bundledFrames(id, 'idle', boundaries)
@@ -660,7 +660,7 @@ export class SessionAppearance {
     const revision = statCache?.get(path) ?? await stat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
     if (revision) return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}${variant}&v=${Math.trunc(revision.mtimeMs)}-${revision.size}`
   }
-  async resolveMediaDelivery(sourcePath, mime, { defaultWidth = null, requestedWidth = null, orig = false, allowDownsample = true } = {}) {
+  async resolveMediaDelivery(sourcePath, mime, { defaultWidth = null, requestedWidth = null, orig = false, allowDownsample = true, firstFrame = false } = {}) {
     const info = await stat(sourcePath)
     if (!allowDownsample || orig) {
       return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
@@ -686,6 +686,7 @@ export class SessionAppearance {
       targetWidth,
       orig: false,
       cacheDir,
+      firstFrame,
       skipCompactWebp: underBundled && !requestedWidth,
       tools: this.thumbTools,
       maxConcurrency: this.thumbConcurrency,
@@ -895,6 +896,7 @@ export function registerAvatarApi(ctx, appearance) {
       if (!mime) return send(404, { error: 'Avatar unavailable' })
       const delivery = await appearance.resolveMediaDelivery(path, mime, {
         defaultWidth: DEFAULT_AVATAR_THUMB_WIDTH,
+        firstFrame: frame === 1,
         requestedWidth,
         orig,
         allowDownsample: !icon && mime !== 'image/svg+xml',

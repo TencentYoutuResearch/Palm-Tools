@@ -29,10 +29,6 @@ pub(super) fn thread_names(db_path: &Path) -> HashMap<String, String> {
     thread_names_in(db_path)
 }
 
-pub(super) fn thread_rollout_path(db_path: &Path, session_id: &str) -> Option<PathBuf> {
-    recorded_rollout_path(db_path, session_id).filter(|path| path.is_file())
-}
-
 /// The rollout path Codex recorded, whether or not it still exists there.
 pub(super) fn recorded_rollout_path(db_path: &Path, session_id: &str) -> Option<PathBuf> {
     let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
@@ -229,7 +225,7 @@ mod tests {
         assert_eq!(rows[0].name.as_deref(), Some("Named thread"));
         assert_eq!(rows[0].model.as_deref(), Some("gpt-5.4"));
         assert_eq!(rows[0].tokens_used, 1234);
-        assert_eq!(thread_rollout_path(&path, "session-1"), Some(rollout));
+        assert_eq!(recorded_rollout_path(&path, "session-1"), Some(rollout));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

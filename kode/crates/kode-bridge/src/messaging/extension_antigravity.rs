@@ -278,6 +278,33 @@ fn inventory(source: &Value) -> Result<Vec<Install>> {
     }
 }
 
+// Let agy convert Claude manifests as usual, but in a private, release-specific
+// HOME. Never register a selected package with the user's installer.
+pub(super) fn stage_scoped(root: &Path, source: &mut Value, profiles: &BTreeMap<String, Value>) -> Result<()> {
+    let id = source["id"].as_str().context("invalid source")?;
+    let release = source["release"].as_str().context("missing release")?;
+    let mut ready = vec![];
+    for target in source["targets"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if target != "antigravity" && !profiles.contains_key(target) { continue; }
+        let profile = profiles.get(target).unwrap_or(&Value::Null);
+        let home = root.join("staging").join(id).join(release).join(target);
+        let candidates = packages(&source["stagedPlugins"]);
+        if candidates.is_empty() { continue; }
+        fs::create_dir_all(&home)?;
+        let rows = registry(profile, &home)?;
+        for package in candidates {
+            let name = package["name"].as_str().filter(|n| valid_name(n)).context("invalid agy plugin")?;
+            let key = package["packageKey"].as_str().context("missing package key")?;
+            let dest = Install { target: target.into(), home: home.clone(), name: name.into(), key: key.into() };
+            let owner = marker(id, key, release);
+            install(root, profile, &dest, Path::new(package["path"].as_str().unwrap()), &owner, &rows)?;
+            ready.push(json!({"name":name,"path":expected_dir(&dest),"packageKey":key,"target":target}));
+        }
+    }
+    source["stagedAntigravity"] = json!(ready);
+    Ok(())
+}
+
 pub(super) fn sync(
     root: &Path,
     default_home: &Path,
@@ -359,6 +386,7 @@ pub(super) fn sync(
                 if ownership(old, &id).is_some() {
                     let disabled = active
                         && old.home == target_home
+                        && super::extensions::scope::allowed(super::extensions::scope::effective(source, Some(&old.key)), None, false)
                         && source["packages"].as_array().is_some_and(|rows| {
                             rows.iter()
                                 .any(|pkg| pkg["path"] == old.key && pkg["enabled"] == false)
@@ -409,7 +437,11 @@ pub(super) fn sync(
     source["antigravityInstalls"] = json!(installed);
     for (target, status) in statuses {
         if status != "removed" {
-            source["nativeStatus"][target] = json!(status);
+            source["nativeStatus"][&target] = json!(status);
+            if status.starts_with("failed:") && installed.iter().any(|row| row.target == target
+                && !super::extensions::scope::allowed(super::extensions::scope::effective(source, Some(&row.key)), None, false)) {
+                bail!("{status}");
+            }
         }
     }
     Ok(())
@@ -444,7 +476,15 @@ pub(super) fn mcp_rows(
     let home = home(profile, home_dir);
     let owned = inventory(source)?
         .into_iter()
-        .filter(|row| row.target == target && row.home == home && ownership(row, id).is_some())
+        .filter(|row| row.target == target && ownership(row, id).is_some()
+            && same_path(&expected_dir(row), &home.join(PLUGINS).join(&row.name)))
+        .chain(source["stagedAntigravity"].as_array().into_iter().flatten().filter_map(|p| {
+            let name = p["name"].as_str()?;
+            if p["target"] != target || !same_path(Path::new(p["path"].as_str()?), &home.join(PLUGINS).join(name)) {
+                return None;
+            }
+            Some(Install { target: target.into(), home: home.clone(), name: name.into(), key: p["packageKey"].as_str()?.into() })
+        }))
         .collect::<Vec<_>>();
     if owned.is_empty() {
         return Ok(vec![]);

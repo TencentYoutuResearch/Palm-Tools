@@ -303,7 +303,10 @@ export function installSessionCreator(ctx, backend, nodeId) {
       if (selection.fast !== undefined && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
       if (selection.modelConfig) appendModelConfigPreference(agent.session, route, selection.modelConfig)
       const binding = await runtime.profiles.bind(agent.id, profile.id)
-      runtime.recordBinding(agent, binding?.profile ?? profile)
+      // Record lineage before command discovery or first turn, both of which
+      // may precede the roster / session-tree publication.
+      const context = source?.id ? { parent: source.id, child: true } : !input.requester && input.bot_runtime
+      runtime.recordBinding(agent, binding?.profile ?? profile, context)
       await ctx.get('sessionController').rename({ sessionId: agent.id, title })
       const delegated = Boolean(source || input.requester)
       await update(state => { state.creations[key].stage = delegated ? 'ready' : 'submitting' })

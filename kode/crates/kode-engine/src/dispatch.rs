@@ -21,6 +21,7 @@ pub async fn invoke(
         | "list_bots"
         | "mutate_bots"
         | "shared_runtime_sessions"
+        | "shared_runtime_runtimes"
         | "native_transcript_available"
         | "shared_runtime_request"
         | "shared_runtime_archive"
@@ -256,6 +257,7 @@ mod backend_runtime_rpc {
             "list_bots" => value(list_bots().await?),
             "mutate_bots" => value(mutate_bots(arg(&args, "change")?).await?),
             "shared_runtime_sessions" => value(shared_runtime_sessions(args["liveOnly"].as_bool().unwrap_or(false)).await?),
+            "shared_runtime_runtimes" => shared_runtime_runtimes().await,
             "native_transcript_available" => value(
                 native_transcript_available(
                     arg(&args, "backendKey")?,

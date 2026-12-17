@@ -616,6 +616,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) 
     if let Change::MarkNotificationsRead { id } = change {
         return super::ext::attention::mark_read(hub, &id).map(|roster| (roster, None));
     }
+    let deleted = match &change { Change::Delete { id } => Some(id.clone()), _ => None };
+    // Same lock order as resolve-skill-conflict. Commit both documents at once.
+    let _extensions = deleted.as_ref().map(|_| hub.extensions.gate.lock());
     let _gate = hub.gate.lock();
     let (revision, mut roster) = roster(hub)?;
     if let Change::Upsert { bot } = &mut change {
@@ -642,7 +645,22 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) 
         }
     }
     let saved_id = apply(&mut roster, change, crate::now_ms())?;
-    hub.store.save_document(DOCUMENT, revision, serde_json::to_value(&roster)?)?;
+    let mut edits = vec![(DOCUMENT, revision, serde_json::to_value(&roster)?)];
+    let mut runtime = None;
+    if let Some(id) = deleted {
+        let mut doc = hub.store.document("agent-hub")?;
+        if super::extensions::scope::prune(&mut doc["value"], &id) {
+            edits.push(("agent-hub", doc["revision"].as_u64().unwrap(), doc["value"].take()));
+        }
+        runtime = Some(super::extensions::scope::runtime(&hub.extensions.home, &id)?);
+    }
+    hub.store.save_documents(edits)?;
+    if let Some(path) = runtime {
+        match std::fs::remove_dir_all(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
     Ok((roster, saved_id))
 }
 

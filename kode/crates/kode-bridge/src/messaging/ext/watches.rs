@@ -703,7 +703,9 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     // from the watch, which waits for the conversation to be free. A cold
     // pointer is resolved through its aliases so the same CLI thread's live
     // successor is still treated as the main conversation.
-    let live_main = bot.main_session.as_ref().and_then(|main| main_line(hub, main));
+    // A queued message would inherit the main CLI's already loaded plugins.
+    let isolated = crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
+    let live_main = if isolated { None } else { bot.main_session.as_ref().and_then(|main| main_line(hub, main)) };
     if let Some(line) = live_main {
         if let Some(message) = super::relay::post_run(hub, &bot, watch, &spec.name, &run_text(spec, &events, dropped, None), &run_id) {
             store.set_state(&run_message_key(&run_id), &json!(message.id))?;
@@ -714,7 +716,9 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     // Without messaging the text is typed into the live main conversation,
     // dsh brings an unloaded one back, and only a bot without one gets a
     // session of the watch's own.
-    let reuse = main_session(hub, &bot).or_else(|| if bot.main_session.is_some() { None } else { reusable(hub, watch, &workspace) });
+    let reuse = if isolated { None } else {
+        main_session(hub, &bot).or_else(|| if bot.main_session.is_some() { None } else { reusable(hub, watch, &workspace) })
+    };
     // A continued session already remembers the last conclusion.
     let last = if reuse.is_some() { None } else { store.last_summary(watch)? };
     let text = run_text(spec, &events, dropped, last);
@@ -797,7 +801,8 @@ async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &P
     let rid = format!("watch.{run}");
     let cwd = workspace.to_string_lossy();
     if ctx.runtimes.available("dsh") {
-        let payload = json!({"bot_id":bot.id,"task":text,"workspace":cwd,"permission":permission,"title":title});
+        let isolated = crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
+        let payload = json!({"bot_id":bot.id,"task":text,"workspace":cwd,"permission":permission,"title":title,"isolated_watch":isolated});
         let value = request_patiently(&ctx, "dsh", "bot_run", payload, &rid).await?;
         let id = value["id"].as_u64().ok_or_else(|| anyhow::anyhow!("dsh did not return the run session"))?;
         return Ok((id, value["runtime_session_id"].as_str().map(str::to_owned)));

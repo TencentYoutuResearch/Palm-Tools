@@ -3,7 +3,15 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createViewDiagnostics, diagnosticId, rendererError, remoteScope } from '../view-diagnostics.mjs'
+import {
+  createViewDiagnostics,
+  diagnosticId,
+  diagnosticRoute,
+  rendererError,
+  remoteScope,
+  startupDiagnostics,
+  viewTiming,
+} from '../view-diagnostics.mjs'
 
 test('view diagnostics rotate and retain coordinates without recording URLs or identifiers', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'kode-view-diag-'))
@@ -45,4 +53,41 @@ test('remote-session diagnostics scope is hashed while open and cleared on close
   assert.deepEqual(record.remoteScope, { nodeId: diagnosticId('studio'), sessionId: diagnosticId(42) })
   assert.deepEqual(remoteScope(record, { event: 'remote-session' }), {})
   assert.equal('remoteScope' in record, false)
+})
+
+test('diagnosticRoute hashes URL fragments and paths without retaining origins or queries', () => {
+  const fromUrl = diagnosticRoute('http://127.0.0.1:6712/session?token=secret#kode-open-session=abc')
+  assert.equal(fromUrl, diagnosticId('kode-open-session=abc'))
+  assert.equal(diagnosticRoute('#kode-open-session=abc'), fromUrl)
+  assert.equal(diagnosticRoute('http://127.0.0.1:6712/workspace/private?token=secret'), diagnosticId('/workspace/private'))
+  assert.equal(diagnosticRoute(''), undefined)
+})
+
+test('startupDiagnostics keeps whitelisted stages and numeric timings while dropping arbitrary text', () => {
+  assert.deepEqual(
+    startupDiagnostics({ event: 'dsh-startup', message: 'composer-editable page_ms=1420' }),
+    { phase: 'dsh-hydration', stage: 'composer-editable', pageMs: 1420 },
+  )
+  assert.deepEqual(
+    startupDiagnostics({ event: 'dsh-startup', message: 'partners-rendered page_ms=815 count=6' }),
+    { phase: 'dsh-hydration', stage: 'partners-rendered', pageMs: 815, count: 6 },
+  )
+  const sanitized = startupDiagnostics({
+    event: 'dsh-startup',
+    message: 'unlisted-secret-token http://127.0.0.1/?token=xyz page_ms=300 user=alice',
+  })
+  assert.deepEqual(sanitized, { phase: 'dsh-hydration', pageMs: 300 })
+  assert.doesNotMatch(JSON.stringify(sanitized), /secret|token|alice|127\.0\.0\.1/)
+})
+
+test('viewTiming computes elapsed offsets from Electron load milestones', () => {
+  const record = {
+    metrics: { createdAt: 1000, loadStartedAt: 1050, domReadyAt: 1300, finishLoadAt: 1650 },
+  }
+  assert.deepEqual(viewTiming(record, 2100), {
+    elapsedMs: 1100,
+    loadElapsedMs: 1050,
+    sinceDomReadyMs: 800,
+    sinceFinishLoadMs: 450,
+  })
 })

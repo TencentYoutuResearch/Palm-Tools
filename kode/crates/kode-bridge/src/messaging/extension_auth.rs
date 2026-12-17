@@ -184,6 +184,7 @@ pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
     let (source, profile, target) = source_and_profile(hub, &agents, input)?;
     if profile["type"] == "antigravity" {
         let home = hub.extensions.home.clone();
+        let bot_id = profile["overlayBotId"].clone();
         let rows = tokio::task::spawn_blocking(move || {
             extension_antigravity::mcp_rows(&profile, &home, &target, &source)
         })
@@ -198,7 +199,9 @@ pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
                 })
                 .and_then(|row| row["plugin"].as_str())
                 .context("未找到 agy 中已启用的 MCP")?;
-            return Ok(json!({"interactive":{"plugin":plugin}}));
+            let mut interactive = json!({"plugin":plugin});
+            if !bot_id.is_null() { interactive["botId"] = bot_id; }
+            return Ok(json!({"interactive":interactive}));
         }
         return Ok(json!({"rows":rows}));
     }
@@ -255,7 +258,49 @@ fn source_and_profile(hub: &Hub, agents: &Value, input: &Value) -> Result<(Value
     {
         bail!("此来源尚未同步到所选 Agent");
     }
-    Ok((source.clone(), profile.clone(), target))
+    let mut profile = profile.clone();
+    let mut source = source.clone();
+    let key = input["packageKey"].as_str();
+    let policy = extensions::scope::effective(&source, key);
+    let first = |scope: &Value| scope["botIds"].as_array()?.first()?.as_str().map(str::to_owned);
+    let bot = input["botId"].as_str().map(str::to_owned).or_else(|| {
+        if policy["mode"] == "selected" { first(policy) }
+        else if key.is_none() {
+            source["packages"].as_array()?.iter().find_map(|pkg| {
+                let scope = extensions::scope::effective(&source, pkg["path"].as_str());
+                (scope["mode"] == "selected").then(|| first(scope)).flatten()
+            })
+        } else { None }
+    });
+    if let Some(id) = bot.as_deref() {
+        super::bots::resolve(hub, id)?;
+        let root = extensions::scope::runtime(&hub.extensions.home, id)?.join("main").join(&target);
+        let variable = match profile["type"].as_str() {
+            Some("antigravity") => "HOME",
+            Some("codex") => "CODEX_HOME",
+            Some("claude") => "CLAUDE_CONFIG_DIR",
+            Some("cursor") => "CURSOR_CONFIG_DIR",
+            Some("codebuddy") => "CODEBUDDY_CONFIG_DIR",
+            _ => "",
+        };
+        profile["overlayBotId"] = json!(id);
+        if !variable.is_empty() { profile["env"][variable] = json!(root); }
+    }
+    let mut packages = source["packages"].as_array().cloned().unwrap_or_default();
+    packages.retain(|pkg| extensions::scope::allowed(
+        extensions::scope::effective(&source, pkg["path"].as_str()), bot.as_deref(), false));
+    if key.is_some() && !packages.iter().any(|p| p["path"] == input["packageKey"]) {
+        bail!("伙伴未获授权使用此插件");
+    }
+    source["packages"] = json!(packages);
+    if let Some(kind) = profile["type"].as_str() {
+        let mut plugins = source["plugins"][kind].as_array().cloned().unwrap_or_default();
+        plugins.extend(source["stagedPlugins"][kind].as_array().into_iter().flatten()
+            .filter(|p| extensions::scope::allowed(extensions::scope::effective(&source, p["packageKey"].as_str()), bot.as_deref(), false))
+            .cloned());
+        source["plugins"][kind] = json!(plugins);
+    }
+    Ok((source, profile, target))
 }
 
 async fn query(hub: &Hub, source: &Value, profile: &Value, input: &Value, login: bool) -> Result<Value> {
@@ -332,7 +377,9 @@ async fn query(hub: &Hub, source: &Value, profile: &Value, input: &Value, login:
                         .as_str()
                         .map(Path::new)
                         .unwrap_or(&hub.extensions.home);
-                    let config = std::fs::read(home.join(".cursor/mcp.json"))
+                    let dir = profile["env"]["CURSOR_CONFIG_DIR"].as_str().map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| home.join(".cursor"));
+                    let config = std::fs::read(dir.join("mcp.json"))
                         .ok()
                         .and_then(|s| serde_json::from_slice::<Value>(&s).ok());
                     let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);

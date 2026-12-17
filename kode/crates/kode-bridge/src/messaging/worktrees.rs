@@ -1759,17 +1759,24 @@ fn read_views(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>) -> Res
 }
 
 fn read_views_reporting(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>, skipped: &mut Vec<Value>) -> Result<Vec<View>> {
-    scan_repositories(hub, only, cache, skipped, None)
+    scan_repositories(hub, only, cache, skipped, None, |_, _| {})
 }
 
-fn scan_repositories(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>, skipped: &mut Vec<Value>, checkout: Option<&Path>) -> Result<Vec<View>> {
+fn scan_repositories(
+    hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>, skipped: &mut Vec<Value>,
+    checkout: Option<&Path>, select: impl FnOnce(&mut Vec<PathBuf>, &Live),
+) -> Result<Vec<View>> {
     let started = Instant::now();
     let env = Env { temps: temp_roots(), live: Live::collect(hub) };
     let (revision, ledger) = read_ledger(hub)?;
-    let paths = match only {
+    let mut paths = match only {
         Some(path) => vec![repo_dir(hub, path)?],
         None => candidates(hub, &ledger),
     };
+    select(&mut paths, &env.live);
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
     let candidate_count = paths.len();
     let mut repos = scan::discover(paths, only.is_some(), skipped)?;
     if let Some(checkout) = checkout {
@@ -2296,7 +2303,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
 /// checkout: `(dedup key, notice)`, once per `(path, head, lifecycle)`.
 pub(crate) fn idle_reminder(hub: &Hub, cwd: &Path) -> Option<(String, String)> {
     let root = normal(&linked_root(cwd)?);
-    let view = scan_repositories(hub, Some(&root), None, &mut vec![], Some(&root)).ok()?.pop()?;
+    let view = scan_repositories(hub, Some(&root), None, &mut vec![], Some(&root), |_, _| {}).ok()?.pop()?;
     let worktree = view.find(&root)?;
     let pending = matches!(worktree.lifecycle.as_str(), "merged" | "merged_pending_sync");
     if worktree.is_primary || worktree.merge_policy == "mr_only" || matches!(worktree.lifecycle.as_str(), "clean" | "synced") || !(worktree.ahead_of_base > 0 || pending) {

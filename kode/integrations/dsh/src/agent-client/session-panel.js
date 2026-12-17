@@ -24,6 +24,7 @@
     if (pending) return 'awaiting'
     if (running === true) return 'running'
     const reported = Object.hasOwn(panelAvatarStates, status) ? panelAvatarStates[status] : 'idle'
+    if (running === false && reported === 'running') return unread ? 'done' : 'idle'
     return unread && reported === 'idle' ? 'done' : reported
   }
   function panelAgentTypeFromName(name) { return panelAgentTokens.find(([pattern]) => pattern.test(String(name ?? '')))?.[1] }
@@ -72,12 +73,18 @@
   /** One profile-card row, shared by 子任务与会话 and 子会话. */
   function PanelAgentRow({ row, title, kind, onOpen, remove }) {
     const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
+    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     const host = directory.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     const directoryRow = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === row.id)
+    const catalogRow = host === 'local' ? byId?.[row.id] : undefined
     const status = statuses.get(row.id)
-    const state = panelAvatarState(row.status, { pending: status?.pendingInteraction, running: status?.running ?? directoryRow?.running, unread: status?.completionUnread })
+    const state = panelAvatarState(row.status, {
+      pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction,
+      running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
+      unread: status?.completionUnread,
+    })
     const agent = panelAgentProfile(row, { directoryRow, agents: roster?.agents })
     const ownerBot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, row.id) : undefined
     const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(row.id) && ownerBot.avatar ? { id: ownerBot.avatar } : null
@@ -93,7 +100,7 @@
         explicitAvatar,
       })
       : (explicitAvatar ? { ...agent.profile, avatar: explicitAvatar } : agent.profile)
-    const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at)
+    const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at ?? catalogRow?.updatedAt)
     return h(SessionPanelRow, { compact: true, onClick: onOpen, remove,
       icon: h(AgentAvatar, { profile: resolvedProfile, size: 18, status: state, compact: true }),
       hint: kind, label: title, detail: panelDetailTag(state, model, kind), detailTitle: '',
@@ -575,6 +582,13 @@
   function BotSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
     const host = useWorkspaceDirectory().current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    if (typeof useEffect === 'function') {
+      useEffect(() => {
+        if (host !== 'local' || typeof refreshBots !== 'function') return
+        void refreshBots({ minIntervalMs: 2000 })
+      }, [host, sessionId])
+    }
     const [releaseState, setReleaseState] = typeof useState === 'function'
       ? useState({ key: '', pending: null, error: null })
       : [{ key: '', pending: null, error: null }, () => {}]
@@ -582,8 +596,13 @@
     const others = (bot?.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.id !== sessionId)
     if (!others.length) return null
     const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
-    const release = row => ({
-      label: kodeT('移出 {name}', { name: row.title }),
+    const resolveTitle = row => {
+      const live = host === 'local' ? byId?.[row.id] : undefined
+      const liveTitle = live?.title ?? live?.displayTitle ?? live?.projections?.values?.title
+      return (typeof liveTitle === 'string' && liveTitle.trim()) ? liveTitle : row.title
+    }
+    const release = (row, title) => ({
+      label: kodeT('移出 {name}', { name: title }),
       hint: '移回原来的项目',
       busy: current.pending === row.id,
       failed: current.error?.id === row.id,
@@ -604,9 +623,10 @@
     })
     return h(PanelList, { key: cardKey(sessionId), rows: others, renderFactorySlot, visibleLimit: 3, renderRow: row => {
       const kind = panelKindLabels[row.kind] ?? '会话'
-      const agentRow = h(PanelAgentRow, { key: row.id, row, title: row.title, kind, onOpen: () => open(row.id),
+      const title = resolveTitle(row)
+      const agentRow = h(PanelAgentRow, { key: row.id, row, title, kind, onOpen: () => open(row.id),
         // Filed here by hand: it can go back to its project.
-        remove: row.adopted ? release(row) : undefined })
+        remove: row.adopted ? release(row, title) : undefined })
       return current.error?.id === row.id
         ? h(typeof React !== 'undefined' ? React.Fragment : 'div', { key: row.id }, agentRow, h('p', { key: 'error', className: 'kode-error kode-panel-row-error', role: 'alert' }, current.error.text))
         : agentRow

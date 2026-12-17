@@ -3,7 +3,16 @@ import { BrowserWindow, WebContentsView, app, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { createViewDiagnostics, rendererError, remoteScope } from './view-diagnostics.mjs'
+import {
+  FIRST_INTERACTION_EVENTS,
+  RENDERER_ERROR_EVENTS,
+  createViewDiagnostics,
+  diagnosticRoute,
+  remoteScope,
+  rendererError,
+  startupDiagnostics,
+  viewTiming,
+} from './view-diagnostics.mjs'
 import { configureExtensionProxy, prepareExtensionAssets, recoverExtensionStyles } from './extension-session.mjs'
 
 export function extensionUrl(raw) {
@@ -16,13 +25,22 @@ export function viewBounds(rect, offset = { x: 0, y: 0 }) {
   if (![rect?.x, rect?.y, rect?.width, rect?.height].every(Number.isFinite)) throw new Error('Invalid view geometry')
   return { x: Math.round(rect.x + offset.x), y: Math.round(rect.y + offset.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) }
 }
+const sameBounds = (a, b) => Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
 const key = (extension, view) => JSON.stringify([extension, view])
+const DEFAULT_HIDE_DEBOUNCE_MS = 32
+
 export class Views {
-  constructor(window, engine, paths, desktop, browser) {
+  constructor(window, engine, paths, desktop, browser, options = {}) {
     Object.assign(this, { window, engine, paths, desktop, browser })
     this.items = new Map()
-    this.pending = new Map()
-    this.log = createViewDiagnostics(join(app.getPath('userData'), 'view-diagnostics.jsonl'), () => ({
+    this.creating = new Map()
+    this.generations = new Map()
+    this.intents = new Map()
+    this.hideTimers = new Map()
+    this.seq = 0
+    this.hideDebounceMs = Number.isFinite(options.hideDebounceMs) ? Math.max(0, options.hideDebounceMs) : DEFAULT_HIDE_DEBOUNCE_MS
+    this.now = typeof options.now === 'function' ? options.now : () => Date.now()
+    this.log = options.log ?? createViewDiagnostics(join(app.getPath('userData'), 'view-diagnostics.jsonl'), () => ({
       version: app.getVersion(), bundle: this.bundleCommit, enginePid: this.engine.child?.pid,
     }))
   }
@@ -35,150 +53,285 @@ export class Views {
     }
   }
   get(extension, view) { return this.items.get(key(extension, view)) }
+  cancelPendingHide(id) {
+    const pending = this.hideTimers.get(id)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.hideTimers.delete(id)
+  }
+  nextGeneration(id, intent) {
+    const generation = ++this.seq
+    this.generations.set(id, generation)
+    this.intents.set(id, intent)
+    return generation
+  }
+  isCurrentShow(id, generation) {
+    return this.generations.get(id) === generation && this.intents.get(id) === 'show'
+  }
+  async createView({ id, extension, view, bounds, fragment, parent }) {
+    const resolved = await this.engine.invoke('extension_resolve_view', { extension, view })
+    if (this.intents.get(id) === 'hide') return null
+    const url = extensionUrl(resolved.url)
+    if (fragment != null) url.hash = fragment
+    const contribution = resolved.contribution
+    const platform = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
+    const config = { platform, localDsh: extension === 'kode.new-ui' && view === 'dsh', drag: contribution.drag_region, attributes: { ...contribution.html_attributes?.['*'], ...contribution.html_attributes?.[platform] } }
+    const extensionSession = session.fromPartition('persist:kode-extensions')
+    await (this.extensionProxy ??= configureExtensionProxy(extensionSession).catch(error => {
+      this.extensionProxy = undefined
+      throw error
+    }))
+    let bootId
+    if (config.localDsh) {
+      const configDir = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
+        : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
+      const connection = process.env.KODE_WORKBENCH_CONNECTION ?? (configDir && join(configDir, 'kode', 'workbench-connection.json'))
+      const owner = connection && await readFile(connection + '.dsh-view.json', 'utf8').then(JSON.parse).catch(() => null)
+      try {
+        if (new URL(owner?.url).origin === url.origin && /^[a-f0-9-]{36}$/i.test(owner?.bootId)) bootId = owner.bootId
+      } catch {}
+      const prepare = (this.extensionAssets ?? Promise.resolve()).catch(() => {}).then(async () => {
+        const installed = (await this.engine.invoke('extension_list')).find(row => row.id === extension)
+        if (!installed) throw new Error('DSH extension metadata unavailable')
+        const build = await readFile(join(installed.dir, 'vendor/kode-dsh.json'), 'utf8')
+          .then(JSON.parse).catch(() => null)
+        this.bundleCommit = /^[a-f0-9]{7,64}$/i.test(build?.commit ?? '') ? build.commit : undefined
+        if (await prepareExtensionAssets(extensionSession, join(app.getPath('userData'), 'dsh-extension-assets.sha256'),
+          { version: app.getVersion(), extension: installed })) {
+          console.info('DSH extension version changed; cleared cached assets')
+        }
+      })
+      this.extensionAssets = prepare
+      await prepare
+    }
+    if (this.intents.get(id) === 'hide') return null
+    const embed = (await readFile(this.paths.embed, 'utf8')).replace('__KODE_EMBED_CONFIG__', JSON.stringify(config))
+    if (this.intents.get(id) === 'hide') return null
+    const native = new WebContentsView({
+      webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
+    })
+    // Native children cover the GUI's startup progress. Attach at the target
+    // size but keep the view and its overlays hidden until navigation finishes.
+    native.setVisible(false)
+    const createdAt = this.now()
+    const current = {
+      extension,
+      name: view,
+      view: native,
+      origin: url.origin,
+      url: resolved.url,
+      visible: false,
+      shownOnce: false,
+      bounds,
+      parent,
+      fragment,
+      currentRoute: fragment ?? null,
+      bootId,
+      metrics: { createdAt, loadStartedAt: undefined, domReadyAt: undefined, finishLoadAt: undefined, firstShowAt: undefined },
+    }
+    this.items.set(id, current)
+    this.window.contentView.addChildView(native)
+    native.setBounds(bounds)
+    const contents = native.webContents
+    this.log('create', current, { phase: 'electron-load', elapsedMs: 0 })
+    contents.on('render-process-gone', (_event, details) => {
+      this.log('render-process-gone', current, { phase: 'electron-load', ...viewTiming(current, this.now()), reason: details.reason, exitCode: details.exitCode })
+    })
+    contents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
+      this.log('did-fail-load', current, { phase: 'electron-load', ...viewTiming(current, this.now()), code, mainFrame })
+    })
+    contents.on('console-message', ({ level, message, lineNumber }) => {
+      if (level === 'error') this.log('console-error', current, { ...rendererError(message), line: lineNumber })
+    })
+    const allowed = candidate => { try { return new URL(candidate).origin === url.origin } catch { return false } }
+    contents.on('will-navigate', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
+    contents.on('will-redirect', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
+    contents.setWindowOpenHandler(details => {
+      const island = this.desktop.windowOpen(current, details)
+      if (island) return island
+      if (previewAllowed(current, details.url) && !details.postBody) {
+        current.preview?.destroy()
+        const preview = new BrowserWindow({ parent: this.window, width: 960, height: 720,
+          webPreferences: { session: extensionSession, sandbox: true, contextIsolation: true, nodeIntegration: false } })
+        current.preview = preview
+        const wc = preview.webContents
+        wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+        const guard = (event, target) => { if (!previewAllowed(current, event.url ?? target)) event.preventDefault() }
+        wc.on('will-navigate', guard)
+        wc.on('will-redirect', guard)
+        preview.on('closed', () => { if (current.preview === preview) current.preview = null })
+        void preview.loadURL(details.url).catch(() => { if (!preview.isDestroyed()) preview.destroy() })
+        return { action: 'deny' }
+      }
+      // Explicit page links use the system browser; never give them a Kode preload.
+      if (/^https?:\/\//.test(details.url) && new URL(details.url).origin !== url.origin) void shell.openExternal(details.url)
+      return { action: 'deny' }
+    })
+    contents.on('did-create-window', (child, details) => this.desktop.childCreated(current, child, details))
+    contents.on('dom-ready', () => {
+      const now = this.now()
+      current.metrics.domReadyAt ??= now
+      this.log('dom-ready', current, { phase: 'electron-load', ...viewTiming(current, now) })
+      if (!contents.isDestroyed()) void contents.executeJavaScript(embed).catch(console.warn)
+    })
+    contents.on('did-finish-load', () => {
+      const now = this.now()
+      current.metrics.finishLoadAt ??= now
+      this.log('did-finish-load', current, { phase: 'electron-load', ...viewTiming(current, now) })
+    })
+    contents.on('did-navigate-in-page', (_event, candidateUrl, isMainFrame) => {
+      if (isMainFrame === false) return
+      const now = this.now()
+      const fromRoute = diagnosticRoute(current.currentRoute ?? current.fragment)
+      const toRoute = diagnosticRoute(candidateUrl)
+      if (typeof candidateUrl === 'string') {
+        try {
+          const parsed = new URL(candidateUrl)
+          current.currentRoute = parsed.hash.replace(/^#/, '') || parsed.pathname
+        } catch {}
+      }
+      this.log('did-navigate-in-page', current, {
+        phase: 'navigation',
+        ...viewTiming(current, now),
+        ...(fromRoute && fromRoute !== toRoute ? { fromRoute } : {}),
+        ...(toRoute ? { route: toRoute } : {}),
+        mainFrame: true,
+      })
+    })
+    current.metrics.loadStartedAt = this.now()
+    const loading = contents.loadURL(url.href).catch(error => {
+      this.log('load-rejected', current, { phase: 'electron-load', ...viewTiming(current, this.now()), ...rendererError(error.stack) })
+      if (this.items.get(id) === current) this.close(current)
+      throw error
+    }).finally(() => { current.loading = undefined })
+    loading.catch(() => {})
+    current.loading = loading
+    return current
+  }
+  async applyFragment(current, fragment) {
+    const fromRoute = diagnosticRoute(current.currentRoute ?? current.fragment)
+    await current.view.webContents.executeJavaScript(`location.hash = ${JSON.stringify(fragment)}`)
+    current.fragment = fragment
+    current.currentRoute = fragment
+    const toRoute = diagnosticRoute(fragment)
+    this.log('route-change', current, {
+      phase: 'navigation',
+      ...viewTiming(current, this.now()),
+      ...(fromRoute && fromRoute !== toRoute ? { fromRoute } : {}),
+      ...(toRoute ? { route: toRoute } : {}),
+    })
+  }
   async show({ extension, view, rect, fragment, hostExtension, hostView, restack }) {
     const id = key(extension, view)
     const parent = hostExtension ? this.get(hostExtension, hostView) : null
     if (hostExtension && !parent?.visible) throw new Error('Host view is not open')
     const bounds = viewBounds(rect, parent?.view.getBounds())
-    const generation = Symbol()
-    this.pending.set(id, generation)
+    this.cancelPendingHide(id)
+    const generation = this.nextGeneration(id, 'show')
     let current = this.items.get(id)
     // Reordering an existing view must preserve its renderer and in-flight load.
     // The Rust engine resolves the manifest and starts the backend. Geometry
     // updates of an already visible view never execute business RPC.
     if (!current) {
-      const resolved = await this.engine.invoke('extension_resolve_view', { extension, view })
-      if (this.pending.get(id) !== generation) return
-      const url = extensionUrl(resolved.url)
-      if (fragment != null) url.hash = fragment
-      const contribution = resolved.contribution
-      const platform = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
-      const config = { platform, localDsh: extension === 'kode.new-ui' && view === 'dsh', drag: contribution.drag_region, attributes: { ...contribution.html_attributes?.['*'], ...contribution.html_attributes?.[platform] } }
-      const extensionSession = session.fromPartition('persist:kode-extensions')
-      await (this.extensionProxy ??= configureExtensionProxy(extensionSession).catch(error => {
-        this.extensionProxy = undefined
-        throw error
-      }))
-      let bootId
-      if (config.localDsh) {
-        const configDir = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
-          : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
-        const connection = process.env.KODE_WORKBENCH_CONNECTION ?? (configDir && join(configDir, 'kode', 'workbench-connection.json'))
-        const owner = connection && await readFile(connection + '.dsh-view.json', 'utf8').then(JSON.parse).catch(() => null)
-        try {
-          if (new URL(owner?.url).origin === url.origin && /^[a-f0-9-]{36}$/i.test(owner?.bootId)) bootId = owner.bootId
-        } catch {}
-        const prepare = (this.extensionAssets ?? Promise.resolve()).catch(() => {}).then(async () => {
-          const installed = (await this.engine.invoke('extension_list')).find(row => row.id === extension)
-          if (!installed) throw new Error('DSH extension metadata unavailable')
-          const build = await readFile(join(installed.dir, 'vendor/kode-dsh.json'), 'utf8')
-            .then(JSON.parse).catch(() => null)
-          this.bundleCommit = /^[a-f0-9]{7,64}$/i.test(build?.commit ?? '') ? build.commit : undefined
-          if (await prepareExtensionAssets(extensionSession, join(app.getPath('userData'), 'dsh-extension-assets.sha256'),
-            { version: app.getVersion(), extension: installed })) {
-            console.info('DSH extension version changed; cleared cached assets')
-          }
-        })
-        this.extensionAssets = prepare
-        await prepare
+      let creating = this.creating.get(id)
+      const joinedCreate = Boolean(creating)
+      if (!creating) {
+        creating = this.createView({ id, extension, view, bounds, fragment, parent })
+          .finally(() => { if (this.creating.get(id) === creating) this.creating.delete(id) })
+        this.creating.set(id, creating)
       }
-      if (this.pending.get(id) !== generation) return
-      const embed = (await readFile(this.paths.embed, 'utf8')).replace('__KODE_EMBED_CONFIG__', JSON.stringify(config))
-      if (this.pending.get(id) !== generation) return
-      const native = new WebContentsView({
-        webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
-      })
-      // Native children cover the GUI's startup progress. Attach at the target
-      // size but keep the view and its overlays hidden until navigation finishes.
-      native.setVisible(false)
-      native.setBounds(bounds)
-      current = { extension, name: view, view: native, origin: url.origin, url: resolved.url, visible: false, parent, fragment, bootId }
-      this.items.set(id, current)
-      this.window.contentView.addChildView(native)
-      const contents = native.webContents
-      this.log('create', current)
-      contents.on('render-process-gone', (_event, details) => {
-        this.log('render-process-gone', current, { reason: details.reason, exitCode: details.exitCode })
-      })
-      contents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
-        this.log('did-fail-load', current, { code, mainFrame })
-      })
-      contents.on('console-message', ({ level, message, lineNumber }) => {
-        if (level === 'error') this.log('console-error', current, { ...rendererError(message), line: lineNumber })
-      })
-      const allowed = candidate => { try { return new URL(candidate).origin === url.origin } catch { return false } }
-      contents.on('will-navigate', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
-      contents.on('will-redirect', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
-      contents.setWindowOpenHandler(details => {
-        const island = this.desktop.windowOpen(current, details)
-        if (island) return island
-        if (previewAllowed(current, details.url) && !details.postBody) {
-          current.preview?.destroy()
-          const preview = new BrowserWindow({ parent: this.window, width: 960, height: 720,
-            webPreferences: { session: extensionSession, sandbox: true, contextIsolation: true, nodeIntegration: false } })
-          current.preview = preview
-          const wc = preview.webContents
-          wc.setWindowOpenHandler(() => ({ action: 'deny' }))
-          const guard = (event, target) => { if (!previewAllowed(current, event.url ?? target)) event.preventDefault() }
-          wc.on('will-navigate', guard)
-          wc.on('will-redirect', guard)
-          preview.on('closed', () => { if (current.preview === preview) current.preview = null })
-          void preview.loadURL(details.url).catch(() => { if (!preview.isDestroyed()) preview.destroy() })
-          return { action: 'deny' }
-        }
-        // Explicit page links use the system browser; never give them a Kode preload.
-        if (/^https?:\/\//.test(details.url) && new URL(details.url).origin !== url.origin) void shell.openExternal(details.url)
-        return { action: 'deny' }
-      })
-      contents.on('did-create-window', (child, details) => this.desktop.childCreated(current, child, details))
-      contents.on('dom-ready', () => { if (!contents.isDestroyed()) void contents.executeJavaScript(embed).catch(console.warn) })
-      current.loading = contents.loadURL(url.href).catch(error => {
-        this.log('load-rejected', current, rendererError(error.stack))
-        if (this.items.get(id) === current) this.close(current)
-        throw error
-      }).finally(() => { current.loading = undefined })
+      current = await creating
+      if (!current || !this.isCurrentShow(id, generation)) return
       await current.loading
+      if (!this.isCurrentShow(id, generation)) return
+      if (joinedCreate && fragment != null && fragment !== current.fragment) {
+        await this.applyFragment(current, fragment)
+      }
     } else {
       await current.loading
-      if (this.pending.get(id) !== generation) return
+      if (!this.isCurrentShow(id, generation)) return
       if (fragment != null) {
-        await current.view.webContents.executeJavaScript(`location.hash = ${JSON.stringify(fragment)}`)
-        current.fragment = fragment
+        await this.applyFragment(current, fragment)
       }
     }
-    if (this.pending.get(id) !== generation) return
-    this.pending.delete(id)
-    this.log(restack ? 'restack' : 'show', current)
+    if (!this.isCurrentShow(id, generation)) return
+    const wasVisible = current.visible
+    const initial = !current.shownOnce
+    const parentChanged = current.parent !== parent
+    const boundsChanged = !sameBounds(current.bounds, bounds)
+    const shouldRestack = Boolean(restack) || !wasVisible || parentChanged
     current.visible = true
+    current.shownOnce = true
     current.parent = parent
-    current.view.setBounds(bounds)
-    this.window.contentView.addChildView(current.view)
-    current.view.setVisible(true)
-    this.desktop.refresh()
-    this.syncOverlays()
-  }
-  hide(extension, view) {
-    for (const id of this.pending.keys()) {
-      const [e, v] = JSON.parse(id)
-      if ((!extension || e === extension) && (!view || v === view)) this.pending.delete(id)
+    if (boundsChanged) {
+      current.view.setBounds(bounds)
+      current.bounds = bounds
     }
-    for (const record of this.items.values()) {
-      if ((!extension || record.extension === extension) && (!view || record.name === view)) {
-        this.log('hide', record)
-        record.visible = false
-        record.view.setVisible(false)
-        this.browser.hideOwner(record)
-        this.desktop.hideOwner(record)
+    if (shouldRestack) {
+      current.view.setVisible(true)
+      this.window.contentView.addChildView(current.view)
+    }
+    if (restack || initial || !wasVisible) {
+      const now = this.now()
+      this.log(restack ? 'restack' : 'show', current, {
+        phase: 'electron-load',
+        ...viewTiming(current, now),
+        ...(initial && !restack ? { initial: true } : {}),
+      })
+      current.metrics.firstShowAt ??= now
+    }
+    if (shouldRestack || boundsChanged || initial) {
+      this.desktop.refresh()
+      this.syncOverlays()
+    }
+  }
+  commitHide(id, generation, { focusWindow = false } = {}) {
+    if (this.generations.get(id) !== generation || this.intents.get(id) !== 'hide') return
+    const record = this.items.get(id)
+    if (record && record.visible) {
+      this.log('hide', record, { phase: 'electron-load', ...viewTiming(record, this.now()) })
+      record.visible = false
+      record.view.setVisible(false)
+      this.browser.hideOwner(record)
+      this.desktop.hideOwner(record)
+      this.syncOverlays()
+    }
+    if (focusWindow && ![...this.items.values()].some(item => item.visible)) {
+      this.window.webContents.focus()
+    }
+  }
+  hide(extension, view, options = {}) {
+    const known = new Set([...this.items.keys(), ...this.creating.keys(), ...this.generations.keys()])
+    const matching = [...known].filter(id => {
+      const [e, v] = JSON.parse(id)
+      return (!extension || e === extension) && (!view || v === view)
+    })
+    if (!matching.length) {
+      if (!extension) this.window.webContents.focus()
+      return
+    }
+    const immediate = Boolean(options?.immediate) || this.hideDebounceMs <= 0
+    for (const id of matching) {
+      this.cancelPendingHide(id)
+      const generation = this.nextGeneration(id, 'hide')
+      if (immediate) {
+        this.commitHide(id, generation, { focusWindow: !extension })
+      } else {
+        const timer = setTimeout(() => {
+          if (this.hideTimers.get(id)?.generation === generation) this.hideTimers.delete(id)
+          this.commitHide(id, generation, { focusWindow: !extension })
+        }, this.hideDebounceMs)
+        this.hideTimers.set(id, { timer, generation })
       }
     }
-    this.syncOverlays()
-    if (!extension) this.window.webContents.focus()
   }
   close(record) {
     if (!record) return
-    this.log('close', record)
     const id = key(record.extension, record.name)
-    this.pending.delete(id)
+    this.cancelPendingHide(id)
+    this.generations.delete(id)
+    this.intents.delete(id)
+    this.log('close', record, { phase: 'electron-load', ...viewTiming(record, this.now()) })
     this.items.delete(id)
     record.preview?.destroy()
     this.browser.closeOwner(record)
@@ -194,7 +347,7 @@ export class Views {
     }
   }
   closeExtension(id) {
-    this.hide(id)
+    this.hide(id, undefined, { immediate: true })
     for (const record of [...this.items.values()]) if (record.extension === id) this.close(record)
   }
   async diagnose(record, params) {
@@ -203,7 +356,13 @@ export class Views {
       remoteScope(record, params)
       return this.log('remote-session', record)
     }
-    const event = ['js-error', 'unhandledrejection', 'blank-page', 'stylesheet-load-failed', 'token-form-cooldown'].includes(params.event)
+    if (FIRST_INTERACTION_EVENTS.has(params.event)) {
+      return this.log(params.event, record, {
+        ...startupDiagnostics(params),
+        ...viewTiming(record, this.now()),
+      })
+    }
+    const event = RENDERER_ERROR_EVENTS.has(params.event)
       ? params.event : 'view-diag'
     this.log(event, record, rendererError(params.message))
     if (record.extension === 'kode.new-ui' && record.name === 'dsh' && params.event === 'stylesheet-load-failed') {
@@ -224,5 +383,11 @@ export class Views {
     await record.view.webContents.executeJavaScript(script)
     return true
   }
-  destroy() { this.pending.clear(); for (const record of [...this.items.values()]) this.close(record) }
+  destroy() {
+    for (const id of [...this.hideTimers.keys()]) this.cancelPendingHide(id)
+    this.generations.clear()
+    this.intents.clear()
+    this.creating.clear()
+    for (const record of [...this.items.values()]) this.close(record)
+  }
 }

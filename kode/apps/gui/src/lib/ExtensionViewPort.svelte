@@ -1,8 +1,10 @@
 <script lang="ts" module>
+  import { ViewClaimCoordinator, sameShowSignature, type ShowSignature } from './extension_view_port'
+
   // Every mounted port drives the same native webview per extension view.
   // Only the most recent claimant may hide it, so tab switches cannot race a
   // late teardown of the previous tab's port against the new one's show.
-  let latestClaim = 0
+  const viewClaims = new ViewClaimCoordinator()
 </script>
 
 <script lang="ts">
@@ -48,6 +50,8 @@
 
   let host: HTMLDivElement | undefined = $state()
   let claim = 0
+  let claimedExtension: string | null = null
+  let activeShow: ShowSignature | null = null
   let attempt = $state(0)
 
   const startup = $derived($extensionProgress[target.extension])
@@ -73,73 +77,98 @@
    *  pull the page back from a session the user opened inside it. */
   let applied: string | null = null
 
-  async function show() {
+  async function show(signature: ShowSignature, session: string | null) {
     if (!host) return
-    claim = ++latestClaim
+    if (claimedExtension && claimedExtension !== signature.extension) hide()
+    claim = viewClaims.acquire(signature.extension)
+    claimedExtension = signature.extension
+    activeShow = signature
     const mine = claim
-    const next = fragment
+    const next = signature.fragment
     const started = Date.now()
-    const view = target.view.id
-    diag('info', 'dsh', 'showing the view page', { extension: target.extension, view, attempt, session: sessionRef ?? null })
+    const { extension, view } = signature
+    diag('info', 'dsh', 'showing the view page', { extension, view, attempt: signature.attempt, session })
     try {
       const box = rect()
-      await extensionIpc.showView(target.extension, target.view.id, box, next === applied ? null : next)
-      if (mine !== claim) return settleLate(mine)
+      await extensionIpc.showView(extension, view, box, next === applied ? null : next)
+      if (mine !== claim || claimedExtension !== extension) return settleLate(extension, mine)
       lastRect = box
       applied = next
       phase = 'ready'
       error = ''
-      diag('info', 'dsh', 'the view page is up', { extension: target.extension, view, elapsedMs: Date.now() - started })
+      diag('info', 'dsh', 'the view page is up', { extension, view, elapsedMs: Date.now() - started })
       // Starting can take minutes; Kode's chrome may have collapsed around
       // the port meanwhile, so place the view where the port is now.
       sync()
     } catch (e) {
-      if (mine !== claim) return
+      if (mine !== claim || claimedExtension !== extension) return
+      activeShow = null
       phase = 'error'
       error = e instanceof Error ? e.message : String(e)
-      diagError('dsh', 'showing the view page failed', e, { extension: target.extension, view, elapsedMs: Date.now() - started })
+      diagError('dsh', 'showing the view page failed', e, { extension, view, elapsedMs: Date.now() - started })
     }
   }
 
   function hide() {
-    if (claim && claim === latestClaim) void extensionIpc.hideViews(target.extension).catch(() => {})
+    const mine = claim
+    const extension = claimedExtension
     claim = 0
+    claimedExtension = null
+    activeShow = null
     lastRect = null
+    if (!mine || !extension) return
+    viewClaims.release(extension, mine, () => {
+      void extensionIpc.hideViews(extension).catch(() => {})
+    })
   }
 
   /** A show that lands after this port let go of the view (left the mode,
    *  switched tabs) would leave it on screen over Kode; hide it again unless
    *  another port has claimed it since. */
-  function settleLate(mine: number) {
-    if (mine === latestClaim) void extensionIpc.hideViews(target.extension).catch(() => {})
+  function settleLate(extension: string, mine: number) {
+    viewClaims.settleLate(extension, mine, () => {
+      void extensionIpc.hideViews(extension).catch(() => {})
+    })
   }
 
   $effect(() => {
-    void attempt
-    void fragment
-    if (shown && host) {
-      // A failure waits for Retry instead of looping.
-      if (untrack(() => phase) === 'error') return
-      void show()
-    } else {
-      hide()
-    }
+    const extension = target.extension
+    const view = target.view.id
+    const nextFragment = fragment
+    const currentAttempt = attempt
+    const shouldShow = shown && Boolean(host)
+    untrack(() => {
+      if (shouldShow) {
+        // A failure waits for Retry instead of looping.
+        if (phase === 'error') return
+        const signature: ShowSignature = { extension, view, fragment: nextFragment, attempt: currentAttempt }
+        if (claimedExtension === extension && viewClaims.isLatest(extension, claim) && sameShowSignature(activeShow, signature)) {
+          if (phase === 'ready') sync()
+          return
+        }
+        void show(signature, sessionRef ?? null)
+      } else {
+        hide()
+      }
+    })
   })
 
   let frame = 0
   function sync() {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
-      if (host && claim && claim === latestClaim && phase === 'ready') {
+      if (host && claim && claimedExtension && viewClaims.isLatest(claimedExtension, claim) && phase === 'ready') {
         const box = rect()
         if (sameRect(lastRect, box)) return
         lastRect = box
         const mine = claim
-        void extensionIpc.showView(target.extension, target.view.id, box, null)
-          .then(() => { if (mine !== claim) settleLate(mine) })
+        const extension = claimedExtension
+        const view = activeShow?.view ?? target.view.id
+        void extensionIpc.showView(extension, view, box, null)
+          .then(() => { if (mine !== claim || claimedExtension !== extension) settleLate(extension, mine) })
           .catch((e) => {
             lastRect = null
-            diag('warn', 'dsh', 'placing the view page failed', { extension: target.extension, error: describeError(e) })
+            diag('warn', 'dsh', 'placing the view page failed', { extension, error: describeError(e) })
           })
       }
     })
@@ -162,7 +191,10 @@
     }
   })
 
-  onDestroy(hide)
+  onDestroy(() => {
+    cancelAnimationFrame(frame)
+    hide()
+  })
 
   function retry() {
     diag('info', 'dsh', 'showing the view page again', { extension: target.extension, attempt })

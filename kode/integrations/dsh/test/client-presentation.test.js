@@ -396,7 +396,9 @@ test('every Agent owns independent model, effort and Fast defaults while the def
   const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   component(props); await new Promise(resolve => setImmediate(resolve))
   const body = component(props)
-  assert.ok(findNode(body, node => node.props?.['aria-label'] === '设置 Codex 默认模型'))
+  assert.ok(findNode(body, node => node.props?.['aria-label'] === '设置 Codex'))
+  assert.equal(findNode(body, node => node.props?.['aria-label'] === '设置 Codex 默认模型'), undefined, 'default model is tucked inside each Agent settings panel')
+  assert.equal(findNode(body, node => node.props?.className === 'kode-agent-option-row'), undefined, 'session isolation is tucked inside each Agent settings panel')
   assert.equal(findNode(body, node => node.type?.name === 'DefaultModelSettings'), undefined, 'no shared model editor is attached to the default Agent selector')
   const calls = [], scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }), SelectField: 'select', FastSwitch: 'switch', Failure: 'failure', useEffect() {},
@@ -1642,7 +1644,8 @@ test('running sessions use one steady avatar marker for default and custom artwo
  assert.match(css,/@keyframes kode-beacon-double\{0%,100%\{opacity:\.36\}20%\{opacity:1\}36%\{opacity:\.56\}52%\{opacity:\.96\}76%\{opacity:\.4\}\}/,'Plan A awaiting uses a 2.0s stationary double-beat beacon without rotation')
  assert.match(css,/@keyframes kode-serene-twinkle\{0%,100%\{opacity:\.34\}46%\{opacity:\.94\}58%\{opacity:\.88\}\}/,'Plan A done uses a 3.6s stationary serene twinkle without rotation')
  assert.doesNotMatch(css,/kode-aura-orbit-serene/,'done no longer rotates')
- assert.match(css,/\.kode-workspace-status\[data-status=done\]\{background:#65c799;opacity:\.85\}/,'a completed workspace dot no longer pulses')
+ assert.match(css,/\.kode-workspace-status\[data-status=awaiting\]\{background:#f0bd55;animation:kode-beacon-double-dot 2000ms ease-in-out infinite\}/,'awaiting workspace dot aligns with Plan A double-beat beacon')
+ assert.match(css,/\.kode-workspace-status\[data-status=done\]\{background:#65c799;animation:kode-serene-twinkle-dot 3600ms ease-in-out infinite\}/,'completed workspace dot aligns with Plan A serene twinkle')
  assert.match(source,/marked && h\('span', \{ className: 'kode-agent-avatar-dot' \}\)/,'the dot is a sibling of the clipped face, so the circle never hides it')
 })
 
@@ -3889,7 +3892,7 @@ test('sidebar session rows show a colored pending badge in place of the timestam
 test('bot rows surface the pending badge of any bot session and jump to it', () => {
   assert.match(source, /row\.pending\.length > 0 && h\(PendingBadge, \{ kind: row\.pending\[0\]\.kind, count: row\.pending\.length, onClick: event => \{ event\.stopPropagation\(\); clearHoverTimers\(\); setHovered\(null\); openSession\(row\.pending\[0\]\.id\) \} \}\)/)
   // The profile card uses that same pending interaction for the avatar and its single tag.
-  assert.match(source, /panelAvatarState\(row\.status, \{ pending: status\?\.pendingInteraction,/)
+  assert.match(source, /panelAvatarState\(row\.status,\s*\{\s*pending: status\?\.pendingInteraction/)
   assert.match(source, /detail: panelDetailTag\(state, model, kind\)/)
   const scope = {}
   vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsSidebarSection('))}

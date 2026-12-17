@@ -1,6 +1,4 @@
-/** Skills for a bot ("伙伴"): browsed on SkillHub or this computer, installed
- *  into the bot's own folder only. Every Agent reads project skills from its
- *  working directory, so one stored copy is linked into each Agent's folder. */
+/** The bot's stored copy backs both legacy project links and runtime overlays. */
 import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -164,7 +162,7 @@ function frontmatter(text) {
 
 /** Skills already on this computer, in the user-wide folders each Agent reads. */
 export async function localSkills({ home = homedir() } = {}) {
-  const roots = ['.claude', '.agents', '.codex', '.codebuddy', '.tclaude', '.cursor'].map(name => join(home, name, 'skills'))
+  const roots = ['.claude', '.agents', '.codex', '.codebuddy', '.tclaude', '.tcodex', '.cursor', '.gemini/config'].map(name => join(home, name, 'skills'))
   const found = []
   for (const root of roots) {
     let entries
@@ -173,6 +171,10 @@ export async function localSkills({ home = homedir() } = {}) {
       if (entry.name.startsWith('.') || !validSlug(entry.name) || (!entry.isDirectory() && !entry.isSymbolicLink())) continue
       const file = join(root, entry.name, 'SKILL.md')
       try {
+        if (entry.isSymbolicLink()) {
+          const resolved = (await realpath(file)).replaceAll('\\', '/')
+          if (/(?:^|[/.])agent-hub\/(?:sources|staging)\/|\/\.kode\/bots-runtime\//.test(resolved)) continue
+        }
         if ((await stat(file)).size > 1024 * 1024) continue
         const meta = frontmatter(await readFile(file, 'utf8'))
         found.push({ slug: entry.name, name: meta.name || entry.name, description: (meta.description ?? '').slice(0, 400), path: join(root, entry.name), file })
@@ -195,7 +197,8 @@ export async function removeSkill(home, slug) {
   if (!validSlug(slug)) throw new Error('无效的技能标识')
   for (const dir of SKILL_DIRS) {
     const link = join(home, dir, slug)
-    if ((await lstat(link).catch(() => null))?.isSymbolicLink()) await rm(link)
+    if ((await lstat(link).catch(() => null))?.isSymbolicLink() &&
+        await readlink(link) === relative(dirname(link), storeOf(home, slug))) await rm(link)
   }
   await rm(storeOf(home, slug), { recursive: true, force: true })
 }

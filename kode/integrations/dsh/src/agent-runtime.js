@@ -63,8 +63,10 @@ export function resolveEffectiveMemoryConfig(settings, catalog) {
       ? mc.autoRecall
       : enabled
   const defaultScope = typeof mc?.defaultScope === 'string' && mc.defaultScope.trim() ? mc.defaultScope.trim() : null
-  const botId = typeof mc?.botId === 'string' && mc.botId.trim() ? mc.botId.trim() : null
-  return { enabled, autoRecall, defaultScope, botId }
+  const rawBotId = typeof mc?.botId === 'string' && mc.botId.trim()
+    ? mc.botId.trim()
+    : (typeof catalog?.botId === 'string' && catalog.botId.trim() ? catalog.botId.trim() : null)
+  return { enabled, autoRecall, defaultScope, botId: rawBotId }
 }
 
 export class AgentRuntimeAdapter {
@@ -242,7 +244,9 @@ export class AgentRuntimeAdapter {
   catalogKey(provider, profile, extensionRevision, modelHint) {
     const revision = profile.type === 'cursor' ? `${extensionRevision}.parameterized-v2` : extensionRevision
     const hint = profile.type === 'codex' || profile.protocol === 'codex' ? '' : modelHint ?? ''
-    return `${provider}:${profileRevision(profile)}:${revision}:${encodeURIComponent(hint)}`
+    const ctx = profile.overlayContext
+    const scope = ctx ? `:${ctx.botId}:${ctx.child ? 'child' : 'main'}:${ctx.updatedAt ?? 0}` : ''
+    return `${provider}:${profileRevision(profile)}:${revision}${scope}:${encodeURIComponent(hint)}`
   }
   /** Advertised models already probed in this process (or persisted from a
    *  recent run), or null. Never starts a native CLI: the creation path takes a
@@ -267,7 +271,7 @@ export class AgentRuntimeAdapter {
   commandsFor(entry, profile, cwd) {
     if (!entry.commands.has(cwd)) {
       entry.commands.set(cwd, (async () => {
-        const commands = await classifyCommands(entry.nativeCommands, profile, cwd)
+        const commands = await classifyCommands(entry.nativeCommands, entry.resolvedProfile ?? profile, cwd)
         const discovered = entry.skills ? await entry.skills : undefined
         if (discovered) commands.push(...discovered.skills.map(skill => ({ name: skill.name, description: skill.description, kind: 'skill', input: { hint: '技能参数或任务' } })))
         return commands
@@ -280,7 +284,8 @@ export class AgentRuntimeAdapter {
     ready.promise.catch(() => {})
     const entry = { models: ready.promise, probe: null, commands: new Map(), nativeCommands: [], skills: undefined }
     const probe = (async () => {
-      const session = await createNativeSession(await this.resolveProfile(profile), cwd)
+      entry.resolvedProfile = await this.resolveProfile(profile)
+      const session = await createNativeSession(entry.resolvedProfile, cwd)
       this.probes.add(session)
       try {
         // Codex shares one initialize handshake for both independent RPCs.
@@ -307,12 +312,12 @@ export class AgentRuntimeAdapter {
         entry.selectedModelOnly = Boolean(session.threadId && profile.type !== 'codex' && profile.protocol !== 'codex')
         entry.readyModels = modelCatalog.models
         ready.resolve(modelCatalog)
-        this.saveDiskCatalogEntry(key, { ...modelCatalog, nativeCommands: entry.nativeCommands, selectedModelOnly: entry.selectedModelOnly })
+        if (!profile.overlayContext) this.saveDiskCatalogEntry(key, { ...modelCatalog, nativeCommands: entry.nativeCommands, selectedModelOnly: entry.selectedModelOnly })
         // Skills ride the same handshake; keep the probe session alive until
         // they settle so a later caller reading commands does not find them gone.
         if (entry.skills) {
           const skills = await entry.skills
-          this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands, skills })
+          if (!profile.overlayContext) this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands, skills })
         }
         return modelCatalog
       } finally { this.probes.delete(session); await session.close() }
@@ -342,15 +347,19 @@ export class AgentRuntimeAdapter {
     timer.unref?.()
     this.refreshTimers.add(timer)
   }
-  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true, exact = false) {
+  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true, exact = false, agent) {
     this.stop.signal.throwIfAborted()
-    const profile = profileOverride ?? this.profile(provider)
+    let profile = profileOverride ?? this.profile(provider)
+    const overlayContext = agent && await this.overlayContext?.(agent)
+    if (overlayContext) profile = { ...profile, overlayContext }
     const extensionRevision = await this.extensionRevision?.() ?? 0
     const detailKey = this.catalogKey(provider, profile, extensionRevision, modelHint)
     const key = this.catalogFamily(detailKey)
     let entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
     if (!entry) {
-      if (this.modelCatalogCacheFile) {
+      // Never restore another process's pending skill/command snapshot for a
+      // partner. Materialize the current overlay before command discovery.
+      if (this.modelCatalogCacheFile && !overlayContext) {
         await this.loadDiskCatalog()
         entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
         const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, key)
@@ -430,9 +439,9 @@ export class AgentRuntimeAdapter {
     return { ...options, reasoningEffort: efforts.some(row => row.id === legacyEffort) ? legacyEffort : fallback && efforts.some(row => row.id === fallback) ? fallback : undefined }
   }
   async listCommands(provider, profile) { return (await this.capabilities(provider, profile)).commands }
-  async listSkills(provider, profile, cwd) {
+  async listSkills(provider, profile, cwd, agent) {
     if (profile.type !== 'codex' && profile.protocol !== 'codex') return { skills: [], errors: [] }
-    const session = await createNativeSession(await this.resolveProfile(profile), cwd ?? process.cwd())
+    const session = await createNativeSession(await this.resolveProfile(profile, agent), cwd ?? process.cwd())
     this.probes.add(session)
     try { return await session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)])) }
     finally { this.probes.delete(session); await session.close() }
@@ -736,16 +745,19 @@ export class AgentRuntimeAdapter {
       const mountTitleTool = titles && (firstTitle || !binding.threadId && !agent.session.header.parentSession
         && !agent.session.header.title?.trim() && titles.get(agent.session)?.source.kind !== 'user')
       const tools = mountTitleTool ? [...(options.tools ?? []), nameSessionTool] : options.tools ?? []
+      if (!options.nativeContinuation) await this.extensionRevision?.()
       runtime = this.live.get(agent.id)
       const autoCompactRevision = profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact')?.seq ?? -1 : -1
       const needsToolRefresh = Boolean(runtime && !options.nativeContinuation && tools.some(tool => !runtime.tools?.some(existing => existing.name === tool.name)))
-      if (runtime && (runtime.autoCompactRevision !== autoCompactRevision || needsToolRefresh)) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
+      if (runtime && (runtime.extensionsStale || runtime.autoCompactRevision !== autoCompactRevision || needsToolRefresh)) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
       if (runtime?.rpc.closed) { this.live.delete(agent.id); runtime = undefined }
       if (!runtime && options.nativeContinuation) throw new Error('原生目标连接已关闭，不能重放继续事件。')
       let threadPatch
       if (!runtime) {
+        const generation = this.extensionGeneration
         const opened = await this.createRuntime(agent, binding, tools, signal, rewind)
         runtime = opened.runtime
+        if (generation !== this.extensionGeneration) runtime.extensionsStale = true
         threadPatch = opened.threadPatch
         this.live.set(agent.id, runtime)
         binding = { ...(this.profiles.binding(agent.id) ?? binding), ...threadPatch }
@@ -969,6 +981,7 @@ export class AgentRuntimeAdapter {
     } finally {
       this.busy.delete(agent.id)
       this.stepPreparers.delete(agent.id)
+      if (completed && runtime?.extensionsStale) await this.closeSession(agent.id)
       if (!completed) {
         if (runtime) {
           await runtime.close(); this.live.delete(agent.id)
@@ -980,6 +993,20 @@ export class AgentRuntimeAdapter {
     }
   }
   async closeSession(id) { const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
+  async invalidateExtensions(botId) {
+    this.extensionGeneration = (this.extensionGeneration ?? 0) + 1
+    this.resetExtensionRevision?.()
+    this.catalogs.clear()
+    this.diskCatalog.clear()
+    const closing = []
+    for (const [id, runtime] of this.live) {
+      const owner = runtime.profile?.botRuntime?.botId
+      if (botId instanceof Set ? !botId.has(owner) : botId && owner !== botId) continue
+      if (this.busy.has(id)) runtime.extensionsStale = true
+      else closing.push(this.closeSession(id))
+    }
+    await Promise.allSettled(closing)
+  }
   supportsSteering(agent) {
     const profile = this.profiles.binding(agent.id)?.profile ?? this.profiles.list().find(profile => profileRoute(profile.id) === agent.options?.provider)
     return Boolean(profile && (['codex', 'claude', 'cursor', 'codebuddy', 'antigravity'].includes(profile.type) || profile.protocol === 'codex' || this.live.get(agent.id)?.supportsSteering?.()) && !this.live.get(agent.id)?.steeringUnsupported)
@@ -1140,7 +1167,8 @@ export async function installAgentRuntime(ctx, config) {
       const profile = profiles.binding(agent.id)?.profile ?? profiles.list().find(row => profileRoute(row.id) === selection)
       void mountNativeCommands(agent, service, profile).catch(error => ctx.logger.warn('Native command mount failed: %s', error.message))
     },
-    recordBinding: (agent, profile) => {
+    recordBinding: (agent, profile, context) => {
+      if (context) appendPluginRecord(agent.session, 'plugin:kode/bot-runtime', context)
       appendPluginRecord(agent.session, 'plugin:kode/agent-binding', { profileId: profile.id, name: profile.name, type: profile.type, uiChannel: runtimes.get(profile.type)?.uiChannel ?? 'native' })
       void mountNativeCommands(agent, service, profile).catch(error => ctx.logger.warn('Native command mount failed: %s', error.message))
     },

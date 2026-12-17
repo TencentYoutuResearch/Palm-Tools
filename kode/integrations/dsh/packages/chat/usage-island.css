@@ -19,7 +19,7 @@
 :is(.kode-token-notch,.kode-n1-top-strip)[data-state=done]>.kode-notch-aura-wash{background:linear-gradient(to top,rgba(78,209,126,.17) 0%,rgba(78,209,126,.03) 52%,transparent 100%);animation:kode-notch-aura-done-wash 3.8s ease-in-out infinite}
 @keyframes kode-notch-aura-stream{from{background-position:0 0}to{background-position:260px 0}}
 @keyframes kode-notch-aura-stream-wash{from{background-position:0 0,0 0}to{background-position:0 0,260px 0}}
-@keyframes kode-notch-aura-stream-dual{from{background-position:0 0,260px 0}to{background-position:260px 0,0 0}}
+@keyframes kode-notch-aura-stream-dual{from{background-position:0 0,0 0}to{background-position:260px 0,260px 0}}
 @keyframes kode-notch-aura-awaiting-beacon{0%,100%{opacity:.34}14%{opacity:1}27%{opacity:.42}41%{opacity:.94}64%{opacity:.34}}
 @keyframes kode-notch-aura-awaiting-wash{0%,100%{opacity:.25}14%{opacity:.95}27%{opacity:.36}41%{opacity:.85}64%{opacity:.25}}
 @keyframes kode-notch-aura-done-breathe{0%,100%{opacity:.34}50%{opacity:.9}}

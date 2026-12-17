@@ -145,7 +145,9 @@ test('AgentAvatar drives delegating at 360ms (every 2 ticks) on the single 180ms
     return scope.AgentAvatar({ profile: { avatar: { id: 'kanade' } }, status, size: 24, preview: false })
   }
 
-  // First render sets moving=true; second render subscribes to the shared 180ms timer.
+  // First render registers IntersectionObserver; entering viewport starts moving=true and subscribes to the shared 180ms timer.
+  render('delegating')
+  ioCallback([{ isIntersecting: true }])
   render('delegating')
   let el = render('delegating')
   assert.equal(intervalCalls, 1, 'starts the shared 180ms timer once')
@@ -242,11 +244,79 @@ test('workspace status only reflects direct main-agent states while global statu
   assert.deepEqual(plain(gPure.counts), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
   assert.equal(gPure.label, '全局：1 个会话委派中')
 
-  // Global activity: folded child awaiting bubbles up to awaiting.
+  // Global activity: child awaiting/done/ongoing are completely ignored from direct notch counts,
+  // while the parent keeps delegating (violet) whenever a child is working (running or awaiting).
   const liveAwait = new Map([['parent', { running: false }], ['child', { running: false, pendingInteraction: { kind: 'approval' } }]])
   const gAwait = scope.globalSessionActivity(data, { byId: {} }, liveAwait, [], links)
-  assert.equal(gAwait.state, 'awaiting')
-  assert.equal(gAwait.counts.awaiting, 1)
+  assert.equal(gAwait.state, 'delegating')
+  assert.deepEqual(plain(gAwait.counts), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
+
+  // Child done (completionUnread) alone never turns the notch green.
+  const liveChildDone = new Map([['parent', { running: false }], ['child', { running: false, completionUnread: true }]])
+  const gChildDone = scope.globalSessionActivity(data, { byId: {} }, liveChildDone, [], links)
+  assert.equal(gChildDone.state, 'idle')
+  assert.deepEqual(plain(gChildDone.counts), { delegating: 0, ongoing: 0, done: 0, awaiting: 0 })
+
+  // Parent just finished its dispatch turn (completionUnread: true -> directState: done) while child is still working:
+  // single-session priority awaiting > ongoing > delegating > done preserves parent's delegating violet aura.
+  const liveParentDispatchDone = new Map([
+    ['parent', { running: false, completionUnread: true }],
+    ['child', { running: true }],
+  ])
+  const gParentDispatchDone = scope.globalSessionActivity(data, { byId: {} }, liveParentDispatchDone, [], links)
+  assert.equal(gParentDispatchDone.state, 'delegating')
+  assert.deepEqual(plain(gParentDispatchDone.counts), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
+
+  // CamelCase parentSessionId (from catalog.byId / workspace-directory) and origin:'subagent' are recognized as children.
+  const camelChildRows = {
+    parent: {},
+    camelRunning: { parentSessionId: 'parent' },
+    camelDone: { parentSessionId: 'parent' },
+    camelAwait: { parentSessionId: 'parent' },
+    orphanSub: { origin: 'subagent' },
+  }
+  const collectedChildren = scope.collectChildSessionIds(camelChildRows, [], null)
+  assert.deepEqual([...collectedChildren].sort(), ['camelAwait', 'camelDone', 'camelRunning', 'orphanSub'])
+
+  const gCamelDoneAndSub = scope.globalSessionActivity(
+    { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'parent' }] }] },
+    { byId: { parent: {}, camelDone: { parentSessionId: 'parent' }, orphanSub: { origin: 'subagent' } } },
+    new Map([
+      ['parent', { running: false }],
+      ['camelDone', { running: false, completionUnread: true }],
+      ['orphanSub', { running: true, pendingInteraction: { kind: 'approval' } }],
+    ]),
+    [],
+    [],
+  )
+  assert.equal(gCamelDoneAndSub.state, 'idle')
+  assert.deepEqual(plain(gCamelDoneAndSub.counts), { delegating: 0, ongoing: 0, done: 0, awaiting: 0 })
+
+  const gCamelRunning = scope.globalSessionActivity(
+    { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'parent' }] }] },
+    { byId: { parent: {}, camelRunning: { parentSessionId: 'parent' } } },
+    new Map([
+      ['parent', { running: false, completionUnread: true }],
+      ['camelRunning', { running: true }],
+    ]),
+    [],
+    [],
+  )
+  assert.equal(gCamelRunning.state, 'delegating')
+  assert.deepEqual(plain(gCamelRunning.counts), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
+
+  // Multi-hop descendant (parent -> child -> grandchild): idle child + running grandchild maps delegating to top-level parent
+  // while both child and grandchild are ignored from direct counts.
+  const chainData = { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'parent' }, { id: 'child' }, { id: 'grandchild' }] }] }
+  const chainLive = new Map([
+    ['parent', { running: false, completionUnread: true }],
+    ['child', { running: false, completionUnread: true }],
+    ['grandchild', { running: true }],
+  ])
+  const chainLinks = [{ parent: 'parent', child: 'child' }, { parent: 'child', child: 'grandchild' }]
+  const gChain = scope.globalSessionActivity(chainData, { byId: {} }, chainLive, [], chainLinks)
+  assert.equal(gChain.state, 'delegating')
+  assert.deepEqual(plain(gChain.counts), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
 
   // Global activity: independent ongoing session outranks delegating.
   const dataMixed = { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'parent' }, { id: 'child' }, { id: 'solo' }] }] }
@@ -466,6 +536,8 @@ test('Scheme B violet double-core dot styles stay on partner sidebar and usage-i
   assert.doesNotMatch(islandCss, /\.kode-island-host>i\b/)
   assert.doesNotMatch(islandCss, /\.kode-n1-top-dot\b/)
   assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim\{[^}]*kode-notch-aura-stream-dual/)
+  assert.match(islandCss, /@keyframes kode-notch-aura-stream-dual\{from\{background-position:0 0,0 0\}to\{background-position:260px 0,260px 0\}\}/)
+  assert.doesNotMatch(islandCss, /@keyframes kode-notch-aura-stream-dual\{[^}]*260px 0,0 0/)
 })
 
 test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background preview whitespace, and softens sticky topbar', () => {
