@@ -12,10 +12,12 @@
     const [content, setContent] = useState(item.task?.payload?.content ?? '')
     const [confirmDelete, setConfirmDelete] = useState(false)
     const { task, run } = item
+    // A plan keeps `kind: plan` after it is approved, so approval controls must follow its status, not its kind.
+    const planPending = task?.kind === 'plan' && task.status === 'needs_user'
     const header = h('div', { className: 'kode-kanban-card-head' },
       showBot && bot && h('span', { className: 'kode-kanban-who' }, h(BotAvatar, { bot, size: 18, showStatus: false }), h('span', null, bot.name)),
       h('span', { className: 'kode-kanban-time' }, shortTime(item.time)),
-      task?.kind === 'task' && (confirmDelete
+      (task?.kind === 'task' || (task?.kind === 'plan' && !planPending)) && (confirmDelete
         ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('删除任务「{name}」？', { name: task.title }) },
             h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmDelete(false) }, '取消'),
             h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmDelete(false); void onAct({ action: 'task_delete', id: task.id }) } }, '确认删除'))
@@ -35,6 +37,14 @@
         h('div', { className: 'kode-kanban-actions' },
           h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void onAct({ action: 'task_approve', id: task.id, note }) }, kodeT('批准')),
           h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, kodeT('不同意'))))
+    }
+
+    // An approved plan stays in the done column as history only: no approval controls.
+    if (item.kind === 'plan' && !planPending) {
+      return h('li', { className: 'kode-kanban-card is-plan', 'data-status': task.status },
+        header,
+        h('strong', { className: 'kode-kanban-title' }, task.title),
+        task.reason && h('p', { className: 'kode-secondary kode-kanban-desc' }, task.reason))
     }
 
     if (item.kind === 'plan') {
