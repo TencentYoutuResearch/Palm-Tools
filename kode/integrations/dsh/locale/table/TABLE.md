@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2223 / 2223 | 100.0% |
-| en | English | 2223 / 2223 | 100.0% |
-| ja | 日本語 | 2118 / 2223 | 95.3% |
-| es | Español | 2110 / 2223 | 94.9% |
-| fr | Français | 2110 / 2223 | 94.9% |
-| de | Deutsch | 2110 / 2223 | 94.9% |
-| ru | Русский | 2110 / 2223 | 94.9% |
-| pt | Português (Brasil) | 2110 / 2223 | 94.9% |
+| zh | 中文 | 2242 / 2242 | 100.0% |
+| en | English | 2242 / 2242 | 100.0% |
+| ja | 日本語 | 2137 / 2242 | 95.3% |
+| es | Español | 2129 / 2242 | 95.0% |
+| fr | Français | 2129 / 2242 | 95.0% |
+| de | Deutsch | 2129 / 2242 | 95.0% |
+| ru | Русский | 2129 / 2242 | 95.0% |
+| pt | Português (Brasil) | 2129 / 2242 | 95.0% |
 
-源文案 2223 条；Client 源码中尚未收录的中文文案 218 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2242 条；Client 源码中尚未收录的中文文案 218 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2251,3 +2251,22 @@
 | Agent 与模型 | Agents & models | Agent とモデル | Agentes y modelos | Agents et modèles | Agents & Modelle | Агенты и модели | Agentes e modelos |
 | 协作与委派 | Collaboration & delegation | コラボと委任 | Colaboración y delegación | Collaboration et délégation | Zusammenarbeit & Delegation | Совместная работа и делегирование | Colaboração e delegação |
 | 会话与通知 | Sessions & notifications | セッションと通知 | Sesiones y notificaciones | Sessions et notifications | Sitzungen & Benachrichtigungen | Сессии и уведомления | Sessões e notificações |
+| 当前过滤条件下无关联连线 | No linked memories under the current filter | 現在の絞り込み条件では関連リンクがありません | No hay memorias enlazadas con el filtro actual | Aucune mémoire liée avec le filtre actuel | Keine verknüpften Erinnerungen im aktuellen Filter | Нет связанных воспоминаний для текущего фильтра | Nenhuma memória vinculada com o filtro atual |
+| 来源会话 | Source session | 元のセッション | Sesión de origen | Session source | Quellsitzung | Исходная сессия | Sessão de origem |
+| 打开来源会话 | Open source session | 元のセッションを開く | Abrir sesión de origen | Ouvrir la session source | Quellsitzung öffnen | Открыть исходную сессию | Abrir sessão de origem |
+| 已到期 | Expired | 期限切れ | Caducado | Expiré | Abgelaufen | Истекло | Expirado |
+| 存疑 {n} | Flagged {n} | 要確認 {n} | Cuestionado {n} | Signalé {n} | Fraglich {n} | Под вопросом {n} | Sinalizado {n} |
+| 已验证 | Verified | 検証済み | Verificado | Vérifié | Verifiziert | Проверено | Verificado |
+| 命中 {n} 次 | {n} recalls | {n} 回ヒット | {n} aciertos | {n} rappels | {n} Treffer | {n} совпадений | {n} acertos |
+| 在星图中定位 | Locate in graph | グラフで位置表示 | Ubicar en el grafo | Localiser dans le graphe | Im Graphen lokalisieren | Показать на графе | Localizar no grafo |
+| 跨伙伴提炼工程经验与避坑准则，审批后自动纳入跨会话检索与图谱关联 | Distill engineering lessons and pitfalls across partners; approved items join cross-session recall and graph links | パートナー横断で知見と注意点を抽出し、承認後にクロスセッション検索とグラフ連携へ自動反映します | Destila lecciones y advertencias entre socios; al aprobarlas se incorporan a la recuperación entre sesiones y al grafo | Capitalise les retours d’expérience entre partenaires ; après validation, ils rejoignent la recherche inter-sessions et le graphe | Sammelt Erfahrungen und Stolperfallen über Partner hinweg; freigegebene Einträge fließen in Suche und Wissensgraph ein | Собирает инженерный опыт и подводные камни от всех партнёров; после одобрения попадает в поиск и граф | Consolida aprendizados e armadilhas entre parceiros; itens aprovados entram na busca entre sessões e no grafo |
+| 已入库 | Saved | 保存済み | Guardadas | Enregistrées | Gespeichert | Сохранено | Salvas |
+| 待审批 | Pending | 承認待ち | Pendientes | En attente | Ausstehend | Ожидают | Pendentes |
+| 累计命中 | Total recalls | 累計ヒット | Aciertos totales | Rappels cumulés | Treffer gesamt | Всего совпадений | Total de acertos |
+| 批准后全额返还，6 小时恢复至上限 | Fully refunded on approval; recovers to cap over 6 hours | 承認で全額返還され、6時間で上限まで回復します | Se reembolsa por completo al aprobar; se recupera al máximo en 6 horas | Remboursée intégralement après approbation ; se recharge au plafond en 6 heures | Bei Freigabe vollständig erstattet; lädt sich in 6 Stunden auf das Maximum auf | Полностью возвращается при одобрении; восстанавливается до лимита за 6 часов | Reembolsada integralmente ao aprovar; recupera ao limite em 6 horas |
+| 能量上限 {max} | Energy cap {max} | エネルギー上限 {max} | Límite de energía {max} | Plafond d’énergie {max} | Energielimit {max} | Лимит энергии {max} | Limite de energia {max} |
+| 置信度 {confidence} | Confidence {confidence} | 信頼度 {confidence} | Confianza {confidence} | Confiance {confidence} | Konfidenz {confidence} | Уверенность {confidence} | Confiança {confidence} |
+| 旧记忆将被替代 | Current memory to be replaced | 置き換え対象の旧記憶 | Memoria actual que se reemplazará | Mémoire actuelle à remplacer | Bisherige Erinnerung wird ersetzt | Заменяемое старое воспоминание | Memória atual a ser substituída |
+| 拟替换为新规则 | Proposed replacement rule | 新しい置き換え案 | Nueva regla propuesta | Nouvelle règle proposée | Vorgeschlagene neue Regel | Предлагаемое новое правило | Nova regra proposta |
+| 批量审批 | Batch review | 一括承認 | Revisión por lotes | Validation par lot | Sammelprüfung | Пакетная проверка | Revisão em lote |
+| 已选中 {n} 条 | {n} selected | {n} 件選択中 | {n} seleccionadas | {n} sélectionnées | {n} ausgewählt | Выбрано: {n} | {n} selecionadas |

@@ -19358,6 +19358,177 @@
       "de": "Sitzungen & Benachrichtigungen",
       "ru": "Сессии и уведомления",
       "pt": "Sessões e notificações"
+    },
+    "当前过滤条件下无关联连线": {
+      "en": "No linked memories under the current filter",
+      "ja": "現在の絞り込み条件では関連リンクがありません",
+      "es": "No hay memorias enlazadas con el filtro actual",
+      "fr": "Aucune mémoire liée avec le filtre actuel",
+      "de": "Keine verknüpften Erinnerungen im aktuellen Filter",
+      "ru": "Нет связанных воспоминаний для текущего фильтра",
+      "pt": "Nenhuma memória vinculada com o filtro atual"
+    },
+    "来源会话": {
+      "en": "Source session",
+      "ja": "元のセッション",
+      "es": "Sesión de origen",
+      "fr": "Session source",
+      "de": "Quellsitzung",
+      "ru": "Исходная сессия",
+      "pt": "Sessão de origem"
+    },
+    "打开来源会话": {
+      "en": "Open source session",
+      "ja": "元のセッションを開く",
+      "es": "Abrir sesión de origen",
+      "fr": "Ouvrir la session source",
+      "de": "Quellsitzung öffnen",
+      "ru": "Открыть исходную сессию",
+      "pt": "Abrir sessão de origem"
+    },
+    "已到期": {
+      "en": "Expired",
+      "ja": "期限切れ",
+      "es": "Caducado",
+      "fr": "Expiré",
+      "de": "Abgelaufen",
+      "ru": "Истекло",
+      "pt": "Expirado"
+    },
+    "存疑 {n}": {
+      "en": "Flagged {n}",
+      "ja": "要確認 {n}",
+      "es": "Cuestionado {n}",
+      "fr": "Signalé {n}",
+      "de": "Fraglich {n}",
+      "ru": "Под вопросом {n}",
+      "pt": "Sinalizado {n}"
+    },
+    "已验证": {
+      "en": "Verified",
+      "ja": "検証済み",
+      "es": "Verificado",
+      "fr": "Vérifié",
+      "de": "Verifiziert",
+      "ru": "Проверено",
+      "pt": "Verificado"
+    },
+    "命中 {n} 次": {
+      "en": "{n} recalls",
+      "ja": "{n} 回ヒット",
+      "es": "{n} aciertos",
+      "fr": "{n} rappels",
+      "de": "{n} Treffer",
+      "ru": "{n} совпадений",
+      "pt": "{n} acertos"
+    },
+    "在星图中定位": {
+      "en": "Locate in graph",
+      "ja": "グラフで位置表示",
+      "es": "Ubicar en el grafo",
+      "fr": "Localiser dans le graphe",
+      "de": "Im Graphen lokalisieren",
+      "ru": "Показать на графе",
+      "pt": "Localizar no grafo"
+    },
+    "跨伙伴提炼工程经验与避坑准则，审批后自动纳入跨会话检索与图谱关联": {
+      "en": "Distill engineering lessons and pitfalls across partners; approved items join cross-session recall and graph links",
+      "ja": "パートナー横断で知見と注意点を抽出し、承認後にクロスセッション検索とグラフ連携へ自動反映します",
+      "es": "Destila lecciones y advertencias entre socios; al aprobarlas se incorporan a la recuperación entre sesiones y al grafo",
+      "fr": "Capitalise les retours d’expérience entre partenaires ; après validation, ils rejoignent la recherche inter-sessions et le graphe",
+      "de": "Sammelt Erfahrungen und Stolperfallen über Partner hinweg; freigegebene Einträge fließen in Suche und Wissensgraph ein",
+      "ru": "Собирает инженерный опыт и подводные камни от всех партнёров; после одобрения попадает в поиск и граф",
+      "pt": "Consolida aprendizados e armadilhas entre parceiros; itens aprovados entram na busca entre sessões e no grafo"
+    },
+    "已入库": {
+      "en": "Saved",
+      "ja": "保存済み",
+      "es": "Guardadas",
+      "fr": "Enregistrées",
+      "de": "Gespeichert",
+      "ru": "Сохранено",
+      "pt": "Salvas"
+    },
+    "待审批": {
+      "en": "Pending",
+      "ja": "承認待ち",
+      "es": "Pendientes",
+      "fr": "En attente",
+      "de": "Ausstehend",
+      "ru": "Ожидают",
+      "pt": "Pendentes"
+    },
+    "累计命中": {
+      "en": "Total recalls",
+      "ja": "累計ヒット",
+      "es": "Aciertos totales",
+      "fr": "Rappels cumulés",
+      "de": "Treffer gesamt",
+      "ru": "Всего совпадений",
+      "pt": "Total de acertos"
+    },
+    "批准后全额返还，6 小时恢复至上限": {
+      "en": "Fully refunded on approval; recovers to cap over 6 hours",
+      "ja": "承認で全額返還され、6時間で上限まで回復します",
+      "es": "Se reembolsa por completo al aprobar; se recupera al máximo en 6 horas",
+      "fr": "Remboursée intégralement après approbation ; se recharge au plafond en 6 heures",
+      "de": "Bei Freigabe vollständig erstattet; lädt sich in 6 Stunden auf das Maximum auf",
+      "ru": "Полностью возвращается при одобрении; восстанавливается до лимита за 6 часов",
+      "pt": "Reembolsada integralmente ao aprovar; recupera ao limite em 6 horas"
+    },
+    "能量上限 {max}": {
+      "en": "Energy cap {max}",
+      "ja": "エネルギー上限 {max}",
+      "es": "Límite de energía {max}",
+      "fr": "Plafond d’énergie {max}",
+      "de": "Energielimit {max}",
+      "ru": "Лимит энергии {max}",
+      "pt": "Limite de energia {max}"
+    },
+    "置信度 {confidence}": {
+      "en": "Confidence {confidence}",
+      "ja": "信頼度 {confidence}",
+      "es": "Confianza {confidence}",
+      "fr": "Confiance {confidence}",
+      "de": "Konfidenz {confidence}",
+      "ru": "Уверенность {confidence}",
+      "pt": "Confiança {confidence}"
+    },
+    "旧记忆将被替代": {
+      "en": "Current memory to be replaced",
+      "ja": "置き換え対象の旧記憶",
+      "es": "Memoria actual que se reemplazará",
+      "fr": "Mémoire actuelle à remplacer",
+      "de": "Bisherige Erinnerung wird ersetzt",
+      "ru": "Заменяемое старое воспоминание",
+      "pt": "Memória atual a ser substituída"
+    },
+    "拟替换为新规则": {
+      "en": "Proposed replacement rule",
+      "ja": "新しい置き換え案",
+      "es": "Nueva regla propuesta",
+      "fr": "Nouvelle règle proposée",
+      "de": "Vorgeschlagene neue Regel",
+      "ru": "Предлагаемое новое правило",
+      "pt": "Nova regra proposta"
+    },
+    "批量审批": {
+      "en": "Batch review",
+      "ja": "一括承認",
+      "es": "Revisión por lotes",
+      "fr": "Validation par lot",
+      "de": "Sammelprüfung",
+      "ru": "Пакетная проверка",
+      "pt": "Revisão em lote"
+    },
+    "已选中 {n} 条": {
+      "en": "{n} selected",
+      "ja": "{n} 件選択中",
+      "es": "{n} seleccionadas",
+      "fr": "{n} sélectionnées",
+      "de": "{n} ausgewählt",
+      "ru": "Выбрано: {n}",
+      "pt": "{n} selecionadas"
     }
   }
 }
