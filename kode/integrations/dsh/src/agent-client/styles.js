@@ -1292,7 +1292,7 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-handoff-model{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 12px}.kode-handoff-model>.kode-field:only-child{grid-column:1/-1}
 @media(max-width:480px){.kode-handoff-model{grid-template-columns:minmax(0,1fr)}}
 .kode-handoff-body>.kode-config-note{margin:0}
-.kode-settings-main{height:100%;min-height:0;overflow:auto;box-sizing:border-box;padding:24px clamp(16px,4vw,48px) 32px;width:100%;min-width:0}
+.kode-settings-main{height:100%;min-height:0;overflow:auto;scrollbar-gutter:stable;box-sizing:border-box;padding:24px clamp(16px,4vw,48px) 32px;width:100%;min-width:0}
 .kode-settings-page .kode-settings-section .kode-agent-settings{width:100%;max-width:none;min-width:0;box-sizing:border-box}
 .kode-settings-page .kode-agent-rows,.kode-settings-page .kode-agent-row{width:100%;min-width:0;box-sizing:border-box}
 .kode-settings-page .kode-agent-editor{gap:12px;padding:14px;width:100%;min-width:0;box-sizing:border-box}

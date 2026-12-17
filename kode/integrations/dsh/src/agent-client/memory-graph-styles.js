@@ -1,7 +1,7 @@
     // Keep graph styles scoped to the memory browser and its zoomed view.
     const memoryGraphStyle = document.createElement('style')
     memoryGraphStyle.textContent = `
-.kode-settings-main .kode-memory-page:has(#kode-memory-facts){max-width:1140px}
+.kode-settings-main .kode-settings-page.kode-memory-page{max-width:1140px}
 .kode-memory-page .kode-memory-toolbar>.kode-settings-nav{margin:0;width:auto;flex:0 1 auto}
 .kode-memory-page .kode-settings-layout{margin-top:14px}
 .kode-memory-page .kode-memory-header-actions{margin-inline-start:auto}

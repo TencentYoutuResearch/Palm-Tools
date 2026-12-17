@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import vm from 'node:vm'
 
 const stylesSrc = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
@@ -121,11 +125,15 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
   }
 }
 
-test('memory page strictly reuses 960px default and 1140px facts width system with responsive collapse', () => {
+test('memory page uses unified 1140px width across tabs, stable scrollbar gutter, and responsive collapse', () => {
   assert.match(stylesSrc, /\.kode-settings-main \.kode-settings-page\{max-width:960px;margin:0 auto;padding-bottom:0\}/)
-  assert.match(graphStylesSrc, /\.kode-settings-main \.kode-memory-page:has\(#kode-memory-facts\)\{max-width:1140px\}/)
-  // No competing max-width rule on .kode-memory-page outside :has(#kode-memory-facts)
+  assert.match(stylesSrc, /\.kode-settings-main\{[^}]*overflow:auto;scrollbar-gutter:stable;/)
+  assert.match(graphStylesSrc, /\.kode-settings-main \.kode-settings-page\.kode-memory-page\{max-width:1140px\}/)
+  assert.doesNotMatch(graphStylesSrc, /:has\(#kode-memory-facts\)/)
+  // No competing max-width rule on .kode-memory-page in styles.js
   assert.doesNotMatch(stylesSrc, /\.kode-memory-page\{[^}]*max-width:/)
+  // Sibling settings pages retain their dedicated widths (Worktrees 960px default, Bot settings 940px)
+  assert.match(stylesSrc, /\.kode-bot-settings-view \.kode-settings-page\.kode-bot-settings\{max-width:940px;/)
   // Two-column card grid collapses to 1 column at <=720px container and viewport
   assert.match(stylesSrc, /\.kode-memory-page \.kode-memory-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);gap:12px/)
   assert.match(stylesSrc, /@container \(max-width:720px\)\{\.kode-memory-page \.kode-memory-grid\{grid-template-columns:minmax\(0,1fr\)\}\}/)
@@ -299,4 +307,242 @@ test('Scheme A facts view supports graph inspector and 2-col list mode with heal
   assert.equal(neighbors.length, 1)
   assert.match(visibleText(neighbors[0]), /关联记忆 \(1\)/)
   assert.match(visibleText(neighbors[0]), /Legacy localStorage fallback/)
+})
+
+const CHROME_PATH = [
+  process.env.CHROME_PATH,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+].find(p => p && existsSync(p))
+
+function extractRealClientCss() {
+  const chunks = []
+  const runCssModule = src => {
+    const styleNode = { textContent: '', remove() {} }
+    vm.runInNewContext(src, {
+      document: {
+        createElement: () => styleNode,
+        head: { append(node) { chunks.push(node.textContent) } },
+      },
+      ctx: { effect() {} },
+      sidebarIconSize: 16,
+      automationMask: '',
+      pluginMask: '',
+    })
+  }
+  runCssModule(stylesSrc)
+  runCssModule(graphStylesSrc)
+  return chunks.join('\n')
+}
+
+test('headless Chrome CSSOM: pending and facts tabs keep identical width & left (0px diff) across viewports, sidebar widths, and classic scrollbar overflow', { skip: !CHROME_PATH }, async () => {
+  const realCss = extractRealClientCss()
+  const dir = await mkdtemp(join(tmpdir(), 'kode-memory-tab-width-'))
+  try {
+    const htmlPath = join(dir, 'memory-tab-width.html')
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  :root {
+    --dsw-alias-bg-base: #18191c;
+    --dsw-alias-bg-module-platform: #22242a;
+    --dsw-alias-settings-card-fill: #202227;
+    --dsw-alias-settings-card-stroke: rgba(255,255,255,.12);
+    --dsw-alias-border-l2: rgba(255,255,255,.12);
+    --dsw-alias-label-primary: #f2f3f5;
+    --dsw-alias-label-secondary: #b5bac1;
+    --dsw-alias-label-tertiary: #8e9297;
+    --dsw-alias-state-business-primary: #3d6ff5;
+    --dsw-radius-md: 8px;
+    --dsw-radius-lg: 10px;
+    --dsw-radius-xl: 12px;
+  }
+  .test-shell { display: flex; width: 100vw; height: 100vh; overflow: hidden; }
+  .test-sidebar { flex: none; height: 100%; background: #141518; }
+  .test-center { flex: 1 1 auto; min-width: 0; height: 100%; overflow: hidden; }
+  .kode-settings-main.sim-classic-scrollbar::-webkit-scrollbar { width: 15px; height: 15px; }
+  .kode-settings-main.sim-classic-scrollbar::-webkit-scrollbar-thumb { background: rgba(160,160,160,.45); }
+  .kode-settings-main.sim-classic-scrollbar::-webkit-scrollbar-track { background: transparent; }
+  ul.kode-agent-rows { list-style: none; margin: 0; padding: 0; }
+  .test-card-spacer { height: 220px; }
+</style>
+<style>${realCss}</style>
+</head>
+<body>
+<div class="test-shell">
+  <aside id="sidebar" class="test-sidebar" style="width:0px"></aside>
+  <main id="center" class="test-center"></main>
+</div>
+<pre id="out"></pre>
+<script>
+const sidebar = document.getElementById('sidebar')
+const center = document.getElementById('center')
+
+function makeCards(count, prefix) {
+  return Array.from({ length: count }, (_, idx) => \`
+    <li class="kode-agent-row kode-memory-card" data-kind="\${idx % 2 ? 'recipe' : 'invariant'}">
+      <div class="kode-memory-card-head">
+        <span class="kode-agent-tag kode-memory-kind-pill">规范</span>
+        <span class="kode-memory-author-meta">Bot · 置信度 0.90</span>
+      </div>
+      <strong class="kode-memory-title">\${prefix} #\${idx + 1}</strong>
+      <pre class="kode-memory-body test-card-spacer">Content for \${prefix} #\${idx + 1}</pre>
+    </li>
+  \`).join('')
+}
+
+function renderMemoryHtml(state) {
+  const isFacts = state.startsWith('facts')
+  const sectionId = isFacts ? 'kode-memory-facts' : 'kode-memory-pending'
+  let body = ''
+  if (state === 'pendingEmpty') {
+    body = \`<div class="kode-memory-content"><div class="kode-agent-row kode-memory-empty"><strong>暂无待审批的记忆提议</strong></div></div>\`
+  } else if (state === 'pendingItems') {
+    body = \`<div class="kode-memory-content"><div class="kode-memory-list-frame"><ul class="kode-agent-rows kode-memory-grid">\${makeCards(8, 'Pending')}</ul></div></div>\`
+  } else if (state === 'factsEmpty') {
+    body = \`<div class="kode-memory-content"><form class="kode-memory-search-bar"><div class="kode-memory-search-input-wrap"><input type="search" value=""></div><select><option>全部作用域</option></select><button type="submit">搜索</button></form><div class="kode-agent-row kode-memory-empty"><strong>暂无可显示的记忆</strong></div></div>\`
+  } else if (state === 'factsList') {
+    body = \`<div class="kode-memory-content"><form class="kode-memory-search-bar"><div class="kode-memory-search-input-wrap"><input type="search" value=""></div><select><option>全部作用域</option></select><button type="submit">搜索</button></form><div class="kode-memory-list-frame"><ul class="kode-agent-rows kode-memory-grid">\${makeCards(8, 'Fact')}</ul></div></div>\`
+  } else if (state === 'factsGraphUnselected') {
+    body = \`<div class="kode-memory-content"><form class="kode-memory-search-bar"><div class="kode-memory-search-input-wrap"><input type="search" value=""></div><select><option>全部作用域</option></select><button type="submit">搜索</button></form><div class="kode-memory-orbit"><div class="kode-memory-stage"><div class="kode-memory-map-top"><span>12 条记忆</span></div><canvas class="kode-memory-sphere"></canvas></div></div></div>\`
+  } else if (state === 'factsGraphSelected') {
+    body = \`<div class="kode-memory-content"><form class="kode-memory-search-bar"><div class="kode-memory-search-input-wrap"><input type="search" value=""></div><select><option>全部作用域</option></select><button type="submit">搜索</button></form><div class="kode-memory-orbit"><div class="kode-memory-stage"><div class="kode-memory-map-top"><span>12 条记忆</span></div><canvas class="kode-memory-sphere"></canvas></div><aside class="kode-memory-inspector"><div class="kode-memory-inspector-heading"><strong>记忆详情</strong></div><div class="kode-memory-card"><strong class="kode-memory-title">Selected fact</strong><pre class="kode-memory-body">Detail text</pre></div></aside></div></div>\`
+  }
+  return \`
+    <div class="kode-settings-page kode-agent-settings kode-memory-page">
+      <header class="kode-settings-brand">
+        <span class="kode-settings-brand-avatar"></span>
+        <div class="kode-settings-brand-meta"><h2>共享记忆</h2><p class="kode-memory-subtitle">跨伙伴提炼工程经验与避坑准则</p></div>
+        <div class="kode-memory-brand-controls"><button type="button">刷新</button></div>
+      </header>
+      <div class="kode-settings-layout">
+        <div class="kode-memory-toolbar">
+          <nav class="kode-settings-nav">
+            <button type="button" \${!isFacts ? 'aria-current="page"' : ''}>待审批</button>
+            <button type="button" \${isFacts ? 'aria-current="page"' : ''}>已入库</button>
+          </nav>
+          <div class="kode-memory-header-actions"></div>
+        </div>
+        <section id="\${sectionId}" class="kode-settings-section">
+          <div class="kode-memory-telemetry"><div class="kode-memory-kpi-cluster"><span class="kode-memory-kpi">已入库 <strong>12</strong></span></div></div>
+          \${body}
+        </section>
+      </div>
+    </div>
+  \`
+}
+
+const STATES = ['pendingEmpty', 'pendingItems', 'factsEmpty', 'factsList', 'factsGraphUnselected', 'factsGraphSelected']
+const CONFIGS = [
+  { key: 'noSidebar_overlay', sidebarWidth: 0, classic: false },
+  { key: 'withSidebar212_overlay', sidebarWidth: 212, classic: false },
+  { key: 'noSidebar_classic', sidebarWidth: 0, classic: true },
+  { key: 'withSidebar212_classic', sidebarWidth: 212, classic: true },
+]
+
+const measurements = { viewport: { width: window.innerWidth, height: window.innerHeight }, configs: {}, siblings: {} }
+
+for (const cfg of CONFIGS) {
+  sidebar.style.width = cfg.sidebarWidth + 'px'
+  center.innerHTML = \`<div id="main" class="kode-settings-main \${cfg.classic ? 'sim-classic-scrollbar' : ''}"></div>\`
+  const main = document.getElementById('main')
+  const byState = {}
+  for (const state of STATES) {
+    main.innerHTML = renderMemoryHtml(state)
+    const page = main.querySelector('.kode-memory-page')
+    const rect = page.getBoundingClientRect()
+    const cards = Array.from(main.querySelectorAll('.kode-memory-grid > .kode-memory-card')).slice(0, 2).map(el => {
+      const r = el.getBoundingClientRect()
+      return { width: r.width, left: r.left }
+    })
+    byState[state] = {
+      width: rect.width,
+      left: rect.left,
+      maxWidth: getComputedStyle(page).maxWidth,
+      scrollbarGutter: getComputedStyle(main).scrollbarGutter,
+      mainClientWidth: main.clientWidth,
+      mainOffsetWidth: main.offsetWidth,
+      mainScrollHeight: main.scrollHeight,
+      mainClientHeight: main.clientHeight,
+      cards,
+    }
+  }
+  measurements.configs[cfg.key] = byState
+}
+
+// Verify sibling pages inside .kode-settings-main keep their own widths untouched
+sidebar.style.width = '0px'
+center.innerHTML = '<div class="kode-settings-main"><div class="kode-settings-page kode-agent-settings kode-worktrees-page">Worktrees</div></div>'
+const wtPage = center.querySelector('.kode-worktrees-page')
+measurements.siblings.worktrees = { width: wtPage.getBoundingClientRect().width, maxWidth: getComputedStyle(wtPage).maxWidth }
+
+center.innerHTML = '<div class="kode-settings-main kode-bot-settings-view"><div class="kode-settings-page kode-agent-settings kode-bot-settings">Bot settings</div></div>'
+const botPage = center.querySelector('.kode-bot-settings')
+measurements.siblings.botSettings = { width: botPage.getBoundingClientRect().width, maxWidth: getComputedStyle(botPage).maxWidth }
+
+document.getElementById('out').textContent = JSON.stringify(measurements)
+</script>
+</body>
+</html>`
+    await writeFile(htmlPath, html, 'utf8')
+
+    for (const [vpWidth, vpHeight] of [[1280, 900], [1440, 900]]) {
+      const dumped = execFileSync(CHROME_PATH, [
+        '--headless=new',
+        '--disable-gpu',
+        '--no-sandbox',
+        `--window-size=${vpWidth},${vpHeight}`,
+        '--dump-dom',
+        `file://${htmlPath}`,
+      ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
+      const match = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+      assert.ok(match, `headless Chrome dumped CSSOM JSON for ${vpWidth}x${vpHeight}`)
+      const data = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+      assert.equal(data.viewport.width, vpWidth)
+
+      for (const [cfgKey, states] of Object.entries(data.configs)) {
+        const base = states.pendingEmpty
+        assert.equal(base.scrollbarGutter, 'stable', `${vpWidth}x${vpHeight} ${cfgKey}: scrollbar-gutter must be stable`)
+        assert.equal(base.maxWidth, '1140px', `${vpWidth}x${vpHeight} ${cfgKey}: .kode-memory-page max-width must be 1140px`)
+
+        if (cfgKey.endsWith('_classic')) {
+          assert.ok(base.mainScrollHeight <= base.mainClientHeight, `${vpWidth}x${vpHeight} ${cfgKey}: pendingEmpty should not overflow vertically`)
+          assert.ok(states.pendingItems.mainScrollHeight > states.pendingItems.mainClientHeight, `${vpWidth}x${vpHeight} ${cfgKey}: pendingItems should overflow vertically`)
+          assert.ok(states.factsList.mainScrollHeight > states.factsList.mainClientHeight, `${vpWidth}x${vpHeight} ${cfgKey}: factsList should overflow vertically`)
+          assert.equal(base.mainOffsetWidth - base.mainClientWidth, 15, `${vpWidth}x${vpHeight} ${cfgKey}: classic scrollbar gutter (15px) reserved even without overflow`)
+        }
+
+        for (const [stateName, snap] of Object.entries(states)) {
+          assert.equal(snap.width, base.width, `${vpWidth}x${vpHeight} ${cfgKey} ${stateName}: width must match pendingEmpty (0px diff)`)
+          assert.equal(snap.left, base.left, `${vpWidth}x${vpHeight} ${cfgKey} ${stateName}: left must match pendingEmpty (0px diff)`)
+          assert.equal(snap.maxWidth, '1140px', `${vpWidth}x${vpHeight} ${cfgKey} ${stateName}: max-width stays 1140px`)
+        }
+
+        // Two-column card widths match identically between pending and facts list
+        assert.equal(states.pendingItems.cards.length, 2)
+        assert.equal(states.factsList.cards.length, 2)
+        assert.equal(states.pendingItems.cards[0].width, states.pendingItems.cards[1].width, `${vpWidth}x${vpHeight} ${cfgKey}: pending 2-col card widths equal`)
+        assert.equal(states.factsList.cards[0].width, states.factsList.cards[1].width, `${vpWidth}x${vpHeight} ${cfgKey}: facts 2-col card widths equal`)
+        assert.equal(states.pendingItems.cards[0].width, states.factsList.cards[0].width, `${vpWidth}x${vpHeight} ${cfgKey}: pending vs facts card column width identical`)
+
+        if (cfgKey.startsWith('noSidebar_')) {
+          assert.equal(base.width, 1140, `${vpWidth}x${vpHeight} ${cfgKey}: full 1140px container width`)
+          assert.equal(states.pendingItems.cards[0].width, 564, `${vpWidth}x${vpHeight} ${cfgKey}: pending 2-col card width is 564px`)
+          assert.equal(states.factsList.cards[0].width, 564, `${vpWidth}x${vpHeight} ${cfgKey}: facts 2-col card width is 564px`)
+        }
+      }
+
+      // Sibling pages inside .kode-settings-main retain 960px (Worktrees) and 940px (Bot settings)
+      assert.equal(data.siblings.worktrees.maxWidth, '960px')
+      assert.equal(data.siblings.worktrees.width, 960)
+      assert.equal(data.siblings.botSettings.maxWidth, '940px')
+      assert.equal(data.siblings.botSettings.width, 940)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
