@@ -276,6 +276,74 @@ fn memory(hub: &Hub) -> Result<Arc<crate::MemoryHandle>> {
     memory_vault(hub)
 }
 
+fn memory_git_snapshot(root: &std::path::Path) -> Result<Value> {
+    use kode_memory::git_sync;
+    let mut status = serde_json::to_value(git_sync::load_config(root)?)?;
+    status["configured"] = json!(git_sync::has_sync_config(root));
+    status["initialized"] = json!(git_sync::is_git_repo(root));
+    status["last_error"] = json!(git_sync::last_error(root));
+    status["last_success"] = json!(git_sync::last_success(root));
+    Ok(status)
+}
+
+pub async fn memory_git_status(hub: &Hub) -> Result<Value> {
+    let root = memory_vault(hub)?.root.clone();
+    tokio::task::spawn_blocking(move || memory_git_snapshot(&root)).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryGitOptions {
+    remote: String,
+    branch: Option<String>,
+    auto_push: bool,
+    auto_sync: bool,
+    sync_pending: bool,
+}
+
+pub async fn memory_git_configure(hub: &Hub, input: MemoryGitOptions) -> Result<Value> {
+    let root = memory_vault(hub)?.root.clone();
+    tokio::task::spawn_blocking(move || {
+        let remote = input.remote.trim();
+        // Git's helper::address syntax can invoke an external remote helper.
+        anyhow::ensure!(
+            !remote.starts_with('-')
+                && !remote.split_once("::").is_some_and(|(prefix, _)| {
+                    !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+                })
+                && !remote.chars().any(char::is_control),
+            "Invalid Git remote"
+        );
+        kode_memory::git_sync::configure_branch(
+            &root,
+            Some(remote),
+            input.branch.as_deref(),
+            Some(input.auto_push),
+            Some(input.auto_sync),
+            Some(input.sync_pending),
+        )?;
+        memory_git_snapshot(&root)
+    })
+    .await?
+}
+
+pub async fn memory_git_sync(hub: &Hub, pull_only: bool) -> Result<kode_memory::SyncReport> {
+    let root = memory_vault(hub)?.root.clone();
+    tokio::task::spawn_blocking(move || {
+        kode_memory::git_sync::sync_background(
+            &root,
+            &kode_memory::git_sync::SyncOpts {
+                do_pull: true,
+                do_push: !pull_only,
+                message: Some("kode-memory: manual sync".into()),
+            },
+            true,
+            None,
+        )
+    })
+    .await?
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReviewVerdict {

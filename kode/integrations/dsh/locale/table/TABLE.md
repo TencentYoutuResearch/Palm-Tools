@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2198 / 2198 | 100.0% |
-| en | English | 2198 / 2198 | 100.0% |
-| ja | 日本語 | 2093 / 2198 | 95.2% |
-| es | Español | 2085 / 2198 | 94.9% |
-| fr | Français | 2085 / 2198 | 94.9% |
-| de | Deutsch | 2085 / 2198 | 94.9% |
-| ru | Русский | 2085 / 2198 | 94.9% |
-| pt | Português (Brasil) | 2085 / 2198 | 94.9% |
+| zh | 中文 | 2223 / 2223 | 100.0% |
+| en | English | 2223 / 2223 | 100.0% |
+| ja | 日本語 | 2118 / 2223 | 95.3% |
+| es | Español | 2110 / 2223 | 94.9% |
+| fr | Français | 2110 / 2223 | 94.9% |
+| de | Deutsch | 2110 / 2223 | 94.9% |
+| ru | Русский | 2110 / 2223 | 94.9% |
+| pt | Português (Brasil) | 2110 / 2223 | 94.9% |
 
-源文案 2198 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2223 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2226,3 +2226,28 @@
 | 请先切换到目标执行主机后再新建 Worktree。 | Switch to the target host before creating a Worktree. | Worktree を作成する前に、対象の実行ホストへ切り替えてください。 | Cambia al host de destino antes de crear un Worktree. | Basculez vers l'hôte cible avant de créer un Worktree. | Wechseln Sie zuerst zum Ziel-Host, bevor Sie einen Worktree erstellen. | Переключитесь на целевой хост перед созданием Worktree. | Alterne para o host de destino antes de criar uma Worktree. |
 | 内部 Bare 仓库 | Internal bare repo | 内部ベアリポジトリ | Repo bare interno | Dépôt nu interne | Internes Bare-Repo | Внутренний bare-репозиторий | Repositório bare interno |
 | 内部 Git 裸仓库（仅供查看与清理，不参与主目录同步） | Internal bare Git store (for inspection and cleanup only; excluded from primary branch sync) | 内部 Git ベアリポジトリ（閲覧・クリーンアップ専用、メインディレクトリ同期の対象外） | Almacén Git bare interno (solo para inspección y limpieza; excluido de la sincronización principal) | Dépôt Git nu interne (inspection et nettoyage uniquement ; exclu de la synchronisation principale) | Internes Git-Bare-Repository (nur zur Ansicht und Bereinigung; von der Hauptverzeichnis-Synchronisierung ausgeschlossen) | Внутренний bare-репозиторий Git (только для просмотра и очистки; не участвует в синхронизации основного каталога) | Repositório Git bare interno (apenas para inspeção e limpeza; excluído da sincronização principal) |
+| 已初始化 | Initialized | 初期化済み | Inicializado | Initialisé | Initialisiert | Инициализировано | Inicializado |
+| 已提交 | Committed | コミット済み | Cambios registrados | Commit créé | Commit erstellt | Коммит создан | Commit criado |
+| 已拉取 | Pulled | 取得済み | Cambios descargados | Modifications récupérées | Änderungen abgerufen | Изменения получены | Alterações baixadas |
+| 已推送 | Pushed | プッシュ済み | Cambios enviados | Modifications poussées | Änderungen übertragen | Изменения отправлены | Alterações enviadas |
+| 已更新 {n} 条索引 | Updated {n} index entries | インデックスを {n} 件更新 | Entradas actualizadas en el índice: {n} | Entrées d’index mises à jour : {n} | Aktualisierte Indexeinträge: {n} | Записей индекса обновлено: {n} | Entradas de índice atualizadas: {n} |
+| Git 同步完成，无变更 | Git sync complete, no changes | Git 同期完了、変更なし | Sincronización Git completa, sin cambios | Synchronisation Git terminée, aucun changement | Git-Synchronisierung abgeschlossen, keine Änderungen | Синхронизация Git завершена, изменений нет | Sincronização Git concluída, sem alterações |
+| 更新所选主机的 Kode 服务后即可使用 Git 同步。 | Update the Kode service on the selected host to use Git sync. | Git 同期を使うには選択したホストの Kode サービスを更新してください。 | Actualiza el servicio Kode del host seleccionado para usar la sincronización Git. | Mettez à jour le service Kode sur l’hôte sélectionné pour utiliser la synchronisation Git. | Aktualisieren Sie den Kode-Dienst auf dem ausgewählten Host, um Git-Synchronisierung zu nutzen. | Обновите службу Kode на выбранном хосте, чтобы использовать синхронизацию Git. | Atualize o serviço Kode no host selecionado para usar a sincronização Git. |
+| Git 设置已保存 | Git settings saved | Git 設定を保存しました | Ajustes de Git guardados | Paramètres Git enregistrés | Git-Einstellungen gespeichert | Настройки Git сохранены | Configurações do Git salvas |
+| Git 同步已跳过：{reason} | Git sync skipped: {reason} | Git 同期をスキップ: {reason} | Sincronización Git omitida: {reason} | Synchronisation Git ignorée : {reason} | Git-Synchronisierung übersprungen: {reason} | Синхронизация Git пропущена: {reason} | Sincronização Git ignorada: {reason} |
+| 仅本地 Git | Local Git only | ローカル Git のみ | Solo Git local | Git local uniquement | Nur lokales Git | Только локальный Git | Apenas Git local |
+| Git 尚未配置 | Git not configured | Git 未設定 | Git sin configurar | Git non configuré | Git nicht eingerichtet | Git не настроен | Git não configurado |
+| Git 状态不可用 | Git status unavailable | Git の状態を取得できません | Estado de Git no disponible | État Git indisponible | Git-Status nicht verfügbar | Статус Git недоступен | Status do Git indisponível |
+| 正在读取 Git 状态… | Reading Git status… | Git の状態を取得中… | Consultando el estado de Git… | Lecture de l’état Git… | Git-Status wird gelesen… | Чтение статуса Git… | Consultando o status do Git… |
+| Git 设置 | Git settings | Git 設定 | Ajustes de Git | Paramètres Git | Git-Einstellungen | Настройки Git | Configurações do Git |
+| 正在同步… | Syncing… | 同期中… | Sincronizando… | Synchronisation… | Synchronisierung läuft… | Синхронизация… | Sincronizando… |
+| 同步 Git | Sync Git | Git を同期 | Sincronizar Git | Synchroniser Git | Git synchronisieren | Синхронизировать Git | Sincronizar Git |
+| Git 远端地址 | Git remote URL | Git リモート URL | URL remota de Git | URL du dépôt distant Git | Git-Remote-URL | URL удалённого репозитория Git | URL do repositório remoto Git |
+| 留空并保存会移除 origin。 | Save with an empty URL to remove origin. | 空欄で保存すると origin を削除します。 | Guarda con la URL vacía para eliminar origin. | Enregistrez avec une URL vide pour supprimer origin. | Eine leere URL speichern, um origin zu entfernen. | Сохраните пустой URL, чтобы удалить origin. | Salve com a URL vazia para remover origin. |
+| 自动同步 | Automatic sync | 自動同期 | Sincronización automática | Synchronisation automatique | Automatische Synchronisierung | Автосинхронизация | Sincronização automática |
+| 自动推送 | Automatic push | 自動プッシュ | Envío automático | Push automatique | Automatischer Push | Автоматическая отправка | Push automático |
+| 将待审批记忆纳入 Git 历史 | Include pending memories in Git history | 承認待ちのメモリを Git 履歴に含める | Incluir memorias pendientes en el historial de Git | Inclure les mémoires en attente dans l’historique Git | Ausstehende Erinnerungen in den Git-Verlauf aufnehmen | Включать ожидающие одобрения записи в историю Git | Incluir memórias pendentes no histórico do Git |
+| 仅拉取已保存的远端 | Pull only from saved remote | 保存済みのリモートから取得のみ | Solo descargar del remoto guardado | Récupérer depuis le dépôt distant enregistré | Nur vom gespeicherten Remote abrufen | Только получить изменения из сохранённого репозитория | Apenas baixar do remoto salvo |
+| 未推送的 Git 历史包含待审批记忆，推送已暂停。 | Push paused because unpublished Git history includes pending memories. | 未プッシュの Git 履歴に承認待ちのメモリが含まれるため、プッシュを停止しました。 | El envío se pausó porque el historial Git sin publicar incluye memorias pendientes. | Le push est suspendu car l’historique Git non publié contient des mémoires en attente. | Der Push wurde angehalten, da der unveröffentlichte Git-Verlauf ausstehende Erinnerungen enthält. | Отправка приостановлена: неопубликованная история Git содержит записи, ожидающие одобрения. | O push foi pausado porque o histórico Git não publicado contém memórias pendentes. |
+| 上次 Git 操作失败：{operation} | Last Git operation failed: {operation} | 前回の Git 操作に失敗: {operation} | Falló la última operación Git: {operation} | Dernière opération Git en échec : {operation} | Letzter Git-Vorgang fehlgeschlagen: {operation} | Последняя операция Git завершилась ошибкой: {operation} | Falha na última operação Git: {operation} |
+| Git 分支 | Git branch | Git ブランチ | Rama de Git | Branche Git | Git-Branch | Ветка Git | Branch do Git |

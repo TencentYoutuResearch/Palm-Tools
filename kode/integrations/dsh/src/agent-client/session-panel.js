@@ -686,8 +686,32 @@
       })()
     if (!parentInfo) return null
     const status = statuses.get(parentInfo.id)
-    const dirRow = directory.hosts?.find(item => item.id === host)?.sessions?.find(item => String(item.id) === String(parentInfo.id))
-    const state = panelAvatarState(undefined, { pending: status?.pendingInteraction, running: status?.running ?? dirRow?.running, unread: status?.completionUnread })
+    const dirSessions = directory.hosts?.find(item => item.id === host)?.sessions
+    const dirRow = dirSessions?.find(item => String(item.id) === String(parentInfo.id))
+    const isWorking = id => typeof sessionEntryWorking === 'function'
+      ? sessionEntryWorking(id, statuses, byId, dirSessions)
+      : (() => {
+        const live = statuses?.get?.(id)
+        if (live?.pendingInteraction) return true
+        if (live && typeof live.running === 'boolean') return live.running
+        const catalogRow = byId?.[id]
+        if (catalogRow?.pendingInteraction) return true
+        if (typeof catalogRow?.running === 'boolean') return catalogRow.running
+        const row = dirSessions?.find?.(item => String(item?.id) === String(id))
+        return Boolean(row?.pendingInteraction) || row?.running === true
+      })()
+    let parentReported
+    if (parentInfo.isPartnerMain && parentInfo.bot) {
+      const botIds = typeof botLinkedSessionIds === 'function'
+        ? botLinkedSessionIds(parentInfo.bot, byId, links)
+        : [...new Set([parentInfo.id, ...(parentInfo.bot.sessions ?? []).map(row => row?.id), ...(links ?? []).filter(row => String(row?.parent) === String(parentInfo.id) && !row?.archived).map(row => row.child)].filter(Boolean))]
+      if (botIds.some(id => String(id) !== String(parentInfo.id) && isWorking(id))) parentReported = 'delegating'
+    } else if (typeof sessionHasWorkingDescendant === 'function'
+      ? sessionHasWorkingDescendant(parentInfo.id, statuses, byId, links, dirSessions)
+      : (links ?? []).some(row => String(row?.parent) === String(parentInfo.id) && row?.child && row.child !== row.parent && !row.archived && isWorking(row.child))) {
+      parentReported = 'delegating'
+    }
+    const state = panelAvatarState(parentReported, { pending: status?.pendingInteraction, running: status?.running ?? byId?.[parentInfo.id]?.running ?? dirRow?.running, unread: status?.completionUnread })
     const title = parentInfo.name
     return h(SessionPanelRow, {
       compact: true,

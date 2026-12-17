@@ -16,10 +16,11 @@ function sessionCatalogError(sessions) {
 }
 
 export async function apply(ctx) {
-  installInterfacePreferences(ctx)
+  const interfacePreferences = installInterfacePreferences(ctx)
   const startup=new AbortController()
   ctx.effect(()=>()=>startup.abort(new Error('Host transport unloaded')),'kode.transport-startup')
   await waitForSessionService(fetch,startup.signal)
+  if (!startup.signal.aborted) void interfacePreferences?.refresh?.()
   let current = 'local', switching = false, revision = 0
   let navigation, catalogTransition, previousWorkspaceItems, rememberedLocalSummary, catalogHost = current
   let priorSessionIds = new Set()

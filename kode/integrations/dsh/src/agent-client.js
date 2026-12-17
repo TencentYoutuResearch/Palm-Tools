@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include memory-graph-model.js
   // @include memory-sphere.js
   // @include memory-graph.js
+  // @include memory-git.js
   // @include memory-page.js
   // @include desktop-panels.js
   // @include delegation-settings.js
@@ -57,7 +58,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include subagents-pill.js
   // @include remote-device-conversation.js
   // @include git-changes.js
-  return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
+  return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'kodeInterface', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     installKodeLocale(ctx)
     composerArrowGuard.install(ctx)
     installCmdClickTracker(ctx)
@@ -67,7 +68,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
-    ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({ name: 'conversation.input.overlay', id: 'kode-conversation-background', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, ConversationBackground))
     ctx.inject(['kodeTransport'], scope => {
       if (!scope.kodeTransport) return
       transport = scope.kodeTransport
@@ -263,7 +263,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         dispose?.(); dispose = undefined
       }
     })
-    wrapSlot(ctx, 'conversation.session', entry => typeof entry.component === 'function', native => props => h(BotSettingsViewBridge, { ...props, native }))
+    wrapSlot(ctx, 'conversation.session', entry => typeof entry.component === 'function', native => props => h(ConversationSessionHost, { ...props, native, sessions: ctx.sessions }))
     // Keep each native seat's injections, locale, reasoning/image children and
     // actions. This also upgrades already imported history without rewriting it.
     ctx.slots.inject('conversation.chat.node', () => {

@@ -622,18 +622,22 @@
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
-      return () => { a?.(); b?.(); tree?.delete?.(listener) }
+      const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
+      return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
     }
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
-      if (!enabled) return 'idle'
+      if (!enabled || !bot) return 'idle'
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
+      const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+      const dirSessions = dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
       const ids = botLinkedSessionIds(bot, byId)
       const running = id => {
         const live = statuses?.get?.(id)
         if (live && typeof live.running === 'boolean') return live.running
-        return byId[id]?.running === true
+        if (typeof byId[id]?.running === 'boolean') return byId[id].running
+        return dirSessions?.find?.(row => row?.id === id)?.running === true
       }
       if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
       if (bot?.main_session_id && running(bot.main_session_id)) return 'running'
@@ -1618,10 +1622,11 @@
     const topbarStyle = topbarBanner?.kind === 'image'
       ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
       : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined
+    const liveTopbarBot = { ...bot, name: draft.name, avatar: draft.avatar, agent_type: appearanceDraft.agent_type }
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings' },
       h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}${topbarBanner ? ` has-banner is-${topbarBanner.kind}` : ''}`, style: topbarStyle },
         h('div', { className: 'kode-bot-brand-left' },
-          h(BotAvatar, { bot: draft, size: 36 }),
+          h(BotAvatar, { bot: liveTopbarBot, size: 36 }),
           h('div', { className: 'kode-bot-brand-meta' },
             h('div', { className: 'kode-bot-brand-title' },
               h('h2', null, draft.name?.trim() || bot.name),

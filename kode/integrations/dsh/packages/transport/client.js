@@ -892,6 +892,11 @@ defineMethod("transform", [
   "preserve"
 ], ({ inner }, isInner) => inner.toString(isInner));
 
+// node_modules/@deepseek-ai/dsh-brand/lib/index.js
+function brandString(value) {
+  return value;
+}
+
 // node_modules/@deepseek-ai/dsh-client-connection/lib/client.node.js
 var MAX_TIMER_MS = 2147483647;
 var ConnectionRecoveryConfigSchema = Schema.object({
@@ -899,7 +904,8 @@ var ConnectionRecoveryConfigSchema = Schema.object({
   backoffFactor: Schema.number().min(1).max(Number.MAX_VALUE).default(2),
   backoffMaxMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(1e4),
   generationReadyWarnMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(3e3),
-  generationReadyTimeoutMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(15e3)
+  generationReadyTimeoutMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(15e3),
+  followBrowserNetwork: Schema.boolean().default(true)
 });
 function resolveConnectionConfig(config = {}) {
   const resolved = ConnectionRecoveryConfigSchema(config);
@@ -943,6 +949,10 @@ var ConnectionController = class {
     this.source = source;
     this.sinks = sinks;
     this.config = resolveConnectionConfig(config);
+  }
+  /** Whether browser network reports drive {@link ConnectionController.setNetworkAvailable} under the resolved recovery policy. */
+  get followsBrowserNetwork() {
+    return this.config.followBrowserNetwork;
   }
   /** Idempotent: begin the connect/pump/reconnect loop. */
   start() {
@@ -1139,9 +1149,6 @@ function waitForReady(ready, config, signal) {
     });
   });
 }
-function RpcId(id) {
-  return id;
-}
 function randomUuid() {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1157,7 +1164,7 @@ function createWebConnectionRpc(doFetch, openStream) {
   return {
     async call(channel, endpoint, payload, signal) {
       assertTarget(channel, endpoint);
-      const rpcId = RpcId(randomUuid());
+      const rpcId = brandString(randomUuid());
       const message = {
         type: "client-request",
         rpcId,
@@ -1236,7 +1243,7 @@ function parseConnectionResponse(value) {
   const result = value.result;
   if (!isRecord(result)) throw new TypeError("connection: invalid server-response result");
   if (result.ok === true) return {
-    rpcId: RpcId(value.rpcId),
+    rpcId: brandString(value.rpcId),
     result: {
       ok: true,
       value: result.value
@@ -1246,7 +1253,7 @@ function parseConnectionResponse(value) {
   const error = result.error;
   if (typeof error.code !== "string" || typeof error.message !== "string" || !isRecord(error.details)) throw new TypeError("connection: invalid server-response failure");
   return {
-    rpcId: RpcId(value.rpcId),
+    rpcId: brandString(value.rpcId),
     result: {
       ok: false,
       error: {
@@ -1401,7 +1408,8 @@ function installConnection(ctx, options = {}) {
         token,
         source,
         controller,
-        stopNetworkWatch: watchBrowserNetwork(controller)
+        stopNetworkWatch: controller.followsBrowserNetwork ? watchBrowserNetwork(controller) : () => {
+        }
       };
       owner = current;
       controller.start();
@@ -1601,8 +1609,9 @@ function showConnectionProgress(label, document2 = globalThis.document) {
 }
 
 // packages/transport/interface.js
-function installInterfacePreferences(ctx, env = globalThis) {
+function installInterfacePreferences(ctx, env = globalThis, options = {}) {
   const key = "kode.interface.v1", endpoint = "/api/kode/interface-preferences", listeners = /* @__PURE__ */ new Set();
+  const retryDelays = Array.isArray(options?.retryDelays) ? options.retryDelays : [250, 500, 1e3, 2e3, 4e3];
   const periods = ["today", "month", "all", "follow"];
   const metrics = ["tokens", "tokens_cost", "cost", "none"];
   const quotaModes = ["auto", "custom"];
@@ -1613,6 +1622,29 @@ function installInterfacePreferences(ctx, env = globalThis) {
     return key2 === "agy" ? "antigravity" : key2;
   };
   const normalizeIds = (list) => [...new Set(list.map(canonicalId).filter(Boolean))];
+  const isPlain = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const validQuotaRings = (value) => isPlain(value) && Object.entries(value).length <= 24 && Object.entries(value).every(([backend, spec]) => {
+    if (typeof backend !== "string" || !backend.trim() || backend.length > 48 || !isPlain(spec)) return false;
+    if (Object.keys(spec).some((k) => k !== "outer" && k !== "inner")) return false;
+    if (typeof spec.outer !== "string" || !spec.outer.trim() || spec.outer.length > 80) return false;
+    return spec.inner === void 0 || spec.inner === null || typeof spec.inner === "string" && spec.inner.trim().length > 0 && spec.inner.length <= 80;
+  });
+  const normalizeQuotaRings = (value) => {
+    const out = {};
+    for (const [rawKey, spec] of Object.entries(value)) {
+      const k = canonicalId(rawKey);
+      if (!k) continue;
+      const inner = typeof spec.inner === "string" && spec.inner.trim() && spec.inner.trim() !== "none" ? spec.inner.trim() : null;
+      out[k] = { outer: spec.outer.trim(), inner };
+    }
+    return out;
+  };
+  const sameQuotaRings = (a, b) => {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    const ka = Object.keys(a), kb = Object.keys(b);
+    return ka.length === kb.length && ka.every((k) => b[k] && a[k].outer === b[k].outer && (a[k].inner ?? null) === (b[k].inner ?? null));
+  };
   const fieldValidators = {
     tokenIsland: (value) => typeof value === "boolean",
     tokenPeriod: (value) => periods.includes(value),
@@ -1621,6 +1653,7 @@ function installInterfacePreferences(ctx, env = globalThis) {
     autoIncludeNew: (value) => typeof value === "boolean",
     excluded: validIds,
     included: validIds,
+    quotaRings: validQuotaRings,
     avatarBackground: (value) => backgroundModes.includes(value)
   };
   const normalize = (value) => {
@@ -1633,11 +1666,12 @@ function installInterfacePreferences(ctx, env = globalThis) {
     if (typeof value?.autoIncludeNew === "boolean") result.autoIncludeNew = value.autoIncludeNew;
     if (validIds(value?.excluded)) result.excluded = normalizeIds(value.excluded);
     if (validIds(value?.included)) result.included = normalizeIds(value.included);
+    if (validQuotaRings(value?.quotaRings)) result.quotaRings = normalizeQuotaRings(value.quotaRings);
     if (backgroundModes.includes(value?.avatarBackground)) result.avatarBackground = value.avatarBackground;
     return result;
   };
   const sameArray = (a, b) => a === b || Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => item === b[index]);
-  const sameSnapshot = (a, b) => a.tokenIsland === b.tokenIsland && a.tokenPeriod === b.tokenPeriod && a.tokenMetric === b.tokenMetric && a.quotaMode === b.quotaMode && a.autoIncludeNew === b.autoIncludeNew && sameArray(a.excluded, b.excluded) && sameArray(a.included, b.included) && a.avatarBackground === b.avatarBackground;
+  const sameSnapshot = (a, b) => a.tokenIsland === b.tokenIsland && a.tokenPeriod === b.tokenPeriod && a.tokenMetric === b.tokenMetric && a.quotaMode === b.quotaMode && a.autoIncludeNew === b.autoIncludeNew && sameArray(a.excluded, b.excluded) && sameArray(a.included, b.included) && sameQuotaRings(a.quotaRings, b.quotaRings) && a.avatarBackground === b.avatarBackground;
   const read = () => {
     try {
       return normalize(JSON.parse(env.localStorage?.getItem(key) ?? "{}"));
@@ -1664,18 +1698,64 @@ function installInterfacePreferences(ctx, env = globalThis) {
     } catch {
     }
   };
-  const pull = async () => {
-    if (typeof env.fetch !== "function") return;
+  let disposed = false, retryTimer, retryAttempt = 0, pullInFlight = false, pullQueued = false, writeSeq = 0;
+  const clearRetry = () => {
+    if (retryTimer !== void 0) {
+      clearTimeout(retryTimer);
+      retryTimer = void 0;
+    }
+  };
+  const scheduleRetry = () => {
+    if (disposed || retryTimer !== void 0 || retryAttempt >= retryDelays.length) return;
+    const delay = retryDelays[retryAttempt++];
+    retryTimer = setTimeout(() => {
+      retryTimer = void 0;
+      if (!disposed) void pull();
+    }, delay);
+    if (typeof retryTimer?.unref === "function") retryTimer.unref();
+  };
+  const pull = async ({ resetRetry = false } = {}) => {
+    if (disposed || typeof env.fetch !== "function") return false;
+    if (resetRetry) {
+      clearRetry();
+      retryAttempt = 0;
+    }
+    if (pullInFlight) {
+      pullQueued = true;
+      return false;
+    }
+    pullInFlight = true;
+    const seq = writeSeq;
+    let shouldRetry = false;
     try {
       const response = await env.fetch(endpoint, { credentials: "same-origin", cache: "no-store" });
-      if (!response?.ok) return;
+      if (!response?.ok) {
+        shouldRetry = response?.status !== 401 && response?.status !== 403;
+        return false;
+      }
       const remote2 = await response.json();
-      if (!valid(remote2)) return;
+      if (!valid(remote2)) return false;
+      clearRetry();
+      retryAttempt = 0;
+      if (disposed || seq !== writeSeq) return true;
       const next = normalize(remote2);
       persist(next);
       publish(next);
       notify(next);
+      return true;
     } catch {
+      shouldRetry = true;
+      return false;
+    } finally {
+      pullInFlight = false;
+      if (disposed) {
+        clearRetry();
+      } else if (pullQueued) {
+        pullQueued = false;
+        void pull();
+      } else if (shouldRetry && seq === writeSeq) {
+        scheduleRetry();
+      }
     }
   };
   const service = {
@@ -1684,12 +1764,16 @@ function installInterfacePreferences(ctx, env = globalThis) {
       return () => listeners.delete(listener);
     },
     getSnapshot: () => snapshot2,
+    refresh: () => pull({ resetRetry: true }),
     update(patch) {
       if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.entries(patch).some(([field, value]) => !Object.hasOwn(fieldValidators, field) || !fieldValidators[field](value))) {
         throw new Error("\u65E0\u6548\u7684\u5218\u6D77\u663E\u793A\u8BBE\u7F6E\u3002");
       }
       const next = normalize({ ...snapshot2, ...patch });
       env.localStorage?.setItem(key, JSON.stringify(next));
+      writeSeq += 1;
+      clearRetry();
+      retryAttempt = 0;
       publish(next);
       notify(next);
       env.fetch?.(endpoint, { method: "PUT", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify(next) })?.catch(() => {
@@ -1700,7 +1784,7 @@ function installInterfacePreferences(ctx, env = globalThis) {
     if (event.key === key || event.key === null) publish(read());
   };
   const refreshed = () => {
-    void pull();
+    void pull({ resetRetry: true });
   };
   env.window?.addEventListener("storage", changed);
   const remote = typeof env.fetch === "function";
@@ -1709,6 +1793,8 @@ function installInterfacePreferences(ctx, env = globalThis) {
     env.window?.addEventListener("focus", refreshed);
   }
   ctx.effect(() => () => {
+    disposed = true;
+    clearRetry();
     env.window?.removeEventListener("storage", changed);
     if (remote) env.window?.removeEventListener("focus", refreshed);
   }, "kode.interface-preferences");
@@ -2021,10 +2107,11 @@ function sessionCatalogError(sessions) {
   if (snapshot2.state === "error") return new Error(snapshot2.error?.message || "\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u4E3B\u673A\u4F1A\u8BDD\u3002");
 }
 async function apply(ctx) {
-  installInterfacePreferences(ctx);
+  const interfacePreferences = installInterfacePreferences(ctx);
   const startup = new AbortController();
   ctx.effect(() => () => startup.abort(new Error("Host transport unloaded")), "kode.transport-startup");
   await waitForSessionService(fetch, startup.signal);
+  if (!startup.signal.aborted) void interfacePreferences?.refresh?.();
   let current = "local", switching = false, revision = 0;
   let navigation, catalogTransition, previousWorkspaceItems, rememberedLocalSummary, catalogHost = current;
   let priorSessionIds = /* @__PURE__ */ new Set();

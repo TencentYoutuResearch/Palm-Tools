@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2198** 条（其中带占位符的模板 key 256 条）
+- 字典收录源文案：**2223** 条（其中带占位符的模板 key 259 条）
 - 尚未收录的 UI 文案：**221** 条（出现 243 次）
 - 需人工判断的中文字符串：**136** 条（出现 138 次）
 - 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
@@ -64,66 +64,66 @@
 
 - `561` 无法开启伙伴主对话
 - `565` 伙伴尚未创建主对话，请先编辑设置或发送首条消息
-- `845` 伙伴头像视图
-- `1283` 身份与人设
-- `1283` 个性化设置
-- `1283` 运行与权限
-- `1283` 自动化与看板
-- `1283` 技能与高级
-- `1286` 主对话还在用旧的 Agent
-- `1287` 主对话还在用旧的模型
-- `1288` 主对话的工作区与伙伴设置不一致
-- `1289` 主对话还没收到最新的角色与连接器说明
-- `1350` 伙伴头像与配套背景
-- `1361` 还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。
-- `1370` 资料卡与侧栏名片横幅（Banner）
-- `1371` 实时作用于本页顶部名片条、侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。
-- `1373` 资料卡横幅风格
-- `1375` 无横幅
-- `1380` 自定义资料卡横幅颜色
-- `1426` 默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。
-- `1428` 已保存伙伴设置。
-- `1433` 已把最新配置同步到主对话。
-- `1456` 基本身份
-- `1460` 必填
-- `1461` 在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。
-- `1467` 显示在侧栏伙伴副标题与悬浮资料卡顶部，概括核心分工。
-- `1469` 一句话定位
-- `1469` 例如：逐条审 PR，指出风险
-- `1473` 决定伙伴日常汇报与对话的表达习惯，不影响其技术判断与工具权限。
-- `1478` 角色职责说明
-- `1479` 定义伙伴负责什么、按什么标准做事、何时向你请示；摘要会展示在资料卡「关于」区域。
-- `1483` 修改保存后将自动写入伙伴人设提示词
-- `1488` 头像与对话背景
-- `1489` 点选立即切换
-- `1490` 点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。
-- `1496` 主对话还没跟上这些设置
-- `1499` 一键同步到主对话
-- `1500` 这个伙伴还没有主对话，开始一次对话即可。
-- `1502` 默认工作区已改
-- `1503` 保存后主对话仍留在原目录；要换到新目录请重开对话。
-- `1504` 在新工作区重开对话
-- `1507` 执行引擎与权限
-- `1512` 驱动该伙伴主对话、子任务与定时关注的底层 CLI / Harness。
-- `1518` 留空则跟随所选 Agent 的全局默认模型配置。
-- `1524` 约束该伙伴在所有会话及后台关注任务中可申请的最高权限。
-- `1529` 工作区与代码库范围
-- `1534` 新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。
-- `1541` 对外消息发送策略
-- `1546` 伙伴要发出去的消息会先放进看板「待你处理」，你改好、点发送才会发出。
-- `1556` 伙伴专属技能
-- `1561` 会话、记忆与存储空间
-- `1565` 专属记忆范围
-- `1566` 该伙伴沉淀的长期偏好与约定隔离在此命名空间下。
-- `1569` 管理记忆
-- `1573` 存放伙伴专属技能、临时脚本与独立产物。
-- `1578` 将过往历史对话重新恢复为该伙伴的当前主对话。
-- `1591` 主对话生命周期
-- `1592` 重新触发伙伴开场问候，或解绑当前主对话以便下次开启全新上下文。
-- `1605` 危险操作
-- `1634` ✓ 已是最新配置
-- `1636` 同步到主对话
-- `1639` 保存更改
+- `849` 伙伴头像视图
+- `1287` 身份与人设
+- `1287` 个性化设置
+- `1287` 运行与权限
+- `1287` 自动化与看板
+- `1287` 技能与高级
+- `1290` 主对话还在用旧的 Agent
+- `1291` 主对话还在用旧的模型
+- `1292` 主对话的工作区与伙伴设置不一致
+- `1293` 主对话还没收到最新的角色与连接器说明
+- `1354` 伙伴头像与配套背景
+- `1365` 还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。
+- `1374` 资料卡与侧栏名片横幅（Banner）
+- `1375` 实时作用于本页顶部名片条、侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。
+- `1377` 资料卡横幅风格
+- `1379` 无横幅
+- `1384` 自定义资料卡横幅颜色
+- `1430` 默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。
+- `1432` 已保存伙伴设置。
+- `1437` 已把最新配置同步到主对话。
+- `1460` 基本身份
+- `1464` 必填
+- `1465` 在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。
+- `1471` 显示在侧栏伙伴副标题与悬浮资料卡顶部，概括核心分工。
+- `1473` 一句话定位
+- `1473` 例如：逐条审 PR，指出风险
+- `1477` 决定伙伴日常汇报与对话的表达习惯，不影响其技术判断与工具权限。
+- `1482` 角色职责说明
+- `1483` 定义伙伴负责什么、按什么标准做事、何时向你请示；摘要会展示在资料卡「关于」区域。
+- `1487` 修改保存后将自动写入伙伴人设提示词
+- `1492` 头像与对话背景
+- `1493` 点选立即切换
+- `1494` 点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。
+- `1500` 主对话还没跟上这些设置
+- `1503` 一键同步到主对话
+- `1504` 这个伙伴还没有主对话，开始一次对话即可。
+- `1506` 默认工作区已改
+- `1507` 保存后主对话仍留在原目录；要换到新目录请重开对话。
+- `1508` 在新工作区重开对话
+- `1511` 执行引擎与权限
+- `1516` 驱动该伙伴主对话、子任务与定时关注的底层 CLI / Harness。
+- `1522` 留空则跟随所选 Agent 的全局默认模型配置。
+- `1528` 约束该伙伴在所有会话及后台关注任务中可申请的最高权限。
+- `1533` 工作区与代码库范围
+- `1538` 新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。
+- `1545` 对外消息发送策略
+- `1550` 伙伴要发出去的消息会先放进看板「待你处理」，你改好、点发送才会发出。
+- `1560` 伙伴专属技能
+- `1565` 会话、记忆与存储空间
+- `1569` 专属记忆范围
+- `1570` 该伙伴沉淀的长期偏好与约定隔离在此命名空间下。
+- `1573` 管理记忆
+- `1577` 存放伙伴专属技能、临时脚本与独立产物。
+- `1582` 将过往历史对话重新恢复为该伙伴的当前主对话。
+- `1595` 主对话生命周期
+- `1596` 重新触发伙伴开场问候，或解绑当前主对话以便下次开启全新上下文。
+- `1609` 危险操作
+- `1639` ✓ 已是最新配置
+- `1641` 同步到主对话
+- `1644` 保存更改
 
 ### src/agent-client/bots-page.js
 
@@ -241,10 +241,10 @@
 - `519` 按看板状态筛选
 - `537` 当前筛选状态下没有条目。
 - `537` 看板暂无待办。
-- `712` 会话权限
-- `714` 会话归档
-- `715` 已归档
-- `750` 打开共享记忆
+- `736` 会话权限
+- `738` 会话归档
+- `739` 已归档
+- `774` 打开共享记忆
 
 ### src/agent-client/settings-page.js
 
@@ -361,8 +361,8 @@
 | src/agent-client/session-panel.js | 63 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
-| src/agent-client/session-appearance.js | 232 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
-| src/agent-client/agent-appearance-and-model.js | 296 | ${bot.name} · 伙伴（${base.name}） |
+| src/agent-client/session-appearance.js | 326 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
+| src/agent-client/agent-appearance-and-model.js | 308 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 1535 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 187 | ${cliSubagentEntries.length} 个 Subagent |
@@ -402,7 +402,7 @@
 | src/agent-client/subagents-pill.js | 185 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
 | src/agent-client/subagents-pill.js | 186 | ${runningSessions}/${sessionEntries.length} 子会话 |
 | src/agent-client/subagents-pill.js | 187 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
-| src/agent-client/agent-appearance-and-model.js | 1312 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
+| src/agent-client/agent-appearance-and-model.js | 1331 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 66 | ${selected?.name ?? '默认图标'}的背景预览 |
 | src/agent-client/workspace-sidebar.js | 966 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 185 | ${sessionEntries.length} 个子会话 |
@@ -429,14 +429,14 @@
 | src/agent-client/integration-hub.js | 416 | 一键授权完成：成功 ${ok.length} 项 |
 | src/agent-client/helpers.js | 126 | 主机返回了无效响应（HTTP ${response.status ?? '未知'}），请检查连接后重试。 |
 | src/agent-client/mentions.js | 577 | 伙伴: ${data.bots} |
-| src/agent-client/session-appearance.js | 218 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
+| src/agent-client/session-appearance.js | 312 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
 | src/agent-client/wecom-settings.js | 119 | 伙伴绑定的机器人（${state.bots.length}） |
 | src/agent-client/bots-page.js | 228 | 你是「${cleanName}」${cleanTagline ?  |
 | src/agent-client/remote-device-conversation.js | 11 | 信号 ${value} |
 | src/agent-client/mentions.js | 471 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
 | src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
 | src/agent-client/settings-page.js | 634 | 删除 ${draft.name}？ |
-| src/agent-client/bot-profile.js | 1609 | 删除伙伴「${bot.name}」 |
+| src/agent-client/bot-profile.js | 1613 | 删除伙伴「${bot.name}」 |
 | src/agent-client/settings-page.js | 472 | 到 ${outcome.to} |
 | src/agent-client/remote-device-conversation.js | 946 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/settings-page.js | 473 | 可更新到 ${outcome.latest} |
@@ -457,9 +457,9 @@
 | src/agent-client/remote-device-conversation.js | 418 | 已完成，用时 ${formatRemoteDuration(entry.durationMs)} |
 | src/agent-client/settings-page.js | 472 | 已更新${outcome.from ?  |
 | src/agent-client/wecom-settings.js | 48 | 已获取 ${(res.sessions ?? []).length} 个企微会话 |
-| src/agent-client/bot-profile.js | 797 | 打开 ${row.bot.name} 设置 |
-| src/agent-client/bot-profile.js | 798 | 打开 ${row.bot.name} 设置 |
-| src/agent-client/agent-appearance-and-model.js | 270 | 打开伙伴 ${bot.name} 设置 |
+| src/agent-client/bot-profile.js | 801 | 打开 ${row.bot.name} 设置 |
+| src/agent-client/bot-profile.js | 802 | 打开 ${row.bot.name} 设置 |
+| src/agent-client/agent-appearance-and-model.js | 282 | 打开伙伴 ${bot.name} 设置 |
 | src/agent-client/cli-access-ui.js | 232 | 授权目标：${targetDescription}。${host === 'local' ? '只会在此计算机执行。' : '不会改用此计算机执行。'}${target.sessionId ? '当前会话与输入草稿会保留。' : ''} |
 | src/agent-client/mentions.js | 154 | 更多匹配会话 (+${hiddenCount}) |
 | src/agent-client/session-messaging.js | 200 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
@@ -476,7 +476,7 @@
 | src/agent-client/settings-page.js | 124 | 自动 · 全部就绪 (${detectedRows.length}) |
 | src/agent-client/settings-page.js | 127 | 自定义 · ${visibleDetected.length} / ${detectedRows.length \|\| providerRows.length} 项 |
 | src/agent-client/agy-mcp-terminal.js | 89 | 若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。 |
-| src/agent-client/agent-appearance-and-model.js | 271 | 设置 ${profile.name} 的头像与背景 |
+| src/agent-client/agent-appearance-and-model.js | 283 | 设置 ${profile.name} 的头像与背景 |
 | src/agent-client/integration-hub.js | 403 | 请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态 |
 | src/agent-client/integration-hub.js | 154 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 |
 | src/agent-client/integration-hub.js | 417 | 跳过 ${skipped.length} 项（正在登录） |

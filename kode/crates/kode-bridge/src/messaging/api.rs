@@ -94,6 +94,8 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/worktrees/sync-primary", post(worktrees_sync_primary))
         .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
         .route("/api/v1/messaging/worktrees/migrate-workspaces", post(worktrees_migrate_workspaces))
+        .route("/api/v1/messaging/memory/git", get(memory_git_status).post(memory_git_configure))
+        .route("/api/v1/messaging/memory/git/sync", post(memory_git_sync))
         .route("/api/v1/messaging/memory/tool", post(memory_tool))
         .route("/api/v1/messaging/memory/pending", get(memory_pending_list))
         .route("/api/v1/messaging/memory/pending/:id/review", post(memory_pending_review))
@@ -1429,6 +1431,39 @@ async fn memory_tool(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(input):Json<
 fn valid_memory_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
+async fn memory_git_status(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::memory_git_status(&hub).await?))
+}
+
+async fn memory_git_configure(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<super::integrations::MemoryGitOptions>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::memory_git_configure(&hub, input).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryGitSync {
+    #[serde(default)]
+    pull_only: bool,
+}
+
+async fn memory_git_sync(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<MemoryGitSync>,
+) -> Result<Json<kode_memory::SyncReport>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::memory_git_sync(&hub, input.pull_only).await?))
+}
+
 async fn memory_pending_list(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
     Ok(Json(super::integrations::memory_pending(&hub).await?))
