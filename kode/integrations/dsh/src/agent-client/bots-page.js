@@ -50,8 +50,23 @@
    *  kick off its proactive first-meeting greeting session. */
   async function createBot(bot, skills, onProgress, { routines = [], enableRoutines = true, connectors = [], greet = false } = {}) {
     if (!bot.backend_key) throw new Error('这台电脑的 dsh 里还没有可用的 Agent')
+    let payloadBot = bot
+    if (payloadBot.delegation === undefined && typeof fetchGlobalDelegationConfig === 'function') {
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(3000) : undefined
+      const globalDelegation = await fetchGlobalDelegationConfig(signal).catch(() => null)
+      if (globalDelegation && Array.isArray(globalDelegation.roles)) {
+        payloadBot = {
+          ...payloadBot,
+          delegation: {
+            enabled: null,
+            triggerPrompt: globalDelegation.triggerPrompt ?? null,
+            roles: globalDelegation.roles,
+          },
+        }
+      }
+    }
     const before = new Set((botsSnapshot.data?.bots ?? (await botsCall()).bots).map(row => row.id))
-    const view = await botsCall({ action: 'upsert', bot })
+    const view = await botsCall({ action: 'upsert', bot: payloadBot })
     publishBots({ data: view, error: '' })
     // `saved_id` names the stored bot exactly; fall back to the roster diff on older services.
     const created = (view.saved_id && view.bots.find(row => row.id === view.saved_id)) ?? view.bots.find(row => !before.has(row.id))
@@ -330,6 +345,7 @@
       h('label', { className: 'kode-field' },
         h('span', null, '更多角色要求（可选，不填也能在首轮对话里慢慢聊）'),
         h('textarea', { rows: 2, value: persona, disabled: busy, placeholder: '例如：回复尽量精炼，先给结论再给细节；改代码前先提方案…', onChange: event => setPersona(event.target.value) })),
+      h('p', { className: 'kode-config-note kode-bot-delegation-create-hint' }, '将自动继承当前最新全局委派职责，后续可为该伙伴独立修改。'),
       h('div', { className: 'kode-settings-footer' },
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: onCancel }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !name.trim() || !backendKey }, busy ? '创建中…' : '创建并让它打招呼')))
@@ -601,7 +617,7 @@
         }, quickTemplate ? kodeT('基于「{name}」配置伙伴', { name: quickTemplate.name }) : '快速创建伙伴'),
         h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, slots, renderFactorySlot, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } })),
       h('div', { className: 'kode-settings-group' },
-        h(SettingsTitle, { icon: IconPlusOutlineRegular, note: '按偏好选择向导式对话或表单快速上手。' }, '新建方式'),
+        h(SettingsTitle, { icon: IconPlusOutlineRegular, note: '按偏好选择向导式对话或表单快速上手；新伙伴将自动继承当前最新全局委派职责，后续可为该伙伴独立修改。' }, '新建方式'),
         h('div', { className: 'kode-bot-pane-columns kode-bots-grid' },
           h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-create-card' },
             h('div', { className: 'kode-bot-create-card-head' },

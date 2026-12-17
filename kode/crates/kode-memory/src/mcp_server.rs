@@ -80,6 +80,7 @@ pub async fn run() -> Result<()> {
                 std::env::var("KODE_MEMORY_SESSION").ok(),
             )),
             default_scope: project,
+            project_scope: None,
             bot_scope: None,
             record_usage: true,
         };
@@ -229,6 +230,9 @@ pub struct AgentIdentity {
     /// that number for ownership resolution only, never for usage deduplication.
     pub usage_session: Option<String>,
     pub default_scope: Option<String>,
+    /// A bot may default to shared or private writes without losing access
+    /// to its inherited project. Never populated from MCP arguments.
+    pub project_scope: Option<String>,
     pub bot_scope: Option<String>,
     pub record_usage: bool,
 }
@@ -244,7 +248,8 @@ impl AgentIdentity {
     pub fn scopes(&self) -> Vec<String> {
         let mut scopes = Vec::new();
         for scope in [
-            self.default_scope.as_deref(),
+            Some(self.default_scope.as_deref().unwrap_or("shared")),
+            self.project_scope.as_deref(),
             self.bot_scope.as_deref(),
             Some("shared"),
         ]
@@ -503,6 +508,7 @@ mod tests {
                 session: "trusted-session".into(),
                 usage_session: Some("usage-session".into()),
                 default_scope: Some("project:local".into()),
+                project_scope: None,
                 bot_scope: Some("bot:assistant".into()),
                 record_usage: true,
             },

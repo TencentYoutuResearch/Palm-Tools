@@ -13,13 +13,14 @@ const installBody = source.slice(source.indexOf('async function ensureDsh('), so
 function fixture(saved, installed = true, fail = () => false) {
   const files = new Map([['/extension/vendor/kode-dsh.tgz', 'archive'], ['/data/plugin.stamp', saved]])
   if (installed) files.set('/home/profiles/kode/node_modules/@kode/dsh/package.json', '{}')
-  const calls = []
+  const calls = [], preparations = []
   const mocks = {
     join: posix.join, resolve: posix.resolve, here: '/extension', data: '/data', dshHome: '/home', PROFILE: 'kode', dshVersion: 'new',
     existsSync: p => files.has(p), readFile: async p => files.get(p), integrationReady: async p => files.has(p),
     createHash: () => ({ update: () => ({ digest: () => 'hash' }) }),
     progress() {}, log() {}, async mkdir() {}, async copyFile() {},
     withProfileLock: fn => fn(), async recoverPluginOperation() {}, async prepareProfile() {}, damagedPlugin,
+    async ensureDsh(required) { preparations.push(required) },
     runDsh(_dsh, args, options = {}) {
       assert.equal(options.preload, true)
       assert.deepEqual(args.slice(0, 5), ['plugin', '--profile', 'kode', 'add', '@kode/dsh@file:/data/packages/kode-dsh-hash.tgz'])
@@ -32,7 +33,7 @@ function fixture(saved, installed = true, fail = () => false) {
     rm: async p => files.delete(p),
   }
   const fn = compileFunction(`${body}; return ensurePlugin`, Object.keys(mocks))(...Object.values(mocks))
-  return { fn, calls, files }
+  return { fn, calls, files, preparations }
 }
 function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
   const files = new Map()
@@ -73,6 +74,7 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
 test('runtime upgrade and legacy stamps reinstall the integration', async () => {
   for (const stamp of ['hash', 'old:hash']) {
     const f = fixture(stamp); await f.fn('dsh')
+    assert.deepEqual(f.preparations, [true])
     assert.deepEqual(f.calls, ['offline'])
     assert.equal(f.files.get('/data/plugin.stamp'), 'new:hash\n')
   }
@@ -83,6 +85,7 @@ test('matching stamp skips only an existing installation', async () => {
     if (installed) await f.fn('dsh')
     else await assert.rejects(f.fn('dsh'), /Cannot find module @kode\/dsh/)
     assert.deepEqual(f.calls, [])
+    assert.deepEqual(f.preparations, [])
   }
 })
 test('an update missing cached dependencies falls back to the online install', async () => {
@@ -119,6 +122,8 @@ test('ensureDsh installs and upgrades the launcher-owned pnpm runtime with dsh',
 
   const legacy = dshFixture({ dsh: true, pnpm: false, marker: true })
   assert.deepEqual(await legacy.fn(), expected)
+  assert.equal(legacy.installs.length, 0, 'serving a healthy profile must work offline without pnpm')
+  assert.deepEqual(await legacy.fn(true), expected)
   assert.equal(legacy.quarantines.length, 0)
   assert.equal(legacy.installs.length, 1)
   assert.ok(legacy.messages.some(([step, zh, en]) => step === 2 && /pnpm/i.test(zh) && /pnpm/i.test(en)))
@@ -126,7 +131,12 @@ test('ensureDsh installs and upgrades the launcher-owned pnpm runtime with dsh',
 
   const ready = dshFixture({ dsh: true, pnpm: true, marker: true })
   assert.deepEqual(await ready.fn(), expected)
+  assert.deepEqual(await ready.fn(true), expected)
   assert.equal(ready.installs.length, 0)
+
+  const interrupted = dshFixture({ dsh: true, pnpm: true, marker: false })
+  await interrupted.fn()
+  assert.equal(interrupted.installs.length, 1, 'partial runtime must not be trusted')
 })
 
 test('the DSH operations parser treats named local archives as tarballs, not registry ranges', () => {

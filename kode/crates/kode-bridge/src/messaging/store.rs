@@ -363,6 +363,22 @@ impl Store {
         let rows = q.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
+    pub(super) fn has_open_messages(&self) -> Result<bool> {
+        Ok(self.db.lock().prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE json_extract(body,'$.status') IN ('queued','received','delivering'))"
+        )?.query_row([], |row| row.get(0))?)
+    }
+
+    pub(super) fn online(&self, id: &str) -> Result<bool> {
+        let db = self.db.lock();
+        let persisted: Option<u64> = db.prepare_cached("SELECT seen FROM sessions WHERE id=?1")?
+            .query_row([id], |row| row.get(0)).optional()?;
+        let Some(seen) = persisted else { return Ok(false) };
+        let seen = self.native_leases.lock().get(id).filter(|lease| lease.online)
+            .map_or(seen, |lease| seen.max(lease.seen));
+        Ok(now().saturating_sub(seen) < LEASE_MS)
+    }
+
     pub fn open_messages(&self) -> Result<Vec<Message>> {
         let db = self.db.lock();
         let mut q = db.prepare("SELECT body FROM messages WHERE json_extract(body,'$.status') IN ('queued','received','delivering') ORDER BY rowid")?;

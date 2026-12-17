@@ -233,10 +233,9 @@ test('Git Worktree settings render defaults, save custom root and restore defaul
     },
   })
 
-  const KodeSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'agent-presets').component
-  const settings = () => KodeSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} })
+  const CollabSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'kode-collab').component
+  const settings = () => CollabSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} })
   const draw = () => harness.render(() => collectNodes(settings(), node => node.type?.name === 'WorktreeSettings')[0])
-  collectNodes(harness.render(settings, false), node => node.props?.id === 'kode-settings-tab-collab')[0].props.onClick()
   draw()
   await harness.flush()
   let tree = draw()
@@ -420,6 +419,10 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
     const ledgerRes = await invoke('/api/kode/worktrees/ledger', { query: '?repo=%2Fsrv%2Frepo&sessionId=sess-42' })
     assert.equal(ledgerRes.status, 200)
     assert.equal(backendCalls.at(-1).path, '/api/v1/messaging/worktrees?repo=%2Fsrv%2Frepo&session_id=sess-42')
+    for (const flag of ['force=1', 'refresh=true']) {
+      await invoke('/api/kode/worktrees/ledger', { query: `?repo=%2Fsrv%2Frepo&${flag}` })
+      assert.equal(backendCalls.at(-1).path, '/api/v1/messaging/worktrees?repo=%2Fsrv%2Frepo&refresh=true')
+    }
 
     // 3. Create delegates to /api/v1/messaging/worktrees/create when backend supports it
     const createdViaBridge = await invoke('/api/kode/worktrees', {

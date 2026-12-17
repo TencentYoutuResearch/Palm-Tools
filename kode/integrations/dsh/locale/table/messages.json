@@ -19358,6 +19358,771 @@
       "de": "Git-Branch",
       "ru": "Ветка Git",
       "pt": "Branch do Git"
+    },
+    "Agent 与模型": {
+      "en": "Agents & models",
+      "ja": "Agent とモデル",
+      "es": "Agentes y modelos",
+      "fr": "Agents et modèles",
+      "de": "Agents & Modelle",
+      "ru": "Агенты и модели",
+      "pt": "Agentes e modelos"
+    },
+    "协作与委派": {
+      "en": "Collaboration & delegation",
+      "ja": "コラボと委任",
+      "es": "Colaboración y delegación",
+      "fr": "Collaboration et délégation",
+      "de": "Zusammenarbeit & Delegation",
+      "ru": "Совместная работа и делегирование",
+      "pt": "Colaboração e delegação"
+    },
+    "会话与通知": {
+      "en": "Sessions & notifications",
+      "ja": "セッションと通知",
+      "es": "Sesiones y notificaciones",
+      "fr": "Sessions et notifications",
+      "de": "Sitzungen & Benachrichtigungen",
+      "ru": "Сессии и уведомления",
+      "pt": "Sessões e notificações"
+    },
+    "当前过滤条件下无关联连线": {
+      "en": "No linked memories under the current filter",
+      "ja": "現在の絞り込み条件では関連リンクがありません",
+      "es": "No hay memorias enlazadas con el filtro actual",
+      "fr": "Aucune mémoire liée avec le filtre actuel",
+      "de": "Keine verknüpften Erinnerungen im aktuellen Filter",
+      "ru": "Нет связанных воспоминаний для текущего фильтра",
+      "pt": "Nenhuma memória vinculada com o filtro atual"
+    },
+    "来源会话": {
+      "en": "Source session",
+      "ja": "元のセッション",
+      "es": "Sesión de origen",
+      "fr": "Session source",
+      "de": "Quellsitzung",
+      "ru": "Исходная сессия",
+      "pt": "Sessão de origem"
+    },
+    "打开来源会话": {
+      "en": "Open source session",
+      "ja": "元のセッションを開く",
+      "es": "Abrir sesión de origen",
+      "fr": "Ouvrir la session source",
+      "de": "Quellsitzung öffnen",
+      "ru": "Открыть исходную сессию",
+      "pt": "Abrir sessão de origem"
+    },
+    "已到期": {
+      "en": "Expired",
+      "ja": "期限切れ",
+      "es": "Caducado",
+      "fr": "Expiré",
+      "de": "Abgelaufen",
+      "ru": "Истекло",
+      "pt": "Expirado"
+    },
+    "存疑 {n}": {
+      "en": "Flagged {n}",
+      "ja": "要確認 {n}",
+      "es": "Cuestionado {n}",
+      "fr": "Signalé {n}",
+      "de": "Fraglich {n}",
+      "ru": "Под вопросом {n}",
+      "pt": "Sinalizado {n}"
+    },
+    "已验证": {
+      "en": "Verified",
+      "ja": "検証済み",
+      "es": "Verificado",
+      "fr": "Vérifié",
+      "de": "Verifiziert",
+      "ru": "Проверено",
+      "pt": "Verificado"
+    },
+    "命中 {n} 次": {
+      "en": "{n} recalls",
+      "ja": "{n} 回ヒット",
+      "es": "{n} aciertos",
+      "fr": "{n} rappels",
+      "de": "{n} Treffer",
+      "ru": "{n} совпадений",
+      "pt": "{n} acertos"
+    },
+    "在星图中定位": {
+      "en": "Locate in graph",
+      "ja": "グラフで位置表示",
+      "es": "Ubicar en el grafo",
+      "fr": "Localiser dans le graphe",
+      "de": "Im Graphen lokalisieren",
+      "ru": "Показать на графе",
+      "pt": "Localizar no grafo"
+    },
+    "跨伙伴提炼工程经验与避坑准则，审批后自动纳入跨会话检索与图谱关联": {
+      "en": "Distill engineering lessons and pitfalls across partners; approved items join cross-session recall and graph links",
+      "ja": "パートナー横断で知見と注意点を抽出し、承認後にクロスセッション検索とグラフ連携へ自動反映します",
+      "es": "Destila lecciones y advertencias entre socios; al aprobarlas se incorporan a la recuperación entre sesiones y al grafo",
+      "fr": "Capitalise les retours d’expérience entre partenaires ; après validation, ils rejoignent la recherche inter-sessions et le graphe",
+      "de": "Sammelt Erfahrungen und Stolperfallen über Partner hinweg; freigegebene Einträge fließen in Suche und Wissensgraph ein",
+      "ru": "Собирает инженерный опыт и подводные камни от всех партнёров; после одобрения попадает в поиск и граф",
+      "pt": "Consolida aprendizados e armadilhas entre parceiros; itens aprovados entram na busca entre sessões e no grafo"
+    },
+    "已入库": {
+      "en": "Saved",
+      "ja": "保存済み",
+      "es": "Guardadas",
+      "fr": "Enregistrées",
+      "de": "Gespeichert",
+      "ru": "Сохранено",
+      "pt": "Salvas"
+    },
+    "待审批": {
+      "en": "Pending",
+      "ja": "承認待ち",
+      "es": "Pendientes",
+      "fr": "En attente",
+      "de": "Ausstehend",
+      "ru": "Ожидают",
+      "pt": "Pendentes"
+    },
+    "累计命中": {
+      "en": "Total recalls",
+      "ja": "累計ヒット",
+      "es": "Aciertos totales",
+      "fr": "Rappels cumulés",
+      "de": "Treffer gesamt",
+      "ru": "Всего совпадений",
+      "pt": "Total de acertos"
+    },
+    "批准后全额返还，6 小时恢复至上限": {
+      "en": "Fully refunded on approval; recovers to cap over 6 hours",
+      "ja": "承認で全額返還され、6時間で上限まで回復します",
+      "es": "Se reembolsa por completo al aprobar; se recupera al máximo en 6 horas",
+      "fr": "Remboursée intégralement après approbation ; se recharge au plafond en 6 heures",
+      "de": "Bei Freigabe vollständig erstattet; lädt sich in 6 Stunden auf das Maximum auf",
+      "ru": "Полностью возвращается при одобрении; восстанавливается до лимита за 6 часов",
+      "pt": "Reembolsada integralmente ao aprovar; recupera ao limite em 6 horas"
+    },
+    "能量上限 {max}": {
+      "en": "Energy cap {max}",
+      "ja": "エネルギー上限 {max}",
+      "es": "Límite de energía {max}",
+      "fr": "Plafond d’énergie {max}",
+      "de": "Energielimit {max}",
+      "ru": "Лимит энергии {max}",
+      "pt": "Limite de energia {max}"
+    },
+    "置信度 {confidence}": {
+      "en": "Confidence {confidence}",
+      "ja": "信頼度 {confidence}",
+      "es": "Confianza {confidence}",
+      "fr": "Confiance {confidence}",
+      "de": "Konfidenz {confidence}",
+      "ru": "Уверенность {confidence}",
+      "pt": "Confiança {confidence}"
+    },
+    "旧记忆将被替代": {
+      "en": "Current memory to be replaced",
+      "ja": "置き換え対象の旧記憶",
+      "es": "Memoria actual que se reemplazará",
+      "fr": "Mémoire actuelle à remplacer",
+      "de": "Bisherige Erinnerung wird ersetzt",
+      "ru": "Заменяемое старое воспоминание",
+      "pt": "Memória atual a ser substituída"
+    },
+    "拟替换为新规则": {
+      "en": "Proposed replacement rule",
+      "ja": "新しい置き換え案",
+      "es": "Nueva regla propuesta",
+      "fr": "Nouvelle règle proposée",
+      "de": "Vorgeschlagene neue Regel",
+      "ru": "Предлагаемое новое правило",
+      "pt": "Nova regra proposta"
+    },
+    "批量审批": {
+      "en": "Batch review",
+      "ja": "一括承認",
+      "es": "Revisión por lotes",
+      "fr": "Validation par lot",
+      "de": "Sammelprüfung",
+      "ru": "Пакетная проверка",
+      "pt": "Revisão em lote"
+    },
+    "已选中 {n} 条": {
+      "en": "{n} selected",
+      "ja": "{n} 件選択中",
+      "es": "{n} seleccionadas",
+      "fr": "{n} sélectionnées",
+      "de": "{n} ausgewählt",
+      "ru": "Выбрано: {n}",
+      "pt": "{n} selecionadas"
+    },
+    "身份": {
+      "en": "Identity",
+      "ja": "アイデンティティ",
+      "es": "Identidad",
+      "fr": "Identité",
+      "de": "Identität",
+      "ru": "Профиль",
+      "pt": "Identidade"
+    },
+    "模型与运行": {
+      "en": "Model & Runtime",
+      "ja": "モデルと実行",
+      "es": "Modelo y ejecución",
+      "fr": "Modèle et exécution",
+      "de": "Modell & Laufzeit",
+      "ru": "Модель и запуск",
+      "pt": "Modelo e execução"
+    },
+    "委派": {
+      "en": "Delegation",
+      "ja": "委任",
+      "es": "Delegación",
+      "fr": "Délégation",
+      "de": "Delegation",
+      "ru": "Делегирование",
+      "pt": "Delegação"
+    },
+    "记忆": {
+      "en": "Memory",
+      "ja": "メモリ",
+      "es": "Memoria",
+      "fr": "Mémoire",
+      "de": "Speicher",
+      "ru": "Память",
+      "pt": "Memória"
+    },
+    "连接渠道": {
+      "en": "Channels",
+      "ja": "接続チャネル",
+      "es": "Canales",
+      "fr": "Canaux",
+      "de": "Kanäle",
+      "ru": "Каналы",
+      "pt": "Canais"
+    },
+    "更多": {
+      "en": "More",
+      "ja": "その他",
+      "es": "Más",
+      "fr": "Plus",
+      "de": "Mehr",
+      "ru": "Ещё",
+      "pt": "Mais"
+    },
+    "跟随全局": {
+      "en": "Follow global",
+      "ja": "グローバル設定に従う",
+      "es": "Seguir global",
+      "fr": "Suivre le réglage global",
+      "de": "Global folgen",
+      "ru": "Как в глобальных",
+      "pt": "Seguir global"
+    },
+    "独立开启": {
+      "en": "Always on",
+      "ja": "個別に有効",
+      "es": "Activar siempre",
+      "fr": "Toujours activer",
+      "de": "Immer aktiv",
+      "ru": "Всегда вкл.",
+      "pt": "Sempre ativado"
+    },
+    "停用委派": {
+      "en": "Disable delegation",
+      "ja": "委任を無効化",
+      "es": "Desactivar delegación",
+      "fr": "Désactiver la délégation",
+      "de": "Delegation aus",
+      "ru": "Отключить делегирование",
+      "pt": "Desativar delegação"
+    },
+    "跟随全局默认": {
+      "en": "Follow global default",
+      "ja": "グローバル既定に従う",
+      "es": "Seguir valor global",
+      "fr": "Suivre la valeur globale",
+      "de": "Globaler Standard",
+      "ru": "По глобальным настройкам",
+      "pt": "Seguir padrão global"
+    },
+    "停用记忆": {
+      "en": "Disable memory",
+      "ja": "メモリを無効化",
+      "es": "Desactivar memoria",
+      "fr": "Désactiver la mémoire",
+      "de": "Speicher aus",
+      "ru": "Отключить память",
+      "pt": "Desativar memória"
+    },
+    "跟随记忆开关": {
+      "en": "Follow memory switch",
+      "ja": "メモリ設定に従う",
+      "es": "Seguir interruptor de memoria",
+      "fr": "Suivre le réglage mémoire",
+      "de": "Speicher-Schalter folgen",
+      "ru": "Как переключатель памяти",
+      "pt": "Seguir chave de memória"
+    },
+    "开启自动召回": {
+      "en": "Enable auto-recall",
+      "ja": "自動リコールを有効化",
+      "es": "Activar recuperación automática",
+      "fr": "Activer le rappel auto",
+      "de": "Auto-Abruf ein",
+      "ru": "Включить автовызов",
+      "pt": "Ativar busca automática"
+    },
+    "关闭自动召回": {
+      "en": "Disable auto-recall",
+      "ja": "自動リコールを無効化",
+      "es": "Desactivar recuperación automática",
+      "fr": "Désactiver le rappel auto",
+      "de": "Auto-Abruf aus",
+      "ru": "Отключить автовызов",
+      "pt": "Desativar busca automática"
+    },
+    "智能识别（项目/共享）": {
+      "en": "Auto (Project / Shared)",
+      "ja": "自動判別（プロジェクト/共有）",
+      "es": "Automático (proyecto/compartido)",
+      "fr": "Auto (projet / partagé)",
+      "de": "Automatisch (Projekt/Geteilt)",
+      "ru": "Авто (проект / общая)",
+      "pt": "Automático (projeto/compartilhada)"
+    },
+    "仅伙伴专属": {
+      "en": "Partner only",
+      "ja": "パートナー専用",
+      "es": "Solo del compañero",
+      "fr": "Partenaire uniquement",
+      "de": "Nur Partner",
+      "ru": "Только партнёр",
+      "pt": "Apenas do parceiro"
+    },
+    "项目作用域": {
+      "en": "Project scope",
+      "ja": "プロジェクト範囲",
+      "es": "Ámbito de proyecto",
+      "fr": "Portée projet",
+      "de": "Projektbereich",
+      "ru": "Область проекта",
+      "pt": "Escopo do projeto"
+    },
+    "全局共享": {
+      "en": "Global shared",
+      "ja": "グローバル共有",
+      "es": "Compartida global",
+      "fr": "Partagée globale",
+      "de": "Global geteilt",
+      "ru": "Общая память",
+      "pt": "Compartilhada global"
+    },
+    "读取全局委派职责失败": {
+      "en": "Failed to load global delegation roles",
+      "ja": "グローバル委任ロールの読み込みに失敗しました",
+      "es": "No se pudieron cargar los roles globales de delegación",
+      "fr": "Impossible de charger les rôles globaux de délégation",
+      "de": "Globale Delegationsrollen konnten nicht geladen werden",
+      "ru": "Не удалось загрузить глобальные роли делегирования",
+      "pt": "Falha ao carregar funções globais de delegação"
+    },
+    "未能读取全局委派职责，请稍后重试。": {
+      "en": "Could not load global delegation roles. Please try again.",
+      "ja": "グローバル委任ロールを読み込めませんでした。しばらくしてから再試行してください。",
+      "es": "No se pudieron leer los roles globales de delegación. Inténtalo más tarde.",
+      "fr": "Impossible de lire les rôles globaux de délégation. Réessayez plus tard.",
+      "de": "Globale Delegationsrollen konnten nicht gelesen werden. Bitte später erneut versuchen.",
+      "ru": "Не удалось загрузить глобальные роли делегирования. Повторите попытку позже.",
+      "pt": "Não foi possível carregar as funções globais de delegação. Tente novamente."
+    },
+    "已从全局最新职责同步 {n} 项职责，点击顶部「保存更改」生效。": {
+      "en": "Synced {n} latest global roles. Click Save Changes above to apply.",
+      "ja": "最新のグローバルロールを {n} 件同期しました。上部の「変更を保存」で反映されます。",
+      "es": "Se sincronizaron {n} roles globales recientes. Pulsa Guardar cambios arriba para aplicar.",
+      "fr": "{n} rôles globaux synchronisés. Cliquez sur Enregistrer en haut pour appliquer.",
+      "de": "{n} aktuelle globale Rollen synchronisiert. Zum Übernehmen oben auf Speichern klicken.",
+      "ru": "Синхронизировано {n} актуальных глобальных ролей. Нажмите «Сохранить изменения» сверху.",
+      "pt": "{n} funções globais sincronizadas. Clique em Salvar alterações acima para aplicar."
+    },
+    "从全局同步委派职责失败，请重试。": {
+      "en": "Failed to sync delegation roles from global. Please retry.",
+      "ja": "グローバルからの委任ロール同期に失敗しました。再試行してください。",
+      "es": "Error al sincronizar los roles globales de delegación. Inténtalo de nuevo.",
+      "fr": "Échec de la synchronisation des rôles globaux. Veuillez réessayer.",
+      "de": "Synchronisierung globaler Delegationsrollen fehlgeschlagen. Bitte erneut versuchen.",
+      "ru": "Не удалось синхронизировать роли делегирования из глобальных настроек.",
+      "pt": "Falha ao sincronizar funções globais de delegação. Tente novamente."
+    },
+    "强制为该伙伴启用委派，使用下方的触发规则与职责列表。": {
+      "en": "Always enable delegation for this partner using the trigger rule and roles below.",
+      "ja": "下のトリガールールとロールを使って、このパートナーの委任を常に有効にします。",
+      "es": "Activa siempre la delegación para este compañero usando la regla y los roles de abajo.",
+      "fr": "Active toujours la délégation pour ce partenaire avec la règle et les rôles ci-dessous.",
+      "de": "Aktiviert die Delegation für diesen Partner immer mit der Regel und den Rollen unten.",
+      "ru": "Всегда включает делегирование для этого партнёра с правилом и ролями ниже.",
+      "pt": "Ativa sempre a delegação para este parceiro usando a regra e as funções abaixo."
+    },
+    "已为该伙伴停用委派，对话中不会注入委派触发规则或自动派发子任务。": {
+      "en": "Delegation is disabled for this partner; no trigger rule or automatic subtasks will be dispatched.",
+      "ja": "このパートナーの委任は無効です。会話にトリガールールは注入されず、サブタスクも自動委任されません。",
+      "es": "La delegación está desactivada para este compañero; no se inyectará la regla ni se delegarán subtareas.",
+      "fr": "La délégation est désactivée pour ce partenaire ; aucune règle ni sous-tâche automatique ne sera lancée.",
+      "de": "Delegation ist für diesen Partner deaktiviert; es werden keine Trigger-Regeln oder Unteraufgaben gestartet.",
+      "ru": "Делегирование отключено для этого партнёра; правило запуска и автоматические подзадачи не применяются.",
+      "pt": "A delegação está desativada para este parceiro; nenhuma regra ou subtarefa automática será disparada."
+    },
+    "跟随全局设置（当前全局会话通信已关闭）。": {
+      "en": "Follows global setting (global session messaging is currently off).",
+      "ja": "グローバル設定に従います（現在グローバルのセッション通信はオフです）。",
+      "es": "Sigue la configuración global (la mensajería global está desactivada).",
+      "fr": "Suit le réglage global (la messagerie globale est actuellement désactivée).",
+      "de": "Folgt der globalen Einstellung (globale Sitzungskommunikation ist derzeit aus).",
+      "ru": "Следует глобальным настройкам (обмен сообщениями сейчас выключен).",
+      "pt": "Segue a configuração global (a comunicação global de sessões está desativada)."
+    },
+    "跟随全局会话通信设置，使用该伙伴的职责与触发规则。": {
+      "en": "Follows global session messaging and uses this partner’s roles and trigger rule.",
+      "ja": "グローバルのセッション通信設定に従い、このパートナーのロールとトリガールールを使用します。",
+      "es": "Sigue la mensajería global y usa los roles y la regla de este compañero.",
+      "fr": "Suit la messagerie globale et utilise les rôles et la règle de ce partenaire.",
+      "de": "Folgt der globalen Sitzungskommunikation und nutzt die Rollen und Regel dieses Partners.",
+      "ru": "Следует глобальной настройке общения и использует роли и правило этого партнёра.",
+      "pt": "Segue a comunicação global de sessões e usa as funções e a regra deste parceiro."
+    },
+    "当前继承全局最新委派职责": {
+      "en": "Inheriting latest global delegation roles",
+      "ja": "最新のグローバル委任ロールを継承中",
+      "es": "Heredando los roles globales más recientes",
+      "fr": "Hérite des derniers rôles globaux",
+      "de": "Übernimmt aktuelle globale Delegationsrollen",
+      "ru": "Наследует актуальные глобальные роли",
+      "pt": "Herdando as funções globais mais recentes"
+    },
+    "该伙伴尚未保存独立委派配置，下方预填展示当前生效的全局最新职责。修改任意项或点击右侧按钮即可生成伙伴独立配置。": {
+      "en": "This partner has no independent delegation config yet and currently inherits the latest global roles shown below. Edit any item or sync to create a partner-specific copy.",
+      "ja": "このパートナーには独立した委任設定が未保存のため、下に表示されている最新のグローバルロールを継承しています。編集または右のボタンで個別設定を作成できます。",
+      "es": "Este compañero aún no tiene una configuración de delegación propia y hereda los roles globales actuales. Edita cualquier elemento o sincroniza para crear su copia.",
+      "fr": "Ce partenaire n’a pas encore de configuration de délégation propre et hérite des rôles globaux ci-dessous. Modifiez un élément ou synchronisez pour créer sa copie.",
+      "de": "Dieser Partner hat noch keine eigene Delegationskonfiguration und erbt die globalen Rollen unten. Bearbeite einen Eintrag oder synchronisiere für eine eigene Kopie.",
+      "ru": "У партнёра ещё нет собственной конфигурации делегирования — сейчас используются глобальные роли ниже. Измените любой пункт или нажмите кнопку справа.",
+      "pt": "Este parceiro ainda não tem configuração própria de delegação e herda as funções globais abaixo. Edite qualquer item ou sincronize para criar sua cópia."
+    },
+    "从全局最新职责同步": {
+      "en": "Sync from latest global roles",
+      "ja": "最新のグローバルロールから同期",
+      "es": "Sincronizar desde roles globales",
+      "fr": "Synchroniser depuis les rôles globaux",
+      "de": "Aus globalen Rollen synchronisieren",
+      "ru": "Синхронизировать из глобальных ролей",
+      "pt": "Sincronizar das funções globais"
+    },
+    "委派策略与触发规则": {
+      "en": "Delegation Policy & Trigger Rule",
+      "ja": "委任ポリシーとトリガールール",
+      "es": "Política y regla de delegación",
+      "fr": "Politique et règle de délégation",
+      "de": "Delegationsrichtlinie & Auslöser",
+      "ru": "Политика и правило делегирования",
+      "pt": "Política e regra de delegação"
+    },
+    "委派模式": {
+      "en": "Delegation mode",
+      "ja": "委任モード",
+      "es": "Modo de delegación",
+      "fr": "Mode de délégation",
+      "de": "Delegationsmodus",
+      "ru": "Режим делегирования",
+      "pt": "Modo de delegação"
+    },
+    "触发规则提示词": {
+      "en": "Trigger rule prompt",
+      "ja": "トリガールールプロンプト",
+      "es": "Prompt de regla de disparo",
+      "fr": "Prompt de règle de déclenchement",
+      "de": "Auslöser-Prompt",
+      "ru": "Промпт правила запуска",
+      "pt": "Prompt de regra de disparo"
+    },
+    "伙伴专属": {
+      "en": "Partner-specific",
+      "ja": "パートナー専用",
+      "es": "Propio del compañero",
+      "fr": "Propre au partenaire",
+      "de": "Partner-spezifisch",
+      "ru": "Для партнёра",
+      "pt": "Específico do parceiro"
+    },
+    "继承全局默认": {
+      "en": "Inherits global default",
+      "ja": "グローバル既定を継承",
+      "es": "Hereda valor global",
+      "fr": "Hérite du réglage global",
+      "de": "Erbt globalen Standard",
+      "ru": "Наследует глобальное",
+      "pt": "Herda padrão global"
+    },
+    "留空表示继承全局默认委派触发规则；填写后仅对当前伙伴生效。": {
+      "en": "Leave blank to inherit the global default delegation trigger rule; custom text applies only to this partner.",
+      "ja": "空欄にするとグローバル既定の委任トリガールールを継承します。入力するとこのパートナーのみに適用されます。",
+      "es": "Déjalo vacío para heredar la regla global predeterminada; si lo rellenas, solo aplica a este compañero.",
+      "fr": "Laissez vide pour hériter de la règle globale ; tout texte saisi ne s’applique qu’à ce partenaire.",
+      "de": "Leer lassen, um die globale Standardregel zu erben; eigener Text gilt nur für diesen Partner.",
+      "ru": "Оставьте пустым для наследования глобального правила; заполненный текст действует только для этого партнёра.",
+      "pt": "Deixe em branco para herdar a regra global padrão; o texto preenchido vale apenas para este parceiro."
+    },
+    "恢复继承全局": {
+      "en": "Revert to global",
+      "ja": "グローバル継承に戻す",
+      "es": "Volver a heredar global",
+      "fr": "Revenir au global",
+      "de": "Global wiederherstellen",
+      "ru": "Вернуть глобальное",
+      "pt": "Voltar ao global"
+    },
+    "留空继承全局默认规则：{prompt}": {
+      "en": "Leave blank to inherit global rule: {prompt}",
+      "ja": "空欄でグローバル既定ルールを継承：{prompt}",
+      "es": "Déjalo vacío para heredar la regla global: {prompt}",
+      "fr": "Laisser vide pour hériter de la règle globale : {prompt}",
+      "de": "Leer lassen für globale Regel: {prompt}",
+      "ru": "Оставьте пустым для глобального правила: {prompt}",
+      "pt": "Deixe em branco para herdar a regra global: {prompt}"
+    },
+    "留空表示继承全局默认委派触发规则，例如：复杂实现与独立验证按职责拆派给子会话。": {
+      "en": "Leave blank to inherit the global trigger rule, e.g. delegate complex implementation and independent QA by role.",
+      "ja": "空欄でグローバル既定の委任トリガールールを継承します（例：複雑な実装や独立検証をロール別に委任）。",
+      "es": "Déjalo vacío para heredar la regla global, p. ej. delegar implementaciones complejas o QA por rol.",
+      "fr": "Laissez vide pour hériter de la règle globale, ex. déléguer l’implémentation complexe ou la QA selon le rôle.",
+      "de": "Leer lassen für die globale Regel, z. B. komplexe Umsetzung und QA nach Rolle delegieren.",
+      "ru": "Оставьте пустым для глобального правила, например: делегировать сложную реализацию и проверку по ролям.",
+      "pt": "Deixe em branco para herdar a regra global, ex.: delegar implementação complexa e QA por função."
+    },
+    "伙伴委派职责": {
+      "en": "Partner Delegation Roles",
+      "ja": "パートナー委任ロール",
+      "es": "Roles de delegación del compañero",
+      "fr": "Rôles de délégation du partenaire",
+      "de": "Partner-Delegationsrollen",
+      "ru": "Роли делегирования партнёра",
+      "pt": "Funções de delegação do parceiro"
+    },
+    "继承预览": {
+      "en": "Inherited preview",
+      "ja": "継承プレビュー",
+      "es": "Vista previa heredada",
+      "fr": "Aperçu hérité",
+      "de": "Geerbte Vorschau",
+      "ru": "Предпросмотр наследования",
+      "pt": "Prévia herdada"
+    },
+    "{n} 项职责": {
+      "en": "{n} roles",
+      "ja": "{n} 件のロール",
+      "es": "{n} roles",
+      "fr": "{n} rôles",
+      "de": "{n} Rollen",
+      "ru": "{n} ролей",
+      "pt": "{n} funções"
+    },
+    "为此伙伴独立增删改查委派职责；修改仅影响当前伙伴，不会改动全局职责配置。": {
+      "en": "Add, edit, toggle, or remove delegation roles independently for this partner without affecting global roles.",
+      "ja": "このパートナー専用の委任ロールを個別に管理します。変更はグローバル設定に影響しません。",
+      "es": "Gestiona roles de delegación independientes para este compañero sin alterar la configuración global.",
+      "fr": "Gérez les rôles de délégation de ce partenaire sans modifier la configuration globale.",
+      "de": "Verwalte Delegationsrollen unabhängig für diesen Partner, ohne globale Rollen zu ändern.",
+      "ru": "Настраивайте роли делегирования отдельно для этого партнёра без изменения глобальных ролей.",
+      "pt": "Gerencie funções de delegação de forma independente para este parceiro sem alterar as globais."
+    },
+    "当前已停用该伙伴委派；下方职责会保留，重新启用后立即生效。": {
+      "en": "Delegation is currently disabled for this partner; roles below are preserved and will take effect if re-enabled.",
+      "ja": "現在このパートナーの委任は無効ですが、下のロールは保持され、再度有効にするとすぐ反映されます。",
+      "es": "La delegación está desactivada para este compañero; los roles de abajo se conservan y se reactivarán al habilitarla.",
+      "fr": "La délégation est désactivée pour ce partenaire ; les rôles ci-dessous sont conservés.",
+      "de": "Delegation ist derzeit deaktiviert; die Rollen unten bleiben gespeichert und wirken nach Reaktivierung sofort.",
+      "ru": "Делегирование сейчас отключено; роли ниже сохранены и заработают сразу после включения.",
+      "pt": "A delegação está desativada; as funções abaixo são preservadas e voltam a valer ao reativar."
+    },
+    "正在读取全局委派职责": {
+      "en": "Loading global delegation roles",
+      "ja": "グローバル委任ロールを読み込み中",
+      "es": "Cargando roles globales de delegación",
+      "fr": "Chargement des rôles globaux de délégation",
+      "de": "Globale Delegationsrollen werden geladen",
+      "ru": "Загрузка глобальных ролей делегирования",
+      "pt": "Carregando funções globais de delegação"
+    },
+    "该伙伴暂无委派职责，可点击下方「添加职责」或从全局最新职责同步。": {
+      "en": "No delegation roles for this partner yet. Add a role below or sync from the latest global roles.",
+      "ja": "このパートナーには委任ロールがありません。下の「ロールを追加」またはグローバル同期を利用してください。",
+      "es": "Este compañero aún no tiene roles de delegación. Añade uno abajo o sincroniza desde los globales.",
+      "fr": "Aucun rôle de délégation pour ce partenaire. Ajoutez-en un ci-dessous ou synchronisez depuis le global.",
+      "de": "Noch keine Delegationsrollen für diesen Partner. Unten hinzufügen oder global synchronisieren.",
+      "ru": "У партнёра пока нет ролей делегирования. Добавьте роль ниже или синхронизируйте из глобальных.",
+      "pt": "Nenhuma função de delegação para este parceiro. Adicione abaixo ou sincronize das globais."
+    },
+    "本伙伴专属记忆概览": {
+      "en": "Partner Memory Overview",
+      "ja": "パートナー専用メモリ概要",
+      "es": "Resumen de memoria del compañero",
+      "fr": "Aperçu de la mémoire du partenaire",
+      "de": "Partner-Speicherübersicht",
+      "ru": "Обзор памяти партнёра",
+      "pt": "Visão geral da memória do parceiro"
+    },
+    "展示该伙伴专属作用域下的已入库记忆、待审批提议与当前作者能量配额。": {
+      "en": "Shows approved facts, pending proposals, and current author energy quota in this partner’s scope.",
+      "ja": "このパートナー専用スコープの承認済みメモリ、承認待ち提案、現在のエネルギー残量を表示します。",
+      "es": "Muestra memorias aprobadas, propuestas pendientes y cuota de energía de este compañero.",
+      "fr": "Affiche les mémoires approuvées, les propositions en attente et le quota d’énergie de ce partenaire.",
+      "de": "Zeigt gespeicherte Fakten, ausstehende Vorschläge und das Energie-Kontingent dieses Partners.",
+      "ru": "Показывает одобренные факты, ожидающие предложения и запас энергии этого партнёра.",
+      "pt": "Mostra memórias aprovadas, propostas pendentes e cota de energia deste parceiro."
+    },
+    "在共享记忆中查看 →": {
+      "en": "View in Shared Memory →",
+      "ja": "共有メモリで見る →",
+      "es": "Ver en Memoria compartida →",
+      "fr": "Voir dans Mémoire partagée →",
+      "de": "In Geteiltem Speicher ansehen →",
+      "ru": "Открыть в Общей памяти →",
+      "pt": "Ver em Memória compartilhada →"
+    },
+    "专属已入库记忆": {
+      "en": "Approved memories",
+      "ja": "承認済みメモリ",
+      "es": "Memorias aprobadas",
+      "fr": "Mémoires approuvées",
+      "de": "Gespeicherte Erinnerungen",
+      "ru": "Одобренные записи",
+      "pt": "Memórias aprovadas"
+    },
+    "待审批提议": {
+      "en": "Pending proposals",
+      "ja": "承認待ち提案",
+      "es": "Propuestas pendientes",
+      "fr": "Propositions en attente",
+      "de": "Ausstehende Vorschläge",
+      "ru": "На проверке",
+      "pt": "Propostas pendentes"
+    },
+    "作者能量配额": {
+      "en": "Author energy quota",
+      "ja": "作成者エネルギー残量",
+      "es": "Cuota de energía del autor",
+      "fr": "Quota d’énergie de l’auteur",
+      "de": "Autor-Energiekontingent",
+      "ru": "Энергия автора",
+      "pt": "Cota de energia do autor"
+    },
+    "伙伴记忆策略": {
+      "en": "Partner Memory Policy",
+      "ja": "パートナーメモリポリシー",
+      "es": "Política de memoria del compañero",
+      "fr": "Politique mémoire du partenaire",
+      "de": "Partner-Speicherrichtlinie",
+      "ru": "Политика памяти партнёра",
+      "pt": "Política de memória do parceiro"
+    },
+    "共享记忆开关": {
+      "en": "Shared memory switch",
+      "ja": "共有メモリスイッチ",
+      "es": "Interruptor de memoria compartida",
+      "fr": "Commutateur de mémoire partagée",
+      "de": "Geteilter Speicher",
+      "ru": "Переключатель общей памяти",
+      "pt": "Chave de memória compartilhada"
+    },
+    "当前全局共享记忆已开启；可单独为该伙伴停用或强制启用。": {
+      "en": "Global shared memory is currently enabled; you can disable or force-enable it for this partner.",
+      "ja": "現在グローバル共有メモリは有効です。このパートナー単位で無効化または強制有効化できます。",
+      "es": "La memoria compartida global está activada; puedes desactivarla o forzarla para este compañero.",
+      "fr": "La mémoire partagée globale est activée ; vous pouvez la désactiver ou la forcer pour ce partenaire.",
+      "de": "Globaler geteilter Speicher ist aktiv; du kannst ihn für diesen Partner deaktivieren oder erzwingen.",
+      "ru": "Глобальная общая память включена; её можно отдельно отключить или принудительно включить для партнёра.",
+      "pt": "A memória compartilhada global está ativada; você pode desativar ou forçar para este parceiro."
+    },
+    "当前全局共享记忆已关闭；选择「独立开启」可仅对该伙伴启用记忆。": {
+      "en": "Global shared memory is currently disabled; choose Always on to enable memory for this partner only.",
+      "ja": "現在グローバル共有メモリは無効です。「個別に有効」を選ぶとこのパートナーのみ有効にできます。",
+      "es": "La memoria compartida global está desactivada; elige Activar siempre para habilitarla solo en este compañero.",
+      "fr": "La mémoire partagée globale est désactivée ; choisissez Toujours activer pour ce partenaire uniquement.",
+      "de": "Globaler geteilter Speicher ist aus; wähle Immer aktiv, um ihn nur für diesen Partner zu nutzen.",
+      "ru": "Глобальная общая память выключена; выберите «Всегда вкл.» для включения только у этого партнёра.",
+      "pt": "A memória compartilhada global está desativada; escolha Sempre ativado para habilitar só neste parceiro."
+    },
+    "自动记忆召回": {
+      "en": "Automatic memory recall",
+      "ja": "自動メモリリコール",
+      "es": "Recuperación automática de memoria",
+      "fr": "Rappel automatique de mémoire",
+      "de": "Automatischer Speicherabruf",
+      "ru": "Автоматический вызов памяти",
+      "pt": "Busca automática de memória"
+    },
+    "该伙伴已停用记忆，自动召回当前不生效。": {
+      "en": "Memory is disabled for this partner, so automatic recall is currently inactive.",
+      "ja": "このパートナーのメモリは無効のため、自動リコールは現在動作しません。",
+      "es": "La memoria está desactivada para este compañero, por lo que la recuperación automática no se ejecuta.",
+      "fr": "La mémoire est désactivée pour ce partenaire ; le rappel automatique est inactif.",
+      "de": "Speicher ist für diesen Partner deaktiviert; automatischer Abruf ist derzeit inaktiv.",
+      "ru": "Память для этого партнёра отключена, поэтому автовызов не активен.",
+      "pt": "A memória está desativada para este parceiro, então a busca automática está inativa."
+    },
+    "控制是否在对话启动快照与每轮用户提问前自动检索并注入相关记忆。": {
+      "en": "Controls whether relevant memories are automatically retrieved on startup and before each user turn.",
+      "ja": "会話開始時と各ユーザー発話前に、関連メモリを自動検索・注入するかどうかを制御します。",
+      "es": "Controla si se recuperan e inyectan memorias relevantes al inicio y antes de cada turno del usuario.",
+      "fr": "Contrôle la récupération automatique des mémoires pertinentes au démarrage et avant chaque tour.",
+      "de": "Steuert, ob relevante Erinnerungen beim Start und vor jeder Benutzernachricht automatisch abgerufen werden.",
+      "ru": "Управляет автоматическим поиском и подстановкой релевантных воспоминаний при запуске и каждом запросе.",
+      "pt": "Controla se memórias relevantes são buscadas e injetadas automaticamente ao iniciar e a cada turno."
+    },
+    "默认记忆沉淀作用域": {
+      "en": "Default memory storage scope",
+      "ja": "既定のメモリ保存スコープ",
+      "es": "Ámbito predeterminado de guardado",
+      "fr": "Portée d’enregistrement par défaut",
+      "de": "Standard-Speicherbereich",
+      "ru": "Область сохранения по умолчанию",
+      "pt": "Escopo padrão de salvamento"
+    },
+    "该伙伴提议新记忆且未指定作用域时的默认归属范围。": {
+      "en": "Default scope used when this partner proposes a new memory without specifying a scope.",
+      "ja": "このパートナーがスコープ未指定で新しいメモリを提案した際の既定の帰属範囲です。",
+      "es": "Ámbito usado por defecto cuando este compañero propone una memoria sin indicar ámbito.",
+      "fr": "Portée utilisée par défaut lorsque ce partenaire propose une mémoire sans portée explicite.",
+      "de": "Standardbereich, wenn dieser Partner eine Erinnerung ohne expliziten Bereich vorschlägt.",
+      "ru": "Область по умолчанию, если партнёр предлагает новое воспоминание без указания области.",
+      "pt": "Escopo padrão usado quando este parceiro propõe uma memória sem especificar o escopo."
+    },
+    "会话与存储空间": {
+      "en": "Sessions & Storage",
+      "ja": "セッションとストレージ",
+      "es": "Sesiones y almacenamiento",
+      "fr": "Sessions et stockage",
+      "de": "Sitzungen & Speicher",
+      "ru": "Сессии и хранилище",
+      "pt": "Sessões e armazenamento"
+    },
+    "将自动继承当前最新全局委派职责，后续可为该伙伴独立修改。": {
+      "en": "Automatically inherits the latest global delegation roles; you can customize them independently for this partner later.",
+      "ja": "最新のグローバル委任ロールを自動継承します。作成後にパートナー設定から個別に変更できます。",
+      "es": "Hereda automáticamente los roles globales de delegación más recientes; podrás personalizarlos luego para este compañero.",
+      "fr": "Hérite automatiquement des derniers rôles globaux de délégation ; modifiables séparément par la suite.",
+      "de": "Erbt automatisch die neuesten globalen Delegationsrollen und lässt sich später pro Partner anpassen.",
+      "ru": "Автоматически наследует актуальные глобальные роли делегирования; позже их можно настроить отдельно.",
+      "pt": "Herda automaticamente as funções globais mais recentes; você pode personalizá-las depois para este parceiro."
+    },
+    "按偏好选择向导式对话或表单快速上手；新伙伴将自动继承当前最新全局委派职责，后续可为该伙伴独立修改。": {
+      "en": "Choose guided chat or quick form setup; new partners automatically inherit the latest global delegation roles and can be customized later.",
+      "ja": "対話ガイドまたはフォームから選択できます。新しいパートナーは最新のグローバル委任ロールを自動継承し、後から個別に変更できます。",
+      "es": "Elige creación guiada o formulario rápido; los nuevos compañeros heredan los roles globales actuales y pueden personalizarse después.",
+      "fr": "Choisissez la création guidée ou rapide ; les nouveaux partenaires héritent des derniers rôles globaux et restent personnalisables.",
+      "de": "Wähle geführten Dialog oder Schnellformular; neue Partner erben die globalen Delegationsrollen und bleiben individuell anpassbar.",
+      "ru": "Выберите диалог или быструю форму; новые партнёры наследуют глобальные роли делегирования с возможностью отдельной настройки.",
+      "pt": "Escolha criação guiada ou formulário rápido; novos parceiros herdam as funções globais atuais e podem ser personalizados depois."
     }
   }
 }

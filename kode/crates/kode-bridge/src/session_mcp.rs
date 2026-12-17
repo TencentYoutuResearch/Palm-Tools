@@ -123,6 +123,8 @@ impl Client {
         } else {
             vec![]
         };
+        let memory_enabled = settings["memoryConfig"]["enabled"].as_bool()
+            .unwrap_or(settings["memory_enabled"] == true);
         let builtin: Vec<Value> = tool_definitions(capabilities["message_titles"] == true, capabilities["queued_messages"] == true)
             .into_iter()
             .filter(|tool| {
@@ -134,7 +136,7 @@ impl Client {
                     .unwrap_or_default()
                     .starts_with("memory_")
                 {
-                    settings["memory_enabled"] == true
+                    memory_enabled
                 } else {
                     settings["messaging_enabled"] == true
                 }
@@ -173,7 +175,7 @@ impl Client {
                     if let Some(rows)=result["sessions"].as_array_mut(){rows.retain(|row|format!("{} {}",row["title"].as_str().unwrap_or_default(),row["address"]).to_lowercase().contains(&query));}
                 }
                 if let Ok(catalog)=self.call("session-tools/catalog",None).await {
-                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles","delegationRolesError","delegationTrigger"] {
+                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles","delegationRolesError","delegationTrigger","delegationEnabled","botId","memoryConfig"] {
                         if !catalog[key].is_null() { result[key]=catalog[key].clone(); }
                     }
                 }
@@ -296,8 +298,14 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
-/// Reserve the GUI identity before a CLI initializes its MCP servers. The live
-/// publisher later updates this same row instead of allocating another session.
+#[derive(Default)]
+pub(crate) struct LaunchMemory {
+    pub enabled: bool,
+    pub auto_recall: bool,
+}
+
+/// Older engine launchers have one flag for prompt injection and standalone
+/// hooks. Manual session MCP tools independently read the live enabled flag.
 pub async fn reserve_gui_session(
     id: u64,
     backend_key: &str,
@@ -305,6 +313,18 @@ pub async fn reserve_gui_session(
     model: Option<&str>,
     resume_session_uuid: Option<&str>,
 ) -> Result<bool> {
+    Ok(reserve_gui_session_with_policy(id, backend_key, cwd, model, resume_session_uuid).await?.auto_recall)
+}
+
+/// Reserve the GUI identity before a CLI initializes its MCP servers. The live
+/// publisher later updates this same row instead of allocating another session.
+pub(crate) async fn reserve_gui_session_with_policy(
+    id: u64,
+    backend_key: &str,
+    cwd: &std::path::Path,
+    model: Option<&str>,
+    resume_session_uuid: Option<&str>,
+) -> Result<LaunchMemory> {
     let client = Client::owner().await?;
     let pid = std::process::id();
     let legacy_key = format!("gui:{pid}:{id}");
@@ -319,9 +339,9 @@ pub async fn reserve_gui_session(
         .unwrap_or_default();
     let publication = json!({"runtime":"gui","boot_id":format!("gui-{pid}"),"sessions":[{"session_id":session_id,"aliases":aliases,"dto":{"native_runtime_id":id,"native_process_id":pid,"reserved_at":crate::now_ms(),"backend_key":backend_key,"title":"New conversation","model":model.unwrap_or(""),"status":"starting","cwd":cwd.to_string_lossy(),"tokens":{"total":0,"input":0,"output":0,"cached":0}},"events":[]}]});
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
+    let published = loop {
         match client.call("runtime/publish", Some(publication.clone())).await {
-            Ok(_) => break,
+            Ok(result) => break result,
             Err(error) if error.to_string().contains("Another Host already owns this runtime")
                 && tokio::time::Instant::now() < deadline => {
                 // After an abrupt GUI exit the old lease can remain valid for
@@ -330,18 +350,28 @@ pub async fn reserve_gui_session(
             }
             Err(error) => return Err(error),
         }
-    }
+    };
     // Read the shared policy on new launches, including the standalone MCP
     // fallback. A transient settings failure must not block the CLI or expose
     // a previously disabled memory vault.
+    let Some(public_id) = published["sessions"][0]["id"].as_u64() else {
+        return Ok(LaunchMemory::default());
+    };
+    let path = format!("integrations?delegation=false&caller_session=kode:runtime:gui:{public_id}");
     let enabled = tokio::time::timeout(
-        Duration::from_millis(800), client.call("integrations?delegation=false", None)
+        Duration::from_millis(800), client.call(&path, None)
     ).await;
     match enabled {
-        Ok(Ok(settings)) => Ok(settings["memory_enabled"] == true),
+        Ok(Ok(settings)) => {
+            let enabled = settings["memory_enabled"] == true;
+            Ok(LaunchMemory {
+                enabled,
+                auto_recall: enabled && settings["memoryConfig"]["autoRecall"] != false,
+            })
+        }
         _ => {
             tracing::warn!("Memory policy unavailable, omitting memory for this launch");
-            Ok(false)
+            Ok(LaunchMemory::default())
         }
     }
 }

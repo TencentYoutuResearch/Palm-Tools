@@ -273,7 +273,7 @@ export async function apply(ctx, config = {}) {
     }), 'kode.review-dismiss'))
     webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
-    webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
+    webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), warmDelayMs: 4500, ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
     webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin }), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
@@ -300,7 +300,20 @@ export async function apply(ctx, config = {}) {
     const { installRuntimeBridge } = await import('./runtime-bridge.js')
     installRuntimeBridge(scope, admin)
   })
-  const getRoles = async () => (await ctx.get?.('kodeSessionCreator')?.catalog?.()) ?? []
+  const getRoles = async options => (await ctx.get?.('kodeSessionCreator')?.catalog?.(options)) ?? []
+  const readSessionCatalog = async (sessionId, signal) => {
+    const id = String(sessionId ?? '')
+    if (!id) return undefined
+    const sessionClient = active.get(id)?.client ?? (tokens[id] ? admin.forSession(tokens[id]) : null)
+    try {
+      return sessionClient
+        ? await sessionClient.call(`${PREFIX}session-tools/catalog`, undefined, signal)
+        : await admin.call(`${PREFIX}session-tools/catalog?session_id=${encodeURIComponent(id)}`, undefined, signal)
+    } catch (error) {
+      if (error?.status === 404) return undefined
+      throw error
+    }
+  }
   let hintRead, hintReadAt = 0
   function initialRoleHint() {
     if (!hintRead || Date.now() - hintReadAt >= 10000) {
@@ -385,14 +398,18 @@ export async function apply(ctx, config = {}) {
         },
       }))
     }
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
-      ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
-      hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
-      agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
-      ...(await getRoles().then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
-      sessionNaming: sessionNamingPolicy(settings),
-      delegationTrigger: delegationTriggerPolicy(settings),
-    }))
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => {
+      const sessionCatalog = await readSessionCatalog(agent.id, signal).catch(() => null)
+      return {
+        ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
+        hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
+        agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
+        ...(await getRoles({ callerCatalog: sessionCatalog }).then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
+        ...(typeof sessionCatalog?.delegationEnabled === 'boolean' ? { delegationEnabled: sessionCatalog.delegationEnabled } : {}),
+        sessionNaming: sessionNamingPolicy(settings),
+        delegationTrigger: delegationTriggerPolicy(settings, sessionCatalog),
+      }
+    })
     add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. For direct user tasks, apply the current delegationTrigger rule even if the user did not ask for a new session. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
       title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
       host: { type: 'string', description: 'Saved SSH Host name; omit to create on this Host.' }, agent: { type: 'string', description: 'An existing Agent configuration name, such as tcodex.' },
@@ -851,6 +868,7 @@ export async function apply(ctx, config = {}) {
     },
   )
   ctx.provide?.('kodeMessagingTools', {
+    readCatalog: readSessionCatalog,
     ensure: async (agent, { signal } = {}) => {
       if (!shouldInstall(agent) || stop.signal.aborted || agent.disposed) return
       if (active.get(agent.id)?.agent === agent) return
@@ -893,14 +911,23 @@ export async function apply(ctx, config = {}) {
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {
         let stopped = false
+        // Stagger cold local-model probing past initial paint and quota warmup,
+        // and skip probing altogether when the disk-backed warm cache already has models.
         const timer = setTimeout(() => {
           if (stopped) return
           const profile = service.profiles.usesSharedRegistry
             ? service.profiles.defaultLaunchProfile?.()
             : service.profiles.list?.().find(p => p.id === service.profiles.defaultProfileId)
           if (!profile || profile.type === 'dsh' || !service.hasRuntime?.(profile.type)) return
-          void service.adapter.listModels?.(profileRoute(profile.id), profile, service.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel).catch(() => {})
-        }, 3000)
+          const route = profileRoute(profile.id)
+          const hint = service.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel
+          void Promise.resolve(service.adapter.warmModels?.(route, profile, hint))
+            .then(warm => {
+              if (stopped || (Array.isArray(warm) && warm.length > 0)) return
+              return service.adapter.listModels?.(route, profile, hint)
+            })
+            .catch(() => {})
+        }, 8000)
         timer.unref?.()
         return () => { stopped = true; clearTimeout(timer) }
       }, 'kode.agent-model-warmup')

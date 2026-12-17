@@ -199,7 +199,7 @@
     const host = useSyncExternalStore(
       useCallback(listener => transport?.subscribe(listener) ?? (() => {}), []),
       useCallback(() => transport?.current ?? 'local', []))
-    const ledger = typeof useWorktreeLedger === 'function' ? useWorktreeLedger(host) : null
+    const ledger = typeof useWorktreeLedger === 'function' ? useWorktreeLedger(host, { active: false, loadOnce: true }) : null
     const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: sessionGitCache.get(key) } : null)
     const [branchDisclosure, setBranchDisclosure] = useState({ key: '', open: false })
     const branchOpen = branchDisclosure.key === key ? branchDisclosure.open : false
@@ -207,9 +207,10 @@
     useEffect(() => {
       if (!sessionId) return
       const lifetime = new AbortController()
-      let loading = false
-      const refresh = async () => {
+      let loading = false, lastCheckedAt = 0
+      const refresh = async (force = false) => {
         if (document.visibilityState === 'hidden' || loading) return
+        if (!force && lastCheckedAt > 0 && (Date.now() - lastCheckedAt) < 10_000) return
         loading = true
         try {
           const query = new URLSearchParams({ sessionId })
@@ -218,18 +219,22 @@
             signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(6000)]),
           }, host)
           const value = response.ok ? await response.json() : null
-          if (!lifetime.signal.aborted) setSnapshot({ key, git: value?.git })
+          if (!lifetime.signal.aborted) {
+            lastCheckedAt = Date.now()
+            setSnapshot({ key, git: value?.git })
+          }
         } catch {
           if (!lifetime.signal.aborted) setSnapshot({ key, git: null })
         } finally { loading = false }
       }
-      void refresh()
-      window.addEventListener('focus', refresh)
-      document.addEventListener('visibilitychange', refresh)
+      const onWake = () => { void refresh(false) }
+      void refresh(true)
+      window.addEventListener('focus', onWake)
+      document.addEventListener('visibilitychange', onWake)
       return () => {
         lifetime.abort()
-        window.removeEventListener('focus', refresh)
-        document.removeEventListener('visibilitychange', refresh)
+        window.removeEventListener('focus', onWake)
+        document.removeEventListener('visibilitychange', onWake)
       }
     }, [key, host, sessionId, running])
     // Each session reads its own location. Until it answers, hold the row's height unless this

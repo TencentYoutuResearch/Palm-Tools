@@ -37,3 +37,10 @@ export function coldHistoryBudget(defaultBudget) {
   if (!interactiveAt) return now - started < STARTUP_GRACE_MS ? 0 : defaultBudget
   return now - interactiveAt < AFTER_INTERACTIVE_MS ? 0 : defaultBudget
 }
+
+/** Earliest wall-clock timestamp when background cold history inspection is
+ *  permitted by startup priority, or 0 when immediately permitted. */
+export function coldHistoryNextBudgetAt() {
+  if (!armed) return 0
+  return interactiveAt ? interactiveAt + AFTER_INTERACTIVE_MS : started + STARTUP_GRACE_MS
+}

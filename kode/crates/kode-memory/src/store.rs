@@ -1166,6 +1166,15 @@ impl MemoryStore {
         )?)
     }
 
+    /// Exact scope counts for the owner, independent of the browser page limit.
+    pub fn fact_counts_in_scope(&self, scope: &str) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FILTER (WHERE deprecated = 0), COUNT(*) FROM facts WHERE scope = ?1",
+            [scope],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     pub fn count_pending(&self) -> Result<usize> {
         let dir = pending_dir(&self.root);
         let mut n = 0;

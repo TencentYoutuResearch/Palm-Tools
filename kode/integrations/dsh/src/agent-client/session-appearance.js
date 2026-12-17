@@ -1,17 +1,12 @@
-  const AVATAR_RETRY_DELAYS = [400, 1000, 2500, 5000]
-  let avatarSnapshot = { avatars: [], loaded: false, error: '' }, avatarPending, avatarRetryTimer, avatarRetryAttempt = 0, avatarRecoveryInstalled = false
+  const AVATAR_RETRY_DELAYS = [400, 1000, 2500, 5000], AVATAR_FORCE_COOLDOWN_MS = 400
+  let avatarSnapshot = { avatars: [], loaded: false, error: '' }, avatarPending, avatarRetryTimer, avatarRetryAttempt = 0, avatarRecoveryInstalled = false, avatarLastLoadedAt = 0
   const avatarListeners = new Set(), avatarSubscribe = fn => { avatarListeners.add(fn); return () => avatarListeners.delete(fn) }
   const avatarSnapshotOf = () => avatarSnapshot
-  function clearAvatarRetry() {
-    if (avatarRetryTimer !== undefined) { clearTimeout(avatarRetryTimer); avatarRetryTimer = undefined }
-  }
+  function clearAvatarRetry() { if (avatarRetryTimer !== undefined) { clearTimeout(avatarRetryTimer); avatarRetryTimer = undefined } }
   function scheduleAvatarRetry() {
     if (avatarSnapshot.loaded || avatarRetryTimer !== undefined || avatarRetryAttempt >= AVATAR_RETRY_DELAYS.length) return
     const delay = AVATAR_RETRY_DELAYS[avatarRetryAttempt++]
-    avatarRetryTimer = setTimeout(() => {
-      avatarRetryTimer = undefined
-      if (!avatarSnapshot.loaded) void loadAvatars()
-    }, delay)
+    avatarRetryTimer = setTimeout(() => { avatarRetryTimer = undefined; if (!avatarSnapshot.loaded) void loadAvatars() }, delay)
     if (typeof avatarRetryTimer?.unref === 'function') avatarRetryTimer.unref()
   }
   function installAvatarRecovery() {
@@ -19,27 +14,29 @@
     avatarRecoveryInstalled = true
     const retryIfUnloaded = () => {
       if ((typeof document !== 'undefined' && document.hidden) || avatarSnapshot.loaded || avatarPending) return
-      clearAvatarRetry()
-      avatarRetryAttempt = 0
-      void loadAvatars()
+      clearAvatarRetry(); avatarRetryAttempt = 0; void loadAvatars()
     }
     window.addEventListener?.('focus', retryIfUnloaded)
     if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', retryIfUnloaded)
   }
   async function loadAvatars(force = false) {
-    if (force) {
-      clearAvatarRetry()
-      avatarRetryAttempt = 0
+    const opts = typeof force === 'object' && force !== null ? force : { force: Boolean(force) }
+    const shouldForce = Boolean(opts.force), bypass = Boolean(opts.bypassCooldown || opts.hard)
+    if (shouldForce) { clearAvatarRetry(); avatarRetryAttempt = 0 }
+    if (avatarPending) {
+      if (!shouldForce) return avatarPending
+      const settled = await avatarPending
+      if (settled?.loaded && !bypass) return settled
+      if (avatarPending) return avatarPending
     }
-    if (force && avatarPending) await avatarPending
-    if (avatarPending) return avatarPending
-    if (avatarSnapshot.loaded && !force) return avatarSnapshot
+    if (avatarSnapshot.loaded && !shouldForce) return avatarSnapshot
+    if (avatarSnapshot.loaded && shouldForce && !bypass && avatarLastLoadedAt > 0 && (Date.now() - avatarLastLoadedAt) < AVATAR_FORCE_COOLDOWN_MS) return avatarSnapshot
     avatarPending = (async () => {
       try {
-        const response = await fetchHost('/api/kode/avatars', { credentials: 'same-origin', cache: 'no-store' }, 'local')
+        const response = await fetchHost(bypass ? '/api/kode/avatars?force=1' : '/api/kode/avatars', { credentials: 'same-origin', cache: 'no-cache' }, 'local')
+        if (response.status === 304 && avatarSnapshot.loaded) { clearAvatarRetry(); avatarRetryAttempt = 0; avatarLastLoadedAt = Date.now(); return avatarSnapshot }
         const value = await parseHostJson(response); if (!response.ok) throw new Error(value.error)
-        clearAvatarRetry()
-        avatarRetryAttempt = 0
+        clearAvatarRetry(); avatarRetryAttempt = 0; avatarLastLoadedAt = Date.now()
         avatarSnapshot = { avatars: value.avatars, loaded: true, canRename: value.canRename === true, error: '' }
       } catch (error) {
         avatarSnapshot = { ...avatarSnapshot, loaded: avatarSnapshot.loaded, error: error?.message ?? '' }
@@ -50,13 +47,10 @@
     })()
     return avatarPending
   }
+  const loadAvatarLibrary = loadAvatars
   function useAvatarLibrary(enabled = true) {
     const value = useSyncExternalStore(avatarSubscribe, avatarSnapshotOf)
-    useEffect(() => {
-      if (!enabled) return
-      installAvatarRecovery()
-      if (!avatarSnapshot.loaded) void loadAvatars()
-    }, [enabled])
+    useEffect(() => { if (!enabled) return; installAvatarRecovery(); if (!avatarSnapshot.loaded) void loadAvatars() }, [enabled])
     return value
   }
   function kodeInterfaceService() {
@@ -233,12 +227,11 @@
     }
   }
   function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false }) {
-    const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), element = React.useRef(null)
+    const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), [settledUrl, setSettledUrl] = useState(null), element = React.useRef(null)
     const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
     const artwork = library.avatars.find(row => row.id === profile?.avatar?.id || row.aliases?.includes(profile?.avatar?.id))
     const animationStatus = avatarAnimationStatus(status), frames = avatarAnimationFrames(artwork, status)
-    const frameKey = frames.join('|')
-    const stepDivisor = animationStatus === 'delegating' ? 2 : 1
+    const frameKey = frames.join('|'), stepDivisor = animationStatus === 'delegating' ? 2 : 1
     useEffect(() => {
       if ((!preview && animationStatus === 'idle') || frames.length < 2) { setMoving(false); return }
       const motion = window.matchMedia('(prefers-reduced-motion: reduce)'); let visible = true
@@ -252,26 +245,33 @@
       setFrame(0)
       if (!moving || (!preview && animationStatus === 'idle') || frames.length < 2) return
       let ticks = 0
-      return subscribeAvatarAnimation(() => {
-        ticks += 1
-        if (ticks % stepDivisor !== 0) return
-        setFrame(value => (value + 1) % frames.length)
-      })
+      return subscribeAvatarAnimation(() => { ticks += 1; if (ticks % stepDivisor !== 0) return; setFrame(value => (value + 1) % frames.length) })
     }, [frameKey, moving, preview, animationStatus, stepDivisor])
     const typeFallback = profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null
-    const primarySource = frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback
+    const sizeForMedia = src => (size > 80 && src && src !== typeFallback && typeof artworkMediaUrl === 'function') ? artworkMediaUrl(src, { width: Math.ceil(size * 2) }) : src
+    const primarySource = sizeForMedia(frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback)
     const usingTypeFallback = failedStage === 1 && Boolean(typeFallback && primarySource !== typeFallback)
     const source = failedStage >= 2 ? null : (usingTypeFallback ? typeFallback : primarySource)
     useEffect(() => setFailedStage(0), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])
-    const url = source && (transport && !source.startsWith('data:') ? transport.path(source, host ?? 'local') : source)
-    const onImageError = () => setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2)
+    const resolveTransportUrl = candidate => candidate && (transport && !candidate.startsWith('data:') ? transport.path(candidate, host ?? 'local') : candidate)
+    const url = resolveTransportUrl(source), isDecoded = candidate => Boolean(candidate && typeof decodedImageUrls !== 'undefined' && decodedImageUrls.has(candidate))
+    useEffect(() => { if (moving && frames.length >= 2 && typeof Image === 'function' && typeof preloadAnimationFrames === 'function') preloadAnimationFrames(frames.map(item => resolveTransportUrl(sizeForMedia(item))).filter(Boolean), 6) }, [moving, frameKey, host, size])
+    useEffect(() => {
+      if (!url) { setSettledUrl(null); return }
+      if (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') { if (settledUrl !== url && (usingTypeFallback || isDecoded(url))) setSettledUrl(url); return }
+      let active = true
+      void preloadDecodedImage(url).then(ok => { if (!active) return; if (ok) setSettledUrl(url); else setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) })
+      return () => { active = false }
+    }, [url, usingTypeFallback, settledUrl, typeFallback, primarySource])
+    const renderedUrl = !url ? null : (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') ? url : settledUrl
+    const onImageLoad = () => { if (!renderedUrl) return; if (typeof markImageDecoded === 'function') markImageDecoded(renderedUrl); if (settledUrl !== renderedUrl) setSettledUrl(renderedUrl) }
+    const onImageError = () => { setSettledUrl(null); setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) }
     const useCursorMask = (!profile?.avatar?.id || usingTypeFallback) && profile?.type === 'cursor'
-    const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } }) : h('img', { src: url, alt: '', loading: 'lazy', onError: onImageError }) : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
+    const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${renderedUrl}")`, WebkitMaskImage: `url("${renderedUrl}")` } }) : h('img', { src: renderedUrl, alt: '', loading: 'lazy', decoding: 'async', onLoad: onImageLoad, onError: onImageError }) : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
     // The artwork always fills exactly the avatar box. The state ring and dot are separate absolute layers outside it,
     // so switching state (or rounding the ring's stroke to device pixels) never moves or resizes the picture.
     const marked = status === 'running' || status === 'awaiting' || status === 'done' || status === 'delegating' || status === 'failed'
     const artworkKind = profile?.avatar?.id && !usingTypeFallback ? 'gallery' : profile?.monogram ? 'monogram' : 'icon'
-    // Compact rows unify their corner badge to 8px in CSS; large nameplate avatars scale up proportionally.
     const large = !compact && size >= 56
     return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, ...(compact ? {} : { '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : large ? 16 : 11}px` }) }, 'data-avatar-state': status, 'data-avatar-compact': compact ? '' : undefined, 'data-avatar-size': large ? 'lg' : undefined, 'data-avatar-artwork': artworkKind, 'aria-hidden': true },
       h('span', { className: 'kode-agent-avatar-art' }, art), marked && h('span', { className: 'kode-agent-avatar-face' }), marked && h('span', { className: 'kode-agent-avatar-dot' }))
@@ -333,6 +333,123 @@
     await refreshWorkspaceDirectory()
     void refreshBots()
     input.for(binding.ctx).focus()
+  }
+  const ARTWORK_WIDTH_BUCKETS = [80, 160, 320, 480, 640, 960, 1280]
+  function snapArtworkWidth(width) {
+    const parsed = Number(width)
+    if (!Number.isFinite(parsed) || parsed <= 0) return null
+    const clamped = Math.min(Math.max(Math.round(parsed), 32), 1920)
+    for (const bucket of ARTWORK_WIDTH_BUCKETS) if (clamped <= bucket) return bucket
+    return ARTWORK_WIDTH_BUCKETS[ARTWORK_WIDTH_BUCKETS.length - 1]
+  }
+  function artworkMediaUrl(url, options) {
+    if (!url || typeof url !== 'string' || !options) return url
+    if (url.startsWith('data:') || url.startsWith('blob:')) return url
+    const spec = typeof options === 'number' ? { width: options } : options
+    if (!spec || (!spec.orig && !(Number(spec.width) > 0))) return url
+    const isMedia = url.includes('/api/kode/avatars/media?')
+    const isBackground = url.includes('/api/kode/avatars/background?')
+    if (!isMedia && !isBackground) return url
+    try {
+      const parsed = new URL(url, 'http://kode.local')
+      if (isMedia && !parsed.searchParams.has('avatar')) return url
+      if (isBackground && parsed.searchParams.get('variant') === 'video') return url
+      if (spec.orig) {
+        parsed.searchParams.delete('w')
+        parsed.searchParams.set('orig', '1')
+      } else {
+        const snapped = snapArtworkWidth(spec.width)
+        if (!snapped) return url
+        const serverDefault = isMedia ? 160 : parsed.searchParams.get('variant') === 'banner' ? 480 : 640
+        if (!spec.explicit && snapped === serverDefault && !parsed.searchParams.has('w')) return url
+        parsed.searchParams.delete('orig')
+        parsed.searchParams.set('w', String(snapped))
+      }
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    } catch {
+      return url
+    }
+  }
+  const MAX_IMAGE_DECODE_CONCURRENCY = 3
+  const MAX_DECODED_IMAGE_CACHE = 512
+  const decodedImageUrls = new Set()
+  const pendingImageDecodes = new Map()
+  const imageDecodeWaitQueue = []
+  let activeImageDecodes = 0
+  function markImageDecoded(url) {
+    if (!url) return
+    if (decodedImageUrls.has(url)) {
+      decodedImageUrls.delete(url)
+      decodedImageUrls.add(url)
+      return
+    }
+    if (decodedImageUrls.size >= MAX_DECODED_IMAGE_CACHE) {
+      const oldest = decodedImageUrls.values().next().value
+      if (oldest !== undefined) decodedImageUrls.delete(oldest)
+    }
+    decodedImageUrls.add(url)
+  }
+  function pumpImageDecodeQueue() {
+    while (activeImageDecodes < MAX_IMAGE_DECODE_CONCURRENCY && imageDecodeWaitQueue.length) {
+      const next = imageDecodeWaitQueue.shift()
+      if (!next) continue
+      activeImageDecodes += 1
+      next()
+    }
+  }
+  function preloadDecodedImage(url) {
+    if (!url || typeof url !== 'string') return Promise.resolve(false)
+    if (decodedImageUrls.has(url)) return Promise.resolve(true)
+    if (typeof Image !== 'function') return Promise.resolve(true)
+    const existing = pendingImageDecodes.get(url)
+    if (existing) return existing
+    const promise = new Promise(resolve => {
+      const execute = () => {
+        let settled = false
+        const finish = ok => {
+          if (settled) return
+          settled = true
+          if (ok) markImageDecoded(url)
+          pendingImageDecodes.delete(url)
+          activeImageDecodes = Math.max(0, activeImageDecodes - 1)
+          pumpImageDecodeQueue()
+          resolve(ok)
+        }
+        try {
+          const img = new Image()
+          img.decoding = 'async'
+          img.onload = () => {
+            if (typeof img.decode === 'function') {
+              void img.decode().then(() => finish(true), () => finish(true))
+            } else {
+              finish(true)
+            }
+          }
+          img.onerror = () => finish(false)
+          img.src = url
+          if (img.complete && img.naturalWidth > 0) finish(true)
+        } catch {
+          finish(false)
+        }
+      }
+      imageDecodeWaitQueue.push(execute)
+      pumpImageDecodeQueue()
+    })
+    pendingImageDecodes.set(url, promise)
+    return promise
+  }
+  function preloadAnimationFrames(urls, limit = 6) {
+    if (!Array.isArray(urls) || !urls.length || typeof Image !== 'function') return []
+    const slice = urls.slice(0, Math.max(1, limit))
+    return slice.map(url => preloadDecodedImage(url))
+  }
+  function imageDecodeQueueStats() {
+    return {
+      active: activeImageDecodes,
+      queued: imageDecodeWaitQueue.length,
+      decoded: decodedImageUrls.size,
+      concurrency: MAX_IMAGE_DECODE_CONCURRENCY,
+    }
   }
   function BackgroundVideo({ src, poster, animate, onFailure }) {
     const ref = React.useRef(null), syncRef = React.useRef(null)
@@ -444,7 +561,10 @@
       onError: handleError,
     })
   }
-  function localArtworkUrl(url) { return url && (transport ? transport.path(url, 'local') : url) }
+  function localArtworkUrl(url, options) {
+    const sized = options && typeof artworkMediaUrl === 'function' ? artworkMediaUrl(url, options) : url
+    return sized && (transport ? transport.path(sized, 'local') : sized)
+  }
   function ConversationBackground({ sessionId, sessions }) {
     const { data } = useDirectory(sessionId, sessions), library = useAvatarLibrary(), [display] = useBackgroundPreference(), directory = useWorkspaceDirectory()
     const host = directory.current ?? 'local'
@@ -458,6 +578,7 @@
       ? useSessionTreeLinks()
       : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
     const [root, setRoot] = useState(null)
+    const [displayedBackground, setDisplayedBackground] = useState(null)
     const row = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === sessionId)
     const catalogById = sessions?.list?.getSnapshot?.()?.byId
     const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId, catalogById, treeLinks) : undefined
@@ -473,18 +594,34 @@
     })
     const artwork = display !== 'off' && avatarId ? library.avatars.find(item => item.id === avatarId || item.aliases?.includes(avatarId)) : null
     const background = localArtworkUrl(artwork?.background), video = localArtworkUrl(artwork?.backgroundVideo)
+    useEffect(() => {
+      if (!background) { setDisplayedBackground(null); return }
+      if (typeof Image !== 'function' || !displayedBackground || displayedBackground === background) {
+        setDisplayedBackground(background)
+        return
+      }
+      if (typeof preloadDecodedImage === 'function') {
+        let active = true
+        void preloadDecodedImage(background).then(() => {
+          if (active) setDisplayedBackground(background)
+        })
+        return () => { active = false }
+      }
+      setDisplayedBackground(background)
+    }, [background])
+    const activeBackground = !background ? null : (displayedBackground ?? background)
     const anchorRef = useCallback(node => setRoot(node?.closest('[data-conversation-content]') ?? null), [])
     useEffect(() => {
-      if (!root || (!background && !video)) return
-      if (background) root.style.setProperty('--kode-scene-image', `url(${JSON.stringify(background)})`)
+      if (!root || (!activeBackground && !video)) return
+      if (activeBackground) root.style.setProperty('--kode-scene-image', `url(${JSON.stringify(activeBackground)})`)
       root.setAttribute('data-kode-scene', '')
       return () => { root.style.removeProperty('--kode-scene-image'); root.removeAttribute('data-kode-scene') }
-    }, [root, background, video])
-    const showVideo = root && video && (display === 'motion' || !background)
+    }, [root, activeBackground, video])
+    const showVideo = root && video && (display === 'motion' || !activeBackground)
     return h(React.Fragment, null,
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
       showVideo && createPortal(h('div', { className: 'kode-scene-video', 'data-scene-mode': display === 'motion' ? 'motion' : 'still', 'aria-hidden': true },
-        h(BackgroundVideo, { key: video, src: video, poster: background, animate: display === 'motion' })), root))
+        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion' })), root))
   }
   function ConversationSessionHost({ native, sessions, ...props }) {
     const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)

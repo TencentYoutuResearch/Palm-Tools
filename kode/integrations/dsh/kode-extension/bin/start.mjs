@@ -168,7 +168,7 @@ try {
   dsh = await withInstallLock(data, async () => {
     progress(2, '正在检查 Node.js 和 DSH 运行环境', 'Checking the Node.js and DSH runtimes')
     const nodeHome = join(data, 'node-24')
-    for (const home of [runtime, nodeHome]) await clearStaleLock(join(home, 'package.json.lock'), log)
+    await Promise.all([runtime, nodeHome].map(home => clearStaleLock(join(home, 'package.json.lock'), log)))
     const node = await ensureNode()
     await mkdir(runtime, { recursive: true })
     const dshRuntime = await ensureDsh()
@@ -191,6 +191,12 @@ try {
   if (startedDuringInstall) await attach(startedDuringInstall)
   lifetime.signal.throwIfAborted()
   let result = await serve(dsh)
+  // A legacy profile can also request a dependency repair inside `web`.
+  // Retry only before ready, under the same installation lock as plugin add.
+  if (!lifetime.signal.aborted && !result.ready && /(?:cannot find module|ENOENT).*pnpm[\\/]bin[\\/]pnpm\.mjs/i.test(result.output)) {
+    await withInstallLock(data, () => ensureDsh(true), lockOptions)
+    result = await serve(dsh)
+  }
   if (!lifetime.signal.aborted && !result.ready && damagedPlugin(result.output)) {
     await withInstallLock(data, async () => {
       await recoverProfile(result.output)
@@ -240,7 +246,7 @@ async function ensureNode() {
   }
 }
 
-async function ensureDsh() {
+async function ensureDsh(requirePnpm = false) {
   const installed = join(runtime, 'node_modules/@deepseek-ai/dsh/package.json')
   const entry = join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   const pnpmInstalled = join(runtime, 'node_modules/pnpm/package.json')
@@ -249,14 +255,15 @@ async function ensureDsh() {
   const pnpmReady = () => packageReady(pnpmInstalled, pnpmVersion, pnpmEntry)
   const installArgs = ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', runtime,
     `@deepseek-ai/dsh@${dshVersion}`, `pnpm@${pnpmVersion}`]
-  if (await dshReady() && await pnpmReady() && existsSync(join(runtime, 'install.complete'))) {
-    return { entry, pnpm: pnpmEntry }
-  }
+  const complete = existsSync(join(runtime, 'install.complete')) && await dshReady()
+  // A matching, healthy plugin needs no package-manager process. Some
+  // otherwise complete offline installations predate the pinned pnpm.
+  if (complete && (!requirePnpm || await pnpmReady())) return { entry, pnpm: pnpmEntry }
   if (existsSync(join(runtime, 'package.json.lock'))) throw new Error('DSH runtime install is in use')
-  if (await dshReady() && existsSync(join(runtime, 'install.complete'))) {
+  if (complete) {
     // Existing runtimes predate the launcher-owned package manager.
     progress(2, `正在为已有的 DSH 补装插件管理器 pnpm ${pnpmVersion}`,
-      `Installing pnpm ${pnpmVersion} for the existing DSH runtime`)
+      `Installing pnpm ${pnpmVersion} for the existing dsh runtime`)
     log(`installing pnpm@${pnpmVersion} into the existing dsh runtime`)
     await installWithRegistryFallback(run, installArgs, log)
     if (!await dshReady() || !await pnpmReady()) throw new Error('Installed dsh runtime is incomplete')
@@ -286,6 +293,8 @@ async function ensureProfile(dsh) {
     progress(3, '正在使用已有的 DSH 配置', 'Using the existing DSH profile')
     return
   }
+  // Creating the profile runs dsh, which needs the launcher-owned pnpm.
+  await ensureDsh(true)
   progress(3, '正在为 Kode 创建 DSH 配置', 'Creating a DSH profile for Kode')
   log(`creating dsh profile ${PROFILE}`)
   await runDsh(dsh, ['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], { quiet: true })
@@ -307,6 +316,7 @@ async function ensurePlugin(dsh) {
     }
     throw new Error('Cannot find module @kode/dsh in the previously installed profile')
   }
+  await ensureDsh(true)
   await rm(stampFile, { force: true })
   const updating = existsSync(pluginManifest)
   if (updating) progress(4, '正在检查旧版会话插件及依赖，准备替换', 'Checking the existing session plugin and dependencies before replacement')

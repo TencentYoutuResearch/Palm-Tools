@@ -349,7 +349,7 @@ pub(super) fn remove(
             }
         }
         #[cfg(test)]
-        if FAIL_AFTER_RENAME.swap(false, Ordering::SeqCst) {
+        if FAIL_AFTER_RENAME.replace(false) {
             return Err("injected failure after rename-aside".into());
         }
         advance(hub, &intent)
@@ -371,9 +371,9 @@ pub(super) fn remove(
 }
 
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
-pub(crate) static FAIL_AFTER_RENAME: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    pub(super) static FAIL_AFTER_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Recovery pass: only retry removals whose checkout was already moved aside,
 /// and only a bounded number of times. Anything else needs an explicit retry.

@@ -15,18 +15,32 @@
     try { title = match && JSON.parse(match[1]) } catch {}
     return typeof title === 'string' && title.trim() && !/[\r\n]/.test(title) ? { title: title.trim(), content: text.slice(match[0].length) } : { content: text }
   }
-  let namesSnapshot = { sessions: [], nodeId: undefined, error: '' }, namesPending
+  let namesSnapshot = { sessions: [], nodeId: undefined, error: '' }, namesPending, namesLastFetchedAt = 0
+  let namesSnapshotPrint = JSON.stringify(namesSnapshot)
   const nameListeners = new Set()
   const namesStore = { subscribe: fn => { nameListeners.add(fn); return () => nameListeners.delete(fn) }, getSnapshot: () => namesSnapshot }
-  async function refreshNames() {
+  async function refreshNames({ minIntervalMs = 0 } = {}) {
     if (namesPending) return namesPending
+    if (minIntervalMs > 0 && namesLastFetchedAt > 0 && !namesSnapshot.error && (Date.now() - namesLastFetchedAt) < minIntervalMs) {
+      return namesSnapshot
+    }
     namesPending = (async () => {
+      let changed = false
       try {
         const response = await fetchHost('/api/kode/sessions', { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) throw new Error('暂时无法读取会话名称')
-        namesSnapshot = { ...await parseHostJson(response), error: '' }
-      } catch { namesSnapshot = { ...namesSnapshot, error: '暂时无法读取会话名称' } }
-      finally { namesPending = undefined; for (const fn of nameListeners) fn() }
+        const next = { ...await parseHostJson(response), error: '' }
+        namesLastFetchedAt = Date.now()
+        const print = JSON.stringify(next)
+        if (print !== namesSnapshotPrint) { namesSnapshotPrint = print; namesSnapshot = next; changed = true }
+      } catch {
+        const next = { ...namesSnapshot, error: '暂时无法读取会话名称' }
+        const print = JSON.stringify(next)
+        if (print !== namesSnapshotPrint) { namesSnapshotPrint = print; namesSnapshot = next; changed = true }
+      } finally {
+        namesPending = undefined
+        if (changed) for (const fn of nameListeners) fn()
+      }
     })()
     return namesPending
   }
