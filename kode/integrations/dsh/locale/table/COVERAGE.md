@@ -4,10 +4,10 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2308** 条（其中带占位符的模板 key 267 条）
-- 尚未收录的 UI 文案：**335** 条（出现 390 次）
-- 需人工判断的中文字符串：**208** 条（出现 214 次）
-- 其中仍是模板串（`${…}`）：**204** 条（出现 210 次）
+- 字典收录源文案：**2391** 条（其中带占位符的模板 key 285 条）
+- 尚未收录的 UI 文案：**334** 条（出现 389 次）
+- 需人工判断的中文字符串：**209** 条（出现 215 次）
+- 其中仍是模板串（`${…}`）：**205** 条（出现 211 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
 - SSH 部署进度/错误文案：**73** 条（未入字典 0 条）
 
@@ -22,7 +22,7 @@
 
 | 文件 | 未收录（独立 / 出现） |
 | --- | --- |
-| src/agent-client/capability-hub.js | 95 / 110 |
+| src/agent-client/capability-hub.js | 94 / 109 |
 | src/agent-client/bot-profile.js | 85 / 86 |
 | src/agent-client/settings-page.js | 44 / 48 |
 | src/agent-client/delegation-settings.js | 25 / 37 |
@@ -45,7 +45,7 @@
 
 ### src/agent-client.js
 
-- `427` 插件与技能
+- `428` 插件与技能
 
 ### src/agent-client/account-devices.js
 
@@ -236,7 +236,6 @@
 - `1245` 已安装与分配
 - `1249` 作用域隔离规则：
 - `1250` 普通工作区只加载全局能力，不加载伙伴专属插件；「子会话 / 定时 Watch 继承」默认关闭，可按能力单独开启。
-- `1253` 类型
 - `1254` 单体技能
 - `1254` 插件包
 - `1258` 搜索插件或技能
@@ -432,9 +431,9 @@
 
 ### src/agent-client/workspace-sidebar.js
 
-- `105` SSH 远端主机
-- `105` 使用已有 SSH 密钥部署、连接与管理远端 Kode 服务。
-- `216` 会话生命周期暂不可用
+- `125` SSH 远端主机
+- `125` 使用已有 SSH 密钥部署、连接与管理远端 Kode 服务。
+- `236` 会话生命周期暂不可用
 
 ### src/agent-client/worktrees-page.js
 
@@ -478,6 +477,7 @@
 | src/agent-client/attachment-previews.js | 1 | 查看 ${item.name} |
 | src/agent-client/host-settings.js | 1 | 将中断 ${warning.length} 个运行中的会话；已保存的对话和排队消息会保留。 |
 | src/agent-client/input-presentation.js | 1 | 清空会话失败（HTTP ${response.status ?? '未知'}），请重试。 |
+| src/agent-client/memory-audit.js | 1 | 审计确认正文重复，保留 ${keep.id} |
 | src/agent-client/session-messaging.js | 1 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
 | src/agent-client/shared-conversation.js | 1 |  }, `可选：${(choices.length ? choices.map(choice => choice.lab |
 
@@ -504,7 +504,7 @@
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/capability-hub.js | 66 | ${botName(conflict.botId)} 私有目录已有${conflict.existingSource \|\| '本地技能'}  |
 | src/agent-client/capability-hub.js | 690 | ${botScopedCount} 项按伙伴隔离 |
-| src/agent-client/workspace-sidebar.js | 1641 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 1661 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 187 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 209 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/integration-hub.js | 913 | ${current.displayName \|\| current.name \|\| source.id} 子会话与定时 Watch 继承开关 |
@@ -521,7 +521,7 @@
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/session-panel.js | 64 | ${hours} 小时前 |
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
-| src/agent-client/workspace-sidebar.js | 1640 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 1660 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/capability-hub.js | 540 | ${item.name} 全局生效 |
 | src/agent-client/capability-hub.js | 584 | ${item.name} 子会话与定时 Watch 继承 |
@@ -556,7 +556,7 @@
 | src/agent-client/subagents-pill.js | 187 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 1372 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 66 | ${selected?.name ?? '默认图标'}的背景预览 |
-| src/agent-client/workspace-sidebar.js | 1066 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
+| src/agent-client/workspace-sidebar.js | 1086 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 185 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 186 | ${sessionEntries.length} 子会话 |
 | src/agent-client/worktrees-page.js | 497 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
@@ -625,6 +625,7 @@
 | src/agent-client/bot-connectors.js | 405 | 在企微后台「智能机器人」里选 API 模式 → 长连接，复制 Bot ID 和 Secret 填到这里。一个企微机器人对应一个伙伴；它所在的单聊和群都会转给这个伙伴，回复也由它发出。 |
 | src/agent-client/integration-hub.js | 761 | 失败 ${failed.length} 项（${failed.map(label).join('、')}），可单独点击重试 |
 | src/agent-client/bot-profile.js | 2148 | 安装给${bot.name} |
+| src/agent-client/memory-audit.js | 265 | 审计确认正文重复，保留 ${keep.id} |
 | src/agent-client/host-settings.js | 124 | 将中断 ${warning.length} 个运行中的会话；已保存的对话和排队消息会保留。 |
 | src/agent-client/remote-device-conversation.js | 23 | 展开 ${n} 行 |
 | src/agent-client/remote-device-conversation.js | 22 | 展开剩余 ${n} 行 |
