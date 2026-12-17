@@ -10,6 +10,8 @@ import vm from 'node:vm'
 const stylesSrc = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
 const graphStylesSrc = readFileSync(new URL('../src/agent-client/memory-graph-styles.js', import.meta.url), 'utf8')
 const memoryPageSrc = readFileSync(new URL('../src/agent-client/memory-page.js', import.meta.url), 'utf8')
+// The bundle includes the audit module ahead of the page; the page's ID chip uses its shortening helper.
+const memoryAuditSrc = readFileSync(new URL('../src/agent-client/memory-audit.js', import.meta.url), 'utf8')
 const memoryGraphSrc = readFileSync(new URL('../src/agent-client/memory-graph.js', import.meta.url), 'utf8')
 const memoryGraphModelSrc = readFileSync(new URL('../src/agent-client/memory-graph-model.js', import.meta.url), 'utf8')
 const botProfileSrc = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
@@ -108,7 +110,7 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     mountMemorySphere: () => ({ configure() {}, aim() {}, zoom() {}, reset() {}, destroy() {} }),
   }
   vm.runInNewContext(
-    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemorySources, publishMemory };`,
+    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryAuditSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemorySources, publishMemory };`,
     scope,
   )
   if (summary) scope.exports.publishMemory({ data: summary, error: '', recoveryNeeded: false, loaded: true })

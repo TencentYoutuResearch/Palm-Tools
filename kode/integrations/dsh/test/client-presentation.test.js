@@ -2920,8 +2920,11 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.equal(nav.children[0].props['aria-current'], 'page')
   assert.equal(nav.children[0].props['aria-controls'], 'kode-memory-pending')
   assert.equal(nav.children[1].props['aria-controls'], 'kode-memory-facts')
+  // The audit tab needs no host answer for its label; its section is named in the same way.
   assert.equal(nav.children[2].props.id, 'kode-memory-tab-audit')
   assert.equal(nav.children[2].props['aria-controls'], 'kode-memory-audit')
+  assert.equal(nav.children[2].props['aria-current'], undefined)
+  assert.equal(nav.children[2].children.join(''), '整理与审计')
   assert.equal(section.type, 'section')
   assert.equal(section.props.id, 'kode-memory-pending')
   assert.equal(section.props.className, 'kode-settings-section')
@@ -2938,7 +2941,8 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
 
   let stateIndex = 0
   const factsClient = client(undefined, undefined, { layout: { selectPanel() {} } }, {}, {
-    useState(initial) { const at = stateIndex++; return [at === 6 ? 'facts' : initial, () => {}] },
+    // The tab is the one piece of state that opens on 'pending'; open the page on the stored tab instead.
+    useState(initial) { stateIndex++; return [initial === 'pending' ? 'facts' : initial, () => {}] },
   })
   const factsPage = factsClient.entry('main', 'kode-memory')().children[0]
   stateIndex = 0

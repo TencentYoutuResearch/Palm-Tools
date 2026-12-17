@@ -48,7 +48,7 @@ test('memory subjects render partner artwork and readable project labels', () =>
   function AgentAvatar() {}
   const { label, render, sections } = runInNewContext(`${profile}
 ${definitions}\n({label: memorySubjectLabel, render: MemorySubject, sections: memorySections})`, {
-    AgentAvatar, h: (type, props, ...children) => ({ type, props, children }),
+    AgentAvatar, h: (type, props, ...children) => ({ type, props, children }), kodeT: key => key,
   })
   const subject = { type: 'bot', bot_id: 'bot_amy', bot_name: 'Amy', bot_avatar: 'avatar/amy', bot_agent_type: 'codex' }
   const row = render({ subject, scope: 'bot:bot_amy', host: 'local', badge: true })
