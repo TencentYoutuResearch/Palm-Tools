@@ -126,6 +126,18 @@ async fn child_lists_and_executes_only_its_bots_roles_and_obeys_live_disable() {
     let _host = host(s.ctx.clone(), recorded.clone());
     let token = register(&s, "child");
     let work = tempfile::tempdir().unwrap();
+    // The mock host accepts creates, but role resolution still checks the Agent registry.
+    let mut agents = s.hub.store.document("agents").unwrap();
+    let revision = agents["revision"].as_u64().unwrap();
+    let value = &mut agents["value"];
+    value["profiles"].as_array_mut().unwrap().push(json!({
+        "id":"review-agent","type":"codex","name":"Reviewer","origin":"custom"
+    }));
+    value["desktop_ids"]["review-agent"] = json!("custom-review");
+    value["desktop_backends"]["custom-review"] = json!({
+        "command":"test-cli","protocol":"codex","enabled":true,"args":[],"model_flag":"--model"
+    });
+    s.hub.store.save_document("agents", revision, value.take()).unwrap();
     s.hub
         .store
         .save_document(
@@ -134,8 +146,10 @@ async fn child_lists_and_executes_only_its_bots_roles_and_obeys_live_disable() {
             json!({"version":1,"roles":[role("global",true)]}),
         )
         .unwrap();
+    let mut local = role("local", true);
+    local["profileId"] = json!("review-agent");
     let mut bot = json!({"name":"A","backend_key":"claude",
-        "delegation":{"triggerPrompt":"  local only  ","roles":[role("local",true),role("off",false)]}});
+        "delegation":{"triggerPrompt":"  local only  ","roles":[local,role("off",false)]}});
     let saved = bots(&s, json!({"action":"upsert","bot":bot})).await;
     bot["id"] = saved["saved_id"].clone();
     bots(&s, json!({"action":"adopt","session":"main","id":bot["id"]})).await;
@@ -185,6 +199,7 @@ async fn child_lists_and_executes_only_its_bots_roles_and_obeys_live_disable() {
     }
     let result: Value = call("local").await.unwrap().json().await.unwrap();
     assert_eq!(result["role_id"], "local", "{result}");
+    assert_eq!(recorded.lock().creates[0]["backend_key"], "custom-review");
     bot["delegation"]["enabled"] = json!(false);
     bots(&s, json!({"action":"upsert","bot":bot})).await;
     let disabled = get(&s, &token, "session-tools").await;
