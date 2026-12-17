@@ -257,6 +257,19 @@ export function sessionTreeLinks(value, context = {}) {
   }
   const resolveKey = (key, rt) => dshIdByAlias.get(key)
     ?? (rt?.runtime === 'dsh' ? rt.runtime_session_id : guiChildKeys.get(rt)) ?? key
+  const identityOf = session => session
+    ? [session.runtime_session_id, session.session_uuid, session.native_thread_id].filter(key => typeof key === 'string' && key)
+    : []
+  // A cold main pointer and its live successor are one conversation line.
+  // An older bridge could record that successor as a child of the cold
+  // pointer: never expose that self-reference as a parent breadcrumb.
+  const isSelfLine = (row, child, childRuntime, rt, projectedParent, parentRuntime, parent) => {
+    if (parent === child || (projectedParent && projectedParent === child)) return true
+    if (dshIdByAlias.get(row.parent) === child || dshIdByAlias.get(parent) === child) return true
+    const childKeys = identityOf(runtimeByKey.get(child) ?? childRuntime ?? rt)
+    const parentKeys = identityOf(parentRuntime ?? runtimeByKey.get(parent))
+    return Boolean(childKeys.length && parentKeys.some(key => childKeys.includes(key)))
+  }
   return links
     .map(([rawChild, row]) => {
       const childRuntime = resolveChildRuntime(rawChild, row)
@@ -265,6 +278,7 @@ export function sessionTreeLinks(value, context = {}) {
       const projectedParent = dshIdByAlias.get(String(rt?.parent_session_id))
       const parentRuntime = runtimeByKey.get(row.parent) ?? runtimeById.get(String(row.parent_id ?? row.parent))
       const parent = projectedParent && projectedParent !== child ? projectedParent : resolveKey(row.parent, parentRuntime)
+      if (isSelfLine(row, child, childRuntime, rt, projectedParent, parentRuntime, parent)) return null
       const recentFloor = rt?.child_recent_floor ?? (runtimeByKey.get(parent) ?? parentRuntime)?.recent_turn_floor
       const item = itemsById.get(child)
       const agent = context.agents?.get?.(child)
@@ -299,6 +313,7 @@ export function sessionTreeLinks(value, context = {}) {
         ...(rt?.child_archived === true || archived.has(child) || archived.has(rawChild) ? { archived: true } : {}),
       }
     })
+    .filter(Boolean)
 }
 
 /** Backfill display names for previously registered, inactive sessions without resuming them. */

@@ -359,7 +359,7 @@
     return h(React.Fragment, null, h('span', { ref: anchor, hidden: true }), seat ? createPortal(children, seat) : children)
   }
   function resolveChildParentSession({ sessionId, host, bot, isPartnerMain, links, workspaceDirectory, catalogById, roster, avatarRules, avatars }) {
-    if (!sessionId || (host && host !== 'local')) return null
+    if (!sessionId || (host && host !== 'local') || isPartnerMain) return null // a partner main never has a parent, even with a stale tree link
     const treeLink = (links ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
     let parentId = treeLink?.parent
     if (!parentId && bot && !isPartnerMain && bot.main_session_id && String(bot.main_session_id) !== String(sessionId)) {

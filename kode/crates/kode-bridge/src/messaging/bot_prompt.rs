@@ -361,6 +361,21 @@ pub fn build_session_aliases(
     graph
 }
 
+/// Identity graph of the whole workbench: the live `session-index` catalog,
+/// the legacy `dsh-session-index` document older DSH hosts wrote for
+/// native-to-DSH mappings, and every published runtime row. Readers of a cold
+/// bot main pointer must use the same graph as `bots::follow_main_sessions`.
+pub fn session_alias_graph(hub: &Hub, snapshots: &[Value]) -> HashMap<String, HashSet<String>> {
+    let index = hub.store.document("session-index").unwrap_or_default();
+    let mut graph = build_session_aliases(&index, snapshots);
+    if let Ok(legacy) = hub.store.document("dsh-session-index") {
+        for (key, links) in build_session_aliases(&legacy, &[]) {
+            graph.entry(key).or_default().extend(links);
+        }
+    }
+    graph
+}
+
 pub fn expand_session_key(
     seed: &str,
     graph: &HashMap<String, HashSet<String>>,

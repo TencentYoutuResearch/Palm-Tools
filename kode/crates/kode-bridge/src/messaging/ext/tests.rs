@@ -2698,3 +2698,70 @@ async fn a_child_session_is_never_promoted_to_a_bot_main_conversation() {
     assert!(crate::messaging::bots::follow_main_sessions(&s.hub).unwrap().is_empty());
     assert_eq!(crate::messaging::bots::roster(&s.hub).unwrap().1.bots[0].main_session.as_ref().unwrap().session_id, "session-old");
 }
+
+
+/// A watch dispatcher on an older build wrote the bot's live successor back to
+/// the cold `main_session` pointer as a `watch` child. That self-referential
+/// edge must be dropped so the #182 heal loop can catch the pointer up.
+#[tokio::test]
+async fn a_poisoned_watch_edge_self_heals_without_touching_real_children() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let old = json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd});
+    publish_runtime(&s, "dsh", "session-old", old, json!([])).await;
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"dsh","session_id":"session-old"}})).await;
+    publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"exited","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    let successor = publish_runtime(&s, "dsh", "session-new", json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    let successor_id = successor["sessions"][0]["id"].as_u64().unwrap();
+    let tree = crate::messaging::session_tree::DOCUMENT;
+    s.hub.store.save_document(tree, 0, json!({"version":1,"links":{
+        "session-new":{"parent":"session-old","kind":"watch","title":"每日站会","child_id":successor_id,"created":crate::now_ms()},
+        "session-child":{"parent":"session-old","kind":"helper","title":"调研","created":crate::now_ms()},
+        "session-watch":{"parent":"session-old","kind":"watch","title":"巡查","created":crate::now_ms()}
+    }})).unwrap();
+
+    // Watches must recognise the alias main conversation for both serial-run
+    // protection and report routing, even before the roster pointer moves.
+    assert_eq!(super::watches::main_owner(&s.hub, successor_id).as_deref(), Some(kit_id.as_str()));
+    let run = super::store::RunRecord {
+        id: "run-1".into(), watch_id: "w1".into(), bot: kit_id.clone(), status: "running".into(),
+        trigger: json!({}), session_id: Some(successor_id), session_uuid: Some("session-new".into()),
+        workspace: None, summary: String::new(), error: None, seen: false,
+        started: crate::now_ms(), finished: None,
+    };
+    assert!(super::watches::in_main(&s.hub, &run), "a run in the alias main is in_main");
+    let main = crate::messaging::bots::MainSession { runtime: "dsh".into(), session_id: "session-old".into() };
+    assert!(super::watches::same_main_line(&s.hub, &main, successor_id, Some("session-new")),
+        "the successor is never written as a watch child of its own line");
+
+    assert_eq!(crate::messaging::bots::follow_main_sessions(&s.hub).unwrap(), vec![kit_id.clone()]);
+    let (revision, roster) = crate::messaging::bots::roster(&s.hub).unwrap();
+    let pointer = roster.bots[0].main_session.as_ref().unwrap();
+    assert_eq!(pointer.runtime, "dsh");
+    assert_eq!(pointer.session_id, "session-new");
+    let document = s.hub.store.document(tree).unwrap();
+    assert!(document["value"]["links"]["session-new"].is_null(), "the poison edge is gone");
+    assert_eq!(document["value"]["links"]["session-child"]["kind"], "helper", "a normal child link survives");
+    assert_eq!(document["value"]["links"]["session-watch"]["kind"], "watch", "a real watch child survives");
+    assert!(crate::messaging::bots::follow_main_sessions(&s.hub).unwrap().is_empty(), "idempotent");
+    assert_eq!(crate::messaging::bots::roster(&s.hub).unwrap().0, revision, "no rewrite on a second pass");
+}
+
+#[tokio::test]
+async fn a_watch_run_in_another_thread_is_not_the_bot_main_line() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"exited","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    let successor = publish_runtime(&s, "dsh", "session-new", json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
+    let successor_id = successor["sessions"][0]["id"].as_u64().unwrap();
+    let watch = publish_runtime(&s, "dsh", "session-watch-child", json!({"title":"Watch","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-owl","cwd":cwd}), json!([])).await;
+    let watch_id = watch["sessions"][0]["id"].as_u64().unwrap();
+    let main = crate::messaging::bots::MainSession { runtime: "dsh".into(), session_id: "session-old".into() };
+    assert!(super::watches::same_main_line(&s.hub, &main, successor_id, Some("session-new")));
+    assert!(!super::watches::same_main_line(&s.hub, &main, watch_id, Some("session-watch-child")),
+        "a genuine watch child of another CLI thread still gets its link");
+}

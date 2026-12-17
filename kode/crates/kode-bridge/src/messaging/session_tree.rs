@@ -95,6 +95,31 @@ pub(crate) fn link(store: &Store, link: Link) {
     }
 }
 
+/// Forget child links by key. Idempotent and revision-checked like [`link`];
+/// used when a resumed main conversation heals a stale self-referential edge.
+pub(crate) fn unlink(store: &Store, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    for _ in 0..4 {
+        let Ok(document) = store.document(DOCUMENT) else { return };
+        let revision = document["revision"].as_u64().unwrap_or(0);
+        let mut value = document["value"].clone();
+        let Some(links) = value["links"].as_object_mut() else { return };
+        let before = links.len();
+        for key in keys {
+            links.remove(key);
+        }
+        if links.len() == before {
+            return;
+        }
+        match store.save_document(DOCUMENT, revision, value) {
+            Ok(_) => return,
+            Err(error) => tracing::debug!(%error, "session-tree unlink retry"),
+        }
+    }
+}
+
 /// Add `parent_session_id` / `child_kind` to the DTOs of linked children.
 /// `keys[i]` are the principals and aliases of `snapshots[i]`.
 pub(crate) fn project(
@@ -298,6 +323,25 @@ mod tests {
         assert!(empty[0]["dto"]["child_started_at"].is_null());
         assert!(empty[0]["dto"]["child_last_active_at"].is_null());
         assert!(empty[0]["dto"]["child_recent_floor"].is_null());
+    }
+
+    #[test]
+    fn unlink_drops_only_the_requested_edges_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("workbench.sqlite"), "node-a").unwrap();
+        for child in ["session-main", "session-child", "session-watch"] {
+            link(&store, Link { child, child_id: None, child_node_id: None,
+                parent: "session-old", parent_id: None, kind: "helper", title: "T", agent: None, model: None });
+        }
+        let revision = store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
+        unlink(&store, &["session-main".to_owned()]);
+        let document = store.document(DOCUMENT).unwrap();
+        assert!(document["value"]["links"]["session-main"].is_null());
+        assert_eq!(document["value"]["links"]["session-child"]["kind"], "helper");
+        assert_eq!(document["value"]["links"]["session-watch"]["kind"], "helper");
+        assert_eq!(document["revision"].as_u64().unwrap(), revision + 1);
+        unlink(&store, &["session-main".to_owned()]);
+        assert_eq!(store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap(), revision + 1, "idempotent");
     }
 
     #[test]
