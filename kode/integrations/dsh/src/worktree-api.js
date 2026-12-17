@@ -259,7 +259,8 @@ export function registerWorktreeApi(ctx, config = {}) {
       const url = new URL(req.url, 'http://localhost')
       const repo = url.searchParams.get('repo')
       const sessionId = url.searchParams.get('sessionId') ?? url.searchParams.get('session_id')
-      const cacheKey = `${repo ?? ''}\0${sessionId ?? ''}`
+      const refresh = ['force', 'refresh'].some(key => ['1', 'true'].includes(url.searchParams.get(key)))
+      const cacheKey = `${repo ?? ''}\0${sessionId ?? ''}\0${refresh}`
       let pending = inflightLedgers.get(cacheKey)
       if (!pending) {
         pending = (async () => {
@@ -267,6 +268,7 @@ export function registerWorktreeApi(ctx, config = {}) {
             const params = new URLSearchParams()
             if (repo) params.set('repo', repo)
             if (sessionId) params.set('session_id', sessionId)
+            if (refresh) params.set('refresh', 'true')
             const suffix = params.size ? `?${params}` : ''
             try {
               return await config.backendClient.call(`/api/v1/messaging/worktrees${suffix}`)

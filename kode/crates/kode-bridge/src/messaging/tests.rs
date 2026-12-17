@@ -16,16 +16,20 @@ async fn archive_document_changes_retire_projections_without_host_publication() 
     })).unwrap();
     let result = ctx.runtimes.publish(ctx, publication).unwrap();
     let id = result["sessions"][0]["id"].as_u64().unwrap();
-    let mut revision = None;
-    server.hub.reconcile_archive_visibility(&mut revision).unwrap();
+    let initial = server.hub.reconcile_archive_visibility().unwrap().ids.clone();
     let document = server.hub.store.document("workspaces").unwrap();
     server.hub.store.save_document("workspaces", document["revision"].as_u64().unwrap(),
         json!({"global":{"archivedSessionIds":["removed"]}})).unwrap();
-    server.hub.reconcile_archive_visibility(&mut revision).unwrap();
+    let ids = server.hub.reconcile_archive_visibility().unwrap().ids.clone();
+    assert!(!Arc::ptr_eq(&initial, &ids));
+    assert!(ids.contains("removed"));
     assert_eq!(ctx.runtimes.snapshots()[0]["dto"]["status"], "exited");
     assert_eq!(ctx.runtimes.history(id, 0, 10).unwrap().len(), 1);
     let mut events = ctx.bus.subscribe();
-    server.hub.reconcile_archive_visibility(&mut revision).unwrap();
+    assert!(Arc::ptr_eq(&ids, &server.hub.reconcile_archive_visibility().unwrap().ids));
+    server.hub.store.save_document("workspaces", document["revision"].as_u64().unwrap() + 1,
+        json!({"global":{"archivedSessionIds":["removed"],"pinnedSessionIds":["other"]}})).unwrap();
+    assert!(Arc::ptr_eq(&ids, &server.hub.reconcile_archive_visibility().unwrap().ids));
     assert!(events.try_recv().is_err());
 }
 
@@ -318,6 +322,35 @@ async fn lifecycle_purge_requires_an_explicit_flag() {
     assert_eq!(purged["mode"], "purge");
     assert!(purged["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "purge"));
     assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["session-old"]["state"], "purged");
+}
+
+#[tokio::test]
+async fn publisher_and_runtime_health_skip_presentation_and_preserve_full_directory() {
+    let s = server("gui-projection", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/runtime", s.url);
+    let publish = json!({"runtime":"gui","boot_id":"publisher","sessions":[
+        {"session_id":"live","dto":{"status":"idle","title":"Raw","native_process_id":std::process::id()},"events":[]},
+        {"session_id":"old","dto":{"status":"exited","title":"Retired"},"events":[]}
+    ]});
+    client.post(format!("{url}/publish")).bearer_auth("admin-test").json(&publish)
+        .send().await.unwrap().error_for_status().unwrap();
+    let get = |query: &'static str| {
+        let request = client.get(format!("{url}/sessions{query}")).bearer_auth("admin-test");
+        async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+    };
+    assert_eq!(get("?runtimes_only=1").await, json!({"sessions":[],"runtimes":{"gui":true,"dsh":false}}));
+    let before = get("").await;
+    assert_eq!(before["sessions"].as_array().unwrap().len(), 2);
+    let raw = get("?runtime=gui&projection=publication").await;
+    assert_eq!(raw["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(raw["sessions"][0]["runtime_session_id"], "live");
+    assert_eq!(raw["sessions"][0]["owner_alive"], true);
+    assert_eq!(raw["sessions"][0]["title"], "Raw");
+    assert_eq!(before, get("").await);
+    let desktop = get("?projection=desktop").await;
+    assert_eq!(desktop["archive_filtered"], true);
+    assert_eq!(desktop["sessions"], before["sessions"]);
 }
 
 #[tokio::test]
@@ -2586,6 +2619,21 @@ async fn archiving_a_parent_through_the_workbench_document_marks_children_done()
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(response.is_object(), "{response}");
     assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["child"]["state"], "done");
+
+    // A subsequent pin-only save must not rerun the archive cascade.
+    let tree = s.hub.store.document("session-tree").unwrap();
+    s.hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(), json!({
+        "version": 1, "links": {"later": {"parent":"parent","kind":"helper","title":"other","created":2}}
+    })).unwrap();
+    let spaces = super::workspaces::ensure(&s.hub).unwrap();
+    let mut value = spaces["value"].clone();
+    value["global"]["pinnedSessionIds"] = json!(["later"]);
+    reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/workbench/documents/workspaces", s.url))
+        .bearer_auth("admin-test")
+        .json(&json!({"expected_revision": spaces["revision"], "value": value}))
+        .send().await.unwrap().error_for_status().unwrap();
+    assert!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["later"].is_null());
 }
 
 #[tokio::test]

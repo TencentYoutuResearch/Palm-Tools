@@ -212,7 +212,7 @@ async function checkProfileRepair(t, scenario) {
   assert.equal(await readFile(join(profile, quarantine, 'node_modules/@kode/dsh/src/host.js'), 'utf8'), 'broken')
 }
 
-test('cold launch uses the shared DSH home and does not create a private session store', { skip: process.platform === 'win32' }, async t => {
+test('cold launch serves a complete shared DSH profile offline without bootstrapping pnpm', { skip: process.platform === 'win32' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-extension-shared-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const home = join(root, 'home'), data = join(root, 'extension'), profile = join(home, '.dsh', 'profiles', 'kode')
@@ -228,8 +228,6 @@ test('cold launch uses the shared DSH home and does not create a private session
     [join(data, 'plugin.stamp'), kodeNewUi.dsh + ':' + (await import('node:crypto')).createHash('sha256').update('archive').digest('hex') + '\n'],
     [join(data, 'runtime/install.complete'), kodeNewUi.dsh],
     [join(data, 'runtime/node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: kodeNewUi.dsh, type: 'module' })],
-    [join(data, 'runtime/node_modules/pnpm/package.json'), JSON.stringify({ version: kodeNewUi.pnpm })],
-    [join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'), ''],
     [join(data, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js'), `
       import fs from 'node:fs'
       import http from 'node:http'
@@ -251,7 +249,7 @@ test('cold launch uses the shared DSH home and does not create a private session
   await mkdir(join(data, 'node-24/node_modules/node/bin'), { recursive: true })
   await writeFile(join(data, 'node-24/node_modules/node/package.json'), JSON.stringify({ version: kodeNewUi.fallbackNode }))
   await symlink(process.execPath, join(data, 'node-24/node_modules/node/bin/node'))
-  const env = { ...process.env, HOME: home, KODE_EXTENSION_DATA: data, KODE_WORKBENCH_CONNECTION: join(root, 'nonexistent') }
+  const env = { ...process.env, PATH: '', HOME: home, KODE_EXTENSION_DATA: data, KODE_WORKBENCH_CONNECTION: join(root, 'nonexistent') }
   delete env.DSH_HOME
   delete env.KODE_NEW_UI_DSH_VERSION
   const child = spawn(process.execPath, [join(edition, 'bin/start.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] })
@@ -263,6 +261,7 @@ test('cold launch uses the shared DSH home and does not create a private session
   assert.equal(launch.home, join(home, '.dsh'))
   assert.deepEqual(launch.args.slice(0, 2), ['--profile', 'kode'])
   assert.equal(launch.packageManager.args[0], join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'))
+  assert.equal(existsSync(launch.packageManager.args[0]), false)
   assert.equal(existsSync(join(data, 'dsh-home')), false)
   const exit = once(child, 'exit', { signal: AbortSignal.timeout(5000) })
   child.stdin.end()

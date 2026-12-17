@@ -371,17 +371,26 @@ async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path
         super::delegation_roles::validate(&update.value)?;
         return Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?));
     }
-    if key == "workspaces" { super::workspaces::validate(&update.value)?; }
+    // Tab moves and pin changes also save this document. Only newly archived
+    // parents need a lifecycle pass (and potentially a live Git recheck).
+    if key == "workspaces" {
+        let worker = hub.clone();
+        let (saved, archive_added) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            super::workspaces::validate(&update.value)?;
+            let prior = worker.reconcile_archive_visibility()?.ids.clone();
+            let added = update.value["global"]["archivedSessionIds"].as_array().into_iter().flatten()
+                .filter_map(serde_json::Value::as_str).any(|id| !prior.contains(id));
+            Ok((worker.store.save_document(&key, update.expected_revision, update.value)?, added))
+        }).await.map_err(anyhow::Error::from)??;
+        if archive_added {
+            super::session_lifecycle::settle_after_completion(&hub).await;
+        }
+        return Ok(Json(saved));
+    }
     if key == "agents" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate=hub.gate.lock(); super::agents::save(&hub,update.expected_revision,update.value) }).await.map_err(anyhow::Error::from)??));
     }
-    let saved = hub.store.save_document(&key, update.expected_revision, update.value)?;
-    // dsh's archive-session writes `workspaces` directly; children of a newly
-    // archived parent must not wait for the idle timeout or the hourly pass.
-    if key == "workspaces" {
-        super::session_lifecycle::settle_after_completion(&hub).await;
-    }
-    Ok(Json(saved))
+    Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?))
 }
 async fn agent_authority(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
@@ -962,35 +971,23 @@ async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut inp
     admin(&hub,&h)?;
     let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
         let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-        let workspace_document = hub.store.document("workspaces")?;
-        enforce_archive_visibility(&mut input, &workspace_document["value"]);
-        let archived = workspace_document["value"]["global"]["archivedSessionIds"]
-            .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-        ctx.runtimes.retire_archived(&ctx, &archived)?;
-        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&ctx, &mut input); }
-        let runtime=input.runtime.clone();
-        let result=ctx.runtimes.publish(&ctx,input)?;
-        if runtime=="gui" && result["sessions"].as_array().is_some_and(|rows| !rows.is_empty()) {
-            // Snapshot the directory once, not once per published tab.
-            let snapshots: std::collections::HashMap<u64, serde_json::Value> = ctx.runtimes.snapshots().into_iter()
-                .filter_map(|snapshot| snapshot["local_id"].as_u64().map(|id| (id, snapshot))).collect();
-            for row in result["sessions"].as_array().into_iter().flatten() {
-                if let Some(id)=row["id"].as_u64() {
-                    let title=snapshots.get(&id).and_then(|snapshot| snapshot["dto"]["title"].as_str()).unwrap_or("Kode session");
-                    let sid=format!("kode:runtime:gui:{id}");
-                    hub.store.register(RegisterRequest{session_id:sid.clone(),title:title.into(),runtime:"kode".into(),owner_token:hub.store.db_token(&sid)?})?;
-                    hub.native.lock().insert(sid,id);
-                }
-            }
+        let archives = hub.reconcile_archive_visibility()?;
+        enforce_archive_visibility(&mut input, &archives.ids);
+        if input.runtime == "dsh" && !input.sessions.is_empty() { crate::session_images::project_dsh_images(&ctx, &mut input); }
+        let mut gui = Vec::new();
+        let result = ctx.runtimes.publish_with_titles(&ctx, input, &mut gui)?;
+        drop(archives);
+        for (id, title) in gui {
+            let sid = format!("kode:runtime:gui:{id}");
+            hub.store.sync_native_session(&sid, &title, true)?;
+            hub.native.lock().insert(sid, id);
         }
         Ok(result)
     }).await.map_err(anyhow::Error::from)??;
     Ok(Json(result))
 }
 
-fn enforce_archive_visibility(input: &mut crate::runtime::Publication, workspaces: &serde_json::Value) {
-    let archived: std::collections::HashSet<&str> = workspaces["global"]["archivedSessionIds"]
-        .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+fn enforce_archive_visibility(input: &mut crate::runtime::Publication, archived: &std::collections::HashSet<String>) {
     for session in &mut input.sessions {
         if archived.contains(session.session_id.as_str())
             || session.dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
@@ -1014,12 +1011,12 @@ mod archive_visibility_tests {
                 {"session_id":"active","dto":{"status":"idle"},"events":[]}
             ]
         })).unwrap();
-        enforce_archive_visibility(&mut input, &json!({"global":{"archivedSessionIds":["archived"]}}));
+        enforce_archive_visibility(&mut input, &["archived".to_owned()].into());
         assert_eq!(input.sessions[0].dto["status"], "exited");
         assert!(input.sessions[0].events.is_empty());
         assert_eq!(input.sessions[1].dto["status"], "exited");
         assert_eq!(input.sessions[2].dto["status"], "idle");
-        enforce_archive_visibility(&mut input, &json!({}));
+        enforce_archive_visibility(&mut input, &Default::default());
         assert_eq!(input.sessions[2].dto["status"], "idle");
     }
 }
@@ -1071,6 +1068,7 @@ struct RuntimeSessionsQuery {
     #[serde(default)]
     runtimes_only: Option<String>,
     runtime: Option<String>,
+    projection: Option<String>,
 }
 async fn runtime_sessions(
     State(hub): State<Arc<Hub>>,
@@ -1082,11 +1080,26 @@ async fn runtime_sessions(
     if matches!(query.runtimes_only.as_deref(), Some("1" | "true")) {
         return Ok(Json(json!({"sessions": [], "runtimes": runtimes})));
     }
-    let mut snapshots = ctx.runtimes.snapshots_for(query.runtime.as_deref());
-    super::project_ctx_sessions(&ctx, &mut snapshots);
-    let mut result = json!({"sessions":snapshots.into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
-    super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
-    Ok(Json(result))
+    tokio::task::spawn_blocking(move || {
+        let publisher = query.runtime.as_deref() == Some("gui") && query.projection.as_deref() == Some("publication");
+        let mut snapshots = if publisher {
+            ctx.runtimes.gui_publications()
+        } else {
+            let mut rows = ctx.runtimes.snapshots_for(query.runtime.as_deref());
+            super::project_ctx_sessions(&ctx, &mut rows);
+            rows
+        };
+        let mut result = json!({"runtimes":runtimes});
+        result["sessions"] = serde_json::Value::Array(snapshots.iter_mut().map(|s| s["dto"].take()).collect());
+        if !publisher {
+            let archives = hub.reconcile_archive_visibility()?.ids.clone();
+            super::session_visibility::filter_archived(&mut result, &archives);
+            if query.projection.as_deref() == Some("desktop") {
+                result["archive_filtered"] = json!(true);
+            }
+        }
+        Ok(Json(result))
+    }).await.map_err(anyhow::Error::from)?
 }
 
 async fn cloud_status(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<crate::cloud_sync::CloudSyncStatus>> {
@@ -1309,8 +1322,16 @@ async fn worktree_call(hub: Arc<Hub>, h: &HeaderMap, call: impl FnOnce(&Hub) -> 
     admin(&hub, h)?;
     Ok(Json(tokio::task::spawn_blocking(move || call(&hub)).await.map_err(anyhow::Error::from)??))
 }
-async fn worktrees_scan(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<super::worktrees::ScanQuery>) -> Result<Json<serde_json::Value>> {
-    worktree_call(hub, &h, move |hub| super::worktrees::scan(hub, &query)).await
+#[derive(Deserialize)]
+struct WorktreeQuery {
+    #[serde(flatten)]
+    scan: super::worktrees::ScanQuery,
+    force: Option<String>,
+    refresh: Option<String>,
+}
+async fn worktrees_scan(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<WorktreeQuery>) -> Result<Json<serde_json::Value>> {
+    let force = [query.force, query.refresh].iter().any(|flag| matches!(flag.as_deref(), Some("true" | "1")));
+    worktree_call(hub.clone(), &h, move |_| super::worktrees::scan_http(&hub, &query.scan, force)).await
 }
 async fn worktrees_create(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::CreateInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::create(hub, input)).await
@@ -1369,7 +1390,7 @@ async fn lifecycle_preview(hub: &Arc<Hub>, node: Option<&str>) -> Result<Json<se
     }
     let clone = hub.clone();
     Ok(Json(tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-        let snapshot = super::session_lifecycle::snapshot(&clone, crate::now_ms())?;
+        let snapshot = super::session_lifecycle::preview(&clone, crate::now_ms())?;
         let planned = super::session_lifecycle::plan(
             &snapshot.sessions, &snapshot.policy, crate::now_ms(),
             super::session_lifecycle::Mode::DryRun,

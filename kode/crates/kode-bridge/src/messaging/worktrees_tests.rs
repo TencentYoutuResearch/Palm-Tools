@@ -624,7 +624,11 @@ async fn idle_reminders_fire_once_per_state_and_respect_mr_only() {
     let f = Fixture::new();
     let repo = f.repo("app");
     let path = f.create(&repo, "feat/remind");
+    let sibling = f.create(&repo, "feat/sibling");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
     assert!(idle_reminder(&f.hub, &path).is_none(), "nothing to merge back yet");
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2);
+    assert!(ledger(&f)["worktrees"][key(&sibling)].is_object());
     assert!(idle_reminder(&f.hub, &repo).is_none(), "the primary checkout is never reminded");
     write(&path, "src/r.rs", "fn r() {}\n");
     commit_all(&path, "add r");
@@ -746,7 +750,7 @@ fn ledger(f: &Fixture) -> Value {
 async fn failed_creation_rolls_back_checkout_branch_row_and_request() {
     let f = Fixture::new();
     let repo = f.repo("app");
-    creation::FAIL_AFTER_ADD.store(true, std::sync::atomic::Ordering::SeqCst);
+    creation::FAIL_AFTER_ADD.set(true);
     let failed = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/broken".into()), request_id: Some("req-broken".into()), purpose: Some("Broken".into()), ..Default::default() });
     assert!(failed.is_err(), "the injected failure must surface: {failed:?}");
     assert!(resolve(&repo, "refs/heads/feat/broken").is_none(), "the new branch was rolled back");
@@ -820,7 +824,7 @@ async fn rename_aside_crash_recovers_without_touching_a_reused_checkout() {
     let path = f.create(&repo, "feat/aside");
     let path_key = key(&path);
     let old_gitdir = std::fs::read_to_string(path.join(".git")).unwrap();
-    removal::FAIL_AFTER_RENAME.store(true, std::sync::atomic::Ordering::SeqCst);
+    removal::FAIL_AFTER_RENAME.set(true);
     let interrupted = cleanup(&f.hub, CleanupInput { worktree_path: Some(path_key.clone()), ..Default::default() }).unwrap();
     assert!(interrupted["skipped"][0]["reason"].as_str().unwrap().starts_with("removal_failed"), "{interrupted}");
     let intent = ledger(&f)["removals"][&path_key].clone();
@@ -1140,20 +1144,79 @@ async fn worktree_scan_cache_expires_after_external_add_and_remove() {
     let repo = f.repo("app");
     let external = f.path("external");
     let scan = || views(&f.hub, Some(&repo)).unwrap();
-    assert_eq!(VIEW_TTL, Duration::from_secs(2));
+    assert!(VIEW_TTL >= Duration::from_secs(120));
 
     let before_add = scan();
     assert!(before_add[0].find(&external).is_none());
     sh(&repo, &["worktree", "add", "--detach", "-q", external.to_str().unwrap()]);
-    assert!(Arc::ptr_eq(&before_add, &scan()), "external add should wait for the TTL");
-    std::thread::sleep(VIEW_TTL);
+    assert!(Arc::ptr_eq(&before_add[0], &scan()[0]), "external add should wait for the TTL");
+    f.hub.worktree_cache.expire();
+    let stale = scan_http(&f.hub, &ScanQuery { repo: Some(key(&repo)), session_id: None }, false).unwrap();
+    assert_eq!(stale["repositories"][0]["worktrees"].as_array().unwrap().len(), 1);
     let after_add = scan();
     assert!(after_add[0].find(&external).is_some());
 
     sh(&repo, &["worktree", "remove", external.to_str().unwrap()]);
-    assert!(Arc::ptr_eq(&after_add, &scan()), "external remove should wait for the TTL");
-    std::thread::sleep(VIEW_TTL);
+    assert!(Arc::ptr_eq(&after_add[0], &scan()[0]), "external remove should wait for the TTL");
+    scan_http(&f.hub, &ScanQuery { repo: Some(key(&repo)), session_id: None }, true).unwrap();
     assert!(scan()[0].find(&external).is_none());
+}
+
+#[tokio::test]
+async fn global_inventory_rechecks_only_mutated_repository() {
+    let f = Fixture::new();
+    let a = f.repo("alpha");
+    let b = f.repo("beta");
+    let checkout = f.create(&a, "feat/a");
+    f.create(&b, "feat/b");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let global = || scan_http(&f.hub, &ScanQuery::default(), false).unwrap();
+    let first = global();
+    let cold = trace.take().len();
+    assert_eq!(first["repositories"].as_array().unwrap().len(), 2);
+    for _ in 0..20 {
+        assert_eq!(global(), first);
+    }
+    let warm = trace.take();
+    eprintln!("inventory Git subprocesses: cold={cold}, 20 warm reads={}", warm.len());
+    assert!(warm.is_empty());
+    bind_owner(&f.hub, &checkout, "new-owner").unwrap();
+    trace.take();
+    assert_ne!(global(), first);
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2);
+    write(&checkout, "new.txt", "dirty");
+    let row = scan_http(&f.hub, &ScanQuery { repo: Some(key(&checkout)), session_id: None }, true).unwrap();
+    assert_eq!(row["repositories"][0]["worktrees"][1]["dirty"], true);
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2);
+    assert!(global()["repositories"].as_array().unwrap().contains(&row["repositories"][0]));
+    assert!(trace.take().is_empty());
+}
+
+/// Run with `--ignored --nocapture` under `time`, then repeat with
+/// KODE_BENCH_EXPIRE=1 to simulate polling just beyond the old 2s TTL.
+#[tokio::test]
+#[ignore = "manual performance comparison: creates 63 real checkouts"]
+async fn inventory_polling_63_checkouts() {
+    let f = Fixture::new();
+    let repo = f.repo("scale");
+    for i in 1..63 {
+        let path = f.path(&format!("checkout-{i}"));
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+    }
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let query = ScanQuery { repo: Some(key(&repo)), session_id: None };
+    let expire = std::env::var_os("KODE_BENCH_EXPIRE").is_some();
+    let started = Instant::now();
+    for i in 0..10 {
+        if expire && i > 0 {
+            f.hub.worktree_cache.expire();
+        }
+        let result = scan(&f.hub, &query).unwrap();
+        assert_eq!(result["repositories"][0]["worktrees"].as_array().unwrap().len(), 63);
+    }
+    let commands = trace.take();
+    eprintln!("expire={expire}, elapsed={:?}, Git subprocesses={}", started.elapsed(), commands.len());
+    assert_eq!(count_subcommand(&commands, "status"), if expire { 630 } else { 63 });
 }
 
 #[tokio::test]
@@ -1283,19 +1346,18 @@ async fn cleanup_prunes_using_fresh_worktree_state_and_invalidates_scan_cache() 
     bind_owner(&f.hub, &path, "offline-owner").unwrap();
     let scan = || views(&f.hub, Some(&repo)).unwrap();
     let cached = scan();
-    let generation = f.hub.worktree_cache.current();
     let checkout = cached[0].find(&path).unwrap();
     assert!(checkout.locked && !checkout.prunable);
 
     std::fs::remove_dir_all(&path).unwrap();
-    assert!(Arc::ptr_eq(&cached, &scan()));
+    assert!(Arc::ptr_eq(&cached[0], &scan()[0]));
     let cleaned = cleanup(&f.hub, CleanupInput {
         repo_path: Some(key(&repo)),
         prune_only: true,
         ..Default::default()
     }).unwrap();
     assert_eq!(cleaned["pruned"], json!([key(&path)]), "{cleaned}");
-    assert!(!Arc::ptr_eq(&generation, &f.hub.worktree_cache.current()));
+    assert!(!Arc::ptr_eq(&cached[0], &scan()[0]));
     assert!(scan()[0].find(&path).is_none());
 }
 
@@ -1315,7 +1377,7 @@ async fn sync_uses_fresh_primary_status_and_invalidates_scan_cache_on_fast_forwa
     assert!(!cached[0].primary.dirty);
 
     write(&repo, "README.md", "local change\n");
-    assert!(Arc::ptr_eq(&cached, &scan()));
+    assert!(Arc::ptr_eq(&cached[0], &scan()[0]));
     let refused = sync();
     assert_eq!(refused["reason"], "dirty_conflict", "{refused}");
     assert_eq!(refused["conflicting_dirty_files"], json!(["README.md"]));
@@ -1324,10 +1386,9 @@ async fn sync_uses_fresh_primary_status_and_invalidates_scan_cache_on_fast_forwa
     sh(&repo, &["checkout", "--", "README.md"]);
     let cached = scan();
     assert_ne!(cached[0].primary.head, target);
-    let generation = f.hub.worktree_cache.current();
     let synced = sync();
     assert_eq!(synced["reason"], "fast_forwarded", "{synced}");
-    assert!(!Arc::ptr_eq(&generation, &f.hub.worktree_cache.current()));
+    assert!(!Arc::ptr_eq(&cached[0], &scan()[0]));
     assert_eq!(scan()[0].primary.head, target);
 }
 
@@ -1378,6 +1439,8 @@ async fn lifecycle_tree_skips_git_and_full_snapshot_uses_fresh_worktree_state() 
     let trace = GitTraceGuard::start(normal(f.dir.path()));
     let at = crate::now_ms();
     let tree = lifecycle::inventory_tree(&f.hub, at).unwrap();
+    let preview = lifecycle::preview(&f.hub, at).unwrap();
+    assert!(!preview.sessions.iter().find(|s| s.id == "owner").unwrap().worktree.as_ref().unwrap().dirty);
     assert!(trace.take().is_empty());
     let full = lifecycle::snapshot(&f.hub, at).unwrap();
     assert_eq!(tree, lifecycle::tree(&full.sessions, &full.policy, at));

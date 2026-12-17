@@ -18,7 +18,12 @@ pub fn filter_visible_runtime_sessions(result: &mut Value, workspaces: &Value) {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .map(str::to_owned)
         .collect();
+    filter_archived(result, &archived);
+}
+
+pub(super) fn filter_archived(result: &mut Value, archived: &HashSet<String>) {
     if let Some(rows) = result["sessions"].as_array_mut() {
         rows.retain(|row| {
             row["runtime"] != "dsh"

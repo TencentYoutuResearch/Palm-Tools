@@ -28,6 +28,8 @@
 //! registration; only the recorded trash directory is ever deleted. See
 //! `docs/arch/worktree-lifecycle.md` for the lifecycle contract.
 use super::{integrations, model::{now, valid_id}, Hub};
+mod cache;
+pub(super) use cache::Cache;
 #[path = "worktrees/creation.rs"]
 mod creation;
 #[path = "worktrees/lineage.rs"]
@@ -60,7 +62,7 @@ const MAX_REQUESTS: usize = 1000;
 /// Automatic retries of a removal whose checkout was already moved aside.
 const MAX_REMOVAL_RETRIES: u32 = 3;
 const SCAN_CONCURRENCY: usize = 2;
-const VIEW_TTL: Duration = Duration::from_secs(2);
+const VIEW_TTL: Duration = Duration::from_secs(180);
 /// Cap on in-process memo tables so a long-lived server does not grow without bound.
 const MAX_MEMO_ENTRIES: usize = 16_384;
 /// `git log -p` on the base and the branch-length cutoff for a combined
@@ -77,22 +79,8 @@ static LEDGER_GATE: Mutex<()> = Mutex::new(());
 /// Full squash diffs are large. Concurrent scan workers must not run them at once.
 static SQUASH_DIFF_GATE: Mutex<()> = Mutex::new(());
 
-#[derive(Default)]
-pub(super) struct Cache(Mutex<Arc<ScanCaches>>);
-
-impl Cache {
-    fn current(&self) -> Arc<ScanCaches> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
-    }
-
-    fn invalidate(&self) {
-        // A scan already in progress keeps its generation until it finishes.
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Arc::default();
-    }
-}
-
+// Short-lived per pass: never reuse mutable Git facts across an explicit refresh.
 struct ScanCaches {
-    views: ScanCache<Option<PathBuf>, Vec<View>>,
     status: ScanCache<(PathBuf, String), Vec<String>>,
     divergence: ScanCache<(PathBuf, String, String), (u64, u64)>,
     counts: ScanCache<(PathBuf, Vec<String>), u64>,
@@ -101,7 +89,6 @@ struct ScanCaches {
 impl Default for ScanCaches {
     fn default() -> Self {
         Self {
-            views: ScanCache::new(VIEW_TTL, 32),
             status: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
             divergence: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
             counts: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
@@ -873,9 +860,9 @@ fn edit_ledger<T>(hub: &Hub, invalidate: bool, change: impl FnOnce(&mut Value, u
     let before = value.clone();
     let result = change(&mut value, revision);
     if value != before {
-        hub.store.save_document(LEDGER, revision, value)?;
+        let saved = hub.store.save_document(LEDGER, revision, value)?;
         if invalidate {
-            hub.worktree_cache.invalidate();
+            hub.worktree_cache.ledger_changed(&before, &saved["value"]);
         }
     }
     Ok(result)
@@ -1132,9 +1119,9 @@ fn candidates(hub: &Hub, ledger: &Value) -> Vec<PathBuf> {
     }
     if let Some(ctx) = hub.ctx.upgrade() {
         paths.extend(ctx.sessions.lock().values().map(|s| s.cwd.to_string_lossy().into_owned()));
-        for snapshot in ctx.runtimes.snapshots() {
+        for (_, dto) in ctx.runtimes.published_rows().iter() {
             for field in ["execution_cwd", "cwd"] {
-                paths.extend(snapshot["dto"][field].as_str().map(str::to_owned));
+                paths.extend(dto[field].as_str().map(str::to_owned));
             }
         }
     }
@@ -1178,10 +1165,11 @@ impl Live {
         let mut live = Self::default();
         let ctx = hub.ctx.upgrade();
         let mut inactive_dsh_ids = HashSet::new();
-        for snapshot in ctx.iter().flat_map(|ctx| ctx.runtimes.snapshots()) {
-            let dto = &snapshot["dto"];
+        let dsh_online = ctx.as_ref().is_some_and(|ctx| ctx.runtimes.available("dsh"));
+        let rows = ctx.as_ref().map(|ctx| ctx.runtimes.published_rows()).unwrap_or_default();
+        for (id, dto) in rows.iter() {
             let inactive_dsh = dto["runtime"] == "dsh"
-                && (dto["runtime_online"] == false
+                && (!dsh_online
                     || matches!(dto["status"].as_str(), Some("idle" | "exited")));
             let ids = if inactive_dsh {
                 &mut inactive_dsh_ids
@@ -1190,9 +1178,7 @@ impl Live {
             } else {
                 &mut live.ids
             };
-            if let Some(id) = snapshot["local_id"].as_u64() {
-                ids.insert(format!("kode:runtime:gui:{id}"));
-            }
+            ids.insert(format!("kode:runtime:gui:{id}"));
             for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
                 ids.extend(dto[field].as_str().filter(|v| !v.is_empty()).map(str::to_owned));
             }
@@ -1765,6 +1751,10 @@ fn read_views(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>) -> Res
 }
 
 fn read_views_reporting(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>, skipped: &mut Vec<Value>) -> Result<Vec<View>> {
+    scan_repositories(hub, only, cache, skipped, None)
+}
+
+fn scan_repositories(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>, skipped: &mut Vec<Value>, checkout: Option<&Path>) -> Result<Vec<View>> {
     let started = Instant::now();
     let env = Env { temps: temp_roots(), live: Live::collect(hub) };
     let (revision, ledger) = read_ledger(hub)?;
@@ -1799,7 +1789,11 @@ fn read_views_reporting(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCache
     });
     let mut repos = vec![];
     for (result, path) in opened {
-        if let Some(repo) = repo_step(result, &path, "open_failed", only.is_some(), skipped)? {
+        if let Some(mut repo) = repo_step(result, &path, "open_failed", only.is_some(), skipped)? {
+            // A turn-end reminder needs just its checkout and the primary.
+            if let Some(checkout) = checkout {
+                repo.listed.retain(|entry| entry.path == repo.primary_path || entry.path == checkout);
+            }
             repos.push(repo);
         }
     }
@@ -1846,7 +1840,11 @@ fn read_views_reporting(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCache
         view.primary.unsynced_merged_count = view.worktrees.iter().filter(|w| matches!(w.lifecycle.as_str(), "merged" | "merged_pending_sync")).count();
     }
     lineage::compute_children(&mut views);
-    record_seen(hub, &mut views)?;
+    // record_seen prunes missing ledger entries. A partial reminder scan
+    // cannot say anything about siblings it deliberately did not visit.
+    if checkout.is_none() {
+        record_seen(hub, &mut views)?;
+    }
     let total_ms = started.elapsed().as_millis() as u64;
     if total_ms >= 1000 {
         tracing::debug!(candidate_count, repositories = views.len(), worktree_count, discovery_ms, preparation_ms, total_ms, "worktree ledger scan timing");
@@ -1854,9 +1852,8 @@ fn read_views_reporting(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCache
     Ok(views)
 }
 
-fn views(hub: &Hub, repo: Option<&Path>) -> Result<Arc<Vec<View>>> {
-    let cache = hub.worktree_cache.current();
-    cache.views.get_or_try_init(repo.map(normal), || read_views(hub, repo, Some(&cache)))
+fn views(hub: &Hub, repo: Option<&Path>) -> Result<Vec<Arc<View>>> {
+    hub.worktree_cache.read(hub, repo, false, None)
 }
 
 fn view_of(hub: &Hub, path: &Path) -> Result<View> {
@@ -1883,11 +1880,15 @@ pub fn scan(hub: &Hub, query: &ScanQuery) -> Result<Value> {
     scan_with(hub, query, views)
 }
 
-pub(super) fn scan_fresh(hub: &Hub, query: &ScanQuery) -> Result<Value> {
-    scan_with(hub, query, |hub, repo| Ok(Arc::new(read_views(hub, repo, None)?)))
+pub(super) fn scan_http(hub: &Arc<Hub>, query: &ScanQuery, force: bool) -> Result<Value> {
+    scan_with(hub, query, |_, repo| hub.worktree_cache.read(hub, repo, force, Some(hub)))
 }
 
-fn scan_with(hub: &Hub, query: &ScanQuery, read: impl FnOnce(&Hub, Option<&Path>) -> Result<Arc<Vec<View>>>) -> Result<Value> {
+pub(super) fn scan_fresh(hub: &Hub, query: &ScanQuery) -> Result<Value> {
+    scan_with(hub, query, |hub, repo| Ok(read_views(hub, repo, None)?.into_iter().map(Arc::new).collect()))
+}
+
+fn scan_with(hub: &Hub, query: &ScanQuery, read: impl FnOnce(&Hub, Option<&Path>) -> Result<Vec<Arc<View>>>) -> Result<Value> {
     let settings = integrations::settings(hub)?;
     let repo = query.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(PathBuf::from);
     if repo.as_ref().is_some_and(|r| !r.is_absolute()) {
@@ -1897,18 +1898,19 @@ fn scan_with(hub: &Hub, query: &ScanQuery, read: impl FnOnce(&Hub, Option<&Path>
     let session = query.session_id.as_deref().filter(|s| !s.is_empty());
     let repositories: Vec<_> = views.iter().filter_map(|view| {
         if let Some(session) = session {
-            let mut view = view.clone();
+            let mut view = view.as_ref().clone();
             view.worktrees.retain(|w| w.owner_session_id.as_deref() == Some(session));
             (!view.worktrees.is_empty()).then(|| view.json())
         } else {
             Some(view.json())
         }
     }).collect();
-    Ok(json!({
+    let mut result = json!({
         "effective_root_dir": effective_root_dir(&settings),
         "settings": settings_json(&settings),
-        "repositories": repositories,
-    }))
+    });
+    result["repositories"] = Value::Array(repositories);
+    Ok(result)
 }
 
 // ---- session binding -------------------------------------------------------
@@ -2066,7 +2068,7 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
         if let Err(error) = run_with_timeout(&dir, &["fetch", "--quiet", "--prune", remote.as_str()], FETCH_TIMEOUT) {
             tracing::debug!(%error, "worktree sync fetch skipped");
         }
-        hub.worktree_cache.invalidate();
+        hub.worktree_cache.invalidate(&first.repo.primary_path);
     }
     let view = view_of(hub, &repo_path)?;
     let base = view.expected_branch.clone();
@@ -2089,7 +2091,7 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
     // Ordinary porcelain status omits ignored files. Have Git itself
     // refuse to overwrite them when checking out the fast-forward target.
     let merged = run(&primary, &["merge", "--ff-only", "--quiet", "--no-overwrite-ignore", &target_commit]);
-    hub.worktree_cache.invalidate();
+    hub.worktree_cache.invalidate(&primary);
     let merged = merged?;
     let after = view_of(hub, &repo_path)?;
     if !merged.ok() {
@@ -2131,7 +2133,7 @@ fn prune(hub: &Hub, view: &View) -> Result<Vec<String>> {
         let _ = run(dir, &["worktree", "unlock", &worktree.path]);
     }
     let result = git(dir, &["worktree", "prune"]);
-    hub.worktree_cache.invalidate();
+    hub.worktree_cache.invalidate(&repo.primary_path);
     result?;
     let still: HashSet<PathBuf> = parse_list(&git(dir, &["worktree", "list", "--porcelain"])?).into_iter().map(|l| l.path).collect();
     let pruned: Vec<String> = repo.listed.iter().filter(|l| !still.contains(&l.path)).map(|l| key(&l.path)).collect();
@@ -2312,8 +2314,8 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
 /// After a turn in a linked worktree whose work is not back in the primary
 /// checkout: `(dedup key, notice)`, once per `(path, head, lifecycle)`.
 pub(crate) fn idle_reminder(hub: &Hub, cwd: &Path) -> Option<(String, String)> {
-    let root = linked_root(cwd)?;
-    let view = view_of(hub, &root).ok()?;
+    let root = normal(&linked_root(cwd)?);
+    let view = scan_repositories(hub, Some(&root), None, &mut vec![], Some(&root)).ok()?.pop()?;
     let worktree = view.find(&root)?;
     let pending = matches!(worktree.lifecycle.as_str(), "merged" | "merged_pending_sync");
     if worktree.is_primary || worktree.merge_policy == "mr_only" || matches!(worktree.lifecycle.as_str(), "clean" | "synced") || !(worktree.ahead_of_base > 0 || pending) {
@@ -2321,7 +2323,7 @@ pub(crate) fn idle_reminder(hub: &Hub, cwd: &Path) -> Option<(String, String)> {
     }
     let reminder = format!("{}|{}|{}", worktree.path, worktree.head, worktree.lifecycle);
     let disk_id = read_config(Path::new(&worktree.path), view.repo.worktree_config).instance_id;
-    let fresh = update_ledger(hub, |ledger| {
+    let fresh = edit_ledger(hub, false, |ledger, _| {
         let mut current = row(ledger, &worktree.path).unwrap_or_default();
         if current.meta.instance_id.is_some() && current.meta.instance_id != disk_id { return false; }
         if current.last_reminded_key.as_deref() == Some(&reminder) {

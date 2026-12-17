@@ -1,0 +1,230 @@
+use super::*;
+use parking_lot::Mutex;
+
+type Entry = (Instant, Arc<View>);
+
+#[derive(Default)]
+struct Directory {
+    epoch: u64,
+    repos: HashMap<PathBuf, Entry>,
+    inventory: Option<(Instant, Vec<PathBuf>)>,
+    refreshing: HashSet<Option<PathBuf>>,
+}
+
+impl Directory {
+    fn primary(&self, path: &Path) -> PathBuf {
+        if self.repos.contains_key(path) {
+            return path.to_owned();
+        }
+        self.repos
+            .iter()
+            .find_map(|(primary, (_, view))| {
+                view.repo
+                    .listed
+                    .iter()
+                    .any(|entry| entry.path == path)
+                    .then(|| primary.clone())
+            })
+            .unwrap_or_else(|| path.to_owned())
+    }
+
+    fn lookup(
+        &self,
+        repo: Option<&Path>,
+        since: Option<Instant>,
+    ) -> Option<(Instant, Vec<Arc<View>>)> {
+        if let Some(path) = repo {
+            let (at, view) = self.repos.get(&self.primary(path))?;
+            return since
+                .is_none_or(|t| *at >= t)
+                .then(|| (*at, vec![view.clone()]));
+        }
+        let (at, keys) = self.inventory.as_ref()?;
+        if since.is_some_and(|t| *at < t) {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(keys.len());
+        for key in keys {
+            rows.push(self.repos.get(key)?.1.clone());
+        }
+        Some((*at, rows))
+    }
+
+    fn insert(&mut self, view: Arc<View>) {
+        let key = view.repo.primary_path.clone();
+        if self.repos.len() >= MAX_CANDIDATES + 32 && !self.repos.contains_key(&key) {
+            self.repos.retain(|key, _| {
+                self.inventory
+                    .as_ref()
+                    .is_some_and(|(_, keys)| keys.contains(key))
+            });
+        }
+        self.repos.insert(key, (Instant::now(), view));
+    }
+}
+
+#[derive(Default)]
+pub(in crate::messaging) struct Cache {
+    directory: Mutex<Directory>,
+    // Never held by invalidation: a scan itself takes LEDGER_GATE. Serializing
+    // misses also bounds Git parallelism across global and linked-path aliases.
+    scan: Mutex<()>,
+}
+
+impl Cache {
+    #[cfg(test)]
+    pub(super) fn expire(&self) {
+        let mut dir = self.directory.lock();
+        for (at, _) in dir.repos.values_mut() {
+            *at -= VIEW_TTL;
+        }
+        if let Some((at, _)) = &mut dir.inventory {
+            *at -= VIEW_TTL;
+        }
+    }
+
+    pub(super) fn invalidate(&self, primary: &Path) {
+        let mut dir = self.directory.lock();
+        dir.epoch += 1;
+        dir.repos.remove(primary);
+        if let Some((_, keys)) = &mut dir.inventory {
+            if !keys.iter().any(|key| key == primary) && keys.len() < MAX_CANDIDATES {
+                keys.push(primary.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn ledger_changed(&self, before: &Value, after: &Value) {
+        let mut changed = HashSet::new();
+        for table in ["repos", "worktrees", "removals"] {
+            for (a, b) in [(before, after), (after, before)] {
+                for (key, row) in a[table].as_object().into_iter().flatten() {
+                    if row != &b[table][key] {
+                        if let Some(path) = row["primary_path"]
+                            .as_str()
+                            .or_else(|| row["repo_dir"].as_str())
+                        {
+                            changed.insert(Path::new(path));
+                        }
+                    }
+                }
+            }
+        }
+        for primary in changed {
+            self.invalidate(primary);
+        }
+    }
+
+    pub(super) fn read(
+        &self,
+        hub: &Hub,
+        repo: Option<&Path>,
+        force: bool,
+        background: Option<&Arc<Hub>>,
+    ) -> Result<Vec<Arc<View>>> {
+        let started = Instant::now();
+        let key = repo.map(|path| {
+            let path = normal(path);
+            // Sessions may point into subdirectories of the same checkout.
+            if !path.is_dir() {
+                return path;
+            }
+            path.ancestors()
+                .find(|dir| {
+                    dir.join(".git").exists()
+                        || (dir.join("HEAD").is_file() && dir.join("objects").is_dir())
+                })
+                .unwrap_or(&path)
+                .to_owned()
+        });
+        let repo = key.as_deref();
+        if !force {
+            let mut dir = self.directory.lock();
+            if let Some((at, rows)) = dir.lookup(repo, None) {
+                if at.elapsed() < VIEW_TTL {
+                    return Ok(rows);
+                }
+                if let Some(hub) = background.filter(|_| at.elapsed() < VIEW_TTL * 2) {
+                    let key = repo.map(|path| dir.primary(path));
+                    if dir.refreshing.insert(key.clone()) {
+                        let hub = hub.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(error) =
+                                hub.worktree_cache.read(&hub, key.as_deref(), false, None)
+                            {
+                                tracing::debug!(%error, "worktree background refresh failed");
+                            }
+                            hub.worktree_cache.directory.lock().refreshing.remove(&key);
+                        });
+                    }
+                    return Ok(rows);
+                }
+            }
+        }
+        let _scan = self.scan.lock();
+        let epoch = loop {
+            let dir = self.directory.lock();
+            // A force request joins a scan that completed while it was waiting.
+            if let Some((at, rows)) = dir.lookup(repo, force.then_some(started)) {
+                if at.elapsed() < VIEW_TTL {
+                    return Ok(rows);
+                }
+            }
+            let Some((_, keys)) = dir
+                .inventory
+                .as_ref()
+                .filter(|(at, _)| repo.is_none() && !force && at.elapsed() < VIEW_TTL)
+            else {
+                break dir.epoch;
+            };
+            let Some(primary) = keys
+                .iter()
+                .find(|key| !dir.repos.contains_key(*key))
+                .cloned()
+            else {
+                break dir.epoch;
+            };
+            let epoch = dir.epoch;
+            drop(dir);
+            // A mutation evicts just that repository. Keep the original discovery
+            // deadline so frequent edits cannot postpone external change detection.
+            let fresh = read_views(hub, Some(&primary), Some(&ScanCaches::default()));
+            let mut dir = self.directory.lock();
+            if epoch != dir.epoch {
+                continue;
+            }
+            match fresh {
+                Ok(mut views)
+                    if views
+                        .first()
+                        .is_some_and(|v| v.repo.primary_path == primary) =>
+                {
+                    dir.insert(Arc::new(views.remove(0)));
+                }
+                _ => {
+                    if let Some((_, keys)) = &mut dir.inventory {
+                        keys.retain(|key| key != &primary);
+                    }
+                }
+            }
+        };
+        let rows: Vec<_> = read_views(hub, repo, Some(&ScanCaches::default()))?
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let mut dir = self.directory.lock();
+        if epoch == dir.epoch {
+            if repo.is_none() {
+                dir.repos.clear();
+                dir.inventory = Some((
+                    Instant::now(),
+                    rows.iter().map(|v| v.repo.primary_path.clone()).collect(),
+                ));
+            }
+            for view in rows.iter() {
+                dir.insert(view.clone());
+            }
+        }
+        Ok(rows)
+    }
+}

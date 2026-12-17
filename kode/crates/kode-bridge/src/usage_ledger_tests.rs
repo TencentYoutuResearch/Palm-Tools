@@ -607,11 +607,18 @@ fn a_second_writer_waits_for_the_lock() {
 fn watermarks_of_long_missing_files_are_pruned_only_after_a_complete_walk() {
     let f = Fixture::new();
     let now = ms("2026-12-15T12:00:00Z");
+    // The prune cutoff compares both clocks. A real filesystem mtime after
+    // the fixture date would make even the complete walk look too recent.
+    let record = |path: &Path| {
+        let mut file = f.pass_file("kode-ledger", path);
+        file.mtime_ms = Some(now);
+        f.ledger.run_pass(now as u64, &[file], true).unwrap();
+    };
     let path = f.write(
         ".kode/usage/a.jsonl",
         &[usage("g1", "gpt-5.6", now - HOUR_MS, 100)],
     );
-    f.pass(now, &[("kode-ledger", path)]);
+    record(&path);
     assert_eq!(f.sources(), 1);
     let complete = f
         .ledger
@@ -624,7 +631,7 @@ fn watermarks_of_long_missing_files_are_pruned_only_after_a_complete_walk() {
         &[usage("g2", "gpt-5.6", now - HOUR_MS, 100)],
     );
     let path = f.home.join(".kode/usage/b.jsonl");
-    f.pass(now, &[("kode-ledger", path)]);
+    record(&path);
     let truncated = f
         .ledger
         .run_pass((now + 61 * DAY_MS) as u64, &[], false)
