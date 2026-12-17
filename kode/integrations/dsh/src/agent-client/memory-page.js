@@ -1,11 +1,16 @@
   // Shared Kode Memory ("共享记忆"): owner approval queue + approved facts browser.
   const MEMORY_KIND_LABELS = { gotcha: '踩坑', invariant: '硬规则', recipe: '配方', dead_end: '死胡同', preference: '偏好' }
+  // Agent- and user-authored text (titles, bodies, paths, names) renders through MemoryText, so the
+  // `h` wrapper never translates a value that happens to equal a dictionary key.
+  function MemoryText({ value }) { return value ?? '' }
   function memorySubjectLabel(subject, key) {
     if (subject?.type === 'bot') return subject.bot_name || subject.bot_id
-    if (subject?.project_name) return subject.project_name
+    // The bridge presents every non-bot scope as a project; the shared space is one of them.
+    if (subject?.project_name && subject.project_name !== 'shared') return subject.project_name
+    if (subject?.project_name === 'shared') return kodeT('共享记忆')
     if (key?.startsWith('project:')) return key.slice(8)
     if (key?.startsWith('bot:')) return key.slice(4)
-    return '共享记忆'
+    return kodeT('共享记忆')
   }
 
   function memorySessionTarget(raw) {
@@ -15,16 +20,17 @@
     return trimmed.includes('/') ? trimmed.split('/').pop() : trimmed
   }
 
-  function MemorySources({ item, host = 'local', openSession }) {
+  // `differ` names the fields whose values differ between the entries an audit finding compares.
+  function MemorySources({ item, host = 'local', openSession, differ }) {
     const fields = [
-      [kodeT('依据'), item.evidence],
-      [kodeT('适用路径'), item.applies_to],
-      [kodeT('共同提议'), item.contributors],
+      ['evidence', kodeT('依据'), item.evidence],
+      ['applies_to', kodeT('适用路径'), item.applies_to],
+      ['contributors', kodeT('共同提议'), item.contributors],
     ]
     const sessionRaw = typeof item.session === 'string' ? item.session.trim() : ''
     const sessionTarget = memorySessionTarget(sessionRaw)
     const canOpenSession = host === 'local' && Boolean(sessionTarget) && typeof openSession === 'function'
-    const hasFields = fields.some(([, values]) => Array.isArray(values) && values.length)
+    const hasFields = fields.some(([, , values]) => Array.isArray(values) && values.length)
     if (!sessionRaw && !hasFields && !item.ttl_days) return null
     return h('div', { className: 'kode-memory-sources' },
       sessionRaw && h('div', { className: 'kode-memory-meta kode-memory-source-row' },
@@ -38,9 +44,48 @@
               onClick: () => void openSession(sessionTarget),
             }, sessionRaw)
           : h('span', { className: 'kode-memory-source-value' }, sessionRaw)),
-      ...fields.filter(([, values]) => Array.isArray(values) && values.length).map(([label, values]) =>
-        h('div', { key: label, className: 'kode-memory-meta kode-memory-source-row' }, label, ' · ', values.join(' · '))),
-      item.ttl_days ? h('div', { className: 'kode-memory-meta kode-memory-source-row' }, kodeT('有效期 {n} 天', { n: item.ttl_days })) : null)
+      ...fields.filter(([, , values]) => Array.isArray(values) && values.length).map(([key, label, values]) =>
+        h('div', { key, className: 'kode-memory-meta kode-memory-source-row', 'data-diff': differ?.has(key) || undefined }, label, ' · ', values.join(' · '))),
+      item.ttl_days ? h('div', { className: 'kode-memory-meta kode-memory-source-row', 'data-diff': differ?.has('ttl_days') || undefined }, kodeT('有效期 {n} 天', { n: item.ttl_days })) : null)
+  }
+  // Backtick spans in memory text render as quiet code chips; every run stays untranslated.
+  function memoryInline(text) {
+    return String(text ?? '').split(/(`[^`\n]+`)/g).map((part, index) => !part ? null
+      : index % 2 ? h('code', { key: index }, h(MemoryText, { value: part.slice(1, -1) }))
+      : h(MemoryText, { key: index, value: part }))
+  }
+  function memoryDiffBody(runs, mark) {
+    return runs.map((run, index) => run.type === 'same'
+      ? h(React.Fragment, { key: index }, ...memoryInline(run.text))
+      : h(mark, { key: index }, ...memoryInline(run.text)))
+  }
+  // Only a named partner or project is worth an author row; the shared identity reads as a label.
+  const memoryNamedAuthor = subject => subject?.type === 'bot' || (!!subject?.project_name && subject.project_name !== 'shared')
+  // A multi-line entry without a title is named by the opening of its text rather than by an opaque
+  // ID; a single-paragraph entry already reads as its own heading.
+  function memoryLead(text) {
+    const lines = String(text ?? '').split('\n').map(line => line.trim()).filter(Boolean)
+    if (lines.length < 2) return ''
+    return lines[0].length > 80 ? lines[0].slice(0, 79) + '…' : lines[0]
+  }
+  // Long opaque IDs are shown shortened and copy in full on click.
+  function MemoryIdChip({ id }) {
+    const [copied, setCopied] = useState(false)
+    const copy = async event => {
+      event.stopPropagation()
+      try { await navigator.clipboard.writeText(id); setCopied(true); setTimeout(() => setCopied(false), 1600) } catch {}
+    }
+    return h('button', { type: 'button', className: 'kode-memory-id', 'data-copied': copied || undefined,
+        title: kodeT('点击复制完整 ID：{id}', { id }), onClick: copy }, copied ? kodeT('已复制') : memoryShortId(id))
+  }
+  function MemoryBody({ text, nodes, clamp }) {
+    const [expanded, setExpanded] = useState(false)
+    // Outside a comparison, long text folds to four lines; the full text stays one click away.
+    const folded = clamp && !expanded && (text.length > 220 || text.split('\n').length > 4)
+    return h(React.Fragment, null,
+      h('pre', { className: 'kode-memory-body', 'data-clamped': folded || undefined }, ...(nodes ?? memoryInline(text))),
+      (folded || expanded) && h(Button, { type: 'button', variant: 'ghost', size: 'sm', className: 'kode-memory-expand',
+        'aria-expanded': expanded, onClick: () => setExpanded(!expanded) }, expanded ? '收起' : '展开全文'))
   }
 
   function MemorySubject({ subject, scope, host, badge = false }) {
@@ -78,8 +123,27 @@
       host,
     )
     const value = await parseHostJson(response)
-    if (!response.ok) throw Object.assign(new Error(value.error ?? '共享记忆暂不可用'), { code: value.code, status: response.status })
+    if (!response.ok) throw Object.assign(new Error(value.error ?? kodeT('共享记忆暂不可用')), { code: value.code, detail: value.detail, status: response.status })
     return value
+  }
+  // Host and backend failures reach the page as plain text. Known codes and backend messages map to
+  // dictionary rows; anything else is shown as the host sent it.
+  const MEMORY_ERRORS = {
+    KODE_SERVICE_UPDATE_REQUIRED: '所选主机的 Kode 服务版本较旧，需要更新并重启以支持共享记忆审批。',
+    KODE_MEMORY_OWNER_REQUIRED: '需要主机所有者权限才能管理共享记忆。',
+    KODE_MEMORY_METHOD: '不支持该请求方法。',
+    KODE_MEMORY_UNKNOWN_VIEW: '未知的记忆视图。',
+    KODE_MEMORY_BAD_JSON: '请求内容不是有效的 JSON。',
+    KODE_MEMORY_INVALID_ID: '记忆 ID 无效。',
+    KODE_MEMORY_MISSING_VERDICT: '缺少审核结论。',
+    KODE_MEMORY_UNKNOWN_ACTION: '不支持的记忆操作，请更新主机上的 Kode 后重试。',
+    KODE_MEMORY_TOO_LARGE: '请求内容过大。',
+    'inactive fact': '这条记忆已失效或已被废弃，请刷新后重试。',
+  }
+  function memoryErrorText(error) {
+    const detail = error.detail ?? /^kode backend \(\d+\): (.+)$/.exec(error.message ?? '')?.[1]
+    const key = MEMORY_ERRORS[error.code] ?? MEMORY_ERRORS[detail]
+    return key ? kodeT(key) : error.message
   }
   let memorySnapshot = { data: null, error: '', recoveryNeeded: false, loaded: false }, memoryPendingReq
   const memoryListeners = new Set()
@@ -93,7 +157,7 @@
         return data
       },
       error => {
-        if (host === 'local') publishMemory({ ...memorySnapshot, error: error.message, recoveryNeeded: error.code === 'KODE_SERVICE_UPDATE_REQUIRED', loaded: true })
+        if (host === 'local') publishMemory({ ...memorySnapshot, error: memoryErrorText(error), recoveryNeeded: error.code === 'KODE_SERVICE_UPDATE_REQUIRED', loaded: true })
         throw error
       },
     )
@@ -138,16 +202,18 @@
     if (!count) return null
     return h('span', { className: 'kode-bot-badge kode-memory-badge', 'aria-label': kodeT('{n} 条待审批记忆', { n: count }), title: kodeT('{n} 条待审批记忆', { n: count }) }, count > 99 ? '99+' : String(count))
   }
+  // Times follow the interface language: the DSH locale names it on every snapshot.
   function formatMemoryTime(iso) {
     if (!iso) return ''
     try {
       const date = new Date(iso)
-      if (Number.isNaN(date.getTime())) return iso
-      return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-    } catch { return iso }
+      if (Number.isNaN(date.getTime())) return String(iso)
+      const locale = typeof kodeLocaleRuntime === 'undefined' ? undefined : kodeLocaleRuntime?.getSnapshot().active || undefined
+      return date.toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    } catch { return String(iso) }
   }
   // Two card-shaped slots with the real card frame and inert action buttons, instead of a false empty state.
-  // Meta width follows the real meta line ("author · 能量 15.0/15 · 置信度 0.80 · 11-30 10:00"), so the head wraps where real cards wrap.
+  // The metadata row follows the real one ("作者 · 能量 15.0/15 · 置信度 0.80 · 创建于 11-30 10:00"), so cards keep their height.
   // `count` comes from the stats the same host already reported, so the placeholder stands at the height the list will take.
   function MemoryCardsPlaceholder({ label, actions, metaWidth, count = 2 }) {
     const multiple = actions.length > 1
@@ -204,7 +270,8 @@
     const [remoteError, setRemoteError] = useState('')
     const [remoteRecovery, setRemoteRecovery] = useState(false)
     const [tab, setTab] = useState(initialTab)
-    const [auditRefresh, setAuditRefresh] = useState(0)
+    // `id` names the entry a verify or deprecate just settled, so the audit view can fade it out.
+    const [auditRefresh, setAuditRefresh] = useState({ n: 0, id: '' })
     const [gitRefresh, setGitRefresh] = useState(0)
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState('')
@@ -285,7 +352,7 @@
         }
       } catch (error) {
         if (targetHost !== 'local') {
-          setRemoteError(error.message)
+          setRemoteError(memoryErrorText(error))
           setRemoteRecovery(error.code === 'KODE_SERVICE_UPDATE_REQUIRED')
         }
       }
@@ -307,7 +374,7 @@
         setSelectedFact(id => value.facts?.some(fact => fact.id === id) ? id : null)
         setFacts({ host: targetHost, value, q: q.trim(), scope })
       } catch (error) {
-        if (request === factsRequest.current) setFactsError(error.message)
+        if (request === factsRequest.current) setFactsError(memoryErrorText(error))
       } finally {
         if (request === factsRequest.current) setFactsLoading(false)
       }
@@ -316,7 +383,7 @@
     const refreshAfterGit = useRef(null)
     refreshAfterGit.current = async targetHost => {
       if (targetHost !== hostRef.current) return
-      if (tab === 'audit') setAuditRefresh(n => n + 1)
+      if (tab === 'audit') setAuditRefresh(value => ({ n: value.n + 1, id: '' }))
       await Promise.all([reloadPending(targetHost), loadFacts(factsQuery, factsScope, targetHost)])
     }
     useEffect(() => {
@@ -368,7 +435,7 @@
         await reloadPending(host)
         if (tab === 'facts') await loadFacts(factsQuery, factsScope, host)
       } catch (error) {
-        setActionError(error.message)
+        setActionError(memoryErrorText(error))
       } finally {
         setBusy(false)
       }
@@ -388,7 +455,7 @@
         setNotice(kind === 'approve' ? kodeT('已批量批准 {n} 条提议', { n: okCount }) : kodeT('已批量拒绝 {n} 条提议', { n: okCount }))
         await reloadPending(host)
       } catch (error) {
-        setActionError(kodeT('已完成 {done}/{total} 条：{error}', { done: okCount, total: items.length, error: error.message }))
+        setActionError(kodeT('已完成 {done}/{total} 条：{error}', { done: okCount, total: items.length, error: memoryErrorText(error) }))
         await reloadPending(host)
       } finally {
         setBusy(false)
@@ -400,10 +467,10 @@
         await memoryCall('', { action: 'verify', id }, host)
         if (hostRef.current !== host) return
         setNotice(kodeT('已确认记忆仍有效'))
-        if (tab === 'audit') setAuditRefresh(n => n + 1)
+        if (tab === 'audit') setAuditRefresh(value => ({ n: value.n + 1, id }))
         else await loadFacts(factsQuery, factsScope, host)
       } catch (error) {
-        setActionError(error.message)
+        setActionError(memoryErrorText(error))
       } finally {
         setBusy(false)
       }
@@ -414,11 +481,11 @@
         await memoryCall('', { action: 'deprecate', id, reason: reason || '由人工废弃' }, host)
         setReasonTarget(null)
         setNotice('已废弃该条记忆')
-        if (tab === 'audit') setAuditRefresh(n => n + 1)
+        if (tab === 'audit') setAuditRefresh(value => ({ n: value.n + 1, id }))
         else await loadFacts(factsQuery, factsScope, host)
         await reloadPending(host)
       } catch (error) {
-        setActionError(error.message)
+        setActionError(memoryErrorText(error))
       } finally {
         setBusy(false)
       }
@@ -439,7 +506,9 @@
       if (next.has(id)) next.delete(id); else next.add(id)
       return next
     })
-    const renderFact = (fact, inspector) => {
+    // The parts of one stored entry, shared by the list, the graph inspector and the audit panes.
+    // `emphasized` raises the review action to primary; `body` swaps in a compared (diffed) body.
+    const factParts = (fact, { inspector = false, emphasized = false, body, differ, clamp = false } = {}) => {
       const depTarget = reasonTarget?.id === fact.id && reasonTarget?.kind === 'deprecate' ? reasonTarget : null
       const healthStatus = !fact.health ? null
         : fact.health.expired ? { state: 'flagged', label: kodeT('已到期') }
@@ -447,12 +516,10 @@
         : fact.health.invalid_count > 0 ? { state: 'flagged', label: kodeT('存疑 {n}', { n: fact.health.invalid_count }) }
         : { state: 'used', label: kodeT('已验证') }
       const authorName = memorySubjectLabel(fact.subject, fact.author)
+      const due = emphasized || !!fact.health?.needs_review
       const hasRecall = typeof fact.recall_count === 'number' && Number.isFinite(fact.recall_count)
-      return h(inspector ? 'article' : 'li', { key: fact.id, className: 'kode-agent-row kode-memory-card',
-        'data-kind': fact.kind || undefined,
-        ref: !inspector && selectedFact === fact.id ? listTarget : undefined,
-        'data-selected': !inspector && selectedFact === fact.id ? 'true' : undefined },
-        h('div', { className: 'kode-memory-card-head' },
+      return [
+        h('div', { key: 'head', className: 'kode-memory-card-head' },
           h(MemorySubject, { subject: fact.subject?.type === 'bot' ? fact.subject : fact.scope_subject, scope: fact.scope, host, badge: true }),
           fact.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': fact.kind }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
           healthStatus && h('span', { className: 'kode-agent-tag kode-memory-health-pill', 'data-health': healthStatus.state }, healthStatus.label),
@@ -460,25 +527,28 @@
           h('span', { className: 'kode-memory-meta' },
             hasRecall ? kodeT('命中 {n} 次', { n: fact.recall_count }) : '',
             hasRecall && fact.created ? ' · ' : '',
-            fact.created ? formatMemoryTime(fact.created) : '')),
-        h('strong', { className: 'kode-memory-title' }, fact.title || model.byId.get(fact.id)?.label || fact.id),
-        h('pre', { className: 'kode-memory-body' }, fact.body || fact.snippet || ''),
-        h(MemorySources, { item: fact, host, openSession }),
-        fact.health && h('div', { className: 'kode-memory-meta kode-memory-health-detail' },
+            fact.created ? formatMemoryTime(fact.created) : ''),
+          h(MemoryIdChip, { id: fact.id })),
+        (fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) &&
+          h('strong', { key: 'title', className: 'kode-memory-title' }, h(MemoryText, { value: fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet) })),
+        h(MemoryBody, { key: 'body', text: fact.body || fact.snippet || '', nodes: body, clamp }),
+        h(MemorySources, { key: 'sources', item: fact, host, openSession, differ }),
+        fact.health && h('div', { key: 'health', className: 'kode-memory-meta kode-memory-health-detail' },
           fact.health.needs_review && h('strong', null, fact.health.expired ? kodeT('已到期，复核前暂停使用') : kodeT('待复核'), ' · '),
           kodeT('已采用 {used} 次 · 存疑 {flagged} 次', { used: fact.health.useful_count, flagged: fact.health.invalid_count }),
           fact.health.last_verified_at && ' · ' + kodeT('最近复核') + ' ' + formatMemoryTime(fact.health.last_verified_at),
           fact.health.last_used_at && ' · ' + kodeT('最近采用') + ' ' + formatMemoryTime(fact.health.last_used_at)),
-        h('div', { className: 'kode-memory-card-footer' },
+        h('div', { key: 'footer', className: 'kode-memory-card-footer' },
           Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
             ...fact.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),
           !depTarget && h('div', { className: 'kode-memory-actions' },
             !inspector && h(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => switchDisplay('graph', fact.id) },
               memoryGraphIcon('graph', 14), '在星图中定位'),
-            fact.health && h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => void verifyFact(fact.id) }, kodeT('确认仍有效')),
+            fact.health && h(Button, { type: 'button', variant: due ? 'primary' : 'outline', size: 'sm', disabled: busy, onClick: () => void verifyFact(fact.id) }, kodeT('确认仍有效')),
             h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: fact.id, kind: 'deprecate', reason: '' }) }, '废弃'))),
         depTarget && h('form', {
           className: 'kode-memory-reason-form',
+          key: 'reason',
           onSubmit: event => { event.preventDefault(); void deprecateFact(fact.id, depTarget.reason.trim()) },
         },
           h('label', { className: 'kode-field' },
@@ -486,8 +556,13 @@
             h('input', { type: 'text', autoFocus: true, value: depTarget.reason, placeholder: '例如：已过时或被新规则替代', onChange: e => setReasonTarget({ ...depTarget, reason: e.target.value }) })),
           h('div', { className: 'kode-settings-footer' },
             h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setReasonTarget(null) }, '取消'),
-            h(Button, { type: 'submit', variant: 'primary', disabled: busy }, '确认废弃'))))
+            h(Button, { type: 'submit', variant: 'primary', disabled: busy }, '确认废弃'))),
+      ]
     }
+    const renderFact = (fact, inspector) => h(inspector ? 'article' : 'li', { key: fact.id, className: 'kode-agent-row kode-memory-card',
+        ref: !inspector && selectedFact === fact.id ? listTarget : undefined,
+        'data-selected': !inspector && selectedFact === fact.id || undefined },
+      ...factParts(fact, { inspector }))
     const allSelected = pending.length > 0 && pending.every(item => selectedIds.has(item.id))
     const hostOptions = (hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]).map(row => ({ value: row.id, label: row.name }))
     const showHostPicker = hostsLoaded ? hostOptions.length > 1 : memoryHostPickerHint()
@@ -503,7 +578,7 @@
           showHostPicker && h('div', { className: 'kode-memory-host-picker' },
             // Until the host list arrives, hold the picker's slot (when it was shown last time) with the current host, inert.
             h(SelectField, { label: '主机', showLabel: false, value: host, options: hostsLoaded ? hostOptions : [{ value: host, label: host === 'local' ? '此计算机' : host }], disabled: !hostsLoaded || busy, onChange: switchHost })),
-          h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => { setGitRefresh(v => v + 1); if (tab === 'audit') setAuditRefresh(n => n + 1); void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } },
+          h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => { setGitRefresh(v => v + 1); if (tab === 'audit') setAuditRefresh(value => ({ n: value.n + 1, id: '' })); void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } },
             h(IconRefreshOutlineRegular, { size: 14 }), '刷新'))),
       h('div', { className: 'kode-settings-layout' },
         h('div', { className: 'kode-memory-toolbar' },
@@ -684,7 +759,8 @@
             h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: '__batch__', kind: 'batch_reject', reason: '' }) }, kodeT('批量拒绝 ({n})', { n: selectedIds.size })),
             h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => setSelectedIds(new Set()) }, '取消')))),
 
-      tab === 'audit' && h(MemoryAuditPanel, { key: host, host, refresh: auditRefresh, busy, setBusy, reloadPending, renderFact }),
+      tab === 'audit' && h(MemoryAuditPanel, { key: host, host, hostLabel: hostOptions.find(option => option.value === host)?.label ?? host,
+        refresh: auditRefresh.n, resolvedId: auditRefresh.id, busy, setBusy, reloadPending, factParts }),
       tab === 'facts' && h('div', { className: 'kode-memory-content' },
         h('form', {
           className: 'kode-memory-search-bar',

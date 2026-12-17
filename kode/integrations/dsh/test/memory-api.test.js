@@ -147,7 +147,8 @@ test('memory Git routes preserve owner admission, data, and diagnostics', async 
   assert.equal((await api.request(save)).status, 200)
   assert.deepEqual(await api.request(sync), {
     status: 400,
-    body: { error: 'git fetch: authentication failed' },
+    // Backend failures carry the structured code too; the Git panel still reads `error`.
+    body: { code: 'KODE_MEMORY_BACKEND', error: 'git fetch: authentication failed' },
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   })
   assert.deepEqual(calls, [
@@ -155,4 +156,27 @@ test('memory Git routes preserve owner admission, data, and diagnostics', async 
     ['/api/v1/messaging/memory/git', config],
     ['/api/v1/messaging/memory/git/sync', { pull_only: true }],
   ])
+})
+
+test('memory api names every refusal with a stable code and passes backend failures through for localized display', async () => {
+  const api = fixture(async () => ({ ok: true }))
+  const code = async options => (await api.request(options)).body
+  assert.equal((await code({ query: '?view=unknown' })).code, 'KODE_MEMORY_UNKNOWN_VIEW')
+  assert.equal((await code({ method: 'DELETE' })).code, 'KODE_MEMORY_METHOD')
+  assert.equal((await code({ method: 'POST', body: 'not json' })).code, 'KODE_MEMORY_BAD_JSON')
+  assert.equal((await code({ method: 'POST', body: { action: 'review', id: '../bad', verdict: { kind: 'approve' } } })).code, 'KODE_MEMORY_INVALID_ID')
+  assert.equal((await code({ method: 'POST', body: { action: 'review', id: '01FACT' } })).code, 'KODE_MEMORY_MISSING_VERDICT')
+  assert.equal((await code({ method: 'POST', body: { action: 'unknown' } })).code, 'KODE_MEMORY_UNKNOWN_ACTION')
+  api.setOwner(false)
+  assert.equal((await code({})).code, 'KODE_MEMORY_OWNER_REQUIRED')
+  api.setOwner(true)
+
+  const failing = fixture(async () => { throw Object.assign(new Error('kode backend (400): inactive fact'), { status: 400 }) })
+  const failure = await failing.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })
+  assert.equal(failure.status, 400)
+  // `error` stays readable on its own; `code` + `detail` let the Client name the failure in the interface language.
+  assert.deepEqual(failure.body, { code: 'KODE_MEMORY_BACKEND', error: 'kode backend (400): inactive fact', status: 400, detail: 'inactive fact' })
+  const wrapped = fixture(async () => { throw new Error('vault is locked') })
+  assert.deepEqual((await wrapped.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })).body,
+    { code: 'KODE_MEMORY_BACKEND', error: 'vault is locked' })
 })
