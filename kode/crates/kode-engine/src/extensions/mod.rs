@@ -22,10 +22,12 @@ pub mod ui_feed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use crate::host::{AppHandle};
 
 pub use backend::{Progress, Running};
@@ -80,6 +82,9 @@ pub struct ExtensionInfo {
 pub struct ExtensionHost {
     root: PathBuf,
     registry: Mutex<()>,
+    /// Registered before the startup worker runs. Concurrent readers share
+    /// completion even if the first list request is cancelled.
+    bundled_ready: OnceLock<watch::Receiver<bool>>,
     backends: backend::Backends,
     /// Where startup progress is emitted; unset in unit tests.
     app: Mutex<Option<AppHandle>>,
@@ -101,6 +106,7 @@ impl ExtensionHost {
         Self {
             root,
             registry: Mutex::new(()),
+            bundled_ready: OnceLock::new(),
             backends: backend::Backends::default(),
             app: Mutex::new(None),
         }
@@ -108,6 +114,12 @@ impl ExtensionHost {
 
     pub fn attach(&self, app: AppHandle) {
         *self.app.lock() = Some(app);
+    }
+
+    fn begin_bundled_seed(&self) -> Option<watch::Sender<bool>> {
+        let (done, ready) = watch::channel(false);
+        self.bundled_ready.set(ready).ok()?;
+        Some(done)
     }
 
     fn registry_path(&self) -> PathBuf {
@@ -391,6 +403,18 @@ impl ExtensionHost {
 
     /// Start the backend if needed. Blocking.
     pub fn ensure_backend(&self, id: &str, app_version: &str) -> Result<Running, String> {
+        self.ensure_backend_with_locale(id, app_version, None)
+    }
+
+    fn ensure_backend_with_locale(
+        &self,
+        id: &str,
+        app_version: &str,
+        locale: Option<String>,
+    ) -> Result<Running, String> {
+        if !matches!(locale.as_deref(), None | Some("en" | "zh-CN")) {
+            return Err("invalid extension startup locale (expected en/zh-CN)".into());
+        }
         let (manifest, dir) = self.active(id, app_version).map_err(|e| format!("{e:#}"))?;
         let data_dir = self.data_dir(id);
         let mut env = vec![
@@ -405,6 +429,14 @@ impl ExtensionHost {
             ),
             ("KODE_APP_VERSION".to_string(), app_version.to_string()),
         ];
+        if id == "kode.new-ui" {
+            // The GUI resolves "system" via navigator.language, which can
+            // differ from the shell locale inherited by the engine.
+            env.push((
+                "KODE_UI_LOCALE".into(),
+                locale.unwrap_or_else(crate::commands::get_locale),
+            ));
+        }
         if manifest.has("workbench") {
             let path = crate::workbench_state::connection_path().map_err(|e| e.to_string())?;
             env.push((
@@ -523,14 +555,25 @@ pub fn seed_bundled_in_background(app: AppHandle) {
     let Some(dir) = bundled_dir(&app) else {
         return;
     };
-    std::thread::spawn(move || {
-        let Some(host) = app.try_state::<ExtensionHost>() else {
-            return;
-        };
-        if host.seed_bundled(&dir, &app_version(&app)) {
-            changed(&app);
-        }
-    });
+    let Some(host) = app.try_state::<ExtensionHost>() else {
+        return;
+    };
+    let Some(done) = host.begin_bundled_seed() else {
+        return;
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("kode-extension-seed".into())
+        .spawn(move || {
+            let installed = host.seed_bundled(&dir, &app_version(&app));
+            // An event listener can immediately request another list.
+            done.send_replace(true);
+            if installed {
+                changed(&app);
+            }
+        })
+    {
+        tracing::warn!(%error, "could not start bundled extension setup");
+    }
 }
 
 /// Whether two package directories hold the same files (ignoring `.git`, as
@@ -616,6 +659,13 @@ async fn blocking<T: Send + 'static>(
 }
 
 pub async fn extension_list(app: AppHandle) -> Result<Vec<ExtensionInfo>, String> {
+    // Wait outside the registry lock and blocking pool. Dropping the worker's
+    // only sender on spawn failure or panic also releases every waiter.
+    if let Some(mut ready) = host(&app)?.bundled_ready.get().cloned() {
+        if ready.wait_for(|done| *done).await.is_err() {
+            tracing::warn!("bundled extension setup interrupted, reading the saved registry");
+        }
+    }
     blocking(app, |host, version| {
         host.list(version).map_err(|e| format!("{e:#}"))
     })
@@ -670,9 +720,16 @@ pub async fn extension_set_enabled(
 }
 
 /// Start the backend (if any) and return where it serves.
-pub async fn extension_start(app: AppHandle, id: String) -> Result<Running, String> {
+pub async fn extension_start(
+    app: AppHandle,
+    id: String,
+    locale: Option<String>,
+) -> Result<Running, String> {
     let notify = app.clone();
-    let running = blocking(app, move |host, version| host.ensure_backend(&id, version)).await?;
+    let running = blocking(app, move |host, version| {
+        host.ensure_backend_with_locale(&id, version, locale)
+    })
+    .await?;
     changed(&notify);
     Ok(running)
 }
@@ -712,6 +769,72 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("payload.txt"), version).unwrap();
+    }
+
+    #[tokio::test]
+    async fn first_lists_wait_for_all_bundled_installs_and_upgrades() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppHandle::new("0.2.2".into(), None, tmp.path().into(), |_, _, _| Ok(()));
+        app.manage(ExtensionHost::at(tmp.path().join("ext")));
+        let host = app.state::<ExtensionHost>();
+        let shipped = tmp.path().join("bundle");
+        package(&shipped.join("dsh"), "kode.new-ui", "0.1.0");
+        assert!(host.seed_bundled(&shipped, app.version()));
+        package(&shipped.join("dsh"), "kode.new-ui", "0.2.0");
+        package(&shipped.join("sample"), "kode.sample", "0.1.0");
+
+        let done = host.begin_bundled_seed().unwrap();
+        assert!(host.begin_bundled_seed().is_none());
+        let mut first = Box::pin(extension_list(app.clone()));
+        let mut second = Box::pin(extension_list(app.clone()));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        // Both calls are subscribed before the worker touches the registry.
+        assert_eq!(done.receiver_count(), 3);
+        assert!(host.registry.try_lock().is_some());
+        assert!(host.seed_bundled(&shipped, app.version()));
+        done.send_replace(true);
+        drop(done);
+
+        for result in [first.await, second.await, extension_list(app).await] {
+            let listed = result.unwrap();
+            assert_eq!(listed.len(), 2);
+            assert_eq!(listed[0].id, "kode.new-ui");
+            assert_eq!(listed[0].manifest.as_ref().unwrap().version, "0.2.0");
+            assert!(listed.iter().all(|entry| entry.running.is_none()));
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_or_interrupted_bundled_setup_does_not_block_listing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppHandle::new("0.2.2".into(), None, tmp.path().into(), |_, _, _| Ok(()));
+        app.manage(ExtensionHost::at(tmp.path().join("ext")));
+        assert!(extension_list(app.clone()).await.unwrap().is_empty());
+        let done = app.state::<ExtensionHost>().begin_bundled_seed().unwrap();
+        let mut pending = Box::pin(extension_list(app.clone()));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        drop(done);
+        assert!(pending.await.unwrap().is_empty());
+        assert!(extension_list(app).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn startup_accepts_only_resolved_ui_locales_or_an_omitted_locale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = ExtensionHost::at(tmp.path().join("ext"));
+        for locale in [None, Some("en"), Some("zh-CN")] {
+            let error = host
+                .ensure_backend_with_locale("kode.new-ui", "0.2.2", locale.map(str::to_owned))
+                .unwrap_err();
+            assert!(error.contains("not installed"), "{error}");
+        }
+        for locale in ["system", "fr", ""] {
+            let error = host
+                .ensure_backend_with_locale("kode.new-ui", "0.2.2", Some(locale.into()))
+                .unwrap_err();
+            assert!(error.contains("invalid extension startup locale"), "{error}");
+        }
     }
 
     #[test]

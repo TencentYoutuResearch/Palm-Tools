@@ -11,6 +11,7 @@
 
   let {
     name,
+    launch = false,
     reason,
     message,
     seconds,
@@ -23,6 +24,7 @@
   }: {
     /** Title of the view that could not be shown. */
     name: string
+    launch?: boolean
     /** `timeout`: the view never came up. `error`: it failed to start. */
     reason: 'timeout' | 'error'
     /** The error, when there is one. */
@@ -51,11 +53,11 @@
     <div class="head">
       <Icon name="ban" size={16} />
       <div class="title" id="switch-failure-title">
-        {reason === 'timeout' ? tr('extensions.switch.timeout', { name }) : tr('extensions.switch.errorTitle', { name })}
+        {reason === 'timeout' ? tr('extensions.switch.timeout', { name }) : tr(launch ? 'extensions.switch.launchFailed' : 'extensions.switch.errorTitle', { name })}
       </div>
     </div>
     <p class="msg">
-      {reason === 'timeout' ? tr('extensions.switch.timeoutDetail', { name, seconds }) : tr('extensions.switch.errorDetail', { name })}
+      {reason === 'timeout' ? tr('extensions.switch.timeoutDetail', { name, seconds }) : tr('extensions.switch.errorDetail')}
     </p>
     {#if message}<pre>{message}</pre>{/if}
     <div class="actions">

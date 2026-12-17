@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
@@ -368,7 +368,7 @@ test('BotSettingsPage topbar BotAvatar tracks live bot delegation updates (not s
   assert.equal(largeAvatar.props['data-avatar-state'], 'delegating')
 })
 
-test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating avatars have positive outer ring gap, active orbit & dot animations, and rim-hugging 72px dot', async () => {
+test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact avatars verify Plan A lifecycle motion (orbit for working, stationary beacon/twinkle for awaiting/done), positive outer ring gaps, and rim-hugging 72px dot', async () => {
   const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
   let css = ''
   const styleNode = { textContent: '', remove() {} }
@@ -385,12 +385,62 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
   ].filter(Boolean)
-  const chrome = chromeCandidates.find(path => existsSync(path))
-  assert.ok(chrome, 'headless Chrome binary should be available to verify real computed CSSOM')
+  const chromePath = chromeCandidates.find(path => existsSync(path))
+  assert.ok(chromePath, 'headless Chrome binary should be available to verify real computed CSSOM')
 
-  const dir = await mkdtemp(join(tmpdir(), 'kode-profile-purple-anim-'))
+  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-profile-purple-anim-'))
+  const chrome = spawn(chromePath, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+
+  let ws
   try {
-    const htmlPath = join(dir, 'avatar-cssom.html')
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
+      let stderr = ''
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString()
+        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+        if (match) { clearTimeout(timeout); resolve(match[1]) }
+      })
+      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
+    })
+
+    const port = new URL(wsUrl).port
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1080, height: 480, deviceScaleFactor: 2, mobile: false })
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+
     const html = `<!doctype html>
 <html>
 <head>
@@ -404,7 +454,7 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
     --dsw-alias-label-primary: #f2f3f5;
   }
   body { margin: 0; padding: 40px; background: #1e1f22; }
-  .stage { display: flex; gap: 48px; align-items: center; }
+  .stage { display: flex; gap: 40px; align-items: center; flex-wrap: wrap; }
   .nameplate-box { position: relative; width: 120px; height: 120px; }
 </style>
 <style>${css}</style>
@@ -417,6 +467,16 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
       <span class="kode-agent-avatar-dot"></span>
     </span>
     <span id="av-32-run" class="kode-agent-avatar" data-avatar-state="running" data-avatar-artwork="gallery" style="width:32px;height:32px;--kode-avatar-dot:9px">
+      <span class="kode-agent-avatar-art"></span>
+      <span class="kode-agent-avatar-face"></span>
+      <span class="kode-agent-avatar-dot"></span>
+    </span>
+    <span id="av-32-await" class="kode-agent-avatar" data-avatar-state="awaiting" data-avatar-artwork="gallery" style="width:32px;height:32px;--kode-avatar-dot:9px">
+      <span class="kode-agent-avatar-art"></span>
+      <span class="kode-agent-avatar-face"></span>
+      <span class="kode-agent-avatar-dot"></span>
+    </span>
+    <span id="av-32-done" class="kode-agent-avatar" data-avatar-state="done" data-avatar-artwork="gallery" style="width:32px;height:32px;--kode-avatar-dot:9px">
       <span class="kode-agent-avatar-art"></span>
       <span class="kode-agent-avatar-face"></span>
       <span class="kode-agent-avatar-dot"></span>
@@ -439,6 +499,24 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
         </span>
       </div>
     </div>
+    <div class="nameplate-box">
+      <div class="kode-bot-nameplate-avatar">
+        <span id="av-72-await" class="kode-agent-avatar" data-avatar-state="awaiting" data-avatar-size="lg" data-avatar-artwork="gallery" style="width:72px;height:72px;--kode-avatar-dot:16px">
+          <span class="kode-agent-avatar-art"></span>
+          <span class="kode-agent-avatar-face"></span>
+          <span class="kode-agent-avatar-dot"></span>
+        </span>
+      </div>
+    </div>
+    <div class="nameplate-box">
+      <div class="kode-bot-nameplate-avatar">
+        <span id="av-72-done" class="kode-agent-avatar" data-avatar-state="done" data-avatar-size="lg" data-avatar-artwork="gallery" style="width:72px;height:72px;--kode-avatar-dot:16px">
+          <span class="kode-agent-avatar-art"></span>
+          <span class="kode-agent-avatar-face"></span>
+          <span class="kode-agent-avatar-dot"></span>
+        </span>
+      </div>
+    </div>
     <span id="av-18-del" class="kode-agent-avatar" data-avatar-state="delegating" data-avatar-compact="" data-avatar-artwork="gallery" style="width:18px;height:18px">
       <span class="kode-agent-avatar-art"></span>
       <span class="kode-agent-avatar-face"></span>
@@ -452,91 +530,136 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
       </span>
     </div>
   </div>
-  <pre id="out"></pre>
   <script>
     const px = v => parseFloat(v) || 0
-    function measure(id) {
-      const root = document.getElementById(id)
-      const art = root.querySelector('.kode-agent-avatar-art')
-      const face = root.querySelector('.kode-agent-avatar-face')
-      const dot = root.querySelector('.kode-agent-avatar-dot')
-      const artRect = art.getBoundingClientRect()
-      const faceRect = face.getBoundingClientRect()
-      const dotRect = dot.getBoundingClientRect()
-      const faceStyle = getComputedStyle(face)
-      const beforeStyle = getComputedStyle(face, '::before')
-      const dotStyle = getComputedStyle(dot)
-      const artStyle = getComputedStyle(art)
-      const borderW = px(faceStyle.borderTopWidth)
-      const ringPad = px(beforeStyle.paddingTop)
-      const beforeW = px(beforeStyle.width)
-      const artRadius = artRect.width / 2
-      // For delegating (::before ring): outer radius is (faceWidth - 2*borderW)/2, inner radius subtracts ringPad.
-      const faceOuterRadius = faceRect.width / 2
-      const beforeOuterRadius = faceOuterRadius - borderW
-      const beforeInnerRadius = beforeOuterRadius - ringPad
-      const borderInnerRadius = faceOuterRadius - borderW
-      const artCx = artRect.left + artRect.width / 2
-      const artCy = artRect.top + artRect.height / 2
-      const dotCx = dotRect.left + dotRect.width / 2
-      const dotCy = dotRect.top + dotRect.height / 2
-      const dotCenterDist = Math.hypot(dotCx - artCx, dotCy - artCy)
+    window.__measureAll = () => {
+      function measure(id) {
+        const root = document.getElementById(id)
+        const art = root.querySelector('.kode-agent-avatar-art')
+        const face = root.querySelector('.kode-agent-avatar-face')
+        const dot = root.querySelector('.kode-agent-avatar-dot')
+        const artRect = art.getBoundingClientRect()
+        const faceRect = face.getBoundingClientRect()
+        const dotRect = dot.getBoundingClientRect()
+        const faceStyle = getComputedStyle(face)
+        const beforeStyle = getComputedStyle(face, '::before')
+        const dotStyle = getComputedStyle(dot)
+        const artStyle = getComputedStyle(art)
+        const borderW = px(faceStyle.borderTopWidth)
+        const ringPad = px(beforeStyle.paddingTop)
+        const beforeW = px(beforeStyle.width)
+        const artRadius = artRect.width / 2
+        const faceOuterRadius = faceRect.width / 2
+        const beforeOuterRadius = faceOuterRadius - borderW
+        const beforeInnerRadius = beforeOuterRadius - ringPad
+        const borderInnerRadius = faceOuterRadius - borderW
+        const artCx = artRect.left + artRect.width / 2
+        const artCy = artRect.top + artRect.height / 2
+        const dotCx = dotRect.left + dotRect.width / 2
+        const dotCy = dotRect.top + dotRect.height / 2
+        const dotCenterDist = Math.hypot(dotCx - artCx, dotCy - artCy)
+        return {
+          artWidth: artRect.width,
+          faceWidth: faceRect.width,
+          borderW,
+          borderStyle: faceStyle.borderTopStyle,
+          ringPad,
+          beforeW,
+          beforeContent: beforeStyle.content,
+          gapOutsideArtBefore: Number((beforeInnerRadius - artRadius).toFixed(3)),
+          gapOutsideArtBorder: Number((borderInnerRadius - artRadius).toFixed(3)),
+          faceMask: faceStyle.maskImage || faceStyle.webkitMaskImage || 'none',
+          artMask: artStyle.maskImage || artStyle.webkitMaskImage || 'none',
+          faceAnimName: faceStyle.animationName,
+          faceAnimPlayState: faceStyle.animationPlayState,
+          beforeAnimName: beforeStyle.animationName,
+          beforeAnimPlayState: beforeStyle.animationPlayState,
+          dotAnimName: dotStyle.animationName,
+          dotAnimPlayState: dotStyle.animationPlayState,
+          dotWidth: dotRect.width,
+          dotRight: dotStyle.right,
+          dotBottom: dotStyle.bottom,
+          artRadius,
+          dotCenterDist: Number(dotCenterDist.toFixed(3)),
+          dotInnerEdgeDist: Number((dotCenterDist - dotRect.width / 2).toFixed(3)),
+        }
+      }
       return {
-        artWidth: artRect.width,
-        faceWidth: faceRect.width,
-        borderW,
-        ringPad,
-        beforeW,
-        gapOutsideArtBefore: Number((beforeInnerRadius - artRadius).toFixed(3)),
-        gapOutsideArtBorder: Number((borderInnerRadius - artRadius).toFixed(3)),
-        faceMask: faceStyle.maskImage || faceStyle.webkitMaskImage || 'none',
-        artMask: artStyle.maskImage || artStyle.webkitMaskImage || 'none',
-        beforeAnimName: beforeStyle.animationName,
-        beforeAnimPlayState: beforeStyle.animationPlayState,
-        dotAnimName: dotStyle.animationName,
-        dotAnimPlayState: dotStyle.animationPlayState,
-        dotWidth: dotRect.width,
-        dotRight: dotStyle.right,
-        dotBottom: dotStyle.bottom,
-        artRadius,
-        dotCenterDist: Number(dotCenterDist.toFixed(3)),
-        dotInnerEdgeDist: Number((dotCenterDist - dotRect.width / 2).toFixed(3)),
+        del32: measure('av-32-del'),
+        run32: measure('av-32-run'),
+        await32: measure('av-32-await'),
+        done32: measure('av-32-done'),
+        del72: measure('av-72-del'),
+        del72NameplateOnly: measure('av-72-nameplate-only'),
+        await72: measure('av-72-await'),
+        done72: measure('av-72-done'),
+        del18: measure('av-18-del'),
+        paused32: measure('av-32-paused'),
       }
     }
-    document.getElementById('out').textContent = JSON.stringify({
-      del32: measure('av-32-del'),
-      run32: measure('av-32-run'),
-      del72: measure('av-72-del'),
-      del72NameplateOnly: measure('av-72-nameplate-only'),
-      del18: measure('av-18-del'),
-      paused32: measure('av-32-paused'),
-    })
   </script>
 </body>
 </html>`
-    await writeFile(htmlPath, html, 'utf8')
-    const dumped = execFileSync(chrome, [
-      '--headless=new',
-      '--disable-gpu',
-      '--no-sandbox',
-      '--dump-dom',
-      `file://${htmlPath}`,
-    ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
-    const match = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
-    assert.ok(match, 'headless Chrome dumped CSSOM measurement JSON')
-    const result = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+
+    const loaded = new Promise(resolve => {
+      const onMsg = event => {
+        const msg = JSON.parse(String(event.data))
+        if (msg.method === 'Page.loadEventFired') { ws.removeEventListener('message', onMsg); resolve() }
+      }
+      ws.addEventListener('message', onMsg)
+    })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+    await Promise.race([loaded, new Promise(r => setTimeout(r, 300))])
+
+    const measureAll = async () => {
+      const res = await cdp('Runtime.evaluate', { expression: 'window.__measureAll()', returnByValue: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    const result = await measureAll()
 
     // 32px delegating: border: 0, +1.0px outer gap matching running, notch mask, active orbit & dot animations
     assert.equal(result.del32.borderW, 0, '32px delegating face clears border so ::before is not inset inward')
     assert.equal(result.del32.ringPad, 1.5)
     assert.equal(result.del32.gapOutsideArtBefore, 1, '32px delegating has +1.0px positive gap outside art (no -0.5px inward collapse)')
-    assert.ok(result.run32.gapOutsideArtBorder >= 1, '32px running also keeps >= 1.0px positive gap outside art')
+    assert.ok(result.run32.gapOutsideArtBefore >= 1, '32px running also keeps >= 1.0px positive gap outside art')
     assert.equal(result.del32.faceWidth, result.run32.faceWidth, '32px delegating and running share the same outer ring box')
     assert.match(result.del32.faceMask, /radial-gradient/, '32px delegating face carries corner notch mask')
-    assert.equal(result.del32.beforeAnimName, 'kode-avatar-orbit-spin')
-    assert.equal(result.del32.beforeAnimPlayState, 'running')
-    assert.equal(result.del32.dotAnimName, 'kode-workspace-delegating-calm')
+    assert.equal(result.del32.beforeAnimName, 'kode-aura-orbit-delegating, kode-aura-breathe-delegating')
+    assert.equal(result.del32.beforeAnimPlayState, 'running, running')
+    assert.equal(result.del32.dotAnimName, 'kode-avatar-dot-breathe')
     assert.equal(result.del32.dotAnimPlayState, 'running')
+
+    // 32px & 72px Plan A awaiting: stationary dashed ring + 2.0s beacon double-beat, ZERO ::before orbit
+    for (const [label, m, expectedBorderW, expectedGap] of [
+      ['32px awaiting', result.await32, 1.5, 1],
+      ['72px awaiting', result.await72, 2.5, 1.5],
+    ]) {
+      assert.equal(m.borderStyle, 'dashed', `${label} keeps dashed stroke cue`)
+      // Blink snaps fractional CSS border-width down to whole device/CSS pixels (e.g. 1.5px -> 1px or 1.5px; 2.5px -> 2px or 2.5px)
+      assert.ok(m.borderW >= Math.floor(expectedBorderW) && m.borderW <= expectedBorderW, `${label} stroke width matches ring scale (${m.borderW}px vs ${expectedBorderW}px)`)
+      assert.ok(m.gapOutsideArtBorder >= expectedGap, `${label} preserves positive outer gap (${m.gapOutsideArtBorder}px >= ${expectedGap}px)`)
+      assert.equal(m.faceAnimName, 'kode-beacon-double', `${label} pulses with Plan A double-beat beacon`)
+      assert.equal(m.faceAnimPlayState, 'running')
+      assert.equal(m.beforeContent, 'none', `${label} has no ::before orbital ring`)
+      assert.equal(m.beforeAnimName, 'none', `${label} never orbits`)
+      assert.equal(m.dotAnimName, 'kode-beacon-double-dot', `${label} hollow dot syncs with beacon`)
+    }
+
+    // 32px & 72px Plan A done: stationary full emerald specular rim + 3.6s serene twinkle, ZERO orbit
+    for (const [label, m, expectedPad, expectedGap] of [
+      ['32px done', result.done32, 1.5, 1],
+      ['72px done', result.done72, 2.5, 1.5],
+    ]) {
+      assert.equal(m.borderW, 0, `${label} clears border for masked specular rim`)
+      assert.equal(m.ringPad, expectedPad, `${label} specular rim thickness matches ring scale`)
+      assert.equal(m.gapOutsideArtBefore, expectedGap, `${label} preserves positive outer gap`)
+      assert.equal(m.beforeAnimName, 'kode-serene-twinkle', `${label} uses Plan A serene twinkle without orbit`)
+      assert.doesNotMatch(m.beforeAnimName, /orbit/i, `${label} never orbits`)
+      assert.equal(m.beforeAnimPlayState, 'running')
+      assert.equal(m.dotAnimName, 'kode-serene-twinkle-dot', `${label} dot syncs with serene twinkle`)
+    }
 
     // 72px nameplate delegating: border: 0, thicker 2.5px ring, +1.5px positive outer gap, rim-hugging 16px dot
     assert.equal(result.del72.borderW, 0, '72px delegating face clears border')
@@ -544,9 +667,9 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
     assert.equal(result.del72.gapOutsideArtBefore, 1.5, '72px delegating has +1.5px positive outer gap')
     assert.match(result.del72.faceMask, /radial-gradient/, '72px delegating face carries aligned notch mask')
     assert.match(result.del72.artMask, /radial-gradient/, '72px delegating art carries aligned notch mask')
-    assert.equal(result.del72.beforeAnimName, 'kode-avatar-orbit-spin')
-    assert.equal(result.del72.beforeAnimPlayState, 'running')
-    assert.equal(result.del72.dotAnimName, 'kode-workspace-delegating-calm')
+    assert.equal(result.del72.beforeAnimName, 'kode-aura-orbit-delegating, kode-aura-breathe-delegating')
+    assert.equal(result.del72.beforeAnimPlayState, 'running, running')
+    assert.equal(result.del72.dotAnimName, 'kode-avatar-dot-breathe')
     assert.equal(result.del72.dotAnimPlayState, 'running')
     assert.equal(result.del72.dotWidth, 16, '72px dot scales to 16px')
     assert.ok(
@@ -574,23 +697,21 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact delegating a
     assert.equal(result.paused32.beforeAnimPlayState, 'paused')
     assert.equal(result.paused32.dotAnimPlayState, 'paused')
 
-    // Reduced-motion media query disables both ring orbit and dot breathing animations
-    const reducedDumped = execFileSync(chrome, [
-      '--headless=new',
-      '--disable-gpu',
-      '--no-sandbox',
-      '--force-prefers-reduced-motion',
-      '--dump-dom',
-      `file://${htmlPath}`,
-    ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
-    const reducedMatch = reducedDumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
-    assert.ok(reducedMatch, 'headless Chrome dumped reduced-motion CSSOM JSON')
-    const reduced = JSON.parse(reducedMatch[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+    // Reduced-motion media query disables ring orbit, beacon pulse, twinkle, and dot animations
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+    const reduced = await measureAll()
     assert.equal(reduced.del72.beforeAnimName, 'none', 'reduced-motion stops ring orbit spin')
     assert.equal(reduced.del72.dotAnimName, 'none', 'reduced-motion stops delegating dot breathing')
     assert.equal(reduced.del32.beforeAnimName, 'none')
     assert.equal(reduced.del32.dotAnimName, 'none')
+    assert.equal(reduced.await32.faceAnimName, 'none', 'reduced-motion stops awaiting beacon pulse')
+    assert.equal(reduced.await32.dotAnimName, 'none', 'reduced-motion stops awaiting dot pulse')
+    assert.equal(reduced.done32.beforeAnimName, 'none', 'reduced-motion stops done serene twinkle')
+    assert.equal(reduced.done32.dotAnimName, 'none', 'reduced-motion stops done dot twinkle')
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    try { ws?.close() } catch {}
+    try { chrome.kill('SIGKILL') } catch {}
+    await rm(userDataDir, { recursive: true, force: true })
   }
 })

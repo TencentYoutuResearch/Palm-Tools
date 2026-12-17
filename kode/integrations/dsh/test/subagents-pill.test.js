@@ -852,3 +852,13 @@ test('SubagentsPill resolves avatarRules for child sessions and CLI subagents wh
   assert.match(avatarIdOf('Manual Override') ?? '', /gallery%2Fmanual-override/, 'explicit session override outranks avatarRules')
   assert.match(avatarIdOf('Partner Main') ?? '', /gallery%2Fpartner-bot/, 'partner main session avatar outranks avatarRules')
 })
+
+test('a stale numeric child ID does not attach an unrelated DSH runtime to the tree', () => {
+  const [link] = sessionTreeLinks({ links: {
+    'session-old': { parent: 'session-parent', child_id: 12, kind: 'helper', title: 'Old' },
+  } }, { runtimeSessions: [
+    { id: 12, runtime: 'dsh', runtime_session_id: 'session-new', session_uuid: 'session-new', title: 'New' },
+  ] })
+  assert.equal(link.child, 'session-old')
+  assert.equal(link.title, 'Old')
+})

@@ -135,11 +135,16 @@ export function reconcileSharedSessionTabs(tabs: TabInfo[], incoming: TabInfo[],
     return false
   })
   for (const row of incoming) {
-    const existing = next.find(tab => tab.id === row.id)
+    const prior = next.find(tab => tab.id === row.id)
+    // The bridge can reuse a public id for a different DSH conversation.
+    // Keep pinned metadata across CLI thread changes only within the same one.
+    const changed = prior?.dshSessionId && row.dshSessionId && prior.dshSessionId !== row.dshSessionId
+    if (changed) pending.delete(row.id)
+    const existing = changed ? undefined : prior
     const updated = pending.consume({ ...existing, ...row,
       ...(existing?.titlePinned ? { title: existing.title, titlePinned: true } : {}),
     })
-    next = existing ? next.map(tab => tab.id === row.id ? updated : tab) : [...next, updated]
+    next = prior ? next.map(tab => tab.id === row.id ? updated : tab) : [...next, updated]
   }
   return next
 }

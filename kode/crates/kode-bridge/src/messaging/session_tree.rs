@@ -127,7 +127,12 @@ pub(crate) fn project(
             }
         }
     }
-    let by_child_id: HashMap<u64, &Value> = links.values().filter_map(|row| Some((row["child_id"].as_u64()?, row))).collect();
+    let mut by_child_id: HashMap<u64, Vec<_>> = HashMap::new();
+    for (child, row) in links {
+        if let Some(id) = row["child_id"].as_u64() {
+            by_child_id.entry(id).or_default().push((child, row));
+        }
+    }
     for (index, snapshot) in snapshots.iter_mut().enumerate() {
         let Some(id) = ids[index] else { continue };
         let row = keys
@@ -135,7 +140,19 @@ pub(crate) fn project(
             .into_iter()
             .flatten()
             .find_map(|key| links.get(key))
-            .or_else(|| by_child_id.get(&id).copied());
+            .or_else(|| {
+                let identities = ["session_uuid", "runtime_session_id", "native_thread_id"]
+                    .iter()
+                    .filter_map(|field| snapshot["dto"][*field].as_str())
+                    .filter(|key| !key.is_empty() && !key.bytes().all(|byte| byte.is_ascii_digit()))
+                    .collect::<Vec<_>>();
+                by_child_id.get(&id)?.iter().find_map(|(child, row)| {
+                    (identities.is_empty() || identities.contains(&child.as_str())
+                        || child.as_str() == id.to_string()
+                        || child.as_str() == format!("kode:runtime:gui:{id}") && snapshot["dto"]["runtime"] == "gui")
+                        .then_some(*row)
+                })
+            });
         let Some(row) = row else { continue };
         let parent = row["parent"].as_str().and_then(|key| main_owner.get(key).or_else(|| owner.get(key)).copied()).or_else(|| {
             let id = row["parent_id"].as_u64()?;
@@ -197,6 +214,26 @@ mod tests {
         assert_eq!(snapshots[2]["dto"]["child_kind"], "watch");
         assert!(snapshots[0]["dto"]["parent_session_id"].is_null());
         assert!(snapshots[3]["dto"]["parent_session_id"].is_null());
+    }
+
+    #[test]
+    fn numeric_child_fallback_rejects_conflicting_stable_identity() {
+        let tree = json!({"value": {"links": {
+            "session-old": {"parent_id": 7, "child_id": 12, "kind": "helper"},
+            "session-alias": {"parent_id": 7, "child_id": 13, "kind": "subtask"},
+            "14": {"parent_id": 7, "child_id": 14, "kind": "watch"}
+        }}});
+        let mut snapshots = [
+            json!({"dto": {"id": 12, "session_uuid": "session-new"}}),
+            json!({"dto": {"id": 13, "runtime_session_id": "session-current"}}),
+            json!({"dto": {"id": 14, "runtime_session_id": "session-numeric-link"}}),
+        ];
+        let keys = [vec![], vec!["session-alias".into()], vec![]];
+        project(&mut snapshots, &keys, &tree, &HashMap::new(), &HashMap::new(), &HashSet::new());
+        assert!(snapshots[0]["dto"]["parent_session_id"].is_null());
+        assert!(snapshots[0]["dto"]["child_kind"].is_null());
+        assert_eq!(snapshots[1]["dto"]["parent_session_id"], 7);
+        assert_eq!(snapshots[2]["dto"]["child_kind"], "watch");
     }
 
     #[test]

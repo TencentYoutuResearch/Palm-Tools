@@ -22,7 +22,7 @@ test('a Kode panel page reports its area once per change and releases it on unmo
     },
   }
   vm.createContext(scope)
-  vm.runInContext(source.slice(source.indexOf('  const PANEL_GLYPH'), source.indexOf('  function KodeLeavePage(')), scope)
+  vm.runInContext(source.slice(source.indexOf('  const PANEL_GLYPH'), source.indexOf('  function HandoffAction(')), scope)
   const panel = { extension: 'kode.team', id: 'team', title: 'Team' }
   const page = scope.KodePanelPage({ panel })
   assert.equal(page.props.className, 'kode-panel-host')

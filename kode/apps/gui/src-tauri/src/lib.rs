@@ -225,6 +225,7 @@ pub fn run() {
             commands::get_theme,
             commands::set_theme,
             commands::get_session_view,
+            commands::get_startup_mode,
             commands::set_session_view,
             commands::get_locale,
             commands::set_locale,

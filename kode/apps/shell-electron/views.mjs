@@ -88,10 +88,13 @@ export class Views {
       const native = new WebContentsView({
         webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
       })
-      current = { extension, name: view, view: native, origin: url.origin, url: resolved.url, visible: true, parent, fragment, bootId }
+      // Native children cover the GUI's startup progress. Attach at the target
+      // size but keep the view and its overlays hidden until navigation finishes.
+      native.setVisible(false)
+      native.setBounds(bounds)
+      current = { extension, name: view, view: native, origin: url.origin, url: resolved.url, visible: false, parent, fragment, bootId }
       this.items.set(id, current)
       this.window.contentView.addChildView(native)
-      native.setBounds(bounds)
       const contents = native.webContents
       this.log('create', current)
       contents.on('render-process-gone', (_event, details) => {
@@ -149,8 +152,8 @@ export class Views {
     current.visible = true
     current.parent = parent
     current.view.setBounds(bounds)
-    current.view.setVisible(true)
     this.window.contentView.addChildView(current.view)
+    current.view.setVisible(true)
     this.desktop.refresh()
     this.syncOverlays()
   }
@@ -174,7 +177,9 @@ export class Views {
   close(record) {
     if (!record) return
     this.log('close', record)
-    this.items.delete(key(record.extension, record.name))
+    const id = key(record.extension, record.name)
+    this.pending.delete(id)
+    this.items.delete(id)
     record.preview?.destroy()
     this.browser.closeOwner(record)
     this.desktop.closeOwner(record)

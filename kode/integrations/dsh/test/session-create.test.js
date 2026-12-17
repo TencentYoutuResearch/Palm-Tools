@@ -283,12 +283,13 @@ test('worktree option creates a managed worktree, binds session ownership and gr
       get: id => workspaces.find(row => row.id === id),
       resolveByPath: async path => workspaces.find(row => row.path === path),
       create: async path => {
-        const entry = { id: `wt-${createdWorkspaces.length + 1}`, path, title: 'feat-captcha' }
+        const entry = { id: `wt-${createdWorkspaces.length + 1}`, path, title: 'feat-captcha',
+          attachSession: async id => { entry.attachedSession = id } }
         createdWorkspaces.push(entry); workspaces.push(entry); return entry
       },
     },
     sessionController: {
-      create: async request => { agent.id = request.sessionId; assert.equal(request.workspaceId, 'wt-1'); return { sessionId: request.sessionId } },
+      create: async request => { agent.id = request.sessionId; assert.equal(request.cwd, agent.session.header.cwd); assert.equal(request.workspaceId, undefined); return { sessionId: request.sessionId } },
       resolveAgent: async () => ({ agent }),
       rename: async () => {},
     },
@@ -322,6 +323,11 @@ test('worktree option creates a managed worktree, binds session ownership and gr
   // Idempotent retry returns cached result without calling worktrees/create again.
   assert.deepEqual(await creator.create(input, readOnlySource()), created)
   assert.equal(worktreeCalls.length, 1)
+  assert.equal(createdWorkspaces[0].attachedSession, undefined)
+  assert.equal(Object.values(state.creations)[0].awaitingWorkspaceAttach, true)
+  await creator.attachAssigned(created)
+  assert.equal(createdWorkspaces[0].attachedSession, created.address.session_id)
+  assert.equal(Object.values(state.creations)[0].awaitingWorkspaceAttach, undefined)
   // Changing worktree options with the same idempotency_key is rejected.
   await assert.rejects(creator.create({ ...input, worktree: { branch: 'feat/other' } }, readOnlySource()), /different task/)
 })

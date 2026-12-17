@@ -1,10 +1,324 @@
-/** Store and stream MP4 scenery without loading the whole video into memory. */
-import { randomUUID } from 'node:crypto'
-import { open, rename, unlink } from 'node:fs/promises'
+/** Store and stream MP4 scenery without loading the whole video into memory, plus isolated media thumbnail caching and HTTP ETag helpers. */
+import { execFile } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 export const MAX_BACKGROUND_VIDEO_BYTES = 100 * 1024 * 1024
+export const THUMB_WIDTH_BUCKETS = [80, 160, 320, 480, 640, 960, 1280]
+export const DEFAULT_THUMB_CONCURRENCY = 3
+const THUMB_EXEC_TIMEOUT_MS = 8000
+const COMPACT_WEBP_SKIP_BYTES = 128 * 1024
+const REENCODE_MIN_BYTES = 24 * 1024
+
+export function buildEntityTag(seed) {
+  return `"${createHash('sha256').update(String(seed)).digest('hex').slice(0, 24)}"`
+}
+
+export function ifNoneMatchMatches(header, etag) {
+  if (!header || !etag) return false
+  const raw = String(header).trim()
+  if (!raw) return false
+  if (raw === '*') return true
+  const normalize = token => token.trim().replace(/^W\//i, '')
+  const target = normalize(etag)
+  return raw.split(',').some(part => normalize(part) === target)
+}
+
+export function mediaCacheControl(hasVersion) {
+  return hasVersion ? 'private, max-age=31536000, immutable' : 'private, max-age=60'
+}
+
+export function normalizeTargetWidth(rawWidth) {
+  if (rawWidth === undefined || rawWidth === null || rawWidth === '') return null
+  const parsed = Number(rawWidth)
+  if (!Number.isFinite(parsed) || parsed <= 0) return null
+  const clamped = Math.min(Math.max(Math.round(parsed), 32), 1920)
+  for (const bucket of THUMB_WIDTH_BUCKETS) {
+    if (clamped <= bucket) return bucket
+  }
+  return THUMB_WIDTH_BUCKETS[THUMB_WIDTH_BUCKETS.length - 1]
+}
+
+function parsePngDimensions(buf) {
+  if (buf.length < 24) return null
+  if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47
+    || buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a) return null
+  const width = buf.readUInt32BE(16)
+  const height = buf.readUInt32BE(20)
+  return width > 0 && height > 0 ? { format: 'png', width, height } : null
+}
+
+function parseWebpDimensions(buf) {
+  if (buf.length < 30) return null
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null
+  const chunk = buf.toString('ascii', 12, 16)
+  if (chunk === 'VP8X') {
+    const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16))
+    const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
+    return width > 0 && height > 0 ? { format: 'webp', width, height } : null
+  }
+  if (chunk === 'VP8 ' && buf.length >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+    const width = buf.readUInt16LE(26) & 0x3fff
+    const height = buf.readUInt16LE(28) & 0x3fff
+    return width > 0 && height > 0 ? { format: 'webp', width, height } : null
+  }
+  if (chunk === 'VP8L' && buf.length >= 25 && buf[20] === 0x2f) {
+    const bits = buf.readUInt32LE(21)
+    const width = (bits & 0x3fff) + 1
+    const height = ((bits >> 14) & 0x3fff) + 1
+    return width > 0 && height > 0 ? { format: 'webp', width, height } : null
+  }
+  return null
+}
+
+function parseJpegDimensions(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null
+  let offset = 2
+  while (offset + 4 < buf.length) {
+    if (buf[offset] !== 0xff) { offset++; continue }
+    while (offset < buf.length && buf[offset] === 0xff) offset++
+    if (offset >= buf.length) break
+    const marker = buf[offset++]
+    if (marker === 0xd9 || marker === 0xda) break
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+    if (offset + 2 > buf.length) break
+    const length = buf.readUInt16BE(offset)
+    if (length < 2 || offset + length > buf.length) break
+    const isSof = (marker >= 0xc0 && marker <= 0xc3)
+      || (marker >= 0xc5 && marker <= 0xc7)
+      || (marker >= 0xc9 && marker <= 0xcb)
+      || (marker >= 0xcd && marker <= 0xcf)
+    if (isSof && length >= 7) {
+      const height = buf.readUInt16BE(offset + 3)
+      const width = buf.readUInt16BE(offset + 5)
+      return width > 0 && height > 0 ? { format: 'jpeg', width, height } : null
+    }
+    offset += length
+  }
+  return null
+}
+
+export async function detectImageFormatAndSize(filePath) {
+  let handle
+  try {
+    handle = await open(filePath, 'r')
+    const head = Buffer.allocUnsafe(64)
+    const first = await handle.read(head, 0, 64, 0)
+    if (first.bytesRead < 12) return null
+    const slice = head.subarray(0, first.bytesRead)
+    const png = parsePngDimensions(slice)
+    if (png) return png
+    const webp = parseWebpDimensions(slice)
+    if (webp) return webp
+    if (slice[0] === 0xff && slice[1] === 0xd8) {
+      const large = Buffer.allocUnsafe(65536)
+      const full = await handle.read(large, 0, large.length, 0)
+      return parseJpegDimensions(large.subarray(0, full.bytesRead))
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+let cachedToolsPromise
+async function discoverThumbTools() {
+  if (!cachedToolsPromise) {
+    cachedToolsPromise = (async () => {
+      const envCwebp = process.env.KODE_CWEBP_PATH?.trim()
+      const cwebpCandidates = [
+        envCwebp,
+        '/opt/homebrew/bin/cwebp',
+        '/usr/local/bin/cwebp',
+        '/usr/bin/cwebp',
+        'cwebp',
+      ].filter(Boolean)
+      let cwebp = null
+      for (const candidate of cwebpCandidates) {
+        if (candidate.includes('/') && !existsSync(candidate)) continue
+        try {
+          await execFileAsync(candidate, ['-version'], { timeout: 2000 })
+          cwebp = candidate
+          break
+        } catch { /* try next candidate */ }
+      }
+      const sips = process.platform === 'darwin' && existsSync('/usr/bin/sips') ? '/usr/bin/sips' : null
+      return { cwebp, sips }
+    })()
+  }
+  return cachedToolsPromise
+}
+
+function fitDimensions(width, height, targetMax) {
+  if (Math.max(width, height) <= targetMax) return { width, height, scaled: false }
+  if (width >= height) {
+    return { width: targetMax, height: Math.max(1, Math.round((height * targetMax) / width)), scaled: true }
+  }
+  return { width: Math.max(1, Math.round((width * targetMax) / height)), height: targetMax, scaled: true }
+}
+
+const thumbInflight = new Map()
+const thumbWaiters = []
+let activeThumbJobs = 0
+
+function runWithThumbLimit(limit, fn) {
+  const cap = Math.max(1, Math.min(8, Number(limit) || DEFAULT_THUMB_CONCURRENCY))
+  const run = async () => {
+    try { return await fn() }
+    finally {
+      activeThumbJobs = Math.max(0, activeThumbJobs - 1)
+      const next = thumbWaiters.shift()
+      if (next) next()
+    }
+  }
+  if (activeThumbJobs < cap) {
+    activeThumbJobs += 1
+    return run()
+  }
+  return new Promise((resolve, reject) => {
+    thumbWaiters.push(() => {
+      activeThumbJobs += 1
+      run().then(resolve, reject)
+    })
+  })
+}
+
+async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outExt, tools }) {
+  const tmpPath = `${outPath}.${randomUUID().slice(0, 8)}.tmp.${outExt}`
+  try {
+    const fitted = fitDimensions(meta.width, meta.height, targetWidth)
+    if (outExt === 'webp' && tools.cwebp) {
+      const args = ['-q', '82', '-m', '4', '-quiet']
+      if (fitted.scaled) args.push('-resize', String(fitted.width), String(fitted.height))
+      args.push(sourcePath, '-o', tmpPath)
+      await execFileAsync(tools.cwebp, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+    } else if (tools.sips && (outExt === 'png' || outExt === 'jpg')) {
+      const args = ['-Z', String(targetWidth), '-s', 'format', outExt === 'jpg' ? 'jpeg' : 'png']
+      if (outExt === 'jpg') args.push('-s', 'formatOptions', '82')
+      args.push(sourcePath, '--out', tmpPath)
+      await execFileAsync(tools.sips, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+    } else {
+      return null
+    }
+    const info = await stat(tmpPath).catch(() => null)
+    if (!info || !info.isFile() || info.size <= 0) return null
+    await rename(tmpPath, outPath)
+    return { path: outPath, size: info.size, mtimeMs: info.mtimeMs }
+  } catch {
+    return null
+  } finally {
+    await unlink(tmpPath).catch(() => {})
+  }
+}
+
+export async function resolveOptimizedMedia({
+  sourcePath,
+  sourceInfo,
+  mime,
+  targetWidth = null,
+  orig = false,
+  cacheDir = null,
+  skipCompactWebp = false,
+  tools: customTools = null,
+  maxConcurrency = DEFAULT_THUMB_CONCURRENCY,
+}) {
+  const info = sourceInfo ?? await stat(sourcePath)
+  const originalResult = () => ({
+    path: sourcePath,
+    mime,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    etag: buildEntityTag(`orig:${sourcePath}:${info.size}:${Math.trunc(info.mtimeMs)}:${mime}`),
+    downsampled: false,
+    cacheHit: false,
+  })
+
+  if (orig || !targetWidth || !cacheDir || mime === 'image/svg+xml') return originalResult()
+  if (skipCompactWebp && mime === 'image/webp' && info.size <= COMPACT_WEBP_SKIP_BYTES) return originalResult()
+
+  const meta = await detectImageFormatAndSize(sourcePath)
+  if (!meta) return originalResult()
+
+  const tools = customTools ?? await discoverThumbTools()
+  const needsResize = meta.width > targetWidth || meta.height > targetWidth
+  const canWebp = Boolean(tools?.cwebp)
+  const canSips = Boolean(tools?.sips) && (meta.format === 'png' || meta.format === 'jpeg')
+  const needsWebpSavings = canWebp && meta.format !== 'webp' && info.size > REENCODE_MIN_BYTES
+  if (!needsResize && !needsWebpSavings) return originalResult()
+
+  let outExt = null
+  let outMime = null
+  if (canWebp) {
+    outExt = 'webp'
+    outMime = 'image/webp'
+  } else if (canSips && needsResize) {
+    outExt = meta.format === 'jpeg' ? 'jpg' : 'png'
+    outMime = outExt === 'jpg' ? 'image/jpeg' : 'image/png'
+  } else {
+    return originalResult()
+  }
+
+  const key = createHash('sha256')
+    .update(JSON.stringify(['v1', sourcePath, info.size, Math.trunc(info.mtimeMs), targetWidth, outExt]))
+    .digest('hex')
+    .slice(0, 32)
+  const cachedPath = join(cacheDir, `${key}.${outExt}`)
+
+  const existing = await stat(cachedPath).catch(() => null)
+  if (existing?.isFile() && existing.size > 0) {
+    return {
+      path: cachedPath,
+      mime: outMime,
+      size: existing.size,
+      mtimeMs: existing.mtimeMs,
+      etag: buildEntityTag(`thumb:${key}:${existing.size}`),
+      downsampled: true,
+      cacheHit: true,
+    }
+  }
+
+  const inflightKey = `${cacheDir}\0${key}.${outExt}`
+  let job = thumbInflight.get(inflightKey)
+  if (!job) {
+    job = runWithThumbLimit(maxConcurrency, async () => {
+      await mkdir(cacheDir, { recursive: true })
+      const recheck = await stat(cachedPath).catch(() => null)
+      if (recheck?.isFile() && recheck.size > 0) {
+        return { path: cachedPath, size: recheck.size, mtimeMs: recheck.mtimeMs, cacheHit: true }
+      }
+      const generated = await generateThumbFile({ sourcePath, meta, targetWidth, outPath: cachedPath, outExt, tools })
+      if (!generated) return null
+      if (!needsResize && generated.size >= info.size) {
+        await unlink(cachedPath).catch(() => {})
+        return null
+      }
+      return { ...generated, cacheHit: false }
+    }).finally(() => {
+      if (thumbInflight.get(inflightKey) === job) thumbInflight.delete(inflightKey)
+    })
+    thumbInflight.set(inflightKey, job)
+  }
+
+  const resolved = await job
+  if (!resolved) return originalResult()
+  return {
+    path: resolved.path,
+    mime: outMime,
+    size: resolved.size,
+    mtimeMs: resolved.mtimeMs,
+    etag: buildEntityTag(`thumb:${key}:${resolved.size}`),
+    downsampled: true,
+    cacheHit: Boolean(resolved.cacheHit),
+  }
+}
 
 function uploadError(message, status = 400) {
   return Object.assign(new Error(message), { status })
@@ -54,17 +368,41 @@ function videoByteRange(header, size) {
   if (start <= end && start < size) return { start, end }
 }
 
-export async function streamBackgroundVideo(request, response, path) {
+function requestHasVersion(request, options) {
+  if (typeof options?.immutable === 'boolean') return options.immutable
+  if (!request?.url) return false
+  try {
+    const parsed = new URL(request.url, 'http://localhost')
+    return Boolean(parsed.searchParams.get('v')?.trim())
+  } catch {
+    return false
+  }
+}
+
+export async function streamBackgroundVideo(request, response, path, options = {}) {
   const file = await open(path, 'r')
   try {
-    const { size } = await file.stat()
-    const range = videoByteRange(request.headers.range, size)
+    const { size, mtimeMs } = await file.stat()
+    const etag = buildEntityTag(`video:${path}:${size}:${Math.trunc(mtimeMs)}`)
+    const cacheControl = mediaCacheControl(requestHasVersion(request, options))
     const headers = {
       'accept-ranges': 'bytes',
       'content-type': 'video/mp4',
-      'cache-control': 'private, max-age=60',
+      'cache-control': cacheControl,
+      etag,
       'x-content-type-options': 'nosniff',
     }
+    if (!request.headers?.range && ifNoneMatchMatches(request.headers?.['if-none-match'], etag)) {
+      response.writeHead(304, {
+        'accept-ranges': 'bytes',
+        'cache-control': cacheControl,
+        etag,
+        'x-content-type-options': 'nosniff',
+      })
+      response.end()
+      return
+    }
+    const range = videoByteRange(request.headers?.range, size)
     if (!range) {
       response.writeHead(416, { ...headers, 'content-range': `bytes */${size}` })
       response.end()
@@ -72,8 +410,8 @@ export async function streamBackgroundVideo(request, response, path) {
     }
     const { start, end } = range
     headers['content-length'] = end - start + 1
-    if (request.headers.range) headers['content-range'] = `bytes ${start}-${end}/${size}`
-    response.writeHead(request.headers.range ? 206 : 200, headers)
+    if (request.headers?.range) headers['content-range'] = `bytes ${start}-${end}/${size}`
+    response.writeHead(request.headers?.range ? 206 : 200, headers)
     if (request.method === 'HEAD') response.end()
     else await pipeline(file.createReadStream({ start, end, autoClose: false }), response)
   } catch (error) {

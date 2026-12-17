@@ -137,7 +137,7 @@
       h(Failure, { text: error || loadError }),
       h(RemoteHostForm, { open: editing, initial, supportsDeployment: data.deploymentSupported, onClose: () => setEditing(false), onSaved: () => setEditing(false) }))
   }
-  let workspaceSnapshot = { current: 'local', hosts: [], error: '' }, workspacePending, workspaceRetry, workspaceRetryCount = 0
+  let workspaceSnapshot = { current: 'local', hosts: [], error: '' }, workspacePending, workspaceRetry, workspaceRetryCount = 0, workspaceLastFetchedAt = 0
   const workspaceListeners = new Set()
   const workspaceDirectoryStore = { subscribe: fn => { workspaceListeners.add(fn); return () => workspaceListeners.delete(fn) }, getSnapshot: () => workspaceSnapshot }
   // Every poll returns a freshly built object graph, so identity alone cannot
@@ -157,9 +157,18 @@
     }
     return workspaceSnapshot
   }
-  async function refreshWorkspaceDirectory() {
+  async function refreshWorkspaceDirectory({ minIntervalMs = 0 } = {}) {
     const host = transport?.current ?? 'local'
     if (workspacePending?.host === host) return workspacePending.promise
+    if (
+      minIntervalMs > 0
+      && workspaceSnapshot.settledHost === host
+      && !workspaceSnapshot.error
+      && workspaceLastFetchedAt > 0
+      && (Date.now() - workspaceLastFetchedAt) < minIntervalMs
+    ) {
+      return workspaceSnapshot
+    }
     if (workspaceRetry) { clearTimeout(workspaceRetry); workspaceRetry = undefined }
     const read = { host }
     workspacePending = read
@@ -170,13 +179,14 @@
         if (!response.ok) throw new Error(kodeT('会话目录暂不可用'))
         const value = await parseHostJson(response)
         if (workspacePending === read) {
+          workspaceLastFetchedAt = Date.now()
           const next = settleWorkspaceSnapshot({ ...value, settledHost: host, error: '' })
           changed = next !== workspaceSnapshot
           workspaceSnapshot = next
           if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-loaded')
           if (value.hosts?.some(row => row.pendingSessionChecks)) {
-            const delay = Math.min(5000, 300 * 2 ** Math.min(workspaceRetryCount++, 4))
-            workspaceRetry = setTimeout(() => { workspaceRetry = undefined; void refreshWorkspaceDirectory() }, delay)
+            const delay = Math.min(10000, 500 * 2 ** Math.min(workspaceRetryCount++, 4))
+            workspaceRetry = setTimeout(() => { workspaceRetry = undefined; if (typeof document === 'undefined' || !document.hidden) void refreshWorkspaceDirectory() }, delay)
           } else {
             workspaceRetryCount = 0
             if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-complete')
@@ -503,24 +513,47 @@
   function SessionPendingBadge({ sessionId, useSessionStatus }) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId)?.pendingInteraction?.kind)
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
-    const live = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot).get(sessionId)?.pendingInteraction?.kind
+    const readKind = () => (source?.getSnapshot ?? emptyAvatarSnapshot)().get(sessionId)?.pendingInteraction?.kind
+    const getSnapshot = typeof useCallback === 'function' ? useCallback(readKind, [source, sessionId]) : readKind
+    const live = typeof useSyncExternalStore === 'function'
+      ? useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, getSnapshot)
+      : readKind()
     return h(PendingBadge, { kind: rendered ?? live })
   }
-  function SessionStatusAvatars({ root, rows, workspaces = [], statuses = new Map(), archivedSessionIds = [], links = [], foldedChildParents }) {
+  function SessionStatusAvatars({ root, rows, workspaces = [], statuses, archivedSessionIds = [], links = [], foldedChildParents }) {
+    const statusSource = statuses === undefined && typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const subscribedStatuses = typeof useSyncExternalStore === 'function' && statusSource
+      ? useSyncExternalStore(statusSource.subscribe ?? emptyAvatarSubscribe, statusSource.getSnapshot ?? emptyAvatarSnapshot)
+      : undefined
+    const activeStatuses = statuses ?? subscribedStatuses ?? (typeof emptyAvatarSnapshot === 'function' ? emptyAvatarSnapshot() : new Map())
     const [targets, setTargets] = useState([]), [workspaceTargets, setWorkspaceTargets] = useState([])
-    const profileKey = Object.entries(rows).filter(([, row]) => row.agent).map(([id, row]) => `${id}:${row.agent.type}:${row.agent.avatar?.id}:${row.agent.avatar?.url}`).sort().join('|')
-    const workspaceKey = workspaces.map(item => `${item.workspaceId}:${item.sessionIds.join(',')}`).join('|')
-    // The native sidebar hides status dots on archived sessions and drafts.
-    // Children also live outside the workspace tree, in their parent's view.
-    const archived = new Set(archivedSessionIds)
-    const trackedRows = Object.fromEntries(Object.entries(rows).filter(([id, row]) => !archived.has(id) && !row.blank && row.origin !== 'subagent'))
-    const sessionStates = sessionStateMap(trackedRows, statuses, delegatingParentIds(rows, statuses, links))
-    const workspaceSessionStates = sessionStateMap(trackedRows, statuses)
-    const foldedParents = foldedChildParents ?? resolveFoldedChildParents(links, new Set(Object.keys(trackedRows)))
-    const childSessionIds = collectChildSessionIds(rows, links, foldedParents)
-    const childKey = [...childSessionIds].sort().join('|')
-    const statusKey = JSON.stringify([...sessionStates].sort())
-    const workspaceStatusKey = JSON.stringify([...workspaceSessionStates].sort())
+    const computeMemo = (factory, deps) => (typeof useMemo === 'function' ? useMemo(factory, deps) : factory())
+    const profileKey = computeMemo(
+      () => Object.entries(rows).filter(([, row]) => row.agent).map(([id, row]) => `${id}:${row.agent.type}:${row.agent.avatar?.id}:${row.agent.avatar?.url}`).sort().join('|'),
+      [rows],
+    )
+    const workspaceKey = computeMemo(
+      () => workspaces.map(item => `${item.workspaceId}:${item.sessionIds.join(',')}`).join('|'),
+      [workspaces],
+    )
+    const derived = computeMemo(() => {
+      // The native sidebar hides status dots on archived sessions and drafts.
+      // Children also live outside the workspace tree, in their parent's view.
+      const archived = new Set(archivedSessionIds)
+      const trackedRows = Object.fromEntries(Object.entries(rows).filter(([id, row]) => !archived.has(id) && !row.blank && row.origin !== 'subagent'))
+      const sessionStates = sessionStateMap(trackedRows, activeStatuses, delegatingParentIds(rows, activeStatuses, links))
+      const workspaceSessionStates = sessionStateMap(trackedRows, activeStatuses)
+      const foldedParents = foldedChildParents ?? resolveFoldedChildParents(links, new Set(Object.keys(trackedRows)))
+      const childSessionIds = collectChildSessionIds(rows, links, foldedParents)
+      const childKey = [...childSessionIds].sort().join('|')
+      const statusKey = JSON.stringify([...sessionStates].sort())
+      const workspaceStatusKey = JSON.stringify([...workspaceSessionStates].sort())
+      return { sessionStates, workspaceSessionStates, childSessionIds, childKey, statusKey, workspaceStatusKey }
+    }, [rows, activeStatuses, archivedSessionIds, links, foldedChildParents])
+    const { sessionStates, workspaceSessionStates, childSessionIds, childKey, statusKey, workspaceStatusKey } = derived
+    const latestRef = typeof React !== 'undefined' && typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
+    latestRef.current = { rows, workspaces, sessionStates, workspaceSessionStates, childSessionIds }
+    const scanRef = typeof React !== 'undefined' && typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
     useEffect(() => {
       const scope = root.current
       if (!scope || typeof MutationObserver === 'undefined') return
@@ -528,22 +561,29 @@
       const scan = () => {
         frame = undefined
         if (disposed) return
+        const { rows: curRows, workspaces: curWorkspaces, sessionStates: curStates, workspaceSessionStates: curWsStates, childSessionIds: curChildIds } = latestRef.current
         const next = []
         for (const row of scope.querySelectorAll('[data-row-key^="session:"]')) {
           const id = row.getAttribute('data-row-key').slice(8), seat = row.firstElementChild
-          const state = sessionStates.get(id)
-          if (state && rows[id]?.agent && seat) next.push({ id, seat, state })
+          const state = curStates.get(id)
+          if (state && curRows[id]?.agent && seat) next.push({ id, seat, state })
         }
         for (const seat of decorated) if (!next.some(item => item.seat === seat)) seat.removeAttribute('data-kode-status-avatar')
         decorated = next.map(item => item.seat)
         for (const seat of decorated) seat.setAttribute('data-kode-status-avatar', '')
         setTargets(previous => previous.length === next.length && previous.every((item, index) => item.seat === next[index].seat && item.state === next[index].state && item.id === next[index].id) ? previous : next)
         const nextWorkspaces = []
+        const workspaceById = new Map(curWorkspaces.map(item => [item.workspaceId, item]))
+        let assignedSessionIds
         for (const row of scope.querySelectorAll('[data-row-key^="workspace:"]')) {
-          const id = row.getAttribute('data-row-key').slice(10), workspace = workspaces.find(item => item.workspaceId === id), seat = row.firstElementChild
-          const sessionIds = id ? workspace?.sessionIds : [...workspaceSessionStates.keys()].filter(sessionId => !workspaces.some(item => item.sessionIds.includes(sessionId)))
+          const id = row.getAttribute('data-row-key').slice(10), workspace = workspaceById.get(id), seat = row.firstElementChild
+          let sessionIds = workspace?.sessionIds
+          if (!id) {
+            assignedSessionIds ??= new Set(curWorkspaces.flatMap(item => item.sessionIds))
+            sessionIds = [...curWsStates.keys()].filter(sessionId => !assignedSessionIds.has(sessionId))
+          }
           if (!sessionIds || !seat) continue
-          const summary = workspaceStatusSummary(sessionIds, workspaceSessionStates, childSessionIds)
+          const summary = workspaceStatusSummary(sessionIds, curWsStates, curChildIds)
           if (summary.ongoing + summary.done + summary.awaiting) nextWorkspaces.push({ id, seat, ...summary })
         }
         for (const seat of decoratedWorkspaces) if (!nextWorkspaces.some(item => item.seat === seat)) seat.removeAttribute('data-kode-workspace-status')
@@ -551,13 +591,33 @@
         for (const seat of decoratedWorkspaces) seat.setAttribute('data-kode-workspace-status', '')
         setWorkspaceTargets(previous => previous.length === nextWorkspaces.length && previous.every((item, index) => item.seat === nextWorkspaces[index].seat && item.ongoing === nextWorkspaces[index].ongoing && item.done === nextWorkspaces[index].done && item.awaiting === nextWorkspaces[index].awaiting) ? previous : nextWorkspaces)
       }
+      const scheduleScan = () => {
+        if (typeof requestAnimationFrame === 'function') {
+          if (frame === undefined) frame = requestAnimationFrame(scan)
+        } else {
+          scan()
+        }
+      }
+      scanRef.current = scheduleScan
       const observer = new MutationObserver(records => {
         if (records.every(record => record.target.closest?.('.kode-status-avatar-overlay,.kode-workspace-status'))) return
-        if (frame === undefined) frame = requestAnimationFrame(scan)
+        scheduleScan()
       })
       observer.observe(scope, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-row-key'] }); scan()
-      return () => { disposed = true; observer.disconnect(); if (frame !== undefined) cancelAnimationFrame(frame); for (const seat of decorated) seat.removeAttribute('data-kode-status-avatar'); for (const seat of decoratedWorkspaces) seat.removeAttribute('data-kode-workspace-status') }
-    }, [root, profileKey, workspaceKey, statusKey, workspaceStatusKey, childKey])
+      return () => {
+        disposed = true
+        if (scanRef.current === scheduleScan) scanRef.current = null
+        observer.disconnect()
+        if (frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+        for (const seat of decorated) seat.removeAttribute('data-kode-status-avatar')
+        for (const seat of decoratedWorkspaces) seat.removeAttribute('data-kode-workspace-status')
+      }
+    }, [root])
+    const mountedScanRef = typeof React !== 'undefined' && typeof React.useRef === 'function' ? React.useRef(false) : { current: false }
+    useEffect(() => {
+      if (!mountedScanRef.current) { mountedScanRef.current = true; return }
+      if (typeof scanRef.current === 'function') scanRef.current()
+    }, [profileKey, workspaceKey, statusKey, workspaceStatusKey, childKey])
     return h(React.Fragment, null,
       ...targets.filter(item => rows[item.id]?.agent).map((item, index) => createPortal(
         h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : item.state === 'delegating' ? 'delegating' : 'done' }))), item.seat, `${item.id}:${index}`)),
@@ -570,6 +630,7 @@
         return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
       }))
   }
+  const MemoSessionStatusAvatars = typeof React !== 'undefined' && typeof React.memo === 'function' ? React.memo(SessionStatusAvatars) : SessionStatusAvatars
   // Alpha.3 publishes a new session list when a command catalog (or another
   // background consumer) takes or releases a reference. Only mainView is
   // visible in the workspace tree. Let other reference counts pass without
@@ -679,8 +740,6 @@
       if (initial && !liveSessionKey && !archivedSessionKey && (workspacePending || workspaceSnapshot.settledHost === currentHost)) return
       void refreshWorkspaceDirectory()
     }, [archivedSessionKey, liveSessionKey])
-    const sessionStatusSource = avatarContext?.get?.('uiSession')?.sessionStatus
-    const sessionStatuses = useSyncExternalStore(sessionStatusSource?.subscribe ?? emptyAvatarSubscribe, sessionStatusSource?.getSnapshot ?? emptyAvatarSnapshot)
     const merged = React.useMemo(() => {
       const own = data.hosts.find(host => host.id === currentHost)
       const hidden = new Set(own?.hiddenSessionIds ?? [])
@@ -977,34 +1036,41 @@
       }
       return null
     }
-    const remoteCss = merged.remoteRows.map(row => {
-      const selector = `[data-row-key=${cssString('workspace:'+row.id)}]`
-      return `${selector}>span:first-child{position:relative}${selector}>span:first-child>svg{visibility:hidden}${selector}>span:first-child::before{content:"";position:absolute;width:16px;height:16px;background:currentColor;mask:${remoteComputerMask} center/contain no-repeat;-webkit-mask:${remoteComputerMask} center/contain no-repeat}${selector}>span:nth-child(3){flex-direction:row;align-items:center;gap:6px}${selector}>span:nth-child(3)::after{content:${cssString(row.name)};font-size:10px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:95px;flex-shrink:0}${row.placeholder ? `${selector}>span:last-child>button:first-child{display:none}${row.placeholder === 'connecting' ? `${selector}>span:last-child{visibility:hidden}` : ''}` : ''}`
-    }).join('\n')
-    const savedCss = [...merged.routes].filter(([id, route]) => route.id?.startsWith('saved:') && !(merged.sessions.byId[id]?.updatedAt > 0)).map(([id]) => {
-      const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
-      return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible}`
-    }).join('\n')
-    const folds = new Map(decorated.foldedChildren.map(row => [row.id, row]))
-    if (ownsNativeCatalog) {
-      const archived = new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])
-      const visible = new Set(merged.sessions.ids)
-      for (const link of linkedSessions) {
-        if (link.archived || archived.has(link.child) || !visible.has(link.child)) continue
-        folds.set(link.child, { id: link.child, parent_session_id: link.parent, title: link.title ?? '' })
+    const { remoteCss, savedCss } = React.useMemo(() => {
+      const remote = merged.remoteRows.map(row => {
+        const selector = `[data-row-key=${cssString('workspace:'+row.id)}]`
+        return `${selector}>span:first-child{position:relative}${selector}>span:first-child>svg{visibility:hidden}${selector}>span:first-child::before{content:"";position:absolute;width:16px;height:16px;background:currentColor;mask:${remoteComputerMask} center/contain no-repeat;-webkit-mask:${remoteComputerMask} center/contain no-repeat}${selector}>span:nth-child(3){flex-direction:row;align-items:center;gap:6px}${selector}>span:nth-child(3)::after{content:${cssString(row.name)};font-size:10px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:95px;flex-shrink:0}${row.placeholder ? `${selector}>span:last-child>button:first-child{display:none}${row.placeholder === 'connecting' ? `${selector}>span:last-child{visibility:hidden}` : ''}` : ''}`
+      }).join('\n')
+      const saved = [...merged.routes].filter(([id, route]) => route.id?.startsWith('saved:') && !(merged.sessions.byId[id]?.updatedAt > 0)).map(([id]) => {
+        const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
+        return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible}`
+      }).join('\n')
+      return { remoteCss: remote, savedCss: saved }
+    }, [merged.remoteRows, merged.routes, merged.sessions.byId])
+    const foldState = React.useMemo(() => {
+      const folds = new Map(decorated.foldedChildren.map(row => [row.id, row]))
+      if (ownsNativeCatalog) {
+        const archived = new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])
+        const visible = new Set(merged.sessions.ids)
+        for (const link of linkedSessions) {
+          if (link.archived || archived.has(link.child) || !visible.has(link.child)) continue
+          folds.set(link.child, { id: link.child, parent_session_id: link.parent, title: link.title ?? '' })
+        }
       }
-    }
-    const foldedByParent = workspaceChildSessions(decorated.sessions, [...folds.values()])
-    const foldedChildParents = new Map()
-    for (const [parentId, children] of foldedByParent) {
-      for (const child of children) foldedChildParents.set(child.id, parentId)
-    }
-    const foldedCss = [...foldedByParent.values()].flat()
-      .map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
-    const parentChildLinks = [
-      ...decorated.foldedChildren.map(row => ({ parent: row.parent_session_id, child: row.id })),
-      ...(ownsNativeCatalog ? linkedSessions.filter(link => !link.archived) : []),
-    ]
+      const foldedByParent = workspaceChildSessions(decorated.sessions, [...folds.values()])
+      const foldedChildParents = new Map()
+      for (const [parentId, children] of foldedByParent) {
+        for (const child of children) foldedChildParents.set(child.id, parentId)
+      }
+      const foldedCss = [...foldedByParent.values()].flat()
+        .map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
+      const parentChildLinks = [
+        ...decorated.foldedChildren.map(row => ({ parent: row.parent_session_id, child: row.id })),
+        ...(ownsNativeCatalog ? linkedSessions.filter(link => !link.archived) : []),
+      ]
+      return { foldedChildParents, foldedCss, parentChildLinks }
+    }, [decorated.foldedChildren, decorated.archivedIds, decorated.sessions, ownsNativeCatalog, merged.workspaces.archivedSessionIds, merged.sessions.ids, linkedSessions])
+    const { foldedChildParents, foldedCss, parentChildLinks } = foldState
     const wide = props.wide !== false
     const workspacesHidden = useSidebarWorkspacesHidden()
     const botsCollapsed = typeof botsCollapseStore?.subscribe === 'function'
@@ -1069,7 +1135,7 @@
         openSession: openPartnerSession,
       }),
       !workspacesHidden && waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
-      !workspacesHidden && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
+      !workspacesHidden && h(MemoSessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items,
         archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks, foldedChildParents }),
       h(WorkspaceHeaderCollapseControl, {
         root: treeRoot,
@@ -1579,7 +1645,7 @@
       setBusy(true); setError('')
       try {
         const result = await call({ workspaceId: workspace.workspaceId, requestId, branch, baseRef, mergePolicy })
-        void refreshWorktreeLedger(host)
+        void refreshWorktreeLedger(host, { force: true })
         const created = await workspaces.create({ path: result.path })
         await workspaces.rename(created.workspaceId, `${workspace.title} · ${result.branch}`)
         if ((transport?.current ?? 'local') !== host) throw new Error('worktree 已创建；主机已切换，请返回原主机继续。')
@@ -1641,6 +1707,13 @@
   }
   const emptyWorktreeLedger = { effective_root_dir: '', settings: {}, repositories: [], supported: false }
   const worktreeLedgers = new Map(), worktreeLedgerListeners = new Set()
+  let worktreeActiveViewers = 0
+  const WORKTREE_LEDGER_STALE_MS = 30_000
+  function isWorktreeLedgerPollingActive() {
+    if (!worktreeLedgerListeners.size || worktreeActiveViewers <= 0) return false
+    if (typeof document !== 'undefined' && document.hidden) return false
+    return true
+  }
   const latestSessionReviews = new Map(), syncedWorktreeReviews = new Map()
   function normWorktreePath(value) {
     return String(value ?? '').trim().replace(/\\/g, '/').replace(/^\/private\/(tmp|var)\//, '/$1/').replace(/\/+$/, '')
@@ -1698,6 +1771,8 @@
     if (!entry) {
       entry = {
         data: emptyWorktreeLedger,
+        print: '',
+        fetchedAt: 0,
         loaded: false,
         pending: null,
         retryTimer: null,
@@ -1719,23 +1794,27 @@
     for (const listener of worktreeLedgerListeners) listener()
   }
   function scheduleWorktreeLedgerRetry(host, entry) {
-    if (entry.retryTimer || !worktreeLedgerListeners.size) return
+    if (entry.retryTimer || !worktreeLedgerListeners.size || !isWorktreeLedgerPollingActive()) return
     const delay = Math.min(60000, 3000 * 2 ** Math.min(entry.retryCount++, 5))
     const timer = setTimeout(() => {
       entry.retryTimer = null
-      if (worktreeLedgerListeners.size && !entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
+      if (isWorktreeLedgerPollingActive() && !entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
     }, delay)
     timer?.unref?.()
     entry.retryTimer = timer
   }
-  function refreshWorktreeLedger(host = currentHost()) {
+  function refreshWorktreeLedger(host = currentHost(), { force = false, minIntervalMs = 0 } = {}) {
     const entry = getWorktreeLedgerEntry(host)
-    if (entry.pending) return entry.pending
+    if (!force && entry.pending) return entry.pending
+    if (!force && minIntervalMs > 0 && entry.loaded && entry.fetchedAt > 0 && (Date.now() - entry.fetchedAt) < minIntervalMs) {
+      return Promise.resolve(entry.data)
+    }
     if (entry.retryTimer) {
       clearTimeout(entry.retryTimer)
       entry.retryTimer = null
     }
-    entry.pending = Promise.resolve(fetchWorktreeEndpoint('/api/kode/worktrees/ledger', { credentials: 'same-origin', cache: 'no-store' }, host))
+    const query = force ? '?force=1' : '?cached=1'
+    const task = Promise.resolve(fetchWorktreeEndpoint(`/api/kode/worktrees/ledger${query}`, { credentials: 'same-origin', cache: 'no-store' }, host))
       .then(async response => {
         if (!response?.ok) {
           scheduleWorktreeLedgerRetry(host, entry)
@@ -1743,17 +1822,24 @@
         }
         const value = await response.json().catch(() => null)
         if (Array.isArray(value?.repositories)) {
-          entry.loaded = true
-          entry.retryCount = 0
-          entry.data = {
+          const nextData = {
             effective_root_dir: value.effective_root_dir ?? '',
             settings: value.settings ?? {},
             repositories: value.repositories,
             supported: !value.fallback,
             fallback: Boolean(value.fallback),
           }
-          notifyWorktreeLedger(entry)
-          maybeSyncPendingWorktreeReviews(host)
+          const nextPrint = JSON.stringify(nextData)
+          const changed = !entry.loaded || nextPrint !== entry.print
+          entry.loaded = true
+          entry.retryCount = 0
+          entry.fetchedAt = Date.now()
+          if (changed) {
+            entry.data = nextData
+            entry.print = nextPrint
+            notifyWorktreeLedger(entry)
+            maybeSyncPendingWorktreeReviews(host)
+          }
         } else {
           scheduleWorktreeLedgerRetry(host, entry)
         }
@@ -1764,30 +1850,53 @@
         return entry.data
       })
       .finally(() => {
-        entry.pending = null
-        notifyWorktreeLedger(entry)
+        if (entry.pending === task) {
+          const prevSnap = entry.stateSnapshot
+          entry.pending = null
+          syncWorktreeEntrySnapshot(entry)
+          if (entry.stateSnapshot !== prevSnap) notifyWorktreeLedger(entry)
+        }
       })
+    entry.pending = task
     syncWorktreeEntrySnapshot(entry)
-    return entry.pending
+    return task
   }
-  function useWorktreeLedger(host = currentHost()) {
+  function useWorktreeLedger(host = currentHost(), { active = true, loadOnce = false } = {}) {
     const snapshot = useSyncExternalStore(
       useCallback(listener => { worktreeLedgerListeners.add(listener); return () => worktreeLedgerListeners.delete(listener) }, []),
       useCallback(() => getWorktreeLedgerEntry(host).data, [host]))
     useEffect(() => {
+      if (active) worktreeActiveViewers++
       const entry = getWorktreeLedgerEntry(host)
-      if (!entry.loaded && !entry.pending && !entry.retryTimer) void refreshWorktreeLedger(host)
-    }, [host])
+      if (active) {
+        if (!entry.pending && !entry.retryTimer) {
+          if (!entry.loaded) void refreshWorktreeLedger(host)
+          else if ((Date.now() - entry.fetchedAt) >= WORKTREE_LEDGER_STALE_MS) void refreshWorktreeLedger(host, { minIntervalMs: WORKTREE_LEDGER_STALE_MS })
+        }
+      } else if (loadOnce && !entry.loaded && !entry.pending && !entry.retryTimer) {
+        void refreshWorktreeLedger(host)
+      }
+      return () => { if (active) worktreeActiveViewers = Math.max(0, worktreeActiveViewers - 1) }
+    }, [host, active, loadOnce])
     return snapshot
   }
-  function useWorktreeLedgerState(host = currentHost()) {
+  function useWorktreeLedgerState(host = currentHost(), { active = true, loadOnce = true } = {}) {
     const snapshot = useSyncExternalStore(
       useCallback(listener => { worktreeLedgerListeners.add(listener); return () => worktreeLedgerListeners.delete(listener) }, []),
       useCallback(() => getWorktreeLedgerEntry(host).stateSnapshot, [host]))
     useEffect(() => {
+      if (active) worktreeActiveViewers++
       const entry = getWorktreeLedgerEntry(host)
-      if (!entry.loaded && !entry.pending && !entry.retryTimer) void refreshWorktreeLedger(host)
-    }, [host])
+      if (active) {
+        if (!entry.pending && !entry.retryTimer) {
+          if (!entry.loaded) void refreshWorktreeLedger(host)
+          else if ((Date.now() - entry.fetchedAt) >= WORKTREE_LEDGER_STALE_MS) void refreshWorktreeLedger(host, { minIntervalMs: WORKTREE_LEDGER_STALE_MS })
+        }
+      } else if (loadOnce && !entry.loaded && !entry.pending && !entry.retryTimer) {
+        void refreshWorktreeLedger(host)
+      }
+      return () => { if (active) worktreeActiveViewers = Math.max(0, worktreeActiveViewers - 1) }
+    }, [host, active, loadOnce])
     return snapshot
   }
   async function runWorktreeAction(body, host = currentHost()) {
@@ -1804,7 +1913,7 @@
         conflicting_dirty_files: result?.conflicting_dirty_files,
       })
     }
-    await refreshWorktreeLedger(host)
+    await refreshWorktreeLedger(host, { force: true })
     return result
   }
   function findRepoForWorkspace(ledger, workspace) {

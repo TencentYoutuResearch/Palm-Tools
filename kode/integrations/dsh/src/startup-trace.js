@@ -1,3 +1,5 @@
+import { monitorEventLoopDelay } from 'node:perf_hooks'
+
 /**
  * Cold-start trace for the dsh host.
  *
@@ -10,10 +12,92 @@
  */
 const started = performance.now()
 const WINDOW_MS = 600_000
+const MAX_RECENT_EVENTS = 64
+const MB = 1024 * 1024
+
+let elMonitor = null
+function ensureEventLoopMonitor() {
+  if (elMonitor) return elMonitor
+  try {
+    elMonitor = monitorEventLoopDelay({ resolution: 20 })
+    elMonitor.enable()
+  } catch {
+    elMonitor = null
+  }
+  return elMonitor
+}
+
+const perfState = {
+  recent: [],
+  listBySource: Object.create(null),
+  lastQueueWaitMs: 0,
+  maxQueueWaitMs: 0,
+}
+
+const round1 = value => (Number.isFinite(value) ? Math.round(value * 10) / 10 : 0)
+
+export function memoryUsageMb() {
+  try {
+    const usage = process.memoryUsage()
+    return {
+      heap_mb: round1(usage.heapUsed / MB),
+      external_mb: round1(usage.external / MB),
+    }
+  } catch {
+    return { heap_mb: 0, external_mb: 0 }
+  }
+}
+
+export function eventLoopLagMs() {
+  const monitor = ensureEventLoopMonitor()
+  if (!monitor) return 0
+  const p99 = monitor.percentile?.(99)
+  const raw = Number.isFinite(p99) && p99 > 0 ? p99 : monitor.mean
+  if (!Number.isFinite(raw) || raw < 0) return 0
+  return round1(raw / 1e6)
+}
+
+export function recordPerfEvent(stage, fields = {}) {
+  ensureEventLoopMonitor()
+  const entry = {
+    stage,
+    at_ms: Math.round(performance.now() - started),
+    ...fields,
+    el_lag_ms: fields.el_lag_ms ?? eventLoopLagMs(),
+    ...memoryUsageMb(),
+  }
+  if (fields.source && stage === 'session-list') {
+    perfState.listBySource[fields.source] = (perfState.listBySource[fields.source] ?? 0) + 1
+  }
+  if (Number.isFinite(fields.queue_wait_ms)) {
+    perfState.lastQueueWaitMs = round1(fields.queue_wait_ms)
+    if (perfState.lastQueueWaitMs > perfState.maxQueueWaitMs) perfState.maxQueueWaitMs = perfState.lastQueueWaitMs
+  }
+  perfState.recent.push(entry)
+  if (perfState.recent.length > MAX_RECENT_EVENTS) {
+    perfState.recent.splice(0, perfState.recent.length - MAX_RECENT_EVENTS)
+  }
+  return entry
+}
+
+export function perfSnapshot() {
+  const mem = memoryUsageMb()
+  return {
+    uptime_ms: Math.round(performance.now() - started),
+    el_lag_ms: eventLoopLagMs(),
+    heap_mb: mem.heap_mb,
+    external_mb: mem.external_mb,
+    queue_wait_ms: perfState.lastQueueWaitMs,
+    max_queue_wait_ms: perfState.maxQueueWaitMs,
+    list_sources: { ...perfState.listBySource },
+    recent: perfState.recent.slice(),
+  }
+}
 
 export function startupTrace(stage, fields = {}) {
   const now = performance.now()
   if (now - started > WINDOW_MS) return
+  recordPerfEvent(stage, fields)
   const detail = Object.entries(fields)
     .filter(([, value]) => value !== undefined && value !== null)
     .map(([key, value]) => `${key}=${typeof value === 'number' ? Math.round(value) : value}`)

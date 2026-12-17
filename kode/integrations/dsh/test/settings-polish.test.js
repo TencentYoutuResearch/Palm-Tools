@@ -368,15 +368,15 @@ test('switching from run settings to skills clears a save error', async () => {
   save()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), error)
-  select('技能与高级')
+  select('技能')
   assert.ok(render().some(node => node.type === 'BotSkillsPanel'))
   assert.equal(failure(), '')
 
-  select('运行与权限')
+  select('模型与运行')
   let rejectSave
   pendingSave = new Promise((resolve, reject) => { rejectSave = reject })
   save()
-  select('技能与高级')
+  select('技能')
   rejectSave(new Error(error))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), '')

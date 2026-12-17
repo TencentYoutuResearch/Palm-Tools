@@ -18,7 +18,7 @@ html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;backgr
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
 .kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
 html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{min-width:0;width:max-content;max-width:100%}
-.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0}
+.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0;isolation:isolate;overflow:hidden}
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
 html:not([data-kode-menu-camera=true]) .kode-token-notch-grid{justify-content:center;gap:6px}
 html:not([data-kode-menu-camera=true]) .kode-island-host,html:not([data-kode-menu-camera=true]) .kode-island-usage{flex-shrink:0;min-width:auto}
@@ -895,6 +895,13 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
       rows.length > 4 && h('li', { title: rows.slice(4).map(row => row.label).join('、') }, '＋' + (rows.length - 4))))
 }
 
+const QUOTA_CLIENT_CACHE_MS = 30_000
+const USAGE_CLIENT_CACHE_MS = 15_000
+const ISLAND_WAKE_THROTTLE_MS = 30_000
+const quotaClientCache = { value: null, at: 0, promise: null }
+const usageClientCache = new Map()
+const usageClientInflight = new Map()
+
 export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
   const resolveAvatar = desktop?.resolveAvatar ?? null
   const h = react.createElement
@@ -935,26 +942,51 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const [hudState, setHudState] = react.useState(null)
   const quotaLoaderRef = react.useRef(null)
   const lastQuotaRefresh = react.useRef(0)
+  const openRef = react.useRef(open)
+  openRef.current = open
   react.useEffect(() => {
     if (!enabled) { quotaLoaderRef.current = null; return }
     const controller = new AbortController()
     let pending = false, retryTimer = null
+    const isVisible = () => Boolean(desktop) || typeof document === 'undefined' || !document.hidden
+    const applyQuota = data => {
+      if (!controller.signal.aborted) {
+        setQuota({ ...data, backends: (data.backends ?? []).filter(account => !account.source || account.source === 'local') })
+        setQuotaFailed(false)
+      }
+    }
     const load = async (force = false, attempt = 0) => {
       if (pending || controller.signal.aborted) return
+      if (!force && !isVisible()) return
+      if (!force && quotaClientCache.value && (Date.now() - quotaClientCache.at) < QUOTA_CLIENT_CACHE_MS) {
+        applyQuota(quotaClientCache.value)
+        return
+      }
       pending = true
       setQuotaLoading(true)
       try {
-        const data = desktop
-          ? await desktop.readQuota(force)
-          : await fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
-        if (!controller.signal.aborted) {
-          setQuota({ ...data, backends: (data.backends ?? []).filter(account => !account.source || account.source === 'local') })
-          setQuotaFailed(false)
+        const readFresh = () => desktop
+          ? desktop.readQuota(force)
+          : fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
+        let data
+        if (!force && quotaClientCache.promise) {
+          data = await quotaClientCache.promise
+        } else {
+          const request = Promise.resolve().then(readFresh)
+          if (!force) quotaClientCache.promise = request
+          try {
+            data = await request
+            quotaClientCache.value = data
+            quotaClientCache.at = Date.now()
+          } finally {
+            if (quotaClientCache.promise === request) quotaClientCache.promise = null
+          }
         }
+        applyQuota(data)
       } catch {
         if (!controller.signal.aborted) {
-          const delays = [400, 1200, 3000]
-          if (attempt < delays.length) {
+          const delays = [800, 2400, 6000]
+          if (attempt < delays.length && isVisible()) {
             retryTimer = setTimeout(() => { retryTimer = null; void load(force, attempt + 1) }, delays[attempt])
           } else {
             setQuotaFailed(true)
@@ -966,9 +998,23 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
       }
     }
     quotaLoaderRef.current = load
-    void load(false)
-    const timer = setInterval(() => void load(false), 60000)
-    return () => { quotaLoaderRef.current = null; if (retryTimer) clearTimeout(retryTimer); controller.abort(); clearInterval(timer) }
+    if (quotaClientCache.value && (Date.now() - quotaClientCache.at) < QUOTA_CLIENT_CACHE_MS) {
+      applyQuota(quotaClientCache.value)
+    } else {
+      // Truly async non-blocking initial probe; short client cache deduplicates concurrent mounts.
+      void Promise.resolve().then(() => load(false))
+    }
+    const intervalMs = desktop && !openRef.current ? 180_000 : 120_000
+    const timer = setInterval(() => void load(false), intervalMs)
+    const onWake = () => { if (isVisible() && (!quotaClientCache.at || (Date.now() - quotaClientCache.at) >= ISLAND_WAKE_THROTTLE_MS)) void load(false) }
+    document.addEventListener?.('visibilitychange', onWake)
+    return () => {
+      quotaLoaderRef.current = null
+      if (retryTimer) clearTimeout(retryTimer)
+      controller.abort()
+      clearInterval(timer)
+      document.removeEventListener?.('visibilitychange', onWake)
+    }
   }, [enabled])
   react.useEffect(() => {
     if (!enabled || refresh === lastQuotaRefresh.current) return
@@ -976,7 +1022,9 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     void quotaLoaderRef.current?.(true)
   }, [enabled, refresh])
   react.useEffect(() => {
-    if (enabled && open && quotaFailed && !quotaLoading) void quotaLoaderRef.current?.(false)
+    if (enabled && open && !quotaLoading && (quotaFailed || !quotaClientCache.at || (Date.now() - quotaClientCache.at) >= QUOTA_CLIENT_CACHE_MS)) {
+      void quotaLoaderRef.current?.(false)
+    }
   }, [enabled, open, quotaFailed, quotaLoading])
   const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
   const [showRange, setShowRange] = react.useState(false)
@@ -1079,38 +1127,65 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   }, [open])
   react.useEffect(() => {
     if (!enabled) return
-    let alive = true, pending = false
+    let alive = true, pending = false, lastLoadedAt = 0, wasHidden = false
     const controller = new AbortController()
     const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
-    const load = async () => {
-      if (pending || !visible()) return
+    const readCached = (periodKey, start, end, bypassCache) => {
+      const cacheKey = `${desktop ? 'd' : 'w'}:${periodKey}:${start ?? ''}:${end ?? ''}`
+      const hit = !bypassCache ? usageClientCache.get(cacheKey) : null
+      if (hit && (Date.now() - hit.at) < USAGE_CLIENT_CACHE_MS) return Promise.resolve(hit.value)
+      if (!bypassCache && usageClientInflight.has(cacheKey)) return usageClientInflight.get(cacheKey)
+      const request = readIslandUsage(desktop?.readUsage, periodKey, start, end, controller.signal).then(value => {
+        usageClientCache.set(cacheKey, { value, at: Date.now() })
+        return value
+      }).finally(() => {
+        if (usageClientInflight.get(cacheKey) === request) usageClientInflight.delete(cacheKey)
+      })
+      if (!bypassCache) usageClientInflight.set(cacheKey, request)
+      return request
+    }
+    const load = async (bypassCache = false) => {
+      if (!visible()) { wasHidden = true; return }
+      if (pending) return
       pending = true; setLoading(true); setError('')
       try {
-        const read = (period, start, end) => readIslandUsage(desktop?.readUsage, period, start, end, controller.signal)
+        const read = (p, start, end) => readCached(p, start, end, bypassCache)
         const meterRequest = followRange ? read(bucketPeriod, range?.since, range?.until) : read(tokenPeriod)
         const snapshotRequest = open && !followRange && (period !== tokenPeriod || range) ? read(bucketPeriod, range?.since, range?.until) : meterRequest
         const [meterResult, snapshotResult] = await Promise.allSettled([meterRequest, snapshotRequest])
-        if (alive) setResult(prior => ({
-          meter: meterResult.status === 'fulfilled' ? meterResult.value : prior?.tokenPeriod === tokenPeriod && !followRange ? prior.meter : null,
-          tokenPeriod,
-          snapshot: snapshotResult.status === 'fulfilled' ? snapshotResult.value : null,
-          range: open || followRange ? range : null,
-          period: open || followRange ? period : tokenPeriod,
-        }))
+        if (alive) {
+          lastLoadedAt = Date.now()
+          wasHidden = false
+          setResult(prior => ({
+            meter: meterResult.status === 'fulfilled' ? meterResult.value : prior?.tokenPeriod === tokenPeriod && !followRange ? prior.meter : null,
+            tokenPeriod,
+            snapshot: snapshotResult.status === 'fulfilled' ? snapshotResult.value : null,
+            range: open || followRange ? range : null,
+            period: open || followRange ? period : tokenPeriod,
+          }))
+        }
         if (snapshotResult.status === 'rejected') throw snapshotResult.reason
       } catch (error) { if (alive && !controller.signal.aborted) setError(error.message) }
       finally { pending = false; if (alive) setLoading(false) }
     }
-    void load()
-    const timer = setInterval(load, desktop && !open ? 60000 : 30000), wake = () => { void load() }
-    document.addEventListener('visibilitychange', wake)
-    nativeWindow?.document.addEventListener('visibilitychange', wake)
-    nativeWindow?.addEventListener('focus', wake)
+    void load(true)
+    const intervalMs = desktop && !open ? 180_000 : 120_000
+    const timer = setInterval(() => void load(true), intervalMs)
+    const onVisibility = () => {
+      if (!visible()) { wasHidden = true; return }
+      if (wasHidden || !lastLoadedAt || (Date.now() - lastLoadedAt) >= ISLAND_WAKE_THROTTLE_MS) void load(wasHidden)
+    }
+    const onFocus = () => {
+      if (!lastLoadedAt || (Date.now() - lastLoadedAt) >= ISLAND_WAKE_THROTTLE_MS) void load(false)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    nativeWindow?.document.addEventListener('visibilitychange', onVisibility)
+    nativeWindow?.addEventListener('focus', onFocus)
     return () => {
       alive = false; controller.abort(); clearInterval(timer)
-      document.removeEventListener('visibilitychange', wake)
-      nativeWindow?.document.removeEventListener('visibilitychange', wake)
-      nativeWindow?.removeEventListener('focus', wake)
+      document.removeEventListener('visibilitychange', onVisibility)
+      nativeWindow?.document.removeEventListener('visibilitychange', onVisibility)
+      nativeWindow?.removeEventListener('focus', onFocus)
     }
   }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
   react.useEffect(() => {
@@ -1365,28 +1440,31 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     return () => { if (raf) globalThis.cancelAnimationFrame?.(raf) }
   }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
 
+  const notchState = ['ongoing', 'running', 'delegating', 'awaiting', 'done'].includes(status?.state) ? status.state : 'idle'
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', 'data-hoisted': hoistedTabs && open ? 'true' : undefined, ref: root,
     onPointerOver: updateHud,
     onPointerLeave: () => setHudState(null),
     onKeyDown: event => {
       if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
     } },
-    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId,
+    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'data-state': notchState, 'aria-expanded': open, 'aria-controls': panelId,
       onClick: onNotchClick,
-      title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
+      title: `${status.label} · 本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
       'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${meterCost > 0 ? `，预估费用：${meterCostText}` : ''}${compactQuotaLabel}` },
+      h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
+      h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-token-notch-grid' },
         h('span', { className: 'kode-island-host' },
-          h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
           haloItems.length === 0 && h('span', { className: 'kode-island-name' }, 'Kode'),
           ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences))),
         h('span', { className: 'kode-island-camera-gap', 'aria-hidden': 'true' }),
         h('span', { className: 'kode-island-usage' },
           ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences)),
           tokenReadout))),
-    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open },
+    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open, 'data-state': notchState, 'aria-label': status.label, title: status.label },
+      h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
+      h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-n1-top-left' },
-        h('i', { className: 'kode-n1-top-dot', 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
         renderQuotaTabsStrip(h, quotaAccountsVisible, quotaAccountsAll, {
           snapshot: quota, now, validTab: validHoistedTab, setQuotaTab, selectBackend: selectQuotaBackend,
           selectedBackend: quotaBackend, updatedText: updatedTextTop, canManage: canManageTop,

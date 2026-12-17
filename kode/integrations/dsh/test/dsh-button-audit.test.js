@@ -183,7 +183,7 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
     const props = {
       bot: { id: 'b1', name: 'Alpha', backend_key: 'claude', agent: 'Claude' },
       data: { agents: [], workspaces: [] },
-      initialTab: 'skills',
+      initialTab: 'advanced',
       onDeleted: () => { deletedCalled += 1 },
       onClose: () => { closedCalled += 1 },
     }
