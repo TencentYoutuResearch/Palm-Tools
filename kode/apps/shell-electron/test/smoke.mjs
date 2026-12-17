@@ -5,13 +5,16 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
+import { runWalkthrough } from './walkthrough.mjs'
+import { createRequire } from 'node:module'
 import { EngineClient } from '../engine-client.mjs'
 
 const shell = dirname(dirname(fileURLToPath(import.meta.url)))
 const dir = await mkdtemp(join(tmpdir(), 'kode-electron-smoke-'))
 const fixture = join(dir, 'fixture')
 const workbench = join(dir, 'workbench-connection.json')
-const actualDsh = process.env.KODE_ELECTRON_SMOKE_DSH === '1'
+const walkthrough = process.argv.includes('--walkthrough')
+const actualDsh = walkthrough || process.env.KODE_ELECTRON_SMOKE_DSH === '1'
 // A stuck backend or ConPTY must never hold the CI step open: the harness
 // always terminates with a diagnostic instead of waiting for the job timeout.
 const hardTimeout = setTimeout(() => {
@@ -23,10 +26,23 @@ let child, daemon
 try {
   await mkdir(join(dir, 'empty-bundle'))
   await mkdir(fixture)
+  const workspace = walkthrough ? join(dir, 'workspace') : dir
+  if (walkthrough) {
+    await mkdir(join(workspace, 'src'), { recursive: true })
+    await mkdir(join(dir, 'outside'))
+    await Promise.all([
+      writeFile(join(workspace, 'README.md'), '# Walkthrough workspace\n'),
+      writeFile(join(workspace, 'src', 'example.js'), 'export const walkthrough = true\n'),
+      writeFile(join(workspace, '.hidden'), 'Hidden workspace fixture\n'),
+      writeFile(join(dir, 'outside', 'outside.txt'), 'Outside the workspace\n'),
+      writeFile(join(workspace, 'pixel.png'), Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=', 'base64')),
+    ])
+  }
   const config = join(dir, 'config.toml')
   await writeFile(config, '')
   await writeFile(join(dir, 'cloud-sync.json'), '{}')
-  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, tabs: [], config_path: config, session_view: 'tui' }))
+  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, tabs: [], config_path: config, session_view: walkthrough ? 'view' : 'tui' }))
   await writeFile(join(fixture, 'kode-extension.json'), JSON.stringify({
     schema: 'kode.extension/v1', id: 'kode.new-ui', name: 'DSH smoke fixture', version: '0.1.0',
     engines: { kode: '>=0.2.2' }, capabilities: ['session.views', 'ui.panels'],
@@ -42,8 +58,10 @@ try {
     server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({type:'kode.extension.ready',protocol_version:1,url:'http://127.0.0.1:'+server.address().port+'/'})))
     process.stdin.resume(); process.stdin.on('end', () => server.close(() => process.exit(0)))
   `, { mode: 0o700 })
+  const inherited = walkthrough ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(PATH|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|WINDIR|KODE_ENGINE_BIN|KODE_GUI_DIST|KODE_BUNDLED_EXTENSIONS_DIR)$/i.test(key))) : process.env
   const env = {
-    ...process.env, KODE_ELECTRON_SMOKE: '1', KODE_ELECTRON_SMOKE_CWD: dir,
+    ...inherited, KODE_ELECTRON_SMOKE: '1', KODE_ELECTRON_SMOKE_CWD: workspace,
     KODE_ELECTRON_SMOKE_FIXTURE: actualDsh ? '' : fixture, KODE_ELECTRON_SMOKE_DSH: actualDsh ? '1' : '0',
     KODE_DISABLE_SINGLE_INSTANCE: '1', KODE_DISABLE_AUTO_SETUP: '1', KODE_GUI_STATE_PATH: join(dir, 'state.json'),
     KODE_EXTENSIONS_DIR: join(dir, 'extensions'), KODE_MEMORY_ROOT: join(dir, 'memory'),
@@ -58,7 +76,7 @@ try {
   }
   // Do not attach to or publish an externally supplied daemon connection.
   delete env.KODE_ENGINE_ATTACH
-  if (process.env.KODE_ELECTRON_SMOKE_ATTACH === '1') {
+  if (!walkthrough && process.env.KODE_ELECTRON_SMOKE_ATTACH === '1') {
     const connection = join(dir, 'desktop-engine.json')
     const binary = env.KODE_ENGINE_BIN ?? join(shell, '../../target/debug', process.platform === 'win32' ? 'kode.exe' : 'kode')
     daemon = spawn(binary, ['desktop-engine', '--connection-file', connection], { env, stdio: ['ignore', 'ignore', 'inherit'] })
@@ -70,9 +88,17 @@ try {
     }
     env.KODE_ENGINE_ATTACH = connection
   }
-  const packaged = process.env.KODE_ELECTRON_SMOKE_APP
-  child = spawn(packaged ?? (process.platform === 'win32' ? join(shell, 'node_modules/electron/dist/electron.exe') : join(shell, 'node_modules/.bin/electron')), packaged ? [] : ['.'], {
-    cwd: shell, env, stdio: ['ignore', 'pipe', 'pipe'],
+  delete env.KODE_ELECTRON_WALKTHROUGH
+  if (walkthrough) {
+    Object.assign(env, {
+      KODE_ELECTRON_WALKTHROUGH: '1',
+    })
+  }
+  const controller = new AbortController()
+  const packaged = walkthrough ? undefined : process.env.KODE_ELECTRON_SMOKE_APP
+  const executable = walkthrough ? createRequire(import.meta.url)('electron') : packaged
+  child = spawn(executable ?? (process.platform === 'win32' ? join(shell, 'node_modules/electron/dist/electron.exe') : join(shell, 'node_modules/.bin/electron')), packaged ? [] : ['.'], {
+    cwd: shell, env, stdio: [walkthrough ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk; process.stdout.write(chunk) })
@@ -80,11 +106,26 @@ try {
   // on Windows those processes can outlive Electron and hold the step open.
   child.stderr.on('data', chunk => process.stderr.write(chunk))
   const timeout = setTimeout(() => child.kill('SIGTERM'), actualDsh ? 720000 : 90000)
-  const exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
+  const exited = new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
+  if (walkthrough) {
+    try {
+      await Promise.race([
+        runWalkthrough(env.KODE_ELECTRON_USER_DATA, controller.signal),
+        exited.then(code => { throw new Error('Electron exited during walkthrough: ' + code) }),
+      ])
+    } finally {
+      controller.abort()
+      child.stdin.on('error', () => {})
+      child.stdin.end()
+      const stop = setTimeout(() => child.kill('SIGKILL'), 10000)
+      try { await exited } finally { clearTimeout(stop); clearTimeout(timeout) }
+    }
+  }
+  const exitCode = await exited
   clearTimeout(timeout)
   clearTimeout(hardTimeout)
   assert.equal(exitCode, 0, 'Electron smoke process failed')
-  assert.match(output, /KODE_ELECTRON_SMOKE_OK/)
+  if (!walkthrough) assert.match(output, /KODE_ELECTRON_SMOKE_OK/)
   if (!actualDsh) {
     const diagnostics = await readFile(join(env.KODE_ELECTRON_USER_DATA, 'view-diagnostics.jsonl'), 'utf8')
     const events = diagnostics.trim().split('\n').map(JSON.parse)

@@ -38,6 +38,13 @@ async function shutdown(finish) {
 }
 
 if (process.env.KODE_ELECTRON_USER_DATA) app.setPath('userData', process.env.KODE_ELECTRON_USER_DATA)
+const walkthrough = !app.isPackaged && process.env.KODE_ELECTRON_SMOKE === '1' &&
+  process.env.KODE_ELECTRON_WALKTHROUGH === '1' && Boolean(process.env.KODE_ELECTRON_USER_DATA)
+if (walkthrough) {
+  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1')
+  app.commandLine.appendSwitch('remote-debugging-port', '0')
+  app.commandLine.appendSwitch('proxy-server', 'http://127.0.0.1:9')
+}
 const allowMultiple = process.env.KODE_DISABLE_SINGLE_INSTANCE === '1'
 if (!allowMultiple && !app.requestSingleInstanceLock()) app.quit()
 else {
@@ -221,7 +228,12 @@ async function start() {
   guiReady.resolve(desktop)
   const style = '[data-tauri-drag-region] { -webkit-app-region: drag; } button, a, input, textarea, select, [role=button], .no-drag { -webkit-app-region: no-drag; }'
   await contents.insertCSS(style)
-  if (process.env.KODE_ELECTRON_SMOKE !== '1') window.show()
+  if (walkthrough) {
+    // Keep the test window out of the foreground. EOF requests normal shutdown.
+    window.showInactive()
+    process.stdin.resume()
+    process.stdin.once('end', () => app.quit())
+  } else if (process.env.KODE_ELECTRON_SMOKE !== '1') window.show()
   else {
     await smoke(contents, browser, desktop)
     app.quit()
