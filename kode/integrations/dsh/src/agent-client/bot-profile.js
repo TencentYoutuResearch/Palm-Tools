@@ -13,31 +13,41 @@
   const botsListeners = new Set()
   const botsStore = { subscribe: fn => { botsListeners.add(fn); return () => botsListeners.delete(fn) }, getSnapshot: () => botsSnapshot }
   // A cold host answers with the roster first and fills the session directory,
-  // watches and connectors in the background. Poll for the complete view
-  // briefly instead of holding the sidebar empty behind those reads.
-  let botsPartialTimer, botsPartialAttempts = 0
-  const MAX_BOTS_PARTIAL_POLLS = 40
+  // watches and connectors in the background. Poll for the complete view with
+  // exponential backoff and a tight attempt budget instead of hammering cold IO.
+  let botsPartialTimer, botsPartialAttempts = 0, botsLastFetchedAt = 0
+  const BOTS_PARTIAL_DELAYS = [400, 800, 1600, 3000, 5000, 8000, 10000, 12000]
+  const MAX_BOTS_PARTIAL_POLLS = BOTS_PARTIAL_DELAYS.length
   function stopBotsPartialPoll() {
     botsPartialAttempts = 0
     if (botsPartialTimer) { clearTimeout(botsPartialTimer); botsPartialTimer = undefined }
   }
   function followBotsPartial() {
     if (botsPartialTimer || botsPartialAttempts >= MAX_BOTS_PARTIAL_POLLS) return
+    if (typeof document !== 'undefined' && document.hidden) return
+    const delay = BOTS_PARTIAL_DELAYS[botsPartialAttempts] ?? BOTS_PARTIAL_DELAYS[BOTS_PARTIAL_DELAYS.length - 1]
     botsPartialAttempts++
     botsPartialTimer = setTimeout(() => {
       botsPartialTimer = undefined
+      if (typeof document !== 'undefined' && document.hidden) return
       void refreshBots()
-    }, Math.min(400 + botsPartialAttempts * 200, 2000))
+    }, delay)
   }
   function publishBots(next) {
     botsSnapshot = next
-    if (!next.data?.partial) stopBotsPartialPoll()
+    if (!next.data?.partial || next.error) stopBotsPartialPoll()
     for (const listener of botsListeners) listener()
-    if (next.data?.partial) followBotsPartial()
+    if (next.data?.partial && !next.error) followBotsPartial()
   }
-  async function refreshBots() {
+  async function refreshBots({ minIntervalMs = 0 } = {}) {
     if (botsPending) return botsPending
-    botsPending = botsCall().then(data => publishBots({ data, error: '' }), error => publishBots({ ...botsSnapshot, error: error.message })).finally(() => { botsPending = undefined })
+    if (minIntervalMs > 0 && botsSnapshot.data && !botsSnapshot.data.partial && !botsSnapshot.error && botsLastFetchedAt > 0 && (Date.now() - botsLastFetchedAt) < minIntervalMs) {
+      return botsSnapshot
+    }
+    botsPending = botsCall().then(
+      data => { botsLastFetchedAt = Date.now(); publishBots({ data, error: '' }) },
+      error => publishBots({ ...botsSnapshot, error: error.message }),
+    ).finally(() => { botsPending = undefined })
     return botsPending
   }
   // Real-time partner notification badges. Both events carry absolute counts, so a
@@ -92,9 +102,14 @@
     if (!botsWatchingFocus) {
       botsWatchingFocus = true
       const reread = () => {
-        if (document.hidden || Date.now() - botsFocusAt < 5000) return
+        if (document.hidden) return
+        if (botsSnapshot.data?.partial) {
+          void refreshBots()
+          return
+        }
+        if (Date.now() - botsFocusAt < 30_000) return
         botsFocusAt = Date.now()
-        void refreshBots()
+        void refreshBots({ minIntervalMs: 30_000 })
         void loadAvatars(true)
       }
       window.addEventListener?.('focus', reread)
@@ -108,7 +123,7 @@
         if (nextKey === seenKey) return
         seenKey = nextKey
         clearTimeout(botsCatalogTimer)
-        botsCatalogTimer = setTimeout(() => { botsCatalogTimer = undefined; void refreshBots() }, 200)
+        botsCatalogTimer = setTimeout(() => { botsCatalogTimer = undefined; if (typeof document === 'undefined' || !document.hidden) void refreshBots() }, 1000)
       })
     }
   }

@@ -300,8 +300,38 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       install()
       return () => { unsubscribe(); restore() }
     })
-      ctx.effect(() => { const timer = setInterval(() => { if (workspaceListeners.size && !document.hidden) void refreshWorkspaceDirectory() }, 5000); return () => clearInterval(timer) }, 'kode.workspace-directory')
-      ctx.effect(() => { const timer = setInterval(() => { if (worktreeLedgerListeners.size && !document.hidden) void refreshWorktreeLedger() }, 15000); return () => clearInterval(timer) }, 'kode.worktree-ledger')
+      ctx.effect(() => {
+        const DIRECTORY_FALLBACK_POLL_MS = 120_000
+        const DIRECTORY_WAKE_THROTTLE_MS = 15_000
+        const poll = (minIntervalMs = 0) => {
+          if (workspaceListeners.size && !document.hidden) void refreshWorkspaceDirectory({ minIntervalMs })
+        }
+        const wake = () => poll(DIRECTORY_WAKE_THROTTLE_MS)
+        const timer = setInterval(() => poll(DIRECTORY_FALLBACK_POLL_MS - 5000), DIRECTORY_FALLBACK_POLL_MS)
+        window.addEventListener?.('focus', wake)
+        document.addEventListener?.('visibilitychange', wake)
+        return () => {
+          clearInterval(timer)
+          window.removeEventListener?.('focus', wake)
+          document.removeEventListener?.('visibilitychange', wake)
+        }
+      }, 'kode.workspace-directory')
+      ctx.effect(() => {
+        const WORKTREE_FALLBACK_POLL_MS = 120_000
+        const WORKTREE_WAKE_THROTTLE_MS = 30_000
+        const poll = (minIntervalMs = 0) => {
+          if (isWorktreeLedgerPollingActive()) void refreshWorktreeLedger(undefined, { minIntervalMs })
+        }
+        const wake = () => poll(WORKTREE_WAKE_THROTTLE_MS)
+        const timer = setInterval(() => poll(WORKTREE_FALLBACK_POLL_MS - 5000), WORKTREE_FALLBACK_POLL_MS)
+        window.addEventListener?.('focus', wake)
+        document.addEventListener?.('visibilitychange', wake)
+        return () => {
+          clearInterval(timer)
+          window.removeEventListener?.('focus', wake)
+          document.removeEventListener?.('visibilitychange', wake)
+        }
+      }, 'kode.worktree-ledger')
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-project-host-appearance' }, ProjectHostAppearance))
     // Optional glyph face. Font family and size remain entirely user settings.
     if (typeof FontFace !== 'undefined') ctx.effect(() => {
@@ -325,7 +355,22 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'subagent_native', priority: -10 }, NativeSubagentTool)
       for (const key of ['exec_command','apply_patch','kode_native_commandExecution','kode_native_fileChange','kode_native_operation']) yield ctx.slots.register({name:'tool.call.toolview',key,priority:-10},NativeOperationTool)
     })
-    ctx.effect(() => { const timer = setInterval(() => { if (nameListeners.size && !document.hidden) void refreshNames() }, 10000); return () => clearInterval(timer) }, 'kode.session-names')
+    ctx.effect(() => {
+      const NAMES_FALLBACK_POLL_MS = 120_000
+      const NAMES_WAKE_THROTTLE_MS = 30_000
+      const poll = (minIntervalMs = 0) => {
+        if (nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs })
+      }
+      const wake = () => poll(NAMES_WAKE_THROTTLE_MS)
+      const timer = setInterval(() => poll(NAMES_FALLBACK_POLL_MS - 5000), NAMES_FALLBACK_POLL_MS)
+      window.addEventListener?.('focus', wake)
+      document.addEventListener?.('visibilitychange', wake)
+      return () => {
+        clearInterval(timer)
+        window.removeEventListener?.('focus', wake)
+        document.removeEventListener?.('visibilitychange', wake)
+      }
+    }, 'kode.session-names')
     // @include styles.js
     // @include memory-graph-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))

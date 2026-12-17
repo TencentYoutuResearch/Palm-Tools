@@ -273,7 +273,7 @@ export async function apply(ctx, config = {}) {
     }), 'kode.review-dismiss'))
     webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
-    webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
+    webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), warmDelayMs: 4500, ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
     webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin }), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
@@ -890,14 +890,23 @@ export async function apply(ctx, config = {}) {
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {
         let stopped = false
+        // Stagger cold local-model probing past initial paint and quota warmup,
+        // and skip probing altogether when the disk-backed warm cache already has models.
         const timer = setTimeout(() => {
           if (stopped) return
           const profile = service.profiles.usesSharedRegistry
             ? service.profiles.defaultLaunchProfile?.()
             : service.profiles.list?.().find(p => p.id === service.profiles.defaultProfileId)
           if (!profile || profile.type === 'dsh' || !service.hasRuntime?.(profile.type)) return
-          void service.adapter.listModels?.(profileRoute(profile.id), profile, service.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel).catch(() => {})
-        }, 3000)
+          const route = profileRoute(profile.id)
+          const hint = service.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel
+          void Promise.resolve(service.adapter.warmModels?.(route, profile, hint))
+            .then(warm => {
+              if (stopped || (Array.isArray(warm) && warm.length > 0)) return
+              return service.adapter.listModels?.(route, profile, hint)
+            })
+            .catch(() => {})
+        }, 8000)
         timer.unref?.()
         return () => { stopped = true; clearTimeout(timer) }
       }, 'kode.agent-model-warmup')

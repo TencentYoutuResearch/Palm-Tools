@@ -559,7 +559,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const step = (stage, operation) => timed(stage, operation, started, trace)
     const controller = ctx.get('sessionController')
     const directoryRead = controller
-      ? (freshSessionList ? controller.list({}) : readSessionList(controller))
+      ? (freshSessionList ? controller.list({}) : readSessionList(controller, undefined, { maxAgeMs: 5000 }))
       : Promise.resolve(null)
     // Keep the connector read after pruning, which may update that document.
     const connectorsRead = (async () => {
