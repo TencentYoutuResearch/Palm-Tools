@@ -2612,3 +2612,62 @@ async fn memory_verification_is_owner_only_and_reflected_in_the_browser() {
     assert!(data["facts"][0]["health"]["last_verified_at"].is_string());
     assert_eq!(data["facts"][0]["health"]["useful_count"], 0);
 }
+
+#[tokio::test]
+async fn memory_git_routes_configure_and_sync_the_owner_vault() {
+    let server = server("git-memory", vec![]).await;
+    let root = server._root.path().join("git-memory-vault");
+    *server.hub.memory.lock() = Some(Arc::new(crate::MemoryHandle {
+        store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
+        budget: tokio::sync::Mutex::new(kode_memory::BudgetStore::open(&root).unwrap()),
+        root: root.clone(),
+    }));
+    let remote = server._root.path().join("remote.git");
+    assert!(std::process::Command::new("git")
+        .args(["init", "--bare", "-b", "memories"])
+        .arg(&remote)
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let agent = register(&server, "git-agent").await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/memory/git", server.url);
+    let sync_url = format!("{url}/sync");
+    assert_eq!(
+        client.get(&url).bearer_auth(&agent.owner_token).send().await.unwrap().status(),
+        403
+    );
+    assert_eq!(
+        client.post(&sync_url).bearer_auth(&agent.owner_token).json(&json!({}))
+            .send().await.unwrap().status(),
+        403
+    );
+    let config = json!({
+        "remote": remote,
+        "branch": "memories",
+        "auto_sync": false,
+        "auto_push": false,
+        "sync_pending": false
+    });
+    let saved: Value = client.post(&url).bearer_auth("admin-test").json(&config)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(saved["branch"], "memories");
+    assert_eq!(saved["remote"], config["remote"]);
+    assert_eq!(saved["initialized"], true);
+
+    let pull: Value = client.post(&sync_url).bearer_auth("admin-test")
+        .json(&json!({"pull_only":true})).send().await.unwrap().error_for_status().unwrap()
+        .json().await.unwrap();
+    assert_eq!(pull["pushed"], false);
+    let sync: Value = client.post(&sync_url).bearer_auth("admin-test")
+        .json(&json!({})).send().await.unwrap().error_for_status().unwrap()
+        .json().await.unwrap();
+    assert_eq!(sync["pushed"], true);
+    let status: Value = client.get(&url).bearer_auth("admin-test")
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(status["auto_sync"], false);
+    assert_eq!(status["auto_push"], false);
+    assert_eq!(status["last_success"]["report"]["pushed"], true);
+}

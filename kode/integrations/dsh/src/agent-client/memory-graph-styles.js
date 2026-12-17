@@ -11,6 +11,13 @@
 .kode-memory-modes button{min-height:30px;padding:4px 12px;white-space:nowrap}
 .kode-memory-modes button[aria-pressed=true]{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);box-shadow:0 1px 4px #101c3514;font-weight:550}
 .kode-memory-orbit button:focus-visible,.kode-memory-modes button:focus-visible,.kode-memory-sphere:focus-visible{outline:2px solid var(--dsw-focus-ring-color,#508aff);outline-offset:-2px}
+.kode-memory-git{min-width:0;margin-bottom:12px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-settings-card-fill);overflow-wrap:anywhere}
+.kode-memory-git-row,.kode-memory-git-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.kode-memory-git-binding{flex:1 1 12em;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px}
+.kode-memory-git-options fieldset{display:grid;gap:8px;min-width:0;max-width:38rem;padding:0;margin:10px 0 0;border:0}
+.kode-memory-git-options input[type=text]{display:block;box-sizing:border-box;width:100%;min-width:0;margin-top:4px;padding:7px 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:inherit;text-overflow:ellipsis}
+.kode-memory-git-check{display:flex;align-items:center;gap:6px}
+.kode-memory-git .kode-config-note{margin:4px 0}
 .kode-memory-orbit{--memory-dark:0;--memory-line:var(--dsw-alias-border-l2);--memory-secondary:var(--dsw-alias-label-secondary);--memory-panel:var(--dsw-alias-settings-card-fill);--memory-accent:#415dca;box-sizing:border-box;display:flex;position:relative;min-width:0;height:clamp(430px,100dvh - 209px,990px);overflow:hidden;background:transparent;isolation:isolate;container-type:inline-size}
 body[data-ds-dark-theme] .kode-memory-orbit{--memory-dark:1;--memory-accent:#a7c0ff}
 .kode-memory-orbit[data-expanded]{position:fixed;inset:0;height:auto;z-index:1000;padding-inline:clamp(14px,2vw,32px);background:var(--dsw-alias-bg-base)}

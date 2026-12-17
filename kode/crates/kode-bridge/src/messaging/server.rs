@@ -66,6 +66,7 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let pairings = crate::direct_pairing::DirectPairings::default();
     let router = crate::build_router_with_pairings(ctx.clone(), pairings, hub.router());
     hub.start();
+    spawn_memory_git_sync();
     let cloud = crate::cloud_sync::CloudSyncManager::new(ctx.clone());
     cloud.start_saved();
     println!("kode-session-server {} {}", hub.node_id(), actual);
@@ -78,4 +79,41 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<()> {
         .await?;
     hub.shutdown();
     Ok(())
+}
+
+/// Keep configured vaults in sync when this service runs without the desktop UI.
+fn spawn_memory_git_sync() {
+    use kode_memory::git_sync;
+    use std::time::Duration;
+
+    let root = crate::resolve_memory_root();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        loop {
+            let root = root.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                if !git_sync::is_enabled(&root) {
+                    return Ok(());
+                }
+                git_sync::sync_background(
+                    &root,
+                    &git_sync::SyncOpts {
+                        do_pull: true,
+                        do_push: true,
+                        message: Some("kode-memory: periodic sync".into()),
+                    },
+                    false,
+                    None,
+                )
+                .map(|_| ())
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "memory.git_sync periodic failed"),
+                Err(error) => tracing::warn!(%error, "memory.git_sync worker failed"),
+            }
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    });
 }

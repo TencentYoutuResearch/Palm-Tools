@@ -2691,7 +2691,9 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.equal(tree.children[0].props.className, 'kode-settings-brand')
   const layout = tree.children[1]
   assert.equal(layout.props.className, 'kode-settings-layout')
-  const [toolbar, section] = layout.children
+  const [toolbar, git, section] = layout.children
+  assert.equal(git.type.name, 'MemoryGit')
+  assert.equal(git.props.host, 'local')
   assert.equal(toolbar.props.className, 'kode-memory-toolbar')
   const [nav, actions] = toolbar.children
   assert.equal(actions.props.className, 'kode-memory-header-actions')
@@ -2722,7 +2724,7 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   const factsPage = factsClient.entry('main', 'kode-memory')().children[0]
   stateIndex = 0
   const factsTree = factsPage.type(factsPage.props)
-  const [factsToolbar, factsSection] = factsTree.children[1].children
+  const [factsToolbar, , factsSection] = factsTree.children[1].children
   const [factsNav] = factsToolbar.children
   assert.equal(factsNav.children[0].props['aria-current'], undefined)
   assert.equal(factsNav.children[1].props['aria-current'], 'page')
@@ -4509,4 +4511,58 @@ test('HandoffDialog resolves and forwards Cursor fastCapability and modelConfigO
   const subagentsSource = readFileSync(new URL('../src/agent-client/subagents-pill.js', import.meta.url), 'utf8')
   assert.match(subagentsSource, /waiting: 'warning'/)
   assert.doesNotMatch(subagentsSource, /StateDot,\s*\{[^}]*size:\s*14/)
+})
+
+test('memory Git renders connection details and prevents duplicate manual syncs', async () => {
+  const remote = 'git@example.com:team/memory.git'
+  const config = { configured: true, initialized: true, remote, branch: 'main' }
+  const slots = []
+  let capture = false, cursor = 0, pendingSync, refreshes = 0, calls = 0
+  const c = client(undefined, {}, { layout: { selectPanel() {} } }, {
+    async fetch(url, options) {
+      if (options?.body && JSON.parse(options.body).action === 'git-sync') {
+        calls++
+        return new Promise(resolve => { pendingSync = resolve })
+      }
+      return Response.json(config)
+    },
+  }, {
+    useState(initial) {
+      if (!capture) return [typeof initial === 'function' ? initial() : initial, () => {}]
+      const index = cursor++
+      slots[index] ??= initial
+      return [slots[index], value => { slots[index] = value }]
+    },
+    useEffect() {},
+    useRef(initial) {
+      if (!capture) return { current: initial }
+      const index = cursor++
+      return (slots[index] ??= { current: initial })
+    },
+  })
+  const page = c.entry('main', 'kode-memory')().children[0]
+  const git = page.type(page.props).children[1].children[1]
+  capture = true
+  slots[0] = config
+  const render = () => {
+    cursor = 0
+    return git.type({ ...git.props, onSynced: async () => { refreshes++ } })
+  }
+  const button = (tree, label) => findNode(tree, node => node.type === 'Button' && node.children.includes(label))
+  const view = render()
+  assert.equal(findNode(view, node => node.props?.className === 'kode-memory-git-binding').props.title, `main · ${remote}`)
+  const click = button(view, '同步 Git').props.onClick
+  const first = click()
+  await click()
+  assert.equal(calls, 1)
+  assert.equal(button(render(), '正在同步…').props.disabled, true)
+  pendingSync(Response.json({ pushed: true }))
+  await first
+  assert.equal(refreshes, 1)
+  assert.ok(findNode(render(), node => node.props?.role === 'status' && node.children.includes('已推送')))
+  const second = button(render(), '同步 Git').props.onClick()
+  pendingSync(Response.json({ error: 'git fetch: authentication failed' }, { status: 400 }))
+  await second
+  assert.equal(refreshes, 1)
+  assert.ok(findNode(render(), node => node.props?.role === 'alert' && node.children.includes('git fetch: authentication failed')))
 })
