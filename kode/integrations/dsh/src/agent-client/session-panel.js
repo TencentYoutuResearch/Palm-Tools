@@ -110,12 +110,6 @@
       return hasPanel ? null : h(Component, props)
     }
   }
-  function panelChildHeader(Component) {
-    return function PanelChildHeaderControl({ slots, ...props }) {
-      const hasPanel = useSlotEntry(slots, 'conversation.session.header.utilities', 'session-panel')
-      return hasPanel ? h(Component, { ...props, childOnly: true }) : null
-    }
-  }
   // `hint` names what the leading icon shows: a tooltip for pointers and hidden text for screen readers.
   function SessionPanelRow({ icon, label, hint, preview, detail, detailTitle = detail, detailInteractive = false, trailing, actionLabel, onClick, expanded, href, compact, remove }) {
     const splitToggle = Boolean(detailInteractive && onClick && !href)
@@ -812,7 +806,6 @@
     })
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-handoff-dialog', inject: () => ({ sessions: ctx.sessions }) }, HandoffOverlay))
     ctx.slots.inject('conversation.session.header.actions', function* () {
-      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-child-nav', order: -120, inject: session }, panelChildHeader(AgentIdentity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-agent-identity', order: -100, inject: session }, legacyHeader(AgentIdentity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-handoff', order: 100, inject: session }, legacyHeader(HandoffAction))

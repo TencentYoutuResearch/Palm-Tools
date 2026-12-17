@@ -1906,16 +1906,23 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
     'dismiss', ['bot-settings', 'bot-kanade', 'identity'],
   ])
 
-  // AgentIdentity on s-child (adopted partner child): compact right-side identity with own DeepSeek娘 avatar + model pill (no duplicate title or parent crumb)
+  // AgentIdentity on s-child (adopted partner child): single legacy identity with its own DeepSeek娘 avatar and the child title; no model pill
   const childHeader = scope.AgentIdentity({ sessionId: 's-child', sessions })
-  assert.equal(childHeader.props.className, 'kode-agent-identity is-child-nav')
-  assert.equal(childHeader.children.length, 1)
-  const [childSelf] = childHeader.children
-  assert.equal(childSelf.props.className, 'kode-child-self')
-  assert.equal(childSelf.children[0].props['aria-label'], '设置会话头像与背景')
-  assert.equal(childSelf.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
-  assert.equal(childSelf.children[1].props.className, 'kode-child-model-pill')
-  assert.equal(childSelf.children[1].children[0], 'deepseek-v4.1-flash')
+  assert.equal(childHeader.props.className, 'kode-agent-identity')
+  assert.equal(childHeader.children[0].props['aria-label'], '设置会话头像与背景')
+  assert.equal(childHeader.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
+  assert.equal(childHeader.children[1].children[0], '子会话：排查头像')
+  assert.equal(findNode(childHeader, n => n.props?.className === 'kode-child-model-pill'), undefined, 'header carries no model pill')
+
+  // The details card keeps the identity, so the header slot no longer registers a panel-mode child identity
+  const wiring = client()
+  const headerEntries = () => wiring.ctx.slots.entries('conversation.session.header.actions').map(entry => entry.options.id)
+  assert.deepEqual(headerEntries(), ['kode-native-subagents', 'kode-agent-identity', 'kode-handoff'], 'no kode-child-nav header entry')
+  const headerIdentity = wiring.entryById('kode-agent-identity')
+  const headerProps = { sessionId: 'fixture', sessions: wiring.ctx.sessions, slots: wiring.ctx.slots }
+  assert.equal(headerIdentity(headerProps)?.type.name, 'AgentIdentity', 'legacy header identity stays for hosts without the details card')
+  wiring.addSlot('conversation.session.header.utilities', 'session-panel', wiring.native)
+  assert.equal(headerIdentity(headerProps), null, 'header identity yields to the details card')
 
   // HeaderChildParentLineage on s-child: injects left-side parent breadcrumb (← 小奏-Kode / 立华奏) beside native title
   const childLineage = scope.HeaderChildParentLineage({ sessionId: 's-child', lineageSessionId: 's-child', sessions })
