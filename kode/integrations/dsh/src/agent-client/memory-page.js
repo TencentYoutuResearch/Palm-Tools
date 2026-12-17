@@ -160,6 +160,7 @@
     const [remoteError, setRemoteError] = useState('')
     const [remoteRecovery, setRemoteRecovery] = useState(false)
     const [tab, setTab] = useState('pending')
+    const [gitRefresh, setGitRefresh] = useState(0)
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState('')
     const [actionError, setActionError] = useState('')
@@ -256,6 +257,12 @@
       } finally {
         if (request === factsRequest.current) setFactsLoading(false)
       }
+    }
+    // Read the latest filters if they changed while Git was running.
+    const refreshAfterGit = useRef(null)
+    refreshAfterGit.current = async targetHost => {
+      if (targetHost !== hostRef.current) return
+      await Promise.all([reloadPending(targetHost), loadFacts(factsQuery, factsScope, targetHost)])
     }
     useEffect(() => {
       setSelectedIds(new Set()); setEditingId(null); setReasonTarget(null); setNotice(''); setActionError('')
@@ -408,7 +415,8 @@
             showHostPicker && h('div', { className: 'kode-memory-host-picker' },
               // Until the host list arrives, hold the picker's slot (when it was shown last time) with the current host, inert.
               h(SelectField, { label: '主机', showLabel: false, value: host, options: hostsLoaded ? hostOptions : [{ value: host, label: host === 'local' ? '此计算机' : host }], disabled: !hostsLoaded || busy, onChange: switchHost })),
-            h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => { void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } }, '刷新'))),
+            h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => { setGitRefresh(v => v + 1); void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } }, '刷新'))),
+        h(MemoryGit, { key: host, host, refresh: gitRefresh, onSynced: () => refreshAfterGit.current(host) }),
         h('section', { id: `kode-memory-${tab}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': tab === 'pending' ? '待审批记忆' : '已入库记忆' },
           tab === 'pending' && h('div', { className: 'kode-memory-stats' },
             h('span', { className: 'kode-memory-stat' }, '能量上限 ', h('strong', null, String(maxEnergy)), ' · 批准后全额返还，6 小时恢复至上限')),

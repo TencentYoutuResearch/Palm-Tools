@@ -125,3 +125,34 @@ test('memory api surfaces 503 when remote Kode backend is older and lacks review
   assert.equal(res.status, 503)
   assert.equal(res.body.code, 'KODE_SERVICE_UPDATE_REQUIRED')
 })
+
+test('memory Git routes preserve owner admission, data, and diagnostics', async () => {
+  const calls = []
+  const api = fixture(async (path, body) => {
+    calls.push([path, body])
+    if (path.endsWith('/sync')) throw new Error('git fetch: authentication failed')
+    return { remote: 'git@example.com:team/memory.git', branch: 'main' }
+  })
+  const config = { remote: '', auto_sync: true, auto_push: false, sync_pending: false }
+  const save = { method: 'POST', body: { action: 'git-configure', ...config } }
+  const sync = { method: 'POST', body: { action: 'git-sync', pull_only: true } }
+  api.setOwner(false)
+  for (const request of [{ query: '?view=git' }, save, sync]) {
+    assert.equal((await api.request(request)).status, 403)
+  }
+  api.setOwner(true)
+  assert.equal((await api.request({ ...save, body: { ...save.body, auto_sync: 'true' } })).status, 400)
+  assert.equal(calls.length, 0)
+  assert.equal((await api.request({ query: '?view=git' })).body.branch, 'main')
+  assert.equal((await api.request(save)).status, 200)
+  assert.deepEqual(await api.request(sync), {
+    status: 400,
+    body: { error: 'git fetch: authentication failed' },
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  })
+  assert.deepEqual(calls, [
+    ['/api/v1/messaging/memory/git', undefined],
+    ['/api/v1/messaging/memory/git', config],
+    ['/api/v1/messaging/memory/git/sync', { pull_only: true }],
+  ])
+})

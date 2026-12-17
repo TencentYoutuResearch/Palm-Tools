@@ -19106,6 +19106,231 @@
       "de": "Internes Git-Bare-Repository (nur zur Ansicht und Bereinigung; von der Hauptverzeichnis-Synchronisierung ausgeschlossen)",
       "ru": "Внутренний bare-репозиторий Git (только для просмотра и очистки; не участвует в синхронизации основного каталога)",
       "pt": "Repositório Git bare interno (apenas para inspeção e limpeza; excluído da sincronização principal)"
+    },
+    "已初始化": {
+      "en": "Initialized",
+      "ja": "初期化済み",
+      "es": "Inicializado",
+      "fr": "Initialisé",
+      "de": "Initialisiert",
+      "ru": "Инициализировано",
+      "pt": "Inicializado"
+    },
+    "已提交": {
+      "en": "Committed",
+      "ja": "コミット済み",
+      "es": "Cambios registrados",
+      "fr": "Commit créé",
+      "de": "Commit erstellt",
+      "ru": "Коммит создан",
+      "pt": "Commit criado"
+    },
+    "已拉取": {
+      "en": "Pulled",
+      "ja": "取得済み",
+      "es": "Cambios descargados",
+      "fr": "Modifications récupérées",
+      "de": "Änderungen abgerufen",
+      "ru": "Изменения получены",
+      "pt": "Alterações baixadas"
+    },
+    "已推送": {
+      "en": "Pushed",
+      "ja": "プッシュ済み",
+      "es": "Cambios enviados",
+      "fr": "Modifications poussées",
+      "de": "Änderungen übertragen",
+      "ru": "Изменения отправлены",
+      "pt": "Alterações enviadas"
+    },
+    "已更新 {n} 条索引": {
+      "en": "Updated {n} index entries",
+      "ja": "インデックスを {n} 件更新",
+      "es": "Entradas actualizadas en el índice: {n}",
+      "fr": "Entrées d’index mises à jour : {n}",
+      "de": "Aktualisierte Indexeinträge: {n}",
+      "ru": "Записей индекса обновлено: {n}",
+      "pt": "Entradas de índice atualizadas: {n}"
+    },
+    "Git 同步完成，无变更": {
+      "en": "Git sync complete, no changes",
+      "ja": "Git 同期完了、変更なし",
+      "es": "Sincronización Git completa, sin cambios",
+      "fr": "Synchronisation Git terminée, aucun changement",
+      "de": "Git-Synchronisierung abgeschlossen, keine Änderungen",
+      "ru": "Синхронизация Git завершена, изменений нет",
+      "pt": "Sincronização Git concluída, sem alterações"
+    },
+    "更新所选主机的 Kode 服务后即可使用 Git 同步。": {
+      "en": "Update the Kode service on the selected host to use Git sync.",
+      "ja": "Git 同期を使うには選択したホストの Kode サービスを更新してください。",
+      "es": "Actualiza el servicio Kode del host seleccionado para usar la sincronización Git.",
+      "fr": "Mettez à jour le service Kode sur l’hôte sélectionné pour utiliser la synchronisation Git.",
+      "de": "Aktualisieren Sie den Kode-Dienst auf dem ausgewählten Host, um Git-Synchronisierung zu nutzen.",
+      "ru": "Обновите службу Kode на выбранном хосте, чтобы использовать синхронизацию Git.",
+      "pt": "Atualize o serviço Kode no host selecionado para usar a sincronização Git."
+    },
+    "Git 设置已保存": {
+      "en": "Git settings saved",
+      "ja": "Git 設定を保存しました",
+      "es": "Ajustes de Git guardados",
+      "fr": "Paramètres Git enregistrés",
+      "de": "Git-Einstellungen gespeichert",
+      "ru": "Настройки Git сохранены",
+      "pt": "Configurações do Git salvas"
+    },
+    "Git 同步已跳过：{reason}": {
+      "en": "Git sync skipped: {reason}",
+      "ja": "Git 同期をスキップ: {reason}",
+      "es": "Sincronización Git omitida: {reason}",
+      "fr": "Synchronisation Git ignorée : {reason}",
+      "de": "Git-Synchronisierung übersprungen: {reason}",
+      "ru": "Синхронизация Git пропущена: {reason}",
+      "pt": "Sincronização Git ignorada: {reason}"
+    },
+    "仅本地 Git": {
+      "en": "Local Git only",
+      "ja": "ローカル Git のみ",
+      "es": "Solo Git local",
+      "fr": "Git local uniquement",
+      "de": "Nur lokales Git",
+      "ru": "Только локальный Git",
+      "pt": "Apenas Git local"
+    },
+    "Git 尚未配置": {
+      "en": "Git not configured",
+      "ja": "Git 未設定",
+      "es": "Git sin configurar",
+      "fr": "Git non configuré",
+      "de": "Git nicht eingerichtet",
+      "ru": "Git не настроен",
+      "pt": "Git não configurado"
+    },
+    "Git 状态不可用": {
+      "en": "Git status unavailable",
+      "ja": "Git の状態を取得できません",
+      "es": "Estado de Git no disponible",
+      "fr": "État Git indisponible",
+      "de": "Git-Status nicht verfügbar",
+      "ru": "Статус Git недоступен",
+      "pt": "Status do Git indisponível"
+    },
+    "正在读取 Git 状态…": {
+      "en": "Reading Git status…",
+      "ja": "Git の状態を取得中…",
+      "es": "Consultando el estado de Git…",
+      "fr": "Lecture de l’état Git…",
+      "de": "Git-Status wird gelesen…",
+      "ru": "Чтение статуса Git…",
+      "pt": "Consultando o status do Git…"
+    },
+    "Git 设置": {
+      "en": "Git settings",
+      "ja": "Git 設定",
+      "es": "Ajustes de Git",
+      "fr": "Paramètres Git",
+      "de": "Git-Einstellungen",
+      "ru": "Настройки Git",
+      "pt": "Configurações do Git"
+    },
+    "正在同步…": {
+      "en": "Syncing…",
+      "ja": "同期中…",
+      "es": "Sincronizando…",
+      "fr": "Synchronisation…",
+      "de": "Synchronisierung läuft…",
+      "ru": "Синхронизация…",
+      "pt": "Sincronizando…"
+    },
+    "同步 Git": {
+      "en": "Sync Git",
+      "ja": "Git を同期",
+      "es": "Sincronizar Git",
+      "fr": "Synchroniser Git",
+      "de": "Git synchronisieren",
+      "ru": "Синхронизировать Git",
+      "pt": "Sincronizar Git"
+    },
+    "Git 远端地址": {
+      "en": "Git remote URL",
+      "ja": "Git リモート URL",
+      "es": "URL remota de Git",
+      "fr": "URL du dépôt distant Git",
+      "de": "Git-Remote-URL",
+      "ru": "URL удалённого репозитория Git",
+      "pt": "URL do repositório remoto Git"
+    },
+    "留空并保存会移除 origin。": {
+      "en": "Save with an empty URL to remove origin.",
+      "ja": "空欄で保存すると origin を削除します。",
+      "es": "Guarda con la URL vacía para eliminar origin.",
+      "fr": "Enregistrez avec une URL vide pour supprimer origin.",
+      "de": "Eine leere URL speichern, um origin zu entfernen.",
+      "ru": "Сохраните пустой URL, чтобы удалить origin.",
+      "pt": "Salve com a URL vazia para remover origin."
+    },
+    "自动同步": {
+      "en": "Automatic sync",
+      "ja": "自動同期",
+      "es": "Sincronización automática",
+      "fr": "Synchronisation automatique",
+      "de": "Automatische Synchronisierung",
+      "ru": "Автосинхронизация",
+      "pt": "Sincronização automática"
+    },
+    "自动推送": {
+      "en": "Automatic push",
+      "ja": "自動プッシュ",
+      "es": "Envío automático",
+      "fr": "Push automatique",
+      "de": "Automatischer Push",
+      "ru": "Автоматическая отправка",
+      "pt": "Push automático"
+    },
+    "将待审批记忆纳入 Git 历史": {
+      "en": "Include pending memories in Git history",
+      "ja": "承認待ちのメモリを Git 履歴に含める",
+      "es": "Incluir memorias pendientes en el historial de Git",
+      "fr": "Inclure les mémoires en attente dans l’historique Git",
+      "de": "Ausstehende Erinnerungen in den Git-Verlauf aufnehmen",
+      "ru": "Включать ожидающие одобрения записи в историю Git",
+      "pt": "Incluir memórias pendentes no histórico do Git"
+    },
+    "仅拉取已保存的远端": {
+      "en": "Pull only from saved remote",
+      "ja": "保存済みのリモートから取得のみ",
+      "es": "Solo descargar del remoto guardado",
+      "fr": "Récupérer depuis le dépôt distant enregistré",
+      "de": "Nur vom gespeicherten Remote abrufen",
+      "ru": "Только получить изменения из сохранённого репозитория",
+      "pt": "Apenas baixar do remoto salvo"
+    },
+    "未推送的 Git 历史包含待审批记忆，推送已暂停。": {
+      "en": "Push paused because unpublished Git history includes pending memories.",
+      "ja": "未プッシュの Git 履歴に承認待ちのメモリが含まれるため、プッシュを停止しました。",
+      "es": "El envío se pausó porque el historial Git sin publicar incluye memorias pendientes.",
+      "fr": "Le push est suspendu car l’historique Git non publié contient des mémoires en attente.",
+      "de": "Der Push wurde angehalten, da der unveröffentlichte Git-Verlauf ausstehende Erinnerungen enthält.",
+      "ru": "Отправка приостановлена: неопубликованная история Git содержит записи, ожидающие одобрения.",
+      "pt": "O push foi pausado porque o histórico Git não publicado contém memórias pendentes."
+    },
+    "上次 Git 操作失败：{operation}": {
+      "en": "Last Git operation failed: {operation}",
+      "ja": "前回の Git 操作に失敗: {operation}",
+      "es": "Falló la última operación Git: {operation}",
+      "fr": "Dernière opération Git en échec : {operation}",
+      "de": "Letzter Git-Vorgang fehlgeschlagen: {operation}",
+      "ru": "Последняя операция Git завершилась ошибкой: {operation}",
+      "pt": "Falha na última operação Git: {operation}"
+    },
+    "Git 分支": {
+      "en": "Git branch",
+      "ja": "Git ブランチ",
+      "es": "Rama de Git",
+      "fr": "Branche Git",
+      "de": "Git-Branch",
+      "ru": "Ветка Git",
+      "pt": "Branch do Git"
     }
   }
 }

@@ -89,7 +89,7 @@ pub fn save_config(root: &Path, cfg: &SyncConfig) -> Result<()> {
 
 // ─── SyncReport ───────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncReport {
     pub committed: bool,
     pub pulled: bool,
@@ -341,8 +341,35 @@ pub fn configure(
     auto_sync: Option<bool>,
     sync_pending: Option<bool>,
 ) -> Result<()> {
+    configure_branch(root, remote, None, auto_push, auto_sync, sync_pending)
+}
+
+/// Configure the initial branch or adopt the branch already checked out.
+pub fn configure_branch(
+    root: &Path,
+    remote: Option<&str>,
+    branch: Option<&str>,
+    auto_push: Option<bool>,
+    auto_sync: Option<bool>,
+    sync_pending: Option<bool>,
+) -> Result<()> {
     let _lock = lock_sync(root)?;
     let mut cfg = load_config(root)?;
+    if let Some(branch) = branch.filter(|branch| *branch != cfg.branch) {
+        anyhow::ensure!(
+            !branch.starts_with('-')
+                && git_ok(root, &["check-ref-format", &format!("refs/heads/{branch}")]),
+            "invalid memory Git branch"
+        );
+        if is_git_repo(root) {
+            let current = git(root, &["symbolic-ref", "--short", "HEAD"])?;
+            anyhow::ensure!(
+                String::from_utf8_lossy(&current.stdout).trim() == branch,
+                "memory Git branch must match the vault's checked-out branch"
+            );
+        }
+        cfg.branch = branch.to_owned();
+    }
     if let Some(remote) = remote.map(str::trim) {
         if remote.is_empty() {
             if is_git_repo(root) && git_ok(root, &["remote", "get-url", "origin"]) {
@@ -484,6 +511,18 @@ pub fn last_error(root: &Path) -> Option<String> {
     std::fs::read_to_string(private_dir(root).join("sync-error")).ok()
 }
 
+/// Last completed Git operation, shared by status readers on this host.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SyncSuccess {
+    pub at: String,
+    pub report: SyncReport,
+}
+
+pub fn last_success(root: &Path) -> Option<SyncSuccess> {
+    let bytes = std::fs::read(private_dir(root).join("sync-success.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 fn sync_inner(
     store: Option<&mut crate::MemoryStore>,
     root: &Path,
@@ -516,6 +555,20 @@ fn sync_inner(
             let _ = std::fs::remove_file(status);
         }
         _ => {}
+    }
+    if let Ok(report) = &result {
+        if report.skipped_reason.is_none()
+            && (force || opts.do_pull || report.committed || report.pushed)
+        {
+            let path = private_dir(root).join("sync-success.json");
+            let state = SyncSuccess {
+                at: chrono::Utc::now().to_rfc3339(),
+                report: report.clone(),
+            };
+            if let Ok(json) = serde_json::to_string(&state) {
+                let _ = atomic_write(&path.with_extension("tmp"), &path, &json);
+            }
+        }
     }
     result
 }
