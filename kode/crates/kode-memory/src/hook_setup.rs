@@ -721,6 +721,10 @@ pub fn resolve_named_binary(name: &str) -> Option<PathBuf> {
     // 但 hook 配置应优先引用已安装 kode.app 的 sidecar,避免 PATH 上旧版
     // ~/.cargo/bin/kode-memory 抢先导致子命令不匹配。
     if cfg!(target_os = "macos") {
+        let electron = PathBuf::from("/Applications/Kode.app/Contents/Resources/bin").join(name);
+        if is_executable(&electron) {
+            return Some(electron);
+        }
         let candidate = PathBuf::from("/Applications/kode.app/Contents/MacOS").join(name);
         if is_executable(&candidate) {
             return Some(candidate);
@@ -1140,8 +1144,8 @@ fn mcp_config_paths() -> Vec<(String, PathBuf)> {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".codex"));
-    vec![
-        ("claude".into(), claude_dir.join(".claude.json")),
+    let mut paths = vec![
+        ("claude".into(), home.join(".claude.json")),
         ("codebuddy".into(), home.join(".codebuddy/mcp.json")),
         ("codebuddy".into(), home.join(".codebuddy.json")),
         ("cursor".into(), home.join(".cursor/mcp.json")),
@@ -1149,7 +1153,12 @@ fn mcp_config_paths() -> Vec<(String, PathBuf)> {
         ("tclaude".into(), home.join(".tclaude/.claude.json")),
         ("codex".into(), codex_home.join("config.toml")),
         ("tcodex".into(), home.join(".tcodex/config.toml")),
-    ]
+    ];
+    let custom = claude_dir.join(".claude.json");
+    if !paths.iter().any(|(_, path)| path == &custom) {
+        paths.push(("claude".into(), custom));
+    }
+    paths
 }
 
 fn json_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
@@ -1161,7 +1170,7 @@ fn json_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
     let Some(command) = memory.get("command").and_then(|v| v.as_str()) else {
         return Vec::new();
     };
-    if Path::new(command).file_name().and_then(|name| name.to_str()) != Some(MCP_SIDECAR_BINARY) {
+    if !managed_command(command) {
         return Vec::new(); // user-owned foreign server: never touch
     }
     let mut issues = Vec::new();
@@ -1197,43 +1206,49 @@ fn json_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
     issues
 }
 
+fn managed_command(command: &str) -> bool {
+    let name = Path::new(command).file_name().and_then(|v| v.to_str());
+    name == Some(MCP_SIDECAR_BINARY) || cfg!(windows) && name == Some("kode-memory-mcp.exe")
+}
+
 fn toml_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let Some(section) = text.lines().position(|line| line.trim() == "[mcp_servers.memory]") else {
-        return Vec::new();
+    let Some(doc) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+    else {
+        return vec![];
     };
-    let body: Vec<&str> = text.lines().skip(section + 1).take_while(|line| !line.trim().starts_with('[')).collect();
-    let command = body.iter().find_map(|line| {
-        line.trim().strip_prefix("command")?.trim().strip_prefix('=')?.trim().trim_matches(['\'', '"']).to_string().into()
-    });
-    let mut issues = Vec::new();
-    if let Some(command) = command {
-        let current = Path::new(command.trim());
-        if is_outdated_mcp_binary(current, expected) {
-            issues.push((
-                format!("stale MCP binary {command}"),
-                format!("refresh command to {}", expected.display()),
-            ));
+    let Some(server) = doc.get("mcp_servers").and_then(|s| s.get("memory")) else {
+        return vec![];
+    };
+    let Some(command) = server
+        .get("command")
+        .and_then(|v| v.as_str())
+        .filter(|c| managed_command(c))
+    else {
+        return vec![];
+    };
+    let mut issues = vec![];
+    if is_outdated_mcp_binary(Path::new(command), expected) {
+        issues.push((
+            format!("stale MCP binary {command}"),
+            format!("refresh command to {}", expected.display()),
+        ));
+    }
+    if let Some(vars) = server.get("env_vars").and_then(|v| v.as_array()) {
+        for name in ISOLATED_MCP_ENV {
+            if !vars.iter().any(|v| v.as_str() == Some(name)) {
+                issues.push((
+                    format!("missing isolated env_vars {name}"),
+                    "add dynamic env_vars entry".into(),
+                ));
+            }
         }
-    }
-    let env_vars = body.iter().find(|line| line.trim().starts_with("env_vars")).map(|line| line.to_string()).unwrap_or_default();
-    if !env_vars.is_empty() && !env_vars.contains("env_vars") {
-        return issues;
-    }
-    if env_vars.is_empty() {
+    } else {
         issues.push((
             "missing env_vars array".into(),
             "add dynamic KODE_* pass-through".into(),
         ));
-        return issues;
-    }
-    for name in ISOLATED_MCP_ENV {
-        if !env_vars.contains(name) {
-            issues.push((
-                format!("missing isolated env_vars {name}"),
-                "add dynamic env_vars entry".into(),
-            ));
-        }
     }
     issues
 }
