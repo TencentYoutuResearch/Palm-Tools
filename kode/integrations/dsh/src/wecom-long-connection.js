@@ -213,6 +213,23 @@ export class WeComLongConnection {
     await client.sendMessage(chatId, { msgtype: 'markdown', markdown: { content } })
   }
 
+  /** Upload a local media buffer on this bot's long connection and return its media_id. */
+  async uploadMedia(kind, buffer, filename) {
+    const client = this.client
+    if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
+    if (typeof client.uploadMedia !== 'function') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接不支持上传媒体文件`)
+    return client.uploadMedia(buffer, { type: kind, filename })
+  }
+
+  /** Proactively push an uploaded media_id (file/image/video) to a chat as this bot. */
+  async sendMedia(chatId, kind, mediaId, { title, description } = {}) {
+    const client = this.client
+    if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
+    if (typeof client.sendMediaMessage !== 'function') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接不支持发送媒体消息`)
+    const videoOptions = kind === 'video' && (title || description) ? { title, description } : undefined
+    await client.sendMediaMessage(chatId, kind, mediaId, videoOptions)
+  }
+
   /** Answer a received message in place; WeCom shows the stream as one growing reply. */
   async replyStream(frame, streamId, content, finish = false) {
     const client = this.client

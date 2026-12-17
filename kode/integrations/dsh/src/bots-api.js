@@ -759,11 +759,18 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (!draft || draft.kind !== 'outbound') throw new Error('这条草稿已不存在')
     if (draft.status !== 'needs_user') throw new Error('这条草稿已经处理过了')
     const content = typeof input.content === 'string' && input.content.trim() ? input.content.slice(0, 8000) : draft.payload?.content
-    if (draft.payload?.channel !== 'wecom' || !draft.payload?.chat_id || !content) throw new Error('草稿缺少发送目标或内容')
+    const attachments = Array.isArray(draft.payload?.attachments) ? draft.payload.attachments.slice(0, 10) : []
+    if (draft.payload?.channel !== 'wecom' || !draft.payload?.chat_id || (!content && !attachments.length)) throw new Error('草稿缺少发送目标或内容')
     if (!wecom) throw new Error('企业微信机器人桥接尚未就绪')
-    const sent = await runWeComTool(wecom, 'wecom_message_send', { chat_id: draft.payload.chat_id, content, format: draft.payload.format ?? 'markdown', owner_bot_id: draft.bot })
+    const sent = await runWeComTool(wecom, 'wecom_message_send', {
+      chat_id: draft.payload.chat_id,
+      content: content ?? '',
+      format: draft.payload.format ?? 'markdown',
+      owner_bot_id: draft.bot,
+      ...(attachments.length ? { attachments } : {}),
+    })
     if (sent?.ok === false) throw new Error(sent.error ?? '企业微信发送失败')
-    await backend.call(TASKS, { action: 'upsert', task: { id: draft.id, status: 'done', reason: '已发送', detail: content, payload: { ...draft.payload, content } } })
+    await backend.call(TASKS, { action: 'upsert', task: { id: draft.id, status: 'done', reason: '已发送', detail: content || `发送 ${attachments.length} 个附件`, payload: { ...draft.payload, content: content ?? '', ...(attachments.length ? { attachments } : {}) } } })
   }
   const builder = async input => {
     const runtime = ctx.get('kodeAgents'), creator = ctx.get('kodeSessionCreator'), registry = ctx.get('workspaceRegistry')

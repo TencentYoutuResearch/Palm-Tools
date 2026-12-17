@@ -15,9 +15,9 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, constants as fsConstants } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node:path'
 import { admitHostRequest } from './host-admission.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { WeComLongConnection } from './wecom-long-connection.js'
@@ -29,6 +29,10 @@ const MAX_SEEN = 2000
 const DEFAULT_POLL_SECS = 30
 const VALID_CHAT_ID = /^[^\x00-\x1f\s]{1,160}$/
 const VALID_BOT_ID = /^aib[\w-]+$/
+const MEDIA_KINDS = new Set(['image', 'file', 'video'])
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i
+const MAX_ATTACHMENTS = 10
+const MAX_MEDIA_BYTES = 50 * 1024 * 1024
 
 export const DEFAULT_WECOM_CONFIG = {
   enabled: false,
@@ -87,6 +91,57 @@ function extractApiError(parsed) {
     errmsg: String(parsed.errmsg ?? 'wecom-cli error'),
     help_message: typeof parsed.help_message === 'string' ? parsed.help_message.replace(/\\n/g, '\n') : null,
   }
+}
+
+export function extractMediaId(parsed) {
+  if (!parsed) return ''
+  if (typeof parsed === 'string') {
+    try { return extractMediaId(JSON.parse(parsed)) } catch { return '' }
+  }
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const id = extractMediaId(item)
+      if (id) return id
+    }
+    return ''
+  }
+  if (typeof parsed !== 'object') return ''
+  for (const key of ['media_id', 'mediaId']) {
+    if (typeof parsed[key] === 'string' && parsed[key].trim()) return parsed[key].trim()
+  }
+  for (const key of ['results_json', 'result', 'data']) {
+    const id = extractMediaId(parsed[key])
+    if (id) return id
+  }
+  return ''
+}
+
+function resolveWeComFilePath(value) {
+  let raw = String(value ?? '').trim()
+  if (!raw) return ''
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) raw = join(homedir(), raw.slice(1))
+  return resolvePath(raw)
+}
+
+function inferWeComMediaKind(filePath, requested) {
+  const kind = String(requested ?? '').trim().toLowerCase()
+  if (kind && kind !== 'auto') {
+    if (!MEDIA_KINDS.has(kind)) throw new Error('附件类型只支持 image、file 或 video')
+    return kind
+  }
+  return IMAGE_EXT_RE.test(filePath) ? 'image' : 'file'
+}
+
+function normalizeAttachmentInput(item) {
+  if (typeof item === 'string') return { path: item }
+  if (item && typeof item === 'object') return {
+    path: item.path ?? item.file_path ?? item.filePath,
+    kind: item.kind ?? item.type,
+    filename: item.filename,
+    title: item.title,
+    description: item.description,
+  }
+  return { path: item }
 }
 
 function unwrapItems(parsed, keys) {
@@ -180,7 +235,7 @@ export class WeComBridge {
     this.backend = backend
     this.binary = resolveWeComBinary(binary)
     this.runner = runner ?? ((args, signal, options = {}) => execFileAsync(this.binary, args, {
-      timeout: 15000, maxBuffer: 4 * 1024 * 1024, signal,
+      timeout: options?.timeout ?? 15000, maxBuffer: 4 * 1024 * 1024, signal,
       ...(options?.env ? { env: options.env } : {}),
     }))
     this.logger = logger ?? console
@@ -315,33 +370,57 @@ export class WeComBridge {
     return { messages: normalizeWeComMessages(parsed, id), next_cursor: parsed.next_cursor ?? null, help_message: null }
   }
 
-  async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id, bot_id, session_id } = {}, signal) {
+  async resolveSendTarget({ chat_id, owner_bot_id, bot_id } = {}) {
     const id = String(chat_id ?? '').trim()
-    if (!id || !VALID_CHAT_ID.test(id)) throw new Error('请提供有效的 chat_id')
-    const text = String(content ?? '').trim()
-    if (!text) throw new Error('消息内容不能为空')
-    if (text.length > 4096) throw new Error('消息内容不能超过 4096 字')
-    // A 伙伴 with its own WeCom bot always speaks as that bot; otherwise reply
-    // as whichever bot last heard from this chat, else fall back to wecom-cli.
     const explicitBot = String(bot_id ?? '').trim() || null
     const ownBot = explicitBot || (owner_bot_id ? await this.botIdForOwner?.(owner_bot_id) : null)
     const botId = ownBot || (owner_bot_id ? null : this.lastBotByChat.get(id))
-    const connection = botId ? this.connectionFor(botId) : null
+    return { explicitBot, ownBot, botId, connection: botId ? this.connectionFor(botId) : null }
+  }
+
+  async prepareMediaAttachment(item) {
+    const input = normalizeAttachmentInput(item)
+    const path = resolveWeComFilePath(input.path)
+    if (!path) throw new Error('请提供要发送的文件路径')
+    let info
+    try {
+      info = await stat(path)
+    } catch (error) {
+      if (error?.code === 'ENOENT') throw new Error(`文件不存在：${path}`)
+      throw new Error(`无法读取文件 ${path}：${error?.message ?? error}`)
+    }
+    if (!info.isFile()) throw new Error(`不是普通文件：${path}`)
+    if (!info.size) throw new Error(`文件为空：${path}`)
+    if (info.size > MAX_MEDIA_BYTES) throw new Error(`文件超过 50MB 上限：${basename(path)}`)
+    const kind = inferWeComMediaKind(path, input.kind)
+    const filename = basename(String(input.filename ?? '').trim() || path)
+    return {
+      path,
+      kind,
+      filename,
+      size: info.size,
+      ...(input.title ? { title: String(input.title) } : {}),
+      ...(input.description ? { description: String(input.description) } : {}),
+    }
+  }
+
+  async sendText(chatId, text, format, target, sessionId, signal) {
+    const { ownBot, botId, connection } = target
     if (connection?.state.phase === 'connected') {
-      if (await this.replyStreams.answer(session_id, botId, id, text)) return { ok: true, via: 'reply_stream', bot_id: botId }
-      await connection.send(id, text)
+      if (await this.replyStreams.answer(sessionId, botId, chatId, text)) return { ok: true, via: 'reply_stream', bot_id: botId }
+      await connection.send(chatId, text)
       return { ok: true, via: 'long_connection', bot_id: botId }
     }
     if (botId && botId !== this.botId && this.cliEnabled(botId)) {
-      const sent = await this.sendBotCli(botId, id, text, signal)
+      const sent = await this.sendBotCli(botId, chatId, text, signal)
       if (sent) return sent
     }
     if (ownBot && (!this.botId || ownBot !== this.botId)) {
       return { ok: false, error: `企微机器人 ${ownBot} 的长连接当前未连接，消息没有发出。请在伙伴的企业微信连接器里检查 Bot ID / Secret。` }
     }
     const args = format === 'text'
-      ? ['message', 'send', '--chat-id', id, '--msg-type', 'text', '--text', JSON.stringify({ content: text })]
-      : ['message', 'aibot', 'send', '--chat-id', id, '--msg-type', 'markdown', '--markdown', JSON.stringify({ content: text })]
+      ? ['message', 'send', '--chat-id', chatId, '--msg-type', 'text', '--text', JSON.stringify({ content: text })]
+      : ['message', 'aibot', 'send', '--chat-id', chatId, '--msg-type', 'markdown', '--markdown', JSON.stringify({ content: text })]
     const res = await this.run(args, signal)
     if (!res.ok) throw new Error(res.error)
     const parsed = parseWeComOutput(res.stdout)
@@ -352,6 +431,122 @@ export class WeComBridge {
     }
     this.authNotice = null
     return { ok: true, result: parsed }
+  }
+
+  async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id, bot_id, session_id, attachments } = {}, signal) {
+    const id = String(chat_id ?? '').trim()
+    if (!id || !VALID_CHAT_ID.test(id)) throw new Error('请提供有效的 chat_id')
+    const text = String(content ?? '').trim()
+    const rawAttachments = Array.isArray(attachments) ? attachments : attachments ? [attachments] : []
+    if (rawAttachments.length > MAX_ATTACHMENTS) throw new Error(`一次最多发送 ${MAX_ATTACHMENTS} 个附件`)
+    if (!text && !rawAttachments.length) throw new Error('消息内容不能为空')
+    if (text.length > 4096) throw new Error('消息内容不能超过 4096 字')
+    const prepared = []
+    for (const item of rawAttachments) prepared.push(await this.prepareMediaAttachment(item))
+    // A 伙伴 with its own WeCom bot always speaks as that bot; otherwise reply
+    // as whichever bot last heard from this chat, else fall back to wecom-cli.
+    const target = await this.resolveSendTarget({ chat_id: id, bot_id, owner_bot_id })
+    let textResult = null
+    if (text) {
+      textResult = await this.sendText(id, text, format, target, session_id, signal)
+      if (textResult?.ok === false) return textResult
+    }
+    if (!prepared.length) return textResult
+    const sent = []
+    for (const file of prepared) {
+      const media = await this.sendPreparedMedia(id, file, target, signal)
+      if (media?.ok === false) {
+        return {
+          ...media,
+          ...(textResult ? { text_sent: true, text: textResult } : {}),
+          ...(sent.length ? { attachments_sent: sent } : {}),
+        }
+      }
+      sent.push(media)
+    }
+    return {
+      ok: true,
+      via: textResult?.via ?? sent[0]?.via,
+      ...(target.botId ? { bot_id: target.botId } : {}),
+      ...(textResult ? { text: textResult } : {}),
+      attachments: sent,
+    }
+  }
+
+  async sendMedia({ chat_id, path, file_path, filePath, kind, type, filename, title, description, owner_bot_id, bot_id } = {}, signal) {
+    const id = String(chat_id ?? '').trim()
+    if (!id || !VALID_CHAT_ID.test(id)) throw new Error('请提供有效的 chat_id')
+    const file = await this.prepareMediaAttachment({ path: path ?? file_path ?? filePath, kind: kind ?? type, filename, title, description })
+    const target = await this.resolveSendTarget({ chat_id: id, bot_id, owner_bot_id })
+    return this.sendPreparedMedia(id, file, target, signal)
+  }
+
+  async sendPreparedMedia(chatId, file, target, signal) {
+    const { ownBot, botId, connection } = target
+    if (connection?.state.phase === 'connected') {
+      let buffer
+      try {
+        buffer = await readFile(file.path)
+      } catch (error) {
+        throw new Error(`读取文件失败：${file.path}（${error?.message ?? error}）`)
+      }
+      let uploaded
+      try {
+        uploaded = await connection.uploadMedia(file.kind, buffer, file.filename)
+      } catch (error) {
+        throw new Error(`企微上传文件失败：${error?.message ?? error}`)
+      }
+      const mediaId = extractMediaId(uploaded)
+      if (!mediaId) throw new Error(`企微上传文件失败：${file.filename} 未返回 media_id`)
+      try {
+        await connection.sendMedia(chatId, file.kind, mediaId, file)
+      } catch (error) {
+        throw new Error(`企微发送文件失败：${error?.message ?? error}`)
+      }
+      return { ok: true, via: 'long_connection', bot_id: botId, kind: file.kind, filename: file.filename, media_id: mediaId }
+    }
+    if (botId && botId !== this.botId && this.cliEnabled(botId)) {
+      const dir = await this.ensureBotCli(botId, signal)
+      if (dir) return this.sendMediaCli(chatId, file, signal, this.cliEnv(botId), botId)
+    }
+    if (ownBot && (!this.botId || ownBot !== this.botId)) {
+      return { ok: false, error: `企微机器人 ${ownBot} 的长连接当前未连接，消息没有发出。请在伙伴的企业微信连接器里检查 Bot ID / Secret。` }
+    }
+    return this.sendMediaCli(chatId, file, signal)
+  }
+
+  async sendMediaCli(chatId, file, signal, env, botId) {
+    const options = { timeout: 120_000, ...(env ? { env } : {}) }
+    const uploadRes = await this.run(['media', 'upload', '--file-path', file.path, '--type', file.kind], signal, options)
+    if (!uploadRes.ok) return { ok: false, error: uploadRes.error }
+    const uploadParsed = parseWeComOutput(uploadRes.stdout)
+    const uploadError = extractApiError(uploadParsed)
+    if (uploadError) {
+      if (uploadError.help_message) this.authNotice = uploadError.help_message
+      return { ok: false, error: uploadError.errmsg, errcode: uploadError.errcode, help_message: uploadError.help_message }
+    }
+    const mediaId = extractMediaId(uploadParsed)
+    if (!mediaId) {
+      const detail = uploadParsed?.errmsg ?? uploadParsed?.error
+      return { ok: false, error: String(detail || 'wecom-cli 上传文件后未返回 media_id') }
+    }
+    const payload = { media_id: mediaId }
+    if (file.kind === 'video') {
+      if (file.title) payload.title = file.title
+      if (file.description) payload.description = file.description
+    }
+    const args = ['message', 'aibot', 'send', '--chat-id', chatId, '--msg-type', file.kind, `--${file.kind}`, JSON.stringify(payload)]
+    const res = await this.run(args, signal, options)
+    if (!res.ok) return { ok: false, error: res.error }
+    const parsed = parseWeComOutput(res.stdout)
+    const apiError = extractApiError(parsed)
+    if (apiError) {
+      if (apiError.help_message) this.authNotice = apiError.help_message
+      return { ok: false, error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message }
+    }
+    if (parsed?.success === false) return { ok: false, error: String(parsed?.errmsg ?? '发送失败') }
+    this.authNotice = null
+    return { ok: true, via: 'wecom_cli', ...(botId ? { bot_id: botId } : {}), kind: file.kind, filename: file.filename, media_id: mediaId, result: parsed }
   }
 
   async readBotSecrets() {
@@ -747,11 +942,12 @@ export const wecomTools = [
   },
   {
     name: 'wecom_message_send',
-    description: 'Send a message to a WeCom (企业微信) single chat or group chat. A 伙伴 with its own WeCom bot sends as that bot over its long connection; otherwise via wecom-cli. Supports markdown or plain text.',
+    description: 'Send a message to a WeCom (企业微信) single chat or group chat. A 伙伴 with its own WeCom bot sends as that bot over its long connection; otherwise via wecom-cli. Supports markdown or plain text, plus optional local file/image attachments.',
     parameters: {
       chat_id: { type: 'string', required: true, description: 'Target WeCom chat_id (userid or group chat_id).' },
-      content: { type: 'string', required: true, description: 'Message content to send.' },
+      content: { type: 'string', description: 'Message content to send. Optional when attachments are provided.' },
       format: { type: 'string', enum: ['markdown', 'text'], description: 'Message format: markdown (default, AI bot) or text.' },
+      attachments: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Optional local file paths to send to the chat. Image extensions (png/jpg/gif/webp/bmp) are sent as image messages; other files are sent as files. Relative paths resolve against the session workspace.' },
     },
   },
 ]
@@ -820,6 +1016,9 @@ export function registerWeComApi(ctx, bridge) {
         }
         if (input.action === 'send') {
           return send(200, await bridge.sendMessage(input))
+        }
+        if (input.action === 'media_send') {
+          return send(200, await bridge.sendMedia(input))
         }
         if (input.action === 'poll_now') {
           if (bridge.config.receive_mode === 'long_connection') return send(400, { error: '当前使用机器人长连接' })

@@ -9,7 +9,7 @@ import { installConfigEditorCompat } from './config-editor-compat.js'
 import { installPluginMetaCache } from './plugin-meta-cache.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { BackendClient } from './backend-client.js'
 import { connectBackend } from './service-launcher.js'
@@ -680,13 +680,27 @@ export async function apply(ctx, config = {}) {
     if (wecom) {
       for (const tool of wecomTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
         if (tool.name === 'wecom_message_send') {
+          const rawAttachments = Array.isArray(args?.attachments) ? args.attachments : []
+          const cwd = String(agent.session?.header?.cwd ?? '').trim()
+          const resolvedArgs = rawAttachments.length && cwd
+            ? {
+                ...args,
+                attachments: rawAttachments.map(item => {
+                  const rawPath = typeof item === 'string' ? item : item?.path ?? item?.file_path ?? item?.filePath
+                  const value = String(rawPath ?? '').trim()
+                  if (!value || value.startsWith('~') || isAbsolute(value)) return item
+                  const resolved = resolve(cwd, value)
+                  return typeof item === 'string' ? resolved : { ...item, path: resolved }
+                }),
+              }
+            : args
           const owner = await sessionBot(admin, agent, signal)
-          const draft = await draftOutbound(admin, agent, args, signal, owner)
+          const draft = await draftOutbound(admin, agent, resolvedArgs, signal, owner)
           if (draft) {
             await wecom.replyStreams.drafted(agent.id, String(args.chat_id ?? '')).catch(() => {})
             return draft
           }
-          return runWeComTool(wecom, tool.name, { ...args, owner_bot_id: owner?.id, session_id: agent.id }, signal)
+          return runWeComTool(wecom, tool.name, { ...resolvedArgs, owner_bot_id: owner?.id, session_id: agent.id }, signal)
         }
         return runWeComTool(wecom, tool.name, args, signal)
       })

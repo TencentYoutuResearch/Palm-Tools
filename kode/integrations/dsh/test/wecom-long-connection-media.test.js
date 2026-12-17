@@ -88,6 +88,41 @@ test('mixed frames keep the @ text and attach downloaded images', async () => {
   }
 })
 
+test('outbound media uploads and sends through the bot long connection', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-outbound-media-'))
+  const uploaded = []
+  const sent = []
+  const client = fixture()
+  client.uploadMedia = async (buffer, options) => {
+    uploaded.push({ buffer: buffer.toString('utf8'), options })
+    return { media_id: `media-${uploaded.length}`, type: options.type, created_at: '2026-12-17 12:00:00' }
+  }
+  client.sendMediaMessage = async (chatId, kind, mediaId, options) => {
+    sent.push({ chatId, kind, mediaId, options })
+  }
+  const connection = new WeComLongConnection(join(dir, 'credentials'), () => {}, () => client, { inboxDir: join(dir, 'inbox') })
+  try {
+    await assert.rejects(connection.uploadMedia('file', Buffer.from('x'), 'x.txt'), /未连接/)
+    await connection.configure({ bot_id: 'aib-test', secret: 'local-test-secret' })
+    await connection.start()
+    assert.deepEqual(await connection.uploadMedia('file', Buffer.from('report-bytes'), 'report.csv'), {
+      media_id: 'media-1',
+      type: 'file',
+      created_at: '2026-12-17 12:00:00',
+    })
+    await connection.sendMedia('group-a', 'file', 'media-1')
+    await connection.sendMedia('group-a', 'video', 'media-2', { title: '演示', description: '录屏' })
+    assert.deepEqual(uploaded, [{ buffer: 'report-bytes', options: { type: 'file', filename: 'report.csv' } }])
+    assert.deepEqual(sent, [
+      { chatId: 'group-a', kind: 'file', mediaId: 'media-1', options: undefined },
+      { chatId: 'group-a', kind: 'video', mediaId: 'media-2', options: { title: '演示', description: '录屏' } },
+    ])
+  } finally {
+    connection.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('voice transcription is published without a download', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-voice-'))
   const events = []

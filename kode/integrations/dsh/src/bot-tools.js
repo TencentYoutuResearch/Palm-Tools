@@ -181,11 +181,25 @@ export async function draftOutbound(admin, agent, args, signal, owner) {
   const bot = owner !== undefined ? owner : await sessionBot(admin, agent, signal)
   if (bot?.outbound !== 'draft') return null
   const content = String(args.content ?? '')
+  const attachments = Array.isArray(args.attachments) ? args.attachments.filter(Boolean).slice(0, 10) : []
+  const attachmentPaths = attachments
+    .map(item => typeof item === 'string' ? item : item?.path ?? item?.file_path ?? item?.filePath)
+    .map(value => String(value ?? '').trim())
+    .filter(Boolean)
+  const label = content.replace(/\s+/g, ' ').trim().slice(0, 40)
+    || (attachments.length ? `${attachments.length} 个附件` : '')
+  const detail = content.slice(0, 8000) || attachmentPaths.join('\n').slice(0, 8000)
   const { task } = await admin.call(TASKS, { action: 'upsert', task: {
     bot: bot.id, kind: 'outbound', status: 'needs_user',
-    title: `发到企业微信 ${args.chat_id}：${content.replace(/\s+/g, ' ').slice(0, 40)}`,
-    detail: content.slice(0, 8000),
-    payload: { channel: 'wecom', chat_id: String(args.chat_id), content: content.slice(0, 8000), format: args.format === 'text' ? 'text' : 'markdown' },
+    title: `发到企业微信 ${args.chat_id}：${label}`,
+    detail,
+    payload: {
+      channel: 'wecom',
+      chat_id: String(args.chat_id),
+      content: content.slice(0, 8000),
+      format: args.format === 'text' ? 'text' : 'markdown',
+      ...(attachments.length ? { attachments } : {}),
+    },
   } }, signal)
   return { sent: false, drafted: true, draft_id: task.id, note: '这个伙伴的对外消息需要用户确认：已作为草稿放进用户的待处理，用户确认后才会发送。告诉用户你起草了什么。' }
 }

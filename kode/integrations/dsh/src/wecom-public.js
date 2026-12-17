@@ -172,12 +172,27 @@ export function createKodeWeComBridge(wecom, { resolveOwnerBotId, resolveBotInfo
     return /^aib[\w-]{1,127}$/.test(ownerId) ? ownerId : ''
   }
 
+  const resolveOutboundOptions = async (options = {}) => {
+    const explicitBot = String(options.bot_id ?? options.botId ?? '').trim()
+    let ownerBotId = options.owner_bot_id
+    if (!explicitBot && !ownerBotId && options.session_id && typeof resolveOwnerBotId === 'function') {
+      ownerBotId = await resolveOwnerBotId(String(options.session_id))
+    }
+    const { bot_id: _botId, botId: _botId2, ...rest } = options
+    return {
+      ...rest,
+      ...(explicitBot ? { bot_id: explicitBot } : {}),
+      ...(!explicitBot && ownerBotId ? { owner_bot_id: ownerBotId } : {}),
+    }
+  }
+
   return {
     capabilities() {
       return {
         available: true,
         listSessions: true,
         send: true,
+        sendMedia: typeof wecom.sendMedia === 'function',
         liveReceive: typeof wecom.onMessage === 'function',
         fetchHistory: historyError === null,
         receiveAllGroupMessages: false,
@@ -236,17 +251,11 @@ export function createKodeWeComBridge(wecom, { resolveOwnerBotId, resolveBotInfo
       return result
     },
     async sendMessage(options = {}, signal) {
-      const explicitBot = String(options.bot_id ?? options.botId ?? '').trim()
-      let ownerBotId = options.owner_bot_id
-      if (!explicitBot && !ownerBotId && options.session_id && typeof resolveOwnerBotId === 'function') {
-        ownerBotId = await resolveOwnerBotId(String(options.session_id))
-      }
-      const { bot_id: _botId, botId: _botId2, ...rest } = options
-      return wecom.sendMessage({
-        ...rest,
-        ...(explicitBot ? { bot_id: explicitBot } : {}),
-        ...(!explicitBot && ownerBotId ? { owner_bot_id: ownerBotId } : {}),
-      }, signal)
+      return wecom.sendMessage(await resolveOutboundOptions(options), signal)
+    },
+    async sendMedia(options = {}, signal) {
+      if (typeof wecom.sendMedia !== 'function') throw new Error('当前 Kode 的企微桥接不支持发送文件')
+      return wecom.sendMedia(await resolveOutboundOptions(options), signal)
     },
     onMessage(listener) {
       if (typeof listener !== 'function') throw new TypeError('WeCom listener must be a function')
