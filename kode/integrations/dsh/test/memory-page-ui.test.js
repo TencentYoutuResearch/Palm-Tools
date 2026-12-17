@@ -191,7 +191,7 @@ test('Scheme A pending view renders compact telemetry, 2-col cards, diff pair, c
   }
   const harness = createMemoryHarness({
     summary,
-    stateOverrides: { 9: new Set(['prop-1']) }, // selectedIds
+    stateOverrides: { 10: new Set(['prop-1']) }, // selectedIds (tab 4, auditRefresh 5)
     openSession: id => openedSessions.push(id),
   })
   const tree = harness.render()
@@ -273,10 +273,10 @@ test('Scheme A facts view supports graph inspector and 2-col list mode with heal
   }
   const summary = { max_energy: 15, stats: { pending: 0, active_facts: 2 }, pending: [], energy_by_author: [] }
 
-  // 1) Facts list mode (tab index 4 = 'facts', facts index 13 = { host:'local', value:factsPayload }, display index 18 = 'list')
+  // 1) Facts list mode (tab index 4 = 'facts', facts index 14 = { host:'local', value:factsPayload }, display index 19 = 'list'; auditRefresh sits at 5)
   const listHarness = createMemoryHarness({
     summary,
-    stateOverrides: { 4: 'facts', 13: { host: 'local', value: factsPayload }, 18: 'list' },
+    stateOverrides: { 4: 'facts', 14: { host: 'local', value: factsPayload }, 19: 'list' },
   })
   const listTree = listHarness.render()
   assert.ok(findAll(listTree, n => n.props?.id === 'kode-memory-facts').length === 1)
@@ -295,7 +295,7 @@ test('Scheme A facts view supports graph inspector and 2-col list mode with heal
   // 2) Facts graph mode with selected fact opens sticky inspector + neighbor jump button
   const graphHarness = createMemoryHarness({
     summary,
-    stateOverrides: { 4: 'facts', 13: { host: 'local', value: factsPayload }, 18: 'graph', 19: 'f1' },
+    stateOverrides: { 4: 'facts', 14: { host: 'local', value: factsPayload }, 19: 'graph', 20: 'f1' },
   })
   const graphTree = graphHarness.render()
   const canvas = findAll(graphTree, n => n.type === 'canvas' && n.props?.className === 'kode-memory-sphere')

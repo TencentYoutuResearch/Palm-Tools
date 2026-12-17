@@ -5,8 +5,8 @@
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
 - 字典收录源文案：**2308** 条（其中带占位符的模板 key 267 条）
-- 尚未收录的 UI 文案：**212** 条（出现 238 次）
-- 需人工判断的中文字符串：**136** 条（出现 138 次）
+- 尚未收录的 UI 文案：**255** 条（出现 283 次）
+- 需人工判断的中文字符串：**137** 条（出现 139 次）
 - 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
 - SSH 部署进度/错误文案：**73** 条（未入字典 0 条）
@@ -24,6 +24,7 @@
 | --- | --- |
 | src/agent-client/bot-profile.js | 56 / 57 |
 | src/agent-client/settings-page.js | 43 / 47 |
+| src/agent-client/memory-audit.js | 42 / 43 |
 | src/agent-client/delegation-settings.js | 25 / 37 |
 | src/agent-client/host-settings.js | 18 / 22 |
 | src/agent-client/session-panel.js | 15 / 15 |
@@ -37,6 +38,7 @@
 | src/agent-client/account-devices.js | 1 / 2 |
 | src/agent-client/attachment-previews.js | 1 / 2 |
 | src/agent-client/cli-access-ui.js | 2 / 2 |
+| src/agent-client/memory-page.js | 1 / 2 |
 | src/agent-client/bots-page.js | 1 / 1 |
 
 ## 未收录文案
@@ -209,6 +211,55 @@
 - `425` 启用此插件后可读取授权状态。
 - `444` 同步后即可查看这些 Agent 的授权状态。
 - `445` 更新并同步
+
+### src/agent-client/memory-audit.js
+
+- `16` 已标注矛盾关系，请核对适用条件与最新证据。
+- `22` 已过期，自动召回已暂停。
+- `23` 到达复核周期或存在存疑反馈。
+- `23` 已到复核时间，请核对内容是否仍然有效。
+- `25` 至少 180 天未复核，近 30 天无命中且没有采用记录。长期规则仍可能有效。
+- `38` 正文一致。核对路径、来源和有效期后，保留仍需使用的记录。
+- `61` 文字相似度
+- `61` %。请检查版本、否定词和例外条件，再决定是否合并。
+- `78` 当前主机未返回记忆列表
+- `87` 已停止扫描
+- `96` 正文重复
+- `96` 疑似重复
+- `96` 已知冲突
+- `96` 长期未用
+- `140` 确认在
+- `140`  废弃所选
+- `140`  条重复记忆？原记录将保留，但不再参与检索。
+- `149` 记忆已变化，请重新核对。
+- `151` 审计确认正文重复，保留
+- `155` 已废弃
+- `155`  条重复记忆。
+- `156` 已处理
+- `156`  条。
+- `163` 已复制审计提示词和原文，可粘贴到对应项目会话交给 Agent 复核。
+- `164` 复制失败，请检查剪贴板权限。
+- `168` 审计范围
+- `170`  本页打开时每 30 分钟扫描
+- `171` 重新扫描
+- `173` 正在检查已入库记忆…
+- `175` 已扫描
+- `175`  条 ·
+- `176` 按作用域独立检查，仅在确认后修改记忆。
+- `177` 部分作用域超过接口上限，每个作用域最多扫描最近 1,000 条。
+- `181` 扫描记录与规则
+- `183`  项建议
+- `183`  条
+- `183` （部分）
+- `185` 废弃所选重复记忆（
+- `186` 当前范围内没有符合此分类的建议。
+- `189` 复制 AI 复核提示词
+- `193`  选择废弃 ·
+- `195` 显示更多建议
+
+### src/agent-client/memory-page.js
+
+- `524` 整理与审计
 
 ### src/agent-client/mentions.js
 
@@ -431,6 +482,7 @@
 | src/agent-client/settings-page.js | 484 | 到 ${outcome.to} |
 | src/agent-client/remote-device-conversation.js | 946 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/settings-page.js | 485 | 可更新到 ${outcome.latest} |
+| src/agent-client/memory-audit.js | 182 | 同一作用域内比较完整正文。12 至 12,000 字符的内容按连续三字符重合度筛选，每条展示最相近的前项（≥75%）。冲突来自已标注关系。此设备只保存最近 10 次扫描摘要。 |
 | src/agent-client/remote-device-conversation.js | 10 | 命令第 ${n} 行 |
 | src/agent-client/cli-access-ui.js | 259 | 在 ${hostName} 上操作；完成后返回此处验证。 |
 | src/agent-client/integration-hub.js | 393 | 在 ${name} 中登录 ${row.name} |

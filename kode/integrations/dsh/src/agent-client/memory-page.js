@@ -204,6 +204,7 @@
     const [remoteError, setRemoteError] = useState('')
     const [remoteRecovery, setRemoteRecovery] = useState(false)
     const [tab, setTab] = useState(initialTab)
+    const [auditRefresh, setAuditRefresh] = useState(0)
     const [gitRefresh, setGitRefresh] = useState(0)
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState('')
@@ -315,6 +316,7 @@
     const refreshAfterGit = useRef(null)
     refreshAfterGit.current = async targetHost => {
       if (targetHost !== hostRef.current) return
+      if (tab === 'audit') setAuditRefresh(n => n + 1)
       await Promise.all([reloadPending(targetHost), loadFacts(factsQuery, factsScope, targetHost)])
     }
     useEffect(() => {
@@ -398,7 +400,8 @@
         await memoryCall('', { action: 'verify', id }, host)
         if (hostRef.current !== host) return
         setNotice(kodeT('已确认记忆仍有效'))
-        await loadFacts(factsQuery, factsScope, host)
+        if (tab === 'audit') setAuditRefresh(n => n + 1)
+        else await loadFacts(factsQuery, factsScope, host)
       } catch (error) {
         setActionError(error.message)
       } finally {
@@ -411,7 +414,8 @@
         await memoryCall('', { action: 'deprecate', id, reason: reason || '由人工废弃' }, host)
         setReasonTarget(null)
         setNotice('已废弃该条记忆')
-        await loadFacts(factsQuery, factsScope, host)
+        if (tab === 'audit') setAuditRefresh(n => n + 1)
+        else await loadFacts(factsQuery, factsScope, host)
         await reloadPending(host)
       } catch (error) {
         setActionError(error.message)
@@ -499,7 +503,7 @@
           showHostPicker && h('div', { className: 'kode-memory-host-picker' },
             // Until the host list arrives, hold the picker's slot (when it was shown last time) with the current host, inert.
             h(SelectField, { label: '主机', showLabel: false, value: host, options: hostsLoaded ? hostOptions : [{ value: host, label: host === 'local' ? '此计算机' : host }], disabled: !hostsLoaded || busy, onChange: switchHost })),
-          h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => { setGitRefresh(v => v + 1); void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } },
+          h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => { setGitRefresh(v => v + 1); if (tab === 'audit') setAuditRefresh(n => n + 1); void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } },
             h(IconRefreshOutlineRegular, { size: 14 }), '刷新'))),
       h('div', { className: 'kode-settings-layout' },
         h('div', { className: 'kode-memory-toolbar' },
@@ -508,7 +512,8 @@
               // Counts are unknown until this host answers; never show a false 0.
               data ? kodeT('待审批 ({n})', { n: stats.pending ?? pending.length }) : '待审批 (—)'),
             h('button', { type: 'button', id: 'kode-memory-tab-facts', 'aria-current': tab === 'facts' ? 'page' : undefined, 'aria-controls': 'kode-memory-facts', onClick: () => chooseTab('facts') },
-              data ? kodeT('已入库 ({n})', { n: activeFacts }) : '已入库 (—)')),
+              data ? kodeT('已入库 ({n})', { n: activeFacts }) : '已入库 (—)'),
+            h('button', { type: 'button', id: 'kode-memory-tab-audit', 'aria-current': tab === 'audit' ? 'page' : undefined, 'aria-controls': 'kode-memory-audit', onClick: () => chooseTab('audit') }, '整理与审计')),
           h('div', { className: 'kode-memory-header-actions' },
             tab === 'pending' && pending.length > 1 && h(Button, {
               type: 'button', variant: 'outline', size: 'sm', className: 'kode-memory-select-all',
@@ -516,7 +521,7 @@
             }, allSelected ? '取消全选' : kodeT('全选 ({n})', { n: pending.length })),
             tab === 'facts' && h(MemoryDisplaySwitch, { value: display, change: switchDisplay }))),
         typeof MemoryGit === 'function' && h(MemoryGit, { key: host, host, refresh: gitRefresh, onSynced: () => refreshAfterGit.current(host) }),
-        h('section', { id: `kode-memory-${tab}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': tab === 'pending' ? '待审批记忆' : '已入库记忆' },
+        h('section', { id: `kode-memory-${tab}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': tab === 'pending' ? '待审批记忆' : tab === 'audit' ? '整理与审计' : '已入库记忆' },
           h('div', { className: 'kode-memory-telemetry' },
             h('div', { className: 'kode-memory-kpi-cluster' },
               h('span', { className: 'kode-memory-kpi' }, kodeT('已入库'), ' ', h('strong', null, data ? String(activeFacts) : '—')),
@@ -679,6 +684,7 @@
             h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: '__batch__', kind: 'batch_reject', reason: '' }) }, kodeT('批量拒绝 ({n})', { n: selectedIds.size })),
             h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => setSelectedIds(new Set()) }, '取消')))),
 
+      tab === 'audit' && h(MemoryAuditPanel, { key: host, host, refresh: auditRefresh, busy, setBusy, reloadPending, renderFact }),
       tab === 'facts' && h('div', { className: 'kode-memory-content' },
         h('form', {
           className: 'kode-memory-search-bar',

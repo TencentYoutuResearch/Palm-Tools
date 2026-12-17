@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include memory-sphere.js
   // @include memory-graph.js
   // @include memory-git.js
+  // @include memory-audit.js
   // @include memory-page.js
   // @include desktop-panels.js
   // @include delegation-settings.js

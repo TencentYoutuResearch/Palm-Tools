@@ -1,6 +1,15 @@
     // Keep graph styles scoped to the memory browser and its zoomed view.
     const memoryGraphStyle = document.createElement('style')
     memoryGraphStyle.textContent = `
+.kode-memory-page .kode-audit .kode-memory-modes{flex-wrap:wrap;align-self:flex-start}
+.kode-audit .kode-memory-search-bar{display:flex;flex-wrap:wrap;align-items:center}
+.kode-audit .kode-memory-search-bar select{min-width:0;max-width:100%;flex:1}
+.kode-audit summary,.kode-audit label{cursor:pointer}
+.kode-audit details,.kode-audit-group{font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.kode-audit-group{display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-settings-card-fill)}
+.kode-audit-group .kode-memory-card{display:flex;flex-direction:column;align-items:stretch;min-width:0;padding:12px;border-radius:8px;background:var(--dsw-alias-bg-base)}
+.kode-audit-group .kode-memory-body{max-height:240px;overflow:auto;white-space:pre-wrap}
+.kode-audit-group>.kode-memory-card-head>strong{color:var(--dsw-alias-state-business-primary,#5078df)}
 .kode-settings-main .kode-settings-page.kode-memory-page{max-width:1140px}
 .kode-memory-page .kode-memory-toolbar>.kode-settings-nav{margin:0;width:auto;flex:0 1 auto}
 .kode-memory-page .kode-settings-layout{margin-top:14px}
