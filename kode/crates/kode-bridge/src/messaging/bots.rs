@@ -502,11 +502,10 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
     if stale.is_empty() {
         return Ok(vec![]);
     }
-    let index = hub.store.document("dsh-session-index").unwrap_or_default();
-    let graph = super::bot_prompt::build_session_aliases(&index["value"], &ctx.runtimes.identity_snapshots());
+    let graph = super::bot_prompt::session_alias_graph(hub, &ctx.runtimes.identity_snapshots());
     let snapshots = ctx.runtimes.snapshots();
     let tree = hub.store.document(super::session_tree::DOCUMENT).unwrap_or_default();
-    let links = tree["value"]["links"].as_object().cloned().unwrap_or_default();
+    let mut links = tree["value"]["links"].as_object().cloned().unwrap_or_default();
     fn cwd(dto: &Value) -> Option<&str> {
         dto["execution_cwd"].as_str().or_else(|| dto["cwd"].as_str())
     }
@@ -543,7 +542,27 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
             continue;
         }
         let identity = keys(candidate);
-        if identity.iter().any(|key| links.contains_key(key)) {
+        // An older watch dispatcher could write the bot's own live successor
+        // back to the cold pointer as a `watch` child. That is a
+        // self-reference, not a real child: keeping it would make this heal
+        // loop skip the bot forever. Drop only watch edges pointing at the
+        // old main line; helper/subtask links still block the promotion.
+        let blocked: Vec<&String> = identity.iter().filter(|key| links.contains_key(*key)).collect();
+        let stale_edges: Vec<String> = blocked
+            .iter()
+            .filter(|key| links.get(key.as_str()).is_some_and(|row| {
+                row["kind"] == "watch"
+                    && row["parent"].as_str().is_some_and(|parent| aliases.iter().any(|alias| alias == parent))
+            }))
+            .map(|key| (*key).clone())
+            .collect();
+        if !stale_edges.is_empty() {
+            super::session_tree::unlink(&hub.store, &stale_edges);
+            for key in &stale_edges {
+                links.remove(key);
+            }
+        }
+        if blocked.len() > stale_edges.len() {
             continue;
         }
         if identity.iter().any(|key| claimed.contains(&key.as_str())) || assigned.iter().any(|key| identity.contains(key)) {
