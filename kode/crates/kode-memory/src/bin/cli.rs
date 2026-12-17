@@ -352,8 +352,7 @@ fn cmd_heal_runtime(dry_run: bool, json: bool) -> Result<()> {
         runtime_config_report()
     } else {
         let mut items = heal_hook_commands();
-        // MCP config repair belongs to the GUI/headless setup paths; the CLI
-        // reports what remains so an operator can see the exact backlog.
+        kode_memory::hook_setup::heal_memory_configs().map_err(anyhow::Error::msg)?;
         items.extend(runtime_config_report());
         items
     };

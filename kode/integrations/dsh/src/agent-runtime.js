@@ -28,7 +28,7 @@ import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
-import { memoryPromptInput } from './memory-prompt.js'
+import { memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
@@ -766,7 +766,8 @@ export class AgentRuntimeAdapter {
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
       const effectiveMemory = resolveEffectiveMemoryConfig(settings, toolsCatalog)
-      const useMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && effectiveMemory.enabled && Boolean(binding.threadId) && binding.memoryPromptThreadId !== binding.threadId
+      const checkMemory = !command && !options.nativeContinuation && hasMemoryTool && effectiveMemory.enabled && Boolean(binding.threadId)
+      const useMemoryPrompt = checkMemory && binding.memoryPromptThreadId !== binding.threadId
       let root = agent.session
       if (useMemoryPrompt) {
         const seen = new Set()
@@ -798,6 +799,12 @@ export class AgentRuntimeAdapter {
         hasContext, backend: profile.type || 'dsh', codex,
       })
       if (memoryPrompt) input.push(memoryPrompt)
+      const requested = checkMemory && requestsMemory(messages)
+      const pending = Boolean(binding.threadId) && binding.memoryReminderThreadId === binding.threadId
+      if (checkMemory && (requested || pending)) appendMemoryReminder(input, codex, pending && binding.memoryMissed)
+      const guard = requested && tools.some(tool => tool.name === 'memory_propose')
+      const startIndex = guard ? agent.session.snapshotEvents().length : 0
+      let compacted = command?.name === 'compact', turnCompleted = false
       // Native threads can be cleared, forked or replaced under one DSH id.
       // Keep dedupe state with the runtime, including the displayed snapshot.
       if (hasMemoryTool && binding.threadId) {
@@ -859,6 +866,8 @@ export class AgentRuntimeAdapter {
       }
       for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, modelConfig: options.modelConfig, serviceTier, signal, command, skillNames, observe: options.nativeContinuation })) {
         const { method, params } = event
+        if (compactBoundary(event)) compacted = true
+        if (method === 'turn/completed' && params.turn?.status === 'completed') turnCompleted = true
         if (firstTitle && method === 'turn/completed' && params.turn?.status === 'completed' && firstTitle.accepts(true)) {
           const instruction = namingInstruction(settings)
           const context = [firstTitle.text.slice(0, 1400), text.trim().slice(0, 600)].filter(Boolean).join('\n')
@@ -933,7 +942,16 @@ export class AgentRuntimeAdapter {
       for (const callId of runtime.nativeCalls) this.logResult(agent, callId, [{ type: 'text', text: 'The Agent ended its turn without reporting the operation outcome.' }], true)
       runtime.nativeCalls.clear()
       yield* closeSegment()
-      await this.profiles.patchBinding(agent.id, { inFlight: null, lastOutcome: 'completed' })
+      // Native providers own the summary. Carry one private continuation into
+      // the next real prompt without scheduling another billable turn.
+      const missed = guard && turnCompleted && missedProposal(requested, agent.session.snapshotEvents().slice(startIndex))
+      const reminder = compacted || missed
+        ? { memoryReminderThreadId: binding.threadId, memoryMissed: missed || Boolean(pending && !checkMemory && binding.memoryMissed) }
+        : pending && checkMemory ? { memoryReminderThreadId: null, memoryMissed: false } : {}
+      await this.profiles.patchBinding(agent.id, {
+        inFlight: null, lastOutcome: 'completed',
+        ...reminder,
+      })
       completed = true
       yield { type: 'finish', reason: { kind: 'stop' } }
     } catch (error) {

@@ -805,6 +805,23 @@ fn migrate_existing_runtime_config(spec: &McpSetupSpec) -> Result<(), String> {
             }
             Ok(())
         }
+        McpSetupSpec::Claude { cli } if which(cli).is_none() => {
+            let Some(bin) = resolve_binary() else { return Ok(()) };
+            let mut paths = config_check_paths(spec);
+            // An inherited CLAUDE_CONFIG_DIR can alias the wrapper. Repair
+            // existing installs in both locations without changing probe scope.
+            if cli == "claude" {
+                if let Some(home) = dirs::home_dir() {
+                    paths.extend([home.join(".claude.json"), home.join(".tclaude/.claude.json")]);
+                }
+            }
+            for path in paths {
+                if json_memory_server_is_stale_kode_binary(&path, Some(&bin)) {
+                    kode_memory::hook_setup::refresh_memory_config(&path, &bin)?;
+                }
+            }
+            Ok(())
+        }
         McpSetupSpec::Codebuddy { .. } | McpSetupSpec::Claude { .. } => {
             let Some(bin) = resolve_binary() else { return Ok(()) };
             // A stale managed entry must be repaired even when the user has

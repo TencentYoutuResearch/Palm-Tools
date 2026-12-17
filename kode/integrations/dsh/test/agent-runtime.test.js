@@ -351,10 +351,21 @@ test('injects kode-memory prompt once per native thread when memory_search is en
     await profiles.resetContext(agent.id, 'clear-2')
     memoryEnabled = false
     await consume(adapter.stream(request('four', 'disabled turn')))
+    memoryEnabled = true
+    await consume(adapter.stream(request('five', 'ACP_COMPACT')))
+    assert.equal(profiles.binding(agent.id).memoryReminderThreadId, profiles.binding(agent.id).threadId)
+    await consume(adapter.stream(request('six', 'continue')))
+    await consume(adapter.stream(request('seven', 'normal')))
+    const tools = ['memory_search', 'memory_propose'].map(name => ({ name, description: name, parameters: { type: 'object' } }))
+    await consume(adapter.stream(request('eight', '记住规则', tools)))
+    await consume(adapter.stream(request('nine', 'continue')))
+    await consume(adapter.stream(request('ten', 'normal')))
 
     const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
     const prompts = rows.filter(row => row.method === 'session/prompt').map(row => row.params.prompt)
-    assert.equal(prompts.length, 4)
+    assert.deepEqual(prompts.map(parts => parts.filter(p => p.text?.includes('<kode-memory-reminder>')).length),
+      [0, 0, 0, 0, 0, 1, 0, 1, 1, 0])
+    assert.match(prompts[8].at(-1).text, /上轮/)
 
     const firstMemoryBlock = prompts[0].find(part => part.type === 'text' && part.text.includes('<kode-memory>'))
     assert.ok(firstMemoryBlock, 'first turn on Cursor ACP receives <kode-memory> instructions')

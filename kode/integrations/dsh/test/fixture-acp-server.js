@@ -136,6 +136,9 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   const waiting = text.includes('WAIT') ? new Promise(resolve => { pending.set(params.sessionId, resolve); signal.addEventListener('abort', () => resolve(), { once: true }) }) : undefined
   if (process.env.KODE_ACP_PROMPT_LOG_DELAY) await new Promise(resolve => setTimeout(resolve, Number(process.env.KODE_ACP_PROMPT_LOG_DELAY)))
   await record('session/prompt', params)
+  if (text === 'ACP_COMPACT') await client.notify('session/update', { sessionId, update: {
+    sessionUpdate: 'tool_call', toolCallId: 'compact', kind: 'think', title: 'Compact conversation', status: 'completed',
+  } })
   if (text === 'NATIVE_TITLE') {
     await client.notify('session/update', { sessionId, update: { sessionUpdate: 'session_info_update', title: text } })
     await client.notify('session/update', { sessionId, update: { sessionUpdate: 'session_info_update', title: 'Workspace Selection' } })

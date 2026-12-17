@@ -545,6 +545,8 @@ export class AcpSession {
     if (update.sessionUpdate === 'current_mode_update' && this.state?.modes) this.state.modes.currentModeId = update.currentModeId
     if (!this.active) return // replay is owned by the persisted dsh log
     const active = this.active, base = { threadId: this.threadId, turnId: active.turnId }
+    if (update.sessionUpdate === 'compaction_update' && update.status === 'completed')
+      active.push({ method: 'thread/compacted', params: base })
     if (update.sessionUpdate === 'usage_update') active.push({ method: 'session/update', params: { ...base, update } })
     if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') active.push({ method: 'item/reasoning/summaryTextDelta', params: { ...base, itemId: 'reasoning', delta: update.content.text } })
     if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') active.push({ method: 'item/agentMessage/delta', params: { ...base, itemId: 'answer', delta: update.content.text } })
