@@ -306,6 +306,18 @@
     const [serviceHost, setServiceHost] = useState(() => (active === 'account' && requestedServiceHost ? requestedServiceHost : 'local'))
     const [serviceBusy, setServiceBusy] = useState(false)
     const root = React.useRef(null)
+    const switchToTui = () => {
+      // Read the active local conversation before closing settings. Kode
+      // hides this view on switch and reuses it next time.
+      const local = !devicesSnapshot.activeDeviceId && (transport?.current ?? 'local') === 'local'
+      const byId = local ? sessions?.list?.getSnapshot?.()?.byId ?? {} : {}
+      const session = Object.keys(byId).find(id => byId[id]?.retainedBy?.mainView > 0)
+      close?.()
+      if (session && !/^(?:kode-host:|saved:)/.test(session)) {
+        return window.kodeHost.request('switch-view', { to: 'tui', session })
+      }
+      return window.kodeHost.request('leave')
+    }
     const navigate = () => {
       const targetSection = requestedSettingsSection ? resolveSettingsSection(requestedSettingsSection) : undefined
       if (section && targetSection && targetSection !== active) return
@@ -347,6 +359,10 @@
     }
     const title = settingsSections.find(([id]) => id === active)?.[1]
     return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings kode-settings-flat' },
+      kodeEmbedded() && h('div', { className: 'kode-settings-card', 'data-kode-work-mode': 'dsh' },
+        h('div', { className: 'kode-integration-row kode-settings-select-row' },
+          h('span', null, h('strong', null, '工作模式'), h('span', { className: 'kode-config-note' }, '当前为 DSH 对话模式')),
+          h(Button, { size: 'sm', variant: 'outline', icon: glyph(TERMINAL_GLYPH), 'data-kode-switch-mode': 'tui', onClick: switchToTui }, '切换到 TUI'))),
       h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
         title && h('h2', { className: 'kode-settings-section-title' }, title),
         bodies[active]()))

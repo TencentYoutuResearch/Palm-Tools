@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { unzipSync } from 'fflate'
-import { attachmentMime, attachmentTarget, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from '../src/attachment-preview-api.js'
+import { attachmentMime, attachmentTarget, previewSessionLineage, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from '../src/attachment-preview-api.js'
 import { openHtmlInBrowser } from '../src/html-opener.js'
 
 function serve(root, workspace = false, roots = [], options) {
@@ -437,4 +437,15 @@ test('owner can stat, list, download, stream and archive an unregistered local p
   }
   setPrincipal('guest')
   assert.equal((await request('GET', url('download', canonical))).status, 403)
+})
+
+test('preview lineage rejects a numeric child ID belonging to a different session', async () => {
+  const rows = {
+    12: { cwd: '/current', aliases: ['session-current', 'kode:runtime:gui:12'] },
+    'session-parent': { cwd: '/unrelated' },
+  }
+  const { ancestry } = await previewSessionLineage('12', {
+    'session-old': { child_id: 12, parent: 'session-parent' },
+  }, id => rows[id], 'local')
+  assert.deepEqual(ancestry.map(row => row.id), ['12'])
 })

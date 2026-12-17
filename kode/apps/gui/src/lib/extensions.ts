@@ -10,7 +10,7 @@ import { derived, get, writable } from 'svelte/store'
 import { notifyBotOnDesktop } from './bot_report_notification'
 import { pushToast } from './toast'
 import { isBotNotificationUiMessage, type BotNotificationUiMessage } from './bot_notifications'
-import { extensionIpc, type ExtensionInfo, type ExtensionPanel, type ExtensionUiMessage, type ExtensionProgress, type ExtensionSessionView, type ExtensionViewAction, type PersistedTab } from './ipc'
+import { extensionIpc, type ExtensionInfo, type ExtensionPanel, type ExtensionUiMessage, type ExtensionProgress, type ExtensionSessionView, type ExtensionViewAction } from './ipc'
 
 export const extensions = writable<ExtensionInfo[]>([])
 /** Latest startup progress per extension, cleared once its backend runs. */
@@ -24,7 +24,7 @@ export type SessionViewTarget = {
 
 export const sessionViews = derived(extensions, (list): SessionViewTarget[] =>
   list
-    .filter((ext) => ext.enabled && !ext.error && ext.manifest)
+    .filter((ext) => ext.enabled && ext.compatible !== false && !ext.error && ext.manifest)
     .flatMap((ext) =>
       ext.manifest!.contributes.sessionViews.map((view) => ({
         extension: ext.id,
@@ -79,20 +79,30 @@ export async function refreshExtensions(): Promise<void> {
 
 let watching = false
 export async function startExtensionWatch(onViewAction: (action: ExtensionViewAction) => void): Promise<void> {
-  if (watching) return
-  watching = true
-  await extensionIpc.onChanged(() => {
-    void refreshExtensions()
-      .then(() => {
-        const running = new Set(get(extensions).filter((ext) => ext.running).map((ext) => ext.id))
-        extensionProgress.update((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !running.has(id))))
-      })
-      .catch((error) => console.warn('extensions refresh failed:', error))
-  })
-  await extensionIpc.onProgress((progress) => extensionProgress.update((all) => ({ ...all, [progress.id]: progress })))
-  await extensionIpc.onViewAction(onViewAction)
-  await extensionIpc.onUi(onUiMessage)
-  await refreshExtensions().catch((error) => console.warn('extensions unavailable:', error))
+  if (watching) return refreshExtensions()
+  // A failed subscription can be retried without duplicate handlers.
+  const cleanup: (() => void)[] = []
+  try {
+    cleanup.push(await extensionIpc.onProgress((progress) =>
+      extensionProgress.update((all) => ({ ...all, [progress.id]: progress }))))
+    cleanup.push(await extensionIpc.onChanged(() => {
+      void refreshExtensions()
+        .then(() => {
+          const running = new Set(get(extensions).filter((ext) => ext.running).map((ext) => ext.id))
+          extensionProgress.update((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !running.has(id))))
+        })
+        .catch((error) => console.warn('extensions refresh failed:', error))
+    }))
+    cleanup.push(await extensionIpc.onViewAction(onViewAction))
+    cleanup.push(await extensionIpc.onUi(onUiMessage))
+    watching = true
+  } catch (error) {
+    for (const unsubscribe of cleanup) unsubscribe()
+    throw error
+  }
+  // The engine returns its first registry after bundled upgrades settle.
+  // A retry after an I/O failure re-reads it without subscribing twice.
+  await refreshExtensions()
 }
 
 /** Badges go to the rail (and dsh's sidebar); notifications become toasts
@@ -128,20 +138,5 @@ function onUiMessage(message: ExtensionUiMessage) {
     panelBadges.update((all) => ({ ...all, [`${message.extension}:${message.panel}`]: message.count }))
   } else {
     pushToast({ severity: message.severity, title: `${ext.manifest?.name ?? ext.id} · ${message.title}`, detail: message.body || undefined, durationMs: 6000 })
-  }
-}
-
-/**
- * Runtime-hosted tabs come back only once their host runs again. Start the
- * hosts the previous run had tabs in; everything else stays lazy so an idle
- * Kode does not keep extension servers alive.
- */
-export function autostartRuntimeHosts(persisted: PersistedTab[]): void {
-  if (!persisted.some((tab) => tab.transport_kind === 'runtime')) return
-  const started = new Set<string>()
-  for (const target of get(sessionViews)) {
-    if (!target.view.runtime || started.has(target.extension)) continue
-    started.add(target.extension)
-    void extensionIpc.start(target.extension).catch((error) => console.warn(`extension ${target.extension} failed to start:`, error))
   }
 }

@@ -608,7 +608,6 @@ body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{back
 .kode-avatar-edit-mark{position:absolute;right:-6px;bottom:-5px;display:flex;align-items:center;justify-content:center;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}
 .kode-agent-settings .kode-session-avatar-button{min-width:40px;min-height:40px;padding:8px}
 /* Settings hierarchy: section headings, option labels, then supporting copy. */
-.kode-leave-page{display:grid;place-items:center;height:100%;color:var(--dsw-alias-label-secondary)}
 .kode-panel-host{width:100%;height:100%}
 button:has(.kode-schedules-marker,.kode-plugins-marker)>span[aria-hidden="true"]{position:relative}
 button:has(.kode-schedules-marker,.kode-plugins-marker)>span[aria-hidden="true"]>*{visibility:hidden}

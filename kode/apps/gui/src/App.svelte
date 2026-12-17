@@ -28,6 +28,8 @@
   import { getCurrentWebview } from './lib/host_bridge.ts'
   import { listen, open } from './lib/host_bridge.ts'
   import { register, unregister } from './lib/host_bridge.ts'
+  import { prepareWorkspace, workspaceSteps } from './lib/startup_mode'
+  import FirstRunSetup from './lib/FirstRunSetup.svelte'
   import StartupProgress from './lib/StartupProgress.svelte'
   import Terminal from './lib/Terminal.svelte'
   import StructuredSession from './lib/StructuredSession.svelte'
@@ -83,6 +85,8 @@
     closeTab,
     selectTab,
     startEventSubscriptions,
+    startSharedSessionPolling,
+    syncSharedSessions,
     stopEventSubscriptions,
     restoreTabs,
     waitForRestoredTabsReady,
@@ -93,6 +97,7 @@
     restoreTab,
     sessionExitRecovery,
     setSharedPersistEnabled,
+    dshOnline,
     setTabAvatar,
     type TabInfo,
   } from './lib/sessions'
@@ -118,8 +123,8 @@
   import { pushToast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
-  import { autostartRuntimeHosts, extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
-  import { alignSharedTabs, alignWhenOnline, loadUiMode, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
+  import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
+  import { alignSharedTabs, dshUnavailable, loadUiMode, saveUiMode, viewProgress, viewStartup, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
   import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
   import { describeError, diag, diagError, diagnosticsContext, exportDiagnostics, formatBytes, registerDiagnosticsContextProvider } from './lib/diagnostics'
@@ -229,18 +234,35 @@
     )
   })
 
+  // Bot links and notification clicks must not rewrite the user's startup
+  // mode. Complete the requested action only after a switch in Settings.
+  type BotViewAction = 'manage' | { botId: string }
+  let pendingBotAction = $state<BotViewAction | null>(null)
+  let panelBridgeReady = $state(false)
+  function requestBotView(action: BotViewAction) {
+    if (settingsOpen || modeTarget) return
+    pendingBotAction = action
+    openSettings('mode')
+  }
+
   async function openBot(bot: BotRecord): Promise<boolean> {
+    // A queued notification may beat the first directory poll. Never replace
+    // a DSH main session with a new PTY or a child in the same directory.
+    const dshMain = bot.main_session?.runtime === 'dsh'
+    const main = botMainSessionTab($tabs, botMainAliases(bot))
+    const existing = main ?? (dshMain ? null : $tabs.find((t) => tabMatchesBot(t, bot)))
+    if ($uiMode === 'tui' && (existing?.sharedRuntime || (dshMain && !existing))) {
+      requestBotView({ botId: bot.id })
+      return false
+    }
+    if (existing) {
+      chooserOpen = false
+      activateTab(existing.id)
+      return true
+    }
     deviceView = null
     panelView = null
     chooserOpen = false
-    const existing = $tabs.find((t) => tabMatchesBot(t, bot))
-    if (existing) {
-      activateTab(existing.id)
-      if (existing.sharedRuntime && dshView && $uiMode !== 'view') {
-        await switchMode('view')
-      }
-      return true
-    }
     if (dshView && $uiMode === 'view') {
       // The view takes over from here; nothing on screen confirms the conversation opened.
       postToHost({ type: 'kode-open-bot', botId: bot.id })
@@ -326,37 +348,55 @@
   async function openBotNotification(click: BotNotificationClick): Promise<boolean> {
     const bot = notificationBot(botRoster.bots ?? [], click)
     if (!bot) return false
-    const mainTab = botMainSessionTab($tabs, botMainAliases(bot))
-    if (mainTab) {
-      activateTab(mainTab.id)
-      if (mainTab.sharedRuntime && dshView && $uiMode !== 'view') {
-        await switchMode('view')
-      }
-      return true
-    }
-    return await openBot(bot)
+    return openBot(bot)
   }
 
-  async function manageBots() {
-    if (dshView) {
-      if ($uiMode !== 'view') await switchMode('view')
-      postToHost({ type: 'kode-open-panel', panel: 'kode-bots' })
-    }
+  function manageBots() {
+    if ($uiMode === 'tui') requestBotView('manage')
+    else postToHost({ type: 'kode-open-panel', panel: 'kode-bots' })
   }
   const windowsPlatform = isWindowsUserAgent(navigator.userAgent)
   let bootLoading = $state(true)
+  let launchingView = $state(false)
+  // The setup flow owns the gate. Additional configuration panels can follow
+  // the mode choice here without launching either runtime between panels.
+  let setupPanel = $state<'mode' | null>(null)
+  let setupBusy = $state(false)
+  let setupError = $state('')
+  let finishSetup: (() => void) | null = null
+  async function chooseFirstMode(mode: UiMode) {
+    if (!finishSetup || setupBusy || (mode === 'view' && !dshView)) return
+    setupBusy = true
+    setupError = ''
+    try {
+      await saveUiMode(mode)
+      finishSetup()
+      finishSetup = null
+      setupPanel = null
+    } catch (error) {
+      setupError = tr('firstRun.saveFailed', { error: describeError(error) })
+    } finally {
+      setupBusy = false
+    }
+  }
+  async function runSetup() {
+    setupPanel = 'mode'
+    await new Promise<void>((resolve) => { finishSetup = resolve })
+  }
   let bootStep = $state(0)
-  let bootSessionProgress = $state('')
-  let bootWaitingIds: SessionId[] = $state([])
-  let bootWaitingTabs = $derived($tabs.filter((tab) => bootWaitingIds.includes(tab.id) && (tab.status === 'starting')))
-  let bootDetail = $derived(bootStep === 7 && bootWaitingTabs.length
-    ? tr('app.startup.waiting', { count: bootWaitingTabs.length, names: bootWaitingTabs.map((tab) => tab.title || tab.backendKey).join(' · ') })
-    : bootSessionProgress)
-  const bootSteps = ['preferences', 'shortcuts', 'events', 'backends', 'connections', 'memory', 'sessions', 'ready']
+  let initializationError = $state('')
+  let retryInitialization = $state<(() => void) | null>(null)
+  const bootSteps = [...workspaceSteps, 'sessions']
   function advanceBoot(step: number) {
     bootStep = step
-    bootSessionProgress = ''
-    diag('info', 'dsh', 'boot step', { step })
+    diag('info', 'startup', 'initializing workspace', { step: bootSteps[step] })
+  }
+  async function waitForInitializationRetry(step: string, error: unknown) {
+    diagError('startup', 'workspace initialization failed', error, { step })
+    initializationError = describeError(error)
+    await new Promise<void>((resolve) => { retryInitialization = resolve })
+    retryInitialization = null
+    initializationError = ''
   }
   let sessionStartError: string | null = $state(null)
 
@@ -410,6 +450,10 @@
     settingsTab = tab
     accountMenuOpen = false
     settingsOpen = true
+  }
+  function closeSettings() {
+    settingsOpen = false
+    pendingBotAction = null
   }
   async function signOutFromMenu() {
     accountMenuOpen = false
@@ -1601,6 +1645,10 @@
   /// window and every conversation it can host moves into its runtime; in
   /// the TUI mode they all run in terminals. See runtime_switch.ts.
   let dshView = $derived(viewForRuntime($sessionViews, 'dsh'))
+  let dshIssue = $derived.by(() => {
+    void $currentLocale
+    return dshView ? '' : dshUnavailable($extensions)
+  })
   /// A terminal the user opened from the view (a conversation the view's
   /// runtime cannot host, or one still busy in its terminal).
   let terminalPeek = $state<SessionId | null>(null)
@@ -1610,18 +1658,17 @@
     $uiMode === 'view' && !!dshView && !chooserOpen && !deviceView && !panelView &&
       !$activeTab?.sharedRuntime && !(terminalPeek != null && terminalPeek === $activeId),
   )
-  /// Phase of the extension view. Kode's chrome stays until the page is up,
-  /// so a slow or failed start never strands the user in it.
+  /// The port gets the whole window before its first native layout. Chrome
+  /// stays unmounted on a direct DSH launch, including during installation.
   let extPhase = $state<'starting' | 'ready' | 'error'>('starting')
+  /// A dsh port is in front, so its phase says something about the view.
+  let viewPortShown = $derived(viewHome || (!!$activeTab?.sharedRuntime && !chooserOpen && !deviceView && !panelView))
   /// An extension view owns the whole window: Kode's sidebar, titlebar,
   /// inspector and status bar give way to the view's own chrome.
-  let extImmersive = $derived(
-    $uiMode === 'view' && !!dshView && extPhase === 'ready' && !chooserOpen && !deviceView && !$switchProgress &&
-      (!!$activeTab?.sharedRuntime || viewHome),
-  )
+  let extImmersive = $derived($uiMode === 'view' && !!dshView && viewPortShown)
   // TUI mode never shows the view; a late show must not leave it over Kode.
   $effect(() => {
-    if ($uiMode === 'tui') void extensionIpc.hideViews().catch(() => {})
+    if (!bootLoading && $uiMode === 'tui') void extensionIpc.hideViews().catch(() => {})
   })
   /// A mode switch in flight. Kode stays covered and inert until the other
   /// side is ready (conversations moved, the view's page loaded), so nothing
@@ -1654,8 +1701,8 @@
   $effect(() => {
     if (!modeTarget || modeMoving || $switchProgress) return
     // In the view mode a port shows the view; without one there is nothing to wait for.
-    const port = viewHome || (!!$activeTab?.sharedRuntime && !chooserOpen && !deviceView)
-    if (modeTarget === 'view' && dshView && port && extPhase === 'starting') return
+    if (modeTarget === 'view' && dshView && viewPortShown && extPhase === 'starting') return
+    if (extPhase === 'ready') launchingView = false
     modeTarget = null
     if (modeTimer) clearTimeout(modeTimer)
     modeTimer = null
@@ -1682,8 +1729,6 @@
   let exportingDiagnostics = $state(false)
   let diagnosticsResult = $state<{ path: string; bytes: number } | null>(null)
   let diagnosticsError = $state('')
-  /// A dsh port is in front, so its phase says something about the view.
-  let viewPortShown = $derived(viewHome || (!!$activeTab?.sharedRuntime && !chooserOpen && !deviceView))
   function currentSwitchDiagContext() {
     return {
       uiMode: $uiMode,
@@ -1694,19 +1739,30 @@
     }
   }
   registerDiagnosticsContextProvider(currentSwitchDiagContext)
-  // With the move done, the cover waits for the page alone and says so.
   const coverProgress = $derived(
-    $switchProgress ??
-      ({
-        to: modeTarget ?? 'view',
-        title: '',
-        steps: modeTarget === 'tui' ? ['resume'] : ['start', 'ready'],
-        current: modeTarget === 'tui' ? 'resume' : 'ready',
-        count: null,
-        extension: dshView?.extension ?? null,
-        viewTitle: dshView?.view.title ?? 'dsh',
-      } satisfies SwitchProgress),
+    $viewStartup ?? $switchProgress ?? (modeTarget === 'tui'
+      ? { to: 'tui', title: '', steps: ['resume'], current: 'resume', count: null, extension: null, viewTitle: '' } satisfies SwitchProgress
+      : viewProgress(bootLoading ? 'discover' : modeMoving ? 'sync' : 'ready', dshView)),
   )
+  let recoverLaunch: ((choice: 'retry' | 'tui') => void) | null = null
+  async function startInitialView() {
+    // Keep the startup gate closed on failure. Only an explicit TUI choice
+    // may change the saved preference and start restoring terminal sessions.
+    for (;;) {
+      try {
+        return await prepareViewRestore()
+      } catch (error) {
+        diagError('dsh', 'direct startup failed', error)
+        switchFailure = { reason: 'error', message: describeError(error) }
+        const choice = await new Promise<'retry' | 'tui'>((resolve) => { recoverLaunch = resolve })
+        recoverLaunch = null
+        if (choice === 'tui') {
+          launchingView = false
+          return null
+        }
+      }
+    }
+  }
   // When the page's startup last reported progress. A startup that goes quiet
   // and never ends has failed; one that keeps reporting is only slow.
   let lastViewProgressAt = Date.now()
@@ -1727,7 +1783,7 @@
     // A new try starts a new wait.
     void viewRetry
     // A port behind a modal or a move is not trying; the wait starts once it is in front.
-    if ($uiMode !== 'view' || !viewPortShown || extPhase !== 'starting' || overlayBlocked || $switchProgress) return
+    if ($uiMode !== 'view' || !viewPortShown || extPhase !== 'starting' || overlayBlocked || modeMoving || $switchProgress) return
     const waitedSince = Date.now()
     const timer = setInterval(() => {
       if (Date.now() - Math.max(waitedSince, lastViewProgressAt) < VIEW_STARTUP_QUIET_MS) return
@@ -1746,7 +1802,9 @@
     diagnosticsResult = null
     extError = ''
     diag('info', 'switch', 'trying the switch again', { after: previous?.reason, error: previous?.message || undefined })
-    if ($uiMode === 'view' && dshView) {
+    if (recoverLaunch) {
+      recoverLaunch('retry')
+    } else if ($uiMode === 'view' && dshView) {
       // The page gets another go; the cover says that something is happening.
       coverModeSwitch('view')
       viewRetry += 1
@@ -1754,8 +1812,23 @@
       switchMode('view')
     }
   }
-  function backToTuiAfterFailure() {
+  async function backToTuiAfterFailure() {
+    pendingBotAction = null
     const failure = switchFailure
+    if (recoverLaunch) {
+      switchFailure = null
+      const resolve = recoverLaunch
+      recoverLaunch = null
+      try {
+        await saveUiMode('tui')
+        resolve('tui')
+      } catch (error) {
+        recoverLaunch = resolve
+        switchFailure = { reason: 'error', message: describeError(error) }
+      }
+      return
+    }
+    launchingView = false
     switchFailure = null
     clearModeCover()
     diag('info', 'switch', 'going back to the terminal after a failed switch', { after: failure?.reason })
@@ -1778,12 +1851,26 @@
       exportingDiagnostics = false
     }
   }
-  function switchMode(mode: UiMode) {
-    if ($switchProgress || modeTarget) return
+  async function switchMode(mode: UiMode, fromSession = '') {
+    if ($viewStartup || $switchProgress || modeTarget || modeMoving || bootLoading) return
+    launchingView = false
     terminalPeek = null
+    if (mode === 'view') {
+      chooserOpen = false
+      deviceView = null
+      panelView = null
+    }
     coverModeSwitch(mode)
     modeMoving = true
-    void setUiMode(mode)
+    if (mode === 'tui' && fromSession) {
+      // The user can switch before the next poll has seen a new DSH tab.
+      // Select it before migration so the replacement PTY keeps focus.
+      const current = () => $tabs.find((tab) => tab.sharedRuntime && tab.dshSessionId === fromSession)
+      if (!current()) await syncSharedSessions().catch((error) => diagError('switch', 'refreshing the active DSH conversation failed', error))
+      const tab = current()
+      if (tab) selectTabByUser(tab.id)
+    }
+    await setUiMode(mode)
       .catch((e) => {
         clearModeCover()
         const message = e instanceof Error ? e.message : String(e)
@@ -1802,7 +1889,10 @@
     const panel = $panels.find((p) => p.extension === event.extension && p.view.id === event.view)
     if (panel) return onPanelAction(panel, event)
     if (!$sessionViews.some((v) => v.extension === event.extension && v.view.id === event.view)) return
-    if (event.action === 'panels') return postPanels()
+    if (event.action === 'panels') {
+      panelBridgeReady = true
+      return postPanels()
+    }
     if (event.action === 'panel-show' || event.action === 'panel-hide') return onEmbeddedPanel(event)
     if (event.action === 'open-account') {
       const tab = event.params?.tab === 'relay' ? 'relay' : 'account'
@@ -1823,9 +1913,7 @@
       // Keep the conversation on screen in front once it is a terminal.
       const ref = String(event.params.session ?? '')
       diag('info', 'dsh', 'view requested switch back to terminal', { action: event.action, session: ref || null })
-      const tab = $tabs.find((t) => t.sharedRuntime && t.dshSessionId === ref)
-      if (tab) selectTabByUser(tab.id)
-      return switchMode('tui')
+      return switchMode('tui', ref)
     }
     // The view's sidebar picked a conversation still running in a Kode
     // terminal: busy until its turn ends, or one the view cannot host.
@@ -1851,6 +1939,19 @@
   function postToHost(message: Record<string, unknown>) {
     if (dshView) void extensionIpc.postToView(dshView.extension, dshView.view.id, message).catch(() => {})
   }
+  // A new DSH page requests the panel list after attaching its listeners.
+  // A warm page has already done so and can handle the request immediately.
+  $effect(() => {
+    if (!$dshOnline) panelBridgeReady = false
+    const action = pendingBotAction
+    if (action === null || settingsOpen || modeTarget || $uiMode !== 'view' || extPhase !== 'ready') return
+    if (!panelBridgeReady) return
+    // DSH resolves the current main session from the bot id. A numeric tab
+    // id captured before the switch may already belong to another session.
+    if (action === 'manage') postToHost({ type: 'kode-open-panel', panel: 'kode-bots' })
+    else postToHost({ type: 'kode-open-bot', botId: action.botId })
+    pendingBotAction = null
+  })
   function postPanels() {
     const host = dshView
     if (!host) return
@@ -2103,23 +2204,86 @@
     systemPrefersDark = e.matches
   }
 
+  // Optional integrations can initialize alongside either selected runtime.
+  // Slow remote services should never delay the mode picker.
+  async function loadOptionalServices() {
+    unlistenBotNotification = await listen<number>('bot-notification-click', ({ payload: id }) => {
+      if ($tabs.some((tab) => tab.id === id)) activateTab(id)
+    }).catch((e) => { console.warn('notification listener unavailable:', e); return undefined })
+    await syncScreenshotShortcutRegistration()
+    screenshotSettingsUnlisten = onScreenshotSettingsChanged((detail) => {
+      screenshotSettings = detail
+      void syncScreenshotShortcutRegistration()
+    })
+
+    // $HOME 拿一次就够 — 用于状态栏 cwd 路径 ~ 缩写
+    try {
+      homeDir = (await ipc.getHomeDir()) || ''
+    } catch {
+      homeDir = ''
+    }
+
+    void loadAvatarLibrary()
+    void refreshBots()
+    // 订阅 backend 开关/增删变更 — SettingsPanel 写盘后 Rust 端 emit `backends-changed`,
+    // 这里重新拉一次让 BackendChooser 立刻看到最新列表(无需重启 GUI)。
+    // list_backends 已读 config.toml 实时值,ctx.config 仅决定 key 集合(冷快照)。
+    backendsUnlisten = await backendAdminIpc.onChanged(async () => {
+      try {
+        backends = await ipc.listBackends()
+      } catch (e) {
+        console.warn('refresh backends on changed:', e)
+      }
+    }).catch((e) => { console.warn('backend listener unavailable:', e); return null })
+    // Phase 11.6:启动时拉 endpoints 列表(用于状态栏连接指示)
+    try {
+      endpoints = await endpointIpc.list()
+    } catch {
+      // 没有 endpoint 也不影响启动
+    }
+    void refreshWorkerDirectory().then(() => {
+      if (workMode === 'monitor' && monitorWorkerId) {
+        void refreshMonitorSessions(monitorWorkerId)
+      }
+    })
+    // M4 memory:订阅 pending 数变化(后端 1.5s 轮询 + review/propose 后即时 emit)
+    try {
+      memoryUnlisten = await memoryIpc.onPendingCount((n) => {
+        memoryPendingCount = n
+      })
+      remoteMemoryUnlisten = await memoryIpc.onRemotePendingCount((m) => {
+        remoteMemoryPendingCounts = { ...remoteMemoryPendingCounts, [m.endpoint_id]: m.count }
+      })
+      // 启动时先拉一次,因为后端 watcher 只在 pending 数**变化**时 emit。
+      try {
+        const st = await memoryIpc.stats()
+        memoryPendingCount = st.pending
+      } catch {
+        // memory 子系统可能未启用 — 静默
+      }
+    } catch (e) {
+      console.warn('memory subscribe failed:', e)
+    }
+    // M4.2 kode-memory prompt 注入开关 — 启动时拉一次给命令面板项展示
+    try {
+      const ps = await memoryMcpIpc.promptStatus()
+      memoryPromptEnabled = ps.enabled
+      memoryPromptBytes = ps.preview_bytes
+    } catch (e) {
+      // memory_mcp 子模块可能未注册 — 静默,命令面板项仍可见但点击会报错
+      console.warn('memoryPromptStatus failed:', e)
+    }
+    // M4.3 Browse filter 持久化恢复
+    try {
+      const bs = await memoryIpc.browseStateGet()
+      if (bs) memoryBrowseFilter = bs
+    } catch {
+      // 无持久化或失败 — 静默,Browse 自带空默认
+    }
+  }
+
   onMount(async () => {
     try {
-      // A native notification click can arrive before this webview exists, so the
-      // listener goes first and the queue is drained right after it (and on every
-      // event). Routing always resolves the bot's current main session by bot id.
-      // Not awaited: draining may spawn a session, which must not hold the boot.
-      void startBotNotificationClicks({
-        listen: (cb) => ipc.onBotNotificationClicked(cb),
-        takeClicks: () => ipc.takeBotNotificationClicks(),
-        open: async (click) => {
-          await refreshBots()
-          return await openBotNotification(click)
-        },
-        markRead: markBotNotificationsRead,
-        onError: (error) => console.warn('[bots] notification click failed:', error),
-      }).then((stop) => { botNotificationStop = stop })
-        .catch((error) => console.warn('[bots] notification clicks unavailable:', error))
       // Absolute unread counts ride the same `extension-ui` feed as the toasts.
       botNotificationsUnlisten = onBotNotifications((message) => {
         botRoster = { ...botRoster, bots: applyBotNotificationUi(botRoster.bots ?? [], message) }
@@ -2147,155 +2311,80 @@
       } catch (e) {
         console.warn('getTheme failed:', e)
       }
-      // Before tabs come back: a Kode quit in dsh reopens straight in dsh.
-      await loadUiMode()
-      // Kick the dsh backend before the remaining boot IPC chain. Rust starts
-      // it in a blocking task, so install validation and dsh's own boot can
-      // overlap with subscriptions, backends, endpoints and memory reads.
-      if ($uiMode === 'view') void (async () => {
-        const list = await extensionIpc.list().catch(() => [])
-        extensions.set(list)
-        const dsh = list.find((ext) => ext.enabled && ext.manifest?.contributes.sessionViews.some((v) => v.runtime === 'dsh'))
-        if (dsh) await extensionIpc.start(dsh.id).catch(() => {})
-      })()
       mql = window.matchMedia('(prefers-color-scheme: dark)')
       systemPrefersDark = mql.matches
       mql.addEventListener('change', onSystemThemeChange)
-      advanceBoot(1)
-      // The view's backend install + boot is the longest cold-start path.
-      // Start it here so it runs alongside the remaining boot steps instead
-      // of after them, and let the view page come up before restored
-      // conversations are probed or imported (84 saved tabs can take minutes).
-      unlistenBotNotification = await listen<number>('bot-notification-click', ({ payload: id }) => {
-        if ($tabs.some((tab) => tab.id === id)) activateTab(id)
+      // No mode-specific UI, polling, PTY or DSH process before the shared
+      // event handlers, CLI inventory and bundled extension registry are ready.
+      let needsSetup = false
+      await prepareWorkspace({
+        preferences: async () => { needsSetup = (await loadUiMode()) === null },
+        events: startEventSubscriptions,
+        backends: async () => { backends = await ipc.listBackends() },
+        extensions: () => startExtensionWatch(onExtensionViewAction),
+      }, advanceBoot, waitForInitializationRetry)
+      if (needsSetup) await runSetup()
+      launchingView = $uiMode === 'view'
+      advanceBoot(workspaceSteps.length)
+      const viewRestore = launchingView ? startInitialView() : null
+      void loadOptionalServices().catch((error) => diagError('startup', 'optional integration unavailable', error))
+      const savedTabs = ipc.getPersistedTabs().catch((error) => {
+        diagError('startup', 'could not read saved tabs', error)
+        return null
       })
-      await startExtensionWatch(onExtensionViewAction)
-      const viewRestore = $uiMode === 'view'
-        ? prepareViewRestore((detail) => {
-            switchFailure = { reason: 'error', message: detail }
-            pushToast({ severity: 'error', title: tr('extensions.switch.failed'), detail, durationMs: 10_000 })
-          }).catch((e) => { console.warn('view runtime restore failed:', e); return null })
-        : null
-      await syncScreenshotShortcutRegistration()
-      screenshotSettingsUnlisten = onScreenshotSettingsChanged((detail) => {
-        screenshotSettings = detail
-        void syncScreenshotShortcutRegistration()
-      })
-
-      // $HOME 拿一次就够 — 用于状态栏 cwd 路径 ~ 缩写
-      try {
-        homeDir = (await ipc.getHomeDir()) || ''
-      } catch {
-        homeDir = ''
+      const viewBackends = viewRestore ? await viewRestore : null
+      startSharedSessionPolling()
+      // A new conversation opened after the page becomes interactive must
+      // never be closed by cleanup against the older startup snapshot.
+      const originalShared = new Map<SessionId, string>()
+      for (const tab of $tabs) {
+        if (tab.sharedRuntime && tab.dshSessionId) originalShared.set(tab.id, tab.dshSessionId)
       }
-
-      void loadAvatarLibrary()
-      void refreshBots()
-      advanceBoot(2)
-      await startEventSubscriptions()
-      advanceBoot(3)
-      backends = await ipc.listBackends()
-      // 订阅 backend 开关/增删变更 — SettingsPanel 写盘后 Rust 端 emit `backends-changed`,
-      // 这里重新拉一次让 BackendChooser 立刻看到最新列表(无需重启 GUI)。
-      // list_backends 已读 config.toml 实时值,ctx.config 仅决定 key 集合(冷快照)。
-      backendsUnlisten = await backendAdminIpc.onChanged(async () => {
-        try {
-          backends = await ipc.listBackends()
-        } catch (e) {
-          console.warn('refresh backends on changed:', e)
-        }
-      })
-      advanceBoot(4)
-      // Phase 11.6:启动时拉 endpoints 列表(用于状态栏连接指示)
-      try {
-        endpoints = await endpointIpc.list()
-      } catch {
-        // 没有 endpoint 也不影响启动
-      }
-      void refreshWorkerDirectory().then(() => {
-        if (workMode === 'monitor' && monitorWorkerId) {
-          void refreshMonitorSessions(monitorWorkerId)
-        }
-      })
-      advanceBoot(5)
-      // M4 memory:订阅 pending 数变化(后端 1.5s 轮询 + review/propose 后即时 emit)
-      try {
-        memoryUnlisten = await memoryIpc.onPendingCount((n) => {
-          memoryPendingCount = n
-        })
-        remoteMemoryUnlisten = await memoryIpc.onRemotePendingCount((m) => {
-          remoteMemoryPendingCounts = { ...remoteMemoryPendingCounts, [m.endpoint_id]: m.count }
-        })
-        // 启动时先拉一次,因为后端 watcher 只在 pending 数**变化**时 emit。
-        try {
-          const st = await memoryIpc.stats()
-          memoryPendingCount = st.pending
-        } catch {
-          // memory 子系统可能未启用 — 静默
-        }
-      } catch (e) {
-        console.warn('memory subscribe failed:', e)
-      }
-      // M4.2 kode-memory prompt 注入开关 — 启动时拉一次给命令面板项展示
-      try {
-        const ps = await memoryMcpIpc.promptStatus()
-        memoryPromptEnabled = ps.enabled
-        memoryPromptBytes = ps.preview_bytes
-      } catch (e) {
-        // memory_mcp 子模块可能未注册 — 静默,命令面板项仍可见但点击会报错
-        console.warn('memoryPromptStatus failed:', e)
-      }
-      // M4.3 Browse filter 持久化恢复
-      try {
-        const bs = await memoryIpc.browseStateGet()
-        if (bs) memoryBrowseFilter = bs
-      } catch {
-        // 无持久化或失败 — 静默,Browse 自带空默认
-      }
-      advanceBoot(6)
-      const persisted = await ipc.getPersistedTabs()
+      if (viewBackends) coverModeSwitch('view')
+      if (!viewBackends) await savedTabs
       // Restoring saved conversations is background work: transcript probes,
       // runtime imports and open-list alignment must not hold the view page
       // (and its composer) behind the cold workbench service.
       void (async () => {
-        const viewBackends = viewRestore ? await viewRestore.catch(() => null) : null
+        const persisted = await savedTabs
         // Saved conversations can involve dozens of transcript probes and
         // runtime imports. Let the view page (and its composer) come up first.
-        if (viewBackends) for (let waited = 0; waited < 30_000 && extPhase === 'starting'; waited += 100) {
-          await new Promise(resolve => setTimeout(resolve, 100))
+        if (viewBackends) {
+          for (let waited = 0; waited < 30_000 && $uiMode === 'view' && extPhase === 'starting'; waited += 100) {
+            await new Promise(resolve => setTimeout(resolve, 100))
+          }
         }
-        if (persisted && !viewBackends) autostartRuntimeHosts(persisted)
         if (persisted && persisted.length > 0) {
           const localRestoredIds: SessionId[] = []
           await restoreTabs(persisted, (tab) => {
             if (!tab.endpointId || tab.endpointId.kind === 'local') localRestoredIds.push(tab.id)
-          }, (progress) => {
-            bootSessionProgress = tr('app.startup.sessionProgress', {
-              current: progress.current, total: progress.total, name: progress.name,
-            })
-          }, viewBackends ? { backends: viewBackends, open: openInView } : undefined)
-          bootWaitingIds = localRestoredIds
-          advanceBoot(7)
+          }, undefined, viewBackends && $uiMode === 'view' ? { backends: viewBackends, open: openInView } : undefined)
           await waitForRestoredTabsReady(localRestoredIds)
         }
         // One open list for both modes: runtime sessions the saved list does not
         // have (closed while the other mode was in front) are closed too.
         // An empty list may only be an unreadable state file; never close
         // everything because of it.
-        if (persisted?.length && viewBackends) {
-          await alignSharedTabs(persisted)
-          setSharedPersistEnabled(true)
-        } else if (persisted?.some((tab) => tab.transport_kind === 'runtime')) {
-          alignWhenOnline(persisted, () => setSharedPersistEnabled(true))
-        } else {
-          setSharedPersistEnabled(true)
-        }
-        // After restore: restored tabs follow the session view mode too.
+        if (persisted?.length && viewBackends && $uiMode === 'view') await alignSharedTabs(persisted, originalShared)
+      })().catch((e) => console.warn('background session restore failed:', e)).finally(() => {
+        setSharedPersistEnabled(true)
         startModeWatch(migrationFailed)
-      })().catch((e) => console.warn('background session restore failed:', e))
-      // Reopening in the view: cover Kode until the view is up.
-      if ($uiMode === 'view') coverModeSwitch('view')
-      // 没有上次状态时再展示 BackendChooser；恢复不需要额外确认。
+      })
+      // A native notification click can arrive before this webview exists, so the
+      // listener goes first and the queue is drained right after it (and on every
+      // event). Routing always resolves the bot's current main session by bot id.
+      // Not awaited: draining may spawn a session, which must not hold the boot.
+      void startBotNotificationClicks({
+        listen: (cb) => ipc.onBotNotificationClicked(cb),
+        takeClicks: () => ipc.takeBotNotificationClicks(),
+        open: async (click) => {
+          await refreshBots()
+          return await openBotNotification(click)
+        },
+        markRead: markBotNotificationsRead,
+        onError: (error) => console.warn('[bots] notification click failed:', error),
+      }).then((stop) => { botNotificationStop = stop })
+        .catch((error) => console.warn('[bots] notification clicks unavailable:', error))
     } catch (e) {
       bootError = String(e)
       console.error(e)
@@ -2485,7 +2574,8 @@
       void ipc.hideMainWindow().catch((error) => console.warn('hiding the main window failed:', error))
       return
     }
-    if (bootLoading) {
+    if (setupPanel || switchFailure || retryInitialization) return
+    if (bootLoading || modeTarget) {
       e.preventDefault()
       return
     }
@@ -2520,7 +2610,7 @@
       if (memorySyncOpen) { memorySyncOpen = false; e.preventDefault(); return }
       if (memoryBrowseOpen) { memoryBrowseOpen = false; e.preventDefault(); return }
       if (accountMenuOpen) { accountMenuOpen = false; e.preventDefault(); return }
-      if (settingsOpen) { settingsOpen = false; e.preventDefault(); return }
+      if (settingsOpen) { closeSettings(); e.preventDefault(); return }
       if (chooserOpen && $tabs.length > 0) {
         chooserOpen = false; e.preventDefault(); return
       }
@@ -3031,9 +3121,10 @@
   />
 {/snippet}
 
+{#if !bootLoading}
 <div
   class="root"
-  inert={bootLoading || !!modeTarget}
+  inert={!!modeTarget || !!switchFailure}
   class:windows={isWindows}
   class:sb-compact={sidebarMode === 'compact'}
   class:sb-hidden={sidebarMode === 'hidden'}
@@ -3043,16 +3134,20 @@
   style={inspectorOpen ? `--inspector-w:${inspectorWidth}px` : ''}
 >
   {#if isWindows}<WindowsWindowControls />{/if}
+  {#if !extImmersive}
   <ActivityRail
     sessionsVisible={sidebarMode !== 'hidden'}
-    onToggleSessions={() => (panelView ? (panelView = null) : $uiMode === 'view' ? switchMode('tui') : (sidebarMode = sidebarMode === 'hidden' ? 'full' : 'hidden'))}
+    onToggleSessions={() => {
+      if (panelView) panelView = null
+      else if ($uiMode === 'view') {
+        terminalPeek = null
+        chooserOpen = false
+        deviceView = null
+      } else sidebarMode = sidebarMode === 'hidden' ? 'full' : 'hidden'
+    }}
     memoryPending={totalMemoryPendingCount}
     onOpenMemory={() => (totalMemoryPendingCount > 0 ? (memoryPanelOpen = true) : (memoryBrowseOpen = true))}
     onOpenPlugins={() => (pluginPanelOpen = true)}
-    views={$sessionViews}
-    activeView={$uiMode === 'view' && dshView ? dshView.extension : null}
-    switching={!!$switchProgress}
-    onOpenView={() => { panelView = null; switchMode($uiMode === 'view' ? 'tui' : 'view') }}
     panels={$panels}
     activePanel={panelView ? panelKey(panelView) : null}
     panelBadges={$panelBadges}
@@ -3187,7 +3282,7 @@
           compact={sidebarMode === 'compact'}
           canManage={Boolean(dshView)}
           onSelect={(bot) => void openBot(bot)}
-          onManage={() => void manageBots()}
+          onManage={manageBots}
         />
         {#if $tabs.length === 0}
           <div class="placeholder">No sessions</div>
@@ -3275,6 +3370,7 @@
     </div>
     </div>
   </aside>
+  {/if}
 
   <main class="main" class:drag-over={dragOver} style={bottomTerminalVisible ? `--bottom-terminal-h:${terminalHeight}px` : ''} data-workspace-reference-target use:workspaceReferenceTarget={{ hover: (active) => { dragOver = active }, drop: receiveWorkspaceReference }} onpointerdowncapture={onMainPointerDown} ondragovercapture={onMainDragOver} ondropcapture={onOverlayDrop} ondragleave={onMainDragLeave}>
     <!-- 拖拽中覆盖终端区:捕获 drop 事件,防止 xterm.js 消费 -->
@@ -3282,6 +3378,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="drag-overlay" ondragover={(e) => e.preventDefault()}></div>
     {/if}
+    {#if !extImmersive}
     <!-- 浮在终端区顶部的单条标题栏(与左侧红绿灯条同高 44px,同一水平线):
          hidden 时左侧补红绿灯 + 新建;中间居中蓝色标题/副标题;右侧 inspector 开关。 -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -3384,7 +3481,8 @@
         <button class="btn-ghost" onclick={() => (bootError = null)}>关闭提示</button>
       </div>
     {/if}
-    {#if ($tabs.length === 0 && !panelView) || chooserOpen}
+    {/if}
+    {#if ($uiMode === 'tui' && $tabs.length === 0 && !panelView) || chooserOpen}
       {#key chooserWorkspace}
       <BackendChooser
         {backends}
@@ -3424,22 +3522,20 @@
       <div class="scene-bg-scrim" aria-hidden="true"></div>
     {/if}
     {#each $mountedIds as id (id)}
-      {@const isActive = id === $activeId && !chooserOpen && !deviceView && !panelView}
+      {@const isActive = !extImmersive && id === $activeId && !chooserOpen && !deviceView && !panelView}
       {@const tab = $tabs.find((t) => t.id === id)}
       <!-- inert 兜底:visibility:hidden 仍可能被 Tab 键焦点穿透,inert 完全屏蔽
            子树的焦点 / 辅助技术,确保隐藏 tab 的 xterm textarea 不会误吃键盘输入。 -->
-      {@const extTarget = tab?.sharedRuntime && $uiMode === 'view' ? dshView : null}
+      {#if !tab?.sharedRuntime || $uiMode === 'tui'}
       <div class="term-wrapper" class:visible={isActive} inert={!isActive}>
-        {#if extTarget}
-          {#if isActive}
-            <ExtensionViewPort target={extTarget} sessionRef={tab?.dshSessionId} visible={isActive} blocked={overlayBlocked || !!$switchProgress} bind:phase={extPhase} bind:error={extError} bind:retryToken={viewRetry} onFallbackToTui={() => { diag('info', 'dsh', 'user switched back to terminal from view port'); switchMode('tui') }} />
-          {/if}
-        {:else if tab?.sharedRuntime}
+        {#if tab?.sharedRuntime}
           <!-- TUI mode never opens the view: this conversation is still in
                its runtime (mid-turn, or its move failed) and follows later. -->
           {@const failure = $migrationFailures[nativeKey(tab)]}
           <div class="parked-session" role="status">
-            {#if !dshView || !movableToTui(tab, dshView)}
+            {#if dshView && !$dshOnline}
+              <strong>{tr('extensions.parked.offline')}</strong>
+            {:else if !dshView || !movableToTui(tab, dshView)}
               <strong>{tr('extensions.switch.notSwitchable')}</strong>
             {:else if failure}
               <strong>{tr('extensions.parked.failed')}</strong>
@@ -3477,10 +3573,11 @@
         />
         {/if}
       </div>
+      {/if}
     {/each}
-    {#if viewHome && dshView}
+    {#if extImmersive && dshView}
       <div class="term-wrapper visible">
-        <ExtensionViewPort target={dshView} sessionRef={undefined} visible={true} blocked={overlayBlocked || !!$switchProgress} bind:phase={extPhase} bind:error={extError} bind:retryToken={viewRetry} onFallbackToTui={() => { diag('info', 'dsh', 'user switched back to terminal from view port'); switchMode('tui') }} />
+        <ExtensionViewPort target={dshView} sessionRef={$activeTab?.sharedRuntime ? $activeTab.dshSessionId : undefined} visible={true} blocked={overlayBlocked || modeMoving || !!$switchProgress} bind:phase={extPhase} bind:error={extError} bind:retryToken={viewRetry} onFallbackToTui={() => { diag('info', 'dsh', 'user switched back to terminal from view port'); switchMode('tui') }} />
       </div>
     {/if}
     {#if panelView}
@@ -3599,24 +3696,40 @@
 
 </div>
 
-{#if bootLoading}
-  <div class="startup-overlay">
-    <div class="startup-indicator" aria-hidden="true"></div>
-    <span role="status">{tr('app.restoringSessions')}</span>
-    <StartupProgress steps={bootSteps} current={bootStep} detail={bootDetail} />
-  </div>
 {/if}
 
-{#if modeTarget && !bootLoading}
-  <div class="mode-cover" role="status" aria-live="polite">
-    <!-- Also once the move is done: the cover keeps saying what it waits for. -->
-    <SwitchProgressOverlay progress={coverProgress} />
+{#if setupPanel === 'mode'}
+  <div class="first-run">
+    {#if isWindows}<WindowsWindowControls />{/if}
+    <FirstRunSetup onChoose={chooseFirstMode} busy={setupBusy} error={setupError} {dshIssue} />
+  </div>
+{:else if (bootLoading && launchingView) || modeTarget}
+  <div class="mode-cover">
+    {#if isWindows}<WindowsWindowControls />{/if}
+    {#if !switchFailure}
+      <SwitchProgressOverlay progress={coverProgress} launch={launchingView} />
+    {/if}
+  </div>
+{:else if bootLoading}
+  <div class="startup-overlay" class:failed={!!retryInitialization}>
+    {#if isWindows}<WindowsWindowControls />{/if}
+    {#if retryInitialization}
+      <section class="startup-error" role="alert">
+        <strong>{tr('app.startup.failed', { step: tr(`app.startup.${bootSteps[bootStep]}`) })}</strong>
+        <p>{initializationError}</p>
+        <button class="btn-ghost retry-setup" onclick={retryInitialization}>{tr('extensions.switch.retry')}</button>
+      </section>
+    {:else}
+      <span role="status">{tr(bootStep < workspaceSteps.length ? 'app.startup.preparing' : 'app.startup.tui')}</span>
+      <StartupProgress steps={bootSteps} current={bootStep} />
+    {/if}
   </div>
 {/if}
 
 {#if switchFailure}
   <SwitchFailureDialog
-    name={dshView?.view.title ?? 'dsh'}
+    name={dshView?.view.title?.toUpperCase() ?? 'DSH'}
+    launch={launchingView}
     reason={switchFailure.reason}
     message={switchFailure.message}
     seconds={VIEW_STARTUP_QUIET_MS / 1000}
@@ -3655,8 +3768,15 @@
 {#if settingsOpen}
   <SettingsPanel
     initialTab={settingsTab}
+    mode={$uiMode}
+    {dshIssue}
+    botNeedsDsh={pendingBotAction !== null}
+    onSwitchMode={(mode) => {
+      settingsOpen = false
+      void switchMode(mode)
+    }}
     childOpen={memorySyncOpen || pluginPanelOpen || deployOpen || memoryPanelOpen || memoryBrowseOpen}
-    onClose={() => (settingsOpen = false)}
+    onClose={closeSettings}
     onOpenMemorySync={() => { memorySyncOpen = true }}
     onOpenMemoryReview={() => { memoryPanelOpen = true }}
     onOpenMemoryBrowse={() => { memoryBrowseOpen = true }}
@@ -3844,13 +3964,21 @@
     font: var(--fw-med) var(--fs-md) var(--font-ui);
     cursor: wait;
   }
-  .startup-indicator {
-    width: 28px;
-    height: 28px;
-    border: 2px solid var(--bd-strong);
-    border-top-color: var(--acc);
-    border-radius: 50%;
-    animation: startup-spin 900ms linear infinite;
+  .startup-overlay.failed { cursor: default; }
+  .startup-error {
+    width: min(420px, calc(100vw - 48px));
+    padding: var(--sp-4);
+    color: var(--fg-primary);
+    background: var(--bg-elevated);
+    border: 1px solid var(--bd-default);
+    border-radius: var(--rad-lg);
+  }
+  .startup-error p { color: var(--fg-secondary); overflow-wrap: anywhere; user-select: text; }
+  .first-run {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    background: var(--bg-base);
   }
   .mode-cover {
     position: fixed;
@@ -3858,15 +3986,8 @@
     z-index: 2999;
     display: grid;
     place-items: center;
-    background: color-mix(in srgb, var(--bg-base) 82%, transparent);
-    backdrop-filter: blur(2px);
+    background: var(--bg-base);
     cursor: wait;
-  }
-  @keyframes startup-spin {
-    to { transform: rotate(360deg); }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .startup-indicator { animation: none; }
   }
 
   .root {
@@ -3957,6 +4078,7 @@
   /* Extension view (dsh) fills the window and draws its own chrome: room
      for the traffic lights, drag regions and the TUI/dsh switch. */
   .root.ext-immersive {
+    transition: none;
     grid-template-columns: 0 0 minmax(0, 1fr) 0;
     grid-template-rows: minmax(0, 1fr) 0;
   }

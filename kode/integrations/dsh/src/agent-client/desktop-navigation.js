@@ -1,5 +1,5 @@
   // Embedded in Kode desktop (kode.extension/v1 view): Kode hides its own
-  // chrome, so the way back to its terminals ("Kode 终端") lives in dsh's UI.
+  // chrome, so the action to return to its terminals lives in Kode settings.
   const kodeEmbedded = () => !!globalThis.document?.documentElement?.hasAttribute?.('data-kode-embed') && typeof globalThis.window?.kodeHost?.request === 'function'
   const startupMarks = new Set()
   function markDshStartup(stage, details = '') {
@@ -52,9 +52,6 @@
     return h('span', { className: 'kode-brand-name kode-brand-name-badge', role: 'img', 'aria-label': 'Harness' },
       KodeHarnessBadge(HARNESS_BADGE_HEIGHT))
   }
-  // The view is only hidden after leaving, so the panel would still be open on
-  // the next entry and send Kode straight back; return to the conversation once
-  // Kode has had time to hide the view.
   const RESUME_PROFILE_KEY = 'kode.resumeProfile'
   const HISTORY_GLYPH = 'M2.8 8a5.2 5.2 0 1 0 1.5-3.7M2.6 2.6v2.6h2.6M8 5.2V8l2 1.4'
   // Closed conversations come back through resume, as in Kode's terminals.

@@ -8,6 +8,7 @@
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
     "smoke": "node test/smoke.mjs",
+    "smoke:startup": "node test/startup-smoke.mjs",
     "build": "node build.mjs",
     "package": "node build.mjs --package"
   },

@@ -1,3 +1,4 @@
+import { matchesPublicSessionId } from './session-tree-link.js'
 import { getCachedSessionList, readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 import { profileRoute } from './agent-profiles.js'
@@ -242,16 +243,23 @@ export function sessionTreeLinks(value, context = {}) {
   const links = Object.entries(value?.links ?? {}).filter(([, row]) => isChildLink(row))
   // Follow references to the same GUI child even when a grandchild uses a
   // different alias. Keep the child key already recorded in the tree.
+  const resolveChildRuntime = (key, row) => {
+    const exact = runtimeByKey.get(key)
+    if (exact) return exact
+    const id = row.child_id ?? key
+    const rt = runtimeById.get(String(id))
+    if (rt && matchesPublicSessionId(key, id, [rt.runtime_session_id, rt.session_uuid, rt.native_thread_id])) return rt
+  }
   const guiChildKeys = new Map()
   for (const [key, row] of links) {
-    const rt = runtimeByKey.get(key) ?? runtimeById.get(String(row.child_id ?? key))
+    const rt = resolveChildRuntime(key, row)
     if (rt?.runtime === 'gui' && (!guiChildKeys.has(rt) || key === `kode:runtime:gui:${rt.id}`)) guiChildKeys.set(rt, key)
   }
   const resolveKey = (key, rt) => dshIdByAlias.get(key)
     ?? (rt?.runtime === 'dsh' ? rt.runtime_session_id : guiChildKeys.get(rt)) ?? key
   return links
     .map(([rawChild, row]) => {
-      const childRuntime = runtimeByKey.get(rawChild) ?? runtimeById.get(String(row.child_id ?? rawChild))
+      const childRuntime = resolveChildRuntime(rawChild, row)
       const child = resolveKey(rawChild, childRuntime)
       const rt = runtimeByKey.get(child) ?? childRuntime
       const projectedParent = dshIdByAlias.get(String(rt?.parent_session_id))

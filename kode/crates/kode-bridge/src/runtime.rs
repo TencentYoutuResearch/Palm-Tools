@@ -924,6 +924,14 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     }
                     if let Some(title) = previous
                         .as_ref()
+                        .filter(|prev| {
+                            match (prev["session_uuid"].as_str(), dto["session_uuid"].as_str()) {
+                                (Some(old), Some(current)) if !old.is_empty() && !current.is_empty() => {
+                                    old == current
+                                }
+                                _ => true,
+                            }
+                        })
                         .and_then(|prev| prev["title"].as_str())
                         .filter(|title| usable_session_title(title))
                     {
@@ -1627,6 +1635,26 @@ mod tests {
         let exited = publish(json!({"status":"exited"}));
         assert_eq!(exited["title"], "New");
         assert_eq!(publish(json!({"status":"exited"}))["exited_at"], exited["exited_at"]);
+    }
+
+    #[tokio::test]
+    async fn alias_publication_does_not_inherit_title_from_different_session_uuid() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |session_id: &str, aliases: &[&str], dto: Value| {
+            let batch = serde_json::from_value(json!({
+                "runtime":"dsh","boot_id":"boot","sessions":[{"session_id":session_id,"aliases":aliases,"dto":dto,"events":[]}]
+            })).unwrap();
+            let result = ctx.runtimes.publish(&ctx, batch).unwrap();
+            ctx.runtimes.snapshot(result["sessions"][0]["id"].as_u64().unwrap()).unwrap()
+        };
+        let old = publish("old", &[], json!({"title":"Old","session_uuid":"session-old"}));
+        let renamed = publish("renamed", &["old"], json!({"session_uuid":"session-old"}));
+        assert_eq!(renamed["id"], old["id"]);
+        assert_eq!(renamed["title"], "Old");
+        let other = publish("other", &["renamed"], json!({"session_uuid":"session-other"}));
+        assert!(other["title"].is_null());
     }
 
     #[test]

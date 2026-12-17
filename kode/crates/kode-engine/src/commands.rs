@@ -1522,6 +1522,11 @@ pub fn get_session_view() -> String {
         .unwrap_or_else(|| "tui".into())
 }
 
+/// Keep get_session_view compatible with shells that only accept tui/view.
+pub fn get_startup_mode() -> &'static str {
+    crate::persistence::load().startup_mode()
+}
+
 /// 写 state.json 的会话视图模式。仅接受 "tui" / "view"。
 /// 同步落盘:切到 dsh 后马上退出,下次启动也要回到 dsh。
 pub fn set_session_view(mode: String, state: State<AppState>) -> Result<(), String> {
