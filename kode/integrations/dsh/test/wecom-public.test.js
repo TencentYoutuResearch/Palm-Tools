@@ -22,6 +22,10 @@ function fakeWecom() {
       calls.push(['send', options, signal])
       return { ok: true, via: 'long_connection' }
     },
+    async sendMedia(options, signal) {
+      calls.push(['sendMedia', options, signal])
+      return { ok: true, via: 'long_connection', media_id: 'media-1' }
+    },
     onMessage(fn) {
       listener = fn
       return () => { listener = undefined }
@@ -70,6 +74,7 @@ test('public bridge forwards sessions/send, normalizes live events, isolates lis
     available: true,
     listSessions: true,
     send: true,
+    sendMedia: true,
     liveReceive: true,
     fetchHistory: true,
     receiveAllGroupMessages: false,
@@ -79,9 +84,11 @@ test('public bridge forwards sessions/send, normalizes live events, isolates lis
     sessions: [{ chat_id: 'room-1', name: '研发群', chat_type: 'group' }],
   })
   assert.deepEqual(await bridge.sendMessage({ chat_id: 'room-1', content: 'hi' }, signal), { ok: true, via: 'long_connection' })
+  assert.deepEqual(await bridge.sendMedia({ chat_id: 'room-1', path: '/tmp/report.pdf', kind: 'file' }, signal), { ok: true, via: 'long_connection', media_id: 'media-1' })
   assert.deepEqual(wecom.calls.map(([kind, options, passed]) => [kind, options, passed]), [
     ['sessions', { includeGroups: true }, signal],
     ['send', { chat_id: 'room-1', content: 'hi' }, signal],
+    ['sendMedia', { chat_id: 'room-1', path: '/tmp/report.pdf', kind: 'file' }, signal],
   ])
 
   const received = []
@@ -120,8 +127,17 @@ test('public bridge resolves the session owner bot before sending and keeps expl
     session_id: 'session-1',
     owner_bot_id: 'partner-1',
   })
+  await bridge.sendMedia({ chat_id: 'room-1', path: '/tmp/report.pdf', session_id: 'session-1' })
+  assert.deepEqual(wecom.calls.at(-1)[1], {
+    chat_id: 'room-1',
+    path: '/tmp/report.pdf',
+    session_id: 'session-1',
+    owner_bot_id: 'partner-1',
+  })
   await bridge.sendMessage({ chat_id: 'room-1', content: 'explicit', session_id: 'session-1', owner_bot_id: 'explicit-bot' })
   assert.equal(wecom.calls.at(-1)[1].owner_bot_id, 'explicit-bot')
+  await bridge.sendMedia({ chat_id: 'room-1', path: '/tmp/report.pdf', session_id: 'session-1', bot_id: 'explicit-bot' })
+  assert.equal(wecom.calls.at(-1)[1].bot_id, 'explicit-bot')
   await bridge.sendMessage({ chat_id: 'room-1', content: 'default', session_id: 'unknown' })
   assert.equal(Object.hasOwn(wecom.calls.at(-1)[1], 'owner_bot_id'), false)
   bridge.dispose()

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { WeComBridge, registerWeComApi, runWeComTool } from '../src/wecom-bridge.js'
+import { WeComBridge, extractMediaId, registerWeComApi, runWeComTool } from '../src/wecom-bridge.js'
 
 test('WeComBridge probes auth, lists sessions/messages, sends markdown, and publishes new wecom/message events without replaying history', async () => {
   const calls = [], events = []
@@ -300,6 +300,146 @@ test('offline connector bots send and list sessions through an isolated wecom-cl
     assert.ok(cliCalls.length >= 3)
     assert.ok(cliCalls.every(row => row.env.WECOM_CLI_CONFIG_DIR === join(dir, 'wecom-cli', botId)))
     assert.doesNotMatch(JSON.stringify(cliCalls.map(row => row.args)), /panda-secret/, 'secret stays out of argv')
+  } finally {
+    bridge.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('connector bot long connections recover after the server closes them for a newer connection', async t => {
+  const { EventEmitter } = await import('node:events')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-recover-'))
+  const clients = []
+  const createLongClient = ({ botId }) => {
+    const client = new EventEmitter()
+    client.connect = () => client.emit('authenticated')
+    client.disconnect = () => client.emit('disconnected')
+    client.sendMessage = async () => {}
+    clients.push({ botId, client })
+    return client
+  }
+  const bridge = new WeComBridge(null, { storageFile: join(dir, 'bridge.json'), createLongClient })
+  try {
+    await bridge.ensureBotSecret('aib-alpha', 'alpha-secret')
+    await bridge.syncBots(['aib-alpha'])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(clients.length, 1)
+    assert.equal(bridge.botStates()[0].phase, 'connected')
+
+    clients[0].client.emit('event.disconnected_event', {})
+    clients[0].client.emit('disconnected', 'New connection established, server disconnected this connection')
+    assert.equal(bridge.botStates()[0].phase, 'disconnected')
+
+    t.mock.timers.tick(5000)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(clients.length, 2)
+    assert.equal(bridge.botStates()[0].phase, 'connected')
+  } finally {
+    bridge.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('WeComBridge sends files and images through wecom-cli and validates attachments before sending', async () => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-media-cli-'))
+  const report = join(dir, 'report.txt')
+  const photo = join(dir, 'photo.png')
+  await writeFile(report, 'report-body')
+  await writeFile(photo, 'png-body')
+  const calls = []
+  const runner = async (args, _signal, options = {}) => {
+    calls.push({ args, env: options?.env ?? null })
+    if (args[0] === 'auth') return { stdout: 'Status: authorized\nBot ID: aib-bot-1\n', stderr: '' }
+    if (args[0] === 'media' && args[1] === 'upload') {
+      return { stdout: JSON.stringify({ media_id: args[5] === 'image' ? 'media-image-1' : 'media-file-1', type: args[5] }), stderr: '' }
+    }
+    if (args[0] === 'message' && args[1] === 'aibot' && args[2] === 'send') {
+      return { stdout: JSON.stringify({ success: true }), stderr: '' }
+    }
+    return { stdout: '{}', stderr: '' }
+  }
+  const bridge = new WeComBridge(null, { runner, binary: 'wecom-cli' })
+  try {
+    assert.equal(extractMediaId({ results_json: '{"media_id":"nested-id"}' }), 'nested-id')
+    const sent = await bridge.sendMessage({ chat_id: 'group-1', content: '请查收报表', attachments: [report] })
+    assert.equal(sent.ok, true)
+    assert.equal(sent.via, 'wecom_cli')
+    assert.equal(sent.text.ok, true)
+    assert.deepEqual(sent.attachments, [{
+      ok: true,
+      via: 'wecom_cli',
+      kind: 'file',
+      filename: 'report.txt',
+      media_id: 'media-file-1',
+      result: { success: true },
+    }])
+    const uploadCall = calls.find(row => row.args[0] === 'media')
+    assert.deepEqual(uploadCall.args, ['media', 'upload', '--file-path', report, '--type', 'file'])
+    const fileSend = calls.find(row => row.args.includes('--file'))
+    assert.deepEqual(fileSend.args.slice(0, 7), ['message', 'aibot', 'send', '--chat-id', 'group-1', '--msg-type', 'file'])
+    assert.equal(fileSend.args[7], '--file')
+    assert.deepEqual(JSON.parse(fileSend.args[8]), { media_id: 'media-file-1' })
+
+    const image = await bridge.sendMedia({ chat_id: 'group-1', path: photo })
+    assert.equal(image.ok, true)
+    assert.equal(image.kind, 'image')
+    assert.equal(image.media_id, 'media-image-1')
+    const imageSend = calls.find(row => row.args.includes('--image'))
+    assert.deepEqual(imageSend.args.slice(0, 7), ['message', 'aibot', 'send', '--chat-id', 'group-1', '--msg-type', 'image'])
+    assert.equal(imageSend.args[7], '--image')
+    assert.deepEqual(JSON.parse(imageSend.args[8]), { media_id: 'media-image-1' })
+
+    const beforeInvalid = calls.length
+    await assert.rejects(bridge.sendMessage({ chat_id: 'group-1', content: '不会发出', attachments: [join(dir, 'missing.txt')] }), /文件不存在/)
+    assert.equal(calls.length, beforeInvalid, 'invalid attachments are rejected before the text is sent')
+    await assert.rejects(bridge.sendMessage({ chat_id: 'group-1' }), /消息内容不能为空/)
+    await assert.rejects(bridge.sendMedia({ chat_id: 'group-1', path: dir }), /不是普通文件/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('WeComBridge sends attachments through a connected bot long connection', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-media-long-'))
+  const file = join(dir, 'result.csv')
+  await writeFile(file, 'a,b\n1,2\n')
+  const uploaded = [], sent = []
+  const createLongClient = ({ botId }) => {
+    const client = new EventEmitter()
+    client.connect = () => client.emit('authenticated')
+    client.disconnect = () => client.emit('disconnected')
+    client.sendMessage = async () => {}
+    client.uploadMedia = async (buffer, options) => {
+      uploaded.push({ botId, bytes: buffer.toString('utf8'), options })
+      return { media_id: 'media-long-1', type: options.type }
+    }
+    client.sendMediaMessage = async (chatId, kind, mediaId) => { sent.push({ botId, chatId, kind, mediaId }) }
+    return client
+  }
+  const bridge = new WeComBridge(null, { storageFile: join(dir, 'bridge.json'), createLongClient })
+  bridge.botIdForOwner = async owner => owner === 'bot-alpha' ? 'aib-alpha' : null
+  try {
+    await bridge.ensureBotSecret('aib-alpha', 'alpha-secret')
+    await bridge.syncBots(['aib-alpha'])
+    await new Promise(resolve => setImmediate(resolve))
+    const result = await bridge.sendMessage({ chat_id: 'group-1', content: '结果在附件', owner_bot_id: 'bot-alpha', attachments: [file] })
+    assert.equal(result.ok, true)
+    assert.equal(result.via, 'long_connection')
+    assert.equal(result.bot_id, 'aib-alpha')
+    assert.deepEqual(uploaded, [{ botId: 'aib-alpha', bytes: 'a,b\n1,2\n', options: { type: 'file', filename: 'result.csv' } }])
+    assert.deepEqual(sent, [{ botId: 'aib-alpha', chatId: 'group-1', kind: 'file', mediaId: 'media-long-1' }])
+    assert.equal(result.attachments[0].media_id, 'media-long-1')
   } finally {
     bridge.stop()
     await rm(dir, { recursive: true, force: true })

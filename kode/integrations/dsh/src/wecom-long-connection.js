@@ -4,6 +4,8 @@ import { basename, dirname, join } from 'node:path'
 import { WSClient } from '@wecom/aibot-node-sdk'
 
 const MEDIA_KINDS = ['image', 'file', 'video']
+const RESTART_BASE_DELAY_MS = 5_000
+const RESTART_MAX_DELAY_MS = 60_000
 
 export class WeComLongConnection {
   constructor(file, onMention, createClient = options => new WSClient(options), { inboxDir, credentials } = {}) {
@@ -14,6 +16,8 @@ export class WeComLongConnection {
     // A connector-owned bot passes its credentials in; the default bot reads them from `file`.
     this.fixedCredentials = credentials ?? null
     this.state = { phase: 'disabled' }
+    this.restartTimer = null
+    this.restartAttempt = 0
   }
 
   async configure({ bot_id, secret } = {}) {
@@ -69,14 +73,34 @@ export class WeComLongConnection {
       const quiet = () => {}
       const client = this.createClient({ ...credentials, logger: { debug: quiet, info: quiet, warn: quiet, error: quiet } })
       this.client = client
+      const active = () => this.client === client
       const update = phase => {
-        if (this.client === client) this.state = { ...this.state, phase }
+        if (active()) this.state = { ...this.state, phase }
       }
       this.state.bot_id = credentials.botId
-      client.on('authenticated', () => update('connected'))
-      client.on('disconnected', () => update('disconnected'))
-      client.on('reconnecting', () => update('connecting'))
-      client.on('error', () => update('error'))
+      client.on('authenticated', () => {
+        if (!active()) return
+        this.restartAttempt = 0
+        this.clearRestartTimer()
+        update('connected')
+      })
+      client.on('disconnected', () => {
+        if (!active()) return
+        update('disconnected')
+        this.scheduleRestart()
+      })
+      client.on('reconnecting', () => {
+        if (!active()) return
+        update('connecting')
+      })
+      client.on('error', () => {
+        if (!active()) return
+        update('error')
+        this.scheduleRestart()
+      })
+      client.on('event.disconnected_event', () => {
+        if (active()) this.scheduleRestart()
+      })
 
       const publish = (frame, { content, msg_type = 'text', attachments = [] } = {}) => {
         const body = frame?.body
@@ -157,8 +181,29 @@ export class WeComLongConnection {
 
       client.connect()
     } catch {
-      if (generation === this.generation) this.state = { phase: 'error' }
+      if (generation === this.generation) {
+        this.state = { phase: 'error', ...(this.state.bot_id ? { bot_id: this.state.bot_id } : {}) }
+        this.scheduleRestart()
+      }
     }
+  }
+
+  clearRestartTimer() {
+    if (!this.restartTimer) return
+    clearTimeout(this.restartTimer)
+    this.restartTimer = null
+  }
+
+  scheduleRestart() {
+    if (this.restartTimer) return
+    const delay = Math.min(RESTART_BASE_DELAY_MS * 2 ** this.restartAttempt, RESTART_MAX_DELAY_MS)
+    this.restartAttempt += 1
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null
+      if (this.state.phase !== 'disconnected' && this.state.phase !== 'error') return
+      void this.start()
+    }, delay)
+    this.restartTimer.unref?.()
   }
 
   /** Proactively push markdown to a single chat (userid) or group (chatid) as this bot. */
@@ -166,6 +211,23 @@ export class WeComLongConnection {
     const client = this.client
     if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
     await client.sendMessage(chatId, { msgtype: 'markdown', markdown: { content } })
+  }
+
+  /** Upload a local media buffer on this bot's long connection and return its media_id. */
+  async uploadMedia(kind, buffer, filename) {
+    const client = this.client
+    if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
+    if (typeof client.uploadMedia !== 'function') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接不支持上传媒体文件`)
+    return client.uploadMedia(buffer, { type: kind, filename })
+  }
+
+  /** Proactively push an uploaded media_id (file/image/video) to a chat as this bot. */
+  async sendMedia(chatId, kind, mediaId, { title, description } = {}) {
+    const client = this.client
+    if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
+    if (typeof client.sendMediaMessage !== 'function') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接不支持发送媒体消息`)
+    const videoOptions = kind === 'video' && (title || description) ? { title, description } : undefined
+    await client.sendMediaMessage(chatId, kind, mediaId, videoOptions)
   }
 
   /** Answer a received message in place; WeCom shows the stream as one growing reply. */
@@ -178,6 +240,7 @@ export class WeComLongConnection {
   }
 
   stop() {
+    this.clearRestartTimer()
     this.generation = (this.generation ?? 0) + 1
     const client = this.client
     this.client = null

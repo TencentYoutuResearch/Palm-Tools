@@ -119,6 +119,11 @@ test('a bot that drafts outbound messages leaves WeCom sends for the user', asyn
   const task = drafting.calls.at(-1)[1].task
   assert.equal(task.kind, 'outbound'); assert.equal(task.status, 'needs_user')
   assert.deepEqual(task.payload, { channel: 'wecom', chat_id: 'g1', content: '周报已更新\n详情见文档', format: 'markdown' })
+  const fileDraft = await draftOutbound(drafting.admin, agent('main-1'), { chat_id: 'g1', content: '', attachments: ['/tmp/report.pdf'] }, undefined)
+  assert.equal(fileDraft.drafted, true)
+  const fileTask = drafting.calls.at(-1)[1].task
+  assert.deepEqual(fileTask.payload, { channel: 'wecom', chat_id: 'g1', content: '', format: 'markdown', attachments: ['/tmp/report.pdf'] })
+  assert.match(fileTask.title, /1 个附件/)
   assert.equal(await draftOutbound(fakeAdmin().admin, agent('main-1'), { chat_id: 'g1', content: 'x' }), null, 'direct bots send as before')
   assert.equal(await draftOutbound(drafting.admin, agent('stranger'), { chat_id: 'g1', content: 'x' }), null, 'ordinary sessions send as before')
   assert.match(taskAssignment('Fix it', 'task-1'), /task-1[\s\S]*状态：完成/)
@@ -128,10 +133,15 @@ test('the bots API proxies task actions and sends an approved draft once', async
   let handler
   const calls = [], sent = []
   const draft = { id: 'task-d', bot: 'bot-x', kind: 'outbound', status: 'needs_user', payload: { channel: 'wecom', chat_id: 'g1', content: 'old', format: 'markdown' } }
+  const fileDraft = { id: 'task-f', bot: 'bot-x', kind: 'outbound', status: 'needs_user', payload: { channel: 'wecom', chat_id: 'g1', content: '', format: 'markdown', attachments: ['/tmp/report.pdf'] } }
+  const drafts = [draft, fileDraft]
   const backend = { call: async (path, body) => {
     calls.push([path, body])
-    if (path.endsWith('/bot-tasks') && !body) return { tasks: [draft] }
-    if (body?.action === 'upsert' && body.task?.status === 'done') draft.status = 'done'
+    if (path.endsWith('/bot-tasks') && !body) return { tasks: drafts }
+    if (body?.action === 'upsert' && body.task?.status === 'done') {
+      const row = drafts.find(item => item.id === body.task.id)
+      if (row) row.status = 'done'
+    }
     return { task: body?.task ?? null }
   } }
   const wecom = { sendMessage: async args => { sent.push(args); return { ok: true } } }
@@ -146,6 +156,9 @@ test('the bots API proxies task actions and sends an approved draft once', async
   assert.equal(calls.at(-1)[1].task.payload.content, '改过的内容')
   assert.equal((await post({ action: 'outbox_send', id: 'task-d' })).body.error, '这条草稿已经处理过了')
   assert.equal(sent.length, 1)
+  const fileRes = await post({ action: 'outbox_send', id: 'task-f' })
+  assert.deepEqual(fileRes.body, { sent: true })
+  assert.deepEqual(sent.at(-1), { chat_id: 'g1', content: '', format: 'markdown', owner_bot_id: 'bot-x', attachments: ['/tmp/report.pdf'] })
 })
 
 test('tui-originated bot main sessions and adopted subtasks are recognized seamlessly in dsh', async () => {
