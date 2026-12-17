@@ -83,18 +83,21 @@ pub struct Activity {
     pub recent_turn_floor: Option<u64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct DispatchIndex {
     pub live: std::collections::HashSet<u64>,
     pub idle_gui: Vec<u64>,
 }
 
-type SessionRows = Arc<Vec<(u64, Value)>>;
+type SessionRows = Arc<Vec<(u64, Arc<Value>)>>;
+const HOST_FLUSH_MS: u64 = 30_000;
 
 #[derive(Default)]
 pub struct Registry {
     db: Mutex<Option<Connection>>,
-    /// Cached `(id, dto)` rows from `runtime_sessions`, invalidated on write.
+    // Serialized with the DB guard. Open, release and boot replacement reset leases.
+    host_seen: Mutex<HashMap<String, u64>>,
+    /// Shared directory rows, patched after successful commits.
     /// Always acquired after `db` to preserve lock ordering.
     session_cache: Mutex<Option<SessionRows>>,
     dispatch_cache: Mutex<Option<Arc<DispatchIndex>>>,
@@ -296,6 +299,7 @@ impl Registry {
         }
         db.execute("UPDATE runtime_hosts SET seen=0", [])?;
         *guard = Some(db);
+        self.host_seen.lock().clear();
         self.invalidate_session_cache();
         Ok(())
     }
@@ -309,6 +313,43 @@ impl Registry {
         self.generation.fetch_add(1, Ordering::Relaxed);
         *self.session_cache.lock() = None;
         *self.dispatch_cache.lock() = None;
+    }
+
+    // Called under the DB guard after commit. Readers holding old snapshots
+    // keep their original rows without forcing a deep copy of the directory.
+    fn patch_sessions(&self, events: &[EventEnvelope], updates: &[usize]) {
+        if updates.is_empty() { return; }
+        let mut rows = self.session_cache.lock();
+        let mut dispatch = self.dispatch_cache.lock();
+        for &position in updates {
+            let event = &events[position];
+            let (id, dto) = (&event.session_id, &event.payload);
+            if let Some(rows) = rows.as_mut() {
+                let rows = Arc::make_mut(rows);
+                let row = (*id, Arc::new(dto.clone()));
+                match rows.binary_search_by_key(id, |r| r.0) {
+                    Ok(i) => rows[i] = row,
+                    Err(i) => rows.insert(i, row),
+                }
+            }
+            if let Some(index) = dispatch.as_mut() {
+                let index = Arc::make_mut(index);
+                let live = dto["status"] != "exited";
+                if live { index.live.insert(*id); } else { index.live.remove(id); }
+                let idle = live && dto["runtime"] == "gui" && dto["status"] == "idle";
+                match (index.idle_gui.binary_search(id), idle) {
+                    (Ok(i), false) => { index.idle_gui.remove(i); }
+                    (Err(i), true) => index.idle_gui.insert(i, *id),
+                    _ => {}
+                }
+            }
+        }
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn effective_seen(&self, runtime: &str, persisted: u64) -> u64 {
+        if persisted == 0 { return 0; }
+        self.host_seen.lock().get(runtime).copied().unwrap_or(persisted)
     }
 
     /// The dispatcher needs neither DTOs nor process probes. Keep the index
@@ -360,7 +401,7 @@ impl Registry {
     pub fn identity_snapshots(&self) -> Vec<Value> {
         self.published_rows().iter().map(|(id, dto)| {
             let mut row = json!({"local_id":id});
-            row["dto"] = dto.clone();
+            row["dto"] = dto.as_ref().clone();
             row
         }).collect()
     }
@@ -389,7 +430,7 @@ impl Registry {
         let rows = stmt.query_map(rusqlite::params_from_iter(runtime), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
             .map(|row| {
                 let (id, dto) = row?;
-                Ok((id, serde_json::from_str::<Value>(&dto)?))
+                Ok((id, Arc::new(serde_json::from_str::<Value>(&dto)?)))
             })
             .collect::<Result<Vec<_>>>()?;
         let rows = Arc::new(rows);
@@ -423,7 +464,10 @@ impl Registry {
             let rows = self.load_rows(db, runtime, live_only)?;
             Ok((hosts, rows))
         };
-        let Ok((hosts, rows)) = load() else { return vec![] };
+        let Ok((mut hosts, rows)) = load() else { return vec![] };
+        for (runtime, seen) in &mut hosts {
+            *seen = self.effective_seen(runtime, *seen);
+        }
         // Process liveness checks and JSON projection do not need the DB lock.
         // Keep publishes and other readers moving while a large directory is decorated.
         drop(guard);
@@ -458,8 +502,8 @@ impl Registry {
             snapshot
         };
         match Arc::try_unwrap(rows) {
-            Ok(rows) => rows.into_iter().filter(|(_, dto)| selected(dto)).map(decorate).collect(),
-            Err(rows) => rows.iter().filter(|(_, dto)| selected(dto)).cloned().map(decorate).collect(),
+            Ok(rows) => rows.into_iter().filter(|(_, dto)| selected(dto)).map(|(id, dto)| decorate((id, Arc::unwrap_or_clone(dto)))).collect(),
+            Err(rows) => rows.iter().filter(|(_, dto)| selected(dto)).cloned().map(|(id, dto)| decorate((id, Arc::unwrap_or_clone(dto)))).collect(),
         }
     }
 
@@ -476,36 +520,35 @@ impl Registry {
         .optional()
         .ok()
         .flatten()
-        .is_some_and(|seen| crate::now_ms().saturating_sub(seen) < 15000)
+        .is_some_and(|seen| crate::now_ms().saturating_sub(self.effective_seen(runtime, seen)) < 15000)
     }
 
     pub fn retire_archived(&self, ctx: &Ctx, archived: &std::collections::HashSet<&str>) -> Result<()> {
         if archived.is_empty() { return Ok(()); }
         let mut emitted = Vec::new();
+        let mut updates = Vec::new();
         {
             let mut guard = self.db.lock();
             let db = guard.as_mut().context("runtime store unavailable")?;
             let tx = db.transaction()?;
             let rows = {
-                let mut stmt = tx.prepare("SELECT id,native_id,dto FROM runtime_sessions WHERE runtime!='_reserved'")?;
+                let mut stmt = tx.prepare("SELECT id,native_id,dto FROM runtime_sessions WHERE runtime!='_reserved' AND json_extract(dto,'$.status') IS NOT 'exited'")?;
                 let rows = stmt.query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             };
             for (id, native_id, encoded) in rows {
                 let mut dto: Value = serde_json::from_str(&encoded)?;
-                if dto["status"] == "exited" { continue; }
                 if archived.contains(native_id.as_str())
                     || dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
                 {
                     dto["status"] = json!("exited");
                     tx.execute("UPDATE runtime_sessions SET dto=?2 WHERE id=?1", params![id, serde_json::to_string(&dto)?])?;
+                    updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(id, "session.updated", dto));
                 }
             }
             tx.commit()?;
-            if !emitted.is_empty() {
-                self.invalidate_session_cache();
-            }
+            self.patch_sessions(&emitted, &updates);
         }
         for event in emitted { ctx.bus.emit(event); }
         Ok(())
@@ -684,6 +727,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 .optional()
                 .ok()
                 .flatten()
+                .map(|seen| self.effective_seen(runtime, seen))
         });
         let online = seen.is_some_and(|seen| crate::now_ms().saturating_sub(seen) < 15000);
         let mut alive = online;
@@ -812,7 +856,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         }
         let mut emitted = vec![];
         let mut mapped = vec![];
-        let mut directory_changed = false;
+        let mut updates = Vec::new();
         {
             let mut guard = self.db.lock();
             let db = guard.as_mut().context("runtime store unavailable")?;
@@ -824,9 +868,13 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
+            let now = crate::now_ms();
+            let flush = previous.as_ref().is_none_or(|(boot, seen)| {
+                boot != &input.boot_id || *seen == 0 || now.saturating_sub(*seen) >= HOST_FLUSH_MS
+            });
             if let Some((boot, seen)) = previous {
                 if boot != input.boot_id {
-                    let age = crate::now_ms().saturating_sub(seen);
+                    let age = now.saturating_sub(self.effective_seen(&input.runtime, seen));
                     if age < 15000 {
                         tracing::debug!(runtime = %input.runtime, owner_age_ms = age, retry_after_ms = 15000 - age, "runtime publication rejected while the owner lease is live");
                         bail!("Another Host already owns this runtime; stop it before reconnecting")
@@ -834,7 +882,9 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     tx.execute("UPDATE runtime_commands SET status='done',result=?2 WHERE runtime=?1 AND status='queued'",params![input.runtime,json!({"error":"Runtime disconnected before dispatch; operation was not replayed"}).to_string()])?;
                 }
             }
-            tx.execute("INSERT INTO runtime_hosts VALUES(?1,?2,?3) ON CONFLICT(runtime) DO UPDATE SET boot=excluded.boot,seen=excluded.seen",params![input.runtime,input.boot_id,crate::now_ms()])?;
+            if flush {
+                tx.execute("INSERT INTO runtime_hosts VALUES(?1,?2,?3) ON CONFLICT(runtime) DO UPDATE SET boot=excluded.boot,seen=excluded.seen",params![input.runtime,input.boot_id,now])?;
+            }
             let mut last_event_ts: Option<u64> = None;
             for session in input.sessions {
                 if !crate::messaging::model::valid_id(&session.session_id)
@@ -954,7 +1004,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
                         params![id, encoded],
                     )?;
-                    directory_changed = true;
+                    updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(
                         id,
                         if prior.is_some() {
@@ -1027,9 +1077,8 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 mapped.push(json!({"session_id":session.session_id,"id":id}));
             }
             tx.commit()?;
-            if directory_changed {
-                self.invalidate_session_cache();
-            }
+            self.host_seen.lock().insert(input.runtime, now);
+            self.patch_sessions(&emitted, &updates);
         }
         for event in emitted {
             ctx.bus.emit(event);
@@ -1084,7 +1133,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         // this request ID. Without a published reservation, only a new
                         // Host boot may finish the incomplete creation.
                         let (boot, seen): (String, u64) = db.query_row("SELECT boot,seen FROM runtime_hosts WHERE runtime=?1", [runtime], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                        if boot == prior_boot || crate::now_ms().saturating_sub(seen) > 15000 {
+                        if boot == prior_boot || crate::now_ms().saturating_sub(self.effective_seen(runtime, seen)) > 15000 {
                             return decode_result(receipt, dsh_creation);
                         }
                         launch?;
@@ -1104,7 +1153,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     )
                     .optional()?;
                 let (boot, seen) = host.context("runtime is not connected")?;
-                if crate::now_ms().saturating_sub(seen) > 15000 {
+                if crate::now_ms().saturating_sub(self.effective_seen(runtime, seen)) > 15000 {
                     bail!("runtime is offline")
                 }
                 check_capacity(db, runtime, &boot)?;
@@ -1459,10 +1508,11 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
     pub fn release(&self, runtime: &str, boot: &str) -> Result<()> {
         let guard = self.db.lock();
         let db = guard.as_ref().context("Runtime unavailable")?;
-        db.execute(
+        let released = db.execute(
             "UPDATE runtime_hosts SET seen=0 WHERE runtime=?1 AND boot=?2",
             params![runtime, boot],
         )?;
+        if released != 0 { self.host_seen.lock().remove(runtime); }
         Ok(())
     }
 
@@ -1470,13 +1520,17 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         let mut guard = self.db.lock();
         let db = guard.as_mut().context("runtime unavailable")?;
         let tx = db.transaction()?;
-        let updated = tx.execute(
-            "UPDATE runtime_hosts SET seen=?3 WHERE runtime=?1 AND boot=?2",
-            params![runtime, boot, crate::now_ms()],
-        )?;
-        if updated == 0 {
+        let now = crate::now_ms();
+        let persisted: Option<u64> = tx.query_row(
+            "SELECT seen FROM runtime_hosts WHERE runtime=?1 AND boot=?2",
+            params![runtime, boot], |row| row.get(0),
+        ).optional()?;
+        let Some(persisted) = persisted else {
             tracing::debug!(%runtime, "runtime claim rejected because the caller no longer owns the lease");
             bail!("runtime ownership changed; publish before claiming")
+        };
+        if persisted == 0 || now.saturating_sub(persisted) >= HOST_FLUSH_MS {
+            tx.execute("UPDATE runtime_hosts SET seen=?2 WHERE runtime=?1", params![runtime, now])?;
         }
         // Expired rows must not consume a batch and leave live commands
         // sleeping for another entire long poll.
@@ -1497,6 +1551,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             )?;
         }
         tx.commit()?;
+        self.host_seen.lock().insert(runtime.into(), now);
         if expired > 0 {
             self.settled.notify_waiters();
         }
@@ -1701,6 +1756,76 @@ mod tests {
         assert_eq!(ctx.runtimes.history(first, 0, 10).unwrap().len(), 1, "transcript is retained");
         assert_eq!(stable_gui_key("codex", ""), None);
         assert_eq!(stable_gui_key("codex", "bad uuid"), None);
+    }
+
+    #[tokio::test]
+    async fn hot_index_and_directory_patch_only_changed_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let registry = &ctx.runtimes;
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        {
+            let guard = registry.db.lock();
+            guard.as_ref().unwrap().execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<3398)
+                 INSERT INTO runtime_sessions(runtime,native_id,dto)
+                 SELECT 'dsh','cold-'||i,json_object('runtime','dsh','status','exited','title',hex(zeroblob(800))) FROM n",
+                [],
+            ).unwrap();
+        }
+        let id = registry.publish(&ctx, publication("boot")).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        let before = registry.published_rows();
+        assert_eq!(before.len(), 3399);
+        let first = registry.dispatch_index().unwrap();
+        assert_eq!(first.live.len(), 1);
+        assert!(first.live.contains(&id));
+        let mut input = publication("boot");
+        input.sessions[0].dto["status"] = json!("exited");
+        registry.publish(&ctx, input).unwrap();
+        let after = registry.published_rows();
+        assert_eq!(before.iter().zip(after.iter()).filter(|(a,b)| Arc::ptr_eq(&a.1, &b.1)).count(), 3398);
+        assert_eq!(before.last().unwrap().1["status"], "idle");
+        assert_eq!(after.last().unwrap().1["status"], "exited");
+        assert!(registry.dispatch_index().unwrap().live.is_empty());
+        assert!(first.live.contains(&id));
+    }
+
+    #[tokio::test]
+    async fn host_heartbeats_share_a_flush_window_and_preserve_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let registry = &ctx.runtimes;
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let beat = || {
+            let mut input = publication("boot");
+            input.sessions.clear();
+            registry.publish(&ctx, input).unwrap();
+        };
+        beat();
+        let changes = || registry.db.lock().as_ref().unwrap().query_row("SELECT total_changes()", [], |r| r.get::<_, u64>(0)).unwrap();
+        let age = |ms: u64| {
+            registry.db.lock().as_ref().unwrap().execute(
+                "UPDATE runtime_hosts SET seen=?1", [crate::now_ms() - ms],
+            ).unwrap();
+        };
+        age(20_000);
+        let initial = changes();
+        for _ in 0..8 {
+            beat();
+            registry.claim("dsh", "boot").unwrap();
+        }
+        assert_eq!(changes(), initial);
+        assert!(registry.available("dsh"));
+        assert!(registry.publish(&ctx, publication("other")).is_err());
+        age(HOST_FLUSH_MS);
+        let due = changes();
+        registry.claim("dsh", "boot").unwrap();
+        beat();
+        assert_eq!(changes(), due + 1);
+        registry.release("dsh", "boot").unwrap();
+        assert!(!registry.available("dsh"));
+        registry.publish(&ctx, publication("other")).unwrap();
+        assert!(registry.claim("dsh", "boot").is_err());
     }
 
     #[tokio::test]
