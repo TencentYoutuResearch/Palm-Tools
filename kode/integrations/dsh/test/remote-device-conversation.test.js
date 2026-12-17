@@ -509,9 +509,9 @@ test('source errors and incomplete device or session directories retain the sele
   const menu = () => findAll(sidebar(), row => row.type === 'Menu')[0]
   const main = () => harness.render(() => harness.mainShell.component({}), 'main')
   const right = () => harness.render(() => harness.rightbar.component({}), 'right')
-  const settings = harness.registry.find(row => row.options.id === 'agent-presets').component
+  const settings = harness.registry.find(row => row.options.name === 'settings.section' && row.options.id === 'kode-account').component
   const assertAccountSettings = () => {
-    assert.equal(harness.openedSections.at(-1), 'agent-presets')
+    assert.equal(harness.openedSections.at(-1), 'kode-account')
     const tree = harness.resetRender(() => settings({ slots: harness.slots }), 'account-settings')
     assert.equal(findAll(tree, row => row.props.id === 'kode-settings-account').length, 1)
     assert.doesNotMatch(collectText(tree), /原生设置|二级管理/)
@@ -644,8 +644,8 @@ test('avatar menu opens general settings and Kode account management', async () 
   const menu = findAll(harness.render(() => harness.launcherShell.component({})), node => node.type === 'Menu')[0]
   assert.deepEqual(Array.from(menu.props.items, item => item.label), ['设置', 'Kode 账号管理'])
   for (const item of menu.props.items) menu.props.onSelect(item.id)
-  assert.deepEqual(harness.openedSections, ['general', 'agent-presets'])
-  const settings = harness.registry.find(row => row.options.id === 'agent-presets').component
+  assert.deepEqual(harness.openedSections, ['general', 'kode-account'])
+  const settings = harness.registry.find(row => row.options.name === 'settings.section' && row.options.id === 'kode-account').component
   const tree = harness.render(() => settings({ slots: harness.slots }), 'launcher-settings')
   assert.equal(findAll(tree, row => row.props.id === 'kode-settings-account').length, 1)
 })

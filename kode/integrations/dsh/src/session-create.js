@@ -79,7 +79,30 @@ function roleRoute(role, roleId) {
 
 export function installSessionCreator(ctx, backend, nodeId) {
   const document = new BackendDocument(backend, 'session-index')
-  const catalog = async () => {
+  const catalogForRoles = async (rawRoles, { defaultEnabled = false } = {}) => {
+    const runtime = ctx.get('kodeAgents')
+    if (!runtime || !Array.isArray(rawRoles)) return []
+    const normalized = defaultEnabled
+      ? rawRoles.map(role => (role && typeof role === 'object' ? { ...role, enabled: role.enabled ?? true } : role))
+      : rawRoles
+    if (!normalized.some(role => role?.enabled)) return []
+    await runtime.profiles.reload?.()
+    const profiles = runtime.appearance?.profilesView() ?? runtime.profiles.list()
+    return catalogDelegationRoles(normalized, profiles.filter(profile => runtime.hasRuntime(profile.type)))
+  }
+  const readCallerCatalog = async callerId => {
+    if (!callerId) return undefined
+    const messagingTools = ctx.get?.('kodeMessagingTools')
+    if (typeof messagingTools?.readCatalog === 'function') {
+      try { return await messagingTools.readCatalog(callerId) } catch { return undefined }
+    }
+    return undefined
+  }
+  const catalog = async (options = {}) => {
+    if (Array.isArray(options?.roles)) return catalogForRoles(options.roles, { defaultEnabled: true })
+    const callerCatalog = options?.callerCatalog ?? (options?.callerId ? await readCallerCatalog(options.callerId) : undefined)
+    if (callerCatalog?.delegationEnabled === false) return []
+    if (Array.isArray(callerCatalog?.delegationRoles)) return catalogForRoles(callerCatalog.delegationRoles, { defaultEnabled: true })
     const runtime = ctx.get('kodeAgents')
     if (!runtime) return []
     let roles
@@ -87,12 +110,9 @@ export function installSessionCreator(ctx, backend, nodeId) {
       if (isDocumentUnsupportedError(error)) return []
       throw error
     }
-    if (!roles.some(role => role.enabled)) return []
-    await runtime.profiles.reload?.()
-    const profiles = runtime.appearance?.profilesView() ?? runtime.profiles.list()
-    return catalogDelegationRoles(roles, profiles.filter(profile => runtime.hasRuntime(profile.type)))
+    return catalogForRoles(roles)
   }
-  const findRole = async roleId => roleRoute((await catalog()).find(role => role.id === roleId), roleId)
+  const findRole = async (roleId, callerOptions) => roleRoute((await catalog(callerOptions)).find(role => role.id === roleId), roleId)
   const creationKey = (caller, key) => createHash('sha256').update(`${caller}:${required(key, 'idempotency key', 160)}`).digest('hex')
   let chain = Promise.resolve()
   const update = operation => {
@@ -114,7 +134,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const prior = state.forwardedRoleRoutes[key]
       if (prior && (prior.host !== host || prior.role.id !== roleId)) throw new Error('Creation key already belongs to a different role or Host')
       if (prior) return prior.role
-      const role = await findRole(roleId)
+      const role = await findRole(roleId, { callerId: caller })
       state.forwardedRoleRoutes[key] = { host, role }
       return role
     })
@@ -149,7 +169,9 @@ export function installSessionCreator(ctx, backend, nodeId) {
           } else throw new Error('Creation key already belongs to a different task')
         }
         if (prior) { prior.requestVersion = 2; return prior }
-        const role = roleId && (forwardedRole === undefined ? await findRole(roleId) : roleRoute(forwardedRole, roleId))
+        const role = roleId && (forwardedRole === undefined
+          ? await findRole(roleId, { callerId: source?.id, callerCatalog: Array.isArray(input.delegationRoles) ? { delegationRoles: input.delegationRoles } : undefined })
+          : roleRoute(forwardedRole, roleId))
         return state.creations[key] = { sessionId: `session-${randomUUID()}`, fingerprint, requestVersion: 2, stage: 'prepared', inputId: randomUUID(), ...(role ? { role } : {}) }
       })
       if (record.result) return record.result

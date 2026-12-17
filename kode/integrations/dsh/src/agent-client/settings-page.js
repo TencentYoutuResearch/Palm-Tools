@@ -286,36 +286,37 @@
     ['personalization', '个性化'],
   ]
   function resolveSettingsSection(section) {
-    if (!section || ['account', 'devices', 'mobile', 'ssh'].includes(section)) return 'account'
-    if (['agents', 'interface'].includes(section)) return 'agents'
-    if (['collab', 'delegation', 'integrations', 'worktrees'].includes(section)) return 'collab'
-    if (['sessions', 'behavior', 'notifications'].includes(section)) return 'sessions'
-    if (['personalization', 'appearance'].includes(section)) return 'personalization'
+    const normalized = typeof section === 'string' && section.startsWith('kode-') ? section.slice(5) : section
+    if (!normalized || ['account', 'devices', 'mobile', 'ssh'].includes(normalized)) return 'account'
+    if (['agents', 'interface'].includes(normalized)) return 'agents'
+    if (['collab', 'delegation', 'integrations', 'worktrees'].includes(normalized)) return 'collab'
+    if (['sessions', 'behavior', 'notifications'].includes(normalized)) return 'sessions'
+    if (['personalization', 'appearance'].includes(normalized)) return 'personalization'
     return 'account'
   }
-  function KodeSettings({ sessions, slots, close }) {
+  function resolveExternalSettingsSection(section) {
+    if (typeof section !== 'string' || !section || section === 'agent-presets') return 'kode-agents'
+    if (!section.startsWith('kode-')) return section
+    return `kode-${resolveSettingsSection(section)}`
+  }
+  function KodeSettings({ section, sessions, slots, close }) {
+    const active = section ? resolveSettingsSection(section) : resolveSettingsSection(requestedSettingsSection)
     const { data: hosts } = useProjectHosts()
-    const [hubHost, setHubHost] = useState(() => transport?.current ?? 'local')
-    const [serviceHost, setServiceHost] = useState(() => requestedServiceHost ?? 'local')
-    const [active, setActive] = useState(() => resolveSettingsSection(requestedSettingsSection))
+    const [hubHost, setHubHost] = useState(() => (active === 'collab' && requestedServiceHost && requestedSettingsSection === 'integrations' ? requestedServiceHost : transport?.current ?? 'local'))
+    const [serviceHost, setServiceHost] = useState(() => (active === 'account' && requestedServiceHost ? requestedServiceHost : 'local'))
     const [serviceBusy, setServiceBusy] = useState(false)
     const root = React.useRef(null)
-    const selectSection = section => {
-      section = resolveSettingsSection(section)
-      setActive(section)
-      requestAnimationFrame(() => root.current?.querySelector(`#kode-settings-${section}`)?.focus({ preventScroll: true }))
-    }
     const navigate = () => {
+      const targetSection = requestedSettingsSection ? resolveSettingsSection(requestedSettingsSection) : undefined
+      if (section && targetSection && targetSection !== active) return
       if (requestedServiceHost && !serviceBusy) {
-        setServiceHost(requestedServiceHost)
-        if (requestedSettingsSection === 'integrations') setHubHost(requestedServiceHost)
+        if (active === 'account') setServiceHost(requestedServiceHost)
+        if (active === 'collab' && requestedSettingsSection === 'integrations') setHubHost(requestedServiceHost)
         requestedServiceHost = undefined
       }
-      const section = requestedSettingsSection
-      requestedSettingsSection = undefined
-      if (section) selectSection(section)
+      if (!section || !targetSection || targetSection === active) requestedSettingsSection = undefined
     }
-    useEffect(() => { navigate(); window.addEventListener('kode-settings-navigate', navigate); return () => window.removeEventListener('kode-settings-navigate', navigate) }, [serviceBusy])
+    useEffect(() => { navigate(); window.addEventListener('kode-settings-navigate', navigate); return () => window.removeEventListener('kode-settings-navigate', navigate) }, [active, section, serviceBusy])
     const bodies = {
       account: () => h(React.Fragment, null,
         h(AccountSettingsBody),
@@ -327,7 +328,7 @@
         h(SshSettings, { host: serviceHost, onBusyChange: setServiceBusy })),
       agents: () => h(AgentSettingsBody, {
         sessions, slots, executionHosts: hosts.hosts,
-        onOpenPersonalization: () => selectSection('personalization'),
+        onOpenPersonalization: () => openSettings(slots, 'kode-personalization'),
         afterDefault: h('div', { className: 'kode-settings-group', 'aria-label': '状态栏与刘海' }, h(InterfaceSettingsBody)),
       }),
       collab: () => h(React.Fragment, null,
@@ -345,12 +346,23 @@
           h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
     }
     const title = settingsSections.find(([id]) => id === active)?.[1]
-    return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings' },
-      h('div', { className: 'kode-settings-layout' },
-        h('nav', { className: 'kode-settings-nav', 'aria-label': 'Kode 配置' }, ...settingsSections.map(([id, label]) => h('button', { type: 'button', id: `kode-settings-tab-${id}`, 'aria-current': active === id ? 'page' : undefined, 'aria-controls': `kode-settings-${id}`, key: id, onClick: () => selectSection(id) }, label))),
-        h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
-          bodies[active]())))
+    return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings kode-settings-flat' },
+      h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
+        title && h('h2', { className: 'kode-settings-section-title' }, title),
+        bodies[active]()))
   }
+  function KodeAccountSettings(props) { return KodeSettings({ ...props, section: 'account' }) }
+  function KodeAgentsSettings(props) { return KodeSettings({ ...props, section: 'agents' }) }
+  function KodeCollabSettings(props) { return KodeSettings({ ...props, section: 'collab' }) }
+  function KodeSessionsSettings(props) { return KodeSettings({ ...props, section: 'sessions' }) }
+  function KodePersonalizationSettings(props) { return KodeSettings({ ...props, section: 'personalization' }) }
+  const kodeSettingsSections = [
+    { id: 'kode-account', section: 'account', order: 1, label: '账号与设备', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
+    { id: 'kode-agents', section: 'agents', order: 2, label: 'Agent 与模型', component: KodeAgentsSettings, icon: ({ size = 16 } = {}) => h(IconAgentPresetOutlineMedium, { size }) },
+    { id: 'kode-collab', section: 'collab', order: 3, label: '协作与委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
+    { id: 'kode-sessions', section: 'sessions', order: 4, label: '会话与通知', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
+    { id: 'kode-personalization', section: 'personalization', order: 5, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
+  ]
   function DefaultModelSettings({ data, disabled, onChange, note = true }) {
     const selection = data?.defaultModelSelection, models = data?.models ?? []
     if (!selection || !data?.selectedProfileId) return null

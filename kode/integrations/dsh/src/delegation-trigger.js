@@ -1,5 +1,14 @@
+function normalizeTriggerPrompt(value) {
+  if (typeof value === 'string') return value.trim() || undefined
+  if (value && typeof value === 'object' && typeof value.prompt === 'string') return value.prompt.trim() || undefined
+  return undefined
+}
+
 /** The bridge owns the default; the UI, live turns and tool directory use the same rule. */
-export function delegationTriggerPolicy(settings) {
+export function delegationTriggerPolicy(settings, catalog) {
+  if (catalog?.delegationEnabled === false) return undefined
+  const overridePrompt = normalizeTriggerPrompt(catalog?.delegationTrigger)
+  if (overridePrompt) return { prompt: overridePrompt }
   if (typeof settings?.delegation_trigger_prompt !== 'string') return undefined
   const prompt = settings.delegation_trigger_prompt.trim() || settings.default_delegation_trigger_prompt
   return prompt ? { prompt } : undefined
@@ -18,8 +27,12 @@ export function shouldReadDelegationTrigger(session, messages, tools, observing)
   })
 }
 
-export function delegationTriggerInput(settings, { codex, steering = false }) {
-  const rule = settings?.messaging_enabled && delegationTriggerPolicy(settings)
+export function delegationTriggerInput(settings, { codex, steering = false, catalog } = {}) {
+  if (catalog?.delegationEnabled === false) return undefined
+  const enabled = catalog?.delegationEnabled === true
+    ? settings?.messaging_enabled !== false
+    : Boolean(settings?.messaging_enabled)
+  const rule = enabled && delegationTriggerPolicy(settings, catalog)
   if (!rule) return undefined
   const scope = steering
     ? 'Apply the current rule to the direct user message just added to this active turn.'

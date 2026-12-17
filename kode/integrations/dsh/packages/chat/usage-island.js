@@ -18,7 +18,7 @@ html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;backgr
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
 .kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
 html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{min-width:0;width:max-content;max-width:100%}
-.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0}
+.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0;isolation:isolate;overflow:hidden}
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
 html:not([data-kode-menu-camera=true]) .kode-token-notch-grid{justify-content:center;gap:6px}
 html:not([data-kode-menu-camera=true]) .kode-island-host,html:not([data-kode-menu-camera=true]) .kode-island-usage{flex-shrink:0;min-width:auto}
@@ -1365,28 +1365,31 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     return () => { if (raf) globalThis.cancelAnimationFrame?.(raf) }
   }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
 
+  const notchState = ['ongoing', 'running', 'delegating', 'awaiting', 'done'].includes(status?.state) ? status.state : 'idle'
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', 'data-hoisted': hoistedTabs && open ? 'true' : undefined, ref: root,
     onPointerOver: updateHud,
     onPointerLeave: () => setHudState(null),
     onKeyDown: event => {
       if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
     } },
-    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId,
+    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'data-state': notchState, 'aria-expanded': open, 'aria-controls': panelId,
       onClick: onNotchClick,
-      title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
+      title: `${status.label} · 本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
       'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${meterCost > 0 ? `，预估费用：${meterCostText}` : ''}${compactQuotaLabel}` },
+      h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
+      h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-token-notch-grid' },
         h('span', { className: 'kode-island-host' },
-          h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
           haloItems.length === 0 && h('span', { className: 'kode-island-name' }, 'Kode'),
           ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences))),
         h('span', { className: 'kode-island-camera-gap', 'aria-hidden': 'true' }),
         h('span', { className: 'kode-island-usage' },
           ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences)),
           tokenReadout))),
-    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open },
+    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open, 'data-state': notchState, 'aria-label': status.label, title: status.label },
+      h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
+      h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-n1-top-left' },
-        h('i', { className: 'kode-n1-top-dot', 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
         renderQuotaTabsStrip(h, quotaAccountsVisible, quotaAccountsAll, {
           snapshot: quota, now, validTab: validHoistedTab, setQuotaTab, selectBackend: selectQuotaBackend,
           selectedBackend: quotaBackend, updatedText: updatedTextTop, canManage: canManageTop,

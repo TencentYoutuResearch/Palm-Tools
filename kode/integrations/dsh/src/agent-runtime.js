@@ -53,14 +53,29 @@ const callIdPart = id => String(id).replace(/[%:\r\n]/g, encodeURIComponent)
 const probeTimeout = (profile, ordinaryMs) => profile.type === 'codex' || profile.protocol === 'codex'
   ? ordinaryMs : Math.min(2_147_483_647, 2 * (profile.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS) + ordinaryMs)
 
+export function resolveEffectiveMemoryConfig(settings, catalog) {
+  const mc = catalog?.memoryConfig
+  const globalEnabled = settings?.memory_enabled !== false
+  const enabled = typeof mc?.enabled === 'boolean' ? mc.enabled : globalEnabled
+  const autoRecall = !enabled
+    ? false
+    : typeof mc?.autoRecall === 'boolean'
+      ? mc.autoRecall
+      : enabled
+  const defaultScope = typeof mc?.defaultScope === 'string' && mc.defaultScope.trim() ? mc.defaultScope.trim() : null
+  const botId = typeof mc?.botId === 'string' && mc.botId.trim() ? mc.botId.trim() : null
+  return { enabled, autoRecall, defaultScope, botId }
+}
+
 export class AgentRuntimeAdapter {
-  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined, modelCatalogCacheFile, modelCatalogDiskTtlMs = MODEL_CATALOG_DISK_TTL_MS, modelCatalogRefreshDelayMs = 3000 } = {}) {
+  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined, sessionToolsCatalog = async () => undefined, modelCatalogCacheFile, modelCatalogDiskTtlMs = MODEL_CATALOG_DISK_TTL_MS, modelCatalogRefreshDelayMs = 3000 } = {}) {
     this.ctx = ctx; this.profiles = profiles; this.live = new Map(); this.busy = new Set(); this.catalogs = new Map(); this.positions = new WeakMap(); this.stop = new AbortController(); this.probes = new Set(); this.titleUpdates = new Map()
     this.catalogDiscovery = new CatalogDiscovery()
     this.recordNative = recordNative
     this.resolveProfile = resolveProfile
     this.onThread = onThread
     this.integrationSettings = integrationSettings
+    this.sessionToolsCatalog = sessionToolsCatalog
     this.modelCatalogCacheFile = modelCatalogCacheFile
     this.modelCatalogDiskTtlMs = modelCatalogDiskTtlMs
     this.modelCatalogRefreshDelayMs = modelCatalogRefreshDelayMs
@@ -632,6 +647,10 @@ export class AgentRuntimeAdapter {
     try { return await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
     catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
   }
+  async readSessionCatalog(agent, signal) {
+    try { return await this.sessionToolsCatalog(agent, AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
+    catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode session tools catalog unavailable: %s', error.message) }
+  }
   async readMemoryContext(agent, signal, query, currentPath) {
     try {
       const result = await executeNativeTool(agent.ctx.tools, {
@@ -699,8 +718,13 @@ export class AgentRuntimeAdapter {
       const codex = profile.type === 'codex' || profile.protocol === 'codex'
       const useTriggerRule = !command && shouldReadDelegationTrigger(agent.session, messages, options.tools, options.nativeContinuation)
       const hasMemoryTool = Boolean(options.tools?.some(tool => tool.name === 'memory_search'))
-      const mayNeedMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && (!binding.threadId || binding.memoryPromptThreadId !== binding.threadId)
-      const settings = firstTitle || useTriggerRule || mayNeedMemoryPrompt ? await this.readIntegrationSettings(signal) : undefined
+      const mayNeedMemory = !command && !options.nativeContinuation && hasMemoryTool
+      const needSettings = Boolean(firstTitle || useTriggerRule || mayNeedMemory)
+      const needCatalog = Boolean(useTriggerRule || mayNeedMemory)
+      const [settings, toolsCatalog] = await Promise.all([
+        needSettings ? this.readIntegrationSettings(signal) : Promise.resolve(undefined),
+        needCatalog ? this.readSessionCatalog(agent, signal) : Promise.resolve(undefined),
+      ])
       // Claude publishes its generated title over ACP. Other ACPs without a
       // native generator can use the scoped metadata tool in the same turn.
       const printTitle = profile.type === 'codebuddy' || profile.type === 'claude' && settings?.session_naming_prompt?.trim()
@@ -741,7 +765,8 @@ export class AgentRuntimeAdapter {
         ? [] : pendingShellContext(agent.session, editState?.ranges)
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
-      const useMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && settings?.memory_enabled !== false && Boolean(binding.threadId) && binding.memoryPromptThreadId !== binding.threadId
+      const effectiveMemory = resolveEffectiveMemoryConfig(settings, toolsCatalog)
+      const useMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && effectiveMemory.enabled && Boolean(binding.threadId) && binding.memoryPromptThreadId !== binding.threadId
       let root = agent.session
       if (useMemoryPrompt) {
         const seen = new Set()
@@ -761,10 +786,15 @@ export class AgentRuntimeAdapter {
       const taskText = task?.content?.filter?.(part => part.type === 'text').map(part => part.text).join('\n')
       const keywords = extractTaskKeywords(taskText)
       const currentPath = inferCurrentPath(messages, root.header.cwd ?? process.cwd())
-      const bootstrap = useMemoryPrompt && hasContext
+      const bootstrap = useMemoryPrompt && hasContext && effectiveMemory.autoRecall
         ? await this.readMemoryContext(agent, signal, keywords, currentPath) : undefined
+      const preferredScope = effectiveMemory.defaultScope === 'bot' && effectiveMemory.botId
+        ? `bot:${effectiveMemory.botId}`
+        : effectiveMemory.defaultScope === 'shared'
+          ? 'shared'
+          : undefined
       const memoryPrompt = useMemoryPrompt && memoryPromptInput({
-        cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope, hits: bootstrap?.hits,
+        cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope ?? preferredScope, hits: bootstrap?.hits,
         hasContext, backend: profile.type || 'dsh', codex,
       })
       if (memoryPrompt) input.push(memoryPrompt)
@@ -780,7 +810,7 @@ export class AgentRuntimeAdapter {
         }
       }
       const autoRecallEnabled = !command && !options.nativeContinuation && hasMemoryTool
-        && settings?.memory_enabled !== false && Boolean(binding.threadId) && Boolean(keywords)
+        && effectiveMemory.enabled && effectiveMemory.autoRecall && Boolean(binding.threadId) && Boolean(keywords)
       if (autoRecallEnabled) {
         const recall = await maybeAutoRecall({
           execute: executeNativeTool, agent, signal,
@@ -788,7 +818,7 @@ export class AgentRuntimeAdapter {
         })
         if (recall) input.push(recall)
       }
-      const trigger = useTriggerRule && delegationTriggerInput(settings, { codex })
+      const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, catalog: toolsCatalog })
       // Send through the native protocol only; the DSH transcript retains the original user message.
       if (trigger) input.push(trigger)
       const explicitFast = options.fast ?? fastPreference(this.ctx.sessionProjections?.stateOf(agent.session, 'kodeFast'), options)
@@ -937,7 +967,11 @@ export class AgentRuntimeAdapter {
     const codex = profile?.type === 'codex' || profile?.protocol === 'codex'
     const input = await nativeInput([message], { codex, signal, attachments: agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments') })
     if (shouldReadDelegationTrigger(agent.session, [message], runtime.tools)) {
-      const trigger = delegationTriggerInput(await this.readIntegrationSettings(signal), { codex, steering: true })
+      const [settings, toolsCatalog] = await Promise.all([
+        this.readIntegrationSettings(signal),
+        this.readSessionCatalog(agent, signal),
+      ])
+      const trigger = delegationTriggerInput(settings, { codex, steering: true, catalog: toolsCatalog })
       if (trigger) input.push(trigger)
     }
     const text = ['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
@@ -1044,6 +1078,7 @@ export async function installAgentRuntime(ctx, config) {
   const adapter = new AgentRuntimeAdapter(ctx, profiles, {
     modelCatalogCacheFile: config.modelCatalogCacheFile,
     integrationSettings: signal => config.backendClient?.call('/api/v1/messaging/integrations', undefined, signal),
+    sessionToolsCatalog: (agent, signal) => ctx.get?.('kodeMessagingTools')?.readCatalog?.(agent.id, signal),
     onThread: async (agent, changedTitle) => {
       if (!config.sharedBackendState || !config.backendClient) {
         if (changedTitle) await adapter.renameSession(agent, changedTitle)

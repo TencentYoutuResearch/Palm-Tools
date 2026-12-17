@@ -1,4 +1,4 @@
-  function AvatarChoices({ profile, host, sessionId, onChoose, onGenerated, onCancel, canApply = true }) {
+  function AvatarChoices({ profile, host, sessionId, bot, onChoose, onGenerated, onCancel, canApply = true }) {
     const library = useAvatarLibrary(), avatars = library.loaded ? library.avatars : null
     const [error, setError] = useState(''), [busy, setBusy] = useState(false), [background, setBackground] = useBackgroundPreference()
     const [selectedId, setSelectedId] = useState(profile.avatar?.id ?? null), [display, setDisplay] = useState(background)
@@ -23,7 +23,7 @@
         setBackground(display)
       } catch (error) { setError(error.message) } finally { setBusy(false) }
     }
-    const generate = async backgroundOnly => { setBusy(true); setError(''); try { await stageAvatarPrompt(sessionId, host, backgroundOnly, selected?.id ?? selectedId); onGenerated?.() } catch (error) { setError(error.message) } finally { setBusy(false) } }
+    const generate = async backgroundOnly => { setBusy(true); setError(''); try { await stageAvatarPrompt(sessionId, host, backgroundOnly, selected?.id ?? selectedId, bot); onGenerated?.() } catch (error) { setError(error.message) } finally { setBusy(false) } }
     const local = (host ?? transport?.current ?? 'local') === 'local' && (transport?.current ?? 'local') === 'local'
     const selected = avatars?.find(row => row.id === selectedId || row.aliases?.includes(selectedId)), previewProfile = { ...profile, avatar: selected ?? (selectedId === profile.avatar?.id ? profile.avatar : null) }
     const still = localArtworkUrl(selected?.background)
@@ -88,9 +88,46 @@
   function openAvatarDialog(target) {
     window.dispatchEvent(new CustomEvent('kode-avatar-dialog', { detail: target }))
   }
+  function resolvePartnerMainBot(target) {
+    const host = target?.host ?? 'local'
+    if (host !== 'local') return null
+    const roster = typeof botsSnapshot === 'object' ? botsSnapshot?.data : undefined
+    if (target?.bot?.id) {
+      return roster?.bots?.find?.(row => row.id === target.bot.id) ?? target.bot
+    }
+    if (target?.sessionId && roster && typeof botOfSession === 'function') {
+      const owner = botOfSession(roster, target.sessionId)
+      if (owner && owner.main_session_id != null && String(owner.main_session_id) === String(target.sessionId)) {
+        return owner
+      }
+    }
+    return null
+  }
   async function saveAvatarChoice(target, avatarId) {
-    if (target.sessionId) await projectCall({ action: 'host-operation', id: target.host, operation: 'session-avatar', args: { sessionId: target.sessionId, avatarId } })
-    else await call({ action: 'agent-avatar', profileId: target.profile.id, avatarId }, undefined, false, target.host)
+    const host = target?.host ?? 'local'
+    const partnerBot = resolvePartnerMainBot(target)
+    if (partnerBot && typeof botsCall === 'function') {
+      const nextAvatar = avatarId ?? null
+      const draft = { ...partnerBot, avatar: nextAvatar }
+      const fields = typeof storedBotFields === 'function' ? storedBotFields(draft) : draft
+      const value = await botsCall({ action: 'upsert', bot: { ...fields, skills: partnerBot.skills ?? [] } })
+      if (Array.isArray(value?.bots) && typeof publishBots === 'function') publishBots({ data: value, error: '' })
+      else if (typeof refreshBots === 'function') await refreshBots()
+      const mainSessionId = partnerBot.main_session_id ?? target?.sessionId
+      if (nextAvatar == null && mainSessionId && typeof projectCall === 'function') {
+        await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: mainSessionId, avatarId: null } }).catch(() => {})
+      }
+      let mainStore
+      if (mainSessionId && typeof directory === 'function') {
+        mainStore = directory(mainSessionId, host)
+        await mainStore.load(true)
+      }
+      if (typeof refreshWorkspaceDirectory === 'function') await refreshWorkspaceDirectory()
+      if (typeof stores !== 'undefined') for (const entry of stores.values()) if (entry !== mainStore) void entry.load()
+      return
+    }
+    if (target.sessionId) await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: target.sessionId, avatarId } })
+    else await call({ action: 'agent-avatar', profileId: target.profile.id, avatarId }, undefined, false, host)
     await refreshWorkspaceDirectory()
     for (const entry of stores.values()) void entry.load()
   }
@@ -101,17 +138,20 @@
     const host = target?.host ?? 'local'
     const title = target?.ruleMode
       ? (target.title ?? '选择规则头像与背景')
-      : target?.sessionId ? '会话头像与背景' : `${target?.profile?.name ?? 'Agent'} 默认外观`
+      : target?.title ?? (target?.sessionId ? '会话头像与背景' : `${target?.profile?.name ?? 'Agent'} 默认外观`)
     const profile = target?.ruleMode
       ? (target.profile ?? { type: 'dsh', name: '规则头像', avatar: target.avatarId ? { id: target.avatarId } : null })
       : target?.profile
     const key = target?.ruleMode
       ? `rule:${target.ruleId ?? ''}:${target.avatarId ?? ''}`
-      : `${host}:${target?.sessionId ?? target?.profile?.id ?? ''}`
+      : target?.bot?.id
+        ? `bot:${target.bot.id}:${target.sessionId ?? ''}`
+        : `${host}:${target?.sessionId ?? target?.profile?.id ?? ''}`
     return h(Modal, { open: Boolean(target), title, className: 'kode-avatar-dialog', closeLabel: '关闭', onClose: close }, target && h(AvatarChoices, {
       key,
       profile,
       sessionId: target.ruleMode ? undefined : target.sessionId,
+      bot: target.ruleMode ? undefined : target.bot,
       host,
       onChoose: async avatarId => {
         if (target.ruleMode) await target.onPick?.(avatarId)
@@ -259,7 +299,8 @@
     const choose = () => {
       dismissOverlay?.()
       if (isPartnerMain) {
-        void openBotSettings(bot, 'identity')
+        const partnerAvatar = typeof botProfile === 'function' ? botProfile(bot).avatar : (bot.avatar ? { id: bot.avatar } : null)
+        openAvatarDialog({ sessionId, host, profile: { ...profile, avatar: partnerAvatar }, bot })
       } else {
         openAvatarDialog({ sessionId, host, profile })
       }
@@ -280,13 +321,13 @@
       // Two lines beside a 32px avatar: the name with its edit pencil right after it, then the Agent type.
       // Partner cards also expose an explicit ⚙ 设置 capsule on the identity header bar.
       const partnerSettingsLabel = bot ? `打开伙伴 ${bot.name} 设置` : undefined
-      const editLabel = isPartnerMain ? partnerSettingsLabel : `设置 ${profile.name} 的头像与背景`
+      const editLabel = `设置 ${profile.name} 的头像与背景`
       return h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity' },
         h('span', { className: 'kode-identity-avatar' }, avatar),
         h('span', { className: 'kode-identity-lines' },
           h('span', { className: 'kode-identity-name' },
             h('strong', { title: profile.name }, profile.name),
-            h(Tooltip, { label: isPartnerMain ? '伙伴设置' : '头像与背景', side: 'bottom', delayMs: 350, portal: true },
+            h(Tooltip, { label: '头像与背景', side: 'bottom', delayMs: 350, portal: true },
               h('button', { type: 'button', className: 'kode-identity-edit', 'aria-label': editLabel, onClick: choose }, h(IconEditOutlineRegular, { size: 14, 'aria-hidden': true })))),
           h('span', { className: 'kode-identity-type', title: type }, type)),
         bot
@@ -306,7 +347,7 @@
           modelTag && h('span', { className: 'kode-child-model-pill', title: [type, resolvedModel].filter(Boolean).join(' · ') || undefined }, modelTag)))
     }
     return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base.name}）` : `${profile.name} · ${type}` },
-      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': isPartnerMain ? '编辑伙伴' : '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
+      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
   }
   // DSH only offers rows inside 环境, but identity belongs to the session, not its environment.
   // Lift it into a sibling just before that section of this panel instance; stay inline in hosts of another shape.
