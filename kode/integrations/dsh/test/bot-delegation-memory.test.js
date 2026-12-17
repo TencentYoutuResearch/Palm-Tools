@@ -223,6 +223,8 @@ function buildClientHarness({
     useBackgroundPreference: () => ['still', () => {}],
     memoryInitialDisplay: () => 'list',
     memorySphereCamera: () => ({}),
+    IconRefreshOutlineRegular: 'IconRefreshOutlineRegular',
+    MemoryGit: () => null,
     memoryGraphModel: () => ({ nodes: [], byId: new Map() }),
     memoryGraphIcon: () => 'graph-icon',
     openMemoryPage: target => {
