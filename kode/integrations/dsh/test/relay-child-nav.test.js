@@ -265,7 +265,7 @@ test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A
   assert.equal(collectNodes(sendRemote, n => n.props?.className?.includes('kode-relay-peer-link')).length, 0, 'remote MessagingTool renders plain text')
 })
 
-test('Scheme A child navigation & identity: HeaderChildParentLineage on left, compact child identity on right, slot fallback & native subagent guard, and SessionParentSection', () => {
+test('Scheme A child navigation & identity: HeaderChildParentLineage on left, no duplicate identity chip on the right, slot fallback & native subagent guard, and SessionParentSection', () => {
   const opened = []
   let dismissed = 0
   const partnerBot = {
@@ -385,30 +385,36 @@ test('Scheme A child navigation & identity: HeaderChildParentLineage on left, co
   assert.ok(filteredNode, 'HeaderChildParentLineage preserves FilteredSubagentCatalog wrapper')
   assert.equal(filteredNode.props.native, NativeLineage)
 
-  // Right-side AgentIdentity (kode-child-nav) ONLY renders own avatar button + model pill (no parent crumb, no duplicate title)
-  const partnerChildHeader = scope.AgentIdentity({ sessionId: 's-partner-child', sessions: sessionsApi, childOnly: true })
-  assert.equal(partnerChildHeader.props.className, 'kode-agent-identity is-child-nav')
+  // The header no longer renders a second child identity (avatar + model pill) beside the details card; the
+  // legacy header (hosts without the card) keeps the single avatar + title identity with its own avatar.
+  const partnerChildHeader = scope.AgentIdentity({ sessionId: 's-partner-child', sessions: sessionsApi })
+  assert.equal(partnerChildHeader.props.className, 'kode-agent-identity')
   assert.equal(hasNestedButtons(partnerChildHeader), false)
-  assert.equal(collectNodes(partnerChildHeader, n => n.props?.className === 'kode-parent-crumb').length, 0, 'right kode-child-nav removes parent breadcrumb')
-  assert.equal(collectNodes(partnerChildHeader, n => n.props?.className === 'kode-child-self-name').length, 0, 'right kode-child-nav removes duplicate child title')
-  const selfGroup = collectNodes(partnerChildHeader, n => n.props?.className === 'kode-child-self')[0]
-  assert.ok(selfGroup)
-  const selfAvatar = collectNodes(selfGroup, n => n.type === 'AgentAvatar')[0]
-  assert.equal(selfAvatar.props.profile.avatar.id, 'gallery/DeepSeek娘', 'child self wears its own DeepSeek娘 avatar')
-  assert.equal(textOf(collectNodes(selfGroup, n => n.props?.className === 'kode-child-model-pill')[0]), 'deepseek-v4.1-flash')
+  assert.equal(partnerChildHeader.children[1].children[0], 'Fix-Wallpaper', 'legacy header names the child session')
+  assert.equal(partnerChildHeader.children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘', 'child self wears its own DeepSeek娘 avatar')
+  assert.equal(collectNodes(partnerChildHeader, n => n.props?.className === 'kode-child-model-pill').length, 0, 'no model pill in the header')
+  assert.equal(scope.panelChildHeader, undefined, 'no panel-mode child identity control is produced any more')
+  assert.doesNotMatch(source, /kode-child-nav|kode-child-model-pill|is-child-nav/, 'child identity chip markup is gone from the client source')
+  assert.doesNotMatch(stylesSource, /kode-child-nav|kode-child-model-pill|is-child-nav|kode-child-self/, 'child identity chip styles are gone')
 
-  // panelChildHeader & legacyHeader remain strictly mutually exclusive
+  // The panel card still exposes the identity and its avatar editor, and legacyHeader hides the header copy when the card exists
+  const partnerChildCard = scope.AgentIdentity({ sessionId: 's-partner-child', sessions: sessionsApi, panel: true, dismissOverlay() {} })
+  const cardAvatar = collectNodes(partnerChildCard, n => n.type === 'AgentAvatar')[0]
+  assert.equal(cardAvatar.props.profile.avatar.id, 'gallery/DeepSeek娘', 'details card keeps the child avatar')
+  const cardEdit = collectNodes(partnerChildCard, n => n.props?.className === 'kode-identity-edit')[0]
+  assert.ok(cardEdit, 'details card keeps the avatar/background editor entry')
+  const cardIdentity = collectNodes(partnerChildCard, n => n.props?.className === 'kode-environment-identity')[0]
+  assert.equal(textOf(collectNodes(cardIdentity, n => n.props?.className === 'kode-identity-name')[0]), 'Fix-Wallpaper')
+
+  // legacyHeader only renders when the details card slot is absent
   const mkSlots = hasPanel => ({
     subscribe: () => () => {},
     entries: seat => seat === 'conversation.session.header.utilities' && hasPanel ? [{ options: { id: 'session-panel' } }] : [],
   })
   const StubIdentity = props => h('stub-identity', props)
-  const PanelChildCtrl = scope.panelChildHeader(StubIdentity)
   const LegacyCtrl = scope.legacyHeader(StubIdentity)
-  assert.equal(PanelChildCtrl({ slots: mkSlots(true), sessionId: 's-partner-child' })?.props?.childOnly, true)
   assert.equal(LegacyCtrl({ slots: mkSlots(true), sessionId: 's-partner-child' }), null)
-  assert.equal(PanelChildCtrl({ slots: mkSlots(false), sessionId: 's-partner-child' }), null)
-  assert.equal(LegacyCtrl({ slots: mkSlots(false), sessionId: 's-partner-child' })?.props?.childOnly, undefined)
+  assert.equal(LegacyCtrl({ slots: mkSlots(false), sessionId: 's-partner-child' })?.props?.sessionId, 's-partner-child')
 
   // Native DSH subagent (origin === 'subagent') and ancestor crumbs (openTitle defined) MUST NOT inject .kode-lineage-parent
   const nativeSubLineage = scope.HeaderChildParentLineage({
@@ -457,12 +463,11 @@ test('Scheme A child navigation & identity: HeaderChildParentLineage on left, co
   assert.ok(siblingsList)
   assert.deepEqual(Array.from(siblingsList.props.rows, r => r.id), ['s-partner-sibling'])
 
-  // Partner main session has NO parent breadcrumb and NO SessionParentSection; childOnly returns null
+  // Partner main session has NO parent breadcrumb and NO SessionParentSection
   const mainLineage = scope.HeaderChildParentLineage({ sessionId: 's-main', lineageSessionId: 's-main', sessions: sessionsApi, useSessions: nativeUseSessions, native: NativeLineage })
   assert.equal(collectNodes(mainLineage, n => n.props?.className === 'kode-lineage-parent').length, 0)
   const mainHeader = scope.AgentIdentity({ sessionId: 's-main', sessions: sessionsApi })
   assert.equal(mainHeader.props.className, 'kode-agent-identity')
-  assert.equal(scope.AgentIdentity({ sessionId: 's-main', sessions: sessionsApi, childOnly: true }), null)
   assert.equal(scope.SessionParentSection({ sessionId: 's-main' }), null)
 
   // 2. Partner child session WITH explicit sessionTreeStore link pointing to an intermediate parent -> tree link takes priority
@@ -492,11 +497,12 @@ test('Scheme A child navigation & identity: HeaderChildParentLineage on left, co
   assert.equal(dismissed, 2)
   assert.equal(opened.at(-1), 's-ord-parent')
 
-  // childOnly mode renders compact identity for ordinary child session
-  const ordChildHeader = scope.AgentIdentity({ sessionId: 's-ord-child', sessions: sessionsApi, childOnly: true })
-  assert.equal(ordChildHeader?.props?.className, 'kode-agent-identity is-child-nav')
+  // Ordinary child session renders the single legacy identity (no parent crumb, no model pill)
+  const ordChildHeader = scope.AgentIdentity({ sessionId: 's-ord-child', sessions: sessionsApi })
+  assert.equal(ordChildHeader?.props?.className, 'kode-agent-identity')
   assert.equal(collectNodes(ordChildHeader, n => n.props?.className === 'kode-parent-crumb').length, 0)
-  assert.equal(collectNodes(ordChildHeader, n => n.props?.className === 'kode-child-self-name').length, 0)
+  assert.equal(collectNodes(ordChildHeader, n => n.props?.className === 'kode-child-model-pill').length, 0)
+  assert.equal(ordChildHeader.children[1].children[0], '普通子任务')
 })
 
 test('conversation.session.header.lineage slot wiring: wraps native entry when present and registers safe fallback when absent', () => {
@@ -737,12 +743,7 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
       </nav>
       <div class="dsh-headerActions">
         <span data-slot="conversation.session.header.actions" style="display: contents">
-          <span class="kode-agent-identity is-child-nav" id="child-nav">
-            <span class="kode-child-self">
-              <button type="button" class="kode-session-avatar-button" id="child-avatar-btn"><span class="ava">D</span></button>
-              <span class="kode-child-model-pill" id="child-model-pill">deepseek-v4.1-flash</span>
-            </span>
-          </span>
+          <span class="dsh-icon-btn" id="header-actions-end">☰</span>
         </span>
       </div>
     </div>
@@ -920,21 +921,19 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
     assert.equal(afterInlineClicks.inlineJump, 1, 'clicking inline peer capsule jumps once')
     assert.equal(afterInlineClicks.inlineToggle, 2, 'clicking inline title and chevron button each toggle once')
 
-    // 6. Left .crumbSeg lineage (order: -1) + native title + compact right kode-child-nav layout, contextmenu isolation, truncation, and hit-testing
+    // 6. Left .crumbSeg lineage (order: -1) + native title truncating against the remaining right actions, contextmenu isolation, and hit-testing
+    //    (the former right-side child identity chip is gone, so the title has the whole remaining header width)
     const headerCheck = await evalJs(`(() => {
       const box = document.getElementById('narrow-header').getBoundingClientRect();
       const lineage = document.getElementById('lineage-parent');
       const lr = lineage.getBoundingClientRect();
       const title = document.getElementById('native-child-title');
       const tr = title.getBoundingClientRect();
-      const nav = document.getElementById('child-nav');
-      const nr = nav.getBoundingClientRect();
+      const actions = document.getElementById('header-actions-end');
+      const nr = actions.getBoundingClientRect();
       const crumb = document.getElementById('parent-crumb');
       const cr = crumb.getBoundingClientRect();
       const hitCrumb = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
-      const avaBtn = document.getElementById('child-avatar-btn');
-      const ar = avaBtn.getBoundingClientRect();
-      const hitAva = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
       const lineageStyle = getComputedStyle(lineage);
       const titleStyle = getComputedStyle(title);
       return {
@@ -944,26 +943,22 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
         titleFontSize: titleStyle.fontSize,
         titleFontWeight: titleStyle.fontWeight,
         titleTruncates: titleStyle.textOverflow === 'ellipsis' && tr.width > 20 && tr.right <= nr.left + 1,
-        actionsHasNoCrumb: nav.querySelectorAll('.kode-parent-crumb').length === 0,
-        actionsHasNoTitle: nav.querySelectorAll('.kode-child-self-name').length === 0,
+        noIdentityChip: document.querySelectorAll('.kode-agent-identity, .kode-child-model-pill').length === 0,
         fits: nr.right <= box.right + 1 && tr.right <= box.right + 1,
         crumbHit: Boolean(hitCrumb && (hitCrumb === crumb || crumb.contains(hitCrumb))),
-        avaHit: Boolean(hitAva && (hitAva === avaBtn || avaBtn.contains(hitAva))),
         crumbCenter: { x: cr.left + cr.width / 2, y: cr.top + cr.height / 2 },
         titleCenter: { x: tr.left + Math.min(20, tr.width / 2), y: tr.top + tr.height / 2 },
       };
     })()`)
     assert.equal(headerCheck.lineageOrder, '-1', '.kode-lineage-parent uses order: -1 inside .crumbSeg')
     assert.equal(headerCheck.lineageLeftOfTitle, true, '.kode-lineage-parent renders to the left of native child title')
-    assert.equal(headerCheck.titleLeftOfActions, true, 'native child title stays left of right-side kode-child-nav')
+    assert.equal(headerCheck.titleLeftOfActions, true, 'native child title stays left of the remaining right actions')
     assert.equal(headerCheck.titleFontSize, '16px', 'native child title preserves 16px heading font-size')
     assert.equal(headerCheck.titleFontWeight, '600', 'native child title preserves 600 font-weight')
     assert.equal(headerCheck.titleTruncates, true, 'native child title truncates cleanly with ellipsis')
-    assert.equal(headerCheck.actionsHasNoCrumb, true, 'right kode-child-nav contains no parent breadcrumb')
-    assert.equal(headerCheck.actionsHasNoTitle, true, 'right kode-child-nav contains no duplicate child title')
+    assert.equal(headerCheck.noIdentityChip, true, 'header renders no avatar + model identity chip')
     assert.equal(headerCheck.fits, true, 'header fits inside narrow container without overflow')
     assert.equal(headerCheck.crumbHit, true, 'parent breadcrumb is directly clickable')
-    assert.equal(headerCheck.avaHit, true, 'child self avatar button is directly clickable')
     assert.match(stylesSource, /\.kode-parent-crumb\{[^}]*-webkit-app-region:no-drag/, '.kode-parent-crumb disables macOS window drag')
 
     // Real right-click on parent crumb must NOT bubble to parent .crumbSeg; right-click on native title MUST bubble!

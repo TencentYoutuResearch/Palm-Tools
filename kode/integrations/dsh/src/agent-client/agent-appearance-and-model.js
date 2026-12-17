@@ -205,7 +205,9 @@
       current && !profile && !state.error && h(AvatarChoicesPlaceholder),
       (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
   }
-  function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay, childOnly = false }) {
+  // In panel mode only the details card renders an identity (avatar, name, Agent, avatar/background editor);
+  // the header keeps just the title and parent crumb, so a child session shows no second avatar + model chip there.
+  function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay }) {
     const { data } = useDirectory(sessionId, sessions), status = useAvatarStatus(sessionId, useSessionStatus)
     const workspaceDirectory = useWorkspaceDirectory(), currentSession = workspaceDirectory.hosts.find(host => host.id === workspaceDirectory.current)?.sessions?.find(row => row.id === sessionId)
     const host = workspaceDirectory.current
@@ -234,7 +236,6 @@
         avatars: avatarLibrary?.avatars,
       })
       : null
-    if (childOnly && !parentInfo) return null
     // The card reserves the identity block while this session's profile loads; it never borrows the previous session's.
     if (!base) return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
       h(LoadingStatus, { label: '正在读取会话身份' }),
@@ -336,15 +337,6 @@
               h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }), h('span', null, '设置')),
             h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))
           : h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
-    }
-    if (parentInfo) {
-      const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
-      const shortModel = typeof shortModelLabel === 'function' ? shortModelLabel(resolvedModel) : (resolvedModel ? String(resolvedModel).split('[')[0].trim() : '')
-      const modelTag = shortModel || type || t('子会话')
-      return h('span', { className: 'kode-agent-identity is-child-nav', 'data-kode-child-nav': '', title: [profile.name, type, resolvedModel].filter(Boolean).join(' · ') },
-        h('span', { className: 'kode-child-self' },
-          h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar),
-          modelTag && h('span', { className: 'kode-child-model-pill', title: [type, resolvedModel].filter(Boolean).join(' · ') || undefined }, modelTag)))
     }
     return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base.name}）` : `${profile.name} · ${type}` },
       h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
