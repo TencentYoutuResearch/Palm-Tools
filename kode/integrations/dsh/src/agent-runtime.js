@@ -830,13 +830,18 @@ export class AgentRuntimeAdapter {
       }
       const autoRecallEnabled = !command && !options.nativeContinuation && hasMemoryTool
         && effectiveMemory.enabled && effectiveMemory.autoRecall && Boolean(binding.threadId) && Boolean(keywords)
+      let reason = 'disabled'
       if (autoRecallEnabled) {
         const recall = await maybeAutoRecall({
           execute: executeNativeTool, agent, signal,
           seen: runtime.autoRecallSeen, query: keywords, currentPath,
+          bootstrapIds: memoryPrompt && bootstrap ? new Set(bootstrap.hits.slice(0, 6).map(hit => hit.id)) : undefined,
+          onReason: value => { reason = value },
         })
-        void memoryEvent('auto_recall', profile.type || 'dsh', { injected: Boolean(recall) })
         if (recall) input.push(recall)
+      }
+      if (!command && !options.nativeContinuation && effectiveMemory.enabled) {
+        void memoryEvent('auto_recall', profile.type || 'dsh', { injected: reason === 'injected', reason })
       }
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, catalog: toolsCatalog })
       // Send through the native protocol only; the DSH transcript retains the original user message.

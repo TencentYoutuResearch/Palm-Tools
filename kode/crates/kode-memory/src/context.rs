@@ -230,7 +230,17 @@ impl MemoryStore {
         path: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        self.rank_visible(&read_scopes(&self.root, scopes), query, path, limit)
+        self.rank_visible(&read_scopes(&self.root, scopes), query, path, limit, false)
+    }
+
+    pub(crate) fn preload_hits(
+        &self,
+        scopes: &[String],
+        query: &str,
+        path: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        self.rank_visible(&read_scopes(&self.root, scopes), query, path, limit, true)
     }
 
     fn rank_visible(
@@ -239,17 +249,24 @@ impl MemoryStore {
         query: &str,
         path: Option<&str>,
         limit: usize,
+        preload: bool,
     ) -> Result<Vec<SearchHit>> {
         let mut results = vec![];
         let rows = self.ranked_in_scopes(
             &SearchOpts {
                 query,
                 current_path: path,
+                kinds: if preload {
+                    vec![Kind::Gotcha, Kind::Invariant]
+                } else {
+                    vec![]
+                },
                 top_k: (limit * 2).max(12),
                 ..Default::default()
             },
             true,
             Some(scopes),
+            preload,
         )?;
         let current = scopes
             .iter()
@@ -259,6 +276,13 @@ impl MemoryStore {
             let Some(health) = self.allowed(scopes, &row.id)? else {
                 continue;
             };
+            if preload
+                && (row.confidence < super::auto_recall::AUTO_RECALL_MIN_CONFIDENCE
+                    || health.unresolved_dispute
+                    || !self.matches_explicit_path(&row.id, path)?)
+            {
+                continue;
+            }
             row.score += if current == Some(&row.scope) {
                 0.04
             } else if row.scope.starts_with("bot:") {
@@ -281,6 +305,9 @@ impl MemoryStore {
                 .then_with(|| a.id.cmp(&b.id))
         });
         results.truncate(limit);
+        if preload {
+            return Ok(results);
+        }
         for row in &mut results {
             row.relations = self.relations(&row.id, 2)?;
             row.relations
@@ -342,7 +369,9 @@ impl MemoryStore {
         let query = query.filter(|s| !s.trim().is_empty());
         let path = current_path.and_then(super::retrieval::normalize_project_path);
         if let Some(q) = query {
-            for mut h in self.rank_visible(scopes, q, path.as_deref(), (limit * 4).max(12))? {
+            for mut h in
+                self.rank_visible(scopes, q, path.as_deref(), (limit * 4).max(12), false)?
+            {
                 if !self.auto_applicable(&h.id, path.as_deref())? {
                     continue;
                 }

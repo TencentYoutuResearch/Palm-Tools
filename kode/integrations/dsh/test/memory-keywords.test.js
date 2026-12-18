@@ -118,3 +118,24 @@ test('a complete snapshot suppresses repeated preload calls without leaking acro
   assert.match((await ask(new Set())).text, /known issue/)
   assert.equal(calls, 2)
 })
+
+test('recall reports only a reason and fills slots after bootstrap and seen hits', async () => {
+  const hits = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i), kind: 'gotcha', score: 0.9, confidence: 0.9, snippet: 'rule',
+  }))
+  const seen = new Set(hits.slice(0, 7).map(h => h.id))
+  const reasons = []
+  const run = (query, rows) => maybeAutoRecall({
+    query, seen, bootstrapIds: new Set(['0']), agent: { ctx: { tools: {} } },
+    onReason: value => reasons.push(value),
+    execute: async () => ({ content: [{ type: 'text', text: JSON.stringify({ hits: rows }) }] }),
+  })
+  await run('bootstrap', hits.slice(0, 1))
+  await run('empty', [])
+  await run('threshold', [{ ...hits[9], score: 0.1 }])
+  const block = await run('task', hits)
+  assert.equal(block.text.match(/- \[\d\]/g).length, 3)
+  assert.ok(Buffer.byteLength(block.text) <= 900)
+  await run('task', hits)
+  assert.deepEqual(reasons, ['dedup_bootstrap', 'empty_hits', 'filtered_threshold', 'injected', 'dedup_seen'])
+})

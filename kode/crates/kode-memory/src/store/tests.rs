@@ -1730,3 +1730,21 @@ fn review_reminder_is_not_an_automatic_recall_veto() {
         .unwrap();
     assert!(!store.auto_applicable(&id, None).unwrap());
 }
+
+#[test]
+fn preload_fills_after_ineligible_rows_before_truncating() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    let id = store.write_for_test(
+        "tester", None, Scope::Shared, "Semaphore caution", vec![], Some(0.8),
+    ).unwrap();
+    for i in 0..16 {
+        store.write_for_test_full(
+            "tester", None, Scope::Shared, &format!("Semaphore {i}"), vec![],
+            Some(1.0), Kind::Invariant, None, vec!["other/**".into()], vec![],
+        ).unwrap();
+    }
+    let hits = store.preload_hits(&["shared".into()], "Semaphore", None, 1).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, id);
+}

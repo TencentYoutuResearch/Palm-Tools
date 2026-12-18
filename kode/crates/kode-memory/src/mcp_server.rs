@@ -413,11 +413,11 @@ pub async fn agent_tool(
             let top_k = args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
             let mut store = store.lock().await;
             if legacy_preload(args) {
-                let candidates = store.scoped_hits(&scopes, query, path, top_k)?;
+                let candidates = store.preload_hits(&scopes, query, path, top_k)?;
                 let mut hits = Vec::with_capacity(candidates.len());
                 for hit in candidates {
                     let mut candidate = serde_json::to_value(&hit)?;
-                    candidate["auto_eligible"] = json!(store.auto_applicable(&hit.id, path)?);
+                    candidate["auto_eligible"] = json!(true);
                     hits.push(candidate);
                 }
                 return Ok(json!({"hits": hits}));
@@ -657,8 +657,7 @@ mod tests {
         let metrics = dir.path().join(".kode/metrics.jsonl");
         let before = std::fs::read(&metrics).unwrap();
         let candidates = call(json!({"query":"Semaphore","preload":true})).await;
-        assert_eq!(candidates.len(), 2);
-        assert!(candidates.iter().all(|hit| hit["auto_eligible"] == false));
+        assert!(candidates.is_empty());
         let applicable =
             call(json!({"query":"Semaphore","preload":true,"current_path":"src/a.rs"})).await;
         assert!(applicable

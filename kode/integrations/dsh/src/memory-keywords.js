@@ -102,23 +102,25 @@ export function rememberToolHits(seen, name, result) {
 }
 
 /** Silent, session-deduplicated recall injection for every DSH turn. */
-export async function maybeAutoRecall({ execute, agent, signal, seen, query, currentPath }) {
-  if (!query || !hasTask(query) || !execute || !agent?.ctx?.tools || !seen || signal?.aborted) return undefined
+export async function maybeAutoRecall({ execute, agent, signal, seen, query, currentPath, bootstrapIds, onReason }) {
+  const skip = reason => { onReason?.(reason) }
+  if (!query || !hasTask(query) || !execute || !agent?.ctx?.tools || !seen || signal?.aborted) return skip('disabled')
   const key = createHash('sha256').update(JSON.stringify([currentPath ?? '', query.trim().toLowerCase()])).digest('hex')
-  if (prompts.get(seen)?.has(key)) return undefined
+  if (prompts.get(seen)?.has(key)) return skip('dedup_seen')
+  const timeout = AbortSignal.timeout(1500)
   try {
-    const timeout = AbortSignal.timeout(1500)
     const recallSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     const result = await execute(agent.ctx.tools, {
       callId: `memory-auto-recall:${Date.now()}`, name: 'memory_search',
-      arguments: { query, top_k: 6, preload: true, ...(currentPath ? { current_path: currentPath } : {}) },
+      arguments: { query, top_k: 12, preload: true, ...(currentPath ? { current_path: currentPath } : {}) },
       agent, signal: recallSignal,
     })
     const text = result.content?.find(part => part.type === 'text')?.text
-    if (result.isError || !text || recallSignal.aborted) return undefined
+    if (timeout.aborted) return skip('timeout')
+    if (result.isError || !text || recallSignal.aborted) return skip('disabled')
     const parsed = JSON.parse(text)
     const hits = Array.isArray(parsed?.hits) ? parsed.hits : Array.isArray(parsed) ? parsed : []
-    let block = OPEN, alreadyShown = false
+    let block = OPEN, alreadyShown = false, inBootstrap = false
     const emitted = []
     for (const hit of hits) {
       if (emitted.length >= AUTO_RECALL_MAX_ITEMS) break
@@ -126,7 +128,11 @@ export async function maybeAutoRecall({ execute, agent, signal, seen, query, cur
       if (!Number.isFinite(hit.score) || hit.score < AUTO_RECALL_MIN_SCORE) continue
       if (!Number.isFinite(hit.confidence) || hit.confidence < AUTO_RECALL_MIN_CONFIDENCE) continue
       if (typeof hit.id !== 'string' || !/^[\w-]{1,64}$/.test(hit.id) || emitted.includes(hit.id)) continue
-      if (seen.has(hit.id)) { alreadyShown = true; continue }
+      if (seen.has(hit.id)) {
+        alreadyShown = true
+        if (bootstrapIds?.has(hit.id)) inBootstrap = true
+        continue
+      }
       if (typeof hit.snippet !== 'string') continue
       const snippet = [...hit.snippet.replace(/\s+/g, ' ').trim()].slice(0, 220).join('').replaceAll('<', '\\u003c')
       if (!snippet) continue
@@ -137,15 +143,17 @@ export async function maybeAutoRecall({ execute, agent, signal, seen, query, cur
     }
     // A snapshot that already covered every hit is a successful query. An
     // empty response or a failed call should be retried on a later turn.
-    if (!emitted.length && !alreadyShown) return undefined
+    if (!emitted.length && !alreadyShown) return skip(hits.length ? 'filtered_threshold' : 'empty_hits')
     for (const id of emitted) seen.add(id)
     if (!prompts.has(seen)) prompts.set(seen, new Set())
     const successful = prompts.get(seen)
     successful.add(key)
     if (successful.size > 256) successful.delete(successful.values().next().value)
-    if (emitted.length) return { type: 'text', text: block + CLOSE }
+    if (!emitted.length) return skip(inBootstrap ? 'dedup_bootstrap' : 'dedup_seen')
+    onReason?.('injected')
+    return { type: 'text', text: block + CLOSE }
   } catch {
     // An unavailable or malformed result must remain retryable.
-    return undefined
+    return skip(timeout.aborted ? 'timeout' : 'disabled')
   }
 }

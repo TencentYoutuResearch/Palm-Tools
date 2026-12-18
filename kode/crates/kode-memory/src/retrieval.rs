@@ -292,7 +292,7 @@ impl MemoryStore {
         opts: &SearchOpts<'_>,
         active_only: bool,
     ) -> Result<Vec<SearchHit>> {
-        self.ranked_in_scopes(opts, active_only, None)
+        self.ranked_in_scopes(opts, active_only, None, false)
     }
 
     pub(super) fn ranked_in_scopes(
@@ -300,6 +300,7 @@ impl MemoryStore {
         opts: &SearchOpts<'_>,
         active_only: bool,
         scopes: Option<&[String]>,
+        preload: bool,
     ) -> Result<Vec<SearchHit>> {
         if opts.top_k == 0 || scopes.is_some_and(<[String]>::is_empty) {
             return Ok(Vec::new());
@@ -402,7 +403,10 @@ impl MemoryStore {
         // A row may match both an identifier and a two-character term.
         let mut seen = HashSet::new();
         hits.retain(|hit| seen.insert(hit.id.clone()));
-        hits.truncate(opts.top_k);
+        // Keep the bounded SQL window until review and path checks have run.
+        if !preload {
+            hits.truncate(opts.top_k);
+        }
         Ok(hits)
     }
 
