@@ -518,7 +518,6 @@
       const unwatch = watchMotion(update)
       observer && observer.observe(video)
       document.addEventListener('visibilitychange', update)
-      window.addEventListener?.('focus', update)
       reduced.addEventListener('change', update)
       update()
       return () => {
@@ -527,7 +526,6 @@
         if (syncRef.current === update) syncRef.current = null
         observer && observer.disconnect()
         document.removeEventListener('visibilitychange', update)
-        window.removeEventListener?.('focus', update)
         reduced.removeEventListener('change', update)
         video.pause?.()
       }
