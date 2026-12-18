@@ -199,7 +199,7 @@ test('AgentIdentity (panel card & header), SidebarAgentAvatar, and SessionParent
   }
   vm.runInNewContext([
     between('  const emptyAvatarStatuses', '  async function stageAvatarPrompt'),
-    between('  function botSessionIds(', '  function botActivityState('),
+    between('  /** Unread bot notifications', '  function BotsSidebarSection('),
     between('  function botProfile(', '  function useCurrentSessionId('),
     between('  // ── Profile-card child rows', '  function PanelAgentRow('),
     between('  function AgentIdentity(', '  function SessionAvatarMenuItem('),
@@ -252,6 +252,29 @@ test('AgentIdentity (panel card & header), SidebarAgentAvatar, and SessionParent
   assert.equal(renderRealAvatar(scope, scope.SessionParentSection({ sessionId: 'bot-child' }).props.icon).props['data-avatar-state'], 'running')
   assert.equal(avatarStatesOf(scope.AgentIdentity({ sessionId: 'ord-parent', sessions: sessionsApi, panel: true }))[0].props['data-avatar-state'], 'awaiting')
   assert.equal(renderRealAvatar(scope, scope.SessionParentSection({ sessionId: 'ord-child' }).props.icon).props['data-avatar-state'], 'awaiting')
+
+  // 5. Partner main session done emits data-avatar-state="done" on profile card, header, and sidebar even when useSessionAvatarStatus returns 'idle'; non-partner child and ordinary sessions stay idle
+  scope.useSessionAvatarStatus = () => 'idle'
+  statuses = new Map([
+    ['bot-main', { running: false, completionUnread: true }],
+    ['bot-child', { running: false }],
+    ['ord-parent', { running: false, completionUnread: false }],
+    ['ord-child', { running: false }],
+  ])
+  assert.equal(avatarStatesOf(scope.AgentIdentity({ sessionId: 'bot-main', sessions: sessionsApi, panel: true }))[0].props['data-avatar-state'], 'done', 'partner main profile card preserves done')
+  assert.equal(avatarStatesOf(scope.AgentIdentity({ sessionId: 'bot-main', sessions: sessionsApi, panel: false }))[0].props['data-avatar-state'], 'done', 'partner main header preserves done')
+  assert.equal(renderRealAvatar(scope, scope.SidebarAgentAvatar({ sessionId: 'bot-main' })).props['data-avatar-state'], 'done', 'partner main sidebar avatar preserves done')
+  assert.equal(avatarStatesOf(scope.AgentIdentity({ sessionId: 'ord-parent', sessions: sessionsApi, panel: true }))[0].props['data-avatar-state'], 'idle', 'non-partner idle session stays idle')
+
+  statuses = new Map([
+    ['bot-main', { running: false, completionUnread: false }],
+    ['bot-child', { running: false, completionUnread: true }],
+  ])
+  catalogById['bot-child'].running = false
+  directoryState.hosts[0].sessions[1].running = false
+  assert.equal(avatarStatesOf(scope.AgentIdentity({ sessionId: 'bot-main', sessions: sessionsApi, panel: true }))[0].props['data-avatar-state'], 'idle', 'cleared partner main returns to idle even when child has completionUnread')
+  assert.equal(avatarStatesOf(scope.AgentIdentity({ sessionId: 'bot-child', sessions: sessionsApi, panel: true }))[0].props['data-avatar-state'], 'idle', 'partner child with completionUnread does not render done on non-main identity')
+  assert.equal(renderRealAvatar(scope, scope.SidebarAgentAvatar({ sessionId: 'bot-child' })).props['data-avatar-state'], 'idle', 'partner child sidebar avatar stays idle')
 })
 
 test('BotSettingsPage topbar BotAvatar tracks live bot delegation updates (not stale initial draft) and BotNameplate renders 72px lg delegating avatar', () => {
@@ -325,7 +348,7 @@ test('BotSettingsPage topbar BotAvatar tracks live bot delegation updates (not s
   }
   vm.runInNewContext([
     between('  const emptyAvatarStatuses', '  async function stageAvatarPrompt'),
-    between('  function botSessionIds(', '  function botActivityState('),
+    between('  /** Unread bot notifications', '  function BotsSidebarSection('),
     between('  function botProfile(', '  function useCurrentSessionId('),
     between('  function sortedBotWorkspaces', '  function storedBotFields'),
     between('  const BOT_OUTBOUND', '  // Where bots without'),

@@ -160,11 +160,31 @@ test('3A: opening or switching to a partner marks its notifications read', async
   assert.match(source, /useEffect\(\(\) => \{ if \(currentBot\) markBotNotificationsRead\(currentBot\) \}, \[currentBot\?\.id, currentBot\?\.notification_unread\]\)/)
 })
 
-test('4A: ordinary workspace sessions keep their own completion badge', () => {
+test('4A: ordinary workspace sessions keep their own completion badge while partner child completionUnread stays idle and only main completionUnread turns done', () => {
   const sidebar = source.slice(source.indexOf('  function rowActivityState('), source.indexOf('  const rowIsWorking'))
   assert.match(sidebar, /if \(status\?\.completionUnread \?\? row\.completed\) return 'done'/)
-  const partner = source.slice(source.indexOf('  function useBotAvatarStatus('), source.indexOf('  function BotAvatar('))
-  assert.doesNotMatch(partner, /completionUnread/)
+  let statuses = new Map()
+  const scope = {
+    pendingBadges: {},
+    useSyncExternalStore: (_sub, get) => get(),
+    avatarContext: {
+      get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    },
+  }
+  vm.runInNewContext([
+    source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  function BotsSidebarSection(')),
+    source.slice(source.indexOf('  function useBotAvatarStatus('), source.indexOf('  function BotAvatar(')),
+    'Object.assign(globalThis, { botVisualState, useBotAvatarStatus, botNotificationUnread })',
+  ].join('\n'), scope)
+  const bot = { id: 'b1', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'child-1' }], notification_unread: 0 }
+  statuses = new Map([['child-1', { running: false, completionUnread: true }]])
+  assert.equal(scope.botVisualState(bot, statuses, {}), 'idle')
+  assert.equal(scope.useBotAvatarStatus(bot, true), 'idle')
+  statuses = new Map([['main', { running: false, completionUnread: true }]])
+  assert.equal(scope.botVisualState(bot, statuses, {}), 'done')
+  assert.equal(scope.useBotAvatarStatus(bot, true), 'done')
+  assert.equal(scope.botNotificationUnread(bot), 0, 'main session completion does not fabricate a numeric notification badge')
 })
 
 test('the 设置 view is registered only while a partner conversation is open and unifies all bot settings entries', () => {
