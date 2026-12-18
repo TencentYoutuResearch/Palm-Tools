@@ -87,6 +87,8 @@
   "settings.integrations.messaging_enabledDescription": { "message": "允许已接入的 Agent 发现其他会话、发送任务和接收回复。" },
   "settings.integrations.memory_enabled": { "message": "共享记忆" },
   "settings.integrations.memory_enabledDescription": { "message": "允许 Agent 搜索已审核记忆并提交待审核提议。" },
+  "settings.integrations.digest": { "message": "自动总结记忆" },
+  "settings.integrations.digestDescription": { "message": "开启后会在会话压缩、空闲或关闭时，于后台额外调用一次当前模型提炼可沉淀经验并送入待审批队列（不会自动入库）。可能增加额外的模型 Token 消耗与费用；低信号会话会自动跳过，可随时一键关闭。" },
   "settings.integrations.worktreeTitle": { "message": "Git Worktree" },
   "settings.integrations.worktreeDescription": { "message": "管理隔离 Git Worktree 的默认存放路径与自动回收策略。" },
   "settings.integrations.worktreeRootDir": { "message": "默认存放目录" },

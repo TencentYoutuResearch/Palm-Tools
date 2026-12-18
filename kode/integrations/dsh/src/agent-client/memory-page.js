@@ -252,6 +252,51 @@
     pendingMemoryPageTarget = null
     return next
   }
+  function DigestSettings({ host = 'local', botId }) {
+    const [config, setConfig] = useState(null)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    useEffect(() => {
+      let alive = true
+      memoryCall('?view=auto-digest', null, host).then(value => {
+        if (alive && typeof value.enabled === 'boolean') setConfig(value)
+      }, failure => { if (alive) setError(memoryErrorText(failure)) })
+      return () => { alive = false }
+    }, [host])
+    async function save(patch) {
+      setBusy(true)
+      setError('')
+      try { setConfig(await memoryCall('', { action: 'auto-digest', config: { ...config, ...patch } }, host)) }
+      catch (failure) { setError(memoryErrorText(failure)) }
+      finally { setBusy(false) }
+    }
+    const override = config?.bot_overrides?.[botId]
+    const selected = Array.isArray(override) ? override : config?.backends ?? []
+    return h('div', { className: 'kode-integration-row' },
+      h('div', null, h('strong', null, kodeT('自动总结记忆')),
+        h('p', { className: 'kode-config-note' }, kodeT('开启后会在会话压缩、空闲或关闭时，于后台额外调用一次当前模型提炼可沉淀经验并送入待审批队列（不会自动入库）。可能增加额外的模型 Token 消耗与费用；低信号会话会自动跳过，可随时一键关闭。')),
+        error && h('p', { role: 'alert' }, error),
+        config && (botId ? h(BotSegmentedChoice, {
+          label: kodeT('自动总结记忆'), options: BOT_MEMORY_MODES, disabled: busy,
+          value: Array.isArray(override) ? true : override ?? null,
+          onChange: value => {
+            const bot_overrides = { ...config.bot_overrides }
+            if (value === null) delete bot_overrides[botId]
+            else bot_overrides[botId] = value
+            void save({ bot_overrides })
+          },
+        }) : h('label', null, h('input', { type: 'checkbox', checked: config.enabled, disabled: busy,
+          onChange: e => save({ enabled: e.target.checked }) }), kodeT('自动总结记忆'))),
+        config && ['claude', 'codebuddy'].map(b => h('label', { key: b },
+          h('input', { type: 'checkbox', disabled: busy || Boolean(botId && (!config.backends.includes(b) || override === false)),
+            checked: selected.includes(b) && config.backends.includes(b) && override !== false,
+            onChange: e => {
+              const backends = e.target.checked ? [...selected, b] : selected.filter(k => k !== b)
+              void save(botId ? { bot_overrides: { ...config.bot_overrides, [botId]: backends } } : { backends })
+            } }),
+          b === 'claude' ? 'Claude' : 'CodeBuddy'))))
+  }
+
   function KodeMemoryPage({ slots, openSession }) {
     const { data: hostsData, loaded: hostsLoaded } = useProjectHosts()
     const initialTarget = useRef(undefined)
@@ -590,6 +635,7 @@
               data ? kodeT('已入库 ({n})', { n: activeFacts }) : '已入库 (—)'),
             h('button', { type: 'button', id: 'kode-memory-tab-audit', 'aria-current': tab === 'audit' ? 'page' : undefined, 'aria-controls': 'kode-memory-audit', onClick: () => chooseTab('audit') }, '整理与审计')),
           h('div', { className: 'kode-memory-header-actions' },
+            h('details', null, h('summary', null, kodeT('自动总结记忆')), h(DigestSettings, { key: host, host })),
             tab === 'pending' && pending.length > 1 && h(Button, {
               type: 'button', variant: 'outline', size: 'sm', className: 'kode-memory-select-all',
               onClick: () => setSelectedIds(allSelected ? new Set() : new Set(pending.map(p => p.id))),

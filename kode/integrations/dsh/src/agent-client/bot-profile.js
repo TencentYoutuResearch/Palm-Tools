@@ -1884,6 +1884,7 @@
               disabled: busy,
               onChange: enabled => updateMemory({ enabled }),
             })),
+          typeof DigestSettings === 'function' && h(DigestSettings, { key: bot.id, botId: bot.id }),
           h('div', { className: 'kode-integration-row kode-bot-memory-row' },
             h('span', { className: 'kode-bot-row-copy' },
               h('strong', null, '自动记忆召回'),

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2391 / 2391 | 100.0% |
-| en | English | 2391 / 2391 | 100.0% |
-| ja | 日本語 | 2298 / 2391 | 96.1% |
-| es | Español | 2290 / 2391 | 95.8% |
-| fr | Français | 2290 / 2391 | 95.8% |
-| de | Deutsch | 2290 / 2391 | 95.8% |
-| ru | Русский | 2290 / 2391 | 95.8% |
-| pt | Português (Brasil) | 2290 / 2391 | 95.8% |
+| zh | 中文 | 2393 / 2393 | 100.0% |
+| en | English | 2393 / 2393 | 100.0% |
+| ja | 日本語 | 2300 / 2393 | 96.1% |
+| es | Español | 2292 / 2393 | 95.8% |
+| fr | Français | 2292 / 2393 | 95.8% |
+| de | Deutsch | 2292 / 2393 | 95.8% |
+| ru | Русский | 2292 / 2393 | 95.8% |
+| pt | Português (Brasil) | 2292 / 2393 | 95.8% |
 
-源文案 2391 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2393 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2419,3 +2419,5 @@
 | 已选重复记忆 {n} 条。 | Duplicates selected: {n}. | 重複メモリ {n} 件を選択中。 | Duplicadas seleccionadas: {n}. | Doublons sélectionnés : {n}. | Ausgewählte Duplikate: {n}. | Выбрано дубликатов: {n}. | Duplicadas selecionadas: {n}. |
 | 仅较早记录包含 | Only in the earlier entry | 前の記録のみに含まれる | Solo en la entrada anterior | Uniquement dans l’entrée antérieure | Nur im früheren Eintrag | Только в более ранней записи | Apenas na entrada anterior |
 | 较晚记录新增 | Added in the later entry | 後の記録で追加 | Añadido en la entrada posterior | Ajouté dans l’entrée postérieure | Im späteren Eintrag hinzugefügt | Добавлено в более поздней записи | Adicionado na entrada posterior |
+| 自动总结记忆 | Automatic memory summaries | メモリの自動要約 | Resúmenes de memoria automáticos | Résumés automatiques de mémoire | Automatische Speicherzusammenfassungen | Автосводки памяти | Resumos automáticos de memória |
+| 开启后会在会话压缩、空闲或关闭时，于后台额外调用一次当前模型提炼可沉淀经验并送入待审批队列（不会自动入库）。可能增加额外的模型 Token 消耗与费用；低信号会话会自动跳过，可随时一键关闭。 | On compaction, idle or close, one background call to the current model drafts lessons for review only. This may incur extra model token usage and fees. Low-signal sessions are skipped. Turn off anytime. | 圧縮、待機、終了時に現在のモデルをバックグラウンドで1回呼び出し、承認用の案を作成します。自動保存せず、情報不足ならスキップします。追加トークンと料金が発生する場合があります。いつでも停止できます。 | Al compactar, quedar inactiva o cerrar la sesión, se llama una vez al modelo actual para preparar una propuesta sujeta a revisión. Puede consumir tokens y generar costes adicionales. Se omiten sesiones poco informativas. Desactívalo cuando quieras. | Lors de la compression, de l’inactivité ou de la fermeture, le modèle actuel prépare une proposition à valider en un appel en arrière-plan. Des jetons et frais supplémentaires sont possibles. Les sessions peu informatives sont ignorées. Désactivation à tout moment. | Bei Komprimierung, Inaktivität oder Schließen erstellt ein Hintergrundaufruf des aktuellen Modells einen Entwurf zur Prüfung. Zusätzliche Tokens und Kosten sind möglich. Inhaltsarme Sitzungen werden übersprungen. Jederzeit abschaltbar. | При сжатии, простое или закрытии текущая модель одним фоновым запросом готовит черновик на проверку. Возможны дополнительные токены и расходы. Малоинформативные сеансы пропускаются. Можно отключить в любой момент. | Ao compactar, ficar inativo ou fechar, uma chamada em segundo plano ao modelo atual prepara uma proposta para revisão. Pode haver consumo extra de tokens e custos. Sessões pouco informativas são ignoradas. Desative quando quiser. |

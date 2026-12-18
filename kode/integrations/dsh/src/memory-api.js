@@ -1,6 +1,7 @@
 import { admitHostRequest } from './host-admission.js'
 
 const VALID_ID = /^[A-Za-z0-9_-]{1,64}$/
+const DIGEST_PATH = '/api/v1/messaging/memory/auto-digest'
 const GIT_PATH = '/api/v1/messaging/memory/git'
 const MAX_BODY_BYTES = 32 * 1024
 
@@ -25,6 +26,7 @@ export function registerMemoryApi(ctx, backend) {
       if (req.method === 'GET') {
         const url = new URL(req.url || '/api/kode/memory', 'http://localhost')
         const view = url.searchParams.get('view') || 'pending'
+        if (view === 'auto-digest') return send(200, await backend.call(DIGEST_PATH))
         if (view === 'git') {
           gitRequest = true
           return send(200, await backend.call(GIT_PATH))
@@ -54,6 +56,21 @@ export function registerMemoryApi(ctx, backend) {
       let input
       try { input = JSON.parse(body || '{}') } catch { return fail(400, 'KODE_MEMORY_BAD_JSON', 'Invalid JSON payload') }
       if (!input || typeof input !== 'object') return fail(400, 'KODE_MEMORY_BAD_JSON', 'Invalid JSON payload')
+      if (input.action === 'auto-digest') {
+        const config = input.config
+        const fields = ['enabled', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes']
+        if (!config || Object.keys(input).some(k => !['action', 'config'].includes(k))
+          || Object.keys(config).some(k => !fields.includes(k)) || typeof config.enabled !== 'boolean'
+          || !Array.isArray(config.backends) || !config.backends.every(b => ['claude', 'codebuddy'].includes(b))
+          || !config.bot_overrides || typeof config.bot_overrides !== 'object' || Array.isArray(config.bot_overrides)
+          || !Object.entries(config.bot_overrides).every(([id, v]) => VALID_ID.test(id) && (typeof v === 'boolean'
+            || Array.isArray(v) && v.every(b => ['claude', 'codebuddy'].includes(b))))
+          || !Number.isInteger(config.max_daily_proposals) || config.max_daily_proposals < 1 || config.max_daily_proposals > 4
+          || !Number.isInteger(config.idle_minutes) || config.idle_minutes < 1 || config.idle_minutes > 1440) {
+          return send(400, { error: 'Invalid auto digest configuration' })
+        }
+        return send(200, await backend.call(DIGEST_PATH, config))
+      }
       if (input.action === 'git-configure') {
         const { remote, branch, auto_sync, auto_push, sync_pending } = input
         if (typeof remote !== 'string' || (branch !== undefined && typeof branch !== 'string') || [auto_sync, auto_push, sync_pending].some(value => typeof value !== 'boolean')) {
