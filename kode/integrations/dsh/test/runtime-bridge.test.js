@@ -1554,3 +1554,24 @@ test('runtime input unarchives an archived session before prompt and republishes
   assert.ok(resumed.events.some(event => event.kind === 'message' && event.payload.text === 'Continue archived session'))
   assert.equal(rows.some(row => row.session_id === 'archived-silent'), false, 'silent archived session must stay filtered out')
 })
+
+test('five concurrent streams materialize once per window and flush final chunks', async () => {
+  const bridge = new RuntimeBridge({}, {})
+  let reads = 0
+  for (let i = 0; i < 5; i++) {
+    const parts = []
+    bridge.streams.set(i, { sessionId: String(i), id: String(i), assembler: {
+      push: part => parts.push(part), blocks: () => { reads++; return [{ type: 'text', text: parts.join('') }] },
+    } })
+    for (let revision = 1; revision <= 500; revision++) bridge.queueStream(i, { revision, chunk: '掌' })
+  }
+  assert.equal(reads, 0)
+  bridge.flushStream(0, bridge.streams.get(0))
+  await new Promise(resolve => setTimeout(resolve, 220))
+  assert.equal(reads, 5)
+  for (let i = 0; i < 5; i++) {
+    const [row] = bridge.extra.get(String(i))
+    assert.equal(row.payload.text, '掌'.repeat(500))
+    assert.equal(row.key, `stream:${i}:500`)
+  }
+})
