@@ -180,3 +180,20 @@ test('memory api names every refusal with a stable code and passes backend failu
   assert.deepEqual((await wrapped.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })).body,
     { code: 'KODE_MEMORY_BACKEND', error: 'vault is locked' })
 })
+
+test('auto digest configuration is owner-only and rejects unrecognized fields', async () => {
+  const calls = []
+  const api = fixture(async (path, body) => { calls.push(path); return body })
+  const config = { enabled: true, backends: ['claude'], bot_overrides: { a: false, b: ['claude'] }, idle_minutes: 10, max_daily_proposals: 4 }
+  const post = patch => api.request({ method: 'POST', body: { action: 'auto-digest', config: { ...config, ...patch } } })
+  api.setOwner(false)
+  assert.equal((await post()).status, 403)
+  assert.equal((await api.request({ query: '?view=auto-digest' })).status, 403)
+  api.setOwner(true)
+  for (const patch of [{ force: true }, { idle_minutes: 0 }, { backends: ['other'] }, { max_daily_proposals: 5 }]) {
+    assert.equal((await post(patch)).status, 400)
+  }
+  assert.deepEqual(calls, [])
+  assert.deepEqual((await post()).body, config)
+  assert.deepEqual(calls, ['/api/v1/messaging/memory/auto-digest'])
+})

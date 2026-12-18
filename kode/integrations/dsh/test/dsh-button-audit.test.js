@@ -1,8 +1,9 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -509,12 +510,12 @@ test('P2 fixes: integration-hub Cancel button has type=button, BotSessionsSectio
   assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bot-line:not\(:hover\):not\(:focus-within\)>\.kode-bot-gear\{display:inline-grid\}/)
 })
 
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const CHROME_PATH = resolveChrome()
 
-test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Worktree & Partner header buttons unclipped and elementFromPoint hits each button; partner PendingBadge & card have zero nested buttons', { skip: !existsSync(CHROME_PATH) }, async () => {
+test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Worktree & Partner header buttons unclipped and elementFromPoint hits each button; partner PendingBadge & card have zero nested buttons', { skip: !CHROME_PATH }, async () => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-chrome-audit-'))
   const chrome = spawn(CHROME_PATH, [
-    '--headless=new',
+    ...headlessArgs,
     '--no-sandbox',
     '--disable-gpu',
     '--remote-debugging-port=0',

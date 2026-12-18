@@ -182,6 +182,7 @@
                 h('p', { className: 'kode-config-note' }, '当前 Kode 服务不支持自定义命名。更新服务后即可设置。'),
                 h(ServiceRecoveryLink, { host, slots }))),
           integration('memory_enabled', '共享记忆'),
+          typeof DigestSettings === 'function' && h(DigestSettings, { key: host, host }),
           typeof openMemoryPage === 'function' && h(MemoryApprovalRow)),
         h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })),
       h('div', { className: 'kode-settings-group', 'aria-label': '插件与研发连接' },

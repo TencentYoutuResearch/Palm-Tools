@@ -269,6 +269,67 @@ fn filler(pair: &str) -> bool {
     STOPWORDS.contains(&pair) || matches!(pair, "为何" | "有什")
 }
 
+// Bound both the cache and the input to the glob compiler. Legacy vault
+// contents may have bypassed today's proposal validation.
+pub(super) fn checked_glob(raw: &str) -> Result<globset::Glob> {
+    anyhow::ensure!(raw.len() <= 512, "path pattern too long");
+    let mut group = false;
+    let mut class = false;
+    for ch in raw.chars() {
+        match ch {
+            '[' => class = true,
+            ']' => class = false,
+            '{' if !class => {
+                anyhow::ensure!(!group, "nested glob alternatives are not supported");
+                group = true;
+            }
+            '}' if !class => group = false,
+            _ => {}
+        }
+    }
+    Ok(globset::Glob::new(raw)?)
+}
+
+pub(super) fn path_matches(pattern: &str, path: &str) -> bool {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex},
+    };
+    type Cache = Mutex<HashMap<String, Arc<globset::GlobMatcher>>>;
+    static CACHE: LazyLock<Cache> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = pattern.replace('\\', "/");
+    let cached = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
+    if let Some(matcher) = cached {
+        return matcher.is_match(path);
+    }
+    let Ok(glob) = checked_glob(&key) else {
+        return false;
+    };
+    let matcher = Arc::new(glob.compile_matcher());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 128 {
+        cache.clear();
+    }
+    cache.insert(key, matcher.clone());
+    drop(cache);
+    matcher.is_match(path)
+}
+
+impl PassKind<'_> {
+    fn lexical_params(self) -> (f32, f32) {
+        match self {
+            Self::ShortScan(_) => (0.46, 2.0),
+            Self::PrimaryFts => (0.46, 3.0),
+            Self::ExpansionFts { .. } => (0.46 * 0.55, 3.0),
+            Self::ExpansionScan => (0.46 * 0.55, 2.0),
+        }
+    }
+}
+
 impl MemoryStore {
     pub(crate) fn search_unlogged(&self, opts: &SearchOpts<'_>) -> Result<Vec<SearchHit>> {
         self.retrieve(opts, false)
@@ -292,13 +353,30 @@ impl MemoryStore {
         opts: &SearchOpts<'_>,
         active_only: bool,
     ) -> Result<Vec<SearchHit>> {
-        if opts.top_k == 0 {
+        self.ranked_in_scopes(opts, active_only, None, false)
+    }
+
+    pub(super) fn ranked_in_scopes(
+        &self,
+        opts: &SearchOpts<'_>,
+        active_only: bool,
+        scopes: Option<&[String]>,
+        preload: bool,
+    ) -> Result<Vec<SearchHit>> {
+        if opts.top_k == 0 || scopes.is_some_and(<[String]>::is_empty) {
             return Ok(Vec::new());
         }
         let query = Query::parse(opts.query);
         let mut hits = Vec::new();
         if !query.terms.is_empty() {
-            self.candidates(opts, &query, PassKind::PrimaryFts, active_only, &mut hits)?;
+            self.candidates(
+                scopes,
+                opts,
+                &query,
+                PassKind::PrimaryFts,
+                active_only,
+                &mut hits,
+            )?;
         }
 
         let primary_had_hits = !hits.is_empty();
@@ -331,6 +409,7 @@ impl MemoryStore {
         }
         if !short.is_empty() {
             self.candidates(
+                scopes,
                 opts,
                 &query,
                 PassKind::ShortScan(&short),
@@ -345,6 +424,7 @@ impl MemoryStore {
         let expand = !single_term || hits.is_empty();
         if expand && !query.short_expansions.is_empty() {
             self.candidates(
+                scopes,
                 opts,
                 &query,
                 PassKind::ExpansionScan,
@@ -365,6 +445,7 @@ impl MemoryStore {
             if primary_had_hits || !has_identifier || known {
                 let min_matches = if unknown && !primary_had_hits { 2 } else { 1 };
                 self.candidates(
+                    scopes,
                     opts,
                     &query,
                     PassKind::ExpansionFts { min_matches },
@@ -383,12 +464,16 @@ impl MemoryStore {
         // A row may match both an identifier and a two-character term.
         let mut seen = HashSet::new();
         hits.retain(|hit| seen.insert(hit.id.clone()));
-        hits.truncate(opts.top_k);
+        // Keep the bounded SQL window until review and path checks have run.
+        if !preload {
+            hits.truncate(opts.top_k);
+        }
         Ok(hits)
     }
 
     fn candidates(
         &self,
+        scopes: Option<&[String]>,
         opts: &SearchOpts<'_>,
         query: &Query,
         pass: PassKind<'_>,
@@ -451,6 +536,11 @@ impl MemoryStore {
             args.push(scope.to_owned().into());
             sql.push_str(" AND f.scope = ?");
         }
+        if let Some(scopes) = scopes {
+            // A single parameter keeps the statement cache independent of roster size.
+            sql.push_str(" AND f.scope IN (SELECT value FROM json_each(?))");
+            args.push(serde_json::to_string(scopes)?.into());
+        }
         if !opts.kinds.is_empty() {
             let marks = vec!["?"; opts.kinds.len()].join(",");
             sql.push_str(&format!(" AND f.kind IN ({marks})"));
@@ -465,16 +555,42 @@ impl MemoryStore {
             sql.push_str(" AND f.subsystem = ?");
         }
 
-        sql.push_str(
-            " ORDER BY rank_score, f.confidence DESC, f.created_ts DESC, f.id DESC LIMIT ?",
-        );
+        let current = scopes.and_then(|domain| {
+            domain
+                .iter()
+                .take_while(|s| !s.starts_with("bot:"))
+                .find(|s| s.starts_with("project:"))
+        });
+        if scopes.is_some() {
+            // Apply scope priority before the bounded candidate window. Keep
+            // BM25 in the FTS query and reuse its value in the outer ordering.
+            let (scale, saturation) = pass.lexical_params();
+            sql = format!(
+                "WITH ranked AS MATERIALIZED ({sql})
+                SELECT *, CASE WHEN scope=? THEN 0.04 WHEN scope LIKE 'bot:%' THEN 0.03
+                    WHEN scope LIKE 'project:%' THEN 0.02 ELSE 0 END AS bonus
+                FROM ranked ORDER BY (? * -rank_score / (? - rank_score) + bonus) DESC,
+                    confidence DESC, created_ts DESC, id DESC LIMIT ?"
+            );
+            args.push(current.cloned().map(Value::Text).unwrap_or(Value::Null));
+            args.push(Value::Real(scale.into()));
+            args.push(Value::Real(saturation.into()));
+        } else {
+            sql.push_str(
+                " ORDER BY rank_score, f.confidence DESC, f.created_ts DESC, f.id DESC LIMIT ?",
+            );
+        }
         let limit = opts.top_k.saturating_mul(4).clamp(48, 1024);
         args.push((limit as i64).into());
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let now = now_secs() as i64;
         let path = opts.current_path.and_then(normalize_project_path);
         for row in stmt.query_map(params_from_iter(args), |r| {
-            query.rank(r, path.as_deref(), now, pass)
+            let mut hit = query.rank(r, path.as_deref(), now, pass)?;
+            if let (Some(_), Some(h)) = (scopes, &mut hit) {
+                h.score += r.get::<_, f32>(15)?;
+            }
+            Ok(hit)
         })? {
             if let Some(hit) = row? {
                 hits.push(hit);
@@ -514,10 +630,7 @@ impl Query {
         let patterns: Vec<String> =
             serde_json::from_str(row.get_ref(10)?.as_str()?).unwrap_or_default();
         let path_match = if let Some(path) = path {
-            patterns.iter().any(|pattern| {
-                globset::Glob::new(&pattern.replace('\\', "/"))
-                    .is_ok_and(|glob| glob.compile_matcher().is_match(path))
-            })
+            patterns.iter().any(|pattern| path_matches(pattern, path))
         } else {
             false
         };
@@ -607,15 +720,11 @@ impl Query {
         {
             return Ok(None);
         }
-        let lexical = match pass {
-            PassKind::ShortScan(_) => rank / (rank + 2.0),
-            PassKind::PrimaryFts => rank / (rank + 3.0),
-            PassKind::ExpansionFts { .. } => 0.55 * rank / (rank + 3.0),
-            PassKind::ExpansionScan => 0.55 * rank / (rank + 2.0),
-        };
+        let (scale, saturation) = pass.lexical_params();
+        let lexical = scale * rank / (rank + saturation);
         let coverage = self.coverage(matched);
         let age_days = now.saturating_sub(created).max(0) as f32 / 86400.0;
-        let score = 0.46 * lexical
+        let score = lexical
             + 0.22 * coverage
             + 0.06 * f32::from(metadata)
             + 0.10 * f32::from(path_match)

@@ -398,6 +398,7 @@ async fn returned_alias_can_be_read_but_never_selected_for_writing() {
         usage_session: None,
         default_scope: primary,
         project_scope: None,
+        authorized_scopes: Vec::new(),
         bot_scope: None,
         record_usage: false,
     };

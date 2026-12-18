@@ -1,3 +1,4 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
@@ -414,12 +415,7 @@ test('macOS [data-conversation-content] uses background-color and preserves back
   assert.doesNotMatch(drawerBlock[1], /(?:^|[;\s])background:\s*var\(--dsw-alias-bg-base\)/)
 
   // 2. Real headless Chrome computed-style verification when Chrome is available.
-  const chromeCandidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ].filter(Boolean)
-  const chrome = chromeCandidates.find(path => existsSync(path))
+  const chrome = resolveChrome()
   if (!chrome) return
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-css-'))
@@ -469,7 +465,7 @@ test('macOS [data-conversation-content] uses background-color and preserves back
 </html>`
     await writeFile(htmlPath, html, 'utf8')
     const dumped = execFileSync(chrome, [
-      '--headless=new',
+      ...headlessArgs,
       '--disable-gpu',
       '--no-sandbox',
       `--user-data-dir=${profileDir}`,
@@ -907,12 +903,7 @@ test('agent-client injects kodeInterface and mounts ConversationBackground persi
 })
 
 test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises opacity with readability scrim in light & dark themes, and survives composer approval takeover', async () => {
-  const chromeCandidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ].filter(Boolean)
-  const chromePath = chromeCandidates.find(path => existsSync(path))
+  const chromePath = resolveChrome()
   if (!chromePath) return
 
   let css = ''
@@ -991,7 +982,7 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
   const chrome = spawn(chromePath, [
-    '--headless=new',
+    ...headlessArgs,
     '--no-sandbox',
     '--disable-gpu',
     '--autoplay-policy=no-user-gesture-required',

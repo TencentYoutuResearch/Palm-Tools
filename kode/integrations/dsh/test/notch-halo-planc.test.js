@@ -1,8 +1,8 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -258,7 +258,7 @@ test('non-camera hoists tabs to notch strip while physical camera preserves blac
 })
 
 test('headless Chrome verifies constant 23px halo height, top strip CSS, and bidirectional Web Animations', async () => {
-  const chrome = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', process.env.CHROME_PATH].find(p => p && existsSync(p))
+  const chrome = resolveChrome()
   assert.ok(chrome, 'Headless Chrome binary exists')
   const dir = await mkdtemp(join(tmpdir(), 'kode-notch-planc-'))
   try {
@@ -328,7 +328,7 @@ document.getElementById('out').textContent = JSON.stringify({
 });
 </script>
 </body></html>`, 'utf8')
-    const dumped = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-sandbox', '--dump-dom', `file://${htmlPath}`], { encoding: 'utf8', timeout: 20000 })
+    const dumped = execFileSync(chrome, [...headlessArgs, '--disable-gpu', '--no-sandbox', '--dump-dom', `file://${htmlPath}`], { encoding: 'utf8', timeout: 20000 })
     const m = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
     assert.ok(m, 'Headless Chrome emitted layout & animation telemetry')
     const data = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))

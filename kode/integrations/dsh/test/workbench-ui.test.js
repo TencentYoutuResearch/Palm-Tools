@@ -1,8 +1,8 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -982,12 +982,7 @@ test('usage breakdown and detail tables preserve dark-mode text colors and tabul
   )
 
   // 2. Real headless Chrome Quirks Mode (about:blank BackCompat) computed-style verification.
-  const chromeCandidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ].filter(Boolean)
-  const chrome = chromeCandidates.find(path => existsSync(path))
+  const chrome = resolveChrome()
   if (!chrome) return
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-usage-table-quirks-'))
@@ -1127,7 +1122,7 @@ document.getElementById('out').textContent = JSON.stringify({
 </body></html>`
     await writeFile(htmlPath, html, 'utf8')
     const dumped = execFileSync(chrome, [
-      '--headless=new',
+      ...headlessArgs,
       '--disable-gpu',
       '--no-sandbox',
       '--dump-dom',

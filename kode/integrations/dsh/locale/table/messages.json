@@ -20942,6 +20942,24 @@
       "de": "Im späteren Eintrag hinzugefügt",
       "ru": "Добавлено в более поздней записи",
       "pt": "Adicionado na entrada posterior"
+    },
+    "自动总结记忆": {
+      "en": "Automatic memory summaries",
+      "ja": "メモリの自動要約",
+      "es": "Resúmenes de memoria automáticos",
+      "fr": "Résumés automatiques de mémoire",
+      "de": "Automatische Speicherzusammenfassungen",
+      "ru": "Автосводки памяти",
+      "pt": "Resumos automáticos de memória"
+    },
+    "仅父会话可根据结论提议记忆，子会话可查询记忆，不参与总结。开启后会在会话压缩、空闲或关闭时，于后台额外调用一次当前模型提炼可沉淀经验并送入待审批队列（不会自动入库）。可能增加额外的模型 Token 消耗与费用；低信号会话会自动跳过，可随时一键关闭。": {
+      "en": "Only parent sessions may propose memories from conclusions. Child sessions can look up memories but cannot create digests. On compaction, idle or close, one background call to the current model drafts lessons for review only. This may incur extra model token usage and fees. Low-signal sessions are skipped. Turn off anytime.",
+      "ja": "子セッションは検索のみで、提案と要約は親セッションが行います。圧縮、待機、終了時に現在のモデルをバックグラウンドで1回呼び出し、承認用の案を作成します。自動保存せず、情報不足ならスキップします。追加トークンと料金が発生する場合があります。いつでも停止できます。",
+      "es": "Solo la sesión principal puede resumir y proponer recuerdos. Las secundarias pueden consultarlos. Al compactar, quedar inactiva o cerrar la sesión, se llama una vez al modelo actual para preparar una propuesta sujeta a revisión. Puede consumir tokens y generar costes adicionales. Se omiten sesiones poco informativas. Desactívalo cuando quieras.",
+      "fr": "Seule la session parente peut résumer et proposer des souvenirs. Les sessions enfants peuvent les consulter. Lors de la compression, de l’inactivité ou de la fermeture, le modèle actuel prépare une proposition à valider en un appel en arrière-plan. Des jetons et frais supplémentaires sont possibles. Les sessions peu informatives sont ignorées. Désactivation à tout moment.",
+      "de": "Nur die übergeordnete Sitzung darf zusammenfassen und Einträge vorschlagen. Untergeordnete Sitzungen können sie nachschlagen. Bei Komprimierung, Inaktivität oder Schließen erstellt ein Hintergrundaufruf des aktuellen Modells einen Entwurf zur Prüfung. Zusätzliche Tokens und Kosten sind möglich. Inhaltsarme Sitzungen werden übersprungen. Jederzeit abschaltbar.",
+      "ru": "Только родительский сеанс может обобщать и предлагать записи. Дочерние сеансы могут их искать. При сжатии, простое или закрытии текущая модель одним фоновым запросом готовит черновик на проверку. Возможны дополнительные токены и расходы. Малоинформативные сеансы пропускаются. Можно отключить в любой момент.",
+      "pt": "Somente a sessão principal pode resumir e propor memórias. As secundárias podem consultá-las. Ao compactar, ficar inativo ou fechar, uma chamada em segundo plano ao modelo atual prepara uma proposta para revisão. Pode haver consumo extra de tokens e custos. Sessões pouco informativas são ignoradas. Desative quando quiser."
     }
   }
 }

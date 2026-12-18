@@ -20,6 +20,8 @@ pub struct FactHealth {
     pub invalid_count: u32,
     pub expired: bool,
     pub needs_review: bool,
+    #[serde(skip)]
+    pub(super) unresolved_dispute: bool,
 }
 
 impl FactHealth {
@@ -41,15 +43,15 @@ impl FactHealth {
             "gotcha" => age_days >= 180,
             _ => false,
         };
+        let unresolved_dispute = disputed.is_some_and(|v| verified.is_none_or(|t| v >= t));
         Ok(Self {
             last_verified_at: verified.map(format_rfc3339),
             last_used_at: r.get::<_, Option<u64>>(7)?.map(format_rfc3339),
             useful_count: r.get(5)?,
             invalid_count: r.get(6)?,
             expired,
-            needs_review: expired
-                || review_due
-                || disputed.is_some_and(|v| verified.is_none_or(|t| v >= t)),
+            unresolved_dispute,
+            needs_review: expired || review_due || unresolved_dispute,
         })
     }
 }
@@ -201,7 +203,7 @@ impl MemoryStore {
         let Some(row) = self.eligibility(id)? else {
             return Ok(false);
         };
-        if row.health.needs_review || row.health.expired {
+        if row.health.unresolved_dispute || row.health.expired {
             return Ok(false);
         }
         self.matches_explicit_path(id, current_path)
@@ -228,7 +230,17 @@ impl MemoryStore {
         path: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        self.rank_visible(&read_scopes(&self.root, scopes), query, path, limit)
+        self.rank_visible(&read_scopes(&self.root, scopes), query, path, limit, false)
+    }
+
+    pub(crate) fn preload_hits(
+        &self,
+        scopes: &[String],
+        query: &str,
+        path: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        self.rank_visible(&read_scopes(&self.root, scopes), query, path, limit, true)
     }
 
     fn rank_visible(
@@ -237,33 +249,41 @@ impl MemoryStore {
         query: &str,
         path: Option<&str>,
         limit: usize,
+        preload: bool,
     ) -> Result<Vec<SearchHit>> {
         let mut results = vec![];
-        let mut seen = HashSet::new();
-        for (priority, scope) in scopes.iter().enumerate() {
-            if !seen.insert(scope) {
-                continue;
-            }
-            let rows = self.search_active_unlogged(&SearchOpts {
+        let rows = self.ranked_in_scopes(
+            &SearchOpts {
                 query,
                 current_path: path,
-                scope: Some(scope),
+                kinds: if preload {
+                    vec![Kind::Gotcha, Kind::Invariant]
+                } else {
+                    vec![]
+                },
                 top_k: (limit * 2).max(12),
                 ..Default::default()
-            })?;
-            for mut row in rows {
-                let Some(health) = self.allowed(scopes, &row.id)? else {
-                    continue;
-                };
-                row.relations
-                    .retain(|r| self.allowed(scopes, &r.id).ok().flatten().is_some());
-                row.score += 0.04 / (1. + priority as f32);
-                row.score += health.useful_count.min(3) as f32 * 0.012;
-                if health.needs_review {
-                    row.score *= 0.70;
-                }
-                results.push(row);
+            },
+            true,
+            Some(scopes),
+            preload,
+        )?;
+        for mut row in rows {
+            let Some(health) = self.allowed(scopes, &row.id)? else {
+                continue;
+            };
+            if preload
+                && (row.confidence < super::auto_recall::AUTO_RECALL_MIN_CONFIDENCE
+                    || health.unresolved_dispute
+                    || !self.matches_explicit_path(&row.id, path)?)
+            {
+                continue;
             }
+            row.score += health.useful_count.min(3) as f32 * 0.012;
+            if health.needs_review {
+                row.score *= 0.70;
+            }
+            results.push(row);
         }
         results.sort_by(|a, b| {
             b.score
@@ -272,6 +292,14 @@ impl MemoryStore {
                 .then_with(|| a.id.cmp(&b.id))
         });
         results.truncate(limit);
+        if preload {
+            return Ok(results);
+        }
+        for row in &mut results {
+            row.relations = self.relations(&row.id, 2)?;
+            row.relations
+                .retain(|r| self.allowed(scopes, &r.id).ok().flatten().is_some());
+        }
         Ok(results)
     }
 
@@ -328,7 +356,9 @@ impl MemoryStore {
         let query = query.filter(|s| !s.trim().is_empty());
         let path = current_path.and_then(super::retrieval::normalize_project_path);
         if let Some(q) = query {
-            for mut h in self.rank_visible(scopes, q, path.as_deref(), (limit * 4).max(12))? {
+            for mut h in
+                self.rank_visible(scopes, q, path.as_deref(), (limit * 4).max(12), false)?
+            {
                 if !self.auto_applicable(&h.id, path.as_deref())? {
                     continue;
                 }
@@ -342,89 +372,98 @@ impl MemoryStore {
         // displace useful startup context before filtering.
         let mut stmt = self.conn.prepare_cached(
             "SELECT id,author,scope,created,confidence,tags,body,kind,subsystem,title,recall_count_30d,applies_to
-             FROM facts WHERE scope=? AND deprecated=0
+             FROM facts WHERE scope IN (SELECT value FROM json_each(?1)) AND deprecated=0
                 AND (ttl_days IS NULL OR coalesce(last_verified_ts,created_ts)+ttl_days*86400>unixepoch())
                 AND ((?2 AND applies_to <> '[]') OR (NOT ?2 AND (applies_to = '[]' OR paths_inferred)))
                 AND (kind = 'invariant') = ?3
              ORDER BY CASE kind WHEN 'invariant' THEN 0 WHEN 'preference' THEN 1 ELSE 2 END,
                 confidence DESC,created_ts DESC,id DESC",
         )?;
-        for (priority, scope) in scopes.iter().enumerate() {
-            for (matched, core) in [(true, true), (true, false), (false, true), (false, false)] {
-                if matched && path.is_none() {
+        let domain = serde_json::to_string(scopes)?;
+        let priorities: HashMap<_, _> = scopes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.as_str(), i))
+            .collect();
+        for (matched, core) in [(true, true), (true, false), (false, true), (false, false)] {
+            if matched && path.is_none() {
+                continue;
+            }
+            let mut rows = stmt.query(params![domain, matched, core])?;
+            let mut eligible = vec![0; scopes.len()];
+            while let Some(row) = rows.next()? {
+                let priority = priorities[row.get_ref(2)?.as_str()?];
+                if eligible[priority] >= 48 {
                     continue;
                 }
-                let mut rows = stmt.query(params![scope, matched, core])?;
-                let mut eligible = 0;
-                while let Some(row) = rows.next()? {
-                    let id: String = row.get(0)?;
-                    if hits.contains_key(&id) {
-                        continue;
-                    }
-                    let kind: String = row.get(7)?;
-                    let patterns: String = row.get(11)?;
-                    if matched && !matches_path(&patterns, path.as_deref())? {
-                        continue;
-                    }
-                    let health = self.fact_health(&id)?;
-                    if health.needs_review {
-                        continue;
-                    }
-                    let confidence: f32 = row.get(4)?;
-                    let subsystem: Option<String> = row.get(8)?;
-                    // Backfilled subsystem metadata now participates in
-                    // startup selection when the active path belongs to it.
-                    let subsystem_bonus = path
-                        .as_deref()
-                        .zip(subsystem.as_deref())
-                        .filter(|(p, sub)| {
-                            !sub.is_empty()
-                                && (*p == *sub
-                                    || p.starts_with(&format!("{sub}/"))
-                                    || p.contains(&format!("/{sub}/")))
-                        })
-                        .map(|_| 0.35_f32)
-                        .unwrap_or(0.0);
-                    if matched || subsystem_bonus > 0. {
-                        relevant.insert(id.clone());
-                    }
-                    let weight = match kind.as_str() {
-                        "invariant" => 0.65,
-                        "preference" => 0.55,
-                        _ => 0.20,
-                    };
-                    let score = weight
-                        + if matched { 0.75 } else { 0.0 }
-                        + confidence * 0.1
-                        + 0.08 / (priority + 1) as f32
-                        + subsystem_bonus
-                        + health.useful_count.min(3) as f32 * 0.03;
-                    let body: String = row.get(6)?;
-                    let hit_title: Option<String> = row.get(9)?;
-                    hits.insert(
-                        id.clone(),
-                        SearchHit {
-                            id,
-                            author: row.get(1)?,
-                            scope: row.get(2)?,
-                            created: row.get(3)?,
-                            confidence,
-                            tags: serde_json::from_str(&row.get::<_, String>(5)?)
-                                .unwrap_or_default(),
-                            snippet: context_snippet(&body, hit_title.as_deref()),
-                            score,
-                            kind,
-                            subsystem: row.get(8)?,
-                            title: hit_title.clone(),
-                            recall_count: row.get(10)?,
-                            relations: vec![],
-                        },
-                    );
-                    eligible += 1;
-                    if eligible == 48 {
-                        break;
-                    }
+                let id: String = row.get(0)?;
+                if hits.contains_key(&id) {
+                    continue;
                 }
+                let kind: String = row.get(7)?;
+                let patterns: String = row.get(11)?;
+                if matched && !matches_path(&patterns, path.as_deref())? {
+                    continue;
+                }
+                let health = self.fact_health(&id)?;
+                if health.expired || health.unresolved_dispute {
+                    continue;
+                }
+                let confidence: f32 = row.get(4)?;
+                let subsystem: Option<String> = row.get(8)?;
+                // Backfilled subsystem metadata now participates in
+                // startup selection when the active path belongs to it.
+                let subsystem_bonus = path
+                    .as_deref()
+                    .zip(subsystem.as_deref())
+                    .filter(|(p, sub)| {
+                        !sub.is_empty()
+                            && (*p == *sub
+                                || p.starts_with(&format!("{sub}/"))
+                                || p.contains(&format!("/{sub}/")))
+                    })
+                    .map(|_| 0.35_f32)
+                    .unwrap_or(0.0);
+                if matched || subsystem_bonus > 0. {
+                    relevant.insert(id.clone());
+                }
+                let weight = match kind.as_str() {
+                    "invariant" => 0.65,
+                    "preference" => 0.55,
+                    _ => 0.20,
+                };
+                let score = weight
+                    + if matched { 0.75 } else { 0.0 }
+                    + confidence * 0.1
+                    + 0.08 / (priority + 1) as f32
+                    + subsystem_bonus
+                    + health.useful_count.min(3) as f32 * 0.03;
+                let score = if health.needs_review {
+                    score * 0.70
+                } else {
+                    score
+                };
+                let body: String = row.get(6)?;
+                let hit_title: Option<String> = row.get(9)?;
+                hits.insert(
+                    id.clone(),
+                    SearchHit {
+                        id,
+                        author: row.get(1)?,
+                        scope: row.get(2)?,
+                        created: row.get(3)?,
+                        confidence,
+                        tags: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                        snippet: context_snippet(&body, hit_title.as_deref()),
+                        score,
+                        kind,
+                        subsystem: row.get(8)?,
+                        title: hit_title.clone(),
+                        recall_count: row.get(10)?,
+                        relations: vec![],
+                    },
+                );
+                eligible[priority] += 1;
             }
         }
         let mut rows: Vec<_> = hits.into_values().collect();
@@ -548,9 +587,8 @@ fn matches_path(raw: &str, path: Option<&str>) -> Result<bool> {
     let patterns: Vec<String> = serde_json::from_str(raw)?;
     Ok(patterns.is_empty()
         || path.is_some_and(|p| {
-            patterns.iter().any(|g| {
-                globset::Glob::new(&g.replace('\\', "/"))
-                    .is_ok_and(|g| g.compile_matcher().is_match(p))
-            })
+            patterns
+                .iter()
+                .any(|g| super::retrieval::path_matches(g, p))
         }))
 }

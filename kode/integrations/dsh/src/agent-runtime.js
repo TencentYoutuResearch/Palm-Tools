@@ -1,3 +1,4 @@
+import { DigestQueue } from './auto-digest.js'
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
 import { firstTaskTitle, namingInstruction, nameSessionTool, sampleCliTitle } from './native-session-title.js'
@@ -28,8 +29,8 @@ import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
-import { memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
-import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
+import { autoRecallEvent, memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
+import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -77,6 +78,7 @@ export class AgentRuntimeAdapter {
     this.resolveProfile = resolveProfile
     this.onThread = onThread
     this.integrationSettings = integrationSettings
+    this.digests = new DigestQueue()
     this.sessionToolsCatalog = sessionToolsCatalog
     this.modelCatalogCacheFile = modelCatalogCacheFile
     this.modelCatalogDiskTtlMs = modelCatalogDiskTtlMs
@@ -683,6 +685,7 @@ export class AgentRuntimeAdapter {
     const agent = this.ctx.agents.get(options.sessionId)
     if (!agent) throw new Error('dsh conversation is not active')
     if (this.busy.has(agent.id)) throw new Error('Agent conversation already has an active native request')
+    this.digests.active(agent.id)
     this.busy.add(agent.id)
     this.stepPreparers ??= new Map()
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
@@ -745,7 +748,10 @@ export class AgentRuntimeAdapter {
       const titles = metadataTool && agent.ctx.get?.('sessionTitle')
       const mountTitleTool = titles && (firstTitle || !binding.threadId && !agent.session.header.parentSession
         && !agent.session.header.title?.trim() && titles.get(agent.session)?.source.kind !== 'user')
-      const tools = mountTitleTool ? [...(options.tools ?? []), nameSessionTool] : options.tools ?? []
+      const readOnlyMemory = toolsCatalog?.memoryConfig?.read_only === true ||
+        Boolean(agent.session.header.parentSession || agent.session.header.origin === 'subagent' || agent.session.header.delegationDepth > 0)
+      const availableTools = mountTitleTool ? [...(options.tools ?? []), nameSessionTool] : options.tools ?? []
+      const tools = readOnlyMemory ? availableTools.filter(tool => tool.name !== 'memory_propose') : availableTools
       if (!options.nativeContinuation) await this.extensionRevision?.()
       runtime = this.live.get(agent.id)
       const autoCompactRevision = profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact')?.seq ?? -1 : -1
@@ -809,12 +815,12 @@ export class AgentRuntimeAdapter {
           : undefined
       const memoryPrompt = useMemoryPrompt && memoryPromptInput({
         cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope ?? preferredScope, hits: bootstrap?.hits,
-        hasContext, backend: profile.type || 'dsh', codex,
+        hasContext, readOnlyMemory, backend: profile.type || 'dsh', codex,
       })
       if (memoryPrompt) input.push(memoryPrompt)
-      const requested = checkMemory && requestsMemory(messages)
+      const requested = checkMemory && !readOnlyMemory && requestsMemory(messages)
       const pending = Boolean(binding.threadId) && binding.memoryReminderThreadId === binding.threadId
-      if (checkMemory && (requested || pending)) appendMemoryReminder(input, codex, pending && binding.memoryMissed)
+      if (checkMemory && !readOnlyMemory && (requested || pending)) appendMemoryReminder(input, codex, pending && binding.memoryMissed)
       const guard = requested && tools.some(tool => tool.name === 'memory_propose')
       const startIndex = guard ? agent.session.snapshotEvents().length : 0
       let compacted = command?.name === 'compact', turnCompleted = false
@@ -831,13 +837,26 @@ export class AgentRuntimeAdapter {
       }
       const autoRecallEnabled = !command && !options.nativeContinuation && hasMemoryTool
         && effectiveMemory.enabled && effectiveMemory.autoRecall && Boolean(binding.threadId) && Boolean(keywords)
+      const recallStart = performance.now()
+      const metrics = {
+        scopes_count: bootstrap?.scopes?.length ?? null,
+        candidates: 0, injected_count: 0, bootstrap_count: bootstrap?.hits?.length ?? 0,
+        reason: !effectiveMemory.autoRecall ? 'disabled' : !keywords ? 'no_task' : 'unavailable',
+      }
       if (autoRecallEnabled) {
         const recall = await maybeAutoRecall({
           execute: executeNativeTool, agent, signal,
           seen: runtime.autoRecallSeen, query: keywords, currentPath,
+          bootstrapIds: memoryPrompt && bootstrap ? new Set(bootstrap.hits.slice(0, 6).map(hit => hit.id)) : undefined,
+          title: relayTitle(taskText),
+          relay: task?.source?.kind === 'agent-message' || /^Kode session message\s+/i.test(taskText ?? ''),
+          metrics, onReason: value => { metrics.reason = value },
         })
-        void memoryEvent('auto_recall', profile.type || 'dsh', { injected: Boolean(recall) })
         if (recall) input.push(recall)
+      }
+      if (!command && !options.nativeContinuation && effectiveMemory.enabled) {
+        void memoryEvent('auto_recall', profile.type || 'dsh',
+          autoRecallEvent(agent.id, effectiveMemory.botId, metrics, performance.now() - recallStart))
       }
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, catalog: toolsCatalog })
       const taskBoard = useTaskBoard && taskBoardInput({ codex, catalog: toolsCatalog })
@@ -872,7 +891,9 @@ export class AgentRuntimeAdapter {
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0
       const shownQuestions = new Set()
       const streamed = new Set(), reasoningChannels=new Map()
+      let conclusion
       function* closeSegment() {
+        if (text) conclusion = text
         if (reasoningIndex === undefined && textIndex === undefined) return
         if (reasoningIndex !== undefined) yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoning } }
         if (textIndex !== undefined) yield { type: 'block-end', index: textIndex, block: { type: 'text', text } }
@@ -967,8 +988,8 @@ export class AgentRuntimeAdapter {
       if (checkMemory) {
         const backend = profile.type || 'dsh'
         const decision = missed ? 'remind' : !guard && requested ? 'unavailable' : 'allow'
-        void memoryEvent('guard_eval', backend, { trigger: requested, decision, missed: Boolean(missed) })
-        if (missed || (requested && !guard)) void memoryEvent('propose_skip', backend, { decision })
+        void memoryEvent('guard_eval', backend, { trigger: requested, trigger_kind: requested ? 'explicit' : compacted ? 'compact_boundary' : pending ? 'reminder' : 'none', decision, missed: Boolean(missed) })
+        if (missed || (requested && !guard)) void memoryEvent('propose_skip', backend, { decision, reason: decision })
       }
       const reminder = compacted || missed
         ? { memoryReminderThreadId: binding.threadId, memoryMissed: missed || Boolean(pending && !checkMemory && binding.memoryMissed) }
@@ -978,6 +999,15 @@ export class AgentRuntimeAdapter {
         ...reminder,
       })
       completed = true
+      if (checkMemory && !readOnlyMemory && turnCompleted && toolsCatalog?.memoryConfig?.auto_digest?.enabled) {
+        this.digests.schedule({
+          agent, profile: runtime.profile, model: options.model, messages, conclusion, compacted,
+          config: toolsCatalog.memoryConfig.auto_digest, botId: toolsCatalog.botId,
+          service: this.ctx.get?.('kodeMessagingTools'), lifetime: this.stop.signal,
+        })
+      } else if (compacted) this.digests.compact(agent.id)
+      else if (command) this.digests.command(agent.id, command.name)
+      else this.digests.drop(agent.id)
       yield { type: 'finish', reason: { kind: 'stop' } }
     } catch (error) {
       if (profile && !signal.aborted && requiresCliLogin(error, profile)) {
@@ -999,7 +1029,7 @@ export class AgentRuntimeAdapter {
       }
     }
   }
-  async closeSession(id) { const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
+  async closeSession(id) { this.digests.close(id); const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
   async invalidateExtensions(botId) {
     this.extensionGeneration = (this.extensionGeneration ?? 0) + 1
     this.resetExtensionRevision?.()

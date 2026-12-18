@@ -1,7 +1,8 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 /** Scheme 1 sidebar partner card outer hollow aura + orthogonal selected bar + unified fluid starlight avatar motion. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -345,12 +346,12 @@ test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU po
   assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-outer-aura,\.kode-bot-outer-aura::before,\.kode-bot-outer-aura::after,\.kode-bot-aura-glow::before\{animation:none !important;transition:none\}\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura\{opacity:\.95\}\.kode-bot-line\[data-bot-state=awaiting\] \.kode-bot-outer-aura\{opacity:\.92\}\.kode-bot-line\[data-bot-state=awaiting\]>\.kode-bot-aura-glow::before\{opacity:\.16\}\.kode-bot-line\[data-bot-state=done\] \.kode-bot-outer-aura\{opacity:\.78\}\}/)
 })
 
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const CHROME_PATH = resolveChrome()
 
-test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits only running/delegating while awaiting/done stay strictly stationary (opacity-only pulse/twinkle), coexists with selected Chrome bar, handles reduced-motion, and keeps 16px-72px avatar dots unclipped', { skip: !existsSync(CHROME_PATH) }, async () => {
+test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits only running/delegating while awaiting/done stay strictly stationary (opacity-only pulse/twinkle), coexists with selected Chrome bar, handles reduced-motion, and keeps 16px-72px avatar dots unclipped', { skip: !CHROME_PATH }, async () => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-aura-audit-'))
   const chrome = spawn(CHROME_PATH, [
-    '--headless=new',
+    ...headlessArgs,
     '--no-sandbox',
     '--disable-gpu',
     '--remote-debugging-port=0',

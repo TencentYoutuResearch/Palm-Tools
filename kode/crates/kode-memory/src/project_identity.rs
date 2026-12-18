@@ -246,7 +246,7 @@ fn project_slug(anchor: &Path) -> Option<String> {
 }
 
 /// Shadow comparisons only consult existing bindings and never claim a slug.
-pub(crate) fn registered_scope(root: &Path, cwd: &Path) -> Result<Option<String>> {
+pub fn registered_scope(root: &Path, cwd: &Path) -> Result<Option<String>> {
     let location = canonical(cwd);
     let rows = read_registry(root)?;
     let anchor = match scope_anchor(&location) {

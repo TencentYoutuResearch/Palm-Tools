@@ -120,7 +120,7 @@ impl Directory {
                 }
                 if let Some(fields) = dto.as_object_mut() {
                     fields.retain(|key, _| matches!(key.as_str(),
-                        "id" | "runtime_session_id" | "bot_id" | "cwd" | "execution_cwd"));
+                        "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd"));
                 }
                 let dto = Arc::new(dto);
                 for alias in aliases {
@@ -191,8 +191,17 @@ impl Routing {
     }
 
     fn project(&self, path: &str) -> Option<String> {
+        // Owner scans and alias construction also pass through here.
+        if self.is_bot_home(path) {
+            return None;
+        }
         self.projects.lock().entry(path.to_owned())
             .or_insert_with(|| project(&self.root, path)).clone()
+    }
+
+    fn is_bot_home(&self, path: &str) -> bool {
+        let root = self.roster.root();
+        self.roster.bots.iter().any(|bot| Path::new(path).starts_with(bot.home(&root)))
     }
 
     fn aliases(&self) -> &Scopes {
@@ -268,6 +277,10 @@ impl Routing {
     /// A write preference must never change ownership migration or the
     /// project's allowed scopes. Keep resolve() independent of preferences.
     pub fn identity(&self, source: &str, bot: Option<&bots::Bot>) -> kode_memory::mcp_server::AgentIdentity {
+        self.identity_with_inheritance(source, bot, bot.is_some() && kode_memory::runtime_context::memory_workspace_inheritance())
+    }
+
+    fn identity_with_inheritance(&self, source: &str, bot: Option<&bots::Bot>, enabled: bool) -> kode_memory::mcp_server::AgentIdentity {
         let (author, inherited) = self.resolve(source);
         let project_scope = inherited.filter(|scope| scope.starts_with("project:"));
         let bot_scope = bot.map(bots::Bot::memory_scope);
@@ -277,7 +290,22 @@ impl Routing {
             Some("shared") => None,
             _ => project_scope.clone().or_else(|| bot_scope.clone()),
         };
+        let mut authorized_scopes = Vec::new();
+        if let Some(bot) = bot.filter(|_| enabled) {
+            for raw in bot.authorized_workspaces().filter(|p| !self.is_bot_home(p)) {
+                let Ok(paths) = bots::normalize_workspaces(vec![raw.to_owned()]) else { continue };
+                let Some(path) = paths.first().filter(|p| !self.is_bot_home(p)) else { continue };
+                if let Ok(Some(scope)) = kode_memory::runtime_context::project_identity::registered_scope(
+                    &self.root, Path::new(path),
+                ) {
+                    if scope.starts_with("project:") && !authorized_scopes.contains(&scope) {
+                        authorized_scopes.push(scope);
+                    }
+                }
+            }
+        }
         kode_memory::mcp_server::AgentIdentity {
+            authorized_scopes,
             author, default_scope, project_scope, bot_scope, session: source.into(), usage_session: None,
             record_usage: source != "owner",
         }
@@ -312,6 +340,31 @@ impl Routing {
                 }
             })
             .or_insert(Some(scope));
+    }
+
+    fn canonical_session<'a>(&'a self, key: &'a str) -> &'a str {
+        self.sessions.get(key).and_then(|row| row["runtime_session_id"].as_str()).unwrap_or(key)
+    }
+
+    fn session_parent(&self, key: &str) -> Option<&String> {
+        self.parents.get(key)
+            .or_else(|| self.parents.get(self.canonical_session(key)))
+            .or_else(|| self.sessions.get(key)?["id"].as_u64().and_then(|id| self.parents.get(&id.to_string())))
+    }
+
+    pub fn is_child(&self, key: &str) -> bool {
+        self.session_parent(key).is_some()
+            || matches!(self.sessions.get(key).and_then(|row| row["bot_kind"].as_str()), Some("subtask" | "helper" | "watch"))
+    }
+
+    // Check both before sampling and before enqueueing. This applies only
+    // to automatic digests and does not change the child's recall scopes.
+    pub fn digest_allowed(&self, key: &str, report_sources: &[String]) -> bool {
+        !self.is_child(key)
+            && report_sources.iter().all(|source| {
+                self.session_parent(source).is_some_and(|parent|
+                    self.canonical_session(parent) == self.canonical_session(key))
+            })
     }
 
     pub fn resolve(&self, source: &str) -> (String, Option<String>) {
@@ -360,23 +413,16 @@ impl Routing {
                         .and_then(|id| self.bot(id))
                 })
         });
-        let fallback_project = lineage
-            .iter()
-            .rev()
-            .find_map(|key| self.project(self.sessions.get(*key)?.get("cwd")?.as_str()?));
-        let scope = fallback_project.as_ref().map(|name| format!("project:{name}"));
+        let project = |key: &&str| {
+            let cwd = self.sessions.get(*key)?.get("cwd")?.as_str()?;
+            self.project(cwd).map(|name| format!("project:{name}"))
+        };
         if let Some(bot) = fallback_bot {
             let author = format!("bot:{}", bot.id);
-            let home_project = fallback_project.as_deref() == Some(bot.id.as_str());
-            return (
-                author.clone(),
-                if home_project {
-                    Some(author)
-                } else {
-                    scope.or(Some(author))
-                },
-            );
+            let scope = lineage.iter().find_map(project);
+            return (author.clone(), scope.or(Some(author)));
         }
+        let scope = lineage.iter().rev().find_map(project);
         (scope.clone().unwrap_or_else(|| root.to_owned()), scope)
     }
 
@@ -406,6 +452,10 @@ impl Routing {
     }
 
     pub fn rewrite(&self, author: &str, session: Option<&str>, scope: &str) -> (String, String) {
+        // Approval and penalties must stay on the isolated digest account.
+        if author.starts_with("auto_digest:") {
+            return (author.to_owned(), scope.to_owned());
+        }
         let (owner, inherited) = self.resolve(session.unwrap_or(author));
         let normalized = self.scope(scope);
         // Session lineage is not proof of a historical fact's ownership.
@@ -426,6 +476,7 @@ impl Routing {
     }
 
     pub fn presentation(&self, key: &str) -> Value {
+        let key = key.strip_prefix("auto_digest:").unwrap_or(key);
         if let Some(id) = key.strip_prefix("bot:") {
             let bot = self.bot(id);
             return json!({"type":"bot", "bot_id": id,
@@ -448,6 +499,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bot_prefers_leaf_and_never_registers_home_or_unopened_workspaces() {
+        use kode_memory::runtime_context::{project_identity::registered_scope, project_scope};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let home = root.join("bot_demo");
+        let child = root.join("palm-tools");
+        let leaf = root.join("other");
+        let unopened = root.join("unopened");
+        for path in [&home, &child, &leaf, &unopened] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let mut bot: bots::Bot = serde_json::from_value(json!({
+            "id":"bot_demo", "name":"demo", "backend_key":"codex",
+            "workspaces":[child, unopened]
+        })).unwrap();
+        let directory = Directory {
+            roster: bots::Roster {
+                root: Some(root.display().to_string()),
+                bots: vec![bot.clone()],
+                ..Default::default()
+            },
+            parents: HashMap::from([
+                ("leaf".into(), "child".into()), ("child".into(), "bot_demo".into()),
+            ]),
+            sessions: HashMap::from([
+                ("bot_demo".into(), Arc::new(json!({"cwd":home}))),
+                ("asset".into(), Arc::new(json!({"cwd":home.join("assets/cache"), "execution_cwd":leaf}))),
+                ("child".into(), Arc::new(json!({"cwd":child}))),
+                ("leaf".into(), Arc::new(json!({"cwd":leaf}))),
+            ]),
+            ..Default::default()
+        };
+        let routing = Routing { directory: Arc::new(directory), root: root.into(), ..Default::default() };
+        assert_eq!(routing.resolve("bot_demo").1.as_deref(), Some("bot:bot_demo"));
+        assert_eq!(routing.resolve("child").1.as_deref(), Some("project:palm-tools"));
+        assert_eq!(routing.resolve("leaf").1.as_deref(), Some("project:other"));
+        let scope = project_scope(root, &child).unwrap().unwrap();
+        let nested = home.join("assets/cache");
+        std::fs::create_dir_all(&nested).unwrap();
+        routing.migration_key();
+        assert!(routing.project(nested.to_str().unwrap()).is_none());
+        assert_eq!(registered_scope(root, &nested).unwrap(), None);
+        let identity = routing.identity_with_inheritance("bot_demo", Some(&bot), true);
+        let disabled = routing.identity_with_inheritance("bot_demo", Some(&bot), false);
+        assert!(disabled.authorized_scopes.is_empty());
+        assert!(!disabled.scopes().contains(&scope));
+        assert!(identity.scopes().contains(&scope));
+        assert_eq!(identity.default_scope.as_deref(), Some("bot:bot_demo"));
+        assert_eq!(registered_scope(root, &home).unwrap(), None);
+        assert_eq!(registered_scope(root, &unopened).unwrap(), None);
+        bot.workspaces.clear();
+        assert!(!routing.identity_with_inheritance("bot_demo", Some(&bot), true).scopes().contains(&scope));
+    }
+
+    #[test]
+    fn bot_default_workspace_does_not_override_child_read_or_write_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("repo-a");
+        let b = root.path().join("repo-b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let bot: bots::Bot = serde_json::from_value(json!({
+            "id":"bot_demo", "name":"demo", "backend_key":"codex", "default_cwd":a
+        })).unwrap();
+        let directory = Directory {
+            roster: bots::Roster { bots: vec![bot.clone()], ..Default::default() },
+            parents: HashMap::from([("child".into(), "bot_demo".into())]),
+            sessions: HashMap::from([
+                ("bot_demo".into(), Arc::new(json!({"cwd":a}))),
+                ("child".into(), Arc::new(json!({"cwd":b}))),
+            ]),
+            ..Default::default()
+        };
+        let routing = Routing { directory: Arc::new(directory), root: root.path().into(), ..Default::default() };
+        assert_eq!(routing.resolve("bot_demo").1.as_deref(), Some("project:repo-a"));
+        for enabled in [true, false, true] {
+            let id = routing.identity_with_inheritance("child", Some(&bot), enabled);
+            assert_eq!(id.project_scope.as_deref(), Some("project:repo-b"));
+            assert_eq!(id.default_scope, id.project_scope);
+            assert_eq!(id.scopes().contains(&"project:repo-a".to_string()), enabled);
+        }
+    }
+
+    #[test]
+    fn digest_presentation_preserves_the_underlying_owner() {
+        let routing = Routing::default();
+        for key in ["bot:example", "project:example"] {
+            assert_eq!(routing.presentation(&format!("auto_digest:{key}")), routing.presentation(key));
+        }
+    }
+
+    #[test]
     fn resolves_nested_children_and_normalizes_legacy_scopes() {
         let directory = Directory {
             parents: HashMap::from([
@@ -467,6 +610,10 @@ mod tests {
             ..Default::default()
         };
         let mut routing = Routing { directory: Arc::new(directory), ..Default::default() };
+        assert!(!routing.digest_allowed("leaf", &[]));
+        assert!(!routing.digest_allowed("child", &["leaf".into()]));
+        assert!(routing.digest_allowed("root", &["child".into()]));
+        assert!(!routing.digest_allowed("root", &["unrelated".into()]));
         routing.projects.lock().extend([
             ("/repos/worktree".into(), Some("child-project".into())),
             ("/repos/Project".into(), Some("Project".into())),

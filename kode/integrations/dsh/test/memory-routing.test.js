@@ -71,3 +71,9 @@ ${definitions}\n({label: memorySubjectLabel, render: MemorySubject, sections: me
   assert.equal(grouped[2], 'second')
   assert.equal(grouped[3].props.key, 'group-project:Kode')
 })
+
+test('child memory prompt preserves retrieval and leaves proposals to the parent', () => {
+  const { text } = memoryPromptInput({ cwd: '/repos/demo', readOnlyMemory: true })
+  for (const name of ['memory_context', 'memory_search', 'memory_read']) assert.ok(text.includes(name))
+  assert.doesNotMatch(text, /memory_propose|supersedes/)
+})

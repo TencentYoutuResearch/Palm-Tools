@@ -640,7 +640,7 @@ fn delegation_enabled(bot: Option<&bots::Bot>) -> bool {
     bot.and_then(|bot| bot.delegation.as_ref()).and_then(|d| d.enabled) != Some(false)
 }
 
-async fn session_policy(hub: &Arc<Hub>, bot: Option<&bots::Bot>, settings: &integrations::Settings) -> Value {
+async fn session_policy(hub: &Arc<Hub>, source: &str, bot: Option<&bots::Bot>, settings: &integrations::Settings) -> Value {
     let enabled = delegation_enabled(bot);
     let mut value = json!({
         "botId": bot.map(|bot| &bot.id),
@@ -648,6 +648,20 @@ async fn session_policy(hub: &Arc<Hub>, bot: Option<&bots::Bot>, settings: &inte
         "delegationEnabled": enabled,
         "delegationRoles": [],
     });
+    let digest = kode_memory::runtime_context::AutoDigest::load();
+    let child = hub.memory.lock().clone().is_some_and(|memory| {
+        crate::messaging::memory_routing::Routing::new(hub, &memory.root).is_child(source)
+    });
+    if child {
+        value["memoryConfig"]["read_only"] = json!(true);
+    } else if digest.enabled {
+        let backends: Vec<_> = digest.backends.iter()
+            .filter(|b| digest.allows(bot.map(|b| b.id.as_str()), b)).collect();
+        value["memoryConfig"]["auto_digest"] = json!({
+            "enabled": !backends.is_empty(),
+            "backends": backends, "idle_minutes": digest.idle_minutes
+        });
+    }
     if let Some(bot) = bot.filter(|_| settings.messaging_enabled) {
         let open_tasks = match hub.ext.store.open_task_summaries(&bot.id) {
             Ok(tasks) => tasks,
@@ -691,7 +705,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let mut tools = tool_definitions(bot.is_some());
     let settings = integrations::settings(&hub)?;
-    let mut value = session_policy(&hub, bot.as_ref(), &settings).await;
+    let mut value = session_policy(&hub, &caller.session_id, bot.as_ref(), &settings).await;
     if !delegation_enabled(bot.as_ref()) {
         tools.retain(|tool| tool["name"] != "kode_sessions_create");
     } else if let Some(roles) = value["delegationRoles"].as_array().filter(|roles| !roles.is_empty()) {
@@ -712,7 +726,7 @@ pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> 
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let settings = integrations::settings(&hub)?;
-    let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, bot.as_ref(), &settings));
+    let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, &caller.session_id, bot.as_ref(), &settings));
     value["workspaces"] = json!(workspace_catalog(&hub));
     value["agentConfigurations"] = json!(agents);
     value["sessionNaming"] = json!(crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)));

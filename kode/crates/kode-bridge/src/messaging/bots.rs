@@ -714,6 +714,12 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
             bot.workspaces = normalize_workspaces(bot.workspaces)?;
+            // Validate like associated workspaces, but retain the chosen launch
+            // path (including symlink spelling) for terminal and GUI sessions.
+            if let Some(cwd) = &mut bot.default_cwd {
+                *cwd = cwd.trim().to_owned();
+                normalize_workspaces(vec![cwd.clone()])?;
+            }
             bot.validate()?;
             bot.updated_at = now;
             if let Some(existing) = roster.bots.iter_mut().find(|b| !bot.id.is_empty() && b.id == bot.id) {
@@ -884,7 +890,7 @@ mod tests {
     #[test]
     fn invalid_bots_are_rejected() {
         let mut roster = Roster::default();
-        for patch in [json!({"name":""}), json!({"permission_ceiling":"root"}), json!({"default_cwd":"relative"}), json!({"backend_key":"a b"})] {
+        for patch in [json!({"name":""}), json!({"permission_ceiling":"root"}), json!({"default_cwd":"relative"}), json!({"default_cwd":"/repo\ninvalid"}), json!({"backend_key":"a b"})] {
             let mut value = serde_json::to_value(bot("Kit")).unwrap();
             for (k, v) in patch.as_object().unwrap() {
                 value[k] = v.clone();
