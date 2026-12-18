@@ -29,8 +29,13 @@ pub async fn mutate_bots(change: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn shared_runtime_sessions() -> Result<Value, String> {
-    kode_engine::backend_runtime::shared_runtime_sessions().await
+pub async fn shared_runtime_sessions(live_only: Option<bool>) -> Result<Value, String> {
+    kode_engine::backend_runtime::shared_runtime_sessions(live_only.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn shared_runtime_runtimes() -> Result<Value, String> {
+    kode_engine::backend_runtime::shared_runtime_runtimes().await
 }
 
 #[tauri::command]

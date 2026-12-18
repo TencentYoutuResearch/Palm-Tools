@@ -83,12 +83,24 @@ pub struct Activity {
     pub recent_turn_floor: Option<u64>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct DispatchIndex {
+    pub live: std::collections::HashSet<u64>,
+    pub idle_gui: Vec<u64>,
+}
+
+type SessionRows = Arc<Vec<(u64, Arc<Value>)>>;
+const HOST_FLUSH_MS: u64 = 30_000;
+
 #[derive(Default)]
 pub struct Registry {
     db: Mutex<Option<Connection>>,
-    /// Cached `(id, dto)` rows from `runtime_sessions`, invalidated on write.
+    // Serialized with the DB guard. Open, release and boot replacement reset leases.
+    host_seen: Mutex<HashMap<String, u64>>,
+    /// Shared directory rows, patched after successful commits.
     /// Always acquired after `db` to preserve lock ordering.
-    session_cache: Mutex<Option<Vec<(u64, Value)>>>,
+    session_cache: Mutex<Option<SessionRows>>,
+    dispatch_cache: Mutex<Option<Arc<DispatchIndex>>>,
     /// Bumped with every `session_cache` invalidation so alias caches can be
     /// checked without rescanning thousands of cold runtime rows.
     generation: AtomicU64,
@@ -120,6 +132,52 @@ impl std::fmt::Display for ResolveTargetError {
 /// Longest a host may hold one claim open.
 pub const MAX_CLAIM_WAIT: Duration = Duration::from_secs(25);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_QUEUED: usize = 256;
+const CLAIM_BATCH: usize = 16;
+
+fn validate_launch_paths(kind: &str, payload: &Value) -> Result<()> {
+    // Only local absolute paths are meaningful to the bridge. A Host may
+    // resolve a bare executable on a different PATH or use a remote cwd.
+    if kind != "create_session" || payload["node_id"].is_string() || payload["endpoint_id"]["kind"] == "remote" {
+        return Ok(());
+    }
+    for field in ["cwd", "executable"] {
+        let Some(path) = payload[field].as_str().map(Path::new).filter(|p| p.is_absolute()) else { continue };
+        match path.metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                bail!("create_session: {field} not found (ENOENT): {}", path.display());
+            }
+            Err(error) => bail!("create_session: cannot access {field} '{}': {error}", path.display()),
+            Ok(meta) if field == "cwd" && !meta.is_dir() => bail!("create_session: cwd is not a directory: {}", path.display()),
+            Ok(meta) if field == "executable" && !meta.is_file() => bail!("create_session: executable is not a file: {}", path.display()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn expire_queued(db: &Connection, runtime: &str, boot: &str) -> Result<usize> {
+    Ok(db.execute(
+        "UPDATE runtime_commands SET status='done',result=?4
+         WHERE runtime=?1 AND boot=?2 AND status='queued'
+         AND COALESCE(json_extract(body,'$.expires_at'),0)<=?3",
+        params![runtime, boot, crate::now_ms(), json!({"error":"Runtime request expired before dispatch"}).to_string()],
+    )?)
+}
+
+fn check_capacity(db: &Connection, runtime: &str, boot: &str) -> Result<()> {
+    let queued = || db.query_row(
+        "SELECT COUNT(*) FROM runtime_commands WHERE runtime=?1 AND boot=?2 AND status='queued'",
+        params![runtime, boot], |r| r.get::<_, usize>(0),
+    );
+    if queued()? >= MAX_QUEUED {
+        expire_queued(db, runtime, boot)?;
+        if queued()? >= MAX_QUEUED {
+            bail!("runtime command queue is full ({MAX_QUEUED}); retry later");
+        }
+    }
+    Ok(())
+}
 /// Streaming fragments and unbounded tool output made `runtime_events` the
 /// dominant startup cost (a 1.1GB DB on one Host). Keep live delivery intact,
 /// but bound what is persisted for replay.
@@ -133,12 +191,25 @@ const RECENT_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
 const INCREMENTAL_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
     WHERE session_id=?1 AND ts>=?2 ORDER BY ts LIMIT ?3";
 
-fn bounded_runtime_payload(payload: &mut Value) {
-    let Some(output) = payload.get("output").and_then(Value::as_str) else { return };
-    if output.len() <= RUNTIME_OUTPUT_LIMIT { return }
-    let mut end = RUNTIME_OUTPUT_LIMIT;
-    while !output.is_char_boundary(end) { end -= 1 }
-    payload["output"] = json!(format!("{}… [truncated {} bytes]", &output[..end], output.len() - end));
+fn bounded_runtime_payload(payload: &mut Value, tool: bool) {
+    let Some(fields) = payload.as_object_mut() else { return };
+    for (key, value) in fields {
+        if !tool && !matches!(key.as_str(), "input" | "output" | "content" | "tool_use" | "arguments") {
+            continue;
+        }
+        let encoded;
+        let text = if let Some(s) = value.as_str() { s } else {
+            encoded = value.to_string();
+            &encoded
+        };
+        if text.len() <= RUNTIME_OUTPUT_LIMIT { continue }
+        let mut end = RUNTIME_OUTPUT_LIMIT;
+        while !text.is_char_boundary(end) { end -= 1 }
+        let summary = format!("{}… [truncated {} bytes]", &text[..end], text.len() - end);
+        *value = if value.is_object() { json!({"_truncated": summary}) }
+            else if value.is_array() { json!([{"type":"text","text":summary}]) }
+            else { json!(summary) };
+    }
 }
 
 #[derive(Deserialize)]
@@ -210,7 +281,11 @@ impl Registry {
         }
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+            PRAGMA cache_size=-32000;
+            PRAGMA mmap_size=67108864;
+            PRAGMA journal_size_limit=16777216;
+            PRAGMA temp_store=MEMORY;
             CREATE TABLE IF NOT EXISTS runtime_hosts(runtime TEXT PRIMARY KEY, boot TEXT NOT NULL, seen INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS runtime_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL, UNIQUE(runtime,native_id));
             CREATE TABLE IF NOT EXISTS runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
@@ -231,7 +306,8 @@ impl Registry {
                 session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL,
                 payload TEXT NOT NULL, PRIMARY KEY(session_id,event_key)
             );
-            CREATE TABLE IF NOT EXISTS runtime_commands(id TEXT PRIMARY KEY, runtime TEXT NOT NULL, boot TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, result TEXT);")?;
+            CREATE TABLE IF NOT EXISTS runtime_commands(id TEXT PRIMARY KEY, runtime TEXT NOT NULL, boot TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, result TEXT);
+            CREATE INDEX IF NOT EXISTS runtime_queued ON runtime_commands(runtime,boot) WHERE status='queued';")?;
         db.execute("INSERT OR IGNORE INTO runtime_sessions(id,runtime,native_id,dto) VALUES(?1,'_reserved','_reserved','null')", [FIRST_RUNTIME_ID])?;
         #[cfg(unix)]
         {
@@ -240,6 +316,7 @@ impl Registry {
         }
         db.execute("UPDATE runtime_hosts SET seen=0", [])?;
         *guard = Some(db);
+        self.host_seen.lock().clear();
         self.invalidate_session_cache();
         Ok(())
     }
@@ -252,6 +329,72 @@ impl Registry {
     fn invalidate_session_cache(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         *self.session_cache.lock() = None;
+        *self.dispatch_cache.lock() = None;
+    }
+
+    // Called under the DB guard after commit. Readers holding old snapshots
+    // keep their original rows without forcing a deep copy of the directory.
+    fn patch_sessions(&self, events: &[EventEnvelope], updates: &[usize]) {
+        if updates.is_empty() { return; }
+        let mut rows = self.session_cache.lock();
+        let mut dispatch = self.dispatch_cache.lock();
+        for &position in updates {
+            let event = &events[position];
+            let (id, dto) = (&event.session_id, &event.payload);
+            if let Some(rows) = rows.as_mut() {
+                let rows = Arc::make_mut(rows);
+                let row = (*id, Arc::new(dto.clone()));
+                match rows.binary_search_by_key(id, |r| r.0) {
+                    Ok(i) => rows[i] = row,
+                    Err(i) => rows.insert(i, row),
+                }
+            }
+            if let Some(index) = dispatch.as_mut() {
+                let index = Arc::make_mut(index);
+                let live = dto["status"] != "exited";
+                if live { index.live.insert(*id); } else { index.live.remove(id); }
+                let idle = live && dto["runtime"] == "gui" && dto["status"] == "idle";
+                match (index.idle_gui.binary_search(id), idle) {
+                    (Ok(i), false) => { index.idle_gui.remove(i); }
+                    (Err(i), true) => index.idle_gui.insert(i, *id),
+                    _ => {}
+                }
+            }
+        }
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn effective_seen(&self, runtime: &str, persisted: u64) -> u64 {
+        if persisted == 0 { return 0; }
+        self.host_seen.lock().get(runtime).copied().unwrap_or(persisted)
+    }
+
+    /// The dispatcher needs neither DTOs nor process probes. Keep the index
+    /// independent of the full directory so a cold tick never loads it.
+    pub(crate) fn dispatch_index(&self) -> Result<Arc<DispatchIndex>> {
+        if let Some(index) = self.dispatch_cache.lock().as_ref() {
+            return Ok(index.clone());
+        }
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else { return Ok(Arc::default()) };
+        let mut cache = self.dispatch_cache.lock();
+        if let Some(index) = cache.as_ref() {
+            return Ok(index.clone());
+        }
+        let mut index = DispatchIndex::default();
+        let mut stmt = db.prepare_cached(
+            "SELECT id,runtime='gui' AND json_extract(dto,'$.status') IS 'idle'
+             FROM runtime_sessions WHERE runtime!='_reserved' AND json_extract(dto,'$.status') IS NOT 'exited' ORDER BY id"
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            index.live.insert(id);
+            if row.get::<_, bool>(1)? {
+                index.idle_gui.push(id);
+            }
+        }
+        Ok(cache.insert(Arc::new(index)).clone())
     }
 
     /// Cheap stamp for caches built from the runtime's identity rows.
@@ -273,91 +416,94 @@ impl Registry {
     /// decoration: the alias graph only needs identity fields, and older rows
     /// are the bridge between a stale bot main pointer and its live successor.
     pub fn identity_snapshots(&self) -> Vec<Value> {
+        self.published_rows().iter().map(|(id, dto)| {
+            let mut row = json!({"local_id":id});
+            row["dto"] = dto.as_ref().clone();
+            row
+        }).collect()
+    }
+
+    pub(crate) fn published_rows(&self) -> SessionRows {
         let guard = self.db.lock();
-        let Some(db) = guard.as_ref() else {
-            return vec![];
+        let Some(db) = guard.as_ref() else { return Arc::default() };
+        self.load_rows(db, None, false).unwrap_or_else(|error| {
+            tracing::debug!(%error, "runtime identity rows unavailable");
+            Arc::default()
+        })
+    }
+
+    fn load_rows(&self, db: &Connection, runtime: Option<&str>, live_only: bool) -> Result<SessionRows> {
+        let mut cache = self.session_cache.lock();
+        if let Some(cached) = cache.as_ref() {
+            return Ok(cached.clone());
+        }
+        // A cold DSH or GUI publisher needs only its own prior publication.
+        let sql = match (runtime, live_only) {
+            (Some(_), true) => "SELECT id,dto FROM runtime_sessions WHERE runtime=?1 AND json_extract(dto,'$.status') IS NOT 'exited' ORDER BY id",
+            (Some(_), false) => "SELECT id,dto FROM runtime_sessions WHERE runtime=?1 AND runtime!='_reserved' ORDER BY id",
+            (None, _) => "SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id",
         };
-        let mut statement = match db
-            .prepare("SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id")
-        {
-            Ok(statement) => statement,
-            Err(error) => {
-                tracing::debug!(%error, "runtime identity rows unavailable");
-                return vec![];
-            }
-        };
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+        let mut stmt = db.prepare_cached(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(runtime), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
+            .map(|row| {
+                let (id, dto) = row?;
+                Ok((id, Arc::new(serde_json::from_str::<Value>(&dto)?)))
             })
-            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>());
-        let Ok(rows) = rows else {
-            return vec![];
-        };
-        rows.into_iter()
-            .filter_map(|(id, dto)| {
-                Some(json!({"local_id": id, "dto": serde_json::from_str::<Value>(&dto).ok()?}))
-            })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        let rows = Arc::new(rows);
+        if runtime.is_none() {
+            *cache = Some(rows.clone());
+        }
+        Ok(rows)
     }
 
     pub fn snapshots_for(&self, runtime: Option<&str>) -> Vec<Value> {
+        self.directory(runtime, false)
+    }
+
+    /// A publisher needs the original DTO for retirement, not presentation
+    /// fields (which must never be written back to the canonical row).
+    pub(crate) fn gui_publications(&self) -> Vec<Value> {
+        self.directory(Some("gui"), true)
+    }
+
+    pub(crate) fn directory(&self, runtime: Option<&str>, live_only: bool) -> Vec<Value> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return vec![];
         };
-        let load = || -> Result<(std::collections::HashMap<String, u64>, Vec<(u64, Value)>)> {
+        let load = || -> Result<(HashMap<String, u64>, SessionRows)> {
             let hosts: std::collections::HashMap<String, u64> = {
                 let mut statement = db.prepare("SELECT runtime,seen FROM runtime_hosts")?;
                 let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 rows.collect::<std::result::Result<_, _>>()?
             };
-            let rows = {
-                let mut cache = self.session_cache.lock();
-                if let Some(cached) = cache.as_ref() {
-                    cached.iter().filter(|(_, dto)| runtime.is_none_or(|name| dto["runtime"] == name)).cloned().collect()
-                } else if let Some(name) = runtime {
-                    // A DSH startup needs only its own prior publication; do not
-                    // deserialize thousands of historical GUI rows to drop them.
-                    let mut stmt = db.prepare("SELECT id,dto FROM runtime_sessions WHERE runtime=?1 AND runtime!='_reserved' ORDER BY id")?;
-                    let loaded = stmt.query_map([name], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
-                        .map(|row| { let (id, dto) = row?; Ok((id, serde_json::from_str::<Value>(&dto)?)) })
-                        .collect::<Result<Vec<_>>>()?;
-                    loaded
-                } else {
-                    let mut stmt = db.prepare(
-                        "SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id",
-                    )?;
-                    let loaded = stmt
-                        .query_map([], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
-                        .map(|row| {
-                            let (id, dto) = row?;
-                            Ok((id, serde_json::from_str::<Value>(&dto)?))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    *cache = Some(loaded.clone());
-                    loaded
-                }
-            };
+            let rows = self.load_rows(db, runtime, live_only)?;
             Ok((hosts, rows))
         };
-        let Ok((hosts, rows)) = load() else { return vec![] };
+        let Ok((mut hosts, rows)) = load() else { return vec![] };
+        for (runtime, seen) in &mut hosts {
+            *seen = self.effective_seen(runtime, *seen);
+        }
         // Process liveness checks and JSON projection do not need the DB lock.
         // Keep publishes and other readers moving while a large directory is decorated.
         drop(guard);
+        let selected = |dto: &Value| runtime.is_none_or(|name| dto["runtime"] == name)
+            && (!live_only || dto["status"] != "exited");
         let mut gui_pids: Vec<u64> = rows
             .iter()
-            .filter(|(_, dto)| dto["runtime"] == "gui" && dto["status"] != "exited")
+            .filter(|(_, dto)| selected(dto) && dto["runtime"] == "gui" && dto["status"] != "exited")
             .filter_map(|(_, dto)| dto["native_process_id"].as_u64())
             .collect();
         gui_pids.sort_unstable();
         gui_pids.dedup();
         let alive_owners = alive_pids(&gui_pids);
-        rows.into_iter().map(|(id, mut dto)| {
+        let now = crate::now_ms();
+        let decorate = |(id, mut dto): (u64, Value)| {
             let online = dto["runtime"]
                 .as_str()
                 .and_then(|runtime| hosts.get(runtime))
-                .is_some_and(|seen| crate::now_ms().saturating_sub(*seen) < 15000);
+                .is_some_and(|seen| now.saturating_sub(*seen) < 15000);
             dto["runtime_online"] = json!(online);
             let mut alive = online;
             if dto["runtime"] == "gui" {
@@ -368,9 +514,14 @@ impl Registry {
                     .is_some_and(|pid| alive_owners.contains(&pid));
             }
             dto["owner_alive"] = json!(alive);
-            json!({"local_id":id,"dto":dto})
-        })
-        .collect()
+            let mut snapshot = json!({"local_id":id});
+            snapshot["dto"] = dto;
+            snapshot
+        };
+        match Arc::try_unwrap(rows) {
+            Ok(rows) => rows.into_iter().filter(|(_, dto)| selected(dto)).map(|(id, dto)| decorate((id, Arc::unwrap_or_clone(dto)))).collect(),
+            Err(rows) => rows.iter().filter(|(_, dto)| selected(dto)).map(|(id, dto)| decorate((*id, (**dto).clone()))).collect(),
+        }
     }
 
     pub fn available(&self, runtime: &str) -> bool {
@@ -386,36 +537,35 @@ impl Registry {
         .optional()
         .ok()
         .flatten()
-        .is_some_and(|seen| crate::now_ms().saturating_sub(seen) < 15000)
+        .is_some_and(|seen| crate::now_ms().saturating_sub(self.effective_seen(runtime, seen)) < 15000)
     }
 
     pub fn retire_archived(&self, ctx: &Ctx, archived: &std::collections::HashSet<&str>) -> Result<()> {
         if archived.is_empty() { return Ok(()); }
         let mut emitted = Vec::new();
+        let mut updates = Vec::new();
         {
             let mut guard = self.db.lock();
             let db = guard.as_mut().context("runtime store unavailable")?;
             let tx = db.transaction()?;
             let rows = {
-                let mut stmt = tx.prepare("SELECT id,native_id,dto FROM runtime_sessions WHERE runtime!='_reserved'")?;
+                let mut stmt = tx.prepare("SELECT id,native_id,dto FROM runtime_sessions WHERE runtime!='_reserved' AND json_extract(dto,'$.status') IS NOT 'exited'")?;
                 let rows = stmt.query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             };
             for (id, native_id, encoded) in rows {
                 let mut dto: Value = serde_json::from_str(&encoded)?;
-                if dto["status"] == "exited" { continue; }
                 if archived.contains(native_id.as_str())
                     || dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
                 {
                     dto["status"] = json!("exited");
                     tx.execute("UPDATE runtime_sessions SET dto=?2 WHERE id=?1", params![id, serde_json::to_string(&dto)?])?;
+                    updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(id, "session.updated", dto));
                 }
             }
             tx.commit()?;
-            if !emitted.is_empty() {
-                self.invalidate_session_cache();
-            }
+            self.patch_sessions(&emitted, &updates);
         }
         for event in emitted { ctx.bus.emit(event); }
         Ok(())
@@ -594,6 +744,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 .optional()
                 .ok()
                 .flatten()
+                .map(|seen| self.effective_seen(runtime, seen))
         });
         let online = seen.is_some_and(|seen| crate::now_ms().saturating_sub(seen) < 15000);
         let mut alive = online;
@@ -709,6 +860,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
     }
 
     pub fn publish(&self, ctx: &Ctx, input: Publication) -> Result<Value> {
+        self.publish_with_titles(ctx, input, &mut Vec::new())
+    }
+
+    pub(crate) fn publish_with_titles(&self, ctx: &Ctx, input: Publication, gui: &mut Vec<(u64, String)>) -> Result<Value> {
         if !crate::messaging::model::valid_id(&input.runtime)
             || input.boot_id.is_empty()
             || input.boot_id.len() > 128
@@ -718,6 +873,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         }
         let mut emitted = vec![];
         let mut mapped = vec![];
+        let mut updates = Vec::new();
         {
             let mut guard = self.db.lock();
             let db = guard.as_mut().context("runtime store unavailable")?;
@@ -729,9 +885,13 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
+            let now = crate::now_ms();
+            let flush = previous.as_ref().is_none_or(|(boot, seen)| {
+                boot != &input.boot_id || *seen == 0 || now.saturating_sub(*seen) >= HOST_FLUSH_MS
+            });
             if let Some((boot, seen)) = previous {
                 if boot != input.boot_id {
-                    let age = crate::now_ms().saturating_sub(seen);
+                    let age = now.saturating_sub(self.effective_seen(&input.runtime, seen));
                     if age < 15000 {
                         tracing::debug!(runtime = %input.runtime, owner_age_ms = age, retry_after_ms = 15000 - age, "runtime publication rejected while the owner lease is live");
                         bail!("Another Host already owns this runtime; stop it before reconnecting")
@@ -739,7 +899,9 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     tx.execute("UPDATE runtime_commands SET status='done',result=?2 WHERE runtime=?1 AND status='queued'",params![input.runtime,json!({"error":"Runtime disconnected before dispatch; operation was not replayed"}).to_string()])?;
                 }
             }
-            tx.execute("INSERT INTO runtime_hosts VALUES(?1,?2,?3) ON CONFLICT(runtime) DO UPDATE SET boot=excluded.boot,seen=excluded.seen",params![input.runtime,input.boot_id,crate::now_ms()])?;
+            if flush {
+                tx.execute("INSERT INTO runtime_hosts VALUES(?1,?2,?3) ON CONFLICT(runtime) DO UPDATE SET boot=excluded.boot,seen=excluded.seen",params![input.runtime,input.boot_id,now])?;
+            }
             let mut last_event_ts: Option<u64> = None;
             for session in input.sessions {
                 if !crate::messaging::model::valid_id(&session.session_id)
@@ -829,6 +991,14 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     }
                     if let Some(title) = previous
                         .as_ref()
+                        .filter(|prev| {
+                            match (prev["session_uuid"].as_str(), dto["session_uuid"].as_str()) {
+                                (Some(old), Some(current)) if !old.is_empty() && !current.is_empty() => {
+                                    old == current
+                                }
+                                _ => true,
+                            }
+                        })
                         .and_then(|prev| prev["title"].as_str())
                         .filter(|title| usable_session_title(title))
                     {
@@ -842,12 +1012,16 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     obj.remove("exited_at");
                 }
                 let encoded = serde_json::to_string(&dto)?;
+                if input.runtime == "gui" {
+                    gui.push((id, dto["title"].as_str().unwrap_or("Kode session").to_owned()));
+                }
                 let image_node = dto["node_id"].as_str().map(str::to_owned);
-                tx.execute(
-                    "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
-                    params![id, encoded],
-                )?;
                 if prior.as_ref().map(|(_, _, s)| s) != Some(&encoded) {
+                    tx.execute(
+                        "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
+                        params![id, encoded],
+                    )?;
+                    updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(
                         id,
                         if prior.is_some() {
@@ -882,10 +1056,22 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     crate::session_subagents::annotate_report(&mut env);
                     let streaming = env.r#type == "message" && env.payload.get("streaming").and_then(Value::as_bool) == Some(true);
                     let mut stored = serde_json::to_string(&env.payload)?;
-                    if env.r#type == "tool_use" && stored.len() > RUNTIME_OUTPUT_LIMIT {
+                    if stored.len() > RUNTIME_OUTPUT_LIMIT && (env.r#type == "tool_use"
+                        || ["input", "output", "content", "tool_use", "arguments"].iter().any(|k| env.payload.get(*k).is_some())) {
                         let mut bounded = env.payload.clone();
-                        bounded_runtime_payload(&mut bounded);
+                        bounded_runtime_payload(&mut bounded, env.r#type == "tool_use");
                         stored = serde_json::to_string(&bounded)?;
+                        // A tool may split a large payload across many small keys.
+                        if env.r#type == "tool_use" && stored.len() > 2 * RUNTIME_OUTPUT_LIMIT {
+                            let mut summary = json!({"output": stored});
+                            bounded_runtime_payload(&mut summary, false);
+                            for key in ["id", "name", "tool_use_id", "status"] {
+                                if let Some(value) = bounded.get(key).filter(|v| v.to_string().len() <= 1024) {
+                                    summary[key] = value.clone();
+                                }
+                            }
+                            stored = serde_json::to_string(&summary)?;
+                        }
                     }
                     if replay.is_some() && !streaming && event.key.starts_with("log:") {
                         if replay_pending {
@@ -920,9 +1106,8 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 mapped.push(json!({"session_id":session.session_id,"id":id}));
             }
             tx.commit()?;
-            if !mapped.is_empty() {
-                self.invalidate_session_cache();
-            }
+            self.host_seen.lock().insert(input.runtime, now);
+            self.patch_sessions(&emitted, &updates);
         }
         for event in emitted {
             ctx.bus.emit(event);
@@ -941,9 +1126,13 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         if !crate::messaging::model::valid_id(request_id) || kind.len() > 80 {
             bail!("Invalid runtime request identity or operation")
         }
+        // Do filesystem I/O outside the DB lock. Existing receipts still win
+        // if the workspace was removed after the original command succeeded.
+        let launch = validate_launch_paths(kind, &payload);
         let mut body = json!({"runtime":runtime,"id":request_id,"session_id":session,"kind":kind,"payload":payload});
         let fingerprint = serde_json::to_string(&body)?;
-        body["expires_at"] = json!(crate::now_ms() + 30000);
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        body["expires_at"] = json!(crate::now_ms() + REQUEST_TIMEOUT.as_millis() as u64);
         let dsh_creation = runtime == "dsh" && kind == "create_session";
         let handoff_creation = dsh_creation && request_id.starts_with("handoff:") && request_id.ends_with(":create");
         {
@@ -973,15 +1162,18 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         // this request ID. Without a published reservation, only a new
                         // Host boot may finish the incomplete creation.
                         let (boot, seen): (String, u64) = db.query_row("SELECT boot,seen FROM runtime_hosts WHERE runtime=?1", [runtime], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                        if boot == prior_boot || crate::now_ms().saturating_sub(seen) > 15000 {
+                        if boot == prior_boot || crate::now_ms().saturating_sub(self.effective_seen(runtime, seen)) > 15000 {
                             return decode_result(receipt, dsh_creation);
                         }
+                        launch?;
+                        check_capacity(db, runtime, &boot)?;
                         db.execute("UPDATE runtime_commands SET boot=?2,body=?3,status='queued',result=NULL WHERE id=?1", params![request_id, boot, serde_json::to_string(&body)?])?;
                     } else {
                         return decode_result(receipt, dsh_creation);
                     }
                 }
             } else {
+                launch?;
                 let host: Option<(String, u64)> = db
                     .query_row(
                         "SELECT boot,seen FROM runtime_hosts WHERE runtime=?1",
@@ -990,9 +1182,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     )
                     .optional()?;
                 let (boot, seen) = host.context("runtime is not connected")?;
-                if crate::now_ms().saturating_sub(seen) > 15000 {
+                if crate::now_ms().saturating_sub(self.effective_seen(runtime, seen)) > 15000 {
                     bail!("runtime is offline")
                 }
+                check_capacity(db, runtime, &boot)?;
                 db.execute(
                     "INSERT INTO runtime_commands VALUES(?1,?2,?3,?4,?5,'queued',NULL)",
                     params![
@@ -1006,7 +1199,6 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             }
         }
         self.queued.notify_waiters();
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         loop {
             // Register before reading so a receipt between the read and the
             // wait still wakes us.
@@ -1345,10 +1537,11 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
     pub fn release(&self, runtime: &str, boot: &str) -> Result<()> {
         let guard = self.db.lock();
         let db = guard.as_ref().context("Runtime unavailable")?;
-        db.execute(
+        let released = db.execute(
             "UPDATE runtime_hosts SET seen=0 WHERE runtime=?1 AND boot=?2",
             params![runtime, boot],
         )?;
+        if released != 0 { self.host_seen.lock().remove(runtime); }
         Ok(())
     }
 
@@ -1356,37 +1549,30 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         let mut guard = self.db.lock();
         let db = guard.as_mut().context("runtime unavailable")?;
         let tx = db.transaction()?;
-        let updated = tx.execute(
-            "UPDATE runtime_hosts SET seen=?3 WHERE runtime=?1 AND boot=?2",
-            params![runtime, boot, crate::now_ms()],
-        )?;
-        if updated == 0 {
+        let now = crate::now_ms();
+        let persisted: Option<u64> = tx.query_row(
+            "SELECT seen FROM runtime_hosts WHERE runtime=?1 AND boot=?2",
+            params![runtime, boot], |row| row.get(0),
+        ).optional()?;
+        let Some(persisted) = persisted else {
             tracing::debug!(%runtime, "runtime claim rejected because the caller no longer owns the lease");
             bail!("runtime ownership changed; publish before claiming")
+        };
+        if persisted == 0 || now.saturating_sub(persisted) >= HOST_FLUSH_MS {
+            tx.execute("UPDATE runtime_hosts SET seen=?2 WHERE runtime=?1", params![runtime, now])?;
         }
+        // Expired rows must not consume a batch and leave live commands
+        // sleeping for another entire long poll.
+        let expired = expire_queued(&tx, runtime, boot)?;
         let bodies: Vec<String> = {
-            let mut stmt=tx.prepare("SELECT body FROM runtime_commands WHERE runtime=?1 AND boot=?2 AND status='queued' ORDER BY rowid LIMIT 16")?;
-            let rows = stmt.query_map(params![runtime, boot], |r| r.get(0))?;
+            let mut stmt=tx.prepare("SELECT body FROM runtime_commands WHERE runtime=?1 AND boot=?2 AND status='queued' ORDER BY rowid LIMIT ?3")?;
+            let rows = stmt.query_map(params![runtime, boot, CLAIM_BATCH], |r| r.get(0))?;
             rows.collect::<std::result::Result<_, _>>()?
         };
-        let parsed: Vec<Value> = bodies
+        let commands: Vec<Value> = bodies
             .iter()
             .map(|b| serde_json::from_str(b))
             .collect::<std::result::Result<_, _>>()?;
-        let mut commands = vec![];
-        for command in parsed {
-            if command["expires_at"].as_u64().unwrap_or(0) <= crate::now_ms() {
-                tx.execute(
-                    "UPDATE runtime_commands SET status='done',result=?2 WHERE id=?1",
-                    params![
-                        command["id"].as_str().unwrap_or_default(),
-                        json!({"error":"Runtime request expired before dispatch"}).to_string()
-                    ],
-                )?;
-            } else {
-                commands.push(command);
-            }
-        }
         for command in &commands {
             tx.execute(
                 "UPDATE runtime_commands SET status='claimed' WHERE id=?1",
@@ -1394,6 +1580,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             )?;
         }
         tx.commit()?;
+        self.host_seen.lock().insert(runtime.into(), now);
+        if expired > 0 {
+            self.settled.notify_waiters();
+        }
         Ok(json!({"commands":commands}))
     }
 
@@ -1531,6 +1721,26 @@ mod tests {
         assert_eq!(publish(json!({"status":"exited"}))["exited_at"], exited["exited_at"]);
     }
 
+    #[tokio::test]
+    async fn alias_publication_does_not_inherit_title_from_different_session_uuid() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |session_id: &str, aliases: &[&str], dto: Value| {
+            let batch = serde_json::from_value(json!({
+                "runtime":"dsh","boot_id":"boot","sessions":[{"session_id":session_id,"aliases":aliases,"dto":dto,"events":[]}]
+            })).unwrap();
+            let result = ctx.runtimes.publish(&ctx, batch).unwrap();
+            ctx.runtimes.snapshot(result["sessions"][0]["id"].as_u64().unwrap()).unwrap()
+        };
+        let old = publish("old", &[], json!({"title":"Old","session_uuid":"session-old"}));
+        let renamed = publish("renamed", &["old"], json!({"session_uuid":"session-old"}));
+        assert_eq!(renamed["id"], old["id"]);
+        assert_eq!(renamed["title"], "Old");
+        let other = publish("other", &["renamed"], json!({"session_uuid":"session-other"}));
+        assert!(other["title"].is_null());
+    }
+
     #[test]
     fn process_liveness_uses_a_real_pid_on_every_platform() {
         let me = std::process::id() as u64;
@@ -1575,6 +1785,172 @@ mod tests {
         assert_eq!(ctx.runtimes.history(first, 0, 10).unwrap().len(), 1, "transcript is retained");
         assert_eq!(stable_gui_key("codex", ""), None);
         assert_eq!(stable_gui_key("codex", "bad uuid"), None);
+    }
+
+    #[tokio::test]
+    async fn hot_index_and_directory_patch_only_changed_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let registry = &ctx.runtimes;
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        {
+            let guard = registry.db.lock();
+            guard.as_ref().unwrap().execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<3398)
+                 INSERT INTO runtime_sessions(runtime,native_id,dto)
+                 SELECT 'dsh','cold-'||i,json_object('runtime','dsh','status','exited','title',hex(zeroblob(800))) FROM n",
+                [],
+            ).unwrap();
+        }
+        let id = registry.publish(&ctx, publication("boot")).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        let before = registry.published_rows();
+        assert_eq!(before.len(), 3399);
+        let first = registry.dispatch_index().unwrap();
+        assert_eq!(first.live.len(), 1);
+        assert!(first.live.contains(&id));
+        let mut input = publication("boot");
+        input.sessions[0].dto["status"] = json!("exited");
+        registry.publish(&ctx, input).unwrap();
+        let after = registry.published_rows();
+        assert_eq!(before.iter().zip(after.iter()).filter(|(a,b)| Arc::ptr_eq(&a.1, &b.1)).count(), 3398);
+        assert_eq!(before.last().unwrap().1["status"], "idle");
+        assert_eq!(after.last().unwrap().1["status"], "exited");
+        assert!(registry.dispatch_index().unwrap().live.is_empty());
+        assert!(first.live.contains(&id));
+    }
+
+    #[tokio::test]
+    async fn host_heartbeats_share_a_flush_window_and_preserve_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let registry = &ctx.runtimes;
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let beat = || {
+            let mut input = publication("boot");
+            input.sessions.clear();
+            registry.publish(&ctx, input).unwrap();
+        };
+        beat();
+        let changes = || registry.db.lock().as_ref().unwrap().query_row("SELECT total_changes()", [], |r| r.get::<_, u64>(0)).unwrap();
+        let age = |ms: u64| {
+            registry.db.lock().as_ref().unwrap().execute(
+                "UPDATE runtime_hosts SET seen=?1", [crate::now_ms() - ms],
+            ).unwrap();
+        };
+        age(20_000);
+        let initial = changes();
+        for _ in 0..8 {
+            beat();
+            registry.claim("dsh", "boot").unwrap();
+        }
+        assert_eq!(changes(), initial);
+        assert!(registry.available("dsh"));
+        assert!(registry.publish(&ctx, publication("other")).is_err());
+        age(HOST_FLUSH_MS);
+        let due = changes();
+        registry.claim("dsh", "boot").unwrap();
+        beat();
+        assert_eq!(changes(), due + 1);
+        registry.release("dsh", "boot").unwrap();
+        assert!(!registry.available("dsh"));
+        registry.publish(&ctx, publication("other")).unwrap();
+        assert!(registry.claim("dsh", "boot").is_err());
+    }
+
+    #[tokio::test]
+    async fn dispatch_index_reuses_unchanged_publications_and_invalidates_after_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let registry = &ctx.runtimes;
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |status: &str| {
+            let mut input = publication("boot");
+            input.runtime = "gui".into();
+            input.sessions[0].dto["status"] = json!(status);
+            registry.publish(&ctx, input).unwrap()["sessions"][0]["id"].as_u64().unwrap()
+        };
+        let id = publish("idle");
+        let first = registry.dispatch_index().unwrap();
+        assert_eq!(first.idle_gui, [id]);
+        assert!(first.live.contains(&id));
+        assert!(registry.session_cache.lock().is_none());
+        let mut rows = registry.snapshots();
+        rows[0]["dto"]["title"] = json!("projected");
+        let generation = registry.generation();
+        publish("idle");
+        assert_eq!(generation, registry.generation());
+        assert!(Arc::ptr_eq(&first, &registry.dispatch_index().unwrap()));
+        assert_eq!(registry.snapshots()[0]["dto"]["title"], "Shared conversation");
+        publish("busy");
+        let busy = registry.dispatch_index().unwrap();
+        assert!(busy.idle_gui.is_empty() && busy.live.contains(&id));
+        publish("exited");
+        assert!(registry.dispatch_index().unwrap().live.is_empty());
+        assert!(registry.gui_publications().is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_local_launch_paths_fail_before_enqueue_and_do_not_mask_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let registry = &ctx.runtimes;
+        registry.open(&root.path().join("runtime.sqlite")).unwrap();
+        registry.publish(&ctx, publication("boot")).unwrap();
+        let missing = root.path().join("gone");
+        for field in ["cwd", "executable"] {
+            let payload = json!({(field): missing});
+            let error = registry.request("dsh", None, "create_session", payload, "missing").await.unwrap_err().to_string();
+            assert!(error.contains("ENOENT") && error.contains(field), "{error}");
+        }
+        assert!(registry.claim("dsh", "boot").unwrap()["commands"].as_array().unwrap().is_empty());
+        validate_launch_paths("create_session", &json!({"cwd":missing,"node_id":"remote"})).unwrap();
+        let payload = json!({"cwd":missing});
+        let body = json!({"runtime":"dsh","id":"created","session_id":null,"kind":"create_session","payload":payload});
+        registry.db.lock().as_ref().unwrap().execute(
+            "INSERT INTO runtime_commands VALUES('created','dsh','boot',?1,?1,'done',?2)",
+            params![body.to_string(), json!({"value":{"id":1,"runtime_session_id":"ok"}}).to_string()],
+        ).unwrap();
+        assert_eq!(registry.request("dsh", None, "create_session", payload, "created").await.unwrap()["id"], 1);
+    }
+
+    #[tokio::test]
+    async fn expired_backlog_does_not_starve_current_claim_or_exceed_queue_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let registry = &ctx.runtimes;
+        registry.open(&root.path().join("runtime.sqlite")).unwrap();
+        registry.publish(&ctx, publication("boot")).unwrap();
+        {
+            let mut db = registry.db.lock();
+            let tx = db.as_mut().unwrap().transaction().unwrap();
+            for n in 0..MAX_QUEUED {
+                let body = json!({"id":n.to_string(),"expires_at":crate::now_ms()+60000});
+                tx.execute("INSERT INTO runtime_commands VALUES(?1,'dsh','boot','',?2,'queued',NULL)",
+                    params![n.to_string(), body.to_string()]).unwrap();
+            }
+            assert!(check_capacity(&tx, "dsh", "boot").is_err());
+            tx.execute("UPDATE runtime_commands SET body=json_set(body,'$.expires_at',0) WHERE rowid<=?1", [CLAIM_BATCH]).unwrap();
+            tx.commit().unwrap();
+        }
+        let result = registry.claim("dsh", "boot").unwrap();
+        assert_eq!(result["commands"].as_array().unwrap().len(), CLAIM_BATCH);
+        assert_eq!(result["commands"][0]["id"], CLAIM_BATCH.to_string());
+    }
+
+    #[tokio::test]
+    async fn live_directory_skips_retired_rows_without_truncating_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let rows = (0..3404).map(|id| {
+            let status = if id < 126 { "idle" } else { "exited" };
+            (id, Arc::new(json!({"runtime":"dsh","status":status})))
+        }).collect();
+        *registry.session_cache.lock() = Some(Arc::new(rows));
+        let live = registry.directory(None, true);
+        assert_eq!(live.len(), 126);
+        assert!(live.iter().all(|row| row["dto"]["status"] == "idle"));
+        assert_eq!(registry.snapshots().len(), 3404);
     }
 
     #[tokio::test]
@@ -1655,12 +2031,18 @@ mod tests {
 
     #[test]
     fn bounded_runtime_payload_keeps_small_output_intact() {
+        let mut nested = json!({"input":{"args":"中".repeat(100000)}, "content":["x".repeat(100000)], "tool_use":"a".repeat(100000)});
+        bounded_runtime_payload(&mut nested, false);
+        for key in ["input", "content", "tool_use"] {
+            assert!(nested[key].to_string().contains("truncated"));
+            assert!(nested[key].to_string().len() < RUNTIME_OUTPUT_LIMIT + 128);
+        }
         let mut small = json!({"id":"t1","output":"short"});
-        bounded_runtime_payload(&mut small);
+        bounded_runtime_payload(&mut small, true);
         assert_eq!(small["output"], "short");
         let big = "x".repeat(100_000);
         let mut large = json!({"id":"t2","output":big});
-        bounded_runtime_payload(&mut large);
+        bounded_runtime_payload(&mut large, true);
         let stored = large["output"].as_str().unwrap();
         assert!(stored.len() < RUNTIME_OUTPUT_LIMIT + 80, "{}", stored.len());
         assert!(stored.ends_with("bytes]"));
@@ -1800,6 +2182,10 @@ mod tests {
         assert_eq!(registry.history(1, 0, 1).unwrap()[0].ts, 104);
         let guard = registry.db.lock();
         let db = guard.as_ref().unwrap();
+        for (key, expected) in [("synchronous", 1), ("cache_size", -32000),
+            ("journal_size_limit", 16777216), ("temp_store", 2)] {
+            assert_eq!(db.pragma_query_value(None, key, |r| r.get::<_, i64>(0)).unwrap(), expected);
+        }
         for (sql, index, args) in [
             (RECENT_HISTORY_SQL, "runtime_events_session_ts", vec![1, 0, 3]),
             (INCREMENTAL_HISTORY_SQL, "runtime_events_session_ts", vec![1, 2, 3]),

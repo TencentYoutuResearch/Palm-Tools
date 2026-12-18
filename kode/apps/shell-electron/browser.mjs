@@ -1,6 +1,7 @@
+import { requestMedia } from './web-policy.mjs'
 /** User-facing embedded Chromium pages. Deliberately no preload, Node, agent
  * control or shared cookies with the extension/UI partition. */
-import { WebContentsView, session } from 'electron'
+import { WebContentsView, session, dialog } from 'electron'
 import { viewBounds } from './views.mjs'
 
 export function browserUrl(raw) {
@@ -14,7 +15,11 @@ export class SidebarBrowser {
     this.window = window
     this.pages = new Map()
     const isolated = session.fromPartition('persist:kode-sidebar-browser')
-    isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    isolated.setPermissionRequestHandler((wc, permission, callback, details) => {
+      const page = [...this.pages.values()].find(item => item.view.webContents === wc)
+      requestMedia(page, wc, permission, details, options => dialog.showMessageBox(window, options))
+        .then(callback, () => callback(false))
+    })
     isolated.setPermissionCheckHandler(() => false)
   }
   ownerPages(owner) { return [...this.pages.values()].filter(page => page.owner === owner) }

@@ -1,4 +1,6 @@
-import { readSessionList } from './session-list-read.js'
+import { invalidateSessionList, readSessionList } from './session-list-read.js'
+import { isAbsolute } from 'node:path'
+import { stat } from 'node:fs/promises'
 import { startupTrace } from './startup-trace.js'
 import { scheduler } from 'node:timers/promises'
 import { readNativeSessionSummary } from './native-session-summary.js'
@@ -207,8 +209,41 @@ export async function importSavedSession(ctx, client, tab, options = {}) {
   finally { if (pending.get(key) === operation) pending.delete(key) }
 }
 
-async function importSession(ctx, client, tab, { fresh = false, discovered = false, localSessionId, refreshOnly = false } = {}) {
+const SESSION_LIST_CACHE_MS = 2000
+
+async function validateImportWorkspace(registry, cwd, { checkFs = false } = {}) {
+  if (typeof cwd !== 'string' || !cwd.trim() || !isAbsolute(cwd)) {
+    throw Object.assign(new Error('Saved session working directory must be an existing absolute directory on this Host'), { code: 'EINVAL' })
+  }
+  const listed = registry?.list?.().find(workspace => workspace.path === cwd)
+  if (listed) return listed
+  let resolved
+  if (typeof registry?.resolveByPath === 'function') {
+    try {
+      resolved = await registry.resolveByPath(cwd)
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR' || /\bENOENT\b|no such file|not exist/i.test(error?.message ?? '')) {
+        throw Object.assign(new Error(`Saved session working directory does not exist on this Host: ${cwd}`), { code: error.code ?? 'ENOENT' })
+      }
+      throw error
+    }
+  }
+  if (resolved) return resolved
+  if (checkFs) {
+    let info
+    try { info = await stat(cwd) } catch (error) {
+      throw Object.assign(new Error(`Saved session working directory does not exist on this Host: ${cwd}`), { code: error.code ?? 'ENOENT' })
+    }
+    if (!info.isDirectory()) {
+      throw Object.assign(new Error(`Saved session working directory is not a directory on this Host: ${cwd}`), { code: 'ENOTDIR' })
+    }
+  }
+  return undefined
+}
+
+async function importSession(ctx, client, tab, { fresh = false, discovered = false, localSessionId, refreshOnly = false, validateCwd = false } = {}) {
   if (!tab.session_id || !tab.cwd || !tab.backend_key) throw new Error('Saved session is missing its native identity')
+  if (!isAbsolute(tab.cwd)) throw Object.assign(new Error('Saved session working directory must be an existing absolute directory on this Host'), { code: 'EINVAL' })
   if (fresh) {
     // Kode's startup restore probes the transcript with a tail window, which
     // reports a missing file as available but truncated. Ask the same
@@ -219,7 +254,7 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     startupTrace('restore transcript-probe', { available: Boolean(probe?.available), backend: tab.backend_key })
     if (!probe?.available) throw new Error('Native CLI transcript is unavailable on this Host')
   }
-  const published = await client.call('/api/v1/messaging/runtime/sessions')
+  const published = await client.call('/api/v1/messaging/runtime/sessions?live_only=1')
   const live = (published.sessions ?? []).find(row => row.backend_key === tab.backend_key
     && (row.runtime === 'gui' && row.session_uuid === tab.session_id || row.runtime === 'dsh' && row.native_thread_id === tab.session_id)
     && !row.runtime_saved && row.status !== 'exited' && (row.owner_alive ?? row.runtime_online))
@@ -252,13 +287,15 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     ?? savedImportIdentity(tab, profile.id, runtime.profiles.bindings, registry.archivedSessionIds)
   const idToRefresh = localSessionId ?? reuse
   if (live && (live.runtime_session_id ?? live.session_uuid) !== idToRefresh) return { sharedSession: live, imported: false }
+  // Pre-validate missing unregistered working directories before reading local
+  // summaries, reloading large native transcripts, or creating a workspace.
+  let workspace = refreshOnly ? undefined : await validateImportWorkspace(registry, tab.cwd, { checkFs: validateCwd })
   const existing = await readNativeSessionSummary(ctx, idToRefresh)
   const binding = runtime.profiles.binding?.(idToRefresh)
   const stored = existing && binding?.threadId === tab.session_id && binding.profile.id === profile.id
   const update = stored && !existing.running && await reloadNativeTurns(ctx, client, tab, idToRefresh)
   if (refreshOnly) return { sessionId: idToRefresh, historyPending: stored && !existing.running && !update?.aligned }
   if (fresh && live && !update?.aligned) return { sharedSession: live, imported: false }
-  let workspace = registry.list().find(workspace => workspace.path === tab.cwd) ?? await registry.resolveByPath(tab.cwd)
   if (fresh && update?.aligned) {
     // Kode archived it when the conversation moved to a terminal.
     await registry.unarchiveSession(reuse)
@@ -274,7 +311,8 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
   const priorBinding = runtime.profiles.binding?.(id)
   if (priorBinding?.threadId && (priorBinding.threadId !== tab.session_id || priorBinding.profile.id !== profile.id)) throw new Error('Saved session identity conflicts with an existing native conversation')
   const doc = new BackendDocument(client, 'session-index'), state = await doc.read() ?? { version: 1 }
-  const locallyStored = (await controller.list({})).items.some(row => row.sessionId === id)
+  const locallyStored = (id === idToRefresh && Boolean(existing))
+    || (await readSessionList(controller, undefined, { maxAgeMs: SESSION_LIST_CACHE_MS })).items.some(row => row.sessionId === id)
   // Archiving closed it; opening it again (resume, a saved tab) reopens it.
   if (locallyStored && registry.archivedSessionIds?.includes(id)) await registry.unarchiveSession(id)
   if (locallyStored && priorBinding?.threadId === tab.session_id && !blankCopy) {
@@ -309,9 +347,12 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
   // it never creates a directory or starts an Agent, and retries reuse its ID.
   workspace ??= await ensureWorkspace(registry, tab.cwd)
   await factory.importHistory(id, buildHistorySeed(transcript ?? {}, selection), tab.cwd, selection)
-  const previous = await controller.list({})
+  const previous = await readSessionList(controller)
   let sessionId = previous.items.find(row => row.sessionId === id)?.sessionId
-  if (!sessionId) sessionId = (await controller.create({ sessionId: id, workspaceId: workspace.id, agentPreset: 'kode-native' })).sessionId
+  if (!sessionId) {
+    sessionId = (await controller.create({ sessionId: id, workspaceId: workspace.id, agentPreset: 'kode-native' })).sessionId
+    invalidateSessionList(controller)
+  }
   if (sessionId !== id) throw new Error('Saved session identity changed unexpectedly')
   const { agent, error } = await controller.resolveAgent(id)
   if (error) throw new Error(error.message)
@@ -338,7 +379,7 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
 async function latestCopy(controller, bindings, threadId, profileId, archivedIds = []) {
   const ids = Object.entries(bindings ?? {}).filter(([, binding]) => binding.threadId === threadId && binding.profile?.id === profileId).map(([id]) => id)
   if (ids.length < 2) return ids[0]
-  const rows = new Map((await controller.list({})).items.map(row => [row.sessionId, row]))
+  const rows = new Map((await readSessionList(controller, undefined, { maxAgeMs: SESSION_LIST_CACHE_MS })).items.map(row => [row.sessionId, row]))
   const archived = new Set(archivedIds)
   return ids.filter(id => rows.has(id)).sort((a, b) =>
     Number(!rows.get(b).blank) - Number(!rows.get(a).blank) ||

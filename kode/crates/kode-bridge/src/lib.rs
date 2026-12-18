@@ -58,8 +58,11 @@ pub mod quota_usage;
 pub mod net;
 pub mod remote_devices;
 pub mod remote_hosts;
+mod directory_cache;
+pub mod pending_watch;
 pub mod runtime;
 pub mod runtime_retention;
+mod disk_maintenance;
 pub mod usage_ledger;
 mod scan_cache;
 pub mod semantic;
@@ -258,6 +261,7 @@ impl EventEnvelope {
 }
 
 pub struct BridgeBus {
+    session_wake: tokio::sync::watch::Sender<()>,
     tx: broadcast::Sender<EventEnvelope>,
     seq: std::sync::atomic::AtomicU64,
     history: Mutex<HashMap<SessionId, Vec<EventEnvelope>>>,
@@ -269,10 +273,15 @@ impl BridgeBus {
         let (tx, _) = broadcast::channel(256);
         Self {
             tx,
+            session_wake: tokio::sync::watch::channel(()).0,
             seq: std::sync::atomic::AtomicU64::new(0),
             history: Mutex::new(HashMap::new()),
             semantic_tasks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn session_wakes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.session_wake.subscribe()
     }
 
     pub fn latest_seq(&self) -> u64 {
@@ -290,6 +299,9 @@ impl BridgeBus {
     }
 
     pub fn emit(&self, mut env: EventEnvelope) {
+        if matches!(env.r#type.as_str(), "session.created" | "session.exited") {
+            self.session_wake.send_replace(());
+        }
         if env.r#type == "session.exited" {
             if let Some(task) = self.semantic_tasks.lock().remove(&env.session_id) {
                 task.abort();
@@ -1005,8 +1017,13 @@ fn spawn_status_ticker(ctx: Arc<Ctx>) {
     tokio::spawn(async move {
         tracing::info!("status ticker started (200ms interval)");
         let mut last_status: HashMap<SessionId, &'static str> = HashMap::new();
+        let mut wake = ctx.bus.session_wakes();
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if ctx.sessions.lock().values().all(|s| matches!(s.state.status, CoreStatus::Exited(_))) {
+                tokio::select! { _ = wake.changed() => {}, _ = tokio::time::sleep(Duration::from_secs(30)) => {} }
+            } else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
             let mut sessions = ctx.sessions.lock();
             for (id, s) in sessions.iter_mut() {
                 // s.feed() 会在 event_router 里同步把 Starting/Idle 改成 Busy;
@@ -1146,17 +1163,18 @@ fn spawn_turn_hold_from_bus(ctx: Arc<Ctx>) {
 /// GUI 通过 `memory.pending` 事件更新状态栏 badge,再用 HTTP API 拉取/审核详情。
 fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
     tokio::spawn(async move {
-        tracing::info!("memory pending watcher started (1500ms interval)");
+        tracing::info!("memory pending watcher started");
         let mut last: Option<usize> = None;
-        let mut tick = tokio::time::interval(Duration::from_millis(1500));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut watch = None;
         loop {
-            tick.tick().await;
-            // Follow the lazily opened vault instead of forcing it open at
-            // startup: both headless and workbench services share this path.
+            if let Some(watcher) = &watch {
+                crate::pending_watch::PendingWatch::changed(watcher).await;
+            }
             let Some(mem) = ctx.active_memory_if_open() else {
+                tokio::time::sleep(Duration::from_secs(15)).await;
                 continue;
             };
+            watch.get_or_insert_with(|| pending_watch::PendingWatch::new(&mem.root));
             let count = {
                 let store = mem.store.lock().await;
                 match store.count_pending() {
@@ -1346,7 +1364,7 @@ async fn host_status(
     Json(
         json!({"server":"online","cloud":cloud,"active_sessions":sessions,
         "runtimes":{"gui":ctx.runtimes.available("gui"),"dsh":ctx.runtimes.available("dsh")},
-        "direct_viewers":pairings.viewers(),"memory":memory}),
+        "direct_viewers":pairings.viewers(),"memory":memory,"worktree_disk":disk_maintenance::status()}),
     )
 }
 
@@ -1630,6 +1648,7 @@ async fn create_session(
     let (key, mut backend, default, profile_id) = ctx.launch_backend(&req.backend_key, req.resume_session_uuid.as_deref()).await
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     req.backend_key = key;
+    let mut inherited_effort = false;
     if req.model.as_deref().is_none_or(|model| model.trim().is_empty()) {
         if let Some(selection) = &default {
             if selection["fast"] == true {
@@ -1639,27 +1658,49 @@ async fn create_session(
                 req.model = Some(model.into());
                 if req.reasoning_effort.is_none() {
                     req.reasoning_effort = selection["reasoningEffort"].as_str().map(str::to_owned);
+                    inherited_effort = req.reasoning_effort.is_some();
                 }
                 if authority.is_some() && req.reasoning_effort.is_none() {
                     let advertised = model_discovery::discover_models_with_config_cached(&req.backend_key, &backend, false).await.map_err(ApiError::BadRequest)?;
-                    if !advertised.models.iter().any(|row| row.id == model) {
+                    if model_discovery::resolve_terminal_route(&advertised.models, model, None).is_none() {
                         return Err(ApiError::BadRequest(format!("Configured model {model} is unavailable on this execution host")));
                     }
                 }
             }
         }
     }
+    let mut launch_model = req.model.clone();
+    let mut effort_args = Vec::new();
     if let Some(effort) = req.reasoning_effort.as_deref() {
         let model = req.model.as_deref()
             .ok_or_else(|| ApiError::BadRequest("reasoning_effort requires a model".into()))?;
-        let catalogue = model_discovery::discover_models_with_config_cached(&req.backend_key, &backend, false)
-            .await.map_err(ApiError::BadRequest)?;
-        let selected = catalogue.models.iter().find(|row| row.id == model)
-            .ok_or_else(|| ApiError::BadRequest(format!("Model {model} is not advertised by this Agent")))?;
-        backend.args.extend(mobile_setup::desktop_effort_args(
-            backend.protocol_key(&req.backend_key), selected, effort,
-        )?);
+        // DSH addresses a model by its id plus an effort. CLIs that publish one
+        // row per effort (`gemini-4-carbon-medium`) carry it in the id they launch with.
+        let applied = model_discovery::discover_models_with_config_cached(&req.backend_key, &backend, false)
+            .await
+            .map_err(ApiError::BadRequest)
+            .and_then(|catalogue| {
+                let route = model_discovery::resolve_terminal_route(&catalogue.models, model, Some(effort));
+                match &route {
+                    Some(route) if route.effort_in_id => {
+                        launch_model = Some(route.id.clone());
+                        Ok(Vec::new())
+                    }
+                    Some(route) => mobile_setup::desktop_effort_args(
+                        backend.protocol_key(&req.backend_key), &route.model, effort,
+                    ),
+                    None => Err(ApiError::BadRequest(format!("Model {model} is not advertised by this Agent"))),
+                }
+            });
+        match applied {
+            Ok(args) => effort_args = args,
+            // A DSH default selection is a preference: a terminal session that
+            // cannot honor its effort still opens, on the model's own effort.
+            Err(_) if inherited_effort => req.reasoning_effort = None,
+            Err(error) => return Err(error),
+        }
     }
+    backend.args.extend(effort_args.iter().cloned());
     // Append extra_args to the backend args (e.g. --add-dir for directory trust).
     if let Some(extra) = &req.extra_args {
         backend.args.extend(extra.iter().cloned());
@@ -1673,14 +1714,15 @@ async fn create_session(
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
-    let memory_enabled = if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
-        session_mcp::reserve_gui_session(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
+    let memory = if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
+        session_mcp::reserve_gui_session_with_policy(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
     } else {
-        ctx.runtimes.workbench_store.lock().upgrade().is_none_or(|store| {
+        let enabled = ctx.runtimes.workbench_store.lock().upgrade().is_none_or(|store| {
             store.document("integrations").is_ok_and(|doc| doc["value"]["memory_enabled"] != false)
-        })
+        });
+        session_mcp::LaunchMemory { enabled, auto_recall: enabled }
     };
     if let Some(persona) = req.system_prompt.as_deref() {
         if let Some(args) = kode_core::session::inject_persona(
@@ -1709,7 +1751,7 @@ async fn create_session(
             &backend.args,
             backend.protocol_key(&req.backend_key),
             &cwd,
-            memory_enabled,
+            memory.auto_recall,
             req.memory_context.as_deref(),
         );
         let client = acp::Client::start_with_memory(
@@ -1721,8 +1763,8 @@ async fn create_session(
             req.permission_mode.as_deref(),
             req.model.as_deref(),
             None,
-            memory_enabled,
-            memory_enabled,
+            memory.enabled,
+            memory.auto_recall,
         )
         .await
         .map_err(ApiError::BadRequest)?;
@@ -1741,7 +1783,14 @@ async fn create_session(
         session.backend_protocol = backend.protocol_key(&req.backend_key).into();
         session.launch_config = backend.clone();
         session.agent_profile_id = profile_id;
-        session.state.reasoning_effort = req.reasoning_effort.clone();
+        // An ACP Agent selects effort through a config option, unless a CLI
+        // flag already delivered it.
+        session.state.reasoning_effort = match req.reasoning_effort.as_deref() {
+            Some(effort) if effort_args.is_empty() && !model_discovery::is_model_default_effort(effort) => {
+                client.apply_effort(effort).await.ok().flatten()
+            }
+            _ => req.reasoning_effort.clone(),
+        };
         if let Some(requested_title) = req
             .title
             .as_deref()
@@ -1753,6 +1802,7 @@ async fn create_session(
         }
         let dto = session_to_dto(&session);
         ctx.sessions.lock().insert(id, session);
+        ctx.bus.session_wake.send_replace(());
         ctx.acp.insert(id, client.clone());
         if !req.headless {
             ctx.bus.emit(EventEnvelope::new(
@@ -1769,10 +1819,10 @@ async fn create_session(
     if req.transport.as_deref().is_some_and(|value| value != "pty") {
         return Err(ApiError::BadRequest("Unknown session transport".into()));
     }
-    let model = sanitize_requested_model(req.model.as_deref());
+    let model = sanitize_requested_model(launch_model.as_deref());
     let mut extra_env = build_session_env(&ctx, id, &req.backend_key, req.term_theme.as_deref());
-    extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory_enabled).to_string()));
-    extra_env.push(("KODE_MEMORY_PROMPT_ENABLED".into(), u8::from(memory_enabled).to_string()));
+    extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory.enabled).to_string()));
+    extra_env.push(("KODE_MEMORY_PROMPT_ENABLED".into(), u8::from(memory.auto_recall).to_string()));
     extra_env.push(("KODE_MEMORY_SESSION".into(), uuid::Uuid::new_v4().to_string()));
     extra_env.push(("KODE_MEMORY_CWD".into(), cwd.to_string_lossy().into_owned()));
     extra_env.push(("KODE_BACKEND_PROTOCOL".into(), backend.protocol_key(&req.backend_key).into()));
@@ -1789,7 +1839,7 @@ async fn create_session(
         req.resume_session_uuid.as_deref(),
         req.permission_mode.as_deref(),
         model.as_deref(),
-        memory_enabled,
+        memory.auto_recall,
         req.memory_context.as_deref(),
         &extra_env,
         req.prompt.as_deref(),
@@ -1824,6 +1874,7 @@ async fn create_session(
     }
     let dto = session_to_dto(&session);
     ctx.sessions.lock().insert(id, session);
+    ctx.bus.session_wake.send_replace(());
     if let (Some(sid), Some(backend_kind)) = (
         dto.session_uuid.as_deref(),
         kode_core::session::jsonl_tail::Backend::from_backend_key(
@@ -1925,13 +1976,11 @@ async fn get_session(
 ) -> Result<Json<Value>, ApiError> {
     let dto = if let Some(s) = ctx.sessions.lock().get(&id) {
         serde_json::to_value(session_to_dto(s)).unwrap_or_default()
-    } else if let Some(snap) = ctx
-        .runtimes
-        .snapshots()
-        .into_iter()
-        .find(|snap| snap["local_id"].as_u64() == Some(id))
-    {
-        snap["dto"].clone()
+    } else if let Some(mut dto) = ctx.runtimes.snapshot(id) {
+        if dto["runtime"] == "gui" && dto["status"] == "exited" {
+            dto["owner_alive"] = json!(false);
+        }
+        dto
     } else {
         return Err(ApiError::NotFound(format!("session {id}")));
     };
@@ -2222,6 +2271,7 @@ fn parse_transcript_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> 
                 _ => continue,
             };
             if let Some(text) = json_content_to_text(&message["content"]) {
+                let text = semantic::strip_task_board_prompt(role, &text);
                 if !is_control_line(role, text.trim()) {
                     messages.push(json!({"role":role,"text":text.trim(),"kind":"text"}));
                 }
@@ -2238,7 +2288,7 @@ fn parse_transcript_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> 
             };
             if let Some(raw) = json_content_to_text(&v["message"]["content"]) {
                 let text = if role == "user" {
-                    semantic::cursor_user_query(&raw)
+                    semantic::cursor_user_query(&semantic::strip_task_board_prompt(role, &raw))
                 } else {
                     raw.trim().to_string()
                 };
@@ -2265,6 +2315,7 @@ fn parse_transcript_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> 
                 let Some(text) = json_content_to_text(content) else {
                     continue;
                 };
+                let text = semantic::strip_task_board_prompt(out_role, &text);
                 let trimmed = text.trim();
                 if is_control_line(out_role, trimmed) {
                     continue;

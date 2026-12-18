@@ -2920,6 +2920,28 @@ var module = { exports: {} };
 				loadedTurns: turnNavigationItems,
 				transcriptView
 			});
+			const [historyDepth, setHistoryDepth] = (0, react.useState)(300);
+			const [background, setBackground] = (0, react.useState)(false);
+			(0, react.useEffect)(() => {
+				const list = scroll.listRef.current;
+				if (!list || typeof ResizeObserver === "undefined") return;
+				let timer;
+				const sync = () => {
+					clearTimeout(timer);
+					if (document.hidden || !list.getClientRects().length) timer = setTimeout(() => setBackground(true), 5000);
+					else setBackground(false);
+				};
+				const observer = new ResizeObserver(sync);
+				observer.observe(list);
+				document.addEventListener("visibilitychange", sync);
+				sync();
+				return () => {
+					clearTimeout(timer);
+					observer.disconnect();
+					document.removeEventListener("visibilitychange", sync);
+				};
+			}, [scroll.listRef]);
+			const clipped = scroll.followingTail && entries.length > historyDepth;
 			const flowContext = (0, react.useMemo)(() => ({ motion: scroll.motion }), [scroll.motion]);
 			return (0, react_jsx_runtime.jsxs)("div", {
 				className: ChatView_module_css_default.frame,
@@ -2928,7 +2950,11 @@ var module = { exports: {} };
 						items: railItems,
 						activeTurn: scroll.activeTurn,
 						busyTurn: scroll.busyTurn,
-						onNavigate: scroll.navigateToTurn,
+						onNavigate: item => {
+							if (!clipped) return scroll.navigateToTurn(item);
+							setHistoryDepth(entries.length);
+							requestAnimationFrame(() => scroll.navigateToTurn(item));
+						},
 						t
 					}),
 					(0, react_jsx_runtime.jsx)("div", {
@@ -2958,12 +2984,12 @@ var module = { exports: {} };
 											code: openError.code
 										})
 									}),
-									hasMore && (0, react_jsx_runtime.jsx)("div", {
+									(hasMore || clipped) && (0, react_jsx_runtime.jsx)("div", {
 										className: ChatView_module_css_default.older,
 										children: (0, react_jsx_runtime.jsx)("button", {
 											type: "button",
 											disabled: loadingOlder,
-											onClick: scroll.loadEarlier,
+											onClick: clipped ? () => setHistoryDepth(depth => depth + 300) : scroll.loadEarlier,
 											children: loadingOlder ? t("loading") : t("chat.loadOlder")
 										})
 									}),
@@ -2972,7 +2998,7 @@ var module = { exports: {} };
 										openExternalLink,
 										fileImages,
 										children: renderSlot("conversation.chat.flow", {
-											entries,
+											entries: background && scroll.followingTail ? entries.slice(-16) : clipped ? entries.slice(-historyDepth) : entries,
 											historyEdits,
 											pendingInputs,
 											lastInputTurn,
@@ -5972,7 +5998,7 @@ html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;backgr
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
 .kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
 html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{min-width:0;width:max-content;max-width:100%}
-.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0}
+.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0;isolation:isolate;overflow:hidden}
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
 html:not([data-kode-menu-camera=true]) .kode-token-notch-grid{justify-content:center;gap:6px}
 html:not([data-kode-menu-camera=true]) .kode-island-host,html:not([data-kode-menu-camera=true]) .kode-island-usage{flex-shrink:0;min-width:auto}
@@ -6054,6 +6080,41 @@ function toggleQuotaBackendPatch(preferences, rawKey, detectedKeys = []) {
     autoIncludeNew: false,
     included: nextIncluded,
     excluded: detected.filter(id => !included.has(id)),
+  }
+}
+function resolveQuotaRingSpec(backend, entries = [], preferences = null) {
+  const key = canonicalQuotaKey(backend)
+  const spec = key ? preferences?.quotaRings?.[key] : null
+  if (!spec || typeof spec.outer !== 'string' || !entries.length) return null
+  const outer = entries.find(entry => entry.key === spec.outer) ?? entries[0] ?? null
+  if (!outer) return null
+  const innerKey = typeof spec.inner === 'string' && spec.inner !== 'none' ? spec.inner : null
+  const inner = innerKey ? (entries.find(entry => entry.key === innerKey && entry.key !== outer.key) ?? null) : null
+  return { outer, inner }
+}
+function buildQuotaRingPatch(preferences, backend, which, entryKey, entries = []) {
+  const key = canonicalQuotaKey(backend)
+  const existing = resolveQuotaRingSpec(key, entries, preferences)
+  let outer = existing?.outer?.key ?? entries[0]?.key ?? ''
+  let inner = existing ? (existing.inner?.key ?? null) : (entries[1]?.key ?? null)
+  if (which === 'outer') {
+    outer = entryKey
+    if (inner === outer) inner = null
+  } else {
+    if (!entryKey || entryKey === 'none') {
+      inner = null
+    } else if (entryKey === outer) {
+      const alt = entries.find(entry => entry.key !== entryKey)?.key ?? null
+      if (alt) { outer = alt; inner = entryKey } else { inner = null }
+    } else {
+      inner = entryKey
+    }
+  }
+  return {
+    quotaRings: {
+      ...(preferences?.quotaRings ?? {}),
+      [key]: { outer, inner },
+    },
   }
 }
 const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
@@ -6451,15 +6512,39 @@ function compactQuota(snapshot, preferences = null) {
   return reading
 }
 
-function renderC2HaloRingSvg(h, item, size = 23) {
-  const cx = size / 2, cy = size / 2, sw = 1.85
+function renderC2HaloRingSvg(h, item, size = 23, preferences = null) {
+  const large = size > 40
+  const cx = size / 2, cy = size / 2
+  const sw = large ? 5.6 : 1.85
+  const swInner = large ? 5.0 : 1.65
+  const gap = large ? 4.2 : 1.1
   const rOut = (size - sw) / 2
-  const rIn = rOut - sw - 1.1
+  const rIn = rOut - sw / 2 - gap - swInner / 2
   const track = '#272f3a'
   const clampFrac = val => Math.max(0, Math.min(100, val)) / 100
+  const finiteEntries = accountWindowEntries(item).filter(entry => Number.isFinite(entry.window?.remaining_percent))
   if (item.unauth || !(item.windows ?? []).some(w => Number.isFinite(w.remaining_percent))) {
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-      h('circle', { cx, cy, r: (rOut - 0.3).toFixed(2), fill: 'none', stroke: '#58606d', strokeWidth: 1.6, strokeDasharray: '2.4 2.4' }))
+      h('circle', { cx, cy, r: (rOut - (large ? 0.8 : 0.3)).toFixed(2), fill: 'none', stroke: '#58606d', strokeWidth: large ? 4.5 : 1.6, strokeDasharray: large ? '6 6' : '2.4 2.4' }))
+  }
+  const ring = (key, r, rem, width = sw) => {
+    const full = (2 * Math.PI * r).toFixed(2)
+    const fill = (clampFrac(rem) * 2 * Math.PI * r).toFixed(2)
+    return [
+      h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: width }),
+      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: width,
+        strokeLinecap: 'round', strokeDasharray: `${fill} ${full}`, transform: `rotate(-90 ${cx} ${cy})` }),
+    ]
+  }
+  const custom = resolveQuotaRingSpec(item.backend, finiteEntries, preferences)
+  if (custom) {
+    if (!custom.inner) {
+      return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+        ...ring('single', rOut - (large ? 0.8 : 0.4), custom.outer.window.remaining_percent, large ? 6.0 : 2.0))
+    }
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      ...ring('outer', rOut, custom.outer.window.remaining_percent, sw),
+      ...ring('inner', rIn, custom.inner.window.remaining_percent, swInner))
   }
   const isAgy = item.backend === 'antigravity' || item.backend === 'agy'
   if (isAgy && item.groups.length >= 2) {
@@ -6476,55 +6561,49 @@ function renderC2HaloRingSvg(h, item, size = 23) {
           strokeLinecap: 'round', strokeDasharray: `${len} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
       ]
     }
-    const rSingle = hasInner ? rOut : rOut - 0.4
+    const rSingle = hasInner ? rOut : rOut - (large ? 0.8 : 0.4)
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
       ...(rightWins[0] ? semi('ro', rSingle, rightWins[0].remaining_percent, -83) : []),
       ...(leftWins[0] ? semi('lo', rSingle, leftWins[0].remaining_percent, 97) : []),
       ...(hasInner && rightWins[1] ? semi('ri', rIn, rightWins[1].remaining_percent, -83) : []),
       ...(hasInner && leftWins[1] ? semi('li', rIn, leftWins[1].remaining_percent, 97) : []))
   }
-  const entries = accountWindowEntries(item).filter(entry => Number.isFinite(entry.window?.remaining_percent))
-  const ring = (key, r, rem, width = sw) => {
-    const full = (2 * Math.PI * r).toFixed(2)
-    const fill = (clampFrac(rem) * 2 * Math.PI * r).toFixed(2)
-    return [
-      h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: width }),
-      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: width,
-        strokeLinecap: 'round', strokeDasharray: `${fill} ${full}`, transform: `rotate(-90 ${cx} ${cy})` }),
-    ]
-  }
-  if (entries.length <= 1) {
-    const rem = entries[0]?.window.remaining_percent ?? 0
+  if (finiteEntries.length <= 1) {
+    const rem = finiteEntries[0]?.window.remaining_percent ?? 0
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-      ...ring('single', rOut - 0.4, rem, 2.0))
+      ...ring('single', rOut - (large ? 0.8 : 0.4), rem, large ? 6.0 : 2.0))
   }
   return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-    ...ring('outer', rOut, entries[0].window.remaining_percent, 1.85),
-    ...ring('inner', rIn, entries[1].window.remaining_percent, 1.65))
+    ...ring('outer', rOut, finiteEntries[0].window.remaining_percent, sw),
+    ...ring('inner', rIn, finiteEntries[1].window.remaining_percent, swInner))
 }
 
-function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date(), resolveAvatar = null) {
+function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date(), resolveAvatar = null, preferences = null, showDot = false) {
   const min = accountMinRemaining(item)
   const tone = item.unauth ? 'muted' : quotaTone(min)
   const hud = formatAccountHud(item, now)
   const entries = accountWindowEntries(item).filter(e => Number.isFinite(e.window?.remaining_percent))
+  const custom = resolveQuotaRingSpec(item.backend, entries, preferences)
+  const summaryEntries = custom ? [custom.outer, ...(custom.inner ? [custom.inner] : [])] : entries
   const ariaSummary = item.unauth
     ? `${item.name} 暂无订阅额度`
-    : entries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
-  const hasDoubleRing = !item.unauth && (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2)
+    : summaryEntries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
+  const hasDoubleRing = !item.unauth && (custom
+    ? Boolean(custom.inner)
+    : (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2))
   return h('span', { key: item.backend, className: 'kode-c2-halo', 'data-backend': item.backend, 'data-level': tone,
     'data-selected': active ? 'true' : undefined, 'data-kode-hud': hud, title: hud, role: 'img',
     'aria-label': [item.name, ariaSummary].filter(Boolean).join(' · ') },
-    renderC2HaloRingSvg(h, item, 23),
-    renderBackendAvatar(h, item.backend, snapshot, hasDoubleRing ? 12 : 14, null, resolveAvatar))
+    renderC2HaloRingSvg(h, item, 23, preferences),
+    renderBackendAvatar(h, item.backend, snapshot, hasDoubleRing ? 12 : 14, showDot ? accountDotTone(item) : null, resolveAvatar))
 }
 
-function renderCompactQuota(h, snapshot, usageRows = [], activeBackend = null, resolveAvatar = null) {
+function renderCompactQuota(h, snapshot, usageRows = [], activeBackend = null, resolveAvatar = null, preferences = null) {
   const items = buildQuotaHaloItems(snapshot, usageRows)
   if (!items.length) return null
   const now = new Date()
   return h('span', { className: 'kode-island-quota-halos', role: 'group', 'aria-label': '本机订阅额度概览' },
-    ...items.map(item => renderC2QuotaHalo(h, item, snapshot, activeBackend === item.backend, now, resolveAvatar)))
+    ...items.map(item => renderC2QuotaHalo(h, item, snapshot, activeBackend === item.backend, now, resolveAvatar, preferences)))
 }
 
 function renderPaceMeter(h, entry, now) {
@@ -6550,7 +6629,35 @@ function renderPaceMeter(h, entry, now) {
       pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
 }
 
-function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}) {
+function renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTab, setQuotaTab, selectBackend, selectedBackend, updatedText, canManage, cliPickerOpen, setCliPickerOpen, hiddenCount, resolveAvatar, preferences, haloInTabs = false }) {
+  if (!accounts.length && !canManage) return null
+  return h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
+    ...accounts.map(account => {
+      const hud = formatAccountHud(account, now)
+      const isCurrent = validTab === account.backend
+      return h('button', { key: account.backend, type: 'button', role: 'tab', className: 'kode-n1-tab',
+        'aria-selected': isCurrent, 'data-filtered': selectedBackend === account.backend ? 'true' : undefined,
+        'data-backend': account.backend, 'data-kode-hud': hud, title: hud,
+        onClick: () => { setQuotaTab(account.backend); if (isCurrent) selectBackend(account.backend) } },
+        haloInTabs
+          ? renderC2QuotaHalo(h, account, snapshot, isCurrent, now, resolveAvatar, preferences, true)
+          : renderBackendAvatar(h, account.backend, snapshot, 16, accountDotTone(account), resolveAvatar),
+        h('span', { className: 'kode-n1-tab-label' }, account.name))
+    }),
+    accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
+    accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
+      'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
+      onClick: () => setQuotaTab('all') }, '全部并排'),
+    canManage && h('button', {
+      key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
+      'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
+      title: '选择在刘海和此处显示的本机订阅 CLI',
+      onClick: () => { setCliPickerOpen(value => !value) },
+    }, hiddenCount > 0 ? `⚙ 显示项 (已隐藏 ${hiddenCount})` : '⚙ 显示项'))
+}
+
+function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}, options = {}) {
+  const { hoistedTabs = false, ringEditorOpen = false, setRingEditorOpen = null } = options
   if (!snapshot && !failed && !loading) return null
   const allAccounts = (snapshot?.backends ?? []).map(account => {
     const name = usageBackendNames[account.backend] ?? account.backend
@@ -6573,32 +6680,18 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
   const accountByKey = new Map(allAccounts.map(account => [canonicalQuotaKey(account.backend), account]))
   const catalogKeys = [...new Set([...quotaCatalogOrder, ...detectedKeys])]
   const canManage = typeof onUpdatePreferences === 'function' && allAccounts.length > 0
+  const chosenEntries = chosen ? accountWindowEntries(chosen).filter(entry => Number.isFinite(entry.window?.remaining_percent)) : []
+  const canEditRings = Boolean(chosen && validTab !== 'all' && chosenEntries.length > 1 && typeof onUpdatePreferences === 'function' && typeof setRingEditorOpen === 'function')
+  const chosenRingSpec = chosen ? resolveQuotaRingSpec(chosen.backend, chosenEntries, preferences) : null
+  const selectedOuterKey = chosenRingSpec?.outer?.key ?? chosenEntries[0]?.key ?? ''
+  const selectedInnerKey = chosenRingSpec ? (chosenRingSpec.inner?.key ?? 'none') : (chosenEntries[1]?.key ?? 'none')
+  const chosenDoubleRing = chosenRingSpec ? Boolean(chosenRingSpec.inner) : chosenEntries.length > 1
   return h('section', { className: 'kode-quota kode-quota-n1', 'aria-label': '本机订阅额度' },
     !snapshot && loading && h('p', { className: 'kode-quota-note', role: 'status' }, '正在读取本机订阅额度…'),
     failed && !snapshot && !loading && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。',
       onRetry && ' ', onRetry && h('button', { type: 'button', onClick: onRetry }, '重试')),
     !failed && !loading && !allAccounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
-    (accounts.length > 0 || canManage) && h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
-      ...accounts.map(account => {
-        const hud = formatAccountHud(account, now)
-        const isCurrent = validTab === account.backend
-        return h('button', { key: account.backend, type: 'button', role: 'tab', className: 'kode-n1-tab',
-          'aria-selected': isCurrent, 'data-filtered': selectedBackend === account.backend ? 'true' : undefined,
-          'data-kode-hud': hud, title: hud,
-          onClick: () => { setQuotaTab(account.backend); if (isCurrent) selectBackend(account.backend) } },
-          renderBackendAvatar(h, account.backend, snapshot, 16, accountDotTone(account), resolveAvatar),
-          h('span', { className: 'kode-n1-tab-label' }, account.name))
-      }),
-      accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
-      accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
-        'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
-        onClick: () => setQuotaTab('all') }, '全部并排'),
-      canManage && h('button', {
-        key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
-        'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
-        title: '选择在刘海和此处显示的本机订阅 CLI',
-        onClick: () => setCliPickerOpen(value => !value),
-      }, hiddenCount > 0 ? `⚙ 显示项 (已隐藏 ${hiddenCount})` : '⚙ 显示项')),
+    !hoistedTabs && renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTab, setQuotaTab, selectBackend, selectedBackend, updatedText, canManage, cliPickerOpen, setCliPickerOpen, hiddenCount, resolveAvatar, preferences, haloInTabs: false }),
     cliPickerOpen && canManage && h('div', { className: 'kode-n1-cli-popover', role: 'dialog', 'aria-label': '选择刘海显示的 CLI' },
       h('div', { className: 'kode-n1-cli-modes' },
         h('button', { type: 'button', className: 'kode-n1-cli-radio', role: 'radio', 'aria-checked': isAuto, onClick: () => onUpdatePreferences({ quotaMode: 'auto' }) },
@@ -6653,9 +6746,49 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
     chosen && validTab !== 'all' && h('div', { className: 'kode-n1-detail' },
       h('div', { className: 'kode-n1-detail-bar' },
         h('span', { className: 'kode-n1-account-meta' }, [chosen.name, formatAccountMeta(chosen), updatedText].filter(Boolean).join(' · ')),
-        h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
-          onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
-          selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量')),
+        h('span', { className: 'kode-n1-detail-actions' },
+          canEditRings && h('button', {
+            type: 'button',
+            className: 'kode-n1-ring-edit-btn',
+            'aria-expanded': ringEditorOpen,
+            'aria-haspopup': 'dialog',
+            'aria-label': `编辑 ${chosen.name} 圆环显示`,
+            title: `从 ${chosen.name} 的 ${chosenEntries.length} 项额度中选择 1~2 项上圆环`,
+            onClick: () => { setRingEditorOpen(value => !value); if (!ringEditorOpen) setCliPickerOpen(false) },
+          }, ringEditorOpen ? '✎ 收起编辑' : '✎ 编辑圆环'),
+          h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
+            onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
+            selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量'))),
+      ringEditorOpen && canEditRings && h('div', { className: 'kode-n1-ring-popover', role: 'dialog', 'aria-label': `${chosen.name} 双圈解剖` },
+        h('div', { className: 'kode-n1-ring-pop-head' },
+          h('strong', null, `${chosen.name} 双圈解剖（${chosenEntries.length} 选 1~2）`),
+          h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setRingEditorOpen(false) }, '完成')),
+        h('div', { className: 'kode-n1-ring-anatomy' },
+          h('div', { className: 'kode-n1-ring-zoom' },
+            renderC2HaloRingSvg(h, chosen, 68, preferences),
+            renderBackendAvatar(h, chosen.backend, snapshot, chosenDoubleRing ? 28 : 34, null, resolveAvatar)),
+          h('div', { className: 'kode-n1-ring-fields' },
+            h('div', { className: 'kode-n1-ring-locked' },
+              h('span', null, `中心图标 · ${chosen.name}`),
+              h('small', null, '已锁定不可改')),
+            h('label', { className: 'kode-n1-ring-field' },
+              h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'outer' }, '外圈'),
+              h('select', {
+                'aria-label': '外圈',
+                value: selectedOuterKey,
+                onChange: event => onUpdatePreferences(buildQuotaRingPatch(preferences, chosen.backend, 'outer', event.target.value, chosenEntries)),
+              }, ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
+                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`)))),
+            h('label', { className: 'kode-n1-ring-field' },
+              h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'inner' }, '内圈'),
+              h('select', {
+                'aria-label': '内圈',
+                value: selectedInnerKey,
+                onChange: event => onUpdatePreferences(buildQuotaRingPatch(preferences, chosen.backend, 'inner', event.target.value, chosenEntries)),
+              },
+              h('option', { value: 'none' }, '（留空 · 仅显示单圈）'),
+              ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
+                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`))))))),
       (() => {
         const entries = accountWindowEntries(chosen)
         return h(
@@ -6742,6 +6875,17 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
       rows.length > 4 && h('li', { title: rows.slice(4).map(row => row.label).join('、') }, '＋' + (rows.length - 4))))
 }
 
+const QUOTA_CLIENT_CACHE_MS = 30_000
+const USAGE_CLIENT_CACHE_MS = 15_000
+const ISLAND_WAKE_THROTTLE_MS = 30_000
+const ISLAND_LEAVE_CLOSE_DELAY_MS = 120
+const ISLAND_HOVER_COOLDOWN_CLOSE_MS = 380
+const ISLAND_HOVER_COOLDOWN_LEAVE_MS = 120
+const ISLAND_NATIVE_PICKER_GUARD_MS = 500
+const quotaClientCache = { value: null, at: 0, promise: null }
+const usageClientCache = new Map()
+const usageClientInflight = new Map()
+
 function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
   const resolveAvatar = desktop?.resolveAvatar ?? null
   const h = react.createElement
@@ -6759,7 +6903,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
   const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
   const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false), [quotaLoading, setQuotaLoading] = react.useState(false)
-  const [quotaTab, setQuotaTab] = react.useState(null), [cliPickerOpen, setCliPickerOpen] = react.useState(false)
+  const [quotaTab, setQuotaTab] = react.useState(null), [cliPickerOpen, setCliPickerOpen] = react.useState(false), [ringEditorOpen, setRingEditorOpen] = react.useState(false)
   const updatePreferences = patch => {
     if (typeof appearance?.update === 'function') {
       appearance.update(patch)
@@ -6782,26 +6926,96 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   const [hudState, setHudState] = react.useState(null)
   const quotaLoaderRef = react.useRef(null)
   const lastQuotaRefresh = react.useRef(0)
+  const openRef = react.useRef(open)
+  openRef.current = open
+  const pinnedRef = react.useRef(false)
+  const leaveTimerRef = react.useRef(null)
+  const suppressHoverUntilLeaveRef = react.useRef(false)
+  const hoverCooldownUntilRef = react.useRef(0)
+  const nativePickerGuardUntilRef = react.useRef(0)
+  const clearLeaveTimer = () => {
+    if (leaveTimerRef.current != null) {
+      clearTimeout(leaveTimerRef.current)
+      leaveTimerRef.current = null
+    }
+  }
+  const openIsland = ({ pin = false } = {}) => {
+    clearLeaveTimer()
+    if (pin) {
+      pinnedRef.current = true
+      suppressHoverUntilLeaveRef.current = false
+      hoverCooldownUntilRef.current = 0
+    }
+    if (!openRef.current) setOpen(true)
+  }
+  const closeIsland = ({ suppressHover = 'none', cooldownMs = 0 } = {}) => {
+    clearLeaveTimer()
+    pinnedRef.current = false
+    if (suppressHover === 'until-leave') suppressHoverUntilLeaveRef.current = true
+    if (cooldownMs > 0) hoverCooldownUntilRef.current = Date.now() + cooldownMs
+    if (openRef.current) setOpen(false)
+  }
+  const scheduleHoverClose = () => {
+    suppressHoverUntilLeaveRef.current = false
+    if (!openRef.current || pinnedRef.current) return
+    clearLeaveTimer()
+    leaveTimerRef.current = setTimeout(() => {
+      leaveTimerRef.current = null
+      if (!openRef.current || pinnedRef.current) return
+      if (root.current?.querySelector?.(':hover') || root.current?.matches?.(':hover')) return
+      closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_LEAVE_MS })
+    }, ISLAND_LEAVE_CLOSE_DELAY_MS)
+  }
+  react.useEffect(() => {
+    if (!open) {
+      clearLeaveTimer()
+      pinnedRef.current = false
+    }
+  }, [open])
+  react.useEffect(() => () => clearLeaveTimer(), [])
   react.useEffect(() => {
     if (!enabled) { quotaLoaderRef.current = null; return }
     const controller = new AbortController()
     let pending = false, retryTimer = null
+    const isVisible = () => Boolean(desktop) || typeof document === 'undefined' || !document.hidden
+    const applyQuota = data => {
+      if (!controller.signal.aborted) {
+        setQuota({ ...data, backends: (data.backends ?? []).filter(account => !account.source || account.source === 'local') })
+        setQuotaFailed(false)
+      }
+    }
     const load = async (force = false, attempt = 0) => {
       if (pending || controller.signal.aborted) return
+      if (!force && !isVisible()) return
+      if (!force && quotaClientCache.value && (Date.now() - quotaClientCache.at) < QUOTA_CLIENT_CACHE_MS) {
+        applyQuota(quotaClientCache.value)
+        return
+      }
       pending = true
       setQuotaLoading(true)
       try {
-        const data = desktop
-          ? await desktop.readQuota(force)
-          : await fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
-        if (!controller.signal.aborted) {
-          setQuota({ ...data, backends: (data.backends ?? []).filter(account => !account.source || account.source === 'local') })
-          setQuotaFailed(false)
+        const readFresh = () => desktop
+          ? desktop.readQuota(force)
+          : fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
+        let data
+        if (!force && quotaClientCache.promise) {
+          data = await quotaClientCache.promise
+        } else {
+          const request = Promise.resolve().then(readFresh)
+          if (!force) quotaClientCache.promise = request
+          try {
+            data = await request
+            quotaClientCache.value = data
+            quotaClientCache.at = Date.now()
+          } finally {
+            if (quotaClientCache.promise === request) quotaClientCache.promise = null
+          }
         }
+        applyQuota(data)
       } catch {
         if (!controller.signal.aborted) {
-          const delays = [400, 1200, 3000]
-          if (attempt < delays.length) {
+          const delays = [800, 2400, 6000]
+          if (attempt < delays.length && isVisible()) {
             retryTimer = setTimeout(() => { retryTimer = null; void load(force, attempt + 1) }, delays[attempt])
           } else {
             setQuotaFailed(true)
@@ -6813,9 +7027,23 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
       }
     }
     quotaLoaderRef.current = load
-    void load(false)
-    const timer = setInterval(() => void load(false), 60000)
-    return () => { quotaLoaderRef.current = null; if (retryTimer) clearTimeout(retryTimer); controller.abort(); clearInterval(timer) }
+    if (quotaClientCache.value && (Date.now() - quotaClientCache.at) < QUOTA_CLIENT_CACHE_MS) {
+      applyQuota(quotaClientCache.value)
+    } else {
+      // Truly async non-blocking initial probe; short client cache deduplicates concurrent mounts.
+      void Promise.resolve().then(() => load(false))
+    }
+    const intervalMs = desktop && !openRef.current ? 180_000 : 120_000
+    const timer = setInterval(() => void load(false), intervalMs)
+    const onWake = () => { if (isVisible() && (!quotaClientCache.at || (Date.now() - quotaClientCache.at) >= ISLAND_WAKE_THROTTLE_MS)) void load(false) }
+    document.addEventListener?.('visibilitychange', onWake)
+    return () => {
+      quotaLoaderRef.current = null
+      if (retryTimer) clearTimeout(retryTimer)
+      controller.abort()
+      clearInterval(timer)
+      document.removeEventListener?.('visibilitychange', onWake)
+    }
   }, [enabled])
   react.useEffect(() => {
     if (!enabled || refresh === lastQuotaRefresh.current) return
@@ -6823,7 +7051,9 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     void quotaLoaderRef.current?.(true)
   }, [enabled, refresh])
   react.useEffect(() => {
-    if (enabled && open && quotaFailed && !quotaLoading) void quotaLoaderRef.current?.(false)
+    if (enabled && open && !quotaLoading && (quotaFailed || !quotaClientCache.at || (Date.now() - quotaClientCache.at) >= QUOTA_CLIENT_CACHE_MS)) {
+      void quotaLoaderRef.current?.(false)
+    }
   }, [enabled, open, quotaFailed, quotaLoading])
   const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
   const [showRange, setShowRange] = react.useState(false)
@@ -6926,46 +7156,93 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   }, [open])
   react.useEffect(() => {
     if (!enabled) return
-    let alive = true, pending = false
+    let alive = true, pending = false, lastLoadedAt = 0, wasHidden = false
     const controller = new AbortController()
     const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
-    const load = async () => {
-      if (pending || !visible()) return
+    const readCached = (periodKey, start, end, bypassCache) => {
+      const cacheKey = `${desktop ? 'd' : 'w'}:${periodKey}:${start ?? ''}:${end ?? ''}`
+      const hit = !bypassCache ? usageClientCache.get(cacheKey) : null
+      if (hit && (Date.now() - hit.at) < USAGE_CLIENT_CACHE_MS) return Promise.resolve(hit.value)
+      if (!bypassCache && usageClientInflight.has(cacheKey)) return usageClientInflight.get(cacheKey)
+      const request = readIslandUsage(desktop?.readUsage, periodKey, start, end, controller.signal).then(value => {
+        usageClientCache.set(cacheKey, { value, at: Date.now() })
+        return value
+      }).finally(() => {
+        if (usageClientInflight.get(cacheKey) === request) usageClientInflight.delete(cacheKey)
+      })
+      if (!bypassCache) usageClientInflight.set(cacheKey, request)
+      return request
+    }
+    const load = async (bypassCache = false) => {
+      if (!visible()) { wasHidden = true; return }
+      if (pending) return
       pending = true; setLoading(true); setError('')
       try {
-        const read = (period, start, end) => readIslandUsage(desktop?.readUsage, period, start, end, controller.signal)
+        const read = (p, start, end) => readCached(p, start, end, bypassCache)
         const meterRequest = followRange ? read(bucketPeriod, range?.since, range?.until) : read(tokenPeriod)
         const snapshotRequest = open && !followRange && (period !== tokenPeriod || range) ? read(bucketPeriod, range?.since, range?.until) : meterRequest
         const [meterResult, snapshotResult] = await Promise.allSettled([meterRequest, snapshotRequest])
-        if (alive) setResult(prior => ({
-          meter: meterResult.status === 'fulfilled' ? meterResult.value : prior?.tokenPeriod === tokenPeriod && !followRange ? prior.meter : null,
-          tokenPeriod,
-          snapshot: snapshotResult.status === 'fulfilled' ? snapshotResult.value : null,
-          range: open || followRange ? range : null,
-          period: open || followRange ? period : tokenPeriod,
-        }))
+        if (alive) {
+          lastLoadedAt = Date.now()
+          wasHidden = false
+          setResult(prior => ({
+            meter: meterResult.status === 'fulfilled' ? meterResult.value : prior?.tokenPeriod === tokenPeriod && !followRange ? prior.meter : null,
+            tokenPeriod,
+            snapshot: snapshotResult.status === 'fulfilled' ? snapshotResult.value : null,
+            range: open || followRange ? range : null,
+            period: open || followRange ? period : tokenPeriod,
+          }))
+        }
         if (snapshotResult.status === 'rejected') throw snapshotResult.reason
       } catch (error) { if (alive && !controller.signal.aborted) setError(error.message) }
       finally { pending = false; if (alive) setLoading(false) }
     }
-    void load()
-    const timer = setInterval(load, desktop && !open ? 60000 : 30000), wake = () => { void load() }
-    document.addEventListener('visibilitychange', wake)
-    nativeWindow?.document.addEventListener('visibilitychange', wake)
-    nativeWindow?.addEventListener('focus', wake)
+    void load(true)
+    const intervalMs = desktop && !open ? 180_000 : 120_000
+    const timer = setInterval(() => void load(true), intervalMs)
+    const onVisibility = () => {
+      if (!visible()) { wasHidden = true; return }
+      if (wasHidden || !lastLoadedAt || (Date.now() - lastLoadedAt) >= ISLAND_WAKE_THROTTLE_MS) void load(wasHidden)
+    }
+    const onFocus = () => {
+      if (!lastLoadedAt || (Date.now() - lastLoadedAt) >= ISLAND_WAKE_THROTTLE_MS) void load(false)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    nativeWindow?.document.addEventListener('visibilitychange', onVisibility)
+    nativeWindow?.addEventListener('focus', onFocus)
     return () => {
       alive = false; controller.abort(); clearInterval(timer)
-      document.removeEventListener('visibilitychange', wake)
-      nativeWindow?.document.removeEventListener('visibilitychange', wake)
-      nativeWindow?.removeEventListener('focus', wake)
+      document.removeEventListener('visibilitychange', onVisibility)
+      nativeWindow?.document.removeEventListener('visibilitychange', onVisibility)
+      nativeWindow?.removeEventListener('focus', onFocus)
     }
   }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
   react.useEffect(() => {
-    if (!open || desktop) return
-    const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false) }
-    document.addEventListener('pointerdown', dismiss)
-    return () => document.removeEventListener('pointerdown', dismiss)
-  }, [open])
+    if (!open) return
+    const dismissOutsidePointer = event => {
+      if (root.current?.contains?.(event.target)) return
+      closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_LEAVE_MS })
+    }
+    const dismissFromExternal = payload => {
+      const reason = typeof payload === 'string' ? payload : payload?.reason ?? 'blur'
+      if (reason === 'blur' && Date.now() < nativePickerGuardUntilRef.current) return
+      closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_LEAVE_MS })
+    }
+    const onNativeBlur = () => dismissFromExternal('blur')
+    const onNativeDocMouseLeave = () => scheduleHoverClose()
+    document.addEventListener?.('pointerdown', dismissOutsidePointer, true)
+    nativeWindow?.document?.addEventListener?.('pointerdown', dismissOutsidePointer, true)
+    nativeWindow?.document?.documentElement?.addEventListener?.('mouseleave', onNativeDocMouseLeave)
+    nativeWindow?.addEventListener?.('blur', onNativeBlur)
+    const offDesktopDismiss = nativeWindow ? globalThis.kodeDesktop?.onIslandDismiss?.(dismissFromExternal) : null
+    return () => {
+      document.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
+      nativeWindow?.document?.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
+      nativeWindow?.document?.documentElement?.removeEventListener?.('mouseleave', onNativeDocMouseLeave)
+      nativeWindow?.removeEventListener?.('blur', onNativeBlur)
+      if (typeof offDesktopDismiss === 'function') offDesktopDismiss()
+    }
+  }, [open, nativeWindow])
   const rangeEnd = range?.until ?? snapshot?.until_ms ?? Date.now()
   const rangeStart = range?.since ?? usageDefaultStart(snapshot, bucketPeriod, rangeEnd)
   const view = usageView(snapshot, bucketPeriod, dimension, selected, new Date(rangeEnd), rangeStart), { totals, rows, timeline } = view
@@ -7044,6 +7321,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     ...(snapshot?.warnings ?? []).map(w => '· 提示：' + w),
   ].join('\n')
   const updateHud = event => {
+    clearLeaveTimer()
     const target = event?.target?.closest?.('[data-kode-hud]')
     if (!target) { if (hudState) setHudState(null); return }
     const text = target.getAttribute('data-kode-hud')
@@ -7055,15 +7333,42 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     const top = targetRect.bottom - railRect.top + 7
     setHudState({ text, left, top })
   }
+  const onRailPointerEnter = () => {
+    clearLeaveTimer()
+    if (openRef.current) return
+    if (suppressHoverUntilLeaveRef.current) return
+    if (Date.now() < hoverCooldownUntilRef.current) return
+    openIsland({ pin: false })
+  }
+  const onRailPointerLeave = () => {
+    setHudState(null)
+    scheduleHoverClose()
+  }
+  const handleInternalInteract = event => {
+    const target = event?.target
+    if (!target || typeof target.closest !== 'function') return
+    if (target.closest('.kode-token-close, .kode-n1-top-readout')) return
+    if (target.closest('select, input[type="datetime-local"], input[type="date"], input[type="time"]')) {
+      nativePickerGuardUntilRef.current = Date.now() + ISLAND_NATIVE_PICKER_GUARD_MS
+    }
+    if (target.closest('.kode-token-panel, .kode-n1-top-strip')) {
+      clearLeaveTimer()
+      pinnedRef.current = true
+    }
+  }
   const onNotchClick = event => {
     const halo = event?.target?.closest?.('.kode-c2-halo')
     const backend = halo?.getAttribute?.('data-backend')
     if (backend) {
       setQuotaTab(backend)
-      if (!open) setOpen(true)
+      openIsland({ pin: true })
       return
     }
-    setOpen(!open)
+    if (!openRef.current || !pinnedRef.current) {
+      openIsland({ pin: true })
+      return
+    }
+    closeIsland({ suppressHover: 'until-leave', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS })
   }
   const meterCost = Number.isFinite(meter?.totals?.cost_usd)
     ? meter.totals.cost_usd
@@ -7084,27 +7389,172 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
         : h('span', { className: 'kode-island-token-stack', 'data-metric': 'tokens', 'data-kode-hud': tokenNotchHud },
           h('strong', null, usageNumber(meter?.totals?.total_tokens)),
           h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))
-  const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', ref: root,
+  const hoistedTabs = Boolean(!hasCamera && (quota?.backends?.length > 0))
+  const quotaAccountsAll = (quota?.backends ?? []).map(account => {
+    const name = usageBackendNames[account.backend] ?? account.backend
+    return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+  })
+  const quotaAccountsVisible = quotaAccountsAll.filter(account => isQuotaBackendVisible(account.backend, preferences))
+  const validHoistedTab = (quotaTab === 'all' && quotaAccountsVisible.length > 1) || quotaAccountsVisible.some(a => a.backend === quotaTab)
+    ? quotaTab : quotaAccountsVisible[0]?.backend ?? null
+  const updatedTextTop = quota?.fetched_at_ms > 0 ? islandClock.format(quota.fetched_at_ms) + ' 更新' : ''
+  const hiddenCountTop = quotaAccountsAll.length - quotaAccountsVisible.length
+  const canManageTop = quotaAccountsAll.length > 0
+
+  // Bidirectional FLIP halo transition & top-strip animation (keeps 23x23 halo height constant!)
+  const prevFlipOpenRef = react.useRef(open)
+  const haloRectsRef = react.useRef(new Map())
+  const stripWidthRef = react.useRef(collapsedWidth)
+  react.useEffect(() => {
+    if (!open && ringEditorOpen) setRingEditorOpen(false)
+  }, [open, ringEditorOpen])
+  react.useEffect(() => {
+    setRingEditorOpen(false)
+  }, [quotaTab])
+  react.useEffect(() => {
+    if (cliPickerOpen && ringEditorOpen) setRingEditorOpen(false)
+  }, [cliPickerOpen])
+  ;(react.useLayoutEffect ?? react.useEffect)(() => {
+    const rootEl = root.current
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') {
+      prevFlipOpenRef.current = open
+      return
+    }
+    const reduced = Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+    const captureHalos = () => {
+      const nextMap = new Map()
+      const selector = open && hoistedTabs
+        ? '.kode-n1-top-strip .kode-c2-halo[data-backend]'
+        : open
+          ? '.kode-n1-tab[data-backend] .kode-cli-avatar, .kode-token-notch .kode-c2-halo[data-backend]'
+          : '.kode-token-notch .kode-c2-halo[data-backend]'
+      rootEl.querySelectorAll(selector).forEach(el => {
+        const key = el.closest('[data-backend]')?.getAttribute('data-backend') ?? el.getAttribute('data-backend')
+        const rect = el.getBoundingClientRect?.()
+        if (key && rect && rect.width > 0) nextMap.set(key, rect)
+      })
+      const activeBar = open && hoistedTabs
+        ? rootEl.querySelector('.kode-n1-top-strip')
+        : rootEl.querySelector('.kode-token-notch')
+      const barRect = activeBar?.getBoundingClientRect?.()
+      if (barRect && barRect.width > 0) stripWidthRef.current = barRect.width
+      haloRectsRef.current = nextMap
+    }
+
+    const wasOpen = prevFlipOpenRef.current
+    prevFlipOpenRef.current = open
+    if (wasOpen !== open && !reduced) {
+      const easing = 'cubic-bezier(0.22, 1, 0.36, 1)'
+      const dur = open ? 300 : 260
+      if (hoistedTabs) {
+        if (open) {
+          const stripEl = rootEl.querySelector('.kode-n1-top-strip')
+          const afterW = stripEl?.getBoundingClientRect?.()?.width ?? 0
+          const beforeW = stripWidthRef.current || collapsedWidth
+          if (stripEl && typeof stripEl.animate === 'function' && afterW > 0 && Math.abs(afterW - beforeW) > 1) {
+            stripEl.getAnimations?.().forEach(a => a.cancel())
+            stripEl.animate(
+              [{ width: `${Math.round(beforeW)}px`, opacity: 0.9 }, { width: `${Math.round(afterW)}px`, opacity: 1 }],
+              { duration: dur, easing },
+            )
+            stripEl.querySelectorAll('.kode-n1-tab-label').forEach(lbl => {
+              lbl.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: dur, easing })
+            })
+          }
+          rootEl.querySelectorAll('.kode-n1-top-strip .kode-c2-halo[data-backend]').forEach(el => {
+            const key = el.getAttribute('data-backend')
+            const r0 = haloRectsRef.current.get(key)
+            const r1 = el.getBoundingClientRect?.()
+            if (r0 && r1 && typeof el.animate === 'function') {
+              el.getAnimations?.().forEach(a => a.cancel())
+              el.animate(
+                [{ transform: `translate3d(${(r0.left - r1.left).toFixed(1)}px, 0px, 0)` }, { transform: 'translate3d(0px, 0px, 0)' }],
+                { duration: dur, easing },
+              )
+            }
+          })
+        } else {
+          const notchEl = rootEl.querySelector('.kode-token-notch')
+          const afterW = notchEl?.getBoundingClientRect?.()?.width ?? collapsedWidth
+          const beforeW = stripWidthRef.current || afterW
+          if (notchEl && typeof notchEl.animate === 'function' && afterW > 0 && Math.abs(afterW - beforeW) > 1) {
+            notchEl.getAnimations?.().forEach(a => a.cancel())
+            notchEl.animate(
+              [{ width: `${Math.round(beforeW)}px` }, { width: `${Math.round(afterW)}px` }],
+              { duration: dur, easing },
+            )
+          }
+          rootEl.querySelectorAll('.kode-token-notch .kode-c2-halo[data-backend]').forEach(el => {
+            const key = el.getAttribute('data-backend')
+            const r0 = haloRectsRef.current.get(key)
+            const r1 = el.getBoundingClientRect?.()
+            if (r0 && r1 && typeof el.animate === 'function') {
+              el.getAnimations?.().forEach(a => a.cancel())
+              el.animate(
+                [{ transform: `translate3d(${(r0.left - r1.left).toFixed(1)}px, 0px, 0)` }, { transform: 'translate3d(0px, 0px, 0)' }],
+                { duration: dur, easing },
+              )
+            }
+          })
+        }
+      } else if (hasCamera && open) {
+        rootEl.querySelectorAll('.kode-n1-tab[data-backend] .kode-cli-avatar').forEach(el => {
+          const key = el.closest('[data-backend]')?.getAttribute('data-backend')
+          const r0 = haloRectsRef.current.get(key)
+          const r1 = el.getBoundingClientRect?.()
+          if (r0 && r1 && typeof el.animate === 'function') {
+            el.getAnimations?.().forEach(a => a.cancel())
+            el.animate(
+              [{ transform: `translate3d(${(r0.left - r1.left).toFixed(1)}px, ${(r0.top - r1.top).toFixed(1)}px, 0)` }, { transform: 'translate3d(0px, 0px, 0)' }],
+              { duration: dur, easing },
+            )
+          }
+        })
+      }
+    }
+    const raf = globalThis.requestAnimationFrame?.(captureHalos)
+    if (!raf) captureHalos()
+    return () => { if (raf) globalThis.cancelAnimationFrame?.(raf) }
+  }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
+
+  const notchState = ['ongoing', 'running', 'delegating', 'awaiting', 'done'].includes(status?.state) ? status.state : 'idle'
+  const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', 'data-hoisted': hoistedTabs && open ? 'true' : undefined, ref: root,
+    onPointerEnter: onRailPointerEnter,
     onPointerOver: updateHud,
-    onPointerLeave: () => setHudState(null),
+    onPointerLeave: onRailPointerLeave,
+    onPointerDownCapture: handleInternalInteract,
+    onClickCapture: handleInternalInteract,
     onKeyDown: event => {
-      if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
+      if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() }
     } },
-    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId,
+    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'data-state': notchState, 'aria-expanded': open, 'aria-controls': panelId,
+      onPointerEnter: onRailPointerEnter,
       onClick: onNotchClick,
-      title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
+      title: `${status.label} · 本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
       'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${meterCost > 0 ? `，预估费用：${meterCostText}` : ''}${compactQuotaLabel}` },
+      h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
+      h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-token-notch-grid' },
         h('span', { className: 'kode-island-host' },
-          h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
           haloItems.length === 0 && h('span', { className: 'kode-island-name' }, 'Kode'),
-          ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar))),
+          ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences))),
         h('span', { className: 'kode-island-camera-gap', 'aria-hidden': 'true' }),
         h('span', { className: 'kode-island-usage' },
-          ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar)),
+          ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences)),
           tokenReadout))),
-    present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
-      renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar, preferences, updatePreferences, cliPickerOpen, setCliPickerOpen),
+    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open, 'data-state': notchState, 'aria-label': status.label, title: status.label },
+      h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
+      h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
+      h('span', { className: 'kode-n1-top-left' },
+        renderQuotaTabsStrip(h, quotaAccountsVisible, quotaAccountsAll, {
+          snapshot: quota, now, validTab: validHoistedTab, setQuotaTab, selectBackend: selectQuotaBackend,
+          selectedBackend: quotaBackend, updatedText: updatedTextTop, canManage: canManageTop,
+          cliPickerOpen, setCliPickerOpen, hiddenCount: hiddenCountTop, resolveAvatar, preferences, haloInTabs: true,
+        })),
+      h('button', { type: 'button', className: 'kode-n1-top-readout', onClick: () => { closeIsland({ suppressHover: 'until-leave', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() }, title: '收起用量为刘海胶囊' },
+        tokenReadout ?? h('span', { className: 'kode-island-period-label' }, '收起'))),
+    present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, 'data-hoisted': hoistedTabs ? 'true' : undefined, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
+      renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar, preferences, updatePreferences, cliPickerOpen, setCliPickerOpen, { hoistedTabs, ringEditorOpen, setRingEditorOpen }),
       h('div', { className: 'kode-token-toolbar' },
         h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' },
           ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', {
@@ -7118,7 +7568,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
         h('div', { className: 'kode-token-actions' },
           h('button', { type: 'button', className: 'kode-token-info-btn', 'aria-label': '统计说明', 'data-kode-hud': infoHudText, title: infoHudText }, 'ⓘ'),
           h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
-          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } },
+          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() } },
             h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
               h('path', { d: 'M18 6 6 18M6 6l12 12' }))))),
       h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: !(showRange || period === 'custom') },
@@ -7154,7 +7604,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeWindow.document.body) : content
 }
 
-const usageIslandStyle = ".kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(400px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}\n.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:center;gap:6px;width:max-content;max-width:calc(100vw - 20px);height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms;-webkit-appearance:none;appearance:none;margin:0}\n.kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}\n.kode-island-camera-gap{display:none}\n.kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}\n.kode-island-host>i{position:relative;width:6px;height:6px;border-radius:50%;corner-shape:round;flex-shrink:0;background:#858c98}\n.kode-island-host>i[data-state=ongoing]{background:#5b8def}\n.kode-island-host>i[data-state=done]{background:#65c799}\n.kode-island-host>i[data-state=awaiting]{background:#f0bd55}\n.kode-island-host>i[data-state=delegating]{background:#a78bfa;display:grid;place-items:center}\n.kode-island-host>i[data-state=delegating]::before{content:\"\";width:2.2px;height:2.2px;border-radius:50%;corner-shape:round;background:#ede9fe}\n.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;white-space:nowrap}\nhtml:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}\n.kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}\n.kode-island-usage>span{color:var(--island-muted);font-size:9px}\n.kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}\n.kode-token-notch:hover{height:38px;background:#111418}\n.kode-token-notch:focus-visible,.kode-token-panel button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:3px}\n.kode-token-panel{box-sizing:border-box;position:absolute;top:0;left:50%;translate:-50% 0;width:min(400px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:38px 14px 10px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 22px 22px;background:#090b0e;color:var(--island-text);box-shadow:0 12px 36px #0006;pointer-events:auto;font-size:12px;line-height:1.4;scrollbar-width:thin;scrollbar-color:#41464e transparent;transform-origin:50% 0;animation:kode-island-unfold 340ms cubic-bezier(.2,.78,.22,1) both;font-variant-numeric:tabular-nums}\n.kode-token-panel[data-open=false]{pointer-events:none;animation:kode-island-fold 280ms cubic-bezier(.45,0,.75,.2) both}\n.kode-token-panel::selection{background:#285248;color:#fff}\n.kode-token-panel header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--island-line)}\n.kode-token-panel header>strong{font-size:13px;font-weight:650}\n.kode-token-actions{display:flex;align-items:center;gap:4px}\n.kode-token-close{display:grid;place-items:center;width:26px;height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--island-muted);cursor:pointer}\n.kode-token-close:hover{color:var(--island-text);background:#1c2026}\n.kode-token-toolbar{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:7px 0 10px}\n.kode-token-periods{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--island-line);border-radius:6px;background:#0e1115}\n.kode-token-periods button,.kode-token-range-toggle,.kode-token-refresh{padding:4px 8px;border:0;border-radius:4px;background:transparent;color:var(--island-muted);font:inherit;font-size:11px;line-height:1.3;white-space:nowrap;cursor:pointer}\n.kode-token-periods button:hover,.kode-token-range-toggle:hover,.kode-token-refresh:hover{color:var(--island-text)}\n.kode-token-periods button[aria-pressed=true]{color:var(--island-text);background:#262b32}\n.kode-token-range-toggle[data-custom=true],.kode-token-range-toggle[aria-expanded=true]{color:var(--island-green)}\n.kode-token-refresh:disabled{opacity:.55;cursor:wait}\n.kode-island-section-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 5px}\n.kode-island-section-head h3{margin:0;color:var(--island-text);font-weight:600;font-size:11px}\n.kode-island-section-head>span,.kode-token-chart-meta{color:var(--island-muted);font-size:10px}\n.kode-token-summary,.kode-quota,.kode-token-stack{padding:8px 0;border-bottom:1px solid var(--island-line)}\n.kode-token-summary{padding-top:0}\n.kode-token-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0}\n.kode-token-totals>div{min-width:0;padding-inline:8px;border-inline-start:1px solid var(--island-line)}\n.kode-token-totals>div:nth-child(-n+2){border:0;padding-inline-start:0}\n.kode-token-totals dt{color:var(--island-muted);font-size:10px}\n.kode-token-totals dd{margin:1px 0 0;font-size:13px;font-weight:600;white-space:nowrap}\n.kode-token-totals .kode-token-total{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;flex-direction:row-reverse;gap:6px;margin-bottom:6px;padding:0}\n.kode-token-total>dd{margin:0;color:var(--island-text);font-size:25px;font-weight:650;letter-spacing:-.025em;line-height:1.15}\n.kode-token-total>dt{white-space:nowrap}\n.kode-token-totals [data-metric] dt::before{content:\"\";display:inline-block;width:6px;height:6px;margin-inline-end:5px;border-radius:1px;background:var(--metric-color)}\n.kode-token-totals [data-metric=input_tokens]{--metric-color:var(--island-cyan)}\n.kode-token-totals [data-metric=output_tokens]{--metric-color:var(--island-green)}\n.kode-token-totals [data-metric=cached_tokens]{--metric-color:#bdabff}\n.kode-token-trend svg{display:block;width:100%;height:60px;overflow:visible}\n.kode-token-axis{stroke:var(--island-line);fill:none}\n.kode-token-trend polygon{fill:#78cef215}\n.kode-token-trend polyline{stroke:var(--island-cyan);stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}\n.kode-token-trend>div{display:flex;justify-content:space-between;margin-top:5px;font-size:9px;color:var(--island-muted)}\n.kode-token-days{display:grid;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;justify-content:space-between;gap:2.5px}\n.kode-token-days span{width:7px;height:7px;border-radius:0;background:#20272b}\n.kode-token-days [data-level=\"1\"]{background:#254a3b}\n.kode-token-days [data-level=\"2\"]{background:#3e7c5c}\n.kode-token-days [data-level=\"3\"]{background:#62b885}\n.kode-token-days [data-level=\"4\"]{background:var(--island-green)}\n.kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}\n.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px;line-height:1.35;color:var(--island-text);font-variant-numeric:tabular-nums}\n.kode-token-panel th,.kode-token-panel td{padding:5px 3px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}\n.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis}\n.kode-token-panel tbody th:first-child{color:var(--island-text)}\n.kode-token-panel thead{position:sticky;top:0;background:#090b0e;color:var(--island-muted);font-size:10px}\n.kode-token-panel th small{display:block;margin-top:1px;color:var(--island-muted);font-size:10px}\n.kode-token-panel tbody td{color:var(--island-text)}\n.kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}\n.kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}\n.kode-token-panel footer{padding-top:8px;font-size:10px;line-height:1.6;color:var(--island-muted)}\n.kode-token-empty{padding:3px 0;color:var(--island-muted)}\n.kode-token-error{color:#ffaaa6;line-height:1.6}\n.kode-token-error button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;text-decoration:underline;text-underline-offset:3px}\n@keyframes kode-island-unfold{from{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n70%{opacity:1;transform:scale(1.008,1.012)}\nto{opacity:1;transform:scale(1)}\n}\n@keyframes kode-island-fold{from{opacity:1;transform:scale(1)}\nto{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n}\n@media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}\n.kode-token-notch{transition:none}\n}\n@media(max-width:480px){.kode-token-notch{height:32px}\n.kode-token-panel{padding-inline:12px}\n.kode-token-days{justify-content:start;gap:3px}\n.kode-token-panel th:first-child{max-width:130px}\n}\n\n.kode-token-dimensions{display:flex;align-items:center;gap:4px;margin:0 0 5px}\n.kode-token-dimensions button,.kode-token-filters button{font:inherit;font-size:12px;cursor:pointer;border:1px solid var(--island-line);border-radius:5px;background:#13171d;color:var(--island-muted);padding:3px 7px}\n.kode-token-dimensions button[aria-pressed=true]{color:var(--island-green);background:#1c3028;border-color:#486c59}\n.kode-token-dimensions .kode-token-select-all{margin-left:auto;border-color:transparent;background:transparent}\n.kode-token-filters{display:flex;flex-wrap:wrap;gap:4px;max-height:104px;overflow:auto;margin-bottom:5px;padding:2px}\n.kode-token-filters button{display:flex;align-items:center;gap:6px;max-width:100%;opacity:.5}\n.kode-token-filters button[aria-pressed=true]{color:var(--island-text);opacity:1;border-color:#555e6a}\n.kode-token-filters button:hover{background:#242b33;opacity:1}\n.kode-token-filters button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-filters>button>i{width:8px;height:8px;border-radius:2px;flex-shrink:0}\n.kode-token-filters strong{font-size:11px;font-weight:500;color:var(--island-muted)}\n.kode-token-stack svg{display:block;width:100%;height:82px;overflow:hidden}\n.kode-token-start{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:5px;margin:0 0 8px}\n.kode-token-start[hidden]{display:none}\n.kode-token-start label{min-width:0;display:grid;gap:3px;font-size:10px;color:var(--island-muted)}\n.kode-token-start input{box-sizing:border-box;width:100%;min-width:0;min-height:26px;border:1px solid #48515d;border-radius:5px;background:#171c23;color:var(--island-text);font:inherit;font-size:11px;padding:3px 5px}\n.kode-token-start .kode-token-error{grid-column:1/-1}\n.kode-token-start input:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}\n.kode-token-chart-labels{display:flex;justify-content:space-between;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend{display:flex;gap:8px;list-style:none;margin:4px 0 0;padding:0;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend li{display:flex;align-items:center;gap:4px;min-width:0}\n.kode-token-chart-legend li>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-chart-legend i{width:6px;height:6px;border-radius:1px;flex:none}\n.kode-quota-note,.kode-quota-missing{color:var(--island-muted);font-size:10px}\n.kode-quota p{margin:4px 0}\n\n.kode-token-disclosure{border-bottom:1px solid var(--island-line);padding:0 0 2px;font-size:11px}\n.kode-token-disclosure[open]{padding-bottom:7px}\n.kode-token-disclosure summary{padding:5px 0 4px;cursor:pointer;font-weight:550}\n.kode-token-disclosure summary::marker{color:var(--island-muted)}\n.kode-token-disclosure summary>small{float:inline-end;color:var(--island-muted);font-size:10px;font-weight:400}\n.kode-token-disclosure summary:focus-visible{outline:2px solid var(--island-cyan)}\n.kode-token-history-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:end}\n.kode-token-history-charts h3{margin:0 0 8px;color:var(--island-muted);font-size:11px;font-weight:500}\n.kode-token-group-mode{border:1px solid var(--island-line);border-radius:6px;padding:4px 8px;margin:0 0 5px;font:inherit;background:transparent;color:var(--island-muted);cursor:pointer}\n.kode-token-group-mode[aria-pressed=true]{background:#20272b;color:var(--island-text)}\n.kode-token-detail-group{background:#161b21}\n.kode-token-disclosure>small{display:block;color:var(--island-muted);margin-top:6px}\n@media(max-width:280px){.kode-token-panel{padding-inline:8px}.kode-token-periods button,.kode-token-range-toggle{padding-inline:5px}}\n\n/* DSH Custom CLI Avatar + Unified Circular Status Dot + External C2 Concentric Halo */\n.kode-cli-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:var(--kode-av-size,16px);height:var(--kode-av-size,16px);border-radius:50%;corner-shape:round;flex-shrink:0;overflow:visible}\n.kode-cli-avatar-art{width:100%;height:100%;border-radius:50%;corner-shape:round;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#171d26;box-shadow:inset 0 0 0 .5px #ffffff26}\n.kode-cli-avatar-art img{width:80%;height:80%;object-fit:contain;display:block}\n.kode-cli-avatar-mask{width:76%;height:76%;display:block;background:var(--kode-av-tint,#dce3ee);mask-repeat:no-repeat;mask-position:center;mask-size:contain;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center;-webkit-mask-size:contain}\n.kode-cli-avatar[data-custom=true] .kode-cli-avatar-art img{width:100%;height:100%;object-fit:cover}\n.kode-cli-avatar-monogram{font-size:8px;font-weight:700;color:#dce3ee;letter-spacing:-.02em;line-height:1}\n.kode-cli-dot{position:absolute;right:-2px;bottom:-2px;width:6.5px;height:6.5px;border-radius:50%;corner-shape:round;background:#5fe3b1;box-shadow:0 0 0 1.5px var(--kode-dot-seam,#10141b);z-index:2;pointer-events:none}\n.kode-cli-dot[data-level=warning]{background:#f4c152}\n.kode-cli-dot[data-level=critical]{background:#ff5f57}\n.kode-cli-dot[data-level=muted]{background:#6a7280}\n\n.kode-island-quota-halos{display:inline-flex;align-items:center;gap:5px}\n.kode-c2-halo{position:relative;display:inline-flex;align-items:center;justify-content:center;width:23px;height:23px;border-radius:50%;corner-shape:round;flex-shrink:0;transition:transform 130ms,box-shadow 130ms}\n.kode-c2-halo:hover{transform:scale(1.08)}\n.kode-c2-halo[data-selected=true]{box-shadow:0 0 0 1.5px #5fe3b1a6}\n.kode-c2-svg{display:block;overflow:visible}\n.kode-c2-halo>.kode-cli-avatar{position:absolute;inset:0;margin:auto}\n\n/* Stacked Token Readout: strong total on top, micro period label directly below */\n.kode-island-token-stack{display:inline-flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1;gap:1.5px;flex-shrink:0}\n.kode-island-token-stack strong{color:var(--island-green);font-size:11.5px;font-weight:700;letter-spacing:-.02em}\n.kode-island-token-stack strong.kode-island-cost-value{color:var(--island-cyan)}\n.kode-island-token-stack .kode-island-period-label{color:var(--island-muted);font-size:8px;font-weight:500;letter-spacing:.02em;line-height:1;white-space:nowrap}\n.kode-island-cost-accent{color:var(--island-cyan);font-weight:600}\n.kode-token-cost-pill{display:inline-flex;align-items:center;margin-left:6px;padding:1px 6px;border-radius:999px;background:#78cef224;color:var(--island-cyan);font-size:11px;font-weight:600;vertical-align:middle}\n\n/* DSH's high-density panel: C2 symmetrical notch + N1 avatar quota tabs + large 4-dim summary + top filters + smooth dual chart + pull-down table */\n.kode-token-rail[data-dsh=true]{width:min(640px,calc(100vw - 16px))}\n.kode-token-rail[data-dsh=true] .kode-token-notch{min-width:0;width:max-content;max-width:calc(100vw - 20px);gap:6px;padding:0 11px}\n.kode-token-rail[data-dsh=true] .kode-island-host{gap:5px}\n.kode-token-rail[data-dsh=true] .kode-island-usage{align-items:center;gap:5px}\n.kode-token-rail[data-dsh=true] .kode-token-panel{left:0;translate:none;width:100%;max-height:calc(100dvh - 20px);padding:44px 10px 14px;font-size:12.5px;line-height:1.35}\n.kode-token-rail[data-dsh=true] .kode-token-toolbar{margin:0 0 8px;gap:6px}\n.kode-token-rail[data-dsh=true] .kode-token-periods{gap:2px;margin:0;padding:2px;border-radius:8px}\n.kode-token-rail[data-dsh=true] .kode-token-periods button,.kode-token-rail[data-dsh=true] .kode-token-refresh{padding:4px 10px;font-size:11.5px;border-radius:6px}\n.kode-token-rail[data-dsh=true] .kode-token-periods button[aria-pressed=true]{box-shadow:0 1px 3px #0004}\n.kode-token-info-btn{display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--island-muted);font-size:13px;cursor:help}\n.kode-token-info-btn:hover{color:var(--island-text);background:#1c2026}\n.kode-token-rail[data-dsh=true] .kode-token-close{width:26px;height:26px;border-radius:7px}\n\n/* Internal N1: Custom Avatar Tabs + Depleting Linear Pacing Progress Bars (Zero Rings Inside!) */\n.kode-token-rail[data-dsh=true] .kode-quota-n1{padding:8px 10px;margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:#0e1218}\n.kode-n1-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding-bottom:7px;margin-bottom:7px;border-bottom:1px solid #1e242d}\n.kode-n1-tab{--kode-dot-seam:#121720;display:inline-flex;align-items:center;gap:6px;padding:3.5px 8px 3.5px 5px;border:1px solid transparent;border-radius:7px;background:#121720;color:var(--island-muted);font:inherit;font-size:11.5px;font-weight:550;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-n1-tab:hover{color:var(--island-text);background:#18202c}\n.kode-n1-tab[aria-selected=true]{--kode-dot-seam:#182622;color:var(--island-text);background:#182622;border-color:#355949}\n.kode-n1-tab[data-filtered=true]{box-shadow:inset 0 0 0 1px #5fe3b166}\n.kode-n1-tab-all{margin-left:auto;padding-inline:8px;font-size:11px}\n.kode-n1-manage-btn{margin-left:auto;display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid #262e3a;border-radius:6px;background:#131821;color:#9aa3b2;font:inherit;font-size:10.5px;cursor:pointer;white-space:nowrap}\n.kode-n1-tab-all+.kode-n1-manage-btn{margin-left:4px}\n.kode-n1-manage-btn:hover,.kode-n1-manage-btn[aria-expanded=true]{color:var(--island-text);border-color:#3f4b5e;background:#18202c}\n.kode-n1-cli-popover{display:flex;flex-direction:column;gap:6px;margin-bottom:8px;padding:8px;border:1px solid #293241;border-radius:9px;background:#11161e;box-shadow:0 8px 24px #0007}\n.kode-n1-cli-modes{display:grid;gap:4px;padding-bottom:6px;border-bottom:1px solid #1e2530}\n.kode-n1-cli-radio{display:flex;align-items:flex-start;gap:8px;width:100%;padding:5px 7px;border:0;border-radius:6px;background:transparent;color:var(--island-text);font:inherit;text-align:left;cursor:pointer}\n.kode-n1-cli-radio:hover{background:#19212d}\n.kode-n1-cli-radio[aria-checked=true]{background:#4d6bfe1f}\n.kode-n1-cli-radio strong{display:block;font-size:11.5px;font-weight:600}\n.kode-n1-cli-radio small{display:block;font-size:10px;color:var(--island-muted)}\n.kode-n1-cli-radio-dot{width:13px;height:13px;margin-top:2px;border-radius:50%;corner-shape:round;border:1.5px solid #556072;flex:none}\n.kode-n1-cli-radio[aria-checked=true] .kode-n1-cli-radio-dot{border-color:#4d6bfe;box-shadow:inset 0 0 0 3px #4d6bfe}\n.kode-n1-cli-list{display:grid;gap:2px;max-height:190px;overflow-y:auto}\n.kode-n1-cli-option{--kode-dot-seam:#11161e;display:flex;align-items:center;gap:7px;width:100%;padding:5px 7px;border:0;border-radius:6px;background:transparent;color:var(--island-text);font:inherit;font-size:11.5px;text-align:left;cursor:pointer}\n.kode-n1-cli-option:hover{background:#19212d}\n.kode-n1-cli-option[aria-checked=false]{opacity:.62}\n.kode-n1-cli-check{display:inline-grid;place-items:center;width:14px;height:14px;border-radius:4px;border:1.5px solid #556072;font-size:10px;font-weight:700;color:#fff;flex:none}\n.kode-n1-cli-option[aria-checked=true] .kode-n1-cli-check{background:#4d6bfe;border-color:#4d6bfe}\n.kode-n1-cli-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}\n.kode-n1-cli-status{flex:none;font-size:10px;color:var(--island-muted)}\n.kode-n1-cli-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 7px;border-radius:6px;background:#171d26;font-size:11px}\n.kode-n1-cli-foot label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--island-text)}\n.kode-n1-cli-foot input[type=checkbox]{width:13px;height:13px;margin:0;accent-color:#4d6bfe}\n.kode-n1-cli-done{border:0;background:transparent;color:#78cef2;font:inherit;font-size:11px;font-weight:600;cursor:pointer;padding:2px 4px}\n.kode-n1-cli-done:hover{text-decoration:underline}\n.kode-n1-detail-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:10.5px;color:var(--island-muted)}\n.kode-n1-account-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-filter-btn{padding:2px 7px;border:1px solid var(--island-line);border-radius:5px;background:#141a23;color:var(--island-muted);font:inherit;font-size:10.5px;white-space:nowrap;cursor:pointer}\n.kode-n1-filter-btn:hover{color:var(--island-text);border-color:#444e5c}\n.kode-n1-filter-btn[aria-pressed=true]{color:var(--island-green);background:#192c24;border-color:#3e6854}\n.kode-n1-meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:7px 12px}\n.kode-pace-meter{--pace-color:#5fe3b1;display:grid;gap:3.5px;min-width:0}\n.kode-pace-meter[data-level=warning]{--pace-color:#f4c152}\n.kode-pace-meter[data-level=critical]{--pace-color:#ff5f57}\n.kode-pace-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:11px}\n.kode-pace-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d6dce6;font-weight:550}\n.kode-pace-meta{display:inline-flex;align-items:baseline;gap:5px;flex-shrink:0}\n.kode-pace-value{color:var(--pace-color);font-size:11px;font-weight:700}\n.kode-pace-reset{color:var(--island-muted);font-size:10px}\n.kode-pace-track{position:relative;display:block;width:100%;height:5px;border-radius:999px;background:#222832;overflow:visible}\n.kode-pace-fill{display:block;height:100%;border-radius:999px;background:var(--pace-color);transition:width 180ms}\n.kode-pace-tick{position:absolute;top:-2px;bottom:-2px;width:1.5px;border-radius:1px;background:#ffffffd9;box-shadow:0 0 2px #000c;pointer-events:none}\n.kode-n1-all-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,168px),1fr));gap:6px}\n.kode-n1-mini-card{--kode-dot-seam:#141a22;display:grid;gap:4px;padding:7px 8px;border:1px solid #222934;border-radius:8px;background:#141a22;color:var(--island-text);font:inherit;text-align:left;cursor:pointer}\n.kode-n1-mini-card:hover{border-color:#3a4656;background:#18202a}\n.kode-n1-mini-head{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px}\n.kode-n1-mini-head strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-head small{margin-left:auto;color:var(--island-muted);font-size:9.5px;white-space:nowrap}\n.kode-n1-mini-row{--pace-color:#5fe3b1;display:grid;grid-template-columns:minmax(32px,auto) minmax(0,1fr) auto;align-items:center;gap:5px;font-size:10px;color:var(--island-muted)}\n.kode-n1-mini-row[data-level=warning]{--pace-color:#f4c152}\n.kode-n1-mini-row[data-level=critical]{--pace-color:#ff5f57}\n.kode-n1-mini-row>span:first-child{max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-track{display:block;height:3.5px;border-radius:999px;background:#242b36;overflow:hidden}\n.kode-n1-mini-track>i{display:block;height:100%;border-radius:inherit;background:var(--pace-color)}\n.kode-n1-mini-row>b{color:var(--pace-color);font-weight:650}\n\n/* Preserve Original Large 4-Dimension Token Summary Card */\n.kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:#111419;overflow:hidden}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div{padding:11px 13px;border:0;border-right:1px solid var(--island-line);min-width:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:last-child{border-right:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt{font-size:11px;color:var(--island-muted)}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt::before{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-totals dd{margin:6px 0 0;font-size:17px;font-weight:550;white-space:nowrap}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child{display:block;margin:0;padding:11px 13px;border-right:1px solid var(--island-line)}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dd{margin:6px 0 0;color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dt{white-space:normal}\n\n/* Top-Placed DSH Filter Hierarchy: Agent / Model / Device -> Specific Chips */\n.kode-dsh-filter-head{margin:0 0 8px}\n.kode-token-rail[data-dsh=true] .kode-token-dimensions{gap:4px;margin:0 0 6px}\n.kode-token-rail[data-dsh=true] .kode-token-dimensions button,.kode-token-rail[data-dsh=true] .kode-token-filters button{font-size:11.5px;border-radius:6px;padding:4px 8px}\n.kode-token-rail[data-dsh=true] .kode-token-filters{gap:5px;max-height:94px;margin-bottom:0;padding:1px}\n\n/* Dual Visual Container: Smooth Rounded Stacked Area & Full-Width Dot Matrix */\n.kode-token-vis-switch{display:inline-flex;gap:1px;padding:1.5px;border:1px solid var(--island-line);border-radius:6px;background:#0d1015}\n.kode-token-vis-switch button{padding:2px 8px;border:0;border-radius:4.5px;background:transparent;color:var(--island-muted);font:inherit;font-size:10.5px;cursor:pointer}\n.kode-token-vis-switch button:hover{color:var(--island-text)}\n.kode-token-vis-switch button[aria-pressed=true]{color:var(--island-text);background:#252b34}\n.kode-token-rail[data-dsh=true] .kode-token-visuals{margin:0 0 8px;padding:8px 6px;border:1px solid var(--island-line);border-radius:10px;background:#0d1117}\n.kode-token-rail[data-dsh=true] .kode-token-stack{padding:0;border-bottom:0}\n.kode-token-rail[data-dsh=true] .kode-token-stack svg{height:98px}\n.kode-token-rail[data-dsh=true] .kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:6px;margin:0 0 10px}\n.kode-token-rail[data-dsh=true] .kode-token-start[hidden]{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-start label{flex:1;min-width:0;gap:3px;font-size:10.5px}\n.kode-token-rail[data-dsh=true] .kode-token-start input{min-height:28px;border-radius:6px;font-size:11.5px;padding:3px 7px}\n.kode-token-rail[data-dsh=true] .kode-token-start .kode-token-error{width:100%}\n\n/* GitHub-Style Calendar Contribution Heatmap: Horizontal Month/Week Columns × Vertical 7-Day Weekdays */\n.kode-token-period-chart{width:fit-content;min-width:min(160px,100%);max-width:100%;margin:0 auto}\n.kode-token-rail[data-dsh=true] .kode-token-period-chart{width:100%;margin:0}\n.kode-token-period-days{display:grid;grid-template-rows:repeat(7,10px);grid-auto-flow:column;grid-auto-columns:10px;justify-content:center;gap:5px;align-items:center;overflow-x:auto;padding:6px 1px;scrollbar-width:thin}\n.kode-token-period-days[data-period=all]{grid-template-rows:repeat(3,10px)}\n.kode-token-period-days>span:not(.kode-heatmap-cell){display:block;justify-self:center;width:10px;height:10px;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24)}\n.kode-month-dots{display:flex;flex-direction:column;gap:6px;width:100%}\n.kode-token-rail[data-dsh=true] .kode-month-dots .kode-token-period-days{display:grid;grid-template-rows:none;grid-auto-flow:row;grid-template-columns:repeat(auto-fill,minmax(13px,1fr));gap:4px;justify-content:stretch;overflow:visible;padding:4px 1px 2px}\n.kode-token-rail[data-dsh=true] .kode-month-dots[data-single-row=true] .kode-token-period-days{grid-template-columns:repeat(var(--month-days,31),minmax(0,1fr));gap:4px}\n.kode-heatmap{display:flex;flex-direction:column;gap:5px;width:100%}\n.kode-heatmap-scroll{width:100%;overflow-x:auto;overflow-y:hidden;padding:2px 0 3px;scrollbar-width:thin}\n.kode-token-period-days.kode-heatmap-matrix,.kode-token-rail[data-dsh=true] .kode-token-period-days.kode-heatmap-matrix{--dot-size:8px;--dot-gap:3px;--dow-width:20px;display:grid;grid-auto-flow:row;grid-template-columns:var(--dow-width) repeat(var(--heatmap-cols,53),var(--dot-size));grid-template-rows:14px repeat(7,var(--dot-size));column-gap:var(--dot-gap);row-gap:var(--dot-gap);justify-content:start;align-items:center;width:max-content;min-width:0;max-height:none;overflow:visible;padding:0}\n.kode-heatmap[data-density=medium] .kode-heatmap-matrix,.kode-token-rail[data-dsh=true] .kode-heatmap[data-density=medium] .kode-heatmap-matrix{--dot-size:10px;--dot-gap:3px;--dow-width:24px}\n.kode-heatmap-corner{grid-column:1;grid-row:1;display:block}\n.kode-heatmap-month{font-size:9.5px;line-height:1;font-weight:500;color:var(--island-muted);white-space:nowrap;justify-self:start;align-self:start;user-select:none;pointer-events:none}\n.kode-heatmap-dow{position:sticky;left:0;z-index:1;padding-right:2px;background:#0d1117;font-size:9.5px;line-height:1;color:var(--island-muted);white-space:nowrap;justify-self:start;align-self:center;user-select:none;pointer-events:none}\n.kode-heatmap-pad{display:block;width:var(--dot-size);height:var(--dot-size);visibility:hidden;pointer-events:none}\n.kode-heatmap-cell,.kode-heatmap-matrix>.kode-heatmap-cell{box-sizing:border-box;display:block;width:var(--dot-size,8px);height:var(--dot-size,8px);aspect-ratio:auto;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24);box-shadow:inset 0 0 0 .5px #ffffff12;transition:transform 90ms,box-shadow 90ms}\n.kode-month-dots .kode-heatmap-cell{width:100%;height:auto;aspect-ratio:1;border-radius:2.5px;corner-shape:round}\n.kode-heatmap-cell:hover{transform:scale(1.18);z-index:2;box-shadow:0 0 0 1px #ffffffcc}\n.kode-heatmap-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:1px;color:var(--island-muted);font-size:9.5px}\n.kode-heatmap-footer .kode-token-chart-labels{gap:8px;font-size:9.5px}\n.kode-heatmap-footer .kode-token-chart-labels span+span::before{content:\"— \";color:#5c6472}\n.kode-heatmap-legend{display:inline-flex;align-items:center;gap:3px;margin-left:auto;color:var(--island-muted);font-size:9.5px;user-select:none}\n.kode-heatmap-legend>span{margin-inline:2px}\n.kode-heatmap-legend i{box-sizing:border-box;display:inline-block;width:9px;height:9px;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24);box-shadow:inset 0 0 0 .5px #ffffff12}\n.kode-heatmap-legend-future{display:inline-flex;align-items:center;gap:3.5px;margin-right:5px!important}\n.kode-token-period-days [data-future=true],.kode-token-period-days [data-level=empty],.kode-heatmap-cell[data-future=true],.kode-heatmap-cell[data-level=empty],.kode-heatmap-legend [data-future=true]{--dot-bg:transparent;background:transparent;border:1px dashed #323e50;box-shadow:none;outline:none}\n.kode-token-period-days [data-level=\"1\"],.kode-heatmap-cell[data-level=\"1\"],.kode-heatmap-legend [data-level=\"1\"]{--dot-bg:#1b5a42;background:#1b5a42}\n.kode-token-period-days [data-level=\"2\"],.kode-heatmap-cell[data-level=\"2\"],.kode-heatmap-legend [data-level=\"2\"]{--dot-bg:#288760;background:#288760}\n.kode-token-period-days [data-level=\"3\"],.kode-heatmap-cell[data-level=\"3\"],.kode-heatmap-legend [data-level=\"3\"]{--dot-bg:#46bc86;background:#46bc86}\n.kode-token-period-days [data-level=\"4\"],.kode-heatmap-cell[data-level=\"4\"],.kode-heatmap-legend [data-level=\"4\"]{--dot-bg:var(--island-green);background:var(--island-green)}\n.kode-token-period-history>small{display:block;color:var(--island-muted);margin-top:6px}\n\n/* Bottom Pull-Down Breakdown Table Drawer */\n.kode-token-rail[data-dsh=true] th,.kode-token-rail[data-dsh=true] td{padding:6px 5px}\n.kode-token-rail[data-dsh=true] th small{margin-top:2px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure{border-top:1px solid var(--island-line);border-bottom:0;margin:4px 0 0;padding:0;font-size:11.5px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure summary{padding:7px 2px}\n.kode-token-rail[data-dsh=true] .kode-token-table-drawer>.kode-token-disclosure{margin-top:6px}\n.kode-token-rail[data-dsh=true] .kode-token-empty{padding:8px 0}\n\n/* Floating Hover HUD Tooltip */\n.kode-island-hud{position:absolute;z-index:260;width:244px;max-width:calc(100% - 16px);padding:8px 10px;border:1px solid #353e4c;border-radius:9px;background:#0d1118f2;backdrop-filter:blur(10px);color:var(--island-text);box-shadow:0 10px 28px #0009;font-size:11px;line-height:1.45;pointer-events:none;font-variant-numeric:tabular-nums}\n.kode-island-hud-title{font-weight:650;color:#fff;margin-bottom:2px}\n.kode-island-hud-line{color:#b8c0cc}\n\n@media(max-width:520px){\n  .kode-token-rail[data-dsh=true] .kode-month-dots[data-single-row=true] .kode-token-period-days{grid-template-columns:repeat(16,minmax(0,1fr))}\n}\n@media(max-width:480px){\n  .kode-token-rail[data-dsh=true] .kode-token-panel{padding:42px 12px 12px}\n  .kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(2){border-right:0}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}\n  .kode-n1-meters{grid-template-columns:minmax(0,1fr)}\n}\n"
+const usageIslandStyle = ".kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(400px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}\n.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:center;gap:6px;width:max-content;max-width:calc(100vw - 20px);height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;isolation:isolate;overflow:hidden;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms;-webkit-appearance:none;appearance:none;margin:0}\n.kode-token-notch-grid{position:relative;z-index:4;display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}\n.kode-island-camera-gap{display:none}\n.kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}\n.kode-notch-aura-wash,.kode-notch-aura-rim{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity 220ms ease}\n.kode-notch-aura-wash{z-index:1}\n.kode-notch-aura-rim{z-index:6;box-sizing:border-box}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=idle]>.kode-notch-aura-wash,:is(.kode-token-notch,.kode-n1-top-strip)[data-state=idle]>.kode-notch-aura-rim{opacity:0;animation:none}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running],[data-state=delegating],[data-state=awaiting],[data-state=done])>.kode-notch-aura-rim{opacity:1;padding:0 1.75px 1.75px 1.75px;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running],[data-state=delegating],[data-state=awaiting],[data-state=done])>.kode-notch-aura-wash{opacity:1}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running])>.kode-notch-aura-rim{background-image:linear-gradient(90deg,rgba(85,150,255,.22) 0%,rgba(85,150,255,.45) 30%,#8bc0ff 46%,#e6f2ff 52%,#5596ff 60%,rgba(85,150,255,.22) 82%,rgba(85,150,255,.22) 100%);background-size:260px 100%;background-repeat:repeat-x;animation:kode-notch-aura-stream 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running])>.kode-notch-aura-wash{background-image:linear-gradient(to top,rgba(85,150,255,.16) 0%,rgba(85,150,255,.04) 48%,transparent 100%),linear-gradient(90deg,transparent 0%,rgba(120,206,242,.14) 50%,transparent 100%);background-size:100% 100%,260px 100%;background-repeat:no-repeat,repeat-x;animation:kode-notch-aura-stream-wash 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=delegating]>.kode-notch-aura-rim{background-image:linear-gradient(90deg,rgba(167,139,250,.24) 0%,rgba(167,139,250,.46) 30%,#c4b5fd 46%,#f5f3ff 52%,#a78bfa 60%,rgba(124,58,237,.32) 82%,rgba(167,139,250,.24) 100%);background-size:260px 100%;background-repeat:repeat-x;animation:kode-notch-aura-stream 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=delegating]>.kode-notch-aura-wash{background-image:linear-gradient(to top,rgba(167,139,250,.17) 0%,rgba(124,58,237,.05) 48%,transparent 100%),linear-gradient(90deg,transparent 0%,rgba(196,181,253,.15) 50%,transparent 100%);background-size:100% 100%,260px 100%;background-repeat:no-repeat,repeat-x;animation:kode-notch-aura-stream-wash 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=awaiting]>.kode-notch-aura-rim{background:linear-gradient(180deg,rgba(247,173,49,.52) 0%,#f7ad31 55%,#fde68a 100%);animation:kode-notch-aura-awaiting-beacon 2.2s cubic-bezier(.4,0,.2,1) infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=awaiting]>.kode-notch-aura-wash{background:radial-gradient(85% 95% at 50% 105%,rgba(247,173,49,.28) 0%,rgba(247,173,49,.06) 55%,transparent 100%);animation:kode-notch-aura-awaiting-wash 2.2s cubic-bezier(.4,0,.2,1) infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=done]>.kode-notch-aura-rim{background:linear-gradient(180deg,rgba(78,209,126,.38) 0%,#4ed17e 60%,#a7f3d0 100%);animation:kode-notch-aura-done-breathe 3.8s ease-in-out infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=done]>.kode-notch-aura-wash{background:linear-gradient(to top,rgba(78,209,126,.17) 0%,rgba(78,209,126,.03) 52%,transparent 100%);animation:kode-notch-aura-done-wash 3.8s ease-in-out infinite}\n@keyframes kode-notch-aura-stream{from{background-position:0 0}to{background-position:260px 0}}\n@keyframes kode-notch-aura-stream-wash{from{background-position:0 0,0 0}to{background-position:0 0,260px 0}}\n@keyframes kode-notch-aura-awaiting-beacon{0%,100%{opacity:.34}14%{opacity:1}27%{opacity:.42}41%{opacity:.94}64%{opacity:.34}}\n@keyframes kode-notch-aura-awaiting-wash{0%,100%{opacity:.25}14%{opacity:.95}27%{opacity:.36}41%{opacity:.85}64%{opacity:.25}}\n@keyframes kode-notch-aura-done-breathe{0%,100%{opacity:.34}50%{opacity:.9}}\n@keyframes kode-notch-aura-done-wash{0%,100%{opacity:.22}50%{opacity:.72}}\n.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;white-space:nowrap}\nhtml:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}\n.kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}\n.kode-island-usage>span{color:var(--island-muted);font-size:9px}\n.kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}\n.kode-token-notch:hover{height:38px;background:#111418}\n.kode-token-notch:focus-visible,.kode-token-panel button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:3px}\n.kode-token-panel{box-sizing:border-box;position:absolute;top:0;left:50%;translate:-50% 0;width:min(400px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:38px 14px 10px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 22px 22px;background:#090b0e;color:var(--island-text);box-shadow:0 12px 36px #0006;pointer-events:auto;font-size:12px;line-height:1.4;scrollbar-width:thin;scrollbar-color:#41464e transparent;transform-origin:50% 0;animation:kode-island-unfold 340ms cubic-bezier(.2,.78,.22,1) both;font-variant-numeric:tabular-nums}\n.kode-token-panel[data-open=false]{pointer-events:none;animation:kode-island-fold 280ms cubic-bezier(.45,0,.75,.2) both}\n.kode-token-panel::selection{background:#285248;color:#fff}\n.kode-token-panel header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--island-line)}\n.kode-token-panel header>strong{font-size:13px;font-weight:650}\n.kode-token-actions{display:flex;align-items:center;gap:4px}\n.kode-token-close{display:grid;place-items:center;width:26px;height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--island-muted);cursor:pointer}\n.kode-token-close:hover{color:var(--island-text);background:#1c2026}\n.kode-token-toolbar{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:7px 0 10px}\n.kode-token-periods{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--island-line);border-radius:6px;background:#0e1115}\n.kode-token-periods button,.kode-token-range-toggle,.kode-token-refresh{padding:4px 8px;border:0;border-radius:4px;background:transparent;color:var(--island-muted);font:inherit;font-size:11px;line-height:1.3;white-space:nowrap;cursor:pointer}\n.kode-token-periods button:hover,.kode-token-range-toggle:hover,.kode-token-refresh:hover{color:var(--island-text)}\n.kode-token-periods button[aria-pressed=true]{color:var(--island-text);background:#262b32}\n.kode-token-range-toggle[data-custom=true],.kode-token-range-toggle[aria-expanded=true]{color:var(--island-green)}\n.kode-token-refresh:disabled{opacity:.55;cursor:wait}\n.kode-island-section-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 5px}\n.kode-island-section-head h3{margin:0;color:var(--island-text);font-weight:600;font-size:11px}\n.kode-island-section-head>span,.kode-token-chart-meta{color:var(--island-muted);font-size:10px}\n.kode-token-summary,.kode-quota,.kode-token-stack{padding:8px 0;border-bottom:1px solid var(--island-line)}\n.kode-token-summary{padding-top:0}\n.kode-token-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0}\n.kode-token-totals>div{min-width:0;padding-inline:8px;border-inline-start:1px solid var(--island-line)}\n.kode-token-totals>div:nth-child(-n+2){border:0;padding-inline-start:0}\n.kode-token-totals dt{color:var(--island-muted);font-size:10px}\n.kode-token-totals dd{margin:1px 0 0;font-size:13px;font-weight:600;white-space:nowrap}\n.kode-token-totals .kode-token-total{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;flex-direction:row-reverse;gap:6px;margin-bottom:6px;padding:0}\n.kode-token-total>dd{margin:0;color:var(--island-text);font-size:25px;font-weight:650;letter-spacing:-.025em;line-height:1.15}\n.kode-token-total>dt{white-space:nowrap}\n.kode-token-totals [data-metric] dt::before{content:\"\";display:inline-block;width:6px;height:6px;margin-inline-end:5px;border-radius:1px;background:var(--metric-color)}\n.kode-token-totals [data-metric=input_tokens]{--metric-color:var(--island-cyan)}\n.kode-token-totals [data-metric=output_tokens]{--metric-color:var(--island-green)}\n.kode-token-totals [data-metric=cached_tokens]{--metric-color:#bdabff}\n.kode-token-trend svg{display:block;width:100%;height:60px;overflow:visible}\n.kode-token-axis{stroke:var(--island-line);fill:none}\n.kode-token-trend polygon{fill:#78cef215}\n.kode-token-trend polyline{stroke:var(--island-cyan);stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}\n.kode-token-trend>div{display:flex;justify-content:space-between;margin-top:5px;font-size:9px;color:var(--island-muted)}\n.kode-token-days{display:grid;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;justify-content:space-between;gap:2.5px}\n.kode-token-days span{width:7px;height:7px;border-radius:0;background:#20272b}\n.kode-token-days [data-level=\"1\"]{background:#254a3b}\n.kode-token-days [data-level=\"2\"]{background:#3e7c5c}\n.kode-token-days [data-level=\"3\"]{background:#62b885}\n.kode-token-days [data-level=\"4\"]{background:var(--island-green)}\n.kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}\n.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px;line-height:1.35;color:var(--island-text);font-variant-numeric:tabular-nums}\n.kode-token-panel th,.kode-token-panel td{padding:5px 3px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}\n.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis}\n.kode-token-panel tbody th:first-child{color:var(--island-text)}\n.kode-token-panel thead{position:sticky;top:0;background:#090b0e;color:var(--island-muted);font-size:10px}\n.kode-token-panel th small{display:block;margin-top:1px;color:var(--island-muted);font-size:10px}\n.kode-token-panel tbody td{color:var(--island-text)}\n.kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}\n.kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}\n.kode-token-panel footer{padding-top:8px;font-size:10px;line-height:1.6;color:var(--island-muted)}\n.kode-token-empty{padding:3px 0;color:var(--island-muted)}\n.kode-token-error{color:#ffaaa6;line-height:1.6}\n.kode-token-error button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;text-decoration:underline;text-underline-offset:3px}\n@keyframes kode-island-unfold{from{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n70%{opacity:1;transform:scale(1.008,1.012)}\nto{opacity:1;transform:scale(1)}\n}\n@keyframes kode-island-fold{from{opacity:1;transform:scale(1)}\nto{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n}\n@media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}\n.kode-token-notch{transition:none}\n}\n@media(max-width:480px){.kode-token-notch{height:32px}\n.kode-token-panel{padding-inline:12px}\n.kode-token-days{justify-content:start;gap:3px}\n.kode-token-panel th:first-child{max-width:130px}\n}\n\n.kode-token-dimensions{display:flex;align-items:center;gap:4px;margin:0 0 5px}\n.kode-token-dimensions button,.kode-token-filters button{font:inherit;font-size:12px;cursor:pointer;border:1px solid var(--island-line);border-radius:5px;background:#13171d;color:var(--island-muted);padding:3px 7px}\n.kode-token-dimensions button[aria-pressed=true]{color:var(--island-green);background:#1c3028;border-color:#486c59}\n.kode-token-dimensions .kode-token-select-all{margin-left:auto;border-color:transparent;background:transparent}\n.kode-token-filters{display:flex;flex-wrap:wrap;gap:4px;max-height:104px;overflow:auto;margin-bottom:5px;padding:2px}\n.kode-token-filters button{display:flex;align-items:center;gap:6px;max-width:100%;opacity:.5}\n.kode-token-filters button[aria-pressed=true]{color:var(--island-text);opacity:1;border-color:#555e6a}\n.kode-token-filters button:hover{background:#242b33;opacity:1}\n.kode-token-filters button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-filters>button>i{width:8px;height:8px;border-radius:2px;flex-shrink:0}\n.kode-token-filters strong{font-size:11px;font-weight:500;color:var(--island-muted)}\n.kode-token-stack svg{display:block;width:100%;height:82px;overflow:hidden}\n.kode-token-start{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:5px;margin:0 0 8px}\n.kode-token-start[hidden]{display:none}\n.kode-token-start label{min-width:0;display:grid;gap:3px;font-size:10px;color:var(--island-muted)}\n.kode-token-start input{box-sizing:border-box;width:100%;min-width:0;min-height:26px;border:1px solid #48515d;border-radius:5px;background:#171c23;color:var(--island-text);font:inherit;font-size:11px;padding:3px 5px}\n.kode-token-start .kode-token-error{grid-column:1/-1}\n.kode-token-start input:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}\n.kode-token-chart-labels{display:flex;justify-content:space-between;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend{display:flex;gap:8px;list-style:none;margin:4px 0 0;padding:0;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend li{display:flex;align-items:center;gap:4px;min-width:0}\n.kode-token-chart-legend li>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-chart-legend i{width:6px;height:6px;border-radius:1px;flex:none}\n.kode-quota-note,.kode-quota-missing{color:var(--island-muted);font-size:10px}\n.kode-quota p{margin:4px 0}\n\n.kode-token-disclosure{border-bottom:1px solid var(--island-line);padding:0 0 2px;font-size:11px}\n.kode-token-disclosure[open]{padding-bottom:7px}\n.kode-token-disclosure summary{padding:5px 0 4px;cursor:pointer;font-weight:550}\n.kode-token-disclosure summary::marker{color:var(--island-muted)}\n.kode-token-disclosure summary>small{float:inline-end;color:var(--island-muted);font-size:10px;font-weight:400}\n.kode-token-disclosure summary:focus-visible{outline:2px solid var(--island-cyan)}\n.kode-token-history-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:end}\n.kode-token-history-charts h3{margin:0 0 8px;color:var(--island-muted);font-size:11px;font-weight:500}\n.kode-token-group-mode{border:1px solid var(--island-line);border-radius:6px;padding:4px 8px;margin:0 0 5px;font:inherit;background:transparent;color:var(--island-muted);cursor:pointer}\n.kode-token-group-mode[aria-pressed=true]{background:#20272b;color:var(--island-text)}\n.kode-token-detail-group{background:#161b21}\n.kode-token-disclosure>small{display:block;color:var(--island-muted);margin-top:6px}\n@media(max-width:280px){.kode-token-panel{padding-inline:8px}.kode-token-periods button,.kode-token-range-toggle{padding-inline:5px}}\n\n/* DSH Custom CLI Avatar + Unified Circular Status Dot + External C2 Concentric Halo */\n.kode-cli-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:var(--kode-av-size,16px);height:var(--kode-av-size,16px);border-radius:50%;corner-shape:round;flex-shrink:0;overflow:visible}\n.kode-cli-avatar-art{width:100%;height:100%;border-radius:50%;corner-shape:round;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#171d26;box-shadow:inset 0 0 0 .5px #ffffff26}\n.kode-cli-avatar-art img{width:80%;height:80%;object-fit:contain;display:block}\n.kode-cli-avatar-mask{width:76%;height:76%;display:block;background:var(--kode-av-tint,#dce3ee);mask-repeat:no-repeat;mask-position:center;mask-size:contain;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center;-webkit-mask-size:contain}\n.kode-cli-avatar[data-custom=true] .kode-cli-avatar-art img{width:100%;height:100%;object-fit:cover}\n.kode-cli-avatar-monogram{font-size:8px;font-weight:700;color:#dce3ee;letter-spacing:-.02em;line-height:1}\n.kode-cli-dot{position:absolute;right:-2px;bottom:-2px;width:6.5px;height:6.5px;border-radius:50%;corner-shape:round;background:#5fe3b1;box-shadow:0 0 0 1.5px var(--kode-dot-seam,#10141b);z-index:2;pointer-events:none}\n.kode-cli-dot[data-level=warning]{background:#f4c152}\n.kode-cli-dot[data-level=critical]{background:#ff5f57}\n.kode-cli-dot[data-level=muted]{background:#6a7280}\n\n.kode-island-quota-halos{display:inline-flex;align-items:center;gap:5px}\n.kode-c2-halo{position:relative;display:inline-flex;align-items:center;justify-content:center;width:23px;height:23px;border-radius:50%;corner-shape:round;flex-shrink:0;transition:transform 130ms,box-shadow 130ms}\n.kode-c2-halo:hover{transform:scale(1.08)}\n.kode-c2-halo[data-selected=true]{box-shadow:0 0 0 1.5px #5fe3b1a6}\n.kode-c2-svg{display:block;overflow:visible}\n.kode-c2-halo>.kode-cli-avatar{position:absolute;inset:0;margin:auto}\n\n/* Stacked Token Readout: strong total on top, micro period label directly below */\n.kode-island-token-stack{display:inline-flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1;gap:1.5px;flex-shrink:0}\n.kode-island-token-stack strong{color:var(--island-green);font-size:11.5px;font-weight:700;letter-spacing:-.02em}\n.kode-island-token-stack strong.kode-island-cost-value{color:var(--island-cyan)}\n.kode-island-token-stack .kode-island-period-label{color:var(--island-muted);font-size:8px;font-weight:500;letter-spacing:.02em;line-height:1;white-space:nowrap}\n.kode-island-cost-accent{color:var(--island-cyan);font-weight:600}\n.kode-token-cost-pill{display:inline-flex;align-items:center;margin-left:6px;padding:1px 6px;border-radius:999px;background:#78cef224;color:var(--island-cyan);font-size:11px;font-weight:600;vertical-align:middle}\n\n/* DSH's high-density panel: C2 symmetrical notch + N1 avatar quota tabs + large 4-dim summary + top filters + smooth dual chart + pull-down table */\n.kode-token-rail[data-dsh=true]{width:min(640px,calc(100vw - 16px))}\n.kode-token-rail[data-dsh=true] .kode-token-notch{min-width:0;width:max-content;max-width:calc(100vw - 20px);gap:6px;padding:0 11px}\n.kode-token-rail[data-dsh=true] .kode-island-host{gap:5px}\n.kode-token-rail[data-dsh=true] .kode-island-usage{align-items:center;gap:5px}\n.kode-token-rail[data-dsh=true] .kode-token-panel{left:0;translate:none;width:100%;max-height:calc(100dvh - 20px);padding:44px 10px 14px;font-size:12.5px;line-height:1.35}\n.kode-token-rail[data-dsh=true] .kode-token-panel[data-hoisted=true]{padding-top:40px}\nhtml:not([data-kode-menu-camera=true]) .kode-token-rail[data-hoisted=true] .kode-token-notch[aria-expanded=true]{opacity:0;pointer-events:none;transition:opacity 140ms}\n.kode-n1-top-strip{box-sizing:border-box;position:absolute;top:0;left:0;right:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px;margin:0 auto;padding:0 10px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 14px 14px;background:#050608;box-shadow:0 4px 14px #0004;pointer-events:auto;isolation:isolate;overflow:hidden;transition:opacity 200ms cubic-bezier(.2,.78,.22,1)}\n.kode-n1-top-strip[data-open=false]{opacity:0;pointer-events:none}\n.kode-n1-top-left{position:relative;z-index:4;display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}\n.kode-n1-top-strip .kode-n1-tabs{display:flex;align-items:center;flex-wrap:nowrap;gap:5px;padding-bottom:0;margin-bottom:0;border-bottom:0;min-width:0;width:100%;overflow-x:auto;scrollbar-width:none}\n.kode-n1-top-strip .kode-n1-tabs::-webkit-scrollbar{display:none}\n.kode-n1-top-strip .kode-n1-tab{height:27px;padding:2px 9px 2px 2px;border-radius:999px;gap:6px;flex:0 0 auto}\n.kode-n1-top-strip .kode-c2-halo{width:23px;height:23px;min-width:23px;min-height:23px;flex:0 0 23px}\n.kode-n1-top-strip .kode-n1-tab-all,.kode-n1-top-strip .kode-n1-manage-btn{flex:0 0 auto}\n.kode-n1-top-readout{position:relative;z-index:4;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;background:transparent;color:var(--island-text);padding:2px 4px;border-radius:7px;cursor:pointer;font:inherit}\n.kode-n1-top-readout:hover{background:#151922}\n.kode-token-rail[data-dsh=true] .kode-token-toolbar{margin:0 0 8px;gap:6px}\n.kode-token-rail[data-dsh=true] .kode-token-periods{gap:2px;margin:0;padding:2px;border-radius:8px}\n.kode-token-rail[data-dsh=true] .kode-token-periods button,.kode-token-rail[data-dsh=true] .kode-token-refresh{padding:4px 10px;font-size:11.5px;border-radius:6px}\n.kode-token-rail[data-dsh=true] .kode-token-periods button[aria-pressed=true]{box-shadow:0 1px 3px #0004}\n.kode-token-info-btn{display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--island-muted);font-size:13px;cursor:help}\n.kode-token-info-btn:hover{color:var(--island-text);background:#1c2026}\n.kode-token-rail[data-dsh=true] .kode-token-close{width:26px;height:26px;border-radius:7px}\n\n/* Internal N1: Custom Avatar Tabs + Depleting Linear Pacing Progress Bars (Zero Rings Inside!) */\n.kode-token-rail[data-dsh=true] .kode-quota-n1{padding:8px 10px;margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:#0e1218}\n.kode-n1-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding-bottom:7px;margin-bottom:7px;border-bottom:1px solid #1e242d}\n.kode-n1-tab{--kode-dot-seam:#121720;display:inline-flex;align-items:center;gap:6px;padding:3.5px 8px 3.5px 5px;border:1px solid transparent;border-radius:7px;background:#121720;color:var(--island-muted);font:inherit;font-size:11.5px;font-weight:550;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-n1-tab:hover{color:var(--island-text);background:#18202c}\n.kode-n1-tab[aria-selected=true]{--kode-dot-seam:#182622;color:var(--island-text);background:#182622;border-color:#355949}\n.kode-n1-tab[data-filtered=true]{box-shadow:inset 0 0 0 1px #5fe3b166}\n.kode-n1-tab-all{margin-left:auto;padding-inline:8px;font-size:11px}\n.kode-n1-manage-btn{margin-left:auto;display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid #262e3a;border-radius:6px;background:#131821;color:#9aa3b2;font:inherit;font-size:10.5px;cursor:pointer;white-space:nowrap}\n.kode-n1-tab-all+.kode-n1-manage-btn{margin-left:4px}\n.kode-n1-manage-btn:hover,.kode-n1-manage-btn[aria-expanded=true]{color:var(--island-text);border-color:#3f4b5e;background:#18202c}\n.kode-n1-cli-popover{display:flex;flex-direction:column;gap:6px;margin-bottom:8px;padding:8px;border:1px solid #293241;border-radius:9px;background:#11161e;box-shadow:0 8px 24px #0007}\n.kode-n1-cli-modes{display:grid;gap:4px;padding-bottom:6px;border-bottom:1px solid #1e2530}\n.kode-n1-cli-radio{display:flex;align-items:flex-start;gap:8px;width:100%;padding:5px 7px;border:0;border-radius:6px;background:transparent;color:var(--island-text);font:inherit;text-align:left;cursor:pointer}\n.kode-n1-cli-radio:hover{background:#19212d}\n.kode-n1-cli-radio[aria-checked=true]{background:#4d6bfe1f}\n.kode-n1-cli-radio strong{display:block;font-size:11.5px;font-weight:600}\n.kode-n1-cli-radio small{display:block;font-size:10px;color:var(--island-muted)}\n.kode-n1-cli-radio-dot{width:13px;height:13px;margin-top:2px;border-radius:50%;corner-shape:round;border:1.5px solid #556072;flex:none}\n.kode-n1-cli-radio[aria-checked=true] .kode-n1-cli-radio-dot{border-color:#4d6bfe;box-shadow:inset 0 0 0 3px #4d6bfe}\n.kode-n1-cli-list{display:grid;gap:2px;max-height:190px;overflow-y:auto}\n.kode-n1-cli-option{--kode-dot-seam:#11161e;display:flex;align-items:center;gap:7px;width:100%;padding:5px 7px;border:0;border-radius:6px;background:transparent;color:var(--island-text);font:inherit;font-size:11.5px;text-align:left;cursor:pointer}\n.kode-n1-cli-option:hover{background:#19212d}\n.kode-n1-cli-option[aria-checked=false]{opacity:.62}\n.kode-n1-cli-check{display:inline-grid;place-items:center;width:14px;height:14px;border-radius:4px;border:1.5px solid #556072;font-size:10px;font-weight:700;color:#fff;flex:none}\n.kode-n1-cli-option[aria-checked=true] .kode-n1-cli-check{background:#4d6bfe;border-color:#4d6bfe}\n.kode-n1-cli-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}\n.kode-n1-cli-status{flex:none;font-size:10px;color:var(--island-muted)}\n.kode-n1-cli-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 7px;border-radius:6px;background:#171d26;font-size:11px}\n.kode-n1-cli-foot label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--island-text)}\n.kode-n1-cli-foot input[type=checkbox]{width:13px;height:13px;margin:0;accent-color:#4d6bfe}\n.kode-n1-cli-done{border:0;background:transparent;color:#78cef2;font:inherit;font-size:11px;font-weight:600;cursor:pointer;padding:2px 4px}\n.kode-n1-cli-done:hover{text-decoration:underline}\n.kode-n1-detail-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:10.5px;color:var(--island-muted)}\n.kode-n1-account-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-detail-actions{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto}\n.kode-n1-ring-edit-btn{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border:1px solid var(--island-line);border-radius:5px;background:#141a23;color:var(--island-muted);font:inherit;font-size:10.5px;white-space:nowrap;cursor:pointer}\n.kode-n1-ring-edit-btn:hover,.kode-n1-ring-edit-btn[aria-expanded=true]{color:var(--island-green);background:#182622;border-color:#355949}\n.kode-n1-ring-popover{margin-bottom:8px;padding:9px 10px;border:1px solid #355949;border-radius:10px;background:#10151c;box-shadow:0 10px 28px #0008;animation:kode-n1-pop 140ms cubic-bezier(.22,1,.36,1) both}\n@keyframes kode-n1-pop{from{opacity:0;transform:translateY(-4px) scale(.985)}to{opacity:1;transform:none}}\n.kode-n1-ring-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;margin-bottom:8px;border-bottom:1px solid #202631}\n.kode-n1-ring-pop-head strong{font-size:11.5px;color:var(--island-text)}\n.kode-n1-ring-anatomy{display:grid;grid-template-columns:74px minmax(0,1fr);gap:10px;align-items:center}\n.kode-n1-ring-zoom{position:relative;display:grid;place-items:center;width:68px;height:68px;margin:0 auto}\n.kode-n1-ring-zoom .kode-cli-avatar{position:absolute}\n.kode-n1-ring-fields{display:grid;gap:6px;min-width:0}\n.kode-n1-ring-locked{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border:1px dashed #2e3643;border-radius:6px;background:#141921;font-size:11px;color:var(--island-muted)}\n.kode-n1-ring-locked small{font-size:10px;color:#7b8494}\n.kode-n1-ring-field{display:grid;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:6px}\n.kode-n1-ring-tag{display:inline-flex;align-items:center;justify-content:center;padding:2px 5px;border-radius:5px;font-size:10px;font-weight:650}\n.kode-n1-ring-tag[data-ring=outer]{background:#78cef224;color:var(--island-cyan)}\n.kode-n1-ring-tag[data-ring=inner]{background:#bdabff24;color:#bdabff}\n.kode-n1-ring-field select{width:100%;min-width:0;padding:4px 7px;border:1px solid #2d3542;border-radius:6px;background:#0b0e13;color:var(--island-text);font:inherit;font-size:11px}\n.kode-n1-filter-btn{padding:2px 7px;border:1px solid var(--island-line);border-radius:5px;background:#141a23;color:var(--island-muted);font:inherit;font-size:10.5px;white-space:nowrap;cursor:pointer}\n.kode-n1-filter-btn:hover{color:var(--island-text);border-color:#444e5c}\n.kode-n1-filter-btn[aria-pressed=true]{color:var(--island-green);background:#192c24;border-color:#3e6854}\n.kode-n1-meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:7px 12px}\n.kode-pace-meter{--pace-color:#5fe3b1;display:grid;gap:3.5px;min-width:0}\n.kode-pace-meter[data-level=warning]{--pace-color:#f4c152}\n.kode-pace-meter[data-level=critical]{--pace-color:#ff5f57}\n.kode-pace-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:11px}\n.kode-pace-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d6dce6;font-weight:550}\n.kode-pace-meta{display:inline-flex;align-items:baseline;gap:5px;flex-shrink:0}\n.kode-pace-value{color:var(--pace-color);font-size:11px;font-weight:700}\n.kode-pace-reset{color:var(--island-muted);font-size:10px}\n.kode-pace-track{position:relative;display:block;width:100%;height:5px;border-radius:999px;background:#222832;overflow:visible}\n.kode-pace-fill{display:block;height:100%;border-radius:999px;background:var(--pace-color);transition:width 180ms}\n.kode-pace-tick{position:absolute;top:-2px;bottom:-2px;width:1.5px;border-radius:1px;background:#ffffffd9;box-shadow:0 0 2px #000c;pointer-events:none}\n.kode-n1-all-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,168px),1fr));gap:6px}\n.kode-n1-mini-card{--kode-dot-seam:#141a22;display:grid;gap:4px;padding:7px 8px;border:1px solid #222934;border-radius:8px;background:#141a22;color:var(--island-text);font:inherit;text-align:left;cursor:pointer}\n.kode-n1-mini-card:hover{border-color:#3a4656;background:#18202a}\n.kode-n1-mini-head{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px}\n.kode-n1-mini-head strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-head small{margin-left:auto;color:var(--island-muted);font-size:9.5px;white-space:nowrap}\n.kode-n1-mini-row{--pace-color:#5fe3b1;display:grid;grid-template-columns:minmax(32px,auto) minmax(0,1fr) auto;align-items:center;gap:5px;font-size:10px;color:var(--island-muted)}\n.kode-n1-mini-row[data-level=warning]{--pace-color:#f4c152}\n.kode-n1-mini-row[data-level=critical]{--pace-color:#ff5f57}\n.kode-n1-mini-row>span:first-child{max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-track{display:block;height:3.5px;border-radius:999px;background:#242b36;overflow:hidden}\n.kode-n1-mini-track>i{display:block;height:100%;border-radius:inherit;background:var(--pace-color)}\n.kode-n1-mini-row>b{color:var(--pace-color);font-weight:650}\n\n/* Preserve Original Large 4-Dimension Token Summary Card */\n.kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:#111419;overflow:hidden}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div{padding:11px 13px;border:0;border-right:1px solid var(--island-line);min-width:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:last-child{border-right:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt{font-size:11px;color:var(--island-muted)}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt::before{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-totals dd{margin:6px 0 0;font-size:17px;font-weight:550;white-space:nowrap}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child{display:block;margin:0;padding:11px 13px;border-right:1px solid var(--island-line)}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dd{margin:6px 0 0;color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dt{white-space:normal}\n\n/* Top-Placed DSH Filter Hierarchy: Agent / Model / Device -> Specific Chips */\n.kode-dsh-filter-head{margin:0 0 8px}\n.kode-token-rail[data-dsh=true] .kode-token-dimensions{gap:4px;margin:0 0 6px}\n.kode-token-rail[data-dsh=true] .kode-token-dimensions button,.kode-token-rail[data-dsh=true] .kode-token-filters button{font-size:11.5px;border-radius:6px;padding:4px 8px}\n.kode-token-rail[data-dsh=true] .kode-token-filters{gap:5px;max-height:94px;margin-bottom:0;padding:1px}\n\n/* Dual Visual Container: Smooth Rounded Stacked Area & Full-Width Dot Matrix */\n.kode-token-vis-switch{display:inline-flex;gap:1px;padding:1.5px;border:1px solid var(--island-line);border-radius:6px;background:#0d1015}\n.kode-token-vis-switch button{padding:2px 8px;border:0;border-radius:4.5px;background:transparent;color:var(--island-muted);font:inherit;font-size:10.5px;cursor:pointer}\n.kode-token-vis-switch button:hover{color:var(--island-text)}\n.kode-token-vis-switch button[aria-pressed=true]{color:var(--island-text);background:#252b34}\n.kode-token-rail[data-dsh=true] .kode-token-visuals{margin:0 0 8px;padding:8px 6px;border:1px solid var(--island-line);border-radius:10px;background:#0d1117}\n.kode-token-rail[data-dsh=true] .kode-token-stack{padding:0;border-bottom:0}\n.kode-token-rail[data-dsh=true] .kode-token-stack svg{height:98px}\n.kode-token-rail[data-dsh=true] .kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:6px;margin:0 0 10px}\n.kode-token-rail[data-dsh=true] .kode-token-start[hidden]{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-start label{flex:1;min-width:0;gap:3px;font-size:10.5px}\n.kode-token-rail[data-dsh=true] .kode-token-start input{min-height:28px;border-radius:6px;font-size:11.5px;padding:3px 7px}\n.kode-token-rail[data-dsh=true] .kode-token-start .kode-token-error{width:100%}\n\n/* GitHub-Style Calendar Contribution Heatmap: Horizontal Month/Week Columns × Vertical 7-Day Weekdays */\n.kode-token-period-chart{width:fit-content;min-width:min(160px,100%);max-width:100%;margin:0 auto}\n.kode-token-rail[data-dsh=true] .kode-token-period-chart{width:100%;margin:0}\n.kode-token-period-days{display:grid;grid-template-rows:repeat(7,10px);grid-auto-flow:column;grid-auto-columns:10px;justify-content:center;gap:5px;align-items:center;overflow-x:auto;padding:6px 1px;scrollbar-width:thin}\n.kode-token-period-days[data-period=all]{grid-template-rows:repeat(3,10px)}\n.kode-token-period-days>span:not(.kode-heatmap-cell){display:block;justify-self:center;width:10px;height:10px;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24)}\n.kode-month-dots{display:flex;flex-direction:column;gap:6px;width:100%}\n.kode-token-rail[data-dsh=true] .kode-month-dots .kode-token-period-days{display:grid;grid-template-rows:none;grid-auto-flow:row;grid-template-columns:repeat(auto-fill,minmax(13px,1fr));gap:4px;justify-content:stretch;overflow:visible;padding:4px 1px 2px}\n.kode-token-rail[data-dsh=true] .kode-month-dots[data-single-row=true] .kode-token-period-days{grid-template-columns:repeat(var(--month-days,31),minmax(0,1fr));gap:4px}\n.kode-heatmap{display:flex;flex-direction:column;gap:5px;width:100%}\n.kode-heatmap-scroll{width:100%;overflow-x:auto;overflow-y:hidden;padding:2px 0 3px;scrollbar-width:thin}\n.kode-token-period-days.kode-heatmap-matrix,.kode-token-rail[data-dsh=true] .kode-token-period-days.kode-heatmap-matrix{--dot-size:8px;--dot-gap:3px;--dow-width:20px;display:grid;grid-auto-flow:row;grid-template-columns:var(--dow-width) repeat(var(--heatmap-cols,53),var(--dot-size));grid-template-rows:14px repeat(7,var(--dot-size));column-gap:var(--dot-gap);row-gap:var(--dot-gap);justify-content:start;align-items:center;width:max-content;min-width:0;max-height:none;overflow:visible;padding:0}\n.kode-heatmap[data-density=medium] .kode-heatmap-matrix,.kode-token-rail[data-dsh=true] .kode-heatmap[data-density=medium] .kode-heatmap-matrix{--dot-size:10px;--dot-gap:3px;--dow-width:24px}\n.kode-heatmap-corner{grid-column:1;grid-row:1;display:block}\n.kode-heatmap-month{font-size:9.5px;line-height:1;font-weight:500;color:var(--island-muted);white-space:nowrap;justify-self:start;align-self:start;user-select:none;pointer-events:none}\n.kode-heatmap-dow{position:sticky;left:0;z-index:1;padding-right:2px;background:#0d1117;font-size:9.5px;line-height:1;color:var(--island-muted);white-space:nowrap;justify-self:start;align-self:center;user-select:none;pointer-events:none}\n.kode-heatmap-pad{display:block;width:var(--dot-size);height:var(--dot-size);visibility:hidden;pointer-events:none}\n.kode-heatmap-cell,.kode-heatmap-matrix>.kode-heatmap-cell{box-sizing:border-box;display:block;width:var(--dot-size,8px);height:var(--dot-size,8px);aspect-ratio:auto;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24);box-shadow:inset 0 0 0 .5px #ffffff12;transition:transform 90ms,box-shadow 90ms}\n.kode-month-dots .kode-heatmap-cell{width:100%;height:auto;aspect-ratio:1;border-radius:2.5px;corner-shape:round}\n.kode-heatmap-cell:hover{transform:scale(1.18);z-index:2;box-shadow:0 0 0 1px #ffffffcc}\n.kode-heatmap-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:1px;color:var(--island-muted);font-size:9.5px}\n.kode-heatmap-footer .kode-token-chart-labels{gap:8px;font-size:9.5px}\n.kode-heatmap-footer .kode-token-chart-labels span+span::before{content:\"— \";color:#5c6472}\n.kode-heatmap-legend{display:inline-flex;align-items:center;gap:3px;margin-left:auto;color:var(--island-muted);font-size:9.5px;user-select:none}\n.kode-heatmap-legend>span{margin-inline:2px}\n.kode-heatmap-legend i{box-sizing:border-box;display:inline-block;width:9px;height:9px;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24);box-shadow:inset 0 0 0 .5px #ffffff12}\n.kode-heatmap-legend-future{display:inline-flex;align-items:center;gap:3.5px;margin-right:5px!important}\n.kode-token-period-days [data-future=true],.kode-token-period-days [data-level=empty],.kode-heatmap-cell[data-future=true],.kode-heatmap-cell[data-level=empty],.kode-heatmap-legend [data-future=true]{--dot-bg:transparent;background:transparent;border:1px dashed #323e50;box-shadow:none;outline:none}\n.kode-token-period-days [data-level=\"1\"],.kode-heatmap-cell[data-level=\"1\"],.kode-heatmap-legend [data-level=\"1\"]{--dot-bg:#1b5a42;background:#1b5a42}\n.kode-token-period-days [data-level=\"2\"],.kode-heatmap-cell[data-level=\"2\"],.kode-heatmap-legend [data-level=\"2\"]{--dot-bg:#288760;background:#288760}\n.kode-token-period-days [data-level=\"3\"],.kode-heatmap-cell[data-level=\"3\"],.kode-heatmap-legend [data-level=\"3\"]{--dot-bg:#46bc86;background:#46bc86}\n.kode-token-period-days [data-level=\"4\"],.kode-heatmap-cell[data-level=\"4\"],.kode-heatmap-legend [data-level=\"4\"]{--dot-bg:var(--island-green);background:var(--island-green)}\n.kode-token-period-history>small{display:block;color:var(--island-muted);margin-top:6px}\n\n/* Bottom Pull-Down Breakdown Table Drawer */\n.kode-token-rail[data-dsh=true] th,.kode-token-rail[data-dsh=true] td{padding:6px 5px}\n.kode-token-rail[data-dsh=true] th small{margin-top:2px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure{border-top:1px solid var(--island-line);border-bottom:0;margin:4px 0 0;padding:0;font-size:11.5px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure summary{padding:7px 2px}\n.kode-token-rail[data-dsh=true] .kode-token-table-drawer>.kode-token-disclosure{margin-top:6px}\n.kode-token-rail[data-dsh=true] .kode-token-empty{padding:8px 0}\n\n/* Floating Hover HUD Tooltip */\n.kode-island-hud{position:absolute;z-index:260;width:244px;max-width:calc(100% - 16px);padding:8px 10px;border:1px solid #353e4c;border-radius:9px;background:#0d1118f2;backdrop-filter:blur(10px);color:var(--island-text);box-shadow:0 10px 28px #0009;font-size:11px;line-height:1.45;pointer-events:none;font-variant-numeric:tabular-nums}\n.kode-island-hud-title{font-weight:650;color:#fff;margin-bottom:2px}\n.kode-island-hud-line{color:#b8c0cc}\n\n@media(max-width:520px){\n  .kode-token-rail[data-dsh=true] .kode-month-dots[data-single-row=true] .kode-token-period-days{grid-template-columns:repeat(16,minmax(0,1fr))}\n}\n@media(max-width:480px){\n  .kode-token-rail[data-dsh=true] .kode-token-panel{padding:42px 12px 12px}\n  .kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(2){border-right:0}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}\n  .kode-n1-meters{grid-template-columns:minmax(0,1fr)}\n}\n@media(prefers-reduced-motion:reduce){.kode-n1-ring-popover,.kode-n1-top-strip{animation:none;transition:none}.kode-notch-aura-rim,.kode-notch-aura-wash{animation:none !important;transition:none}:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running])>.kode-notch-aura-rim{opacity:.92;background:linear-gradient(90deg,rgba(85,150,255,.65),#8bc0ff,rgba(85,150,255,.65))}:is(.kode-token-notch,.kode-n1-top-strip)[data-state=delegating]>.kode-notch-aura-rim{opacity:.92;background:linear-gradient(90deg,rgba(167,139,250,.65),#c4b5fd,rgba(167,139,250,.65))}:is(.kode-token-notch,.kode-n1-top-strip)[data-state=awaiting]>.kode-notch-aura-rim{opacity:.95}:is(.kode-token-notch,.kode-n1-top-strip)[data-state=done]>.kode-notch-aura-rim{opacity:.78}:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=awaiting],[data-state=done])>.kode-notch-aura-wash{opacity:.65}}\n"
 /** Chat host bindings for the shared usage island and legacy header jobs. */
 const KodeTokenIsland = (...args) => renderUsageIsland(react, react_dom, _deepseek_ai_dsh_client_ui_primitives, ...args)
 

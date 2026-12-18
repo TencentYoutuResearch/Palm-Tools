@@ -24,6 +24,7 @@
     if (pending) return 'awaiting'
     if (running === true) return 'running'
     const reported = Object.hasOwn(panelAvatarStates, status) ? panelAvatarStates[status] : 'idle'
+    if (running === false && reported === 'running') return unread ? 'done' : 'idle'
     return unread && reported === 'idle' ? 'done' : reported
   }
   function panelAgentTypeFromName(name) { return panelAgentTokens.find(([pattern]) => pattern.test(String(name ?? '')))?.[1] }
@@ -69,15 +70,43 @@
     const short = shortModelLabel(model)
     return h(SettingsTag, { tone: short ? 'version' : 'kind' }, short || kind)
   }
+  const panelSessionStateRanks = { awaiting: 0, failed: 1, running: 2, delegating: 2, done: 3 }
+  function sortPanelSessionRows(rows, { directory, statuses, byId, getId = row => row?.id } = {}) {
+    if (!Array.isArray(rows) || rows.length < 2 || typeof panelAvatarState !== 'function') return rows
+    const host = directory?.current ?? 'local'
+    const hostSessions = directory?.hosts?.find?.(item => item.id === host)?.sessions
+    const rankOf = row => {
+      const id = getId(row)
+      const directoryRow = hostSessions?.find?.(item => item.id === id)
+      const catalogRow = host === 'local' ? byId?.[id] : undefined
+      const status = host === 'local' ? statuses?.get?.(id) : undefined
+      const state = panelAvatarState(row?.status, {
+        pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction,
+        running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
+        unread: status?.completionUnread,
+      })
+      return panelSessionStateRanks[state] ?? 4
+    }
+    return rows
+      .map((row, index) => ({ row, rank: rankOf(row), index }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .map(entry => entry.row)
+  }
   /** One profile-card row, shared by 子任务与会话 and 子会话. */
   function PanelAgentRow({ row, title, kind, onOpen, remove }) {
     const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
+    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     const host = directory.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     const directoryRow = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === row.id)
+    const catalogRow = host === 'local' ? byId?.[row.id] : undefined
     const status = statuses.get(row.id)
-    const state = panelAvatarState(row.status, { pending: status?.pendingInteraction, running: status?.running ?? directoryRow?.running, unread: status?.completionUnread })
+    const state = panelAvatarState(row.status, {
+      pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction,
+      running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
+      unread: status?.completionUnread,
+    })
     const agent = panelAgentProfile(row, { directoryRow, agents: roster?.agents })
     const ownerBot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, row.id) : undefined
     const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(row.id) && ownerBot.avatar ? { id: ownerBot.avatar } : null
@@ -93,7 +122,7 @@
         explicitAvatar,
       })
       : (explicitAvatar ? { ...agent.profile, avatar: explicitAvatar } : agent.profile)
-    const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at)
+    const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at ?? catalogRow?.updatedAt)
     return h(SessionPanelRow, { compact: true, onClick: onOpen, remove,
       icon: h(AgentAvatar, { profile: resolvedProfile, size: 18, status: state, compact: true }),
       hint: kind, label: title, detail: panelDetailTag(state, model, kind), detailTitle: '',
@@ -108,12 +137,6 @@
     return function LegacyHeaderControl({ slots, ...props }) {
       const hasPanel = useSlotEntry(slots, 'conversation.session.header.utilities', 'session-panel')
       return hasPanel ? null : h(Component, props)
-    }
-  }
-  function panelChildHeader(Component) {
-    return function PanelChildHeaderControl({ slots, ...props }) {
-      const hasPanel = useSlotEntry(slots, 'conversation.session.header.utilities', 'session-panel')
-      return hasPanel ? h(Component, { ...props, childOnly: true }) : null
     }
   }
   // `hint` names what the leading icon shows: a tooltip for pointers and hidden text for screen readers.
@@ -199,7 +222,7 @@
     const host = useSyncExternalStore(
       useCallback(listener => transport?.subscribe(listener) ?? (() => {}), []),
       useCallback(() => transport?.current ?? 'local', []))
-    const ledger = typeof useWorktreeLedger === 'function' ? useWorktreeLedger(host) : null
+    const ledger = typeof useWorktreeLedger === 'function' ? useWorktreeLedger(host, { active: false, loadOnce: true }) : null
     const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: sessionGitCache.get(key) } : null)
     const [branchDisclosure, setBranchDisclosure] = useState({ key: '', open: false })
     const branchOpen = branchDisclosure.key === key ? branchDisclosure.open : false
@@ -207,9 +230,10 @@
     useEffect(() => {
       if (!sessionId) return
       const lifetime = new AbortController()
-      let loading = false
-      const refresh = async () => {
+      let loading = false, lastCheckedAt = 0
+      const refresh = async (force = false) => {
         if (document.visibilityState === 'hidden' || loading) return
+        if (!force && lastCheckedAt > 0 && (Date.now() - lastCheckedAt) < 10_000) return
         loading = true
         try {
           const query = new URLSearchParams({ sessionId })
@@ -218,18 +242,22 @@
             signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(6000)]),
           }, host)
           const value = response.ok ? await response.json() : null
-          if (!lifetime.signal.aborted) setSnapshot({ key, git: value?.git })
+          if (!lifetime.signal.aborted) {
+            lastCheckedAt = Date.now()
+            setSnapshot({ key, git: value?.git })
+          }
         } catch {
           if (!lifetime.signal.aborted) setSnapshot({ key, git: null })
         } finally { loading = false }
       }
-      void refresh()
-      window.addEventListener('focus', refresh)
-      document.addEventListener('visibilitychange', refresh)
+      const onWake = () => { void refresh(false) }
+      void refresh(true)
+      window.addEventListener('focus', onWake)
+      document.addEventListener('visibilitychange', onWake)
       return () => {
         lifetime.abort()
-        window.removeEventListener('focus', refresh)
-        document.removeEventListener('visibilitychange', refresh)
+        window.removeEventListener('focus', onWake)
+        document.removeEventListener('visibilitychange', onWake)
       }
     }, [key, host, sessionId, running])
     // Each session reads its own location. Until it answers, hold the row's height unless this
@@ -309,8 +337,8 @@
   function NativeSubagentRows({ sessionId, useProjection, renderFactorySlot }) {
     const state = useProjection('kodeNativeSubagents')
     if (!Object.keys(state ?? {}).length) return null
-    const rank = { awaiting: 0, running: 1 }
-    const rows = Object.values(state).reverse().sort((a, b) => (rank[a.status] ?? 2) - (rank[b.status] ?? 2))
+    const rank = { awaiting: 0, failed: 1, running: 2, completed: 3 }
+    const rows = Object.values(state).reverse().sort((a, b) => (rank[a.status] ?? 4) - (rank[b.status] ?? 4))
     return h(DisclosurePanelRows, { key: cardKey(sessionId), rows, renderFactorySlot,
       rowProps: child => ({ label: childTitle(child), hint: childStatusLabel(child), detail: child.model, icon: childStateDot(child),
         trailing: h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true }) }),
@@ -451,8 +479,8 @@
       }
       void refresh()
       const timer=setInterval(refresh,60000)
-      document.addEventListener('visibilitychange',refresh)
-      return ()=>{active=false;stop.abort();clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
+      window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh)
+      return ()=>{active=false;stop.abort();clearInterval(timer);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)}
     },[host,urls])
     const resolved = rows?.map(row => provider.host===host && provider.states[row.url] ? {...row,status:provider.states[row.url]} : row)
     const finished = row => row.status === 'merged' || row.status === 'closed'
@@ -574,17 +602,35 @@
   }
   // The bot's subtasks, watch runs and other sessions; the sidebar keeps one row per bot.
   function BotSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
-    const host = useWorkspaceDirectory().current
-    const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const host = directory ? directory.current : 'local'
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
+    const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
+    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    if (typeof useEffect === 'function') {
+      useEffect(() => {
+        if (host !== 'local' || typeof refreshBots !== 'function') return
+        void refreshBots({ minIntervalMs: 2000 })
+      }, [host, sessionId])
+    }
     const [releaseState, setReleaseState] = typeof useState === 'function'
       ? useState({ key: '', pending: null, error: null })
       : [{ key: '', pending: null, error: null }, () => {}]
     const current = releaseState.key === sessionId ? releaseState : { key: sessionId, pending: null, error: null }
     const others = (bot?.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.id !== sessionId)
     if (!others.length) return null
+    const rows = typeof sortPanelSessionRows === 'function'
+      ? sortPanelSessionRows(others, { directory, statuses, byId })
+      : others
     const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
-    const release = row => ({
-      label: kodeT('移出 {name}', { name: row.title }),
+    const resolveTitle = row => {
+      const live = host === 'local' ? byId?.[row.id] : undefined
+      const liveTitle = live?.title ?? live?.displayTitle ?? live?.projections?.values?.title
+      return (typeof liveTitle === 'string' && liveTitle.trim()) ? liveTitle : row.title
+    }
+    const release = (row, title) => ({
+      label: kodeT('移出 {name}', { name: title }),
       hint: '移回原来的项目',
       busy: current.pending === row.id,
       failed: current.error?.id === row.id,
@@ -603,11 +649,12 @@
         )
       },
     })
-    return h(PanelList, { key: cardKey(sessionId), rows: others, renderFactorySlot, visibleLimit: 3, renderRow: row => {
+    return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit: 3, renderRow: row => {
       const kind = panelKindLabels[row.kind] ?? '会话'
-      const agentRow = h(PanelAgentRow, { key: row.id, row, title: row.title, kind, onOpen: () => open(row.id),
+      const title = resolveTitle(row)
+      const agentRow = h(PanelAgentRow, { key: row.id, row, title, kind, onOpen: () => open(row.id),
         // Filed here by hand: it can go back to its project.
-        remove: row.adopted ? release(row) : undefined })
+        remove: row.adopted ? release(row, title) : undefined })
       return current.error?.id === row.id
         ? h(typeof React !== 'undefined' ? React.Fragment : 'div', { key: row.id }, agentRow, h('p', { key: 'error', className: 'kode-error kode-panel-row-error', role: 'alert' }, current.error.text))
         : agentRow
@@ -634,14 +681,19 @@
   const sessionRowTitle = (id, byId, fallback) => byId?.[id]?.title ?? byId?.[id]?.displayTitle ?? byId?.[id]?.projections?.values?.title ?? fallback ?? '未命名会话'
   /** Ordinary sessions: every descendant the session tree knows, nearest first, deduplicated — not just the recent turns. */
   function SessionChildSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
-    const host = useWorkspaceDirectory().current
-    const roster = useBotsData()
-    const links = useSessionTreeLinks()
-    const byId = useSessionCatalog()
+    const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const host = directory ? directory.current : 'local'
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
+    const links = typeof useSessionTreeLinks === 'function' ? useSessionTreeLinks() : []
+    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     // A bot's own 子任务与会话 block already lists these; never show the same rows twice.
     if (host !== 'local' || botOfSession(roster, sessionId)) return null
     const rows = sessionTreeDescendantLinks(links, sessionId).filter(link => !link.archived)
     if (!rows.length) return null
+    if (typeof sortPanelSessionRows === 'function') {
+      rows.splice(0, rows.length, ...sortPanelSessionRows(rows, { directory, statuses, byId, getId: link => link.child }))
+    }
     const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
     return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit: 3, renderRow: link => {
       const kind = panelKindLabels[link.kind] ?? '子会话'
@@ -686,8 +738,32 @@
       })()
     if (!parentInfo) return null
     const status = statuses.get(parentInfo.id)
-    const dirRow = directory.hosts?.find(item => item.id === host)?.sessions?.find(item => String(item.id) === String(parentInfo.id))
-    const state = panelAvatarState(undefined, { pending: status?.pendingInteraction, running: status?.running ?? dirRow?.running, unread: status?.completionUnread })
+    const dirSessions = directory.hosts?.find(item => item.id === host)?.sessions
+    const dirRow = dirSessions?.find(item => String(item.id) === String(parentInfo.id))
+    const isWorking = id => typeof sessionEntryWorking === 'function'
+      ? sessionEntryWorking(id, statuses, byId, dirSessions)
+      : (() => {
+        const live = statuses?.get?.(id)
+        if (live?.pendingInteraction) return true
+        if (live && typeof live.running === 'boolean') return live.running
+        const catalogRow = byId?.[id]
+        if (catalogRow?.pendingInteraction) return true
+        if (typeof catalogRow?.running === 'boolean') return catalogRow.running
+        const row = dirSessions?.find?.(item => String(item?.id) === String(id))
+        return Boolean(row?.pendingInteraction) || row?.running === true
+      })()
+    let parentReported
+    if (parentInfo.isPartnerMain && parentInfo.bot) {
+      const botIds = typeof botLinkedSessionIds === 'function'
+        ? botLinkedSessionIds(parentInfo.bot, byId, links)
+        : [...new Set([parentInfo.id, ...(parentInfo.bot.sessions ?? []).map(row => row?.id), ...(links ?? []).filter(row => String(row?.parent) === String(parentInfo.id) && !row?.archived).map(row => row.child)].filter(Boolean))]
+      if (botIds.some(id => String(id) !== String(parentInfo.id) && isWorking(id))) parentReported = 'delegating'
+    } else if (typeof sessionHasWorkingDescendant === 'function'
+      ? sessionHasWorkingDescendant(parentInfo.id, statuses, byId, links, dirSessions)
+      : (links ?? []).some(row => String(row?.parent) === String(parentInfo.id) && row?.child && row.child !== row.parent && !row.archived && isWorking(row.child))) {
+      parentReported = 'delegating'
+    }
+    const state = panelAvatarState(parentReported, { pending: status?.pendingInteraction, running: status?.running ?? byId?.[parentInfo.id]?.running ?? dirRow?.running, unread: status?.completionUnread })
     const title = parentInfo.name
     return h(SessionPanelRow, {
       compact: true,
@@ -783,7 +859,6 @@
     })
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-handoff-dialog', inject: () => ({ sessions: ctx.sessions }) }, HandoffOverlay))
     ctx.slots.inject('conversation.session.header.actions', function* () {
-      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-child-nav', order: -120, inject: session }, panelChildHeader(AgentIdentity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-agent-identity', order: -100, inject: session }, legacyHeader(AgentIdentity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-handoff', order: 100, inject: session }, legacyHeader(HandoffAction))

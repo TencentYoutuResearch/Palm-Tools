@@ -2130,8 +2130,8 @@ struct Registration {
     device_token: String,
 }
 
-pub fn session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
-    let mut snapshots: Vec<Value> = ctx
+fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
+    ctx
         .sessions
         .lock()
         .values()
@@ -2178,10 +2178,20 @@ pub fn session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
             }
             snapshot
         })
-        .collect();
+        .collect()
+}
+
+/// GUI publication is a source for the shared directory, not a consumer of
+/// its projected identities or of sessions already owned by other runtimes.
+pub fn native_session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
+    dedupe_session_snapshots(native_rows(ctx))
+}
+
+pub fn session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
+    let mut snapshots = native_rows(ctx);
     snapshots.extend(
         ctx.runtimes
-            .snapshots()
+            .directory(None, true)
             .into_iter()
             .filter(|s| {
                 s["dto"]["status"] != "exited"

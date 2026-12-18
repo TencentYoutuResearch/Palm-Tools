@@ -125,3 +125,75 @@ test('memory api surfaces 503 when remote Kode backend is older and lacks review
   assert.equal(res.status, 503)
   assert.equal(res.body.code, 'KODE_SERVICE_UPDATE_REQUIRED')
 })
+
+test('memory Git routes preserve owner admission, data, and diagnostics', async () => {
+  const calls = []
+  const api = fixture(async (path, body) => {
+    calls.push([path, body])
+    if (path.endsWith('/sync')) throw new Error('git fetch: authentication failed')
+    return { remote: 'git@example.com:team/memory.git', branch: 'main' }
+  })
+  const config = { remote: '', auto_sync: true, auto_push: false, sync_pending: false }
+  const save = { method: 'POST', body: { action: 'git-configure', ...config } }
+  const sync = { method: 'POST', body: { action: 'git-sync', pull_only: true } }
+  api.setOwner(false)
+  for (const request of [{ query: '?view=git' }, save, sync]) {
+    assert.equal((await api.request(request)).status, 403)
+  }
+  api.setOwner(true)
+  assert.equal((await api.request({ ...save, body: { ...save.body, auto_sync: 'true' } })).status, 400)
+  assert.equal(calls.length, 0)
+  assert.equal((await api.request({ query: '?view=git' })).body.branch, 'main')
+  assert.equal((await api.request(save)).status, 200)
+  assert.deepEqual(await api.request(sync), {
+    status: 400,
+    // Backend failures carry the structured code too; the Git panel still reads `error`.
+    body: { code: 'KODE_MEMORY_BACKEND', error: 'git fetch: authentication failed' },
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  })
+  assert.deepEqual(calls, [
+    ['/api/v1/messaging/memory/git', undefined],
+    ['/api/v1/messaging/memory/git', config],
+    ['/api/v1/messaging/memory/git/sync', { pull_only: true }],
+  ])
+})
+
+test('memory api names every refusal with a stable code and passes backend failures through for localized display', async () => {
+  const api = fixture(async () => ({ ok: true }))
+  const code = async options => (await api.request(options)).body
+  assert.equal((await code({ query: '?view=unknown' })).code, 'KODE_MEMORY_UNKNOWN_VIEW')
+  assert.equal((await code({ method: 'DELETE' })).code, 'KODE_MEMORY_METHOD')
+  assert.equal((await code({ method: 'POST', body: 'not json' })).code, 'KODE_MEMORY_BAD_JSON')
+  assert.equal((await code({ method: 'POST', body: { action: 'review', id: '../bad', verdict: { kind: 'approve' } } })).code, 'KODE_MEMORY_INVALID_ID')
+  assert.equal((await code({ method: 'POST', body: { action: 'review', id: '01FACT' } })).code, 'KODE_MEMORY_MISSING_VERDICT')
+  assert.equal((await code({ method: 'POST', body: { action: 'unknown' } })).code, 'KODE_MEMORY_UNKNOWN_ACTION')
+  api.setOwner(false)
+  assert.equal((await code({})).code, 'KODE_MEMORY_OWNER_REQUIRED')
+  api.setOwner(true)
+
+  const failing = fixture(async () => { throw Object.assign(new Error('kode backend (400): inactive fact'), { status: 400 }) })
+  const failure = await failing.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })
+  assert.equal(failure.status, 400)
+  // `error` stays readable on its own; `code` + `detail` let the Client name the failure in the interface language.
+  assert.deepEqual(failure.body, { code: 'KODE_MEMORY_BACKEND', error: 'kode backend (400): inactive fact', status: 400, detail: 'inactive fact' })
+  const wrapped = fixture(async () => { throw new Error('vault is locked') })
+  assert.deepEqual((await wrapped.request({ method: 'POST', body: { action: 'verify', id: '01FACT' } })).body,
+    { code: 'KODE_MEMORY_BACKEND', error: 'vault is locked' })
+})
+
+test('auto digest configuration is owner-only and rejects unrecognized fields', async () => {
+  const calls = []
+  const api = fixture(async (path, body) => { calls.push(path); return body })
+  const config = { enabled: true, backends: ['claude'], bot_overrides: { a: false, b: ['claude'] }, idle_minutes: 10, max_daily_proposals: 4 }
+  const post = patch => api.request({ method: 'POST', body: { action: 'auto-digest', config: { ...config, ...patch } } })
+  api.setOwner(false)
+  assert.equal((await post()).status, 403)
+  assert.equal((await api.request({ query: '?view=auto-digest' })).status, 403)
+  api.setOwner(true)
+  for (const patch of [{ force: true }, { idle_minutes: 0 }, { backends: ['other'] }, { max_daily_proposals: 5 }]) {
+    assert.equal((await post(patch)).status, 400)
+  }
+  assert.deepEqual(calls, [])
+  assert.deepEqual((await post()).body, config)
+  assert.deepEqual(calls, ['/api/v1/messaging/memory/auto-digest'])
+})

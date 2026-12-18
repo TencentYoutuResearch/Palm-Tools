@@ -57,15 +57,15 @@ pub struct Settings {
     /// archive before deleting them, from the background maintenance pass.
     #[serde(default = "enabled_by_default")]
     pub runtime_events_retention_enabled: bool,
-    #[serde(default = "default_archive_retention_days")]
+    #[serde(default = "default_runtime_retention_days")]
     pub runtime_events_retention_days: u64,
     #[serde(default = "default_runtime_events_archive_max_bytes")]
     pub runtime_events_archive_max_bytes: u64,
-    /// 0 = unlimited; only a warning is emitted when the cap is exceeded.
-    #[serde(default)]
+    /// A saved zero keeps archives unlimited.
+    #[serde(default = "default_runtime_total_cap")]
     pub runtime_events_archive_total_cap_bytes: u64,
-    /// Explicit opt-in to delete the oldest generated archives over the cap.
-    #[serde(default)]
+    /// Prune oldest generated archives over the cap unless disabled.
+    #[serde(default = "enabled_by_default")]
     pub runtime_events_archive_prune_enabled: bool,
 }
 fn enabled_by_default() -> bool {
@@ -75,6 +75,8 @@ fn default_worktree_cleanup_ttl_hours() -> u64 {
     72
 }
 fn default_idle_minutes() -> u64 { 24 * 60 }
+fn default_runtime_retention_days() -> u64 { 14 }
+fn default_runtime_total_cap() -> u64 { 512 * 1024 * 1024 }
 fn default_archive_retention_days() -> u64 { 30 }
 fn default_max_children() -> u64 { 10 }
 fn default_recent_days() -> u64 { 7 }
@@ -99,10 +101,10 @@ impl Default for Settings {
             session_recent_days: default_recent_days(),
             cloud_peers_enabled: true,
             runtime_events_retention_enabled: true,
-            runtime_events_retention_days: default_archive_retention_days(),
+            runtime_events_retention_days: default_runtime_retention_days(),
             runtime_events_archive_max_bytes: default_runtime_events_archive_max_bytes(),
-            runtime_events_archive_total_cap_bytes: 0,
-            runtime_events_archive_prune_enabled: false,
+            runtime_events_archive_total_cap_bytes: default_runtime_total_cap(),
+            runtime_events_archive_prune_enabled: enabled_by_default(),
         }
     }
 }
@@ -269,11 +271,72 @@ fn memory_vault(hub: &Hub) -> Result<Arc<crate::MemoryHandle>> {
         .context("Kode memory vault could not open; check the backend log")
 }
 
-fn memory(hub: &Hub) -> Result<Arc<crate::MemoryHandle>> {
-    if !settings(hub)?.memory_enabled {
-        bail!("Shared memory is disabled in Kode settings")
-    }
-    memory_vault(hub)
+fn memory_git_snapshot(root: &std::path::Path) -> Result<Value> {
+    use kode_memory::git_sync;
+    let mut status = serde_json::to_value(git_sync::load_config(root)?)?;
+    status["configured"] = json!(git_sync::has_sync_config(root));
+    status["initialized"] = json!(git_sync::is_git_repo(root));
+    status["last_error"] = json!(git_sync::last_error(root));
+    status["last_success"] = json!(git_sync::last_success(root));
+    Ok(status)
+}
+
+pub async fn memory_git_status(hub: &Hub) -> Result<Value> {
+    let root = memory_vault(hub)?.root.clone();
+    tokio::task::spawn_blocking(move || memory_git_snapshot(&root)).await?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryGitOptions {
+    remote: String,
+    branch: Option<String>,
+    auto_push: bool,
+    auto_sync: bool,
+    sync_pending: bool,
+}
+
+pub async fn memory_git_configure(hub: &Hub, input: MemoryGitOptions) -> Result<Value> {
+    let root = memory_vault(hub)?.root.clone();
+    tokio::task::spawn_blocking(move || {
+        let remote = input.remote.trim();
+        // Git's helper::address syntax can invoke an external remote helper.
+        anyhow::ensure!(
+            !remote.starts_with('-')
+                && !remote.split_once("::").is_some_and(|(prefix, _)| {
+                    !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+                })
+                && !remote.chars().any(char::is_control),
+            "Invalid Git remote"
+        );
+        kode_memory::git_sync::configure_branch(
+            &root,
+            Some(remote),
+            input.branch.as_deref(),
+            Some(input.auto_push),
+            Some(input.auto_sync),
+            Some(input.sync_pending),
+        )?;
+        memory_git_snapshot(&root)
+    })
+    .await?
+}
+
+pub async fn memory_git_sync(hub: &Hub, pull_only: bool) -> Result<kode_memory::SyncReport> {
+    let root = memory_vault(hub)?.root.clone();
+    tokio::task::spawn_blocking(move || {
+        kode_memory::git_sync::sync_background(
+            &root,
+            &kode_memory::git_sync::SyncOpts {
+                do_pull: true,
+                do_push: !pull_only,
+                message: Some("kode-memory: manual sync".into()),
+            },
+            true,
+            None,
+        )
+    })
+    .await?
 }
 
 #[derive(Deserialize)]
@@ -335,8 +398,8 @@ impl ReviewVerdict {
 async fn route_memory(
     hub: &Hub,
     memory: &crate::MemoryHandle,
-) -> Result<super::memory_routing::Routing> {
-    let routing = super::memory_routing::Routing::new(hub, &memory.root);
+) -> Result<Arc<super::memory_routing::Routing>> {
+    let routing = super::memory_routing::Routing::for_owner(hub, &memory.root);
     let key = routing.migration_key();
     let mut migrated = hub.memory_migration.lock().await;
     if *migrated == Some(key) {
@@ -351,16 +414,23 @@ async fn route_memory(
 }
 
 /// Owner-only pending queue + stats + author energy snapshot (shared by dsh and remote frontends).
-pub async fn memory_pending(hub: &Hub) -> Result<Value> {
+pub async fn memory_pending(hub: &Hub, scope: Option<&str>) -> Result<Value> {
     let mem = memory_vault(hub)?;
     let routing = route_memory(hub, &mem).await?;
+    let scope = scope.map(str::trim).filter(|s| !s.is_empty()).map(|s| routing.scope(s));
     let (mut pending, (active_facts, facts_count)) = {
         let store = mem.store.lock().await;
-        let rows = store.list_pending()?.into_iter().map(|pending| {
-            let old_body = pending.meta.supersedes.as_deref().and_then(|id| store.read(id).ok()).map(|f| f.body);
-            (pending, old_body)
-        }).collect::<Vec<_>>();
-        (rows, store.fact_counts()?)
+        let rows = store.list_pending()?.into_iter()
+            .filter(|p| scope.as_ref().is_none_or(|scope| p.meta.scope == *scope))
+            .map(|pending| {
+                let old_body = pending.meta.supersedes.as_deref().and_then(|id| store.read(id).ok()).map(|f| f.body);
+                (pending, old_body)
+            }).collect::<Vec<_>>();
+        let counts = match scope.as_deref() {
+            Some(scope) => store.fact_counts_in_scope(scope)?,
+            None => store.fact_counts()?,
+        };
+        (rows, counts)
     };
     pending.sort_by(|a, b| b.0.meta.created.cmp(&a.0.meta.created));
     let max_energy = kode_memory::budget::MAX_ENERGY;
@@ -398,8 +468,11 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
                 })
             })
             .collect();
-        let energy_by_author: Vec<Value> = budget
-            .iter_authors()
+        let authors = match scope.as_deref().filter(|s| s.starts_with("bot:")) {
+            Some(bot) => vec![(bot.to_owned(), budget.peek_energy(bot))],
+            None => budget.iter_authors(),
+        };
+        let energy_by_author: Vec<Value> = authors
             .into_iter()
             .map(|(author, energy)| json!({"author": author, "energy": energy, "max": max_energy, "subject": routing.presentation(&author)}))
             .collect();
@@ -528,9 +601,25 @@ pub async fn memory_deprecate(hub: &Hub, id: &str, reason: &str) -> Result<Value
 /// Resolve the authenticated session on every call, but keep migration of
 /// historical facts and pending files out of the Agent read path.
 pub async fn tool(hub: &Hub, source: &str, name: &str, mut args: Value) -> Result<Value> {
-    let memory = memory(hub)?;
+    let owner = super::ext::session_tools::session_owner(hub, source)?;
+    let global = settings(hub)?.memory_enabled;
+    if !super::bots::memory_policy(owner.as_ref(), global).enabled {
+        bail!("Shared memory is disabled for this session in Kode settings")
+    }
+    let memory = memory_vault(hub)?;
     let routing = super::memory_routing::Routing::new(hub, &memory.root);
-    let identity = routing.identity(source);
+    let bot = owner.as_ref().or_else(|| routing.session_bot(source));
+    let policy = super::bots::memory_policy(bot, global);
+    if !policy.enabled {
+        bail!("Shared memory is disabled for this session in Kode settings")
+    }
+    if !policy.auto_recall && name == "memory_search" && args["preload"] == true {
+        return Ok(json!({"hits":[]}));
+    }
+    if name == "memory_propose" && routing.is_child(source) {
+        bail!("Only the parent session can propose memories")
+    }
+    let identity = routing.identity(source, bot);
     if let Some(scope) = args["scope"].as_str() {
         args["scope"] = Value::String(routing.request_scope(source, scope));
     }
@@ -775,9 +864,11 @@ mod tests {
         assert_eq!(budget["scope"], "bot:bot_example");
         assert!((budget["energy"].as_f64().unwrap() - 14.0).abs() < 0.05);
 
+        assert!(tool(&hub, "session-a", "memory_propose", json!({"body":"child"}))
+            .await.unwrap_err().to_string().contains("parent session"));
         let p2 = tool(
             &hub,
-            "session-a",
+            "session-root",
             "memory_propose",
             json!({
                 "scope": "shared",
@@ -790,7 +881,7 @@ mod tests {
         let id2 = p2["id"].as_str().unwrap().to_string();
 
         // Pending list includes both items and energy snapshot
-        let pending = memory_pending(&hub).await.unwrap();
+        let pending = memory_pending(&hub, None).await.unwrap();
         assert_eq!(pending["stats"]["pending"], 2);
         assert_eq!(pending["max_energy"], kode_memory::budget::MAX_ENERGY);
         assert_eq!(pending["pending"].as_array().unwrap().len(), 2);
@@ -904,6 +995,25 @@ mod tests {
         server.abort();
     }
 
+    #[test]
+    fn runtime_retention_defaults_preserve_saved_overrides() {
+        let mut data = json!({"messaging_enabled":true,"memory_enabled":true});
+        let legacy: Settings = serde_json::from_value(data.clone()).unwrap();
+        for settings in [Settings::default(), legacy] {
+            assert_eq!(settings.runtime_events_retention_days, 14);
+            assert_eq!(settings.runtime_events_archive_total_cap_bytes, 512 * 1024 * 1024);
+            assert!(settings.runtime_events_archive_prune_enabled);
+            assert_eq!(settings.session_archive_retention_days, 30);
+        }
+        data["runtime_events_retention_days"] = json!(30);
+        data["runtime_events_archive_total_cap_bytes"] = json!(0);
+        data["runtime_events_archive_prune_enabled"] = json!(false);
+        let saved: Settings = serde_json::from_value(data).unwrap();
+        assert_eq!(saved.runtime_events_retention_days, 30);
+        assert_eq!(saved.runtime_events_archive_total_cap_bytes, 0);
+        assert!(!saved.runtime_events_archive_prune_enabled);
+    }
+
     #[tokio::test]
     async fn lifecycle_settings_defaults_are_editable_and_validated() {
         let def = Settings::default();
@@ -1004,7 +1114,7 @@ mod tests {
         .is_err());
         assert_eq!(
             crate::runtime_retention::Policy::from_settings(&def).retention_days,
-            30
+            14
         );
         assert_eq!(
             settings(&hub).unwrap(),
@@ -1138,3 +1248,4 @@ mod tests {
         assert_eq!(reset.worktree_cleanup_ttl_hours, 720);
     }
 }
+pub(super) mod digest;

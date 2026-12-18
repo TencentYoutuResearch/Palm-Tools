@@ -41,6 +41,17 @@ test('shared directory refresh removes archived rows and restores them with the 
   assert.deepEqual(reconcileSharedSessionTabs(restored, [], pending), [local])
 })
 
+test('a reused runtime id does not transfer pinned metadata to a different DSH conversation', () => {
+  const pending = new SessionMetadataBuffer()
+  const old = tab({ sharedRuntime: true, dshSessionId: 'old', title: 'Pinned', titlePinned: true, avatarId: 'original' })
+  const rotated = tab({ sharedRuntime: true, dshSessionId: 'old', sessionId: nextUuid })
+  const same = reconcileSharedSessionTabs([old], [rotated], pending)
+  assert.equal(same[0].title, 'Pinned')
+  assert.equal(same[0].sessionId, nextUuid)
+  const replacement = tab({ sharedRuntime: true, dshSessionId: 'new', title: 'New session' })
+  assert.deepEqual(reconcileSharedSessionTabs(same, [replacement], pending), [replacement])
+})
+
 test('saved shared tab keeps the dsh identity separate from its native CLI thread', () => {
   const saved = sessionTabToPersisted(tab({ sharedRuntime: true, dshSessionId: 'session-example', sessionId: 'native-thread' }))
   assert.equal(saved.dsh_session_id, 'session-example')

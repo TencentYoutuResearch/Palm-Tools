@@ -1547,6 +1547,22 @@ pub(super) fn inventory_tree(hub: &super::Hub, now: u64) -> Result<TreeView> {
 }
 
 fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Result<Snapshot> {
+    read_inventory(hub, now, if include_plan_inputs { Inventory::Fresh } else { Inventory::Tree })
+}
+
+pub(super) fn preview(hub: &std::sync::Arc<super::Hub>, now: u64) -> Result<Snapshot> {
+    read_inventory(hub, now, Inventory::Preview(hub))
+}
+
+enum Inventory<'a> {
+    Tree,
+    Preview(&'a std::sync::Arc<super::Hub>),
+    Background,
+    Fresh,
+}
+
+fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Result<Snapshot> {
+    let include_plan_inputs = !matches!(inventory, Inventory::Tree);
     let policy = Policy::from_settings(&super::integrations::settings(hub)?);
     let doc = hub.store.document(DOCUMENT)?;
     let revision = doc["revision"].as_u64().unwrap_or(0);
@@ -1571,20 +1587,13 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
         HashMap::new()
     };
     let ctx = hub.ctx.upgrade();
-    let projections: HashMap<String, Value> = ctx
-        .as_ref()
-        .map(|ctx| {
-            ctx.runtimes
-                .snapshots()
-                .into_iter()
-                .filter_map(|row| {
-                    row["local_id"]
-                        .as_u64()
-                        .map(|id| (format!("kode:runtime:gui:{id}"), row))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // Include cold rows for archive aliases but only probe live owners.
+    let historical = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
+    let active = ctx.as_ref().map(|ctx| ctx.runtimes.directory(None, true)).unwrap_or_default();
+    let projections: HashMap<String, &Value> = historical.iter()
+        .filter(|row| row["dto"]["status"] == "exited").chain(active.iter())
+        .filter_map(|row| Some((format!("kode:runtime:gui:{}",row["local_id"].as_u64()?),row)))
+        .collect();
     // A messaging registration may use a DSH id while the archive records
     // the UUID or GUI principal of the same runtime projection (or vice versa).
     let archived_aliases: HashSet<_> = projections
@@ -1599,7 +1608,13 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
     if include_plan_inputs {
         // A scan failure must not hide the inventory. Decisions that can
         // release or archive a session need current worktree state.
-        if let Ok(scanned) = super::worktrees::scan_fresh(hub, &Default::default()) {
+        let scan = match inventory {
+            Inventory::Preview(hub) => super::worktrees::scan_http(hub, &Default::default(), false),
+            Inventory::Background => super::worktrees::scan(hub, &Default::default()),
+            Inventory::Fresh => super::worktrees::scan_fresh(hub, &Default::default()),
+            Inventory::Tree => unreachable!(),
+        };
+        if let Ok(scanned) = scan {
             for repo in scanned["repositories"].as_array().into_iter().flatten() {
                 for row in repo["worktrees"].as_array().into_iter().flatten() {
                     if let Some(owner) = row["owner_session_id"].as_str() {
@@ -1704,7 +1719,7 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
     let runtime_only = projections.iter().filter_map(|(id, row)| {
         (!registered.contains(id.as_str())
             && !runtime_aliases(&row["dto"]).any(|alias| registered.contains(alias)))
-            .then_some(row)
+            .then_some(*row)
     });
     let mut runtime_only = sessions_from_directory(runtime_only, &states, &links, &archived_ids, now);
     for row in &mut runtime_only {
@@ -1813,7 +1828,7 @@ fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
         }
     }
     if let Some(ctx) = hub.ctx.upgrade() {
-        for snapshot in ctx.runtimes.snapshots() {
+        for snapshot in ctx.runtimes.shared_identities().iter() {
             let dto = &snapshot["dto"];
             if let Some(local) = snapshot["local_id"].as_u64() {
                 let principal = format!("kode:runtime:gui:{local}");
@@ -2008,7 +2023,9 @@ pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// worktrees (those stay explicit) and writes nothing when there is no work.
 pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     let now = crate::now_ms();
-    let snapshot = snapshot(hub, now)?;
+    // A completion signal often has no effects. Recheck live Git state in
+    // execute() before applying a candidate plan, not on every signal.
+    let snapshot = read_inventory(hub, now, Inventory::Background)?;
     let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
     if !has_work(&planned) {
         return Ok(None);

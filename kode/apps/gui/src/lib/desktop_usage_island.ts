@@ -1,3 +1,4 @@
+import { visiblePoll } from './visible_poll'
 import * as react from 'preact/compat'
 import { h, render } from 'preact'
 import { invoke } from './host_bridge.ts'
@@ -114,27 +115,93 @@ async function readDesktopQuota(force = false): Promise<BackendQuotaSnapshot & {
   return Object.keys(avatars).length > 0 ? { ...snapshot, avatars } : snapshot
 }
 
-// Live global session activity store matching DSH `kodeActivity` (`ongoing` | `awaiting` | `idle`).
-type ActivityState = { state: 'idle' | 'ongoing' | 'awaiting' | 'done'; label: string }
+// Live global session activity store matching DSH `kodeActivity` (`awaiting` | `ongoing` | `delegating` | `done` | `idle`).
+type ActivityState = { state: 'idle' | 'ongoing' | 'delegating' | 'awaiting' | 'done'; label: string }
+type DesktopRuntimeSessionRow = {
+  id?: number | string
+  status?: string
+  attention?: boolean
+  parent_session_id?: number | string | null
+  parentSessionId?: number | string | null
+  child_kind?: string | null
+  origin?: string | null
+}
 let activitySnapshot: ActivityState = { state: 'idle', label: '全局：所有会话空闲' }
 const activityListeners = new Set<() => void>()
-let activityTimer: number | null = null
+let activityTimer: (() => void) | null = null
+
+function runtimeRowParentId(row: DesktopRuntimeSessionRow): string {
+  const raw = row.parent_session_id ?? row.parentSessionId
+  if (raw == null || raw === '') return ''
+  const parentId = String(raw)
+  return row.id != null && String(row.id) === parentId ? '' : parentId
+}
+
+function isChildRuntimeSession(row: DesktopRuntimeSessionRow): boolean {
+  if (runtimeRowParentId(row)) return true
+  if (typeof row.child_kind === 'string' && row.child_kind.length > 0) return true
+  return row.origin === 'subagent'
+}
+
+function isAwaitingRuntimeRow(row: DesktopRuntimeSessionRow): boolean {
+  return Boolean(row.attention || row.status === 'awaiting' || row.status === 'waiting')
+}
+
+function isRunningRuntimeRow(row: DesktopRuntimeSessionRow): boolean {
+  return row.status === 'running' || row.status === 'busy' || row.status === 'starting'
+}
+
+export function summarizeDesktopActivity(sessions: DesktopRuntimeSessionRow[] = []): ActivityState {
+  const live = (sessions ?? []).filter((s) => s?.status && s.status !== 'exited')
+  const parentsByChild = new Map<string, Set<string>>()
+  const workingChildren: string[] = []
+  for (const row of live) {
+    const parentId = runtimeRowParentId(row)
+    const id = row.id != null ? String(row.id) : ''
+    if (parentId && id) {
+      let set = parentsByChild.get(id)
+      if (!set) {
+        set = new Set<string>()
+        parentsByChild.set(id, set)
+      }
+      set.add(parentId)
+      if (isAwaitingRuntimeRow(row) || isRunningRuntimeRow(row)) workingChildren.push(id)
+    }
+  }
+  const delegatingParents = new Set<string>()
+  const visited = new Set<string>(workingChildren)
+  for (let i = 0; i < workingChildren.length; i++) {
+    const current = workingChildren[i]
+    for (const parentId of parentsByChild.get(current) ?? []) {
+      delegatingParents.add(parentId)
+      if (!visited.has(parentId)) {
+        visited.add(parentId)
+        workingChildren.push(parentId)
+      }
+    }
+  }
+  let awaiting = 0
+  let running = 0
+  let delegating = 0
+  for (const row of live) {
+    if (isChildRuntimeSession(row)) continue
+    if (isAwaitingRuntimeRow(row)) awaiting += 1
+    else if (isRunningRuntimeRow(row)) running += 1
+    else if (row.id != null && delegatingParents.has(String(row.id))) delegating += 1
+  }
+  return awaiting > 0
+    ? { state: 'awaiting', label: `全局：${awaiting} 个会话等待确认` }
+    : running > 0
+      ? { state: 'ongoing', label: `全局：${running} 个会话运行中` }
+      : delegating > 0
+        ? { state: 'delegating', label: `全局：${delegating} 个会话委派中` }
+        : { state: 'idle', label: '全局：所有会话空闲' }
+}
 
 async function pollDesktopActivity() {
   try {
-    const snap = await invoke<{ sessions?: Array<{ status?: string; attention?: boolean }> }>('shared_runtime_sessions')
-    const live = (snap?.sessions ?? []).filter((s) => s.status && s.status !== 'exited')
-    let awaiting = 0
-    let running = 0
-    for (const row of live) {
-      if (row.attention || row.status === 'awaiting' || row.status === 'waiting') awaiting += 1
-      else if (row.status === 'running' || row.status === 'busy' || row.status === 'starting') running += 1
-    }
-    const next: ActivityState = awaiting > 0
-      ? { state: 'awaiting', label: `全局：${awaiting} 个会话等待确认` }
-      : running > 0
-        ? { state: 'ongoing', label: `全局：${running} 个会话运行中` }
-        : { state: 'idle', label: '全局：所有会话空闲' }
+    const snap = await invoke<{ sessions?: DesktopRuntimeSessionRow[] }>('shared_runtime_sessions', { liveOnly: true })
+    const next = summarizeDesktopActivity(snap?.sessions)
     if (next.state !== activitySnapshot.state || next.label !== activitySnapshot.label) {
       activitySnapshot = next
       for (const fn of activityListeners) fn()
@@ -149,13 +216,12 @@ const desktopActivityStore = {
   subscribe: (listener: () => void) => {
     activityListeners.add(listener)
     if (activityListeners.size === 1 && typeof window !== 'undefined') {
-      void pollDesktopActivity()
-      activityTimer = window.setInterval(() => void pollDesktopActivity(), 4000)
+      activityTimer = visiblePoll(() => void pollDesktopActivity(), 4000)
     }
     return () => {
       activityListeners.delete(listener)
       if (activityListeners.size === 0 && activityTimer != null) {
-        window.clearInterval(activityTimer)
+        activityTimer()
         activityTimer = null
       }
     }

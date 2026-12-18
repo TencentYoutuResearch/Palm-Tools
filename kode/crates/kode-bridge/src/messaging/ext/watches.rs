@@ -378,10 +378,82 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
     }
 }
 
-fn main_owner(hub: &Hub, session: u64) -> Option<String> {
+pub(super) fn main_owner(hub: &Hub, session: u64) -> Option<String> {
     let ctx = hub.ctx.upgrade()?;
     let (_, roster) = crate::messaging::bots::roster(hub).ok()?;
-    roster.bots.into_iter().find(|bot| bot.main_session.as_ref().is_some_and(|m| ctx.runtimes.find(&m.runtime, &m.session_id) == Some(session))).map(|bot| bot.id)
+    let exact = roster.bots.iter()
+        .find(|bot| bot.main_session.as_ref().is_some_and(|m| ctx.runtimes.find(&m.runtime, &m.session_id) == Some(session)))
+        .map(|bot| bot.id.clone());
+    if exact.is_some() {
+        return exact;
+    }
+    // Only a cold pointer needs the alias graph: the same CLI thread came back
+    // under a new session id, and the bot's runs now live there.
+    let cold: Vec<(String, crate::messaging::bots::MainSession)> = roster.bots.iter()
+        .filter_map(|bot| bot.main_session.as_ref().map(|m| (bot.id.clone(), m.clone())))
+        .filter(|(_, m)| ctx.runtimes.find(&m.runtime, &m.session_id)
+            .and_then(|id| ctx.runtimes.snapshot(id))
+            .is_some_and(|dto| dto["status"] == "exited"))
+        .collect();
+    if cold.is_empty() {
+        return None;
+    }
+    let graph = crate::messaging::bot_prompt::session_alias_graph(hub, &ctx.runtimes.identity_snapshots());
+    cold.into_iter().find(|(_, m)| {
+        let aliases = crate::messaging::bot_prompt::expand_session_key(&m.session_id, &graph);
+        ctx.runtimes.resolve_live(&m.runtime, &m.session_id, &aliases) == Some(session)
+    }).map(|(bot_id, _)| bot_id)
+}
+
+/// The bot's live main conversation: its public id, routing id and every
+/// identity key of the same CLI thread. A restart can bring the thread back
+/// under a new session id, so the stored pointer may be an exited row.
+struct MainLine {
+    id: u64,
+    session_id: String,
+    keys: HashSet<String>,
+}
+
+fn main_line(hub: &Hub, main: &crate::messaging::bots::MainSession) -> Option<MainLine> {
+    let ctx = hub.ctx.upgrade()?;
+    let exact = ctx.runtimes.find(&main.runtime, &main.session_id)
+        .filter(|id| ctx.runtimes.snapshot(*id).is_some_and(|dto| dto["status"] != "exited"));
+    let (id, aliases) = match exact {
+        Some(id) => (id, vec![main.session_id.clone()]),
+        None => {
+            let graph = crate::messaging::bot_prompt::session_alias_graph(hub, &ctx.runtimes.identity_snapshots());
+            let aliases = crate::messaging::bot_prompt::expand_session_key(&main.session_id, &graph);
+            let id = ctx.runtimes.resolve_live(&main.runtime, &main.session_id, &aliases)?;
+            (id, aliases)
+        }
+    };
+    let dto = ctx.runtimes.snapshot(id)?;
+    let mut keys: HashSet<String> = aliases.into_iter().collect();
+    keys.insert(id.to_string());
+    keys.insert(format!("kode:runtime:gui:{id}"));
+    for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+        if let Some(key) = dto[field].as_str().filter(|value| !value.is_empty()) {
+            keys.insert(key.to_owned());
+        }
+    }
+    let session_id = dto["runtime_session_id"].as_str().filter(|value| !value.is_empty())
+        .unwrap_or(&main.session_id).to_owned();
+    Some(MainLine { id, session_id, keys })
+}
+
+/// A run in the bot's own main line is never a watch child of that line.
+pub(super) fn same_main_line(hub: &Hub, main: &crate::messaging::bots::MainSession, session: u64, uuid: Option<&str>) -> bool {
+    let Some(line) = main_line(hub, main) else { return false };
+    if line.id == session
+        || uuid.is_some_and(|uuid| line.keys.contains(uuid))
+        || line.keys.contains(&session.to_string())
+        || line.keys.contains(&format!("kode:runtime:gui:{session}")) {
+        return true;
+    }
+    let Some(ctx) = hub.ctx.upgrade() else { return false };
+    let Some(dto) = ctx.runtimes.snapshot(session) else { return false };
+    ["runtime_session_id", "session_uuid", "native_thread_id"].iter()
+        .any(|field| dto[*field].as_str().is_some_and(|key| !key.is_empty() && line.keys.contains(key)))
 }
 
 /// Session events carry who and where, so watches can filter on them.
@@ -628,24 +700,25 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     run.workspace = Some(workspace.to_string_lossy().into_owned());
     store.insert_run(&run)?;
     // A bot with a main conversation takes the run there as a session message
-    // from the watch, which waits for the conversation to be free. An exited
-    // main conversation cannot be woken: dsh resolves the bot's live main from
-    // its aliases when the run starts a fresh session instead.
-    let main_id = bot.main_session.as_ref().zip(hub.ctx.upgrade()).and_then(|(main, ctx)| {
-        let id = ctx.runtimes.find(&main.runtime, &main.session_id)?;
-        ctx.runtimes.snapshot(id).filter(|dto| dto["status"] != "exited").map(|_| id)
-    });
-    if let Some(main_id) = main_id {
+    // from the watch, which waits for the conversation to be free. A cold
+    // pointer is resolved through its aliases so the same CLI thread's live
+    // successor is still treated as the main conversation.
+    // A queued message would inherit the main CLI's already loaded plugins.
+    let isolated = crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
+    let live_main = if isolated { None } else { bot.main_session.as_ref().and_then(|main| main_line(hub, main)) };
+    if let Some(line) = live_main {
         if let Some(message) = super::relay::post_run(hub, &bot, watch, &spec.name, &run_text(spec, &events, dropped, None), &run_id) {
             store.set_state(&run_message_key(&run_id), &json!(message.id))?;
-            store.run_started(&run_id, main_id, bot.main_session.as_ref().map(|main| main.session_id.as_str()))?;
+            store.run_started(&run_id, line.id, Some(&line.session_id))?;
             return Ok(workspace);
         }
     }
     // Without messaging the text is typed into the live main conversation,
     // dsh brings an unloaded one back, and only a bot without one gets a
     // session of the watch's own.
-    let reuse = main_session(hub, &bot).or_else(|| if bot.main_session.is_some() { None } else { reusable(hub, watch, &workspace) });
+    let reuse = if isolated { None } else {
+        main_session(hub, &bot).or_else(|| if bot.main_session.is_some() { None } else { reusable(hub, watch, &workspace) })
+    };
     // A continued session already remembers the last conclusion.
     let last = if reuse.is_some() { None } else { store.last_summary(watch)? };
     let text = run_text(spec, &events, dropped, last);
@@ -661,11 +734,16 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     match launched {
         Ok((session, uuid)) => {
             if let Some(main) = bot.main_session.as_ref().filter(|main| uuid.as_deref() != Some(main.session_id.as_str())) {
-                let child = uuid.clone().unwrap_or_else(|| format!("kode:runtime:gui:{session}"));
-                crate::messaging::session_tree::link(
-                    &hub.store,
-                    crate::messaging::session_tree::Link { child: &child, child_id: Some(session), child_node_id: None, parent: &main.session_id, parent_id: None, kind: "watch", title: &spec.name, agent: None, model: None },
-                );
+                // The live successor of a cold pointer is the bot's own main
+                // conversation, not a child of it. Never record that edge:
+                // it locks the #182 heal loop and shows a phantom parent in dsh.
+                if !same_main_line(hub, main, session, uuid.as_deref()) {
+                    let child = uuid.clone().unwrap_or_else(|| format!("kode:runtime:gui:{session}"));
+                    crate::messaging::session_tree::link(
+                        &hub.store,
+                        crate::messaging::session_tree::Link { child: &child, child_id: Some(session), child_node_id: None, parent: &main.session_id, parent_id: None, kind: "watch", title: &spec.name, agent: None, model: None },
+                    );
+                }
             }
             store.run_started(&run_id, session, uuid.as_deref())?;
             Ok(workspace)
@@ -677,21 +755,20 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     }
 }
 
-fn in_main(hub: &Hub, run: &RunRecord) -> bool {
+pub(super) fn in_main(hub: &Hub, run: &RunRecord) -> bool {
     run.session_id.and_then(|session| main_owner(hub, session)).as_deref() == Some(run.bot.as_str())
 }
 
 /// The bot's main conversation while it is open and its runtime is up; the
 /// same lookup as [`main_owner`], so the run is known to be in main.
 fn main_session(hub: &Hub, bot: &crate::messaging::bots::Bot) -> Option<(u64, Option<String>)> {
-    let main = bot.main_session.as_ref()?;
+    let line = main_line(hub, bot.main_session.as_ref()?)?;
     let ctx = hub.ctx.upgrade()?;
-    let id = ctx.runtimes.find(&main.runtime, &main.session_id)?;
-    let dto = ctx.runtimes.snapshot(id).filter(|dto| dto["status"] != "exited")?;
+    let dto = ctx.runtimes.snapshot(line.id)?;
     if !dto["runtime"].as_str().is_some_and(|runtime| ctx.runtimes.available(runtime)) {
         return None;
     }
-    Some((id, Some(main.session_id.clone())))
+    Some((line.id, Some(line.session_id)))
 }
 
 /// Without a main conversation, one watch keeps one conversation: its earlier session, while it is still
@@ -724,7 +801,8 @@ async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &P
     let rid = format!("watch.{run}");
     let cwd = workspace.to_string_lossy();
     if ctx.runtimes.available("dsh") {
-        let payload = json!({"bot_id":bot.id,"task":text,"workspace":cwd,"permission":permission,"title":title});
+        let isolated = crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
+        let payload = json!({"bot_id":bot.id,"task":text,"workspace":cwd,"permission":permission,"title":title,"isolated_watch":isolated});
         let value = request_patiently(&ctx, "dsh", "bot_run", payload, &rid).await?;
         let id = value["id"].as_u64().ok_or_else(|| anyhow::anyhow!("dsh did not return the run session"))?;
         return Ok((id, value["runtime_session_id"].as_str().map(str::to_owned)));

@@ -1,10 +1,11 @@
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
 import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
-import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
+import { prepareClaudeResume } from './bot-runtime-overlay.js'
+import { RequestError, client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
-import { writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { chmod, symlink, writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -17,8 +18,10 @@ import { cursorModelVariant, resolveAdvertisedModel, resolveModelIntent } from '
 import { modeAllowed } from './native-commands.js'
 import { cursorConfigDir, ensureCursorAcpSession, ensureCursorCliChat } from './cursor-storage.js'
 import { findExecutable } from './agent-defaults.js'
+import { stripTaskBoardInput } from './delegation-trigger.js'
 
 const startupMethods = new Set(['initialize', 'session/new', 'session/resume', 'session/load', 'session/fork'])
+const taskBoardReplayAllowance = 8192
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
 const isEffortOption = option => option.type === 'select' && (option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id))
 const isFastOption = option => /^(?:fast|fast[_-]mode)$/i.test(option.id)
@@ -74,12 +77,20 @@ export class AcpSession {
       const launcher = join(this.launchRoot, 'cli.mjs')
       // The upstream bridge accepts a configurable Claude executable. This tiny
       // launcher preserves argument arrays and custom wrappers without a shell.
-      await writeFile(launcher, `import {spawn} from 'node:child_process';\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst child=spawn(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env,stdio:'inherit',shell:false});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o600 })
+      // Kernels split shebangs on whitespace, including macOS Application Support.
+      let node = process.execPath
+      if (process.platform !== 'win32' && (/\s/.test(node) || Buffer.byteLength(node) > 120)) {
+        node = join(this.launchRoot, 'node')
+        await symlink(process.execPath, node)
+      }
+      await writeFile(launcher, `#!${node}\nimport {spawn} from 'node:child_process';\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst child=spawn(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env,stdio:'inherit',shell:false});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o700 })
+      if (process.platform !== 'win32') await chmod(launcher, 0o700)
       this.lifetime.signal.throwIfAborted()
       this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })
     } else {
       const subcommandArgs = this.profile.type === 'antigravity'
-        ? ['acp', ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
+        ? ['acp', ...(this.profile.geminiDir ? ['--gemini-dir', this.profile.geminiDir] : []),
+          ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
         : this.profile.type === 'cursor'
           ? ['acp']
           : this.profile.type === 'codebuddy'
@@ -199,16 +210,22 @@ export class AcpSession {
     try {
       if (this.profile.type === 'cursor') await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
       await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: [] }, signal)
-      return { available: true, timeline: messages, history_window: { count: messages.length, truncated } }
+      const timeline = messages.map(row => row.role === 'user' ? { ...row, text: stripTaskBoardInput(row.text) } : row).filter(row => row.text)
+      return { available: true, timeline, history_window: { count: timeline.length, truncated } }
     } finally { this.replay = undefined }
   }
   async forkHistory(threadId, boundary, signal) {
+    if (!prepareClaudeResume(this.profile, this.cwd, threadId)) return
     await this.initialize(signal)
     const capabilities = this.info.agentCapabilities
     if (!capabilities?.loadSession || !capabilities.sessionCapabilities?.fork) return
     const { previousText, targetText } = boundary
     let row, previous, found, matches = 0
     const settle = () => {
+      if (row?.role === 'user' && row.text) {
+        row.text = stripTaskBoardInput(row.text)
+        if (!row.text) { row = undefined; return }
+      }
       if (row?.role === 'user' && row.text === targetText && previous?.role === 'agent' && previous.text === previousText) {
         found = previous.id
         matches++
@@ -225,7 +242,7 @@ export class AcpSession {
       const id = update.messageId
       if (!id) { settle(); previous = undefined; return }
       if (id !== row?.id || role !== row.role) { settle(); row = { id, role, text: '' } }
-      const limit = (role === 'user' ? targetText : previousText).length
+      const limit = role === 'user' ? targetText.length + taskBoardReplayAllowance : previousText.length
       if (update.content?.type !== 'text' || row.text === null || row.text.length + update.content.text.length > limit) row.text = null
       else row.text += update.content.text
     } }
@@ -245,7 +262,7 @@ export class AcpSession {
     } finally { this.replay = undefined }
   }
   async forkBranch(sourceThreadId, { claudeBoundary, canUseLatest = false } = {}, tools = [], signal = this.lifetime.signal) {
-    if (!sourceThreadId) return undefined
+    if (!sourceThreadId || !prepareClaudeResume(this.profile, this.cwd, sourceThreadId)) return undefined
     signal.throwIfAborted()
     await this.initialize(signal)
     const capabilities = this.info.agentCapabilities
@@ -258,6 +275,10 @@ export class AcpSession {
       const entries = []
       let row
       const settle = () => {
+        if (row?.role === 'user' && row.text) {
+          row.text = stripTaskBoardInput(row.text)
+          if (!row.text) { row = undefined; return }
+        }
         if (row) entries.push(row)
         row = undefined
       }
@@ -270,7 +291,8 @@ export class AcpSession {
         const id = update.messageId
         if (!id) { settle(); entries.push({ role: 'unknown' }); return }
         if (id !== row?.id || role !== row.role) { settle(); row = { id, role, text: '' } }
-        if (update.content?.type !== 'text' || row.text === null || row.text.length + update.content.text.length > maxLen) row.text = null
+        const limit = role === 'user' ? maxLen + taskBoardReplayAllowance : maxLen
+        if (update.content?.type !== 'text' || row.text === null || row.text.length + update.content.text.length > limit) row.text = null
         else row.text += update.content.text
       } }
       try {
@@ -357,6 +379,9 @@ export class AcpSession {
   }
   async open(binding, tools, signal = this.lifetime.signal) {
     signal.throwIfAborted()
+    if (binding.threadId && !prepareClaudeResume(this.profile, this.cwd, binding.threadId)) {
+      throw RequestError.resourceNotFound(binding.threadId)
+    }
     await this.initialize(signal)
     this.tools = tools
     const mcpServers = []
@@ -545,6 +570,8 @@ export class AcpSession {
     if (update.sessionUpdate === 'current_mode_update' && this.state?.modes) this.state.modes.currentModeId = update.currentModeId
     if (!this.active) return // replay is owned by the persisted dsh log
     const active = this.active, base = { threadId: this.threadId, turnId: active.turnId }
+    if (update.sessionUpdate === 'compaction_update' && update.status === 'completed')
+      active.push({ method: 'thread/compacted', params: base })
     if (update.sessionUpdate === 'usage_update') active.push({ method: 'session/update', params: { ...base, update } })
     if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') active.push({ method: 'item/reasoning/summaryTextDelta', params: { ...base, itemId: 'reasoning', delta: update.content.text } })
     if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') active.push({ method: 'item/agentMessage/delta', params: { ...base, itemId: 'answer', delta: update.content.text } })

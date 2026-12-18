@@ -1,0 +1,346 @@
+import { relayInput } from '../src/message-pages.js'
+import { metadataArgs, metadataResult } from '../src/native-session-title.js'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { setImmediate as tick } from 'node:timers/promises'
+import { DigestQueue, sanitize, signals } from '../src/auto-digest.js'
+
+const result = JSON.stringify([{ body: 'Use a lock to serialize writes.', confidence: .91, evidence: ['Concurrent fixture passed'] }])
+function fixture(sample = async () => result) {
+  const config = { enabled: true, backends: ['claude'], idle_minutes: 10 }
+  const calls = [], logs = [], samples = []
+  let seq = 0
+  const queue = new DigestQueue((...args) => { samples.push(args[3]); return sample(...args) }, (_, backend, row) => logs.push(row))
+  const service = {
+    digestSettings: async () => config,
+    digest: async input => {
+      calls.push(input)
+      return { reason: input.draft ? 'submitted' : 'ready' }
+    },
+  }
+  const turn = {
+    agent: { id: 's', session: { header: {}, snapshotEvents: () => [{ seq, type: 'user/message' }] } },
+    profile: { id: 'c', type: 'claude' }, config, service, lifetime: new AbortController().signal,
+    messages: [{ source: { kind: 'human' }, content: [{ type: 'text', text: 'Fix failed concurrent writes\nCookie: private-value' }] }],
+    conclusion: 'Always lock the file before updating.',
+  }
+  async function send(compacted = false) {
+    seq++
+    queue.schedule({ ...turn, compacted })
+    await tick()
+  }
+  return { queue, turn, config, send, calls, logs, samples }
+}
+
+test('off creates no job, service calls, samples or metric writes', async () => {
+  const f = fixture()
+  f.config.enabled = false
+  await f.send()
+  await f.send(true)
+  f.queue.close('s')
+  await tick()
+  assert.deepEqual([f.queue.jobs.size, f.calls.length, f.samples.length, f.logs.length], [0, 0, 0, 0])
+})
+
+test('compact and close share a watermark, no foreground wait for model resolution', async t => {
+  const pending = Promise.withResolvers()
+  const f = fixture(() => pending.promise)
+  await f.send()
+  await f.send(true)
+  f.queue.close('s')
+  await tick()
+  assert.equal(f.samples.length, 1)
+  assert.equal(f.calls.length, 1)
+  assert.ok(f.samples[0].length <= 6000 && !f.samples[0].includes('private-value'))
+  pending.resolve(result)
+  await tick()
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.logs[0].reason, 'submitted')
+  assert.doesNotMatch(JSON.stringify(f.logs), /lock|private-value/)
+  t.diagnostic(JSON.stringify(f.logs))
+})
+
+test('switching off aborts active sampling and prevents submission', async () => {
+  const f = fixture((profile, cwd, model, input, prompt, signal) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason))
+  }))
+  await f.send()
+  await f.send(true)
+  f.config.enabled = false
+  await new Promise(resolve => setTimeout(resolve, 650))
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.logs[0].reason, 'disabled')
+})
+
+test('drops sensitive lines, PEM blocks and incomplete keys before sampling', () => {
+  for (const secret of ['Cookie: private-value', 'API_KEY=private-value', 'Bearer private-value', 'key: private-value',
+    'sessionToken=private-value', 'https://user:private-value@example.com', '-----BEGIN RSA PRIVATE KEY-----\nprivate-value\n-----END RSA PRIVATE KEY-----',
+    '-----BEGIN PRIVATE KEY-----\nprivate-value', 'ghp_private-value', 'sk-private-value']) {
+    assert.equal(sanitize('safe\n' + secret), 'safe')
+  }
+})
+
+test('empty, malformed, low confidence and missing evidence never reach the writer', async () => {
+  for (const response of ['[]', 'invalid', result.replace('0.91', '0.79'), result.replace('Concurrent fixture passed', '')]) {
+    const f = fixture(async () => response)
+    await f.send()
+    await f.send()
+    f.queue.close('s')
+    await tick()
+    assert.equal(f.calls.length, 1)
+    assert.equal(f.logs.length, 1)
+  }
+})
+
+test('low signal and relay-only tasks skip sampling', async () => {
+  const f = fixture()
+  await f.send()
+  f.turn.messages[0].content[0].text = 'Forward this decision'
+  await f.send(true)
+  assert.equal(f.samples.length, 0)
+  assert.equal(f.logs[0].reason, 'low_signal')
+})
+
+test('idle fires once, respects the gate and never replays a full conversation', async t => {
+  const f = fixture()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await f.send()
+  await f.send()
+  t.mock.timers.tick(599999)
+  assert.equal(f.samples.length, 0)
+  t.mock.timers.tick(1)
+  await tick()
+  assert.equal(f.logs[0].trigger_kind, 'idle')
+  f.queue.close('s')
+  await tick()
+  assert.equal(f.samples.length, 1)
+})
+
+test('quota and cooldown are enforced before a model request', async () => {
+  for (const reason of ['quota_exceeded', 'cooldown', 'disabled']) {
+    const f = fixture()
+    f.turn.service.digest = async () => ({ reason })
+    await f.send()
+    await f.send(true)
+    assert.equal(f.samples.length, 0)
+    assert.equal(f.logs[0].reason, reason)
+  }
+})
+
+test('daily report counts charged empty samples and only digest verdicts without identifiers', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const events = [
+    { kind: 'auto_digest', reason: 'submitted', est_tokens: 218 },
+    { kind: 'auto_digest', reason: 'model_empty', est_tokens: 182 },
+    { kind: 'auto_digest', reason: 'disabled', est_tokens: 0 },
+    { kind: 'reject', author: 'manual' },
+    { kind: 'approve', author: 'auto_digest:test' },
+  ]
+  const input = events.map(e => JSON.stringify({ ts: 0, ...e })).join('\n')
+  const output = execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/auto-digest-report.js', import.meta.url))], { input })
+  assert.deepEqual(JSON.parse(output), { day: '1970-01-01', samples: 2, est_tokens: 400, submitted: 1,
+    reviewed: 1, approved: 1, mean_est_tokens: 200, approval_rate: 1 })
+})
+
+test('digest CLI isolates settings and tools on both profiles without changing title generation', () => {
+  for (const type of ['claude', 'codebuddy']) {
+    const args = metadataArgs({ type }, 'selected-model', 'prompt', true)
+    for (const [key, value] of Object.entries({ '--setting-sources': '', '--tools': '', '--output-format': 'json', '--max-turns': '1', '--model': 'selected-model' })) {
+      assert.ok(args.includes(key))
+      assert.equal(args[args.indexOf(key) + 1], value)
+    }
+    assert.ok(args.includes('--strict-mcp-config') && args.includes('--no-session-persistence'))
+    assert.ok(metadataArgs({ type }, 'm', 'title', false).includes('text'))
+  }
+})
+
+test('JSON fences, terminal CLI usage and fallback envelopes never double count or log text', async () => {
+  const usage = { input_tokens: 900, cache_creation_input_tokens: 200, cache_read_input_tokens: 100, output_tokens: 88 }
+  const envelope = { type: 'result', result: '```json\n' + result + '\n```', num_turns: 1, usage, total_cost_usd: .01 }
+  const message = { type: 'assistant', message: { id: 'a', usage } }
+  for (const data of [envelope, [message, envelope], [message, message, { ...envelope, usage: undefined }]]) {
+    const f = fixture(async () => metadataResult(JSON.stringify(data)))
+    await f.send()
+    await f.send(true)
+    assert.equal(f.logs[0].reason, 'submitted')
+    for (const [k, v] of Object.entries({ ...usage, num_turns: 1, total_cost_usd: .01 })) assert.equal(f.logs[0][k], v)
+    assert.doesNotMatch(JSON.stringify(f.logs), /serialize|Concurrent/)
+  }
+})
+
+test('multiple drafts and excessive CLI turns are explicit skips', async () => {
+  for (const [response, reason] of [['[{},{}]', 'multiple_drafts'], [{ text: result, usage: { num_turns: 3 } }, 'turn_limit']]) {
+    const f = fixture(async () => response)
+    await f.send()
+    await f.send(true)
+    assert.equal(f.logs[0].reason, reason)
+    assert.equal(f.calls.length, 1)
+  }
+})
+
+test('/status preserves two-turn digest and resets the idle timer', async t => {
+  const f = fixture()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await f.send()
+  f.queue.active('s')
+  f.queue.command('s', 'status')
+  await f.send()
+  f.queue.active('s')
+  f.queue.command('s', 'status')
+  t.mock.timers.tick(600000)
+  await tick()
+  assert.equal(f.samples.length, 1)
+  assert.equal(JSON.parse(f.samples[0]).length, 2)
+  assert.equal(f.logs[0].trigger_kind, 'idle')
+})
+
+test('credential continuations cannot escape through unlabelled lines or text blocks', () => {
+  for (const value of ['Authorization:\r\n  Bearer\r\nprivate-value', 'Cookie: a=b\n private-value', 'api_key: |\n  private-value',
+    'password=\\\nprivate-value', '-----BEGIN OPENSSH PRIVATE KEY-----\nprivate-value\n-----END OPENSSH PRIVATE KEY-----',
+    'access_token:\u2028private-value', '密钥：\nprivate-value']) assert.equal(sanitize('safe\n' + value), 'safe')
+  const { turn } = fixture()
+  turn.messages[0].content = [{ type: 'text', text: 'Inspect\nsecret:' }, { type: 'text', text: 'private-value' }]
+  assert.equal(signals(turn, []).goal, 'Inspect')
+})
+
+test('children never schedule digests, even on human turns with successful edits', async () => {
+  for (const header of [{ parentSession: 'p' }, { origin: 'subagent' }]) {
+    const f = fixture()
+    f.turn.agent.session.header = header
+    const events = [
+      { type: 'tool/call', data: { name: 'apply_patch', callId: 'c', arguments: '{"path":"src/a.js"}' } },
+      { type: 'tool/result', data: { message: { toolCallId: 'c', isError: false } } },
+    ]
+    assert.equal(signals(f.turn, events), undefined)
+    await f.send()
+    await f.send(true)
+    f.queue.close('s')
+    await tick()
+    assert.deepEqual([f.samples.length, f.calls.length, f.queue.jobs.size], [0, 0, 0])
+  }
+})
+
+test('a parent contributes its own conclusion after a completed child reply, never raw relay text', async () => {
+  const reply = relayInput({ id: 'r', in_reply_to: 'a', source: { node_id: 'n', session_id: 'child-id' },
+    content: '状态：完成\nDo not forward this raw message' }, 'reply')
+  const f = fixture()
+  await f.send()
+  f.turn.messages = [reply]
+  f.turn.conclusion = 'Verified the fix. Always serialize updates.'
+  await f.send(true)
+  assert.deepEqual(f.calls[0].report_sources, ['child-id'])
+  assert.deepEqual(f.calls[1].report_sources, ['child-id'])
+  assert.equal(JSON.parse(f.samples[0])[1].conclusion, f.turn.conclusion)
+  assert.doesNotMatch(f.samples[0], /raw message|child-id|Kode session message/)
+  const relayOnly = fixture()
+  relayOnly.turn.messages = [reply]
+  await relayOnly.send()
+  await relayOnly.send(true)
+  assert.equal(relayOnly.samples.length, 0)
+})
+
+test('parent assessment accepts typed task results and ignores watch, progress and question reports', () => {
+  const { turn } = fixture()
+  const report = (reportKind, text) => signals({ ...turn, messages: [{ source: { kind: 'agent-message', form: 'relay', reportKind },
+    content: [{ type: 'text', text }] }] }, [])
+  const text = '【任务 · Test】执行它的会话「Child」完成了一轮，它说：\nraw result'
+  assert.equal(report('subtask', text).report, true)
+  assert.equal(report('watch', text), undefined)
+  assert.equal(report('subtask', '【任务 · Test】执行它的会话「Child」在等人处理：help'), undefined)
+  assert.equal(report('system', 'Status: complete'), undefined)
+})
+
+test('the host supplies only verified paths and rejects model-authored restrictions', async () => {
+  const f = fixture()
+  let seq = 0
+  f.turn.agent.session.snapshotEvents = () => [
+    { type: 'user/message' },
+    { type: 'tool/call', data: { name: 'Edit', callId: 'e', arguments: '{"file_path":"src/config.js"}' } },
+    { type: 'tool/result', seq: ++seq, data: { message: { toolCallId: 'e', isError: false } } },
+  ]
+  await f.send()
+  await f.send(true)
+  assert.deepEqual(f.calls[1].draft.applies_to, ['src/config.js'])
+  const forged = fixture(async () => JSON.stringify([{ ...JSON.parse(result)[0], applies_to: ['**'] }]))
+  await forged.send()
+  await forged.send(true)
+  assert.equal(forged.calls.length, 1)
+})
+
+test('CLI smoke uses only a fake executable in a separate empty working directory', { skip: process.platform === 'win32' }, async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { sampleMetadata } = await import('../src/native-session-title.js')
+  const root = await mkdtemp(join(tmpdir(), 'kode-fake-digest-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const executable = join(root, 'fake-cli')
+  await writeFile(executable, `#!/usr/bin/env node
+const fs = require('node:fs')
+if (process.cwd() === __dirname || fs.readdirSync('.').length) process.exit(2)
+const args = process.argv.slice(2)
+if (args[args.indexOf('--setting-sources') + 1] !== '' || args[args.indexOf('--max-turns') + 1] !== '1') process.exit(3)
+if (fs.readFileSync(0, 'utf8') !== 'synthetic') process.exit(4)
+console.log(JSON.stringify([{type:'result', result:'[]', num_turns:1, usage:{input_tokens:85,output_tokens:2}}]))
+`, { mode: 0o700 })
+  const response = await sampleMetadata({ type: 'codebuddy', executable }, root, 'default', 'synthetic', 'prompt', AbortSignal.timeout(5000))
+  assert.equal(response.text, '[]')
+  assert.equal(response.usage.num_turns, 1)
+  assert.equal(response.usage.input_tokens, 85)
+})
+
+test('runtime routes /status between successful turns without losing the pending batch', async () => {
+  const { AgentRuntimeAdapter } = await import('../src/agent-runtime.js')
+  const { createTestSession } = await import('./session-fixture.js')
+  const f = fixture()
+  const session = createTestSession('s')
+  const agent = { id: 's', session, ctx: { parallel: async () => {}, get: () => undefined, sessions: { flush: async () => {} } } }
+  const profile = f.turn.profile
+  let binding = { profile, threadId: 't', seenInputs: [] }
+  const profiles = {
+    list: () => [profile], binding: () => binding, bind: async () => binding,
+    patchBinding: async (_, patch) => (binding = { ...binding, ...patch }),
+  }
+  const ctx = {
+    agents: { get: () => agent }, sessions: { get: () => session },
+    get: name => name === 'kodeMessagingTools' ? f.turn.service : undefined,
+    sessionProjections: { stateOf: (_, key) => key === 'kodeHistoryEdits' ? undefined : ({ lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } }) }, on() {},
+  }
+  const adapter = new AgentRuntimeAdapter(ctx, profiles, {
+    recordNative() {}, integrationSettings: async () => ({ memory_enabled: true }),
+    sessionToolsCatalog: async () => ({ memoryConfig: { enabled: true, autoRecall: false, auto_digest: f.config } }),
+  })
+  adapter.digests = f.queue
+  const tools = [{ name: 'memory_search' }]
+  adapter.live.set('s', {
+    profile, tools, rpc: { closed: false }, nativeCalls: new Set(), autoCompactRevision: -1,
+    async *turn() {
+      yield { method: 'item/agentMessage/delta', params: { itemId: 'a', delta: 'Always lock concurrent writers.' } }
+      yield { method: 'turn/completed', params: { turn: { id: 't', status: 'completed' } } }
+    },
+    async close() {},
+  })
+  for (const [index, text] of ['Diagnose failed writes', '/status', 'Verify the fix'].entries()) {
+    const message = { id: String(index), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] }
+    session.append('user/message', message, { surfaceOp: 'append' })
+    for await (const _ of adapter.stream({ sessionId: 's', provider: 'kode-agent-c', model: 'default', messages: [message], tools })) {}
+    await tick()
+  }
+  await adapter.closeSession('s')
+  await tick()
+  assert.equal(f.samples.length, 1)
+  assert.deepEqual(JSON.parse(f.samples[0]).map(t => t.goal), ['Diagnose failed writes', 'Verify the fix'])
+})
+
+test('daily CLI accounting separates partially metered days from byte estimates', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const rows = [{ input_tokens: 900, cache_creation_input_tokens: 80, cache_read_input_tokens: 12, output_tokens: 55, num_turns: 1, total_cost_usd: .01 }, {}]
+  const input = rows.map(row => JSON.stringify({ kind: 'auto_digest', reason: 'model_empty', ts: 1, est_tokens: 60, ...row })).join('\n')
+  const report = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/auto-digest-report.js', import.meta.url))], { input }))
+  assert.equal(report.samples, 2)
+  assert.equal(report.metered_samples, 1)
+  assert.equal(report.est_tokens, 120)
+  for (const [key, value] of Object.entries(rows[0])) assert.equal(report[key], value)
+})

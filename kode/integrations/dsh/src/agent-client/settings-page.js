@@ -286,36 +286,49 @@
     ['personalization', '个性化'],
   ]
   function resolveSettingsSection(section) {
-    if (!section || ['account', 'devices', 'mobile', 'ssh'].includes(section)) return 'account'
-    if (['agents', 'interface'].includes(section)) return 'agents'
-    if (['collab', 'delegation', 'integrations', 'worktrees'].includes(section)) return 'collab'
-    if (['sessions', 'behavior', 'notifications'].includes(section)) return 'sessions'
-    if (['personalization', 'appearance'].includes(section)) return 'personalization'
+    const normalized = typeof section === 'string' && section.startsWith('kode-') ? section.slice(5) : section
+    if (!normalized || ['account', 'devices', 'mobile', 'ssh'].includes(normalized)) return 'account'
+    if (['agents', 'interface'].includes(normalized)) return 'agents'
+    if (['collab', 'delegation', 'integrations', 'worktrees'].includes(normalized)) return 'collab'
+    if (['sessions', 'behavior', 'notifications'].includes(normalized)) return 'sessions'
+    if (['personalization', 'appearance'].includes(normalized)) return 'personalization'
     return 'account'
   }
-  function KodeSettings({ sessions, slots, close }) {
+  function resolveExternalSettingsSection(section) {
+    if (typeof section !== 'string' || !section || section === 'agent-presets') return 'kode-agents'
+    if (!section.startsWith('kode-')) return section
+    return `kode-${resolveSettingsSection(section)}`
+  }
+  function KodeSettings({ section, sessions, slots, close }) {
+    const active = section ? resolveSettingsSection(section) : resolveSettingsSection(requestedSettingsSection)
     const { data: hosts } = useProjectHosts()
-    const [hubHost, setHubHost] = useState(() => transport?.current ?? 'local')
-    const [serviceHost, setServiceHost] = useState(() => requestedServiceHost ?? 'local')
-    const [active, setActive] = useState(() => resolveSettingsSection(requestedSettingsSection))
+    const [hubHost, setHubHost] = useState(() => (active === 'collab' && requestedServiceHost && requestedSettingsSection === 'integrations' ? requestedServiceHost : transport?.current ?? 'local'))
+    const [serviceHost, setServiceHost] = useState(() => (active === 'account' && requestedServiceHost ? requestedServiceHost : 'local'))
     const [serviceBusy, setServiceBusy] = useState(false)
     const root = React.useRef(null)
-    const selectSection = section => {
-      section = resolveSettingsSection(section)
-      setActive(section)
-      requestAnimationFrame(() => root.current?.querySelector(`#kode-settings-${section}`)?.focus({ preventScroll: true }))
+    const switchToTui = () => {
+      // Read the active local conversation before closing settings. Kode
+      // hides this view on switch and reuses it next time.
+      const local = !devicesSnapshot.activeDeviceId && (transport?.current ?? 'local') === 'local'
+      const byId = local ? sessions?.list?.getSnapshot?.()?.byId ?? {} : {}
+      const session = Object.keys(byId).find(id => byId[id]?.retainedBy?.mainView > 0)
+      close?.()
+      if (session && !/^(?:kode-host:|saved:)/.test(session)) {
+        return window.kodeHost.request('switch-view', { to: 'tui', session })
+      }
+      return window.kodeHost.request('leave')
     }
     const navigate = () => {
+      const targetSection = requestedSettingsSection ? resolveSettingsSection(requestedSettingsSection) : undefined
+      if (section && targetSection && targetSection !== active) return
       if (requestedServiceHost && !serviceBusy) {
-        setServiceHost(requestedServiceHost)
-        if (requestedSettingsSection === 'integrations') setHubHost(requestedServiceHost)
+        if (active === 'account') setServiceHost(requestedServiceHost)
+        if (active === 'collab' && requestedSettingsSection === 'integrations') setHubHost(requestedServiceHost)
         requestedServiceHost = undefined
       }
-      const section = requestedSettingsSection
-      requestedSettingsSection = undefined
-      if (section) selectSection(section)
+      if (!section || !targetSection || targetSection === active) requestedSettingsSection = undefined
     }
-    useEffect(() => { navigate(); window.addEventListener('kode-settings-navigate', navigate); return () => window.removeEventListener('kode-settings-navigate', navigate) }, [serviceBusy])
+    useEffect(() => { navigate(); window.addEventListener('kode-settings-navigate', navigate); return () => window.removeEventListener('kode-settings-navigate', navigate) }, [active, section, serviceBusy])
     const bodies = {
       account: () => h(React.Fragment, null,
         h(AccountSettingsBody),
@@ -324,10 +337,16 @@
           h(SettingsTitle, { icon: IconDatabaseOutlineRegular, note: '查看主机服务版本、重启恢复与息屏保持唤醒。' }, '服务与电源'),
           h(HostServiceStatus, { key: 'service:' + serviceHost, host: serviceHost, onBusyChange: setServiceBusy, bare: true }),
           h(PowerSettings, { key: 'power:' + serviceHost, host: serviceHost, bare: true })),
+        kodeEmbedded() && h('section', { className: 'kode-settings-group', 'aria-label': '工作模式' },
+          h(SettingsTitle, { icon: ({ size = 16 } = {}) => glyph(TERMINAL_GLYPH, size) }, '工作模式'),
+          h('div', { className: 'kode-settings-card', 'data-kode-work-mode': 'dsh' },
+            h('div', { className: 'kode-integration-row kode-settings-select-row' },
+              h('span', null, h('strong', null, '工作模式'), h('span', { className: 'kode-config-note' }, '当前为 DSH 对话模式')),
+              h(Button, { size: 'sm', variant: 'outline', icon: glyph(TERMINAL_GLYPH), 'data-kode-switch-mode': 'tui', onClick: switchToTui }, '切换到 TUI')))),
         h(SshSettings, { host: serviceHost, onBusyChange: setServiceBusy })),
       agents: () => h(AgentSettingsBody, {
         sessions, slots, executionHosts: hosts.hosts,
-        onOpenPersonalization: () => selectSection('personalization'),
+        onOpenPersonalization: () => openSettings(slots, 'kode-personalization'),
         afterDefault: h('div', { className: 'kode-settings-group', 'aria-label': '状态栏与刘海' }, h(InterfaceSettingsBody)),
       }),
       collab: () => h(React.Fragment, null,
@@ -345,12 +364,23 @@
           h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
     }
     const title = settingsSections.find(([id]) => id === active)?.[1]
-    return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings' },
-      h('div', { className: 'kode-settings-layout' },
-        h('nav', { className: 'kode-settings-nav', 'aria-label': 'Kode 配置' }, ...settingsSections.map(([id, label]) => h('button', { type: 'button', id: `kode-settings-tab-${id}`, 'aria-current': active === id ? 'page' : undefined, 'aria-controls': `kode-settings-${id}`, key: id, onClick: () => selectSection(id) }, label))),
-        h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
-          bodies[active]())))
+    return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings kode-settings-flat' },
+      h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
+        title && h('h2', { className: 'kode-settings-section-title' }, title),
+        bodies[active]()))
   }
+  function KodeAccountSettings(props) { return KodeSettings({ ...props, section: 'account' }) }
+  function KodeAgentsSettings(props) { return KodeSettings({ ...props, section: 'agents' }) }
+  function KodeCollabSettings(props) { return KodeSettings({ ...props, section: 'collab' }) }
+  function KodeSessionsSettings(props) { return KodeSettings({ ...props, section: 'sessions' }) }
+  function KodePersonalizationSettings(props) { return KodeSettings({ ...props, section: 'personalization' }) }
+  const kodeSettingsSections = [
+    { id: 'kode-account', section: 'account', order: 1, label: '账号与设备', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
+    { id: 'kode-agents', section: 'agents', order: 2, label: 'Agent 与模型', component: KodeAgentsSettings, icon: ({ size = 16 } = {}) => h(IconAgentPresetOutlineMedium, { size }) },
+    { id: 'kode-collab', section: 'collab', order: 3, label: '协作与委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
+    { id: 'kode-sessions', section: 'sessions', order: 4, label: '会话与通知', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
+    { id: 'kode-personalization', section: 'personalization', order: 5, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
+  ]
   function DefaultModelSettings({ data, disabled, onChange, note = true }) {
     const selection = data?.defaultModelSelection, models = data?.models ?? []
     if (!selection || !data?.selectedProfileId) return null
@@ -480,15 +510,16 @@
     const store = directory(undefined, settingsHost, true)
     const { data, busy, error } = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useEffect(() => { void store.load() }, [store])
-    const [draft, setDraft] = useState(() => newDraft()), [saved, setSaved] = useState(false), [formError, setFormError] = useState(''), [deleting, setDeleting] = useState(false), [editing, setEditing] = useState(false)
-    const [defaultBusy, setDefaultBusy] = useState(false), [modelProfileId, setModelProfileId] = useState()
+    const [draft, setDraft] = useState(() => newDraft()), [saved, setSaved] = useState(false), [formError, setFormError] = useState(''), [isolationError, setIsolationError] = useState(''), [deleting, setDeleting] = useState(false), [editing, setEditing] = useState(false)
+    const [defaultBusy, setDefaultBusy] = useState(false), [settingsProfileId, setSettingsProfileId] = useState()
     const versionState = useAgentVersions(data?.profiles ?? [], cliHost)
     const cliAccess = useCliAccessStates(data?.profiles ?? [], cliHost)
     const [accessTarget, setAccessTarget] = useState(null)
     useEffect(() => setAccessTarget(null), [cliHost])
     const accessProfile = accessTarget?.host === cliHost && data?.profiles.find(profile => profile.id === accessTarget.profileId)
     const harness = data?.profiles?.find(profile => profile.type === 'dsh')
-    const customProfiles = (data?.profiles ?? []).filter(p => p.origin !== 'builtin' && p.type !== 'dsh')
+    const isCustomProfile = profile => profile.origin !== 'builtin' && profile.type !== 'dsh'
+    const customProfiles = (data?.profiles ?? []).filter(isCustomProfile)
     const openPersonalization = () => {
       if (typeof onOpenPersonalization === 'function') onOpenPersonalization()
       else openSettings(slots, 'kode-personalization')
@@ -503,11 +534,27 @@
     const updateStatus = profile => h(AgentUpdateStatus, { profile, state: versionState })
     const accessButton = profile => h(CliAccessRowAction, { profile, info: cliAccess.states[profile.id], onOpen: intent => setAccessTarget({ host: cliHost, profileId: profile.id, intent }), onRetry: cliAccess.refresh })
     const edit = profile => { setEditing(true); setSaved(false); setFormError(''); setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }) }
+    const closeProfileSettings = () => { setSettingsProfileId(undefined); setEditing(false); setFormError(''); setIsolationError('') }
+    const openProfileSettings = profile => {
+      setIsolationError('')
+      setFormError('')
+      setSettingsProfileId(profile.id)
+      if (isCustomProfile(profile)) edit(profile)
+      else setEditing(false)
+    }
+    const toggleProfileSettings = profile => {
+      if (settingsProfileId === profile.id) closeProfileSettings()
+      else openProfileSettings(profile)
+    }
     const change = patch => { setSaved(false); setDraft(value => ({ ...value, ...patch })) }
     const field = (label, key, props = {}) => h('label', { className: 'kode-field' }, h('span', null, label), h('input', { value: draft[key] ?? '', onChange: e => change({ [key]: e.target.value }), ...props }))
-    const modelButton = profile => h(Button, { size: 'sm', variant: 'outline', 'aria-label': `设置 ${profile.name} 默认模型`, 'aria-expanded': modelProfileId === profile.id, onClick: () => setModelProfileId(value => value === profile.id ? undefined : profile.id) }, '默认模型')
-    // The Agent form already says edits apply to new sessions; while it is open the model editor does not repeat it.
-    const modelEditor = profile => modelProfileId === profile.id && h(AgentModelDefaults, { key: profile.id, profile, note: !editing })
+    const settingsButton = profile => h(Button, {
+      size: 'sm',
+      variant: 'outline',
+      'aria-label': `设置 ${profile.name}`,
+      'aria-expanded': settingsProfileId === profile.id,
+      onClick: () => toggleProfileSettings(profile),
+    }, settingsProfileId === profile.id ? '收起' : '设置')
     const isolationMeta = profile => {
       const kind = profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
       const specs = {
@@ -533,7 +580,7 @@
       const meta = isolationMeta(profile)
       if (!meta) return null
       const isolated = Boolean(data?.sessionIsolation?.[profile.id])
-      return h('div', { className: 'kode-agent-option-row' },
+      return h('div', { className: 'kode-agent-option-row', style: { marginLeft: 0, borderTop: 0, padding: '2px 2px 0' } },
         h('span', { className: 'kode-agent-option-copy' },
           h('strong', null, '独立会话存储'),
           h('span', { className: 'kode-config-note' }, meta.note)),
@@ -542,20 +589,31 @@
           disabled: busy || meta.customOverride || Boolean(data?.authorityNodeId),
           label: `${profile.name} 独立会话存储`,
           onChange: next => {
-            setSaved(false); setFormError('')
+            setSaved(false); setIsolationError('')
             void store.operate({ action: 'set-session-isolation', profileId: profile.id, isolated: next })
               .then(result => { if (result) setSaved(true) })
-              .catch(err => setFormError(err.message))
+              .catch(err => setIsolationError(err.message))
           },
         }))
     }
-    useEffect(() => { if (requestedProfile && data) { const profile = data.profiles.find(p => p.id === requestedProfile); if (profile) setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }); requestedProfile = undefined } }, [data])
+    useEffect(() => {
+      const applyRequested = () => {
+        if (!requestedProfile || !data) return
+        const profile = data.profiles.find(p => p.id === requestedProfile)
+        if (profile) openProfileSettings(profile)
+        requestedProfile = undefined
+      }
+      applyRequested()
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+      window.addEventListener('kode-settings-navigate', applyRequested)
+      return () => window.removeEventListener('kode-settings-navigate', applyRequested)
+    }, [data])
     const editor = h(React.Fragment, null, h('form', { id: 'kode-agent-form', className: 'kode-config-form', onSubmit: e => {
           e.preventDefault(); setSaved(false); setFormError('')
           const { argsText, envText, ...profile } = draft
           try {
             const value = { ...profile, ...(profile.defaultModel ? {} : { defaultModel: undefined }), ...(profile.type === 'dsh' ? {} : { args: JSON.parse(argsText), env: JSON.parse(envText) }) }
-            void store.operate({ action: 'save', profile: value }).then(result => { if (result) { edit(result.profile); setSaved(true); setEditing(false) } }).catch(() => {})
+            void store.operate({ action: 'save', profile: value }).then(result => { if (result) { edit(result.profile); setSaved(true); setEditing(false); setSettingsProfileId(undefined) } }).catch(() => {})
           } catch { setFormError('参数或环境变量的 JSON 格式有误，请检查后重试。') }
         } },
           field('名称', 'name', { required: true, placeholder: '例如：Codex / Tcodex', autoComplete: 'off' }),
@@ -569,7 +627,42 @@
           ), h('p', { className: 'kode-config-note' }, '修改仅用于新会话。', ['claude', 'codebuddy', 'cursor', 'antigravity', 'custom'].includes(draft.type) && draft.protocol !== 'codex' ? '文件隔离范围由 Agent 自身决定。' : '访问模式作用于执行沙箱。'),
           h(Failure, { text: formError || error }),
         ),
-      h('div', { className: 'kode-settings-footer' }, draft.id && customProfiles.some(p => p.id === draft.id) && h(Button, { variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setDeleting(true) }, '删除配置'), h(Button, { variant: 'outline', disabled: busy, onClick: () => setEditing(false) }, '取消'), h(Button, { variant: 'primary', type: 'submit', form: 'kode-agent-form', disabled: busy }, busy ? '保存中…' : '保存配置')))
+      h('div', { className: 'kode-settings-footer' }, draft.id && customProfiles.some(p => p.id === draft.id) && h(Button, { type: 'button', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setDeleting(true) }, '删除配置'), h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: closeProfileSettings }, '取消'), h(Button, { variant: 'primary', type: 'submit', form: 'kode-agent-form', disabled: busy }, busy ? '保存中…' : '保存配置')))
+    const agentSettingsPanel = profile => {
+      if (settingsProfileId !== profile.id) return null
+      const custom = isCustomProfile(profile)
+      return h('div', {
+        className: 'kode-agent-settings-panel',
+        role: 'region',
+        'aria-label': `${profile.name} 设置`,
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '12px',
+          borderRadius: 'var(--dsw-radius-lg)',
+          background: 'var(--dsw-alias-bg-module-platform)',
+          padding: '14px',
+          width: '100%',
+          minWidth: 0,
+          boxSizing: 'border-box',
+        },
+      },
+        // The Agent form already says edits apply to new sessions; while it is open the model editor does not repeat it.
+        h(AgentModelDefaults, { key: profile.id, profile, note: !editing }),
+        sessionIsolationControl(profile),
+        isolationError && h(Failure, { text: isolationError }),
+        custom && editing && draft.id === profile.id && h('div', {
+          className: 'kode-agent-editor',
+          style: {
+            padding: '12px 0 0',
+            borderRadius: 0,
+            background: 'transparent',
+            borderTop: '.5px solid var(--dsw-alias-border-l2)',
+          },
+        },
+          h('div', { className: 'kode-settings-subhead', style: { marginTop: 0, marginBottom: '10px' } }, '基础与高级配置'),
+          editor))
+    }
     return h('section', { className: 'kode-agent-settings', 'aria-label': 'Agent 设置' },
       h('p', { className: 'kode-config-note' }, data?.authorityNodeId ? 'Agent 配置由连接此主机的 Kode 管理。' : '本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。'),
       executionHosts?.length > 1 && h('div', { className: 'kode-settings-card kode-settings-card-padded' },
@@ -591,30 +684,29 @@
             h('div', { className: 'kode-agent-row-head' },
               h('span', { className: 'kode-agent-readonly-avatar' }, h('span', { className: 'kode-skeleton-avatar' })),
               h('span', { className: 'kode-agent-version-identity' }, h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: ['5em', '7em', '6em'][index] })), h('span', { className: 'kode-agent-version-line' }, h(SkeletonBar, { width: '4em' }))),
-              h('div', { className: 'kode-agent-row-actions' }, h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '默认模型'), h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '更新'))))))),
+              h('div', { className: 'kode-agent-row-actions' }, h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '设置'), h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '更新'))))))),
         data && h('div', { className: 'kode-settings-card kode-agent-list-card' }, h('ul', { className: 'kode-agent-rows' },
         ...(data?.profiles ?? []).filter(profile => profile.origin === 'builtin' && profile.type !== 'dsh').map(profile => h('li', { className: 'kode-agent-row', key: profile.id },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(profile),
-            identity(profile), h('div', { className: 'kode-agent-row-actions' }, modelButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), sessionIsolationControl(profile), modelEditor(profile))),
+            identity(profile), h('div', { className: 'kode-agent-row-actions' }, settingsButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), agentSettingsPanel(profile))),
         harness && h('li', { className: 'kode-agent-row' },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(harness),
             identity(harness), h('div', { className: 'kode-agent-row-actions' },
-              modelButton(harness), settingsHost === (transport?.current ?? 'local') && h(Button, { size: 'sm', variant: 'outline', 'aria-label': '编辑 DeepSeek Harness', onClick: () => openSettings(slots, 'models') }, '模型设置'), updateButton(harness))), modelEditor(harness)),
+              settingsButton(harness), settingsHost === (transport?.current ?? 'local') && h(Button, { size: 'sm', variant: 'outline', 'aria-label': '编辑 DeepSeek Harness', onClick: () => openSettings(slots, 'models') }, '模型设置'), updateButton(harness))), agentSettingsPanel(harness)),
       ))),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconPersonalizationOutlineRegular }, '自定义 Agent'),
         customProfiles.length > 0 && h('div', { className: 'kode-settings-card kode-agent-list-card' }, h('ul', { className: 'kode-agent-rows' },
         ...customProfiles.map(p => h('li', { className: 'kode-agent-row', key: p.id },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(p),
-            identity(p, '自定义'), h('div', { className: 'kode-agent-row-actions' }, modelButton(p),
-              h(Button, { size: 'sm', variant: 'outline', disabled: busy, 'aria-label': `编辑 ${p.name}`, 'aria-expanded': editing && draft.id === p.id, onClick: () => editing && draft.id === p.id ? setEditing(false) : edit(p) }, editing && draft.id === p.id ? '收起' : '编辑'), updateButton(p), accessButton(p))),
-          updateStatus(p), sessionIsolationControl(p), modelEditor(p), editing && draft.id === p.id && h('div', { className: 'kode-agent-editor' }, editor))),
+            identity(p, '自定义'), h('div', { className: 'kode-agent-row-actions' }, settingsButton(p), updateButton(p), accessButton(p))),
+          updateStatus(p), agentSettingsPanel(p))),
       ))),
-      h(SettingsAddButton, { disabled: busy || !data || Boolean(data?.authorityNodeId), onClick: () => edit(newDraft(data?.types)) }, '添加 Agent'),
+      h(SettingsAddButton, { disabled: busy || !data || Boolean(data?.authorityNodeId), onClick: () => { setSettingsProfileId(undefined); setIsolationError(''); edit(newDraft(data?.types)) } }, '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),
       accessProfile && h(CliAuthorizationDialog, { key: `${accessTarget.host}:${accessTarget.profileId}`, target: accessTarget, profile: accessProfile, onClose: () => setAccessTarget(null), onUpdate: cliAccess.update }),
-      h(Modal, { open: deleting, title: `删除 ${draft.name}？`, className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
+      h(Modal, { open: deleting, title: `删除 ${draft.name}？`, className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSettingsProfileId(undefined); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
     )
   }

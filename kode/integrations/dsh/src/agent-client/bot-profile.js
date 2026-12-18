@@ -1,43 +1,76 @@
   // Bots ("伙伴"): named agents shared with Kode. A bot's contact opens its
   // main conversation; the first message starts it with the bot's persona.
   const BOT_CEILINGS = [{ value: 'plan', label: '只做计划' }, { value: 'default', label: '改动前询问' }, { value: 'acceptEdits', label: '可以改文件' }, { value: 'bypassPermissions', label: '完全访问' }]
-  async function botsCall(body) {
-    const response = await fetchHost('/api/kode/bots', body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { credentials: 'same-origin', cache: 'no-store' })
+  async function botsCall(body, host) {
+    const targetHost = host || undefined
+    const response = await fetchHost('/api/kode/bots', body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { credentials: 'same-origin', cache: 'no-store' }, targetHost)
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '伙伴暂不可用')
-    if (body && body.action !== 'resolve_workspace_path' && kodeEmbedded()) window.kodeHost?.request('bots-changed')
+    if ((!targetHost || targetHost === 'local') && body && body.action !== 'resolve_workspace_path' && kodeEmbedded()) window.kodeHost?.request('bots-changed')
     return value
   }
-  // One roster for the sidebar section and the Bots page.
+  // One roster for the sidebar section and the Bots page, plus per-host cache for remote hosts.
   let botsSnapshot = { data: null, error: '' }, botsPending
   const botsListeners = new Set()
   const botsStore = { subscribe: fn => { botsListeners.add(fn); return () => botsListeners.delete(fn) }, getSnapshot: () => botsSnapshot }
+  const EMPTY_REMOTE_BOTS = Object.freeze({ data: null, error: '' })
+  const remoteBotsCache = new Map()
+  const remoteBotsListeners = new Set()
+  const remoteBotsPending = new Map()
+  function getBotsSnapshot(host) {
+    if (!host || host === 'local') return botsSnapshot
+    return remoteBotsCache.get(host) ?? EMPTY_REMOTE_BOTS
+  }
   // A cold host answers with the roster first and fills the session directory,
-  // watches and connectors in the background. Poll for the complete view
-  // briefly instead of holding the sidebar empty behind those reads.
-  let botsPartialTimer, botsPartialAttempts = 0
-  const MAX_BOTS_PARTIAL_POLLS = 40
+  // watches and connectors in the background. Poll for the complete view with
+  // exponential backoff and a tight attempt budget instead of hammering cold IO.
+  let botsPartialTimer, botsPartialAttempts = 0, botsLastFetchedAt = 0
+  const BOTS_PARTIAL_DELAYS = [400, 800, 1600, 3000, 5000, 8000, 10000, 12000]
+  const MAX_BOTS_PARTIAL_POLLS = BOTS_PARTIAL_DELAYS.length
   function stopBotsPartialPoll() {
     botsPartialAttempts = 0
     if (botsPartialTimer) { clearTimeout(botsPartialTimer); botsPartialTimer = undefined }
   }
   function followBotsPartial() {
     if (botsPartialTimer || botsPartialAttempts >= MAX_BOTS_PARTIAL_POLLS) return
+    if (typeof document !== 'undefined' && document.hidden) return
+    const delay = BOTS_PARTIAL_DELAYS[botsPartialAttempts] ?? BOTS_PARTIAL_DELAYS[BOTS_PARTIAL_DELAYS.length - 1]
     botsPartialAttempts++
     botsPartialTimer = setTimeout(() => {
       botsPartialTimer = undefined
+      if (typeof document !== 'undefined' && document.hidden) return
       void refreshBots()
-    }, Math.min(400 + botsPartialAttempts * 200, 2000))
+    }, delay)
   }
-  function publishBots(next) {
+  function publishBots(next, host) {
+    if (host && host !== 'local') {
+      remoteBotsCache.set(host, next)
+      for (const listener of remoteBotsListeners) listener()
+      return
+    }
     botsSnapshot = next
-    if (!next.data?.partial) stopBotsPartialPoll()
+    if (!next.data?.partial || next.error) stopBotsPartialPoll()
     for (const listener of botsListeners) listener()
-    if (next.data?.partial) followBotsPartial()
+    if (next.data?.partial && !next.error) followBotsPartial()
   }
-  async function refreshBots() {
+  async function refreshBots({ minIntervalMs = 0, host } = {}) {
+    if (host && host !== 'local') {
+      if (remoteBotsPending.has(host)) return remoteBotsPending.get(host)
+      const req = botsCall(undefined, host).then(
+        data => { publishBots({ data, error: '' }, host) },
+        error => publishBots({ ...getBotsSnapshot(host), error: error.message }, host),
+      ).finally(() => { remoteBotsPending.delete(host) })
+      remoteBotsPending.set(host, req)
+      return req
+    }
     if (botsPending) return botsPending
-    botsPending = botsCall().then(data => publishBots({ data, error: '' }), error => publishBots({ ...botsSnapshot, error: error.message })).finally(() => { botsPending = undefined })
+    if (minIntervalMs > 0 && botsSnapshot.data && !botsSnapshot.data.partial && !botsSnapshot.error && botsLastFetchedAt > 0 && (Date.now() - botsLastFetchedAt) < minIntervalMs) {
+      return botsSnapshot
+    }
+    botsPending = botsCall().then(
+      data => { botsLastFetchedAt = Date.now(); publishBots({ data, error: '' }) },
+      error => publishBots({ ...botsSnapshot, error: error.message }),
+    ).finally(() => { botsPending = undefined })
     return botsPending
   }
   // Real-time partner notification badges. Both events carry absolute counts, so a
@@ -87,14 +120,31 @@
   // Avatars change outside this view (Kode settings, a generation session,
   // another window): a bot wearing one the library has not seen reloads it,
   // and coming back to the window rereads both the roster and the library.
-  let botsWatchingFocus = false, botsFocusAt = 0, botsCatalogCleanup, botsCatalogTimer
+  let botsWatchingFocus = false, botsFocusAt = 0, botsCatalogCleanup, botsCatalogTimer, botsDirtyWhileHidden = false, botsCatalogForce = false
   function followBotsFreshness() {
     if (!botsWatchingFocus) {
       botsWatchingFocus = true
       const reread = () => {
-        if (document.hidden || Date.now() - botsFocusAt < 5000) return
-        botsFocusAt = Date.now()
-        void refreshBots()
+        if (typeof document !== 'undefined' && document.hidden) return
+        const now = Date.now()
+        const focusDue = now - botsFocusAt >= 30_000
+        if (botsDirtyWhileHidden) {
+          botsDirtyWhileHidden = false
+          botsCatalogForce = false
+          clearTimeout(botsCatalogTimer)
+          botsCatalogTimer = undefined
+          botsFocusAt = now
+          void refreshBots()
+          if (focusDue) void loadAvatars(true)
+          return
+        }
+        if (botsSnapshot.data?.partial) {
+          void refreshBots()
+          return
+        }
+        if (!focusDue) return
+        botsFocusAt = now
+        void refreshBots({ minIntervalMs: 30_000 })
         void loadAvatars(true)
       }
       window.addEventListener?.('focus', reread)
@@ -102,13 +152,73 @@
     }
     const list = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
     if (list?.subscribe && !botsCatalogCleanup) {
-      let seenKey = Object.keys(list.getSnapshot?.()?.byId ?? {}).sort().join('\0')
+      const readState = row => {
+        const title = row?.title ?? row?.displayTitle ?? row?.projections?.values?.title ?? ''
+        const running = row?.running === true ? '1' : row?.running === false ? '0' : ''
+        const pending = row?.pendingInteraction?.kind ?? ''
+        return `${running}\x1f${pending}\x1f${title}`
+      }
+      const snapshotById = () => list.getSnapshot?.()?.byId ?? {}
+      const trackedIdsOf = byId => {
+        const bots = botsSnapshot.data?.bots
+        const ids = new Set()
+        if (Array.isArray(bots)) {
+          for (const bot of bots) {
+            if (bot?.main_session_id) ids.add(String(bot.main_session_id))
+            for (const row of bot?.sessions ?? []) if (row?.id) ids.add(String(row.id))
+          }
+        }
+        if (ids.size) {
+          for (const id of Object.keys(byId)) {
+            const parent = byId[id]?.parentSessionId
+            if (parent != null && ids.has(String(parent))) ids.add(id)
+          }
+        }
+        return ids
+      }
+      const initialById = snapshotById()
+      let seenKey = Object.keys(initialById).sort().join('\0')
+      const seenStates = new Map()
+      for (const id of Object.keys(initialById)) seenStates.set(id, readState(initialById[id]))
       botsCatalogCleanup = list.subscribe(() => {
-        const nextKey = Object.keys(list.getSnapshot?.()?.byId ?? {}).sort().join('\0')
-        if (nextKey === seenKey) return
-        seenKey = nextKey
+        const byId = snapshotById()
+        const keys = Object.keys(byId).sort()
+        const nextKey = keys.join('\0')
+        const idsChanged = nextKey !== seenKey
+        let metaChanged = false
+        const trackedIds = trackedIdsOf(byId)
+        for (const id of trackedIds) {
+          if (!Object.hasOwn(byId, id)) continue
+          const nextState = readState(byId[id])
+          if (seenStates.has(id) && seenStates.get(id) !== nextState) metaChanged = true
+          seenStates.set(id, nextState)
+        }
+        if (idsChanged) {
+          seenKey = nextKey
+          const keySet = new Set(keys)
+          for (const id of seenStates.keys()) if (!keySet.has(id)) seenStates.delete(id)
+          for (const id of keys) if (!seenStates.has(id)) seenStates.set(id, readState(byId[id]))
+        }
+        if (!idsChanged && !metaChanged) return
+        if (idsChanged) botsCatalogForce = true
+        if (typeof document !== 'undefined' && document.hidden) {
+          botsDirtyWhileHidden = true
+          clearTimeout(botsCatalogTimer)
+          botsCatalogTimer = undefined
+          return
+        }
         clearTimeout(botsCatalogTimer)
-        botsCatalogTimer = setTimeout(() => { botsCatalogTimer = undefined; void refreshBots() }, 200)
+        const delay = botsCatalogForce ? 1000 : 1500
+        botsCatalogTimer = setTimeout(() => {
+          botsCatalogTimer = undefined
+          const force = botsCatalogForce
+          botsCatalogForce = false
+          if (typeof document !== 'undefined' && document.hidden) {
+            botsDirtyWhileHidden = true
+            return
+          }
+          void refreshBots(force ? undefined : { minIntervalMs: 3000 })
+        }, delay)
       })
     }
   }
@@ -118,10 +228,21 @@
   })
   // Rows that only decorate a session read the roster without fetching it;
   // the sidebar's 伙伴 group keeps it fresh.
-  function useBotsData() { return useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot).data }
-  function useBots() {
-    const snapshot = useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot)
-    useEffect(() => { followBotsFreshness(); followBotNotifications(); void refreshBots() }, [])
+  function useBotsData(host) { return useSyncExternalStore(host && host !== 'local' ? fn => { remoteBotsListeners.add(fn); return () => remoteBotsListeners.delete(fn) } : botsStore.subscribe, () => getBotsSnapshot(host)).data }
+  function useBots(host) {
+    const targetHost = host && host !== 'local' ? host : 'local'
+    const snapshot = useSyncExternalStore(
+      fn => {
+        const listeners = targetHost === 'local' ? botsListeners : remoteBotsListeners
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      () => getBotsSnapshot(targetHost),
+    )
+    useEffect(() => {
+      if (targetHost === 'local') { followBotsFreshness(); followBotNotifications(); void refreshBots() }
+      else void refreshBots({ host: targetHost })
+    }, [targetHost])
     return snapshot
   }
   // Lucide Heart, Users and Plug, rendered at the sidebar's native icon size.
@@ -311,6 +432,37 @@
     if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
     return undefined
   }
+  function botVisualState(bot, statuses, catalogById, watches, links, dirSessions) {
+    const resolvedDirSessions = dirSessions ?? (typeof workspaceDirectoryStore === 'object'
+      ? (() => {
+        const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
+        return dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
+      })()
+      : undefined)
+    const directIds = botSessionIds(bot, catalogById)
+    const ids = botLinkedSessionIds(bot, catalogById, links)
+    const isPending = id => Boolean(statuses?.get?.(id)?.pendingInteraction ?? catalogById?.[id]?.pendingInteraction)
+    const isRunning = id => {
+      const live = statuses?.get?.(id)
+      if (live && typeof live.running === 'boolean') return live.running
+      if (typeof catalogById?.[id]?.running === 'boolean') return catalogById[id].running
+      return resolvedDirSessions?.find?.(row => row?.id === id)?.running === true
+    }
+    if (directIds.some(isPending)) return 'awaiting'
+    const mainId = bot?.main_session_id
+    if (mainId && isRunning(mainId)) return 'running'
+    const childWorking = ids.some(id => id !== mainId && (isRunning(id) || isPending(id)))
+    const watchWorking = Boolean(watches?.runs?.some(run => run.bot === bot?.id && ['starting', 'running', 'needs_user'].includes(run.status)))
+    if (childWorking || watchWorking) return 'delegating'
+    const mainDone = Boolean(mainId) && !isRunning(mainId) && Boolean(
+      statuses?.get?.(mainId)?.completionUnread
+      ?? catalogById?.[mainId]?.completionUnread
+      ?? catalogById?.[mainId]?.completed
+      ?? resolvedDirSessions?.find?.(row => row?.id === mainId)?.completed,
+    )
+    if (mainDone || botNotificationUnread(bot, watches) > 0) return 'done'
+    return 'idle'
+  }
   function botsActivitySummary(bots, statuses, catalogById, watches, links) {
     let ongoing = 0, delegating = 0
     for (const bot of bots ?? []) {
@@ -338,13 +490,14 @@
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
-      return () => { a?.(); b?.(); tree?.delete?.(listener) }
+      const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
+      return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
     }
     // The sidebar badges only depend on unread/pending/activity facts for the roster.
     // Native list updates for unrelated sessions no longer rerender the section.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches)]))
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches), botVisualState(bot, statuses, rows, watches)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
     const bots = data?.bots ?? []
@@ -378,18 +531,20 @@
             const botPending = botPendingSessions(bot, statuses, catalogById)
             const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
             const busy = Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)))
+            const state = botVisualState(bot, statuses, catalogById, watches)
             return h('button', {
               key: bot.id,
               type: 'button',
               role: 'listitem',
               className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
+              'data-bot-state': state,
               title: bot.name,
               'aria-label': bot.name,
               'aria-current': selected ? 'page' : undefined,
               onClick: () => openCompactBot(bot),
             },
               h('span', { className: 'kode-bot-avatar-frame' },
-                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28 }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
+                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
               botPending.length > 0
                 ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
                 : unread > 0
@@ -621,31 +776,35 @@
       if (!enabled) return () => {}
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
+      const watches = typeof watchesListeners === 'object' ? watchesListeners : undefined
       tree?.add?.(listener)
-      return () => { a?.(); b?.(); tree?.delete?.(listener) }
+      watches?.add?.(listener)
+      const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
+      const roster = typeof botsStore === 'object'
+        ? botsStore?.subscribe?.(listener)
+        : (typeof botsListeners === 'object' ? (botsListeners?.add?.(listener), () => botsListeners?.delete?.(listener)) : undefined)
+      return () => { a?.(); b?.(); tree?.delete?.(listener); watches?.delete?.(listener); dir?.(); roster?.() }
     }
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
-      if (!enabled) return 'idle'
+      if (!enabled || !bot) return 'idle'
+      const rosterSnap = typeof botsStore === 'object'
+        ? botsStore?.getSnapshot?.()
+        : (typeof botsSnapshot === 'object' ? botsSnapshot : undefined)
+      const rosterBot = bot.id ? rosterSnap?.data?.bots?.find?.(row => row?.id === bot.id) : undefined
+      const currentBot = rosterBot && rosterBot !== bot ? { ...bot, ...rosterBot } : bot
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
-      const ids = botLinkedSessionIds(bot, byId)
-      const running = id => {
-        const live = statuses?.get?.(id)
-        if (live && typeof live.running === 'boolean') return live.running
-        return byId[id]?.running === true
-      }
-      if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
-      if (bot?.main_session_id && running(bot.main_session_id)) return 'running'
-      // The main conversation is idle while a subtask, watch run or side
-      // session works: the violet orbit half ring.
-      if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
-      return 'idle'
+      const watches = typeof watchesSnapshot === 'object' ? watchesSnapshot?.data : undefined
+      const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+      const dirSessions = dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
+      return botVisualState(currentBot, statuses, byId, watches, undefined, dirSessions)
     })
   }
-  function BotAvatar({ bot, size = 32, preview = false, showStatus = true }) {
-    const status = useBotAvatarStatus(bot, showStatus)
-    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: showStatus ? (status ?? 'idle') : 'idle', preview })
+  function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus }) {
+    const liveStatus = useBotAvatarStatus(bot, showStatus && explicitStatus === undefined)
+    const status = !showStatus ? 'idle' : (explicitStatus ?? liveStatus ?? 'idle')
+    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status, preview })
   }
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {
@@ -774,8 +933,13 @@
       const main = bot.main_session_id
       const pending = botPendingSessions(bot, statuses, catalogById)
       const banner = botBannerStyle(library, bot)
+      const state = typeof botVisualState === 'function'
+        ? botVisualState(bot, statuses, catalogById, watches)
+        : (pending.length > 0 ? 'awaiting'
+          : watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)) ? 'delegating'
+          : botNotificationUnread(bot, watches) > 0 ? 'done' : 'idle')
       return {
-        bot, main, pending, banner,
+        bot, main, pending, banner, state,
         bannerStyle: banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
           : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
@@ -801,9 +965,13 @@
     const card = row => h('div', {
       key: row.bot.id,
       className: 'kode-bot-line',
+      'data-bot-state': row.state,
+      'data-selected': row.selected ? 'true' : undefined,
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
     },
+      h('div', { className: 'kode-bot-aura-glow', 'aria-hidden': true },
+        h('div', { className: 'kode-bot-outer-aura' })),
       h('div', {
         className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
         style: row.bannerStyle,
@@ -815,7 +983,7 @@
           'aria-current': row.selected ? 'page' : undefined,
           onClick: () => openBot(row.bot),
         }),
-        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
+        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32, status: row.state })),
         h('span', { className: 'kode-bot-meta' },
           h('span', { className: 'kode-bot-meta-top' },
             h('span', { className: 'kode-bot-name' }, row.bot.name),
@@ -830,13 +998,14 @@
     const railItem = row => h('div', {
       key: row.bot.id,
       className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
+      'data-bot-state': row.state,
       title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
     },
       h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
         h('span', { className: 'kode-bot-avatar-frame' },
-          h(BotAvatar, { bot: row.bot, size: 36 }),
+          h(BotAvatar, { bot: row.bot, size: 36, status: row.state }),
           row.pending.length === 0 && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
           row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
         h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
@@ -1036,9 +1205,38 @@
     const name = path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
     return [...new Set(paths)].filter(Boolean).sort((a, b) => collator.compare(name(a), name(b)) || collator.compare(a, b))
   }
+  function normalizeBotDelegation(value) {
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) return null
+    const enabled = typeof value.enabled === 'boolean' ? value.enabled : null
+    const triggerPrompt = typeof value.triggerPrompt === 'string' && value.triggerPrompt.trim() ? value.triggerPrompt.trim() : null
+    const roles = Array.isArray(value.roles)
+      ? value.roles.map(role => ({
+          ...role,
+          ...(role?.modelConfig && typeof role.modelConfig === 'object' ? { modelConfig: { ...role.modelConfig } } : {}),
+        }))
+      : []
+    return { enabled, triggerPrompt, roles }
+  }
+  function normalizeBotMemory(value) {
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) return null
+    const enabled = typeof value.enabled === 'boolean' ? value.enabled : null
+    const autoRecall = typeof value.autoRecall === 'boolean' ? value.autoRecall : null
+    const defaultScope = ['bot', 'project', 'shared'].includes(value.defaultScope) ? value.defaultScope : null
+    if (enabled === null && autoRecall === null && defaultScope === null) return null
+    return { enabled, autoRecall, defaultScope }
+  }
+  function botDelegationKey(value) {
+    return JSON.stringify(normalizeBotDelegation(value))
+  }
+  function botMemoryKey(value) {
+    return JSON.stringify(normalizeBotMemory(value))
+  }
   function storedBotFields(bot) {
     const stored = Object.fromEntries(Object.entries(bot).filter(([key]) => !BOT_VIEW_FIELDS.includes(key)))
-    return { ...stored, workspaces: sortedBotWorkspaces(stored.workspaces), model: stored.model?.trim?.() || null, tagline: stored.tagline?.trim() || null }
+    const out = { ...stored, workspaces: sortedBotWorkspaces(stored.workspaces), model: stored.model?.trim?.() || null, tagline: stored.tagline?.trim() || null }
+    if ('delegation' in stored && stored.delegation !== undefined) out.delegation = normalizeBotDelegation(stored.delegation)
+    if ('memory' in stored && stored.memory !== undefined) out.memory = normalizeBotMemory(stored.memory)
+    return out
   }
   const BOT_TONE_FALLBACK = [
     { id: 'colleague', label: '靠谱同事', summary: '像坐旁边的资深搭档，自然平实、说人话、有事直说', example: '「刚帮你扫了一眼，这处有个小坑，我先记在看板上了，你看现在顺手处理还是晚点？」' },
@@ -1080,8 +1278,8 @@
           onChange: event => onChange({ tone: active.id, tone_note: event.target.value }),
         })))
   }
-  async function botsQuery(query) {
-    const response = await fetchHost(`/api/kode/bots?${query}`, { credentials: 'same-origin', cache: 'no-store' })
+  async function botsQuery(query, host) {
+    const response = await fetchHost(`/api/kode/bots?${query}`, { credentials: 'same-origin', cache: 'no-store' }, host || undefined)
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '技能暂不可用')
     return value
@@ -1097,7 +1295,7 @@
   }
   // 技能: installed skills, SkillHub and this computer's own. Installs act at
   // once and go into the bot's own folder.
-  function BotSkillsPanel({ bot }) {
+  function BotSkillsPanel({ bot, providedByPlugin = null }) {
     const [tab, setTab] = useState('installed'), [query, setQuery] = useState(''), [category, setCategory] = useState('')
     const [categories, setCategories] = useState([]), [results, setResults] = useState(null), [local, setLocal] = useState(null)
     const [working, setWorking] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('')
@@ -1134,10 +1332,14 @@
       } catch (failure) { setError(failure.message) } finally { setWorking('') }
     }
     const install = (source, row) => act(row.slug, { action: 'skill_install', source, name: row.name, description: row.description, ...(source === 'local' ? { path: row.path } : {}) })
-    const card = (row, source) => h('li', { key: `${source}:${row.slug}:${row.path ?? ''}`, className: 'kode-skill-card' },
+    const card = (row, source) => {
+      const pluginProvider = source !== 'installed' && providedByPlugin?.get?.(row.slug)
+      const alreadyInstalled = installed.has(row.slug)
+      return h('li', { key: `${source}:${row.slug}:${row.path ?? ''}`, className: 'kode-skill-card' },
       h('span', { className: 'kode-skill-icon', 'aria-hidden': true }, (row.name || row.slug).slice(0, 1).toUpperCase()),
       h('span', { className: 'kode-skill-text' },
-        h('span', { className: 'kode-agent-name' }, row.name),
+        h('span', { className: 'kode-agent-name' }, row.name,
+          pluginProvider && h(SettingsTag, { tone: 'warning', title: `已由插件 ${pluginProvider} 提供` }, `已由插件 ${pluginProvider} 提供`)),
         row.description && h('span', { className: 'kode-secondary kode-skill-desc', title: row.description }, row.description),
         source === 'skillhub' && h('span', { className: 'kode-skill-stats' }, kodeT('★ {stars} · 下载 {downloads}', { stars: row.stars, downloads: row.downloads.toLocaleString() })),
         source === 'local' && h('span', { className: 'kode-skill-stats', title: row.path }, row.path)),
@@ -1147,7 +1349,14 @@
               h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(working), onClick: () => setConfirmRemove('') }, '取消'),
               h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(working), onClick: () => { setConfirmRemove(''); void act(row.slug, { action: 'skill_remove' }) } }, working === row.slug ? '移除中…' : '确认移除'))
           : h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(working), onClick: () => setConfirmRemove(row.slug) }, working === row.slug ? '移除中…' : '移除'))
-        : h(Button, { size: 'sm', variant: installed.has(row.slug) ? 'ghost' : 'outline', disabled: Boolean(working) || installed.has(row.slug), onClick: () => void install(source, row) }, installed.has(row.slug) ? '已安装' : working === row.slug ? '安装中…' : '安装'))
+        : h(Button, {
+            size: 'sm',
+            variant: alreadyInstalled || pluginProvider ? 'ghost' : 'outline',
+            title: pluginProvider ? `已由插件 ${pluginProvider} 提供，无需重复安装` : undefined,
+            disabled: Boolean(working) || alreadyInstalled || Boolean(pluginProvider),
+            onClick: () => void install(source, row),
+          }, pluginProvider ? '已由插件提供' : alreadyInstalled ? '已安装' : working === row.slug ? '安装中…' : '安装'))
+    }
     const tabs = [['installed', kodeT('已安装 {n}', { n: installed.size })], ['skillhub', 'SkillHub'], ['local', '这台电脑']]
     return h('div', { className: 'kode-bot-skills' },
       h('div', { className: 'kode-segmented', role: 'tablist' }, ...tabs.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', 'aria-selected': tab === id, onClick: () => setTab(id) }, label))),
@@ -1279,9 +1488,33 @@
       h(Failure, { text: error }))
   }
   const BOT_OUTBOUND = [{ value: 'direct', label: '直接发送' }, { value: 'draft', label: '先起草，我确认后再发' }]
-  // Horizontal segments; 头像、背景与资料卡横幅 lives in its own 个性化设置 section.
-  const BOT_SETTINGS_TABS = [['identity', '身份与人设'], ['appearance', '个性化设置'], ['runtime', '运行与权限'], ['connectors', '连接器'], ['automation', '自动化与看板'], ['skills', '技能与高级']]
-  const BOT_SETTINGS_TAB_IDS = { profile: 'identity', persona: 'identity', run: 'runtime', tasks: 'automation', watches: 'automation', advanced: 'skills' }
+  // Horizontal segments; 头像、背景与资料卡横幅 lives in its own 外观 section.
+  const BOT_SETTINGS_TABS = [
+    ['identity', '身份'],
+    ['appearance', '外观'],
+    ['runtime', '模型与运行'],
+    ['delegation', '委派'],
+    ['memory', '记忆'],
+    ['channels', '连接渠道'],
+    ['skills', '插件与技能'],
+    ['routines', '关注与定时'],
+    ['advanced', '更多'],
+  ]
+  const BOT_SETTINGS_TAB_IDS = {
+    profile: 'identity',
+    persona: 'identity',
+    run: 'runtime',
+    delegate: 'delegation',
+    roles: 'delegation',
+    memories: 'memory',
+    connectors: 'channels',
+    plugins: 'skills',
+    capabilities: 'skills',
+    automation: 'routines',
+    tasks: 'routines',
+    watches: 'routines',
+    more: 'advanced',
+  }
   const MAIN_MISMATCHES = [
     ['main_agent_mismatch', '主对话还在用旧的 Agent'],
     ['main_model_mismatch', '主对话还在用旧的模型'],
@@ -1381,6 +1614,654 @@
               h('input', { type: 'color', value: customColor, disabled: busy, onChange: event => onChange({ ...draft, banner: `color:${event.target.value}` }) }),
               h('span', null, '自定义色')))))
   }
+  const BOT_DELEGATION_MODES = [
+    { value: null, label: '跟随全局' },
+    { value: true, label: '独立开启' },
+    { value: false, label: '停用委派' },
+  ]
+  const BOT_MEMORY_MODES = [
+    { value: null, label: '跟随全局默认' },
+    { value: true, label: '独立开启' },
+    { value: false, label: '停用记忆' },
+  ]
+  const BOT_MEMORY_RECALL_MODES = [
+    { value: null, label: '跟随记忆开关' },
+    { value: true, label: '开启自动召回' },
+    { value: false, label: '关闭自动召回' },
+  ]
+  const BOT_MEMORY_SCOPE_MODES = [
+    { value: null, label: '智能识别（项目/共享）' },
+    { value: 'bot', label: '仅伙伴专属' },
+    { value: 'project', label: '项目作用域' },
+    { value: 'shared', label: '全局共享' },
+  ]
+  function BotSegmentedChoice({ label, options, value, disabled, onChange }) {
+    return h('div', { className: 'kode-segmented kode-bot-segmented', role: 'radiogroup', 'aria-label': label },
+      ...options.map(option => {
+        const selected = option.value === value
+        return h('button', {
+          key: String(option.value),
+          type: 'button',
+          role: 'radio',
+          'aria-checked': selected,
+          'aria-selected': selected,
+          disabled,
+          onClick: () => onChange(option.value),
+        }, option.label)
+      }))
+  }
+  function BotDelegationTab({ bot, draft, busy, onChange }) {
+    const reg = typeof directory === 'function' ? directory(undefined, 'local', true) : null
+    const snap = reg ? useSyncExternalStore(reg.subscribe, reg.getSnapshot) : { data: null }
+    const profiles = (snap?.data && snap.data.profiles) || []
+    const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
+    const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, loading: true, error: '' })
+    const [syncing, setSyncing] = useState(false)
+    const [syncNotice, setSyncNotice] = useState('')
+    const [syncError, setSyncError] = useState('')
+    useEffect(() => {
+      if (reg) void reg.load()
+      const controller = new AbortController()
+      let alive = true
+      const loader = typeof fetchGlobalDelegationConfig === 'function'
+        ? fetchGlobalDelegationConfig(controller.signal)
+        : Promise.resolve({ roles: [], triggerPrompt: null, defaultTriggerPrompt: null })
+      void loader.then(result => {
+        if (!alive || controller.signal.aborted) return
+        setGlobalState({
+          roles: Array.isArray(result?.roles) ? result.roles : [],
+          triggerPrompt: result?.triggerPrompt ?? null,
+          defaultTriggerPrompt: result?.defaultTriggerPrompt ?? null,
+          loading: false,
+          error: '',
+        })
+      }, err => {
+        if (!alive || controller.signal.aborted) return
+        setGlobalState(prev => ({ ...prev, roles: prev.roles ?? [], loading: false, error: err?.message || '读取全局委派职责失败' }))
+      })
+      return () => { alive = false; controller.abort() }
+    }, [bot.id, reg])
+    const inherited = draft.delegation == null
+    const currentEnabled = draft.delegation?.enabled ?? null
+    const rawTriggerPrompt = typeof draft.delegation?.triggerPrompt === 'string' ? draft.delegation.triggerPrompt : ''
+    const effectiveRoles = Array.isArray(draft.delegation?.roles) ? draft.delegation.roles : (globalState.roles ?? [])
+    const globalPromptPreview = (typeof integration?.data?.settings?.delegation_trigger_prompt === 'string' && integration.data.settings.delegation_trigger_prompt.trim())
+      || globalState.triggerPrompt
+      || (typeof integration?.data?.delegationTrigger?.defaultPrompt === 'string' && integration.data.delegationTrigger.defaultPrompt.trim())
+      || globalState.defaultTriggerPrompt
+      || ''
+    const globalMessagingEnabled = integration?.data?.settings?.messaging_enabled
+    const updateDelegation = patch => {
+      setSyncNotice(''); setSyncError('')
+      onChange({
+        enabled: currentEnabled,
+        triggerPrompt: draft.delegation?.triggerPrompt ?? null,
+        roles: effectiveRoles,
+        ...patch,
+      })
+    }
+    const syncFromGlobal = async () => {
+      if (busy || syncing) return
+      setSyncing(true); setSyncNotice(''); setSyncError('')
+      try {
+        const fresh = typeof fetchGlobalDelegationConfig === 'function'
+          ? await fetchGlobalDelegationConfig()
+          : { roles: globalState.roles ?? [], triggerPrompt: globalState.triggerPrompt ?? null }
+        if (!Array.isArray(fresh?.roles)) throw new Error('未能读取全局委派职责，请稍后重试。')
+        setGlobalState(prev => ({
+          ...prev,
+          roles: fresh.roles,
+          triggerPrompt: fresh.triggerPrompt ?? prev.triggerPrompt,
+          defaultTriggerPrompt: fresh.defaultTriggerPrompt ?? prev.defaultTriggerPrompt,
+          loading: false,
+        }))
+        onChange({
+          enabled: currentEnabled,
+          triggerPrompt: fresh.triggerPrompt ?? null,
+          roles: fresh.roles,
+        })
+        setSyncNotice(kodeT('已从全局最新职责同步 {n} 项职责，点击顶部「保存更改」生效。', { n: fresh.roles.length }))
+      } catch (failure) {
+        setSyncError(failure?.message || '从全局同步委派职责失败，请重试。')
+      } finally {
+        setSyncing(false)
+      }
+    }
+    const modeNote = currentEnabled === true
+      ? '强制为该伙伴启用委派，使用下方的触发规则与职责列表。'
+      : currentEnabled === false
+        ? '已为该伙伴停用委派，对话中不会注入委派触发规则或自动派发子任务。'
+        : globalMessagingEnabled === false
+          ? '跟随全局设置（当前全局会话通信已关闭）。'
+          : '跟随全局会话通信设置，使用该伙伴的职责与触发规则。'
+    return h(React.Fragment, null,
+      inherited && h('div', { className: 'kode-bot-sync-notice kode-bot-delegation-inherit', role: 'status' },
+        h('div', { className: 'kode-bot-delegation-inherit-copy' },
+          h('strong', null, '当前继承全局最新委派职责'),
+          h('span', { className: 'kode-secondary' }, '该伙伴尚未保存独立委派配置，下方预填展示当前生效的全局最新职责。修改任意项或点击右侧按钮即可生成伙伴独立配置。')),
+        h(Button, { size: 'sm', variant: 'primary', disabled: busy || syncing, onClick: () => void syncFromGlobal() }, syncing ? '同步中…' : '从全局最新职责同步')),
+      h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-settings-group-head' },
+          h('h3', { className: 'kode-settings-group-title' }, '委派策略与触发规则')),
+        h('div', { className: 'kode-settings-card' },
+          h('div', { className: 'kode-integration-row kode-bot-memory-row' },
+            h('span', { className: 'kode-bot-row-copy' },
+              h('strong', null, '委派模式'),
+              h('span', { className: 'kode-config-note' }, modeNote)),
+            h(BotSegmentedChoice, {
+              label: '委派模式',
+              options: BOT_DELEGATION_MODES,
+              value: currentEnabled,
+              disabled: busy || syncing,
+              onChange: enabled => updateDelegation({ enabled }),
+            })),
+          h('div', { className: 'kode-integration-row kode-bot-row-block' },
+            h('div', { className: 'kode-bot-delegation-prompt-head' },
+              h('span', { className: 'kode-bot-row-copy' },
+                h('strong', null, '触发规则提示词', h(SettingsTag, { tone: rawTriggerPrompt.trim() ? 'info' : 'kind' }, rawTriggerPrompt.trim() ? '伙伴专属' : '继承全局默认')),
+                h('span', { className: 'kode-config-note' }, '留空表示继承全局默认委派触发规则；填写后仅对当前伙伴生效。')),
+              rawTriggerPrompt.trim() && h(Button, {
+                size: 'sm', variant: 'ghost', disabled: busy || syncing,
+                onClick: () => updateDelegation({ triggerPrompt: null }),
+              }, '恢复继承全局')),
+            h('textarea', {
+              className: 'kode-bot-textarea',
+              rows: 4,
+              'aria-label': '触发规则提示词',
+              value: rawTriggerPrompt,
+              disabled: busy || syncing,
+              placeholder: globalPromptPreview
+                ? kodeT('留空继承全局默认规则：{prompt}', { prompt: globalPromptPreview })
+                : '留空表示继承全局默认委派触发规则，例如：复杂实现与独立验证按职责拆派给子会话。',
+              onChange: event => updateDelegation({ triggerPrompt: event.target.value || null }),
+            })))),
+      h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-settings-group-head' },
+          h('div', { className: 'kode-settings-group-head-main' },
+            h('h3', { className: 'kode-settings-group-title' }, '伙伴委派职责',
+              inherited ? h(SettingsTag, { tone: 'kind' }, '继承预览') : h(SettingsTag, { tone: 'info' }, kodeT('{n} 项职责', { n: effectiveRoles.length }))),
+            h('p', { className: 'kode-config-note kode-settings-group-note' }, '为此伙伴独立增删改查委派职责；修改仅影响当前伙伴，不会改动全局职责配置。')),
+          h('div', { className: 'kode-settings-group-head-action' },
+            h(Button, { size: 'sm', variant: 'outline', disabled: busy || syncing, onClick: () => void syncFromGlobal() }, syncing ? '同步中…' : '从全局最新职责同步'))),
+        currentEnabled === false && h('p', { className: 'kode-config-note' }, '当前已停用该伙伴委派；下方职责会保留，重新启用后立即生效。'),
+        syncNotice && h('p', { className: 'kode-config-note', role: 'status' }, syncNotice),
+        h(Failure, { text: syncError || globalState.error }),
+        inherited && globalState.loading
+          ? h(SkeletonRows, { label: '正在读取全局委派职责', rows: 2 })
+          : typeof DelegationRolesEditorList === 'function' && h(DelegationRolesEditorList, {
+            roles: effectiveRoles,
+            profiles,
+            profilesLoaded: Boolean(snap?.data),
+            busy: busy || syncing,
+            emptyText: '该伙伴暂无委派职责，可点击下方「添加职责」或从全局最新职责同步。',
+            onChange: nextRoles => updateDelegation({ roles: nextRoles }),
+          })))
+  }
+  function BotMemoryTab({ bot, draft, busy, onChange }) {
+    const botScope = `bot:${bot.id}`
+    const memorySummary = typeof useMemorySummary === 'function' ? useMemorySummary() : { data: null, error: '' }
+    const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
+    const [factsState, setFactsState] = useState({ count: null, loading: true, error: '' })
+    useEffect(() => {
+      if (typeof memoryCall !== 'function') {
+        setFactsState({ count: 0, loading: false, error: '' })
+        return
+      }
+      let alive = true
+      setFactsState({ count: null, loading: true, error: '' })
+      void memoryCall(`?view=facts&scope=${encodeURIComponent(botScope)}&limit=1000`, null, 'local')
+        .then(res => {
+          if (!alive) return
+          const count = Array.isArray(res?.facts) ? res.facts.length : (typeof res?.total === 'number' ? res.total : 0)
+          setFactsState({ count, loading: false, error: '' })
+        }, failure => {
+          if (!alive) return
+          setFactsState({ count: null, loading: false, error: failure?.message || '' })
+        })
+      return () => { alive = false }
+    }, [botScope])
+    const pendingItems = memorySummary?.data?.pending ?? []
+    const botPendingCount = pendingItems.filter(item => item?.scope === botScope || item?.subject?.bot_id === bot.id || item?.author === botScope).length
+    const maxEnergy = memorySummary?.data?.max_energy ?? 15
+    const energyRow = (memorySummary?.data?.energy_by_author ?? []).find(row => row?.author === botScope || row?.subject?.bot_id === bot.id)
+    const energyValue = typeof energyRow?.energy === 'number' ? energyRow.energy : maxEnergy
+    const energyMax = typeof energyRow?.max === 'number' && energyRow.max > 0 ? energyRow.max : maxEnergy
+    const energyRatio = Math.max(0, Math.min(1, energyMax > 0 ? energyValue / energyMax : 1))
+    const currentMemory = {
+      enabled: typeof draft.memory?.enabled === 'boolean' ? draft.memory.enabled : null,
+      autoRecall: typeof draft.memory?.autoRecall === 'boolean' ? draft.memory.autoRecall : null,
+      defaultScope: ['bot', 'project', 'shared'].includes(draft.memory?.defaultScope) ? draft.memory.defaultScope : null,
+    }
+    const globalMemoryEnabled = integration?.data?.settings?.memory_enabled !== false
+    const updateMemory = patch => onChange(normalizeBotMemory({ ...currentMemory, ...patch }))
+    const openBotMemory = () => {
+      if (typeof openMemoryPage === 'function') openMemoryPage({ scope: botScope, tab: 'facts' })
+    }
+    return h(React.Fragment, null,
+      h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-settings-group-head' },
+          h('div', { className: 'kode-settings-group-head-main' },
+            h('h3', { className: 'kode-settings-group-title' }, '本伙伴专属记忆概览', h(SettingsTag, { tone: 'kind' }, botScope)),
+            h('p', { className: 'kode-config-note kode-settings-group-note' }, '展示该伙伴专属作用域下的已入库记忆、待审批提议与当前作者能量配额。')),
+          typeof openMemoryPage === 'function' && h('div', { className: 'kode-settings-group-head-action' },
+            h(Button, { size: 'sm', variant: 'outline', onClick: openBotMemory }, '在共享记忆中查看 →'))),
+        h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-memory-overview' },
+          h('div', { className: 'kode-bot-memory-stats' },
+            h('div', { className: 'kode-bot-memory-stat' },
+              h('span', { className: 'kode-config-note' }, '专属已入库记忆'),
+              h('strong', { className: 'kode-bot-memory-stat-val' }, factsState.loading ? '—' : String(factsState.count ?? 0))),
+            h('div', { className: 'kode-bot-memory-stat' },
+              h('span', { className: 'kode-config-note' }, '待审批提议'),
+              h('strong', { className: 'kode-bot-memory-stat-val' }, memorySummary?.data ? String(botPendingCount) : '—')),
+            h('div', { className: 'kode-bot-memory-stat is-energy' },
+              h('span', { className: 'kode-config-note' }, '作者能量配额'),
+              h('div', { className: 'kode-bot-memory-energy' },
+                h('span', {
+                  className: 'kode-memory-energy-bar kode-bot-memory-energy-bar',
+                  role: 'progressbar',
+                  'aria-label': '作者能量配额',
+                  'aria-valuemin': 0,
+                  'aria-valuemax': energyMax,
+                  'aria-valuenow': Number(energyValue.toFixed(1)),
+                  'data-low': energyRatio < 0.25 ? 'true' : undefined,
+                }, h('span', { style: { width: `${Math.round(energyRatio * 100)}%` } })),
+                h('strong', { className: 'kode-memory-energy-val' }, `${energyValue.toFixed(1)} / ${energyMax.toFixed(0)}`)))),
+          h(Failure, { text: factsState.error || memorySummary?.error }))),
+      h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-settings-group-head' },
+          h('h3', { className: 'kode-settings-group-title' }, '伙伴记忆策略')),
+        h('div', { className: 'kode-settings-card' },
+          h('div', { className: 'kode-integration-row kode-bot-memory-row' },
+            h('span', { className: 'kode-bot-row-copy' },
+              h('strong', null, '共享记忆开关'),
+              h('span', { className: 'kode-config-note' }, globalMemoryEnabled
+                ? '当前全局共享记忆已开启；可单独为该伙伴停用或强制启用。'
+                : '当前全局共享记忆已关闭；选择「独立开启」可仅对该伙伴启用记忆。')),
+            h(BotSegmentedChoice, {
+              label: '共享记忆开关',
+              options: BOT_MEMORY_MODES,
+              value: currentMemory.enabled,
+              disabled: busy,
+              onChange: enabled => updateMemory({ enabled }),
+            })),
+          typeof DigestSettings === 'function' && h(DigestSettings, { key: bot.id, botId: bot.id }),
+          h('div', { className: 'kode-integration-row kode-bot-memory-row' },
+            h('span', { className: 'kode-bot-row-copy' },
+              h('strong', null, '自动记忆召回'),
+              h('span', { className: 'kode-config-note' }, currentMemory.enabled === false
+                ? '该伙伴已停用记忆，自动召回当前不生效。'
+                : '控制是否在对话启动快照与每轮用户提问前自动检索并注入相关记忆。')),
+            h(BotSegmentedChoice, {
+              label: '自动记忆召回',
+              options: BOT_MEMORY_RECALL_MODES,
+              value: currentMemory.autoRecall,
+              disabled: busy,
+              onChange: autoRecall => updateMemory({ autoRecall }),
+            })),
+          h('div', { className: 'kode-integration-row kode-bot-memory-row' },
+            h('span', { className: 'kode-bot-row-copy' },
+              h('strong', null, '默认记忆沉淀作用域'),
+              h('span', { className: 'kode-config-note' }, '该伙伴提议新记忆且未指定作用域时的默认归属范围。')),
+            h(BotSegmentedChoice, {
+              label: '默认记忆沉淀作用域',
+              options: BOT_MEMORY_SCOPE_MODES,
+              value: currentMemory.defaultScope,
+              disabled: busy,
+              onChange: defaultScope => updateMemory({ defaultScope }),
+            })))))
+  }
+  function BotCapabilitiesPanel({ bot, data, slots }) {
+    const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: true }) : { data: null, error: '' }
+    const hubData = hubSnap?.data ?? null
+    const bots = data?.bots ?? (typeof botsSnapshot !== 'undefined' ? botsSnapshot?.data?.bots : null) ?? [bot]
+    const agents = data?.agents ?? []
+    const [addingOpen, setAddingOpen] = useState(false)
+    const [busyKey, setBusyKey] = useState('')
+    const [error, setError] = useState('')
+    const [notice, setNotice] = useState('')
+    const [confirmLastId, setConfirmLastId] = useState('')
+    const [needsReload, setNeedsReload] = useState(false)
+    const [reloading, setReloading] = useState(false)
+    const [reloadError, setReloadError] = useState('')
+    const [detailTarget, setDetailTarget] = useState(null) // { sourceId, packagePath }
+    const detailSource = detailTarget ? (hubData?.sources ?? []).find(s => s.id === detailTarget.sourceId) : null
+    const detailPkg = detailSource && Array.isArray(detailSource.packages)
+      ? (detailSource.packages.find(p => p.path === detailTarget?.packagePath || (p.key && p.key === detailTarget?.packagePath)) ?? detailSource.packages[0] ?? null)
+      : null
+
+    const botScopedPlugins = typeof supportsBotScopedPlugins === 'function' ? supportsBotScopedPlugins(hubData) : false
+    const eff = typeof botEffectivePlugins === 'function'
+      ? botEffectivePlugins(hubData, bot.id)
+      : { exclusive: [], global: [], disabled: [], all: [], providedSkillSlugs: new Map() }
+    const allPlugins = typeof buildHubCapabilities === 'function'
+      ? buildHubCapabilities({ hubData, bots }).filter(item => item.kind === 'plugin')
+      : []
+    const unassignedPlugins = allPlugins.filter(item =>
+      item.scope === 'disabled' || (item.scope === 'bots' && !item.botIds.includes(bot.id)))
+    const skillCount = bot.skills?.length ?? 0
+    const mcpCount = eff.all.reduce((sum, item) => sum + (item.mcp?.length ?? 0), 0)
+    const agentLabel = agents.find(row => row.backend_key === bot.backend_key)?.name ?? bot.agent ?? bot.backend_key ?? 'Agent'
+    const botName = id => bots.find(b => b.id === id)?.name || id
+    const renderSwitch = (checked, label, disabled, onChange) => typeof HubSwitch === 'function'
+      ? h(HubSwitch, { checked, label, disabled, onChange })
+      : h('button', {
+          type: 'button',
+          role: 'switch',
+          className: 'kode-hub-switch',
+          'aria-checked': Boolean(checked),
+          'aria-label': label,
+          disabled,
+          onClick: () => { if (!disabled) onChange?.(!checked) },
+        })
+
+    const updateService = () => {
+      try { requestedServiceHost = 'local'; openSettings(slots, 'kode-ssh') }
+      catch (err) { requestedServiceHost = undefined; setError(err?.message || '无法打开主机与服务设置') }
+    }
+
+    const applyPluginPatch = async (entry, patch, keyLabel) => {
+      if (busyKey || typeof writePackageScope !== 'function') return
+      setBusyKey(keyLabel); setError(''); setNotice('')
+      try {
+        const next = await writePackageScope({
+          hubData,
+          source: entry.source,
+          pkg: entry.pkg,
+          scope: patch.scope,
+          botIds: patch.botIds,
+          inheritToChildren: patch.inheritToChildren,
+          host: 'local',
+        })
+        if (next && typeof publishHubData === 'function') publishHubData('local', next)
+        if (patch.scope === 'bots' && patch.botIds.length && typeof rememberScopeBots === 'function') {
+          rememberScopeBots(entry.capId || entry.id, patch.botIds)
+        }
+        if (bot.main_session_id) setNeedsReload(true)
+        setNotice(patch.notice || '已更新插件配置。')
+      } catch (err) {
+        setError(err?.message || '更新插件配置失败，请重试。')
+      } finally {
+        setBusyKey('')
+      }
+    }
+
+    const removeFromThisBot = entry => {
+      const nextIds = (entry.botIds ?? []).filter(id => id !== bot.id)
+      if (nextIds.length === 0) {
+        setConfirmLastId(entry.capId)
+        return
+      }
+      setConfirmLastId('')
+      void applyPluginPatch(entry, {
+        scope: 'bots',
+        botIds: nextIds,
+        inheritToChildren: entry.inheritToChildren,
+        notice: `已将「${entry.name}」从「${bot.name}」移出（不影响其他伙伴）。`,
+      }, entry.capId)
+    }
+
+    const confirmDisableLast = entry => {
+      setConfirmLastId('')
+      if (typeof rememberScopeBots === 'function') rememberScopeBots(entry.capId, entry.botIds)
+      void applyPluginPatch(entry, {
+        scope: 'disabled',
+        botIds: [],
+        inheritToChildren: entry.inheritToChildren,
+        notice: `已取消最后一个伙伴并停用「${entry.name}」。`,
+      }, entry.capId)
+    }
+
+    const addToThisBot = item => {
+      const nextIds = item.scope === 'bots' ? [...new Set([...item.botIds, bot.id])] : [bot.id]
+      void applyPluginPatch(item, {
+        scope: 'bots',
+        botIds: nextIds,
+        inheritToChildren: item.inheritToChildren,
+        notice: `已仅面向「${bot.name}」安装插件「${item.name}」（普通工作区不加载）。`,
+      }, item.id)
+    }
+
+    const toggleInherit = entry => {
+      const nextInherit = !entry.inheritToChildren
+      void applyPluginPatch(entry, {
+        scope: entry.scope,
+        botIds: entry.botIds,
+        inheritToChildren: nextInherit,
+        notice: nextInherit
+          ? `「${entry.name}」已开启子会话 / 定时 Watch 继承。`
+          : `「${entry.name}」已关闭子会话 / 定时 Watch 继承（仅主对话生效）。`,
+      }, `inherit:${entry.capId}`)
+    }
+
+    const handleResolveConflict = async (entry, conflict) => {
+      if (busyKey || typeof resolveHubSkillConflict !== 'function') return
+      setBusyKey(`conflict:${conflict.skillSlug}`); setError(''); setNotice('')
+      try {
+        await resolveHubSkillConflict({ conflict, sourceId: entry.source.id, packageKey: entry.packageKey, host: 'local' })
+        if (bot.main_session_id) setNeedsReload(true)
+        setNotice(`已清理重复技能副本「${conflict.skillSlug}」，统一使用插件版本。`)
+      } catch (err) {
+        setError(err?.message || '清理重复技能失败')
+      } finally {
+        setBusyKey('')
+      }
+    }
+
+    const toggleDetailPackage = async (source, pkg, enabled) => {
+      if (busyKey || typeof hubCall !== 'function') return
+      const packageKey = typeof sourcePackageKey === 'function' ? sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle)) : (pkg?.key ?? pkg?.path)
+      if (!packageKey) { setError('此主机的 Kode 服务版本较旧，更新 Kode 服务后才能逐项启停插件。'); return }
+      const info = typeof normalizePluginScope === 'function' ? normalizePluginScope(pkg, source) : { scope: 'global', botIds: [], lastBotIds: [], inheritToChildren: false }
+      const capId = `${source.id}:${packageKey}`
+      if (enabled && pkg.enabled !== false && info.scope === 'disabled' && botScopedPlugins) {
+        const remembered = typeof getRememberedScopeBots === 'function'
+          ? getRememberedScopeBots(capId, info.lastBotIds).filter(id => bots.some(b => b.id === id))
+          : []
+        await applyPluginPatch({ source, pkg, capId }, {
+          scope: 'bots',
+          botIds: remembered.length ? remembered : [bot.id],
+          inheritToChildren: info.inheritToChildren,
+          notice: `已重新启用「${pkg.displayName || pkg.name || packageKey}」（保持伙伴级作用域）。`,
+        }, capId)
+        return
+      }
+      setBusyKey(capId); setError(''); setNotice('')
+      try {
+        const next = await hubCall({ action: 'set-package-enabled', id: source.id, packageKey, enabled, release: source.release }, 'local')
+        if (next && typeof publishHubData === 'function') publishHubData('local', next)
+        if (bot.main_session_id) setNeedsReload(true)
+        setNotice(enabled
+          ? `已启用「${pkg.displayName || pkg.name || packageKey}」（保持原生效作用域）。`
+          : `已停用「${pkg.displayName || pkg.name || packageKey}」（已保留原生效作用域）。`)
+      } catch (err) {
+        setError(err?.message || '更新插件启停状态失败，请重试。')
+      } finally {
+        setBusyKey('')
+      }
+    }
+
+    const handleReloadSession = async () => {
+      if (typeof reloadActiveBotSessions !== 'function') return
+      setReloading(true); setReloadError('')
+      try {
+        const { ok, failed } = await reloadActiveBotSessions([bot])
+        if (failed.length) setReloadError(failed[0].error)
+        else { setNeedsReload(false); if (ok.length) setNotice('已重载当前伙伴主对话进程。') }
+      } finally {
+        setReloading(false)
+      }
+    }
+
+    return h(React.Fragment, null,
+      h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-settings-group-head' },
+          h('div', { className: 'kode-settings-group-head-main' },
+            h('h3', { className: 'kode-settings-group-title' }, '本伙伴能力概览', h(SettingsTag, { tone: 'kind' }, `bot:${bot.id}`)),
+            h('p', { className: 'kode-config-note kode-settings-group-note' },
+              `仅对「${bot.name}」生效；普通工作区只加载全局能力，不加载伙伴专属插件。`)),
+          typeof openHubPage === 'function' && h('div', { className: 'kode-settings-group-head-action' },
+            h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openHubPage({ tab: 'installed', botId: bot.id }) }, '在插件与技能中心管理 →'))),
+        h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-memory-overview' },
+          h('div', { className: 'kode-bot-memory-stats' },
+            h('div', { className: 'kode-bot-memory-stat' },
+              h('span', { className: 'kode-config-note' }, '专属插件'),
+              h('strong', { className: 'kode-bot-memory-stat-val' }, hubData ? String(eff.exclusive.length) : '—')),
+            h('div', { className: 'kode-bot-memory-stat' },
+              h('span', { className: 'kode-config-note' }, '全局继承插件'),
+              h('strong', { className: 'kode-bot-memory-stat-val' }, hubData ? String(eff.global.length) : '—')),
+            h('div', { className: 'kode-bot-memory-stat' },
+              h('span', { className: 'kode-config-note' }, '单体技能'),
+              h('strong', { className: 'kode-bot-memory-stat-val' }, String(skillCount))),
+            h('div', { className: 'kode-bot-memory-stat' },
+              h('span', { className: 'kode-config-note' }, `MCP 授权（${agentLabel}）`),
+              h('strong', { className: 'kode-bot-memory-stat-val kode-bot-cap-mcp-val' },
+                !hubData ? '—' : mcpCount > 0 ? `${mcpCount} 项关联` : '全部已就绪'))),
+          h(Failure, { text: error || hubSnap?.error }))),
+
+      hubData && !botScopedPlugins && h('div', { className: 'kode-inline-alert kode-inline-alert-warn kode-hub-legacy-banner', role: 'status' },
+        h('span', { className: 'kode-inline-alert-copy' },
+          h(IconWarningOutlineRegular, { size: 14, className: 'kode-inline-alert-icon', 'aria-hidden': true }),
+          h('span', null, '当前 Kode 服务版本较旧，暂不支持分伙伴安装插件；更新 Kode 服务后即可为本伙伴独立启停专属插件。')),
+        h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: updateService }, '更新 Kode 服务')),
+
+      needsReload && bot.main_session_id && typeof ActiveSessionReloadNotice === 'function' && h(ActiveSessionReloadNotice, {
+        bots: [bot],
+        reloading,
+        error: reloadError,
+        onReload: handleReloadSession,
+        onDismiss: () => setNeedsReload(false),
+      }),
+
+      notice && h('p', { className: 'kode-config-note kode-saved', role: 'status' }, notice),
+
+      h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-settings-group-head' },
+          h('div', { className: 'kode-settings-group-head-main' },
+            h('h3', { className: 'kode-settings-group-title' }, '已安装插件'),
+            h('p', { className: 'kode-config-note kode-settings-group-note' },
+              `关闭右侧滑块仅将插件从「${bot.name}」移出，不影响其他伙伴；普通工作区不加载伙伴专属插件。`)),
+          botScopedPlugins && h('div', { className: 'kode-settings-group-head-action' },
+            h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => setAddingOpen(v => !v) },
+              h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }),
+              addingOpen ? '收起可添加插件' : `为${bot.name}添加插件`))),
+        addingOpen && h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-plugin-picker' },
+          unassignedPlugins.length
+            ? h('div', { className: 'kode-bot-plugin-picker-list' }, ...unassignedPlugins.map(item =>
+                h('div', { key: item.id, className: 'kode-bot-plugin-picker-row' },
+                  h('div', { className: 'kode-bot-row-copy' },
+                    h('strong', null, item.name, item.version && h(SettingsTag, { tone: 'version' }, item.version)),
+                    item.description && h('span', { className: 'kode-config-note' }, item.description)),
+                  h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: Boolean(busyKey), onClick: () => addToThisBot(item) },
+                    busyKey === item.id ? '安装中…' : `安装给${bot.name}`))))
+            : h('p', { className: 'kode-config-note' }, `所有已登记插件均已对「${bot.name}」生效。`)),
+        h('div', { className: 'kode-settings-card' },
+          !hubData && !hubSnap?.error
+            ? h(SkeletonRows, { label: '正在读取插件列表', rows: 2, note: true, control: 'switch' })
+            : eff.exclusive.length === 0 && eff.global.length === 0
+              ? h('div', { className: 'kode-integration-row' },
+                  h('span', { className: 'kode-bot-row-copy' },
+                    h('strong', null, '暂无已安装插件'),
+                    h('span', { className: 'kode-config-note' }, '可前往「插件与技能中心」登记 Git 或本地插件来源并分配给本伙伴。')))
+              : h(React.Fragment, null,
+                  ...eff.exclusive.map(entry => {
+                    const others = entry.botIds.filter(id => id !== bot.id).map(botName)
+                    const conflicts = typeof computeCapabilityConflicts === 'function'
+                      ? computeCapabilityConflicts(entry.pkg, entry.source, [bot])
+                      : []
+                    const confirmingLast = confirmLastId === entry.capId
+                    return h('div', { key: entry.capId, className: 'kode-integration-row kode-bot-plugin-row' },
+                      h('div', { className: 'kode-bot-row-copy' },
+                        h('strong', null,
+                          entry.name,
+                          entry.version && h(SettingsTag, { tone: 'version' }, /^v/i.test(entry.version) ? entry.version : `v${entry.version}`),
+                          h(SettingsTag, { tone: 'info' }, '仅限指定伙伴')),
+                        h('span', { className: 'kode-config-note' },
+                          [
+                            entry.skills.length ? `${entry.skills.length} Skills` : '',
+                            entry.agents.length ? `${entry.agents.length} Subagents` : '',
+                            entry.mcp.length ? `${entry.mcp.length} MCP` : '',
+                            others.length ? `同时装于：${others.join('、')}` : '仅本伙伴独享',
+                          ].filter(Boolean).join(' · ')),
+                        h('div', { className: 'kode-bot-plugin-inherit-row' },
+                          h('span', { className: 'kode-config-note' },
+                            entry.inheritToChildren ? '子会话 / 定时 Watch 继承：已开启' : '子会话 / 定时 Watch 继承：默认不继承'),
+                          renderSwitch(
+                            entry.inheritToChildren,
+                            `${entry.name} 子会话与定时 Watch 继承`,
+                            Boolean(busyKey) || !botScopedPlugins,
+                            () => toggleInherit(entry),
+                          )),
+                        confirmingLast && h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
+                          h('span', null, `「${bot.name}」是最后一个伙伴，移出后将停用「${entry.name}」，确认？`),
+                          h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: Boolean(busyKey), onClick: () => setConfirmLastId('') }, '取消'),
+                          h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busyKey), onClick: () => confirmDisableLast(entry) }, '确认停用')),
+                        conflicts.length > 0 && typeof CapabilityConflictBanner === 'function' && h(CapabilityConflictBanner, {
+                          conflicts,
+                          bots: [bot],
+                          busy: Boolean(busyKey),
+                          onResolve: conflict => handleResolveConflict(entry, conflict),
+                        })),
+                      h('div', { className: 'kode-bot-plugin-actions' },
+                        typeof SourcePreview === 'function' && h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => setDetailTarget({ sourceId: entry.source.id, packagePath: entry.pkg?.path ?? entry.packageKey }) }, '详情'),
+                        renderSwitch(
+                          true,
+                          `从 ${bot.name} 移出 ${entry.name}`,
+                          Boolean(busyKey) || !botScopedPlugins,
+                          () => removeFromThisBot(entry),
+                        )))
+                  }),
+                  ...eff.global.map(entry =>
+                    h('div', { key: entry.capId, className: 'kode-integration-row kode-bot-plugin-row' },
+                      h('div', { className: 'kode-bot-row-copy' },
+                        h('strong', null,
+                          entry.name,
+                          entry.version && h(SettingsTag, { tone: 'version' }, /^v/i.test(entry.version) ? entry.version : `v${entry.version}`),
+                          h(SettingsTag, { tone: 'success' }, '全局继承')),
+                        h('span', { className: 'kode-config-note' },
+                          `${entry.skills.length} Skills · 全局生效（普通工作区与全部伙伴共享）；如需对「${bot.name}」单独控制，请前往插件中心切为「仅指定伙伴」。`)),
+                      typeof openHubPage === 'function' && h(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        onClick: () => openHubPage({ tab: 'installed', botId: 'global', focusPlugin: entry.name }),
+                      }, '去中心调整 ↗')))))),
+
+      h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-settings-group-head' },
+          h('div', { className: 'kode-settings-group-head-main' },
+            h('h3', { className: 'kode-settings-group-title' }, '单体技能（SkillHub & 本机）'),
+            h('p', { className: 'kode-config-note kode-settings-group-note' }, '与插件包内含技能自动查重；若已被上方插件覆盖将自动提示防重装。')),
+          typeof openHubPage === 'function' && h('div', { className: 'kode-settings-group-head-action' },
+            h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openHubPage({ tab: 'skillhub', botId: bot.id }) }, '前往 SkillHub 挑技能 ↗'))),
+        h('div', { className: 'kode-settings-card kode-settings-card-padded' },
+          h(BotSkillsPanel, { bot, providedByPlugin: eff.providedSkillSlugs }))),
+
+      typeof Modal === 'function' && typeof SourcePreview === 'function' && h(Modal, {
+        open: Boolean(detailSource),
+        title: detailPkg?.displayName || detailPkg?.name || detailSource?.id || '插件详情',
+        className: 'kode-source-dialog',
+        closeLabel: '关闭',
+        onClose: () => setDetailTarget(null),
+      },
+        detailSource && h(SourcePreview, {
+          source: detailSource,
+          packagePath: detailTarget?.packagePath ?? null,
+          onPackageChange: path => setDetailTarget(prev => prev ? { ...prev, packagePath: path } : null),
+          host: 'local',
+          busy: Boolean(busyKey),
+          packageToggle: Boolean(hubData?.capabilities?.packageToggle),
+          botScopedPlugins,
+          bots,
+          botAgents: agents,
+          onUpdateService: updateService,
+          onTogglePackage: (source, pkg, enabled) => void toggleDetailPackage(source, pkg, enabled),
+          onChangePackageScope: (source, pkg, patch) => {
+            const key = typeof sourcePackageKey === 'function' ? sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle)) : (pkg?.key ?? pkg?.path)
+            const capId = `${source.id}:${key ?? pkg?.path ?? pkg?.name ?? source.id}`
+            void applyPluginPatch({ source, pkg, capId }, patch, capId)
+          },
+        })))
+  }
   // Single unified partner settings page (Proposal A): lives inside the conversation's 设置 tab.
   function BotSettingsPage({ bot, data, initialTab = 'identity', requestSeq = 0, ui, onClose, onDeleted, slots, renderFactorySlot }) {
     const requestedTab = normalizeBotSettingsTab(initialTab)
@@ -1392,7 +2273,7 @@
     const closeSettings = () => { clearError(); onClose?.() }
     useEffect(() => { setDraft({ ...bot }); setConfirmDelete(false) }, [bot.id])
     useEffect(() => { selectTab(requestedTab) }, [bot.id, requestedTab, requestSeq])
-    const editable = ['identity', 'appearance', 'runtime'].includes(tab)
+    const editable = ['identity', 'appearance', 'runtime', 'delegation', 'memory'].includes(tab)
     const workspaceBaseline = useRef(bot.workspaces)
     const workspaceKey = JSON.stringify(bot.workspaces ?? [])
     useEffect(() => {
@@ -1406,9 +2287,23 @@
         return { ...current, workspaces: sortedBotWorkspaces([...kept, ...added]) }
       })
     }, [workspaceKey])
+    const avatarBaseline = useRef(bot.avatar ?? null)
+    useEffect(() => {
+      const previous = avatarBaseline.current
+      const latest = bot.avatar ?? null
+      avatarBaseline.current = latest
+      if (previous === latest) return
+      setDraft(current => ((current.avatar ?? null) === previous ? { ...current, avatar: latest } : current))
+    }, [bot.avatar])
     const openTasks = (useWatches().data?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length
     const activeConnectors = (bot.connectors ?? []).filter(row => row.enabled !== false).length
-    const dirty = JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces)) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
+    const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: tab === 'skills' }) : { data: null }
+    const botPluginCount = typeof botEffectivePlugins === 'function' ? botEffectivePlugins(hubSnap?.data, bot.id).all.length : 0
+    const botCapabilityCount = botPluginCount + (bot.skills?.length ?? 0)
+    const dirty = JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces))
+      || (typeof botDelegationKey === 'function' ? botDelegationKey(draft.delegation) !== botDelegationKey(bot.delegation) : JSON.stringify(draft.delegation ?? null) !== JSON.stringify(bot.delegation ?? null))
+      || (typeof botMemoryKey === 'function' ? botMemoryKey(draft.memory) !== botMemoryKey(bot.memory) : JSON.stringify(draft.memory ?? null) !== JSON.stringify(bot.memory ?? null))
+      || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
     const run = async (body, close = false) => {
       setBusy(true); setError('')
       const scope = errorScope.current
@@ -1421,6 +2316,8 @@
     const previousSessions = (bot.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.kind !== 'watch' && !row.id.startsWith('kode:runtime:'))
     const save = async () => {
       const next = await run({ action: 'upsert', bot: { ...storedBotFields(draft), skills: bot.skills ?? [] } })
+      const savedBot = next?.bots?.find?.(row => row.id === bot.id)
+      if (savedBot) setDraft({ ...savedBot })
       if (next && bot.main_session_id) await directory(bot.main_session_id, 'local').load(true)
       if (next && workspaceChanged && bot.main_session_id) {
         setNotice('默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。')
@@ -1546,19 +2443,17 @@
                 draft.outbound === 'draft' && h('span', { className: 'kode-config-note' }, '伙伴要发出去的消息会先放进看板「待你处理」，你改好、点发送才会发出。')),
               h('div', { className: 'kode-settings-row-control' },
                 h(SelectField, { label: '对外消息（企业微信等）', showLabel: false, value: draft.outbound ?? 'direct', options: BOT_OUTBOUND, disabled: busy, onChange: value => set({ outbound: value === 'direct' ? null : value }) }))))))
-      : tab === 'connectors' ? h(BotConnectorsPanel, { bot, data })
-      : tab === 'automation' ? h(React.Fragment, null,
+      : tab === 'delegation' ? h(BotDelegationTab, { bot, draft, busy, onChange: delegation => set({ delegation }) })
+      : tab === 'memory' ? h(BotMemoryTab, { bot, draft, busy, onChange: memory => set({ memory }) })
+      : tab === 'channels' ? h(BotConnectorsPanel, { bot, data })
+      : tab === 'skills' ? h(BotCapabilitiesPanel, { bot, data, slots })
+      : tab === 'routines' ? h(React.Fragment, null,
         h(BotsKanbanBoard, { data, ui, singleBot: bot }),
-        h(BotWatches, { bot, workspaces: data.workspaces, ui, routines: data.routines ?? [], onOpenConnectors: () => selectTab('connectors') }))
+        h(BotWatches, { bot, workspaces: data.workspaces, ui, routines: data.routines ?? [], onOpenConnectors: () => selectTab('channels') }))
       : h(React.Fragment, null,
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
-            h('h3', { className: 'kode-settings-group-title' }, '伙伴专属技能')),
-          h('div', { className: 'kode-settings-card kode-settings-card-padded' },
-            h(BotSkillsPanel, { bot }))),
-        h('div', { className: 'kode-settings-group' },
-          h('div', { className: 'kode-settings-group-head' },
-            h('h3', { className: 'kode-settings-group-title' }, '会话、记忆与存储空间')),
+            h('h3', { className: 'kode-settings-group-title' }, '会话与存储空间')),
           h('div', { className: 'kode-settings-card' },
             h('div', { className: 'kode-integration-row' },
               h('span', { className: 'kode-bot-row-copy' },
@@ -1566,7 +2461,7 @@
                 h('span', { className: 'kode-config-note' }, '该伙伴沉淀的长期偏好与约定隔离在此命名空间下。')),
               h('div', { className: 'kode-bot-row-inline' },
                 h(SettingsTag, { tone: 'kind' }, kodeT('记忆范围 bot:{id}', { id: bot.id })),
-                typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage() }, '管理记忆'))),
+                typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage({ scope: `bot:${bot.id}`, tab: 'facts' }) }, '管理记忆'))),
             h('div', { className: 'kode-integration-row' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '伙伴空间目录'),
@@ -1618,10 +2513,11 @@
     const topbarStyle = topbarBanner?.kind === 'image'
       ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
       : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined
+    const liveTopbarBot = { ...bot, name: draft.name, avatar: draft.avatar, agent_type: appearanceDraft.agent_type }
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings' },
       h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}${topbarBanner ? ` has-banner is-${topbarBanner.kind}` : ''}`, style: topbarStyle },
         h('div', { className: 'kode-bot-brand-left' },
-          h(BotAvatar, { bot: draft, size: 36 }),
+          h(BotAvatar, { bot: liveTopbarBot, size: 36 }),
           h('div', { className: 'kode-bot-brand-meta' },
             h('div', { className: 'kode-bot-brand-title' },
               h('h2', null, draft.name?.trim() || bot.name),
@@ -1641,9 +2537,10 @@
         h('nav', { className: 'kode-settings-nav kode-bot-settings-nav', 'aria-label': '设置分类' },
           ...BOT_SETTINGS_TABS.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': tab === id ? 'page' : undefined, onClick: () => selectTab(id) },
             label,
-            id === 'skills' && bot.skills?.length ? h('span', { className: 'kode-bot-nav-count' }, bot.skills.length)
-              : id === 'automation' && openTasks ? h('span', { className: 'kode-bot-nav-count' }, openTasks)
-                : id === 'connectors' && activeConnectors ? h('span', { className: 'kode-bot-nav-count' }, activeConnectors) : null)))),
+            id === 'skills' && botCapabilityCount ? h('span', { className: 'kode-bot-nav-count' }, botCapabilityCount)
+              : id === 'routines' && openTasks ? h('span', { className: 'kode-bot-nav-count' }, openTasks)
+                : id === 'channels' && activeConnectors ? h('span', { className: 'kode-bot-nav-count' }, activeConnectors)
+                  : id === 'delegation' && bot.delegation?.roles?.length ? h('span', { className: 'kode-bot-nav-count' }, bot.delegation.roles.length) : null)))),
       h('section', { className: 'kode-settings-section kode-bot-settings-pane', 'aria-label': BOT_SETTINGS_TABS.find(([id]) => id === tab)?.[1] ?? '伙伴设置' },
         body,
         notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),

@@ -182,12 +182,15 @@
                 h('p', { className: 'kode-config-note' }, '当前 Kode 服务不支持自定义命名。更新服务后即可设置。'),
                 h(ServiceRecoveryLink, { host, slots }))),
           integration('memory_enabled', '共享记忆'),
+          typeof DigestSettings === 'function' && h(DigestSettings, { key: host, host }),
           typeof openMemoryPage === 'function' && h(MemoryApprovalRow)),
         h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })),
       h('div', { className: 'kode-settings-group', 'aria-label': '插件与研发连接' },
         h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular, note: '接入研发协作平台（TAPD）与团队插件及技能来源。' }, '插件与研发连接'),
         host === 'local' && typeof TapdBridgeCard === 'function' && h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(TapdBridgeCard)),
-        h(HubSettings, { key: hubHost, host: hubHost, hosts, sessions, slots, embedded: true })))
+        typeof openHubPage === 'function' && typeof HubSummaryCard === 'function'
+          ? h(HubSummaryCard, { key: hubHost, host: hubHost, hosts, slots })
+          : h(HubSettings, { key: hubHost, host: hubHost, hosts, sessions, slots, embedded: true })))
   }
   function MemoryApprovalRow() {
     const pending = useMemorySummary().data?.stats?.pending ?? 0

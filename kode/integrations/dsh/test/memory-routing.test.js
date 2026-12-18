@@ -48,7 +48,7 @@ test('memory subjects render partner artwork and readable project labels', () =>
   function AgentAvatar() {}
   const { label, render, sections } = runInNewContext(`${profile}
 ${definitions}\n({label: memorySubjectLabel, render: MemorySubject, sections: memorySections})`, {
-    AgentAvatar, h: (type, props, ...children) => ({ type, props, children }),
+    AgentAvatar, h: (type, props, ...children) => ({ type, props, children }), kodeT: key => key,
   })
   const subject = { type: 'bot', bot_id: 'bot_amy', bot_name: 'Amy', bot_avatar: 'avatar/amy', bot_agent_type: 'codex' }
   const row = render({ subject, scope: 'bot:bot_amy', host: 'local', badge: true })
@@ -70,4 +70,10 @@ ${definitions}\n({label: memorySubjectLabel, render: MemorySubject, sections: me
   assert.equal(grouped[1], 'first')
   assert.equal(grouped[2], 'second')
   assert.equal(grouped[3].props.key, 'group-project:Kode')
+})
+
+test('child memory prompt preserves retrieval and leaves proposals to the parent', () => {
+  const { text } = memoryPromptInput({ cwd: '/repos/demo', readOnlyMemory: true })
+  for (const name of ['memory_context', 'memory_search', 'memory_read']) assert.ok(text.includes(name))
+  assert.doesNotMatch(text, /memory_propose|supersedes/)
 })

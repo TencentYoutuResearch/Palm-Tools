@@ -1298,3 +1298,18 @@ catalog text and API errors are not GUI dictionary copy; the pinned upstream Cha
 ships `zh`/`en` dictionaries, so its Kode-added keys fall back to English in the other six
 locales; and `packages/chat/workbench-ui.js` (the token island injected into that bundle) is a
 separate Client combo that still needs its own `ctx.locale.bind('kode')` wiring.
+
+### Desktop runtime resource settings
+
+The Kode launcher scales the DSH Node old generation limit between 1024 and 2048 MiB by default (`clamp(floor(totalmem / 16), 1024, 2048)`).
+Set `KODE_DSH_HEAP_MB` to an integer of at least 128 to adjust it. This is
+not a limit on RSS, native buffers or child processes. On Unix with Node
+execve and the npm bin link, DSH replaces the launcher. Set
+`KODE_DSH_SUPERVISED=1` to keep the legacy supervisor.
+
+New private desktop installations omit the optional native LibreOffice
+conversion and SenseVoice speech engines after npm installation. npm may
+still download and cache them. Existing full installations are preserved.
+To enable these features, launch Kode with `KODE_DSH_FULL_RUNTIME=1`
+and reopen DSH with network access. The launcher restores the platform
+packages under the install lock. This does not modify the shared DSH profile.

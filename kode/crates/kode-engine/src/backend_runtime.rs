@@ -48,6 +48,7 @@ pub async fn integration_action(action: String, payload: Option<Value>) -> Resul
         "status" => Ok(
             json!({"settings":call("/integrations",None).await?,"cloud":call("/cloud/status",None).await?}),
         ),
+        "auto_digest" => call("/memory/auto-digest", payload).await,
         "configure" => call("/integrations", Some(payload.ok_or("Missing settings")?)).await,
         // Shared lifecycle policy (GET = dry-run inventory/tree, POST = apply).
         "session_lifecycle" => call("/session-lifecycle", None).await,
@@ -96,15 +97,12 @@ async fn publish(
     seen: &mut std::collections::HashSet<String>,
 ) -> Result<HashMap<u64, Value>, String> {
     let mut mapped = HashMap::new();
-    let snapshots: Vec<_> = kode_bridge::cloud_sync::session_snapshots(ctx)
-        .into_iter()
-        .filter(|row| row["local_id"].as_u64().unwrap_or(0) < (1 << 40))
-        .collect();
+    let snapshots = kode_bridge::cloud_sync::native_session_snapshots(ctx);
     let live: std::collections::HashSet<_> = snapshots
         .iter()
         .filter_map(|row| row["local_id"].as_u64())
         .collect();
-    let saved = call("/runtime/sessions", None).await?;
+    let saved = call("/runtime/sessions?runtime=gui&projection=publication", None).await?;
     let mut exited_sessions = Vec::new();
     let mut exited_keys = Vec::new();
     for row in saved["sessions"].as_array().into_iter().flatten() {
@@ -141,7 +139,7 @@ async fn publish(
             native.remove(&key);
         }
     }
-    if snapshots.is_empty() {
+    if snapshots.is_empty() && exited_sessions.is_empty() {
         call(
             "/runtime/publish",
             Some(json!({"runtime":"gui","boot_id":boot,"sessions":[]})),
@@ -447,11 +445,24 @@ pub fn start(ctx: Arc<kode_bridge::Ctx>) {
     });
 }
 
-pub async fn shared_runtime_sessions() -> Result<Value, String> {
-    let mut result = call("/runtime/sessions", None).await?;
-    // Older standalone services can remain active during a GUI-only update.
-    let workspaces = call("/workbench/documents/workspaces", None).await?;
-    kode_bridge::messaging::filter_visible_runtime_sessions(&mut result, &workspaces);
+/// Probe host availability without loading the session directory or workspaces.
+pub async fn shared_runtime_runtimes() -> Result<Value, String> {
+    call("/runtime/sessions?runtimes_only=1", None).await
+}
+
+pub async fn shared_runtime_sessions(live_only: bool) -> Result<Value, String> {
+    let path = if live_only {
+        "/runtime/sessions?projection=desktop&live_only=1"
+    } else {
+        "/runtime/sessions?projection=desktop"
+    };
+    let mut result = call(path, None).await?;
+    // Older standalone services ignore the projection query. Keep the
+    // compatibility read only when the service did not certify filtering.
+    if result.as_object_mut().and_then(|map| map.remove("archive_filtered")) != Some(Value::Bool(true)) {
+        let workspaces = call("/workbench/documents/workspaces", None).await?;
+        kode_bridge::messaging::filter_visible_runtime_sessions(&mut result, &workspaces);
+    }
     Ok(result)
 }
 /// Whether a native CLI has written a transcript for this session. One that

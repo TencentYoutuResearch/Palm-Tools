@@ -1,7 +1,13 @@
 use super::*;
 
 pub fn register() {
-    let Some(binary) = kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp") else {
+    let Some(binary) =
+        kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp").or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .filter(|p| p.file_stem().is_some_and(|n| n == "kode"))
+        })
+    else {
         tracing::warn!("kode-memory-mcp was not found");
         return;
     };
@@ -14,8 +20,8 @@ pub fn register() {
         ".gemini/config/mcp_config.json",
     ] {
         let path = home.join(relative);
-        let isolated = relative == ".cursor/mcp.json"
-            || relative == ".gemini/config/mcp_config.json";
+        let isolated =
+            relative == ".cursor/mcp.json" || relative == ".gemini/config/mcp_config.json";
         if let Err(error) = register_json(&path, &binary, &root, isolated) {
             tracing::warn!(path = %path.display(), %error, "memory MCP registration failed");
         }
@@ -31,10 +37,20 @@ pub fn register() {
 
 const BINARY: &str = "kode-memory-mcp";
 
-fn managed(command: Option<&str>) -> bool {
+fn args(binary: &std::path::Path) -> Vec<&'static str> {
+    if binary.file_stem().is_some_and(|n| n == "kode") {
+        vec!["--kode-memory-mcp"]
+    } else {
+        vec![]
+    }
+}
+
+fn managed(command: Option<&str>, first: Option<&str>) -> bool {
     command
         .and_then(|command| std::path::Path::new(command).file_stem())
-        .is_some_and(|stem| stem == BINARY)
+        .is_some_and(|stem| {
+            stem == BINARY || (stem == "kode" && first == Some("--kode-memory-mcp"))
+        })
 }
 
 fn read(path: &std::path::Path) -> std::io::Result<String> {
@@ -62,6 +78,63 @@ fn save(path: &std::path::Path, before: &str, after: &str) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Preserve an existing managed fallback verbatim. Never replace a foreign
+/// server or mark a backend migrated if its recovery command is unavailable.
+pub fn ensure_standalone(
+    path: &std::path::Path,
+    binary: &std::path::Path,
+    root: &std::path::Path,
+    isolated: bool,
+) -> anyhow::Result<()> {
+    let text = read(path)?;
+    let toml = path.extension().is_some_and(|ext| ext == "toml");
+    let existing = if toml {
+        let doc = text.parse::<toml_edit::DocumentMut>()?;
+        doc.get("mcp_servers")
+            .and_then(|s| s.get("memory"))
+            .map(|s| {
+                (
+                    s.get("command")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    s.get("args")
+                        .and_then(|a| a.as_array())
+                        .and_then(|a| a.get(0))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                )
+            })
+    } else if text.trim().is_empty() {
+        None
+    } else {
+        let doc: Value = serde_json::from_str(&text)?;
+        doc.pointer("/mcpServers/memory").map(|s| {
+            (
+                s["command"].as_str().unwrap_or_default().to_owned(),
+                s["args"][0].as_str().map(str::to_owned),
+            )
+        })
+    };
+    if let Some((cmd, first)) = existing {
+        anyhow::ensure!(
+            managed(Some(&cmd), first.as_deref()),
+            "Foreign memory server"
+        );
+        anyhow::ensure!(
+            std::path::Path::new(&cmd).is_file(),
+            "Standalone recovery command unavailable"
+        );
+        return Ok(());
+    }
+    anyhow::ensure!(binary.is_file(), "Missing standalone binary");
+    if toml {
+        register_codex(path, binary, root)
+    } else {
+        register_json(path, binary, root, isolated)
+    }
+}
+
 fn register_json(
     path: &std::path::Path,
     binary: &std::path::Path,
@@ -83,7 +156,7 @@ fn register_json(
         .ok_or_else(|| anyhow::anyhow!("mcpServers must be an object"))?;
     if servers
         .get("memory")
-        .is_some_and(|entry| !managed(entry["command"].as_str()))
+        .is_some_and(|entry| !managed(entry["command"].as_str(), entry["args"][0].as_str()))
     {
         anyhow::bail!("the memory server name is already in use");
     }
@@ -95,7 +168,7 @@ fn register_json(
     }
     servers.insert(
         "memory".into(),
-        json!({"command":binary,"type":"stdio","args":[],"env":env}),
+        json!({"command":binary,"type":"stdio","args":args(binary),"env":env}),
     );
     save(path, &before, &serde_json::to_string_pretty(&config)?)
 }
@@ -113,10 +186,16 @@ fn register_codex(
         .or_insert(Item::Table(Table::new()))
         .as_table_mut()
         .ok_or_else(|| anyhow::anyhow!("mcp_servers must be a table"))?;
-    if servers
-        .get("memory")
-        .is_some_and(|entry| !managed(entry.get("command").and_then(Item::as_str)))
-    {
+    if servers.get("memory").is_some_and(|entry| {
+        !managed(
+            entry.get("command").and_then(Item::as_str),
+            entry
+                .get("args")
+                .and_then(Item::as_array)
+                .and_then(|a| a.get(0))
+                .and_then(|a| a.as_str()),
+        )
+    }) {
         anyhow::bail!("the memory server name is already in use");
     }
     let table = |name: &str| anyhow::anyhow!("{name} must be a TOML table");
@@ -125,6 +204,7 @@ fn register_codex(
         .or_insert(Item::Table(Table::new()))
         .as_table_mut()
         .ok_or_else(|| table("memory"))?;
+    memory["args"] = value(args(binary).into_iter().collect::<Array>());
     memory["command"] = value(binary.to_string_lossy().as_ref());
     let env = memory
         .entry("env")
@@ -165,4 +245,33 @@ fn register_codex(
         tool.entry("approval_mode").or_insert(value("approve"));
     }
     save(path, &before, &config.to_string())
+}
+
+#[cfg(test)]
+mod rollout_tests {
+    use super::*;
+
+    #[test]
+    fn standalone_survives_rollout_and_remote_multicall_keeps_its_switch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let binary = root.join("kode");
+        std::fs::write(&binary, "").unwrap();
+        for name in ["config.toml", "mcp.json"] {
+            let file = root.join(name);
+            ensure_standalone(&file, &binary, root, true).unwrap();
+            let before = read(&file).unwrap();
+            assert!(before.contains("--kode-memory-mcp"));
+            if name.ends_with("json") {
+                assert!(before.contains("${env:KODE_SESSION_ID}"));
+            }
+            ensure_standalone(&file, &binary, root, true).unwrap();
+            assert_eq!(read(&file).unwrap(), before);
+        }
+        let foreign = root.join("foreign.json");
+        let original = r#"{"mcpServers":{"memory":{"command":"foreign"}}}"#;
+        std::fs::write(&foreign, original).unwrap();
+        assert!(ensure_standalone(&foreign, &binary, root, true).is_err());
+        assert_eq!(read(&foreign).unwrap(), original);
+    }
 }

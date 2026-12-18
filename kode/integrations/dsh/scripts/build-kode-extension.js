@@ -51,7 +51,11 @@ try {
   const npm = process.env.npm_execpath
   const packed = spawnSync(npm ? process.execPath : 'npm', [...(npm ? [npm] : []), 'pack', '--json', '--pack-destination', staging], { cwd: packageRoot, encoding: 'utf8' })
   if (packed.status !== 0) throw new Error(`npm pack failed:\n${packed.stderr}`)
-  const [{ filename }] = JSON.parse(packed.stdout)
+  const [{ filename, files }] = JSON.parse(packed.stdout)
+  // Office engines are resolved lazily by dsh-office-kit in the host.
+  // Never duplicate optional platform binaries in the vendored plugin.
+  const heavy = files.find(file => /(?:^|\/)(?:libreoffice-kit|sherpa-onnx)(?:[-./]|$)/i.test(file.path))
+  if (heavy) throw new Error('Optional engine bundled in desktop plugin: ' + heavy.path)
 
   await rm(output, { recursive: true, force: true })
   await cp(join(root, 'kode-extension'), output, { recursive: true })

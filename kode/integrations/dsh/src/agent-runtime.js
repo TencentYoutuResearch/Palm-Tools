@@ -1,3 +1,4 @@
+import { DigestQueue } from './auto-digest.js'
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
 import { firstTaskTitle, namingInstruction, nameSessionTool, sampleCliTitle } from './native-session-title.js'
@@ -27,9 +28,9 @@ import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
-import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
-import { memoryPromptInput } from './memory-prompt.js'
-import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
+import { delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
+import { autoRecallEvent, memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
+import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -53,14 +54,32 @@ const callIdPart = id => String(id).replace(/[%:\r\n]/g, encodeURIComponent)
 const probeTimeout = (profile, ordinaryMs) => profile.type === 'codex' || profile.protocol === 'codex'
   ? ordinaryMs : Math.min(2_147_483_647, 2 * (profile.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS) + ordinaryMs)
 
+export function resolveEffectiveMemoryConfig(settings, catalog) {
+  const mc = catalog?.memoryConfig
+  const globalEnabled = settings?.memory_enabled !== false
+  const enabled = typeof mc?.enabled === 'boolean' ? mc.enabled : globalEnabled
+  const autoRecall = !enabled
+    ? false
+    : typeof mc?.autoRecall === 'boolean'
+      ? mc.autoRecall
+      : enabled
+  const defaultScope = typeof mc?.defaultScope === 'string' && mc.defaultScope.trim() ? mc.defaultScope.trim() : null
+  const rawBotId = typeof mc?.botId === 'string' && mc.botId.trim()
+    ? mc.botId.trim()
+    : (typeof catalog?.botId === 'string' && catalog.botId.trim() ? catalog.botId.trim() : null)
+  return { enabled, autoRecall, defaultScope, botId: rawBotId }
+}
+
 export class AgentRuntimeAdapter {
-  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined, modelCatalogCacheFile, modelCatalogDiskTtlMs = MODEL_CATALOG_DISK_TTL_MS, modelCatalogRefreshDelayMs = 3000 } = {}) {
+  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined, sessionToolsCatalog = async () => undefined, modelCatalogCacheFile, modelCatalogDiskTtlMs = MODEL_CATALOG_DISK_TTL_MS, modelCatalogRefreshDelayMs = 3000 } = {}) {
     this.ctx = ctx; this.profiles = profiles; this.live = new Map(); this.busy = new Set(); this.catalogs = new Map(); this.positions = new WeakMap(); this.stop = new AbortController(); this.probes = new Set(); this.titleUpdates = new Map()
     this.catalogDiscovery = new CatalogDiscovery()
     this.recordNative = recordNative
     this.resolveProfile = resolveProfile
     this.onThread = onThread
     this.integrationSettings = integrationSettings
+    this.digests = new DigestQueue()
+    this.sessionToolsCatalog = sessionToolsCatalog
     this.modelCatalogCacheFile = modelCatalogCacheFile
     this.modelCatalogDiskTtlMs = modelCatalogDiskTtlMs
     this.modelCatalogRefreshDelayMs = modelCatalogRefreshDelayMs
@@ -227,7 +246,9 @@ export class AgentRuntimeAdapter {
   catalogKey(provider, profile, extensionRevision, modelHint) {
     const revision = profile.type === 'cursor' ? `${extensionRevision}.parameterized-v2` : extensionRevision
     const hint = profile.type === 'codex' || profile.protocol === 'codex' ? '' : modelHint ?? ''
-    return `${provider}:${profileRevision(profile)}:${revision}:${encodeURIComponent(hint)}`
+    const ctx = profile.overlayContext
+    const scope = ctx ? `:${ctx.botId}:${ctx.child ? 'child' : 'main'}:${ctx.updatedAt ?? 0}` : ''
+    return `${provider}:${profileRevision(profile)}:${revision}${scope}:${encodeURIComponent(hint)}`
   }
   /** Advertised models already probed in this process (or persisted from a
    *  recent run), or null. Never starts a native CLI: the creation path takes a
@@ -252,7 +273,7 @@ export class AgentRuntimeAdapter {
   commandsFor(entry, profile, cwd) {
     if (!entry.commands.has(cwd)) {
       entry.commands.set(cwd, (async () => {
-        const commands = await classifyCommands(entry.nativeCommands, profile, cwd)
+        const commands = await classifyCommands(entry.nativeCommands, entry.resolvedProfile ?? profile, cwd)
         const discovered = entry.skills ? await entry.skills : undefined
         if (discovered) commands.push(...discovered.skills.map(skill => ({ name: skill.name, description: skill.description, kind: 'skill', input: { hint: '技能参数或任务' } })))
         return commands
@@ -265,7 +286,8 @@ export class AgentRuntimeAdapter {
     ready.promise.catch(() => {})
     const entry = { models: ready.promise, probe: null, commands: new Map(), nativeCommands: [], skills: undefined }
     const probe = (async () => {
-      const session = await createNativeSession(await this.resolveProfile(profile), cwd)
+      entry.resolvedProfile = await this.resolveProfile(profile)
+      const session = await createNativeSession(entry.resolvedProfile, cwd)
       this.probes.add(session)
       try {
         // Codex shares one initialize handshake for both independent RPCs.
@@ -292,12 +314,12 @@ export class AgentRuntimeAdapter {
         entry.selectedModelOnly = Boolean(session.threadId && profile.type !== 'codex' && profile.protocol !== 'codex')
         entry.readyModels = modelCatalog.models
         ready.resolve(modelCatalog)
-        this.saveDiskCatalogEntry(key, { ...modelCatalog, nativeCommands: entry.nativeCommands, selectedModelOnly: entry.selectedModelOnly })
+        if (!profile.overlayContext) this.saveDiskCatalogEntry(key, { ...modelCatalog, nativeCommands: entry.nativeCommands, selectedModelOnly: entry.selectedModelOnly })
         // Skills ride the same handshake; keep the probe session alive until
         // they settle so a later caller reading commands does not find them gone.
         if (entry.skills) {
           const skills = await entry.skills
-          this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands, skills })
+          if (!profile.overlayContext) this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands, skills })
         }
         return modelCatalog
       } finally { this.probes.delete(session); await session.close() }
@@ -327,15 +349,19 @@ export class AgentRuntimeAdapter {
     timer.unref?.()
     this.refreshTimers.add(timer)
   }
-  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true, exact = false) {
+  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true, exact = false, agent) {
     this.stop.signal.throwIfAborted()
-    const profile = profileOverride ?? this.profile(provider)
+    let profile = profileOverride ?? this.profile(provider)
+    const overlayContext = agent && await this.overlayContext?.(agent)
+    if (overlayContext) profile = { ...profile, overlayContext }
     const extensionRevision = await this.extensionRevision?.() ?? 0
     const detailKey = this.catalogKey(provider, profile, extensionRevision, modelHint)
     const key = this.catalogFamily(detailKey)
     let entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
     if (!entry) {
-      if (this.modelCatalogCacheFile) {
+      // Never restore another process's pending skill/command snapshot for a
+      // partner. Materialize the current overlay before command discovery.
+      if (this.modelCatalogCacheFile && !overlayContext) {
         await this.loadDiskCatalog()
         entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
         const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, key)
@@ -415,9 +441,9 @@ export class AgentRuntimeAdapter {
     return { ...options, reasoningEffort: efforts.some(row => row.id === legacyEffort) ? legacyEffort : fallback && efforts.some(row => row.id === fallback) ? fallback : undefined }
   }
   async listCommands(provider, profile) { return (await this.capabilities(provider, profile)).commands }
-  async listSkills(provider, profile, cwd) {
+  async listSkills(provider, profile, cwd, agent) {
     if (profile.type !== 'codex' && profile.protocol !== 'codex') return { skills: [], errors: [] }
-    const session = await createNativeSession(await this.resolveProfile(profile), cwd ?? process.cwd())
+    const session = await createNativeSession(await this.resolveProfile(profile, agent), cwd ?? process.cwd())
     this.probes.add(session)
     try { return await session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)])) }
     finally { this.probes.delete(session); await session.close() }
@@ -632,6 +658,10 @@ export class AgentRuntimeAdapter {
     try { return await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
     catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
   }
+  async readSessionCatalog(agent, signal) {
+    try { return await this.sessionToolsCatalog(agent, AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
+    catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode session tools catalog unavailable: %s', error.message) }
+  }
   async readMemoryContext(agent, signal, query, currentPath) {
     try {
       const result = await executeNativeTool(agent.ctx.tools, {
@@ -655,6 +685,7 @@ export class AgentRuntimeAdapter {
     const agent = this.ctx.agents.get(options.sessionId)
     if (!agent) throw new Error('dsh conversation is not active')
     if (this.busy.has(agent.id)) throw new Error('Agent conversation already has an active native request')
+    this.digests.active(agent.id)
     this.busy.add(agent.id)
     this.stepPreparers ??= new Map()
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
@@ -698,9 +729,15 @@ export class AgentRuntimeAdapter {
       const firstTitle = !command && !edit && firstTaskTitle(agent, messages, options)
       const codex = profile.type === 'codex' || profile.protocol === 'codex'
       const useTriggerRule = !command && shouldReadDelegationTrigger(agent.session, messages, options.tools, options.nativeContinuation)
+      const useTaskBoard = !command && shouldReadTaskBoard(agent.session, incoming, options.tools, options.nativeContinuation)
       const hasMemoryTool = Boolean(options.tools?.some(tool => tool.name === 'memory_search'))
-      const mayNeedMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && (!binding.threadId || binding.memoryPromptThreadId !== binding.threadId)
-      const settings = firstTitle || useTriggerRule || mayNeedMemoryPrompt ? await this.readIntegrationSettings(signal) : undefined
+      const mayNeedMemory = !command && !options.nativeContinuation && hasMemoryTool
+      const needSettings = Boolean(firstTitle || useTriggerRule || mayNeedMemory)
+      const needCatalog = Boolean(useTriggerRule || useTaskBoard || mayNeedMemory)
+      const [settings, toolsCatalog] = await Promise.all([
+        needSettings ? this.readIntegrationSettings(signal) : Promise.resolve(undefined),
+        needCatalog ? this.readSessionCatalog(agent, signal) : Promise.resolve(undefined),
+      ])
       // Claude publishes its generated title over ACP. Other ACPs without a
       // native generator can use the scoped metadata tool in the same turn.
       const printTitle = profile.type === 'codebuddy' || profile.type === 'claude' && settings?.session_naming_prompt?.trim()
@@ -711,17 +748,23 @@ export class AgentRuntimeAdapter {
       const titles = metadataTool && agent.ctx.get?.('sessionTitle')
       const mountTitleTool = titles && (firstTitle || !binding.threadId && !agent.session.header.parentSession
         && !agent.session.header.title?.trim() && titles.get(agent.session)?.source.kind !== 'user')
-      const tools = mountTitleTool ? [...(options.tools ?? []), nameSessionTool] : options.tools ?? []
+      const readOnlyMemory = toolsCatalog?.memoryConfig?.read_only === true ||
+        Boolean(agent.session.header.parentSession || agent.session.header.origin === 'subagent' || agent.session.header.delegationDepth > 0)
+      const availableTools = mountTitleTool ? [...(options.tools ?? []), nameSessionTool] : options.tools ?? []
+      const tools = readOnlyMemory ? availableTools.filter(tool => tool.name !== 'memory_propose') : availableTools
+      if (!options.nativeContinuation) await this.extensionRevision?.()
       runtime = this.live.get(agent.id)
       const autoCompactRevision = profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact')?.seq ?? -1 : -1
       const needsToolRefresh = Boolean(runtime && !options.nativeContinuation && tools.some(tool => !runtime.tools?.some(existing => existing.name === tool.name)))
-      if (runtime && (runtime.autoCompactRevision !== autoCompactRevision || needsToolRefresh)) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
+      if (runtime && (runtime.extensionsStale || runtime.autoCompactRevision !== autoCompactRevision || needsToolRefresh)) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
       if (runtime?.rpc.closed) { this.live.delete(agent.id); runtime = undefined }
       if (!runtime && options.nativeContinuation) throw new Error('原生目标连接已关闭，不能重放继续事件。')
       let threadPatch
       if (!runtime) {
+        const generation = this.extensionGeneration
         const opened = await this.createRuntime(agent, binding, tools, signal, rewind)
         runtime = opened.runtime
+        if (generation !== this.extensionGeneration) runtime.extensionsStale = true
         threadPatch = opened.threadPatch
         this.live.set(agent.id, runtime)
         binding = { ...(this.profiles.binding(agent.id) ?? binding), ...threadPatch }
@@ -741,7 +784,9 @@ export class AgentRuntimeAdapter {
         ? [] : pendingShellContext(agent.session, editState?.ranges)
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
-      const useMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && settings?.memory_enabled !== false && Boolean(binding.threadId) && binding.memoryPromptThreadId !== binding.threadId
+      const effectiveMemory = resolveEffectiveMemoryConfig(settings, toolsCatalog)
+      const checkMemory = !command && !options.nativeContinuation && hasMemoryTool && effectiveMemory.enabled && Boolean(binding.threadId)
+      const useMemoryPrompt = checkMemory && binding.memoryPromptThreadId !== binding.threadId
       let root = agent.session
       if (useMemoryPrompt) {
         const seen = new Set()
@@ -761,13 +806,24 @@ export class AgentRuntimeAdapter {
       const taskText = task?.content?.filter?.(part => part.type === 'text').map(part => part.text).join('\n')
       const keywords = extractTaskKeywords(taskText)
       const currentPath = inferCurrentPath(messages, root.header.cwd ?? process.cwd())
-      const bootstrap = useMemoryPrompt && hasContext
+      const bootstrap = useMemoryPrompt && hasContext && effectiveMemory.autoRecall
         ? await this.readMemoryContext(agent, signal, keywords, currentPath) : undefined
+      const preferredScope = effectiveMemory.defaultScope === 'bot' && effectiveMemory.botId
+        ? `bot:${effectiveMemory.botId}`
+        : effectiveMemory.defaultScope === 'shared'
+          ? 'shared'
+          : undefined
       const memoryPrompt = useMemoryPrompt && memoryPromptInput({
-        cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope, hits: bootstrap?.hits,
-        hasContext, backend: profile.type || 'dsh', codex,
+        cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope ?? preferredScope, hits: bootstrap?.hits,
+        hasContext, readOnlyMemory, backend: profile.type || 'dsh', codex,
       })
       if (memoryPrompt) input.push(memoryPrompt)
+      const requested = checkMemory && !readOnlyMemory && requestsMemory(messages)
+      const pending = Boolean(binding.threadId) && binding.memoryReminderThreadId === binding.threadId
+      if (checkMemory && !readOnlyMemory && (requested || pending)) appendMemoryReminder(input, codex, pending && binding.memoryMissed)
+      const guard = requested && tools.some(tool => tool.name === 'memory_propose')
+      const startIndex = guard ? agent.session.snapshotEvents().length : 0
+      let compacted = command?.name === 'compact', turnCompleted = false
       // Native threads can be cleared, forked or replaced under one DSH id.
       // Keep dedupe state with the runtime, including the displayed snapshot.
       if (hasMemoryTool && binding.threadId) {
@@ -780,17 +836,33 @@ export class AgentRuntimeAdapter {
         }
       }
       const autoRecallEnabled = !command && !options.nativeContinuation && hasMemoryTool
-        && settings?.memory_enabled !== false && Boolean(binding.threadId) && Boolean(keywords)
+        && effectiveMemory.enabled && effectiveMemory.autoRecall && Boolean(binding.threadId) && Boolean(keywords)
+      const recallStart = performance.now()
+      const metrics = {
+        scopes_count: bootstrap?.scopes?.length ?? null,
+        candidates: 0, injected_count: 0, bootstrap_count: bootstrap?.hits?.length ?? 0,
+        reason: !effectiveMemory.autoRecall ? 'disabled' : !keywords ? 'no_task' : 'unavailable',
+      }
       if (autoRecallEnabled) {
         const recall = await maybeAutoRecall({
           execute: executeNativeTool, agent, signal,
           seen: runtime.autoRecallSeen, query: keywords, currentPath,
+          bootstrapIds: memoryPrompt && bootstrap ? new Set(bootstrap.hits.slice(0, 6).map(hit => hit.id)) : undefined,
+          title: relayTitle(taskText),
+          relay: task?.source?.kind === 'agent-message' || /^Kode session message\s+/i.test(taskText ?? ''),
+          metrics, onReason: value => { metrics.reason = value },
         })
         if (recall) input.push(recall)
       }
-      const trigger = useTriggerRule && delegationTriggerInput(settings, { codex })
+      if (!command && !options.nativeContinuation && effectiveMemory.enabled) {
+        void memoryEvent('auto_recall', profile.type || 'dsh',
+          autoRecallEvent(agent.id, effectiveMemory.botId, metrics, performance.now() - recallStart))
+      }
+      const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, catalog: toolsCatalog })
+      const taskBoard = useTaskBoard && taskBoardInput({ codex, catalog: toolsCatalog })
       // Send through the native protocol only; the DSH transcript retains the original user message.
       if (trigger) input.push(trigger)
+      if (taskBoard) input.push(taskBoard)
       const explicitFast = options.fast ?? fastPreference(this.ctx.sessionProjections?.stateOf(agent.session, 'kodeFast'), options)
       if (requestTool && runtime.tools?.some(tool => tool.name === nameSessionTool.name)) {
         input.push({ type: 'text', annotations: { audience: ['assistant'] }, text: `[Kode session metadata] After analyzing this task, call ${nameSessionTool.name} once. ${namingInstruction(settings)} Continue the user's task normally.` })
@@ -819,7 +891,9 @@ export class AgentRuntimeAdapter {
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0
       const shownQuestions = new Set()
       const streamed = new Set(), reasoningChannels=new Map()
+      let conclusion
       function* closeSegment() {
+        if (text) conclusion = text
         if (reasoningIndex === undefined && textIndex === undefined) return
         if (reasoningIndex !== undefined) yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoning } }
         if (textIndex !== undefined) yield { type: 'block-end', index: textIndex, block: { type: 'text', text } }
@@ -827,8 +901,13 @@ export class AgentRuntimeAdapter {
         text = ''; reasoning = ''; textIndex = undefined; reasoningIndex = undefined; textItemId = undefined
         if (options.onAssistantMessageBoundary) nextIndex = 0
       }
+      runtime.observing = Boolean(options.nativeContinuation)
       for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, modelConfig: options.modelConfig, serviceTier, signal, command, skillNames, observe: options.nativeContinuation })) {
         const { method, params } = event
+        // The original user message is already in the DSH log.
+        if (params?.item?.type === 'userMessage' && params.item.content?.some(part => typeof part.text === 'string' && stripTaskBoardInput(part.text) !== part.text)) continue
+        if (compactBoundary(event)) compacted = true
+        if (method === 'turn/completed' && params.turn?.status === 'completed') turnCompleted = true
         if (firstTitle && method === 'turn/completed' && params.turn?.status === 'completed' && firstTitle.accepts(true)) {
           const instruction = namingInstruction(settings)
           const context = [firstTitle.text.slice(0, 1400), text.trim().slice(0, 600)].filter(Boolean).join('\n')
@@ -903,8 +982,32 @@ export class AgentRuntimeAdapter {
       for (const callId of runtime.nativeCalls) this.logResult(agent, callId, [{ type: 'text', text: 'The Agent ended its turn without reporting the operation outcome.' }], true)
       runtime.nativeCalls.clear()
       yield* closeSegment()
-      await this.profiles.patchBinding(agent.id, { inFlight: null, lastOutcome: 'completed' })
+      // Native providers own the summary. Carry one private continuation into
+      // the next real prompt without scheduling another billable turn.
+      const missed = guard && turnCompleted && missedProposal(requested, agent.session.snapshotEvents().slice(startIndex))
+      if (checkMemory) {
+        const backend = profile.type || 'dsh'
+        const decision = missed ? 'remind' : !guard && requested ? 'unavailable' : 'allow'
+        void memoryEvent('guard_eval', backend, { trigger: requested, trigger_kind: requested ? 'explicit' : compacted ? 'compact_boundary' : pending ? 'reminder' : 'none', decision, missed: Boolean(missed) })
+        if (missed || (requested && !guard)) void memoryEvent('propose_skip', backend, { decision, reason: decision })
+      }
+      const reminder = compacted || missed
+        ? { memoryReminderThreadId: binding.threadId, memoryMissed: missed || Boolean(pending && !checkMemory && binding.memoryMissed) }
+        : pending && checkMemory ? { memoryReminderThreadId: null, memoryMissed: false } : {}
+      await this.profiles.patchBinding(agent.id, {
+        inFlight: null, lastOutcome: 'completed',
+        ...reminder,
+      })
       completed = true
+      if (checkMemory && !readOnlyMemory && turnCompleted && toolsCatalog?.memoryConfig?.auto_digest?.enabled) {
+        this.digests.schedule({
+          agent, profile: runtime.profile, model: options.model, messages, conclusion, compacted,
+          config: toolsCatalog.memoryConfig.auto_digest, botId: toolsCatalog.botId,
+          service: this.ctx.get?.('kodeMessagingTools'), lifetime: this.stop.signal,
+        })
+      } else if (compacted) this.digests.compact(agent.id)
+      else if (command) this.digests.command(agent.id, command.name)
+      else this.digests.drop(agent.id)
       yield { type: 'finish', reason: { kind: 'stop' } }
     } catch (error) {
       if (profile && !signal.aborted && requiresCliLogin(error, profile)) {
@@ -912,8 +1015,10 @@ export class AgentRuntimeAdapter {
       }
       throw error
     } finally {
+      if (runtime) runtime.observing = false
       this.busy.delete(agent.id)
       this.stepPreparers.delete(agent.id)
+      if (completed && runtime?.extensionsStale) await this.closeSession(agent.id)
       if (!completed) {
         if (runtime) {
           await runtime.close(); this.live.delete(agent.id)
@@ -924,7 +1029,21 @@ export class AgentRuntimeAdapter {
       }
     }
   }
-  async closeSession(id) { const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
+  async closeSession(id) { this.digests.close(id); const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
+  async invalidateExtensions(botId) {
+    this.extensionGeneration = (this.extensionGeneration ?? 0) + 1
+    this.resetExtensionRevision?.()
+    this.catalogs.clear()
+    this.diskCatalog.clear()
+    const closing = []
+    for (const [id, runtime] of this.live) {
+      const owner = runtime.profile?.botRuntime?.botId
+      if (botId instanceof Set ? !botId.has(owner) : botId && owner !== botId) continue
+      if (this.busy.has(id)) runtime.extensionsStale = true
+      else closing.push(this.closeSession(id))
+    }
+    await Promise.allSettled(closing)
+  }
   supportsSteering(agent) {
     const profile = this.profiles.binding(agent.id)?.profile ?? this.profiles.list().find(profile => profileRoute(profile.id) === agent.options?.provider)
     return Boolean(profile && (['codex', 'claude', 'cursor', 'codebuddy', 'antigravity'].includes(profile.type) || profile.protocol === 'codex' || this.live.get(agent.id)?.supportsSteering?.()) && !this.live.get(agent.id)?.steeringUnsupported)
@@ -936,9 +1055,17 @@ export class AgentRuntimeAdapter {
     const profile = this.profiles.binding(agent.id)?.profile
     const codex = profile?.type === 'codex' || profile?.protocol === 'codex'
     const input = await nativeInput([message], { codex, signal, attachments: agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments') })
-    if (shouldReadDelegationTrigger(agent.session, [message], runtime.tools)) {
-      const trigger = delegationTriggerInput(await this.readIntegrationSettings(signal), { codex, steering: true })
+    const useTriggerRule = shouldReadDelegationTrigger(agent.session, [message], runtime.tools)
+    const useTaskBoard = shouldReadTaskBoard(agent.session, [message], runtime.tools, runtime.observing)
+    if (useTriggerRule || useTaskBoard) {
+      const [settings, toolsCatalog] = await Promise.all([
+        useTriggerRule ? this.readIntegrationSettings(signal) : undefined,
+        this.readSessionCatalog(agent, signal),
+      ])
+      const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, steering: true, catalog: toolsCatalog })
+      const taskBoard = useTaskBoard && taskBoardInput({ codex, steering: true, catalog: toolsCatalog })
       if (trigger) input.push(trigger)
+      if (taskBoard) input.push(taskBoard)
     }
     const text = ['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
     const names = [...text.matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1])
@@ -1044,6 +1171,7 @@ export async function installAgentRuntime(ctx, config) {
   const adapter = new AgentRuntimeAdapter(ctx, profiles, {
     modelCatalogCacheFile: config.modelCatalogCacheFile,
     integrationSettings: signal => config.backendClient?.call('/api/v1/messaging/integrations', undefined, signal),
+    sessionToolsCatalog: (agent, signal) => ctx.get?.('kodeMessagingTools')?.readCatalog?.(agent.id, signal),
     onThread: async (agent, changedTitle) => {
       if (!config.sharedBackendState || !config.backendClient) {
         if (changedTitle) await adapter.renameSession(agent, changedTitle)
@@ -1080,7 +1208,8 @@ export async function installAgentRuntime(ctx, config) {
       const profile = profiles.binding(agent.id)?.profile ?? profiles.list().find(row => profileRoute(row.id) === selection)
       void mountNativeCommands(agent, service, profile).catch(error => ctx.logger.warn('Native command mount failed: %s', error.message))
     },
-    recordBinding: (agent, profile) => {
+    recordBinding: (agent, profile, context) => {
+      if (context) appendPluginRecord(agent.session, 'plugin:kode/bot-runtime', context)
       appendPluginRecord(agent.session, 'plugin:kode/agent-binding', { profileId: profile.id, name: profile.name, type: profile.type, uiChannel: runtimes.get(profile.type)?.uiChannel ?? 'native' })
       void mountNativeCommands(agent, service, profile).catch(error => ctx.logger.warn('Native command mount failed: %s', error.message))
     },

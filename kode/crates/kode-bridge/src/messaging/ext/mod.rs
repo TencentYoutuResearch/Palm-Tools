@@ -364,6 +364,7 @@ fn describe(dto: Value, owner: Option<&store::Owned>) -> Value {
 
 #[derive(Deserialize)]
 struct ListQuery {
+    live_only: Option<u8>,
     owner: Option<String>,
     label: Option<String>,
 }
@@ -381,13 +382,18 @@ async fn list(
             .owned_by(&caller.extension)?
             .into_iter()
             .filter(|(_, o)| q.label.as_ref().is_none_or(|l| o.labels.contains(l)))
-            .filter_map(|(id, o)| ctx.runtimes.snapshot(id).map(|dto| describe(dto, Some(&o))))
+            .filter_map(|(id, o)| ctx.runtimes.snapshot(id)
+                .filter(|dto| q.live_only != Some(1) || dto["status"] != "exited")
+                .map(|dto| describe(dto, Some(&o))))
             .collect(),
         "any" => {
             caller.require("sessions.read")?;
-            let mut result = json!({"sessions":ctx.runtimes.snapshots().into_iter().map(|s|s["dto"].clone()).collect::<Vec<_>>()});
+            // Explicit all-history inventory remains the default for extensions.
+            let snapshots = if q.live_only == Some(1) { ctx.runtimes.directory(None, true) } else { ctx.runtimes.snapshots() };
+            let mut result = json!({});
+            result["sessions"] = Value::Array(snapshots.into_iter().map(|mut s|s["dto"].take()).collect());
             super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
-            let rows = result["sessions"].as_array().cloned().unwrap_or_default();
+            let Value::Array(rows) = result["sessions"].take() else { return Ok(Json(json!({"sessions":[]}))); };
             let mut sessions = vec![];
             for dto in rows {
                 let owner = dto["id"]

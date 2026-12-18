@@ -27,7 +27,7 @@ test('visual name directory is owner-only and contains no backend credentials', 
 })
 
 
-function directoryFixture() {
+function directoryFixture(options) {
   const routes = new Map(), calls = []
   const profile = { id: 'team', type: 'claude', name: 'Team Claude', env: { secret: 'private' } }
   const profiles = {
@@ -60,7 +60,7 @@ function directoryFixture() {
       calls.push(path)
       assert.equal(body, undefined)
       if (path === '/api/v1/messaging/sessions') return { sessions: rows.map(row => ({ ...row, token: 'private' })) }
-      if (path.endsWith('/runtime/sessions')) {
+      if (path.endsWith('/runtime/sessions?live_only=1')) {
         if (this.offline) throw new Error('runtime unavailable')
         return { sessions: [
           { runtime: 'dsh', runtime_session_id: 'child', native_thread_id: 'native-child', model: 'old-model' },
@@ -84,7 +84,7 @@ function directoryFixture() {
   }
   services.kodeAgents.appearance = new SessionAppearance(client, profiles)
   registerMessagingApi(ctx, client, 'local')
-  registerSessionTreeApi(ctx, client)
+  registerSessionTreeApi(ctx, client, options)
   const read = async (path = 'sessions') => {
     let result
     const res = { setHeader() {}, end: body => { result = JSON.parse(body) } }
@@ -110,7 +110,7 @@ test('messaging directory and delegation tree share rule, saved GUI and partner 
   assert.equal(sessions[5].agent_id, 'team')
   assert.equal(sessions[5].avatar.id, 'gallery/Astra')
   assert.equal(calls.filter(path => path.endsWith('/session-index')).length, 1)
-  assert.equal(calls.filter(path => path.endsWith('/runtime/sessions')).length, 1)
+  assert.equal(calls.filter(path => path.endsWith('/runtime/sessions?live_only=1')).length, 1)
   const { links } = await read('session-tree')
   assert.equal(links[0].child, 'child')
   for (const [link, session] of [[links[0], sessions[0]], [links[1], sessions[2]]]) {
@@ -134,6 +134,50 @@ test('optional runtime and artwork failures never break the name directory or hi
   assert.deepEqual((await read()).sessions, rows)
   delete services.kodeAgents.appearance
   assert.deepEqual((await read()).sessions, rows)
+})
+
+test('tree serves a previous complete snapshot during one slow refresh and accepts a refreshed empty tree', async () => {
+  const { read, client } = directoryFixture({ freshMs: 0 })
+  const original = await read('session-tree')
+  let release, calls = 0
+  client.call = async path => {
+    assert.match(path, /session-tree$/)
+    calls++
+    return new Promise(resolve => { release = resolve })
+  }
+  const [a, b] = await Promise.all([read('session-tree'), read('session-tree')])
+  assert.equal(calls, 1)
+  for (const result of [a, b]) {
+    assert.equal(result.stale, true)
+    assert.equal(result.partial, true)
+    assert.deepEqual(result.links, original.links)
+  }
+  release({ value: { links: {} } })
+  await new Promise(resolve => setImmediate(resolve))
+  client.call = async () => { throw new Error('offline') }
+  assert.deepEqual(await read('session-tree'), { links: [], stale: true, partial: true })
+})
+
+test('unresponsive optional tree sources time out independently and partial results do not poison the cache', async () => {
+  const { read, client, services } = directoryFixture({ contextTimeoutMs: 20 })
+  const call = client.call.bind(client)
+  const signals = []
+  services.sessionController.list = async () => new Promise(() => {})
+  client.call = (path, body, signal) => {
+    if (path.endsWith('/session-tree')) return call(path, body)
+    signals.push(signal)
+    return new Promise(() => {})
+  }
+  const partial = await read('session-tree')
+  assert.equal(partial.partial, true)
+  assert.equal(partial.links.length, 3)
+  assert.equal(signals.length, 3)
+  assert.ok(signals.every(signal => signal.aborted))
+  client.call = call
+  services.sessionController.list = async () => ({ items: [] })
+  const result = await read('session-tree')
+  assert.equal(result.partial, undefined)
+  assert.equal(result.links[0].child, 'child')
 })
 
 test('messaging-api passes partnerAvatarId only for bot_kind === main, letting adopted/subtask child sessions hit avatarRules', async () => {
@@ -166,7 +210,7 @@ test('messaging-api passes partnerAvatarId only for bot_kind === main, letting a
   const client = {
     async call(path) {
       if (path === '/api/v1/messaging/sessions') return { sessions: rows }
-      if (path.endsWith('/runtime/sessions')) {
+      if (path.endsWith('/runtime/sessions?live_only=1')) {
         return {
           sessions: [
             { runtime: 'dsh', runtime_session_id: 's-main', runtime_backend_key: 'dsh:tcodex', bot_id: 'bot-kanade', bot_kind: 'main', avatar_id: 'gallery/立华奏', model: 'deepseek-v4.1-flash' },

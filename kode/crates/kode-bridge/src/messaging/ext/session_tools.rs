@@ -130,14 +130,21 @@ pub(crate) async fn register_send_images(hub: &Hub, source: &str, paths: Value) 
     }).await.map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
+fn session_aliases(hub: &Hub, snapshots: &[Value]) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
+    let index = hub.store.document("session-index").unwrap_or_default();
+    let mut aliases = bot_prompt::build_session_aliases(&index, snapshots);
+    // Older DSH installations kept native-to-DSH mappings separately.
+    if let Ok(legacy) = hub.store.document("dsh-session-index") {
+        for (key, links) in bot_prompt::build_session_aliases(&legacy, &[]) {
+            aliases.entry(key).or_default().extend(links);
+        }
+    }
+    aliases
+}
+
 fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> CallerCtx {
-    let snapshots = bridge_ctx.runtimes.snapshots();
-    let index = hub
-        .store
-        .document("dsh-session-index")
-        .map(|d| d["value"].clone())
-        .unwrap_or_default();
-    let aliases = bot_prompt::build_session_aliases(&index, &snapshots);
+    let snapshots = bridge_ctx.runtimes.shared_identities();
+    let aliases = session_aliases(hub, &snapshots);
 
     if let Some(id) = session_id
         .strip_prefix("kode:runtime:gui:")
@@ -204,15 +211,20 @@ fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> Ca
     }
 }
 
-fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> Option<bots::Bot> {
-    let (_, roster) = bots::roster(hub).ok()?;
-    let snapshots = bridge_ctx.runtimes.snapshots();
-    let index = hub
-        .store
-        .document("dsh-session-index")
-        .map(|d| d["value"].clone())
-        .unwrap_or_default();
-    let aliases = bot_prompt::build_session_aliases(&index, &snapshots);
+/// Memory can be enabled independently of session messaging. The source here
+/// is the authenticated principal, not an argument supplied by a tool.
+pub(in crate::messaging) fn session_owner(hub: &Hub, source: &str) -> anyhow::Result<Option<bots::Bot>> {
+    let Some(ctx) = hub.ctx.upgrade() else { return Ok(None) };
+    owner_bot(hub, &ctx, &inspect_session(hub, &ctx, source.to_owned()))
+}
+
+fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> anyhow::Result<Option<bots::Bot>> {
+    let (_, roster) = bots::roster(hub)?;
+    if roster.bots.is_empty() {
+        return Ok(None);
+    }
+    let snapshots = bridge_ctx.runtimes.shared_identities();
+    let aliases = session_aliases(hub, &snapshots);
     let (main_map, adopted_map) = bot_prompt::roster_session_maps(&roster, &aliases);
 
     let mut candidates = vec![caller.session_id.clone()];
@@ -228,15 +240,15 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> Option<b
     }
 
     // Resolve persisted links using both principal and public runtime aliases.
-    let tree = hub.store.document(super::super::session_tree::DOCUMENT).unwrap_or_default();
+    let tree = hub.store.document(super::super::session_tree::DOCUMENT)?;
     if let Some(links) = tree["value"]["links"].as_object() {
         let mut index = 0;
         while index < candidates.len() {
             let candidate = &candidates[index];
-            let link = links.get(candidate).or_else(|| {
+            let link = links.get(candidate).filter(|link| link["child_node_id"].is_null()).or_else(|| {
                 let id = candidate.strip_prefix("kode:runtime:gui:").unwrap_or(candidate)
                     .parse::<u64>().ok()?;
-                links.values().find(|link| link["child_id"].as_u64() == Some(id))
+                links.values().find(|link| link["child_node_id"].is_null() && link["child_id"].as_u64() == Some(id))
             });
             if let Some(parent) = link.and_then(|row| row["parent"].as_str()) {
                 for alias in bot_prompt::expand_session_key(parent, &aliases) {
@@ -255,12 +267,29 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> Option<b
                 .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(candidate.as_str())))
         }) {
             if let Some(bot) = roster.bots.iter().find(|b| &b.id == bot_id) {
-                return Some(bot.clone());
+                return Ok(Some(bot.clone()));
             }
         }
         if let Some(bot_id) = adopted_map.get(candidate) {
             if let Some(bot) = roster.bots.iter().find(|b| &b.id == bot_id) {
-                return Some(bot.clone());
+                return Ok(Some(bot.clone()));
+            }
+        }
+    }
+
+    // Some runtime sessions and their parents only carry a bot_id on the
+    // published DTO, without a main/adopted pointer in the roster.
+    for snapshot in snapshots.iter() {
+        let dto = &snapshot["dto"];
+        let Some(bot_id) = dto["bot_id"].as_str() else { continue };
+        let matches = candidates.iter().any(|key| {
+            dto["runtime_session_id"] == *key
+                || key.strip_prefix("kode:runtime:gui:").and_then(|id| id.parse::<u64>().ok())
+                    .is_some_and(|id| snapshot["local_id"] == id)
+        });
+        if matches {
+            if let Some(bot) = roster.bots.iter().find(|bot| bot.id == bot_id) {
+                return Ok(Some(bot.clone()));
             }
         }
     }
@@ -268,7 +297,7 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> Option<b
     if let Some(id) = caller.runtime_id {
         if let Ok(Some(run)) = hub.ext.store.run_by_session(id) {
             if let Some(bot) = roster.bots.iter().find(|b| b.id == run.bot) {
-                return Some(bot.clone());
+                return Ok(Some(bot.clone()));
             }
         }
     }
@@ -282,12 +311,12 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> Option<b
             let home = bot.home(&root);
             let home_canon = home.canonicalize().unwrap_or(home);
             if cwd_canon == home_canon || cwd_canon.starts_with(&home_canon) {
-                return Some(bot.clone());
+                return Ok(Some(bot.clone()));
             }
         }
     }
 
-    None
+    Ok(None)
 }
 
 fn normalize_permission_alias(raw: &str) -> &str {
@@ -385,7 +414,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "model": {"type": "string", "description": "Optional model override"},
                     "reasoning_effort": {"type":"string","description":"Optional supported reasoning effort for the selected model"},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "bypassPermissions"]},
-                    "task_id": {"type": "string", "description": "Optional bot_tasks id to bind so turns, questions, and exit are automatically reported back"},
+                    "task_id": {"type": "string", "description": "If the bot task board is available, pass the existing task ID or the ID returned by bot_task_update to bind the worker."},
                     "approval_id": {"type": "string", "description": "Approved policy ticket id for step-up replay"},
                     "runtime": {"type": "string", "enum": ["tui", "dsh"], "description": "Target runtime surface: 'tui' for native Kode terminal tab or 'dsh' for structured chat view (defaults to caller's active runtime)"},
                     "worktree": {
@@ -493,7 +522,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "bot_task_update",
-                "description": "Add a task to your board or update one. Keep status honest: planned, in_progress, waiting (give reason), needs_user (the user must decide; give reason), done, cancelled. Link the conversation doing it with link_session.",
+                "description": "Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -607,51 +636,100 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
     tools
 }
 
+fn delegation_enabled(bot: Option<&bots::Bot>) -> bool {
+    bot.and_then(|bot| bot.delegation.as_ref()).and_then(|d| d.enabled) != Some(false)
+}
+
+async fn session_policy(hub: &Arc<Hub>, source: &str, bot: Option<&bots::Bot>, settings: &integrations::Settings) -> Value {
+    let enabled = delegation_enabled(bot);
+    let mut value = json!({
+        "botId": bot.map(|bot| &bot.id),
+        "memoryConfig": bots::memory_policy(bot, settings.memory_enabled),
+        "delegationEnabled": enabled,
+        "delegationRoles": [],
+    });
+    let digest = kode_memory::runtime_context::AutoDigest::load();
+    let child = hub.memory.lock().clone().is_some_and(|memory| {
+        crate::messaging::memory_routing::Routing::new(hub, &memory.root).is_child(source)
+    });
+    if child {
+        value["memoryConfig"]["read_only"] = json!(true);
+    } else if digest.enabled {
+        let backends: Vec<_> = digest.backends.iter()
+            .filter(|b| digest.allows(bot.map(|b| b.id.as_str()), b)).collect();
+        value["memoryConfig"]["auto_digest"] = json!({
+            "enabled": !backends.is_empty(),
+            "backends": backends, "idle_minutes": digest.idle_minutes
+        });
+    }
+    if let Some(bot) = bot.filter(|_| settings.messaging_enabled) {
+        let open_tasks = match hub.ext.store.open_task_summaries(&bot.id) {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                tracing::warn!(%error, bot = %bot.id, "Unable to read open task summaries");
+                Vec::new()
+            }
+        };
+        value["taskBoard"] = json!({
+            "prompt": bot_prompt::TASK_BOARD_TURN_PROMPT,
+            "openTasks": open_tasks,
+        });
+    }
+    if !enabled {
+        return value;
+    }
+    let trigger = async {
+        let prompt = bot.and_then(|b| b.delegation.as_ref())
+            .and_then(|d| d.trigger_prompt.as_deref()).map(str::trim).filter(|p| !p.is_empty());
+        match prompt {
+            Some(prompt) => Ok(prompt.to_owned()),
+            None => settings.delegation_trigger(hub).await,
+        }
+    };
+    let (roles, prompt) = tokio::join!(delegation_roles::catalog(hub, bot), trigger);
+    if let (Ok(roles), Ok(prompt)) = (roles, prompt) {
+        value["delegationRoles"] = json!(roles);
+        value["delegationTrigger"] = json!({ "prompt": prompt });
+    } else {
+        value["delegationRolesError"] = json!("Cannot read delegation settings from the controlling Kode backend; retry before selecting a role.");
+    }
+    value
+}
+
 /// `GET /api/v1/messaging/session-tools`: dynamic tool descriptors for the caller session.
 pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
     let Ok(caller) = resolve_caller(&hub, &headers, None) else {
         return Ok(Json(json!({"tools": []})));
     };
     let bridge_ctx = ctx(&hub)?;
-    let has_bot = owner_bot(&hub, &bridge_ctx, &caller).is_some();
-    let mut tools = tool_definitions(has_bot);
-    // The tool list stays available when the controlling Host is offline.
-    let roles = delegation_roles::catalog(&hub).await.unwrap_or_default();
-    if !roles.is_empty() {
+    let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
+    let mut tools = tool_definitions(bot.is_some());
+    let settings = integrations::settings(&hub)?;
+    let mut value = session_policy(&hub, &caller.session_id, bot.as_ref(), &settings).await;
+    if !delegation_enabled(bot.as_ref()) {
+        tools.retain(|tool| tool["name"] != "kode_sessions_create");
+    } else if let Some(roles) = value["delegationRoles"].as_array().filter(|roles| !roles.is_empty()) {
         if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
             create["inputSchema"]["properties"]["role_id"]["description"] = json!(format!(
                 "Select an enabled role by its responsibility. Omit agent, model, and reasoning_effort with role_id. Configured roles: {}",
-                delegation_roles::summary(&roles)
+                delegation_roles::summary(roles)
             ));
         }
     }
-    Ok(Json(json!({ "tools": tools })))
+    value["tools"] = Value::Array(tools);
+    Ok(Json(value))
 }
 
 /// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and session policies.
 pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
-    let _caller = resolve_caller(&hub, &headers, None)?;
+    let caller = resolve_caller(&hub, &headers, None)?;
+    let bridge_ctx = ctx(&hub)?;
+    let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let settings = integrations::settings(&hub)?;
-    let (agents, roles, prompt) = tokio::join!(
-        agent_catalog(&hub),
-        delegation_roles::catalog(&hub),
-        settings.delegation_trigger(&hub)
-    );
-    let mut value = json!({
-        "workspaces": workspace_catalog(&hub),
-        "agentConfigurations": agents,
-        "sessionNaming": crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)),
-    });
-    match (roles, prompt) {
-        (Ok(roles), Ok(prompt)) => {
-            value["delegationRoles"] = json!(roles);
-            value["delegationTrigger"] = json!({ "prompt": prompt });
-        }
-        _ => {
-            value["delegationRoles"] = json!([]);
-            value["delegationRolesError"] = json!("Cannot read delegation settings from the controlling Kode backend; retry before selecting a role.");
-        }
-    }
+    let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, &caller.session_id, bot.as_ref(), &settings));
+    value["workspaces"] = json!(workspace_catalog(&hub));
+    value["agentConfigurations"] = json!(agents);
+    value["sessionNaming"] = json!(crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)));
     Ok(Json(value))
 }
 
@@ -663,7 +741,10 @@ pub(super) async fn call(
 ) -> Result<Json<Value>> {
     let caller = resolve_caller(&hub, &headers, req.caller_session.as_deref())?;
     let bridge_ctx = ctx(&hub)?;
-    let bot = owner_bot(&hub, &bridge_ctx, &caller);
+    let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
+    if req.name == "kode_sessions_create" && !delegation_enabled(bot.as_ref()) {
+        return Err(forbidden("Session delegation is disabled for this bot"));
+    }
     let mut args = if req.arguments.is_null() {
         json!({})
     } else {
@@ -1216,7 +1297,7 @@ async fn exec_sessions_create(
         let role = if let Some(snapshot) = pinned {
             serde_json::from_value::<delegation_roles::Role>(snapshot.clone()).map_err(anyhow::Error::from)?
         } else {
-            delegation_roles::enabled(hub).await?.into_iter().find(|role| role.id == *id)
+            delegation_roles::enabled(hub, bot).await?.into_iter().find(|role| role.id == *id)
                 .ok_or_else(|| bad("delegation role is disabled or no longer exists"))?
         };
         let mut model = role.model.clone();

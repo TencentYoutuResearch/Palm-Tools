@@ -1,8 +1,8 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -179,9 +179,13 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.equal(resizes.at(-1).height, 28)
   assert.equal(resizes.at(-1).hudHeight, 0, 'a closed HUD keeps the collapsed window at its exact height')
   assert.equal(find(tree, node => node.props.className === 'kode-token-rail').props.style, undefined, 'the DSH popup leaves --kode-wing-width to the host that also owns --kode-camera-center')
-  assert.equal(find(tree, node => node.type === 'i').props['data-state'], 'awaiting')
+  assert.equal(find(hostWing, node => node.type === 'i'), undefined, 'collapsed notch removes the legacy 6px status dot from .kode-island-host')
+  const notchBtn = find(tree, node => node.props.className === 'kode-token-notch')
+  assert.equal(notchBtn.props['data-state'], 'awaiting')
+  assert.ok(find(notchBtn, node => node.props.className === 'kode-notch-aura-rim'), 'collapsed notch mounts Plan A U-rim aura layer')
+  assert.ok(find(notchBtn, node => node.props.className === 'kode-notch-aura-wash'), 'collapsed notch mounts Plan A inner wash layer')
   activityState = { state: 'ongoing', label: '全局：1 个会话正在运行' }; tree = render()
-  assert.equal(find(tree, node => node.type === 'i').props['data-state'], 'ongoing')
+  assert.equal(find(tree, node => node.props.className === 'kode-token-notch').props['data-state'], 'ongoing')
   const firstUsage = requests.find(row => row.path.startsWith('/api/kode/model-usage?scope=devices&'))
   assert.ok(firstUsage)
   assert.ok(firstUsage.options.signal)
@@ -214,9 +218,11 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.ok(tableDrawer && !tableDrawer.props.open, 'breakdown table is demoted into a collapsed bottom pull-down drawer')
   const quota = find(tree, node => node.props['aria-label'] === '本机订阅额度')
   assert.equal(find(quota, node => node.type === 'svg'), undefined, 'internal N1 uses zero rings so outer C2 rings never repeat inside')
-  const agyTab = find(quota, node => node.props.role === 'tab' && find(node, c => c.children?.includes('Antigravity')))
-  const codexTab = find(quota, node => node.props.role === 'tab' && find(node, c => c.children?.includes('Codex')))
-  const allTab = find(quota, node => node.props.role === 'tab' && node.children?.includes('全部并排'))
+  const hoistedStrip = find(tree, node => node.props.className === 'kode-n1-top-strip')
+  assert.ok(hoistedStrip, 'non-camera expanded notch hoists Agent tabs to the top notch-height strip')
+  const agyTab = find(hoistedStrip, node => node.props.role === 'tab' && find(node, c => c.children?.includes('Antigravity')))
+  const codexTab = find(hoistedStrip, node => node.props.role === 'tab' && find(node, c => c.children?.includes('Codex')))
+  const allTab = find(hoistedStrip, node => node.props.role === 'tab' && node.children?.includes('全部并排'))
   assert.ok(agyTab && codexTab && allTab)
   assert.equal(agyTab.props['aria-selected'], true)
   const gem5h = find(quota, node => node.props.className === 'kode-pace-meter' && find(node, c => c.children?.includes('AGY · Gemini · 5h')))
@@ -976,12 +982,7 @@ test('usage breakdown and detail tables preserve dark-mode text colors and tabul
   )
 
   // 2. Real headless Chrome Quirks Mode (about:blank BackCompat) computed-style verification.
-  const chromeCandidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ].filter(Boolean)
-  const chrome = chromeCandidates.find(path => existsSync(path))
+  const chrome = resolveChrome()
   if (!chrome) return
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-usage-table-quirks-'))
@@ -1121,7 +1122,7 @@ document.getElementById('out').textContent = JSON.stringify({
 </body></html>`
     await writeFile(htmlPath, html, 'utf8')
     const dumped = execFileSync(chrome, [
-      '--headless=new',
+      ...headlessArgs,
       '--disable-gpu',
       '--no-sandbox',
       '--dump-dom',

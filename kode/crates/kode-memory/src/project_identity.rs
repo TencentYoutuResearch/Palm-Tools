@@ -245,6 +245,22 @@ fn project_slug(anchor: &Path) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// Shadow comparisons only consult existing bindings and never claim a slug.
+pub fn registered_scope(root: &Path, cwd: &Path) -> Result<Option<String>> {
+    let location = canonical(cwd);
+    let rows = read_registry(root)?;
+    let anchor = match scope_anchor(&location) {
+        Some(anchor) => anchor,
+        None => {
+            if let Some((_, repo)) = worktree_group(&location) {
+                return Ok(managed_target(&rows, &repo).map(str::to_owned));
+            }
+            location
+        }
+    };
+    Ok(rows.into_iter().find(|(path, _)| Path::new(path) == anchor).map(|(_, scope)| scope))
+}
+
 /// Read-only display hint. Rendering a prompt should not itself claim a name.
 pub(crate) fn project_hint(memory_root: &Path, cwd: &Path) -> Option<String> {
     cwd.file_name()?;

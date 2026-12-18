@@ -218,7 +218,9 @@ impl MetricsLog {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        OpenOptions::new().create(true).append(true).open(&path)?;
+        // Stable lock inode across renames, including other MCP processes.
+        let file = OpenOptions::new().create(true).append(true).open(path.with_extension("lock"))?;
         Ok(Self {
             path,
             file: Mutex::new(file),
@@ -234,14 +236,42 @@ impl MetricsLog {
                 return;
             }
         };
-        let Ok(mut f) = self.file.lock() else {
-            tracing::warn!("metrics mutex poisoned");
-            return;
-        };
-        if let Err(e) = writeln!(f, "{}", line) {
+        if let Err(e) = self.write_line(&line) {
             tracing::warn!("metrics write failed: {}", e);
         }
-        // 不 fsync — 设计取舍
+    }
+
+    fn generation(&self, index: usize) -> PathBuf {
+        if index == 0 { self.path.clone() }
+        else { self.path.with_extension(format!("jsonl.{index}")) }
+    }
+
+    fn write_line(&self, line: &str) -> std::io::Result<()> {
+        let lock = self.file.lock().map_err(|_| std::io::Error::other("metrics mutex poisoned"))?;
+        fs2::FileExt::lock_exclusive(&*lock)?;
+        let result = (|| {
+            if self.path.metadata().is_ok_and(|m| m.len() >= 8 * 1024 * 1024) {
+                for index in (0..3).rev() {
+                    let from = self.generation(index);
+                    if from.exists() { std::fs::rename(from, self.generation(index + 1))?; }
+                }
+            }
+            let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+            writeln!(file, "{line}")
+        })();
+        fs2::FileExt::unlock(&*lock)?;
+        result
+    }
+
+    fn lines(&self) -> std::io::Result<impl Iterator<Item = std::io::Result<String>>> {
+        let lock = self.file.lock().map_err(|_| std::io::Error::other("metrics mutex poisoned"))?;
+        fs2::FileExt::lock_shared(&*lock)?;
+        let files = (0..=3).rev().filter_map(|i| match File::open(self.generation(i)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            result => Some(result),
+        }).collect::<std::io::Result<Vec<_>>>();
+        fs2::FileExt::unlock(&*lock)?;
+        Ok(files?.into_iter().flat_map(|f| BufReader::new(f).lines()))
     }
 
     pub fn path(&self) -> &Path {
@@ -258,19 +288,11 @@ impl MetricsLog {
 
         let mut agg = Aggregate7d::default();
 
-        // 文件可能不存在(全新 root 第一次打开 aggregate)
-        let f = match File::open(&self.path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(agg),
-            Err(e) => return Err(e),
-        };
-        let reader = BufReader::new(f);
-
         // 中间累积(by author 的 accepts/total_reviews)
         let mut by_author: std::collections::HashMap<String, (u64, u64)> =
             std::collections::HashMap::new();
 
-        for line in reader.lines() {
+        for line in self.lines()? {
             let line = match line {
                 Ok(l) => l,
                 Err(_) => continue,
@@ -340,13 +362,8 @@ impl MetricsLog {
     pub fn count_recall_30d(&self) -> std::io::Result<std::collections::HashMap<String, u32>> {
         let cutoff = now_secs() - 30 * 24 * 3600;
         let mut out: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
-        let f = match File::open(&self.path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e),
-        };
-        let reader = BufReader::new(f);
-        for line in reader.lines() {
+
+        for line in self.lines()? {
             let Ok(line) = line else { continue };
             if line.trim().is_empty() {
                 continue;
@@ -378,13 +395,7 @@ impl MetricsLog {
         let cutoff = now - 30 * 24 * 3600;
         let mut out: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
 
-        let f = match File::open(&self.path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e),
-        };
-        let reader = BufReader::new(f);
-        for line in reader.lines() {
+        for line in self.lines()? {
             let line = match line {
                 Ok(l) => l,
                 Err(_) => continue,
@@ -624,4 +635,19 @@ mod tests {
         // 7 天内 propose 总计是 2
         assert_eq!(agg.by_kind.get("propose").copied(), Some(2));
     }
+}
+
+#[test]
+fn rotation_reopens_other_writers_and_bounds_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = MetricsLog::open(dir.path()).unwrap();
+    let b = MetricsLog::open(dir.path()).unwrap();
+    for _ in 0..5 {
+        OpenOptions::new().write(true).open(a.path()).unwrap().set_len(8 * 1024 * 1024).unwrap();
+        a.write_line("one").unwrap();
+    }
+    b.write_line("two").unwrap();
+    assert_eq!(std::fs::read_to_string(a.path()).unwrap(), "one\ntwo\n");
+    assert!(a.generation(3).exists());
+    assert!(!a.generation(4).exists());
 }

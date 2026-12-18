@@ -496,7 +496,7 @@ export class ProjectHosts {
   async close() { this.closed = true; for (const job of this.deployments.values()) if (job.status === 'running') job.controller.abort(new Error('Host is stopping')); await Promise.allSettled([...this.deployments.values()].map(job => job.promise)); await Promise.allSettled([...this.pending.values()]); await Promise.all([...this.portals.keys()].map(id => this.disconnect(id))); await this.saving }
 }
 export async function registerProjectHosts(ctx, config) {
-  ctx.effect(() => registerWorktreeApi(ctx, config), 'kode.worktree-api')
+  ctx.effect(() => registerWorktreeApi(ctx, { ledgerCacheMs: 15_000, ...config }), 'kode.worktree-api')
   ctx.effect(() => registerSessionEnvironment(ctx), 'kode.session-environment')
   ctx.effect(() => registerGitChangesApi(ctx), 'kode.git-changes-api')
   ctx.effect(() => registerBrowserApi(ctx, { ...config, browserProfileDirectory: config.browserProfileDirectory ?? join(dirname(config.stateFile ?? join(homedir(), '.config/kode/owners.json')), 'sidebar-browser') }), 'kode.browser-api')

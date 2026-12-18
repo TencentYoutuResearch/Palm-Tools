@@ -238,7 +238,7 @@ async fn default_branch_follows_a_remote_head_without_origin() {
     sh(&repo, &["remote", "set-head", "github", "trunk"]);
     assert_eq!(default_remote(&repo).as_deref(), Some("github"));
     assert_eq!(default_branch(&repo, None), "trunk");
-    assert_eq!(RepoRefs::collect(&repo).default_branch(&repo, None), "trunk");
+    assert_eq!(RepoRefs::collect(&Repo::open(&repo).unwrap()).default_branch(&repo, None), "trunk");
     let view = policy(&f.hub, PolicyInput { repo_path: Some(repo.to_string_lossy().into()), ..Default::default() }).unwrap();
     assert_eq!(view["repository"]["default_branch"], "trunk", "{view}");
 }
@@ -624,7 +624,11 @@ async fn idle_reminders_fire_once_per_state_and_respect_mr_only() {
     let f = Fixture::new();
     let repo = f.repo("app");
     let path = f.create(&repo, "feat/remind");
+    let sibling = f.create(&repo, "feat/sibling");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
     assert!(idle_reminder(&f.hub, &path).is_none(), "nothing to merge back yet");
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2);
+    assert!(ledger(&f)["worktrees"][key(&sibling)].is_object());
     assert!(idle_reminder(&f.hub, &repo).is_none(), "the primary checkout is never reminded");
     write(&path, "src/r.rs", "fn r() {}\n");
     commit_all(&path, "add r");
@@ -746,7 +750,7 @@ fn ledger(f: &Fixture) -> Value {
 async fn failed_creation_rolls_back_checkout_branch_row_and_request() {
     let f = Fixture::new();
     let repo = f.repo("app");
-    creation::FAIL_AFTER_ADD.store(true, std::sync::atomic::Ordering::SeqCst);
+    creation::FAIL_AFTER_ADD.set(true);
     let failed = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/broken".into()), request_id: Some("req-broken".into()), purpose: Some("Broken".into()), ..Default::default() });
     assert!(failed.is_err(), "the injected failure must surface: {failed:?}");
     assert!(resolve(&repo, "refs/heads/feat/broken").is_none(), "the new branch was rolled back");
@@ -820,7 +824,7 @@ async fn rename_aside_crash_recovers_without_touching_a_reused_checkout() {
     let path = f.create(&repo, "feat/aside");
     let path_key = key(&path);
     let old_gitdir = std::fs::read_to_string(path.join(".git")).unwrap();
-    removal::FAIL_AFTER_RENAME.store(true, std::sync::atomic::Ordering::SeqCst);
+    removal::FAIL_AFTER_RENAME.set(true);
     let interrupted = cleanup(&f.hub, CleanupInput { worktree_path: Some(path_key.clone()), ..Default::default() }).unwrap();
     assert!(interrupted["skipped"][0]["reason"].as_str().unwrap().starts_with("removal_failed"), "{interrupted}");
     let intent = ledger(&f)["removals"][&path_key].clone();
@@ -1104,6 +1108,171 @@ fn count_subcommand(cmds: &[Vec<String>], subcommand: &str) -> usize {
     cmds.iter().filter(|args| args.first().map(String::as_str) == Some(subcommand)).count()
 }
 
+// A concurrent test clearing the process-wide memo between two measurements
+// would turn an expected hit into a spurious miss.
+static GRAPH_MEASUREMENT: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[tokio::test]
+async fn scan_batches_candidates_metadata_and_graph_by_store_and_oid() {
+    let _guard = GRAPH_MEASUREMENT.lock();
+    let f = Fixture::new();
+    let repo = f.repo("scale");
+    sh(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    sh(&repo, &["config", "--local", "kode.ownerSession", "never-inherit"]);
+    let mut roots = json!({"0":{"path":repo}});
+    for i in 1..=10 {
+        let path = f.path(&format!("checkout-{i}"));
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+        sh(&path, &["config", "--worktree", "kode.ownerSession", &format!("owner {i} # \"quoted\"")]);
+        roots[i.to_string()] = json!({"path":path});
+    }
+    f.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":roots}})).unwrap();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let force = || scan_http(&f.hub, &ScanQuery::default(), true).unwrap();
+    let result = force();
+    let commands = trace.take();
+    assert_eq!(result["repositories"].as_array().unwrap().len(), 1);
+    let rows = result["repositories"][0]["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 11);
+    assert!(rows[0]["owner_session_id"].is_null());
+    for i in 1..=10 {
+        let row = rows.iter().find(|r| r["path"] == roots[i.to_string()]["path"]).unwrap();
+        assert_eq!(row["owner_session_id"], format!("owner {i} # \"quoted\""));
+    }
+    for (cmd, n) in [("rev-parse", 1), ("config", 2), ("worktree", 1), ("for-each-ref", 1), ("cat-file", 1), ("status", 11)] {
+        assert_eq!(count_subcommand(&commands, cmd), n, "{commands:?}");
+    }
+    assert_eq!(commands.len(), 17, "{commands:?}");
+    assert!(commands.iter().any(|args| args.iter().any(|s| s == "--git-common-dir")));
+    assert!(commands.iter().any(|args| args.iter().any(|s| s.starts_with("--batch-check"))));
+
+    // Every detached checkout has the same new HEAD. Race the first cold
+    // computation across workers, then repeat with a forced status refresh.
+    let first = f.path("checkout-1");
+    write(&first, "unique.txt", &uuid::Uuid::new_v4().to_string());
+    let oid = commit_all(&first, "new head");
+    for i in 2..=10 {
+        sh(&f.path(&format!("checkout-{i}")), &["reset", "--hard", &oid]);
+    }
+    trace.take();
+    for expected in [1, 0] {
+        let result = force();
+        let commands = trace.take();
+        for cmd in ["merge-base", "cherry", "merge-tree"] {
+            assert_eq!(count_subcommand(&commands, cmd), expected, "{commands:?}");
+        }
+        assert_eq!(count_subcommand(&commands, "rev-list"), 2 * expected, "{commands:?}");
+        assert_eq!(count_subcommand(&commands, "rev-parse"), 1, "{commands:?}");
+        assert_eq!(count_subcommand(&commands, "status"), 11, "{commands:?}");
+        for row in &result["repositories"][0]["worktrees"].as_array().unwrap()[1..] {
+            assert_eq!(row["ahead_of_base"], 1);
+            assert_eq!(row["unpushed_count"], 1);
+        }
+    }
+    sh(&repo, &["update-ref", "refs/remotes/origin/topic", &oid]);
+    trace.take();
+    let updated = force();
+    assert_eq!(updated["repositories"][0]["worktrees"][1]["unpushed_count"], 0);
+    assert_eq!(count_subcommand(&trace.take(), "rev-list"), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expired_views_validate_nested_edits_index_and_missing_watermarks() {
+    let f = Fixture::new();
+    let repo = f.repo("watermarks");
+    let checkout = f.path("linked");
+    let other = f.path("other");
+    for path in [&checkout, &other] {
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+    }
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let read = |force, expected| {
+        trace.take();
+        let views = f.hub.worktree_cache.read(&f.hub, Some(&repo), force, None).unwrap();
+        let cmds = trace.take();
+        assert_eq!(count_subcommand(&cmds, "status"), expected, "{cmds:?}");
+        assert_eq!(count_subcommand(&cmds, "worktree"), 1);
+        views[0].clone()
+    };
+    read(false, 3);
+    let expire = || f.hub.worktree_cache.expire();
+    expire();
+    read(false, 0);
+    let nested = "apps/palmx-products/README.md";
+    write(&checkout, nested, "modified\n");
+    expire();
+    assert!(read(false, 1).find(&checkout).unwrap().dirty);
+    sh(&other, &["rm", "--cached", "-q", "README.md"]);
+    expire();
+    assert!(read(false, 1).find(&other).unwrap().dirty);
+    write(&checkout, nested, "products\n");
+    assert!(!read(true, 3).find(&checkout).unwrap().dirty);
+    read(true, 3);
+    // An invalidation discards all published watermarks for this repo.
+    f.hub.worktree_cache.invalidate(&repo);
+    read(false, 3);
+    // A missing index cannot prove freshness, even on successive reads.
+    let admin = PathBuf::from(removal::gitdir(&checkout).unwrap());
+    std::fs::remove_file(admin.join("index")).unwrap();
+    for _ in 0..2 {
+        expire();
+        assert!(read(false, 1).find(&checkout).unwrap().dirty);
+    }
+}
+
+#[tokio::test]
+async fn large_checkout_skips_walk_and_cleanup_rechecks_even_a_warm_clean_view() {
+    let f = Fixture::new();
+    let repo = f.repo("large");
+    for i in 0..300 {
+        write(&repo, &format!("tracked/{i}.txt"), "initial\n");
+    }
+    commit_all(&repo, "large index");
+    let checkout = f.create(&repo, "feat/large");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let read = || views(&f.hub, Some(&checkout)).unwrap();
+    read();
+    trace.take();
+    f.hub.worktree_cache.expire();
+    assert!(!read()[0].find(&checkout).unwrap().dirty);
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2, "one status per large tree");
+    write(&checkout, "tracked/1.txt", "must survive\n");
+    let result = cleanup(&f.hub, CleanupInput {
+        worktree_path: Some(key(&checkout)), ..Default::default()
+    }).unwrap();
+    assert!(result["removed"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["skipped"][0]["reason"], "dirty");
+    assert!(count_subcommand(&trace.take(), "status") >= 2);
+    assert_eq!(std::fs::read_to_string(checkout.join("tracked/1.txt")).unwrap(), "must survive\n");
+}
+
+#[tokio::test]
+async fn expired_inventory_defers_idle_repo_but_preserves_explicit_expiry() {
+    let f = Fixture::new();
+    let repo = f.repo("inactive");
+    let checkout = f.create(&repo, "feat/inactive");
+    let first = views(&f.hub, None).unwrap();
+    write(&checkout, "README.md", "changed\n");
+    f.hub.worktree_cache.expire();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let next = views(&f.hub, None).unwrap();
+    assert!(Arc::ptr_eq(&first[0], &next[0]));
+    assert!(trace.take().is_empty());
+    let fresh = views(&f.hub, Some(&checkout)).unwrap();
+    assert!(fresh[0].find(&checkout).unwrap().dirty);
+    assert!(count_subcommand(&trace.take(), "status") > 0);
+    let publication = serde_json::from_value(json!({
+        "runtime":"dsh","boot_id":"worktree-test",
+        "sessions":[{"session_id":"working","events":[],"dto":{"status":"busy","cwd":key(&checkout)}}]
+    })).unwrap();
+    f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+    f.hub.worktree_cache.expire();
+    let active = views(&f.hub, None).unwrap();
+    assert!(active[0].find(&checkout).unwrap().session_online);
+    assert_eq!(count_subcommand(&trace.take(), "worktree"), 1);
+}
+
 #[tokio::test]
 async fn concurrent_scans_share_views_status_and_config_reads() {
     let f = Fixture::new();
@@ -1122,7 +1291,8 @@ async fn concurrent_scans_share_views_status_and_config_reads() {
     let commands = trace.take();
     assert_eq!(commands.iter().filter(|args| args.starts_with(&["worktree".into(), "list".into()])).count(), 1, "{commands:?}");
     assert_eq!(count_subcommand(&commands, "status"), 2, "{commands:?}");
-    assert_eq!(commands.iter().filter(|args| args.starts_with(&["config".into(), "--worktree".into(), "--get-regexp".into()])).count(), 2, "{commands:?}");
+    assert_eq!(count_subcommand(&commands, "config"), 2, "{commands:?}");
+    assert_eq!(commands.iter().filter(|args| args.starts_with(&["config".into(), "--worktree".into(), "--get-regexp".into()])).count(), 0, "{commands:?}");
 
     assert_eq!(read(&path), results[0]);
     assert_eq!(count_subcommand(&trace.take(), "status"), 0, "a second view reuses checkout status");
@@ -1140,20 +1310,128 @@ async fn worktree_scan_cache_expires_after_external_add_and_remove() {
     let repo = f.repo("app");
     let external = f.path("external");
     let scan = || views(&f.hub, Some(&repo)).unwrap();
-    assert_eq!(VIEW_TTL, Duration::from_secs(2));
+    assert!(VIEW_TTL >= Duration::from_secs(120));
 
     let before_add = scan();
     assert!(before_add[0].find(&external).is_none());
     sh(&repo, &["worktree", "add", "--detach", "-q", external.to_str().unwrap()]);
-    assert!(Arc::ptr_eq(&before_add, &scan()), "external add should wait for the TTL");
-    std::thread::sleep(VIEW_TTL);
+    assert!(Arc::ptr_eq(&before_add[0], &scan()[0]), "external add should wait for the TTL");
+    f.hub.worktree_cache.expire();
+    let stale = scan_http(&f.hub, &ScanQuery { repo: Some(key(&repo)), session_id: None }, false).unwrap();
+    assert_eq!(stale["repositories"][0]["worktrees"].as_array().unwrap().len(), 1);
     let after_add = scan();
     assert!(after_add[0].find(&external).is_some());
 
     sh(&repo, &["worktree", "remove", external.to_str().unwrap()]);
-    assert!(Arc::ptr_eq(&after_add, &scan()), "external remove should wait for the TTL");
-    std::thread::sleep(VIEW_TTL);
+    assert!(Arc::ptr_eq(&after_add[0], &scan()[0]), "external remove should wait for the TTL");
+    scan_http(&f.hub, &ScanQuery { repo: Some(key(&repo)), session_id: None }, true).unwrap();
     assert!(scan()[0].find(&external).is_none());
+}
+
+#[tokio::test]
+async fn global_inventory_rechecks_only_mutated_repository() {
+    let f = Fixture::new();
+    let a = f.repo("alpha");
+    let b = f.repo("beta");
+    let checkout = f.create(&a, "feat/a");
+    f.create(&b, "feat/b");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let global = || scan_http(&f.hub, &ScanQuery::default(), false).unwrap();
+    let first = global();
+    let cold = trace.take().len();
+    assert_eq!(first["repositories"].as_array().unwrap().len(), 2);
+    for _ in 0..20 {
+        assert_eq!(global(), first);
+    }
+    let warm = trace.take();
+    eprintln!("inventory Git subprocesses: cold={cold}, 20 warm reads={}", warm.len());
+    assert!(warm.is_empty());
+    bind_owner(&f.hub, &checkout, "new-owner").unwrap();
+    trace.take();
+    assert_ne!(global(), first);
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2);
+    write(&checkout, "new.txt", "dirty");
+    let row = scan_http(&f.hub, &ScanQuery { repo: Some(key(&checkout)), session_id: None }, true).unwrap();
+    assert_eq!(row["repositories"][0]["worktrees"][1]["dirty"], true);
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2);
+    assert!(global()["repositories"].as_array().unwrap().contains(&row["repositories"][0]));
+    assert!(trace.take().is_empty());
+}
+
+/// Run with `--ignored --nocapture` under `time`, then repeat with
+/// KODE_BENCH_EXPIRE=1 to simulate polling just beyond the old 2s TTL.
+#[tokio::test]
+#[ignore = "manual performance comparison: creates 63 real checkouts"]
+async fn inventory_polling_63_checkouts() {
+    let f = Fixture::new();
+    let repo = f.repo("scale");
+    for i in 1..63 {
+        let path = f.path(&format!("checkout-{i}"));
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+    }
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let query = ScanQuery { repo: Some(key(&repo)), session_id: None };
+    let expire = std::env::var_os("KODE_BENCH_EXPIRE").is_some();
+    let started = Instant::now();
+    for i in 0..10 {
+        if expire && i > 0 {
+            f.hub.worktree_cache.expire();
+        }
+        let result = scan(&f.hub, &query).unwrap();
+        assert_eq!(result["repositories"][0]["worktrees"].as_array().unwrap().len(), 63);
+    }
+    let commands = trace.take();
+    eprintln!("expire={expire}, elapsed={:?}, Git subprocesses={}", started.elapsed(), commands.len());
+    assert_eq!(count_subcommand(&commands, "status"), if expire && !cfg!(unix) { 630 } else { 63 });
+    assert_eq!(count_subcommand(&commands, "worktree"), if expire { 10 } else { 1 });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "isolated forced and incremental scan benchmark with 63 checkouts"]
+async fn inventory_refresh_63_checkouts() {
+    let f = Fixture::new();
+    let repo = f.repo("scale");
+    sh(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let mut roots = json!({"0":{"path":repo}});
+    for i in 1..63 {
+        let path = f.path(&format!("linked-{i}"));
+        sh(&repo, &["worktree", "add", "--detach", "-q", path.to_str().unwrap()]);
+        sh(&path, &["config", "--worktree", "kode.instanceId", &format!("id-{i}")]);
+        roots[i.to_string()] = json!({"path":path});
+    }
+    f.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":roots}})).unwrap();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let measure = |label, force, expected| {
+        let started = Instant::now();
+        // Explicitly request the repo: global polling defers idle checkouts.
+        let views = f.hub.worktree_cache.read(&f.hub, Some(&repo), force, None).unwrap();
+        let elapsed = started.elapsed();
+        let cmds = trace.take();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].worktrees.len(), 63);
+        eprintln!("{label}: {elapsed:?}, git={}, status={}, config={}, common-dir={}",
+            cmds.len(), count_subcommand(&cmds, "status"), count_subcommand(&cmds, "config"), count_subcommand(&cmds, "rev-parse"));
+        assert_eq!(count_subcommand(&cmds, "status"), expected);
+        assert_eq!(cmds.len(), expected + 6);
+        elapsed
+    };
+    measure("cold", false, 63);
+    let mut full = vec![];
+    let mut incremental = vec![];
+    for i in 0..5 {
+        full.push(measure("force", true, 63));
+        write(&f.path("linked-42"), "apps/palmx-products/README.md", &format!("edited {i}\n"));
+        f.hub.worktree_cache.expire();
+        incremental.push(measure("one edit", false, 1));
+        f.hub.worktree_cache.expire();
+        measure("unchanged", false, 0);
+    }
+    full.sort_unstable();
+    incremental.sort_unstable();
+    let (full, incremental) = (full[2], incremental[2]);
+    eprintln!("medians: full={full:?}, incremental={incremental:?}");
+    assert!(incremental * 2 < full, "full={full:?}, incremental={incremental:?}");
 }
 
 #[tokio::test]
@@ -1175,6 +1453,10 @@ async fn stale_core_worktree_keeps_linked_checkout_usable_for_management() {
     let scan = f.scan(&store);
     assert_eq!(scan["repositories"][0]["primary_path"], key(&store));
     assert!(scan["repositories"][0]["primary_error"].is_string(), "{scan}");
+    let refreshed = f.hub.worktree_cache.read(&f.hub, Some(&store), true, None).unwrap();
+    assert_eq!(refreshed[0].repo.primary_path, store);
+    assert_eq!(refreshed[0].repo.dir(), linked);
+    assert!(refreshed[0].repo.primary_error.is_some());
     let error = sync_primary(&f.hub, SyncInput { repo_path: key(&linked), ..Default::default() }).unwrap_err();
     assert!(error.to_string().contains("cannot sync primary"), "{error}");
 
@@ -1283,19 +1565,18 @@ async fn cleanup_prunes_using_fresh_worktree_state_and_invalidates_scan_cache() 
     bind_owner(&f.hub, &path, "offline-owner").unwrap();
     let scan = || views(&f.hub, Some(&repo)).unwrap();
     let cached = scan();
-    let generation = f.hub.worktree_cache.current();
     let checkout = cached[0].find(&path).unwrap();
     assert!(checkout.locked && !checkout.prunable);
 
     std::fs::remove_dir_all(&path).unwrap();
-    assert!(Arc::ptr_eq(&cached, &scan()));
+    assert!(Arc::ptr_eq(&cached[0], &scan()[0]));
     let cleaned = cleanup(&f.hub, CleanupInput {
         repo_path: Some(key(&repo)),
         prune_only: true,
         ..Default::default()
     }).unwrap();
     assert_eq!(cleaned["pruned"], json!([key(&path)]), "{cleaned}");
-    assert!(!Arc::ptr_eq(&generation, &f.hub.worktree_cache.current()));
+    assert!(!Arc::ptr_eq(&cached[0], &scan()[0]));
     assert!(scan()[0].find(&path).is_none());
 }
 
@@ -1315,7 +1596,7 @@ async fn sync_uses_fresh_primary_status_and_invalidates_scan_cache_on_fast_forwa
     assert!(!cached[0].primary.dirty);
 
     write(&repo, "README.md", "local change\n");
-    assert!(Arc::ptr_eq(&cached, &scan()));
+    assert!(Arc::ptr_eq(&cached[0], &scan()[0]));
     let refused = sync();
     assert_eq!(refused["reason"], "dirty_conflict", "{refused}");
     assert_eq!(refused["conflicting_dirty_files"], json!(["README.md"]));
@@ -1324,10 +1605,9 @@ async fn sync_uses_fresh_primary_status_and_invalidates_scan_cache_on_fast_forwa
     sh(&repo, &["checkout", "--", "README.md"]);
     let cached = scan();
     assert_ne!(cached[0].primary.head, target);
-    let generation = f.hub.worktree_cache.current();
     let synced = sync();
     assert_eq!(synced["reason"], "fast_forwarded", "{synced}");
-    assert!(!Arc::ptr_eq(&generation, &f.hub.worktree_cache.current()));
+    assert!(!Arc::ptr_eq(&cached[0], &scan()[0]));
     assert_eq!(scan()[0].primary.head, target);
 }
 
@@ -1378,6 +1658,8 @@ async fn lifecycle_tree_skips_git_and_full_snapshot_uses_fresh_worktree_state() 
     let trace = GitTraceGuard::start(normal(f.dir.path()));
     let at = crate::now_ms();
     let tree = lifecycle::inventory_tree(&f.hub, at).unwrap();
+    let preview = lifecycle::preview(&f.hub, at).unwrap();
+    assert!(!preview.sessions.iter().find(|s| s.id == "owner").unwrap().worktree.as_ref().unwrap().dirty);
     assert!(trace.take().is_empty());
     let full = lifecycle::snapshot(&f.hub, at).unwrap();
     assert_eq!(tree, lifecycle::tree(&full.sessions, &full.policy, at));
@@ -1386,8 +1668,10 @@ async fn lifecycle_tree_skips_git_and_full_snapshot_uses_fresh_worktree_state() 
 
 #[tokio::test]
 async fn merge_verdict_cache_skips_repeat_git_processes_and_respects_all_inputs() {
+    let _guard = GRAPH_MEASUREMENT.lock();
     clear_scan_caches();
-    assert_eq!(SCAN_CONCURRENCY, 2);
+    assert_eq!(SCAN_CONCURRENCY, 6);
+    assert_eq!(DEEP_CONCURRENCY, 2);
     let f = Fixture::new();
     let repo = f.repo("app");
     let path = f.create(&repo, "feat/cached-scan");
@@ -1456,6 +1740,7 @@ async fn merge_verdict_cache_skips_repeat_git_processes_and_respects_all_inputs(
 
 #[tokio::test]
 async fn equal_trees_skip_merge_tree_after_ancestor_and_cherry_miss() {
+    let _guard = GRAPH_MEASUREMENT.lock();
     clear_scan_caches();
     let f = Fixture::new();
     let repo = f.repo("app");
@@ -1483,6 +1768,7 @@ async fn equal_trees_skip_merge_tree_after_ancestor_and_cherry_miss() {
 
 #[tokio::test]
 async fn equal_trees_with_cherry_match_preserve_cherry_evidence() {
+    let _guard = GRAPH_MEASUREMENT.lock();
     clear_scan_caches();
     let f = Fixture::new();
     let repo = f.repo("app");

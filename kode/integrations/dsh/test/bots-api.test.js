@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
 import { tonePrompt } from '../src/bot-voice.js'
 import { botMainPromptProjection } from '../src/bot-main-prompt.js'
+import { invalidateSessionList } from '../src/session-list-read.js'
 import { createTestSession } from './session-fixture.js'
 
 test('partner workspace candidates exclude canonical descendants of an aliased internal root', async t => {
@@ -77,7 +78,7 @@ function harness({ owner = true, mainSession, listed = [], archived = [], publis
   }
   registerBotsApi(ctx, { call: async (path, body) => {
     calls.push(body)
-    if (path.endsWith('/runtime/sessions')) return { sessions: published }
+    if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: published }
     if (path.endsWith('/runtime/command')) return { accepted: true }
     if (body?.action === 'set_main_session') roster.bots[0].main_session = body.session
     if (body?.action === 'set_pinned') Object.assign(roster.bots[0], { pinned: body.pinned, pinned_at: body.pinned ? 42 : null })
@@ -762,6 +763,142 @@ test('bots API returns saved_id and invalidates an older details read before a v
   assert.equal(latest.body.bots.find(bot => bot.id === 'saved').connectors[0].enabled, false)
 })
 
+function liveBotsHarness() {
+  const reads = { directory: 0, tree: 0, watches: 0, voices: 0 }
+  const data = {
+    items: [{ sessionId: 'main' }, { sessionId: 'child', running: true }],
+    links: { child: { parent: 'main', kind: 'subtask' } },
+    runs: [],
+  }
+  const controller = { list: async () => {
+    reads.directory++
+    await data.directoryGate
+    return { items: structuredClone(data.items) }
+  } }
+  const request = botsRequest({ kodeAgents: runtime, sessionController: controller }, { call: async path => {
+    if (path === botsPath) return { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'main' } }] }
+    if (path.endsWith('/documents/session-tree')) {
+      reads.tree++
+      const links = structuredClone(data.links)
+      await data.treeGate
+      return { value: { links } }
+    }
+    if (path.endsWith('/watches')) {
+      reads.watches++
+      if (data.failWatches) throw new Error('watches unavailable')
+      return { runs: structuredClone(data.runs) }
+    }
+    if (path === voicePath) reads.voices++
+    return {}
+  } })
+  const get = async () => {
+    const { statusCode, body } = await request()
+    assert.equal(statusCode, 200)
+    return body
+  }
+  const settled = async () => {
+    for (let i = 0; i < 100; i++) {
+      const view = await get()
+      if (!view.partial) return view
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.fail('bots view never settled')
+  }
+  return { get, settled, data, reads, controller }
+}
+
+test('bots GET refreshes children on revision and TTL, sharing one read per dynamic stage', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { get, settled, data, reads, controller } = liveBotsHarness()
+  const child = view => view.bots[0].sessions.find(row => row.id === 'child')
+  assert.equal(child(await settled()).status, 'busy')
+  data.items[1].running = false
+  data.items.push({ sessionId: 'new' })
+  data.links.new = { parent: 'main', kind: 'helper' }
+  invalidateSessionList(controller)
+  const views = await Promise.all(Array.from({ length: 8 }, get))
+  for (const view of views) {
+    assert.equal(view.partial, undefined)
+    assert.equal(child(view).status, 'idle')
+    assert.equal(view.bots[0].sessions.find(row => row.id === 'new').kind, 'helper')
+  }
+  await get()
+  assert.deepEqual(reads, { directory: 2, tree: 2, watches: 2, voices: 1 })
+
+  data.items[1].running = true
+  data.runs.push({ bot: 'b1', session_uuid: 'new' })
+  now += 2001
+  const refreshed = await get()
+  assert.equal(child(refreshed).status, 'busy')
+  assert.equal(refreshed.bots[0].sessions.find(row => row.id === 'new').kind, 'watch')
+  assert.deepEqual(reads, { directory: 3, tree: 3, watches: 3, voices: 1 })
+})
+
+test('bots GET times out to a partial snapshot and fences a late tree from a previous revision', async () => {
+  const { get, settled, data, reads, controller } = liveBotsHarness()
+  await settled()
+  const oldTree = Promise.withResolvers()
+  data.treeGate = oldTree.promise
+  data.links.old = { parent: 'main', kind: 'helper' }
+  invalidateSessionList(controller)
+  const slow = await get()
+  assert.equal(slow.partial, true)
+  assert.equal(slow.bots[0].sessions.find(row => row.id === 'child').status, 'busy')
+
+  data.treeGate = null
+  data.links = { latest: { parent: 'main', kind: 'helper' } }
+  invalidateSessionList(controller)
+  const latest = await get()
+  assert.equal(latest.partial, undefined)
+  assert.ok(latest.bots[0].sessions.some(row => row.id === 'latest'))
+  oldTree.resolve()
+  await tick()
+  assert.deepEqual((await get()).bots[0].sessions, latest.bots[0].sessions)
+  assert.deepEqual(reads, { directory: 3, tree: 3, watches: 3, voices: 1 })
+})
+
+test('bots GET stays partial while a timed-out tree is enriched and retries failed enrichment', async () => {
+  const { get, settled, data, reads } = liveBotsHarness()
+  const directory = Promise.withResolvers(), enrichment = Promise.withResolvers()
+  data.directoryGate = directory.promise
+  await get()
+  await new Promise(resolve => setTimeout(resolve, 80))
+  const fallback = await get()
+  assert.equal(fallback.partial, true)
+  assert.ok(fallback.bots[0].sessions.some(row => row.id === 'child'))
+  data.treeGate = enrichment.promise
+  directory.resolve()
+  await tick()
+  const enriching = await get()
+  assert.equal(enriching.bots[0].main_session_id, 'main')
+  assert.equal(reads.tree, 2)
+  assert.equal(enriching.partial, true)
+  enrichment.reject(new Error('temporary tree failure'))
+  await tick()
+  data.treeGate = null
+  const complete = await settled()
+  assert.equal(complete.bots[0].sessions.find(row => row.id === 'child').status, 'busy')
+  assert.deepEqual(reads, { directory: 1, tree: 3, watches: 1, voices: 1 })
+})
+
+test('bots GET retries failed watches without reloading successful stages or losing previous runs', async () => {
+  const { get, settled, data, reads, controller } = liveBotsHarness()
+  data.runs.push({ bot: 'b1', session_uuid: 'child' })
+  await settled()
+  data.failWatches = true
+  invalidateSessionList(controller)
+  const failed = await get()
+  assert.equal(failed.partial, true)
+  assert.equal(failed.bots[0].sessions.find(row => row.id === 'child').kind, 'watch')
+  data.failWatches = false
+  data.runs = []
+  const recovered = await get()
+  assert.equal(recovered.partial, undefined)
+  assert.equal(recovered.bots[0].sessions.find(row => row.id === 'child').kind, 'subtask')
+  assert.deepEqual(reads, { directory: 2, tree: 2, watches: 3, voices: 1 })
+})
+
 test('bots API lists linked descendants from DSH and Rust with agent/model fields', async () => {
   const roster = {
     bots: [
@@ -794,7 +931,7 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
       'archived-gui': { parent: 'native-main', kind: 'watch', created: 4 },
       'other-agent': { parent: 'local-helper', kind: 'helper', created: 5 },
     } } }
-    if (path.endsWith('/runtime/sessions')) return { sessions: [
+    if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [
       { id: 91, runtime: 'gui', runtime_session_id: 'gui-helper', session_uuid: 'gui-thread', title: 'Rust helper', backend_key: 'codex', model: 'remote-model', status: 'failed' },
     ] }
     if (path.endsWith('/documents/workspaces')) return { value: { global: { archivedSessionIds: ['archived-gui'] } } }

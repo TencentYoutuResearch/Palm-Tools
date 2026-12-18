@@ -3,7 +3,9 @@ import test from 'node:test'
 import {
   batchCurrentStep,
   createLimiter,
+  createRuntimeProbe,
   isProtectedBotMain,
+  isSharedCleanupCandidate,
   openIdentityKeys,
   partitionTuiTargets,
   protectedBotMainIds,
@@ -127,6 +129,24 @@ test('batchCurrentStep advances only after every active item passes the earlier 
   assert.equal(batchCurrentStep(steps, []), 'open')
 })
 
+test('startup cleanup requires the original public and DSH IDs across native thread changes', () => {
+  const original = { id: 12, dshSessionId: 'session-before', sessionId: 'native-before' }
+  const candidates = new Map([[original.id, original.dshSessionId]])
+  const rotated = { ...original, sessionId: 'native-after' }
+  assert.equal(isSharedCleanupCandidate(rotated, candidates), true)
+  assert.equal(isSharedCleanupCandidate({ ...original, dshSessionId: 'session-after' }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ ...original, id: 13 }, candidates), false)
+})
+
+test('cleanup skips missing stable identities even when both lookups would return undefined', () => {
+  const candidates = new Map([[12, 'session-before'], [13, '']])
+  assert.equal(isSharedCleanupCandidate({ id: 14 }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ id: 12, dshSessionId: null }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ id: 13, dshSessionId: '' }, candidates), false)
+  assert.equal(isSharedCleanupCandidate({ id: 12 }), false)
+  assert.equal(isSharedCleanupCandidate({ id: 12, dshSessionId: 'session-before' }), true)
+})
+
 test('openIdentityKeys matches a shared dsh conversation even after backend_key or native_thread_id binds', () => {
   const persistedBeforeBind = openIdentityKeys({
     backend_key: 'dsh',
@@ -173,5 +193,35 @@ test('protectedBotMainIds and isProtectedBotMain keep bot main conversations out
   assert.equal(isProtectedBotMain({ dshSessionId: 'session-side', sessionId: 'native-side' }, protectedIds), false)
 })
 
+test('createRuntimeProbe prefers lightweight shared_runtime_runtimes and falls back gracefully', async () => {
+  let probeCalls = 0
+  let fallbackCalls = 0
+  const light = createRuntimeProbe(
+    async () => {
+      probeCalls += 1
+      return { runtimes: { dsh: true } }
+    },
+    async () => {
+      fallbackCalls += 1
+      return { runtimes: { dsh: false } }
+    },
+  )
+  assert.deepEqual(await light(), { runtimes: { dsh: true } })
+  assert.equal(probeCalls, 1)
+  assert.equal(fallbackCalls, 0)
 
+  const degraded = createRuntimeProbe(
+    async () => {
+      probeCalls += 1
+      throw new Error('unknown command: shared_runtime_runtimes')
+    },
+    async () => {
+      fallbackCalls += 1
+      return { runtimes: { dsh: true } }
+    },
+  )
+  assert.deepEqual(await degraded(), { runtimes: { dsh: true } })
+  assert.equal(probeCalls, 2)
+  assert.equal(fallbackCalls, 1)
+})
 

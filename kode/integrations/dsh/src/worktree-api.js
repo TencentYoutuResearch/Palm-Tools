@@ -246,6 +246,11 @@ async function remoteHeadBranch(cwd) {
 export function registerWorktreeApi(ctx, config = {}) {
   const creator = new WorktreeCreator(config.worktreeDirectory, { backendClient: config.backendClient })
   const inflightLedgers = new Map()
+  const ledgerCache = new Map()
+  const defaultLedgerCacheMs = Number.isFinite(config.ledgerCacheMs) && config.ledgerCacheMs > 0 ? config.ledgerCacheMs : 0
+  const CACHED_QUERY_DEFAULT_MS = 15_000
+  const CACHED_QUERY_MAX_MS = 120_000
+  const invalidateLedgerCache = () => { ledgerCache.clear() }
   const makeSend = res => (status, value) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
     res.end(JSON.stringify(value))
@@ -259,25 +264,50 @@ export function registerWorktreeApi(ctx, config = {}) {
       const url = new URL(req.url, 'http://localhost')
       const repo = url.searchParams.get('repo')
       const sessionId = url.searchParams.get('sessionId') ?? url.searchParams.get('session_id')
-      const cacheKey = `${repo ?? ''}\0${sessionId ?? ''}`
+      const refresh = ['force', 'refresh'].some(key => ['1', 'true'].includes(url.searchParams.get(key)))
+      const cachedFlag = url.searchParams.get('cached') === '1'
+      const rawMaxAge = Number(url.searchParams.get('max_age_ms'))
+      const effectiveCacheMs = refresh
+        ? 0
+        : Number.isFinite(rawMaxAge) && rawMaxAge > 0
+          ? Math.min(rawMaxAge, CACHED_QUERY_MAX_MS)
+          : cachedFlag
+            ? Math.max(defaultLedgerCacheMs, CACHED_QUERY_DEFAULT_MS)
+            : defaultLedgerCacheMs
+      const baseKey = `${repo ?? ''}\0${sessionId ?? ''}`
+      if (effectiveCacheMs > 0) {
+        const cached = ledgerCache.get(baseKey)
+        if (cached && (Date.now() - cached.at) < effectiveCacheMs) {
+          return send(200, cached.value)
+        }
+      }
+      if (refresh) ledgerCache.delete(baseKey)
+      const cacheKey = `${baseKey}\0${refresh}`
       let pending = inflightLedgers.get(cacheKey)
       if (!pending) {
-        pending = (async () => {
+        const run = (async () => {
+          let value
           if (config.backendClient) {
             const params = new URLSearchParams()
             if (repo) params.set('repo', repo)
             if (sessionId) params.set('session_id', sessionId)
+            if (refresh) params.set('refresh', 'true')
             const suffix = params.size ? `?${params}` : ''
             try {
-              return await config.backendClient.call(`/api/v1/messaging/worktrees${suffix}`)
+              value = await config.backendClient.call(`/api/v1/messaging/worktrees${suffix}`)
             } catch (error) {
               if (error?.status !== 404) throw error
             }
           }
-          const workspaces = ctx.get('workspaceRegistry')?.list() ?? []
-          return await creator.inspectLedgerFallback({ workspaces, repo })
-        })().finally(() => {
-          inflightLedgers.delete(cacheKey)
+          if (value === undefined) {
+            const workspaces = ctx.get('workspaceRegistry')?.list() ?? []
+            value = await creator.inspectLedgerFallback({ workspaces, repo })
+          }
+          ledgerCache.set(baseKey, { value, at: Date.now() })
+          return value
+        })()
+        pending = run.finally(() => {
+          if (inflightLedgers.get(cacheKey) === pending) inflightLedgers.delete(cacheKey)
         })
         inflightLedgers.set(cacheKey, pending)
       }
@@ -340,6 +370,7 @@ export function registerWorktreeApi(ctx, config = {}) {
       }
       try {
         const result = await config.backendClient.call(endpoint, payload)
+        invalidateLedgerCache()
         if (action === 'cleanup' || action === 'prune') {
           await ctx.get('workspaceRegistry')?.refreshCatalog?.()
         }
@@ -350,6 +381,7 @@ export function registerWorktreeApi(ctx, config = {}) {
             const registered = repoPath && (ctx.get('workspaceRegistry')?.list() ?? []).some(row => row.path === repoPath)
             if (registered) {
               await pruneLocal(repoPath)
+              invalidateLedgerCache()
               return send(200, { pruned: true, fallback: true })
             }
             return send(200, { pruned: false, fallback: true, supported: false })
@@ -386,6 +418,7 @@ export function registerWorktreeApi(ctx, config = {}) {
       const result = await creator.create(workspace.path, input)
       const checkout = await ctx.get('workspaceRegistry').create(result.path)
       const parents = await rememberWorktreeProject(config.backendClient, checkout.id, workspace.id)
+      invalidateLedgerCache()
       send(200, { ...result, workspaceId: checkout.id, projectId: parents[checkout.id] })
     } catch (error) { send(error?.httpStatus ?? 400, { error: error.message }) }
   } })

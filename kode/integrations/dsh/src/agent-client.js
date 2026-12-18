@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, IconSparkleRegular, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   // MarkdownDelegateProvider reads these lazily; getters keep the object identity stable
   // while every read observes the active locale instead of the boot-time language.
   const markdownToolbarLabels = { get codeLabel() { return kodeT('代码') }, get wrapLabel() { return kodeT('自动换行') }, get unwrapLabel() { return kodeT('取消自动换行') } }
@@ -31,12 +31,16 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bot-watches.js
   // @include bot-connectors.js
   // @include bot-board.js
+  let openHubPage
   // @include bots-page.js
+  // @include capability-hub.js
   // @include wecom-settings.js
   // @include tapd-settings.js
   // @include memory-graph-model.js
   // @include memory-sphere.js
   // @include memory-graph.js
+  // @include memory-git.js
+  // @include memory-audit.js
   // @include memory-page.js
   // @include desktop-panels.js
   // @include delegation-settings.js
@@ -57,7 +61,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include subagents-pill.js
   // @include remote-device-conversation.js
   // @include git-changes.js
-  return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
+  return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'kodeInterface', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     installKodeLocale(ctx)
     composerArrowGuard.install(ctx)
     installCmdClickTracker(ctx)
@@ -67,7 +71,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
-    ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({ name: 'conversation.input.overlay', id: 'kode-conversation-background', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, ConversationBackground))
     ctx.inject(['kodeTransport'], scope => {
       if (!scope.kodeTransport) return
       transport = scope.kodeTransport
@@ -263,7 +266,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         dispose?.(); dispose = undefined
       }
     })
-    wrapSlot(ctx, 'conversation.session', entry => typeof entry.component === 'function', native => props => h(BotSettingsViewBridge, { ...props, native }))
+    wrapSlot(ctx, 'conversation.session', entry => typeof entry.component === 'function', native => props => h(ConversationSessionHost, { ...props, native, sessions: ctx.sessions }))
     // Keep each native seat's injections, locale, reasoning/image children and
     // actions. This also upgrades already imported history without rewriting it.
     ctx.slots.inject('conversation.chat.node', () => {
@@ -300,8 +303,38 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       install()
       return () => { unsubscribe(); restore() }
     })
-      ctx.effect(() => { const timer = setInterval(() => { if (workspaceListeners.size && !document.hidden) void refreshWorkspaceDirectory() }, 5000); return () => clearInterval(timer) }, 'kode.workspace-directory')
-      ctx.effect(() => { const timer = setInterval(() => { if (worktreeLedgerListeners.size && !document.hidden) void refreshWorktreeLedger() }, 15000); return () => clearInterval(timer) }, 'kode.worktree-ledger')
+      ctx.effect(() => {
+        const DIRECTORY_FALLBACK_POLL_MS = 120_000
+        const DIRECTORY_WAKE_THROTTLE_MS = 15_000
+        const poll = (minIntervalMs = 0) => {
+          if (workspaceListeners.size && !document.hidden) void refreshWorkspaceDirectory({ minIntervalMs })
+        }
+        const wake = () => poll(DIRECTORY_WAKE_THROTTLE_MS)
+        const timer = setInterval(() => poll(DIRECTORY_FALLBACK_POLL_MS - 5000), DIRECTORY_FALLBACK_POLL_MS)
+        window.addEventListener?.('focus', wake)
+        document.addEventListener?.('visibilitychange', wake)
+        return () => {
+          clearInterval(timer)
+          window.removeEventListener?.('focus', wake)
+          document.removeEventListener?.('visibilitychange', wake)
+        }
+      }, 'kode.workspace-directory')
+      ctx.effect(() => {
+        const WORKTREE_FALLBACK_POLL_MS = 120_000
+        const WORKTREE_WAKE_THROTTLE_MS = 30_000
+        const poll = (minIntervalMs = 0) => {
+          if (isWorktreeLedgerPollingActive()) void refreshWorktreeLedger(undefined, { minIntervalMs })
+        }
+        const wake = () => poll(WORKTREE_WAKE_THROTTLE_MS)
+        const timer = setInterval(() => poll(WORKTREE_FALLBACK_POLL_MS - 5000), WORKTREE_FALLBACK_POLL_MS)
+        window.addEventListener?.('focus', wake)
+        document.addEventListener?.('visibilitychange', wake)
+        return () => {
+          clearInterval(timer)
+          window.removeEventListener?.('focus', wake)
+          document.removeEventListener?.('visibilitychange', wake)
+        }
+      }, 'kode.worktree-ledger')
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-project-host-appearance' }, ProjectHostAppearance))
     // Optional glyph face. Font family and size remain entirely user settings.
     if (typeof FontFace !== 'undefined') ctx.effect(() => {
@@ -325,31 +358,60 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'subagent_native', priority: -10 }, NativeSubagentTool)
       for (const key of ['exec_command','apply_patch','kode_native_commandExecution','kode_native_fileChange','kode_native_operation']) yield ctx.slots.register({name:'tool.call.toolview',key,priority:-10},NativeOperationTool)
     })
-    ctx.effect(() => { const timer = setInterval(() => { if (nameListeners.size && !document.hidden) void refreshNames() }, 10000); return () => clearInterval(timer) }, 'kode.session-names')
+    ctx.effect(() => {
+      const NAMES_FALLBACK_POLL_MS = 120_000
+      const NAMES_WAKE_THROTTLE_MS = 30_000
+      const poll = (minIntervalMs = 0) => {
+        if (nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs })
+      }
+      const wake = () => poll(NAMES_WAKE_THROTTLE_MS)
+      const timer = setInterval(() => poll(NAMES_FALLBACK_POLL_MS - 5000), NAMES_FALLBACK_POLL_MS)
+      window.addEventListener?.('focus', wake)
+      document.addEventListener?.('visibilitychange', wake)
+      return () => {
+        clearInterval(timer)
+        window.removeEventListener?.('focus', wake)
+        document.removeEventListener?.('visibilitychange', wake)
+      }
+    }, 'kode.session-names')
     // @include styles.js
     // @include memory-graph-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))
     ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, SidebarBrandMark))
     ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, KodeBrandName))
-    ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'agent-presets', order: 5, label: () => kodeT('Kode 配置'), inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }) }, KodeSettings))
+    for (const section of kodeSettingsSections) {
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section',
+        id: section.id,
+        order: section.order,
+        label: () => kodeT(section.label),
+        inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }),
+      }, section.component))
+      ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+        name: 'settings.section.icon',
+        id: section.id,
+      }, section.icon))
+    }
     ctx.inject(['layout'], scope => {
       if (!scope.layout?.selectPanel) return
-      if (kodeEmbedded()) {
-        const KodeMoreItems = ({ onDismiss }) => h(React.Fragment, null,
-          h(MenuItemButton, { icon: glyph(TERMINAL_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-leave') } }, 'Kode 终端'),
-          h(MenuItemButton, { icon: glyph(HISTORY_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') } }, '恢复会话'))
-        scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
-      }
       scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, ({ renderFactorySlot } = {}) => h(KodeBotsPage, { slots: scope.slots, renderFactorySlot, ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))
       // A 创建伙伴 conversation ends with a kode-bot block: show it as a card to confirm.
       scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({ name: 'conversation.chat.markdown.fence', key: 'kode-bot', id: 'kode-bot-proposal' }, BotProposalCard))
-      scope.slots.inject('main', () => {
-        const KodeMemoryMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeMemoryPage, { slots: scope.slots }))
-        return scope.slots.register({ name: 'main', key: 'kode-memory' }, KodeMemoryMainPage)
-      })
       const openBotSession = async id => { scope.layout.selectPanel(null); await scope.get('uiWorkspace')?.openSession(id) }
       openBotChat = openBotSession
+      scope.slots.inject('main', () => {
+        const KodeMemoryMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeMemoryPage, { slots: scope.slots, openSession: openBotSession }))
+        return scope.slots.register({ name: 'main', key: 'kode-memory' }, KodeMemoryMainPage)
+      })
+      scope.slots.inject('main', () => {
+        const KodeHubMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeHubPage, {
+          slots: scope.slots,
+          sessions: scope.sessions,
+          openBot: (bot, tab = 'skills') => { void openBotSettings(bot, tab) },
+        }))
+        return scope.slots.register({ name: 'main', key: 'kode-hub' }, KodeHubMainPage)
+      })
       scope.slots.inject('main', () => {
         const KodeWorktreesMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeWorktreesPage, {
           slots: scope.slots,
@@ -363,8 +425,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'plugins' }, () => h('span', { className: 'kode-plugins-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => '插件与技能' }, HubNavIcon))
       if (kodeEmbedded()) {
-        scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-leave' }, () => h(KodeLeavePage, { layout: scope.layout })))
+        const KodeMoreItems = ({ onDismiss }) => h(MenuItemButton, {
+          icon: glyph(HISTORY_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') },
+        }, '恢复会话')
+        scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
         scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
         // Kode's extension panels follow the installed extensions and their badges.
         let panelSlots = []
@@ -410,7 +476,14 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.effect(() => scope.layout.panelInfo?.subscribe(enforceDevicePanel), 'kode.device-panel-scope')
       closeKodePanel = () => { scope.layout.selectPanel(null) }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
-      openMemoryPage = () => { scope.layout.selectPanel('kode-memory') }
+      openMemoryPage = target => {
+        if (target && typeof requestMemoryPageTarget === 'function') requestMemoryPageTarget(target)
+        scope.layout.selectPanel('kode-memory')
+      }
+      openHubPage = target => {
+        if (target && typeof requestHubPageTarget === 'function') requestHubPageTarget(target)
+        scope.layout.selectPanel('kode-hub')
+      }
       openWorktreesPage = () => { scope.layout.selectPanel('kode-worktrees') }
       const onMemoryShortcut = event => {
         if (!devicesSnapshot.activeDeviceId && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {
@@ -423,6 +496,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         closeKodePanel = undefined
         openBotsPage = undefined
         openMemoryPage = undefined
+        openHubPage = undefined
         openWorktreesPage = undefined
         window.removeEventListener?.('keydown', onMemoryShortcut)
       }, 'kode.settings-panel')

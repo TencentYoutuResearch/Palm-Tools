@@ -9,7 +9,7 @@ import { installConfigEditorCompat } from './config-editor-compat.js'
 import { installPluginMetaCache } from './plugin-meta-cache.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { BackendClient } from './backend-client.js'
 import { connectBackend } from './service-launcher.js'
@@ -28,7 +28,7 @@ import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
 import { sessionMessagePreview } from './session-message-preview.js'
-import { installSessionCleanup } from './session-archive.js'
+import { archiveDshSession, installSessionCleanup } from './session-archive.js'
 import { appendPluginRecord } from './session-store-compat.js'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
@@ -42,7 +42,7 @@ import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { createKodeTapdBridge } from './tapd-public.js'
 import { botTools, draftOutbound, ownerOf, sessionBot, taskAssignment } from './bot-tools.js'
-import { linkCreatedSession } from './session-tree-link.js'
+import { assignCreatedSession, linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
@@ -88,7 +88,11 @@ export async function apply(ctx, config = {}) {
   const token = runtimeConfig.tokenFile ? (await readFile(runtimeConfig.tokenFile, 'utf8')).trim() : process.env.KODE_BRIDGE_TOKEN
   if (!token) throw new Error('kode requires tokenFile or KODE_BRIDGE_TOKEN on the dsh Host')
   const admin = new BackendClient(runtimeConfig.url, token)
+  const hub = new ExtensionHub(admin)
   ctx.provide?.('kodeBackend', admin)
+  ctx.provide?.('kodeExtensionHub', {
+    reviewCodexHomes: options => hub.reviewCodexHomes(options),
+  })
   ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
@@ -271,9 +275,9 @@ export async function apply(ctx, config = {}) {
         admit:req => scope.connection.admit(req), append:appendPluginRecord,
       }),
     }), 'kode.review-dismiss'))
-    webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
+    webCtx.effect(() => registerReviewStatusApi(webCtx, { hub }), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
-    webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
+    webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), warmDelayMs: 4500, ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
     webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin }), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
@@ -300,7 +304,20 @@ export async function apply(ctx, config = {}) {
     const { installRuntimeBridge } = await import('./runtime-bridge.js')
     installRuntimeBridge(scope, admin)
   })
-  const getRoles = async () => (await ctx.get?.('kodeSessionCreator')?.catalog?.()) ?? []
+  const getRoles = async options => (await ctx.get?.('kodeSessionCreator')?.catalog?.(options)) ?? []
+  const readSessionCatalog = async (sessionId, signal) => {
+    const id = String(sessionId ?? '')
+    if (!id) return undefined
+    const sessionClient = active.get(id)?.client ?? (tokens[id] ? admin.forSession(tokens[id]) : null)
+    try {
+      return sessionClient
+        ? await sessionClient.call(`${PREFIX}session-tools/catalog`, undefined, signal)
+        : await admin.call(`${PREFIX}session-tools/catalog?session_id=${encodeURIComponent(id)}`, undefined, signal)
+    } catch (error) {
+      if (error?.status === 404) return undefined
+      throw error
+    }
+  }
   let hintRead, hintReadAt = 0
   function initialRoleHint() {
     if (!hintRead || Date.now() - hintReadAt >= 10000) {
@@ -385,14 +402,18 @@ export async function apply(ctx, config = {}) {
         },
       }))
     }
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
-      ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
-      hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
-      agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
-      ...(await getRoles().then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
-      sessionNaming: sessionNamingPolicy(settings),
-      delegationTrigger: delegationTriggerPolicy(settings),
-    }))
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => {
+      const sessionCatalog = await readSessionCatalog(agent.id, signal).catch(() => null)
+      return {
+        ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
+        hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
+        agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
+        ...(await getRoles({ callerCatalog: sessionCatalog }).then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
+        ...(typeof sessionCatalog?.delegationEnabled === 'boolean' ? { delegationEnabled: sessionCatalog.delegationEnabled } : {}),
+        sessionNaming: sessionNamingPolicy(settings),
+        delegationTrigger: delegationTriggerPolicy(settings, sessionCatalog),
+      }
+    })
     add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. For direct user tasks, apply the current delegationTrigger rule even if the user did not ask for a new session. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
       title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
       host: { type: 'string', description: 'Saved SSH Host name; omit to create on this Host.' }, agent: { type: 'string', description: 'An existing Agent configuration name, such as tcodex.' },
@@ -402,7 +423,7 @@ export async function apply(ctx, config = {}) {
       workspace: { type: 'string', description: 'Workspace name or path returned for the selected execution Host by kode_sessions_list. Required when more than one target workspace exists.' },
       workspace_id: { type: 'string', description: 'Exact workspace identity returned for the selected Host; never copy one from a different Host.' },
       cwd: { type: 'string', description: 'Existing registered Kode workspace path on the selected Host. Does not create a workspace.' }, idempotency_key: { type: 'string', required: true },
-      task_id: { type: 'string', description: 'A task on your bot task board that this conversation will do (local Host only); Kode then follows it for you.' },
+      task_id: { type: 'string', description: 'On the local Host, bind an existing bot task or pass the ID returned by bot_task_update.' },
       runtime: { type: 'string', enum: ['dsh', 'tui'], description: "Target local runtime surface: 'dsh' (default structured chat view) or 'tui' (native Kode terminal tab)." },
       worktree: {
         description: 'Run the new local session in its own Kode-managed git worktree of the target repository (true, or options). Locked to the session and tracked until merged back and cleaned up.',
@@ -489,16 +510,19 @@ export async function apply(ctx, config = {}) {
         created = await creator.create(args, agent)
       }
       const linked = Boolean(args.task_id) && created.address.node_id === node.node_id
-      await linkCreatedSession({ admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id,
-        created, taskId: linked ? args.task_id : undefined, signal })
-      if (linked) await admin.call(`${PREFIX}workbench/bot-tasks`, { action: 'upsert', task: { id: args.task_id, session: { runtime: 'dsh', session_id: created.address.session_id } } }, signal)
       const assignmentClient = node.session_archive === true ? admin : client
-      const assignment = await assignmentClient.call(`${PREFIX}messages`, {
-        ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
-        target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
-        idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
-        ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
-      }, signal)
+      const assignment = await assignCreatedSession({
+        admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id, created,
+        taskId: linked ? args.task_id : undefined, signal,
+        archive: id => archiveDshSession(ctx, id),
+        attach: isRemoteHost ? undefined : () => creator.attachAssigned?.(created),
+        send: () => assignmentClient.call(`${PREFIX}messages`, {
+          ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
+          target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
+          idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
+          ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
+        }, signal),
+      })
       entry.delegatedTo.set(`${created.address.node_id}/${created.address.session_id}`, {
         assignmentId: assignment.id,
         title: created.title,
@@ -636,7 +660,8 @@ export async function apply(ctx, config = {}) {
         }
       }
     }
-    for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
+    const childSession = agent.session?.header?.parentSession || agent.session?.header?.origin === 'subagent' || agent.session?.header?.delegationDepth > 0
+    for (const tool of memoryTools.filter(tool => !childSession || tool.name !== 'memory_propose')) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
       await linkNativeLineage(signal)
       // Per-call routing state: these must live inside the tool callback, not
       // inside linkNativeLineage (PR #162 left them there, making every
@@ -660,13 +685,27 @@ export async function apply(ctx, config = {}) {
     if (wecom) {
       for (const tool of wecomTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
         if (tool.name === 'wecom_message_send') {
+          const rawAttachments = Array.isArray(args?.attachments) ? args.attachments : []
+          const cwd = String(agent.session?.header?.cwd ?? '').trim()
+          const resolvedArgs = rawAttachments.length && cwd
+            ? {
+                ...args,
+                attachments: rawAttachments.map(item => {
+                  const rawPath = typeof item === 'string' ? item : item?.path ?? item?.file_path ?? item?.filePath
+                  const value = String(rawPath ?? '').trim()
+                  if (!value || value.startsWith('~') || isAbsolute(value)) return item
+                  const resolved = resolve(cwd, value)
+                  return typeof item === 'string' ? resolved : { ...item, path: resolved }
+                }),
+              }
+            : args
           const owner = await sessionBot(admin, agent, signal)
-          const draft = await draftOutbound(admin, agent, args, signal, owner)
+          const draft = await draftOutbound(admin, agent, resolvedArgs, signal, owner)
           if (draft) {
             await wecom.replyStreams.drafted(agent.id, String(args.chat_id ?? '')).catch(() => {})
             return draft
           }
-          return runWeComTool(wecom, tool.name, { ...args, owner_bot_id: owner?.id, session_id: agent.id }, signal)
+          return runWeComTool(wecom, tool.name, { ...resolvedArgs, owner_bot_id: owner?.id, session_id: agent.id }, signal)
         }
         return runWeComTool(wecom, tool.name, args, signal)
       })
@@ -848,6 +887,9 @@ export async function apply(ctx, config = {}) {
     },
   )
   ctx.provide?.('kodeMessagingTools', {
+    readCatalog: readSessionCatalog,
+    digest: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
+    digestSettings: signal => admin.call(PREFIX + 'memory/auto-digest', undefined, signal),
     ensure: async (agent, { signal } = {}) => {
       if (!shouldInstall(agent) || stop.signal.aborted || agent.disposed) return
       if (active.get(agent.id)?.agent === agent) return
@@ -874,30 +916,60 @@ export async function apply(ctx, config = {}) {
   // Minimal/headless Hosts may omit the model and Web capabilities entirely.
   if (runtimeConfig.agentRuntime !== false && ctx.inject) ctx.inject(['llm', 'sessionProjections'], async runtimeCtx => {
     const service = await installAgentRuntime(runtimeCtx, { ...runtimeConfig, backendClient: admin, agentProfilesFile: runtimeConfig.agentProfilesFile ?? join(dirname(stateFile), `agents-${node.node_id}.json`), ...(runtimeConfig.sharedBackendState ? { modelCatalogCacheFile: join(stateDir, 'dsh-model-catalog-cache.json') } : {}) }).catch(error => { console.error('Kode Agent runtime initialization failed:', error.stack); throw error })
-    const hub = new ExtensionHub(admin)
     // The hub revision only changes when native plugins are toggled; reading
     // the workbench document on every model-catalog lookup adds a serial
     // dependency to the startup path and churns the catalog cache key.
     let revision = { value: 0, at: 0 }
     service.adapter.extensionRevision = async () => {
       if (Date.now() - revision.at < 5000) return revision.value
-      revision = { value: (await hub.read()).revision, at: Date.now() }
+      const value = (await hub.read()).revision
+      // Direct bridge changes (including migrations) bypass the Host API.
+      // Detect them on reuse without scheduling an idle polling timer.
+      if (revision.at && value !== revision.value) await service.adapter.invalidateExtensions()
+      revision = { value, at: Date.now() }
       return revision.value
     }
     const resolveProfile = service.adapter.resolveProfile
-    service.adapter.resolveProfile = async (profile, agent) => hub.nativeProfile(await resolveProfile(profile, agent))
+    service.adapter.overlayContext = agent => hub.context(agent, service.profiles.binding(agent.id)?.threadId)
+    service.adapter.resolveProfile = async (profile, agent) => {
+      const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
+      return hub.nativeProfile(await resolveProfile(profile, agent), context)
+    }
+    service.adapter.resetExtensionRevision = () => { revision.at = 0 }
+    service.refreshBotOverlays = async botId => {
+      await service.adapter.invalidateExtensions(botId)
+      const roster = await admin.call('/api/v1/messaging/workbench/bots')
+      const bot = roster.bots.find(row => row.id === botId)
+      if (!bot) return
+      const snapshot = await hub.read()
+      for (const profile of service.profiles.list()) {
+        if (!snapshot.profileTargets?.[profile.id]) continue
+        for (const child of [false, true]) {
+          await hub.nativeProfile(profile, { botId, child, home: roster.homes?.[botId], skills: bot.skills }, snapshot)
+        }
+      }
+    }
     runtimeReady = true
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {
         let stopped = false
+        // Stagger cold local-model probing past initial paint and quota warmup,
+        // and skip probing altogether when the disk-backed warm cache already has models.
         const timer = setTimeout(() => {
           if (stopped) return
           const profile = service.profiles.usesSharedRegistry
             ? service.profiles.defaultLaunchProfile?.()
             : service.profiles.list?.().find(p => p.id === service.profiles.defaultProfileId)
           if (!profile || profile.type === 'dsh' || !service.hasRuntime?.(profile.type)) return
-          void service.adapter.listModels?.(profileRoute(profile.id), profile, service.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel).catch(() => {})
-        }, 3000)
+          const route = profileRoute(profile.id)
+          const hint = service.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel
+          void Promise.resolve(service.adapter.warmModels?.(route, profile, hint))
+            .then(warm => {
+              if (stopped || (Array.isArray(warm) && warm.length > 0)) return
+              return service.adapter.listModels?.(route, profile, hint)
+            })
+            .catch(() => {})
+        }, 8000)
         timer.unref?.()
         return () => { stopped = true; clearTimeout(timer) }
       }, 'kode.agent-model-warmup')

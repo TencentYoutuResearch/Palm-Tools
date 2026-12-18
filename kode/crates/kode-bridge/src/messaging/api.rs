@@ -94,6 +94,10 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/worktrees/sync-primary", post(worktrees_sync_primary))
         .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
         .route("/api/v1/messaging/worktrees/migrate-workspaces", post(worktrees_migrate_workspaces))
+        .route("/api/v1/messaging/memory/auto-digest", get(digest_config).post(save_digest))
+        .route("/api/v1/messaging/memory/auto-digest/run", post(run_digest))
+        .route("/api/v1/messaging/memory/git", get(memory_git_status).post(memory_git_configure))
+        .route("/api/v1/messaging/memory/git/sync", post(memory_git_sync))
         .route("/api/v1/messaging/memory/tool", post(memory_tool))
         .route("/api/v1/messaging/memory/pending", get(memory_pending_list))
         .route("/api/v1/messaging/memory/pending/:id/review", post(memory_pending_review))
@@ -142,6 +146,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/agent-bindings", get(agent_bindings).post(save_agent_bindings).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/api/v1/messaging/workbench/agents", get(agent_catalog).post(change_agent))
         .route(kode_relay_protocol::BOT_ROSTER_PATH, get(bot_roster).post(change_bots))
+        .route("/api/v1/messaging/workbench/bots/owner", get(bot_session_owner))
         .route("/api/v1/messaging/workbench/sessions", get(workbench_sessions))
         .route("/api/v1/messaging/workbench/workspaces", get(workspaces).post(change_workspace))
         .route("/api/v1/messaging/workbench/workspaces/hosts", get(workspace_hosts))
@@ -349,14 +354,78 @@ fn document_key(key: &str) -> Result<()> {
     }
     Ok(())
 }
-async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>) -> Result<Json<serde_json::Value>> {
-    admin(&hub, &h)?; document_key(&key)?;
-    if key == "workspaces" {
-        return Ok(Json(tokio::task::spawn_blocking(move || { let _gate = hub.gate.lock(); super::workspaces::ensure(&hub) }).await.map_err(anyhow::Error::from)??));
+#[derive(Deserialize)]
+struct DocumentQuery {
+    if_none_match_rev: Option<u64>,
+}
+
+fn document_response(h: &HeaderMap, query: Option<u64>, doc: &serde_json::Value) -> Response {
+    let rev = doc["revision"].as_u64().unwrap_or_default();
+    // Remote profiles and local bindings advance independently.
+    let remote = doc.get("authority_node_id").is_some();
+    let tag = if remote {
+        use sha2::Digest;
+        format!("\"{:x}\"", sha2::Sha256::digest(serde_json::to_vec(doc).unwrap()))
+    } else {
+        format!("\"{rev}\"")
+    };
+    let unchanged = (!remote && query == Some(rev)) || h.get_all("if-none-match").iter()
+        .filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim)
+        .any(|v| v == "*" || v.strip_prefix("W/").unwrap_or(v) == tag);
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(doc).into_response()
+    };
+    response.headers_mut().insert("etag", tag.parse().unwrap());
+    response.headers_mut().insert("x-kode-revision", rev.into());
+    response
+}
+
+async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>, Query(q): Query<DocumentQuery>) -> Result<Response> {
+    admin(&hub, &h)?;
+    document_key(&key)?;
+    let respond = |doc: &serde_json::Value| document_response(&h, q.if_none_match_rev, doc);
+    if key == super::delegation_roles::KEY {
+        return Ok(respond(&super::delegation_roles::document(&hub).await?));
     }
-    if key == "agents" { return Ok(Json(super::agent_authority::document(&hub).await?)); }
-    if key == super::delegation_roles::KEY { return Ok(Json(super::delegation_roles::document(&hub).await?)); }
-    Ok(Json(hub.store.document(&key)?))
+    if key == "agents" && super::agent_authority::node(&hub)?.is_some() {
+        return Ok(respond(&super::agent_authority::document(&hub).await?));
+    }
+    let doc = hub.store.shared_document(&key)?;
+    if key == "workspaces" && doc["value"].is_null() {
+        return Ok(respond(&tokio::task::spawn_blocking(move || { let _gate = hub.gate.lock(); super::workspaces::ensure(&hub) }).await.map_err(anyhow::Error::from)??));
+    }
+    if key == "agents" {
+        let rev = doc["revision"].as_u64();
+        let probe = respond(&json!({"revision":rev}));
+        if probe.status() == StatusCode::NOT_MODIFIED { return Ok(probe); }
+        return Ok(respond(&super::agents::local_execution_document(&hub)?));
+    }
+    Ok(respond(&doc))
+}
+
+#[test]
+fn document_validators() {
+    let mut headers = HeaderMap::new();
+    let doc = json!({"revision":7,"value":{}});
+    assert_eq!(document_response(&headers, Some(6), &doc).status(), StatusCode::OK);
+    assert_eq!(document_response(&headers, Some(7), &doc).status(), StatusCode::NOT_MODIFIED);
+    headers.insert("if-none-match", "\"6\", W/\"7\"".parse().unwrap());
+    let response = document_response(&headers, None, &doc);
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()["etag"], "\"7\"");
+    assert_eq!(response.headers()["x-kode-revision"], "7");
+    // An authority can edit profiles without changing this host's binding revision.
+    let mut remote = json!({"revision":7,"authority_node_id":"peer","value":{"profiles":[]}});
+    let first = document_response(&headers, Some(7), &remote);
+    assert_eq!(first.status(), StatusCode::OK);
+    headers.insert("if-none-match", first.headers()["etag"].clone());
+    assert_eq!(document_response(&headers, Some(7), &remote).status(), StatusCode::NOT_MODIFIED);
+    remote["value"]["profiles"] = json!([{"id":"new"}]);
+    assert_eq!(document_response(&headers, Some(7), &remote).status(), StatusCode::OK);
+    remote["revision"] = json!(8);
+    assert_eq!(document_response(&headers, Some(8), &remote).status(), StatusCode::OK);
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -369,17 +438,26 @@ async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path
         super::delegation_roles::validate(&update.value)?;
         return Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?));
     }
-    if key == "workspaces" { super::workspaces::validate(&update.value)?; }
+    // Tab moves and pin changes also save this document. Only newly archived
+    // parents need a lifecycle pass (and potentially a live Git recheck).
+    if key == "workspaces" {
+        let worker = hub.clone();
+        let (saved, archive_added) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            super::workspaces::validate(&update.value)?;
+            let prior = worker.reconcile_archive_visibility()?.ids.clone();
+            let added = update.value["global"]["archivedSessionIds"].as_array().into_iter().flatten()
+                .filter_map(serde_json::Value::as_str).any(|id| !prior.contains(id));
+            Ok((worker.store.save_document(&key, update.expected_revision, update.value)?, added))
+        }).await.map_err(anyhow::Error::from)??;
+        if archive_added {
+            super::session_lifecycle::settle_after_completion(&hub).await;
+        }
+        return Ok(Json(saved));
+    }
     if key == "agents" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate=hub.gate.lock(); super::agents::save(&hub,update.expected_revision,update.value) }).await.map_err(anyhow::Error::from)??));
     }
-    let saved = hub.store.save_document(&key, update.expected_revision, update.value)?;
-    // dsh's archive-session writes `workspaces` directly; children of a newly
-    // archived parent must not wait for the idle timeout or the hourly pass.
-    if key == "workspaces" {
-        super::session_lifecycle::settle_after_completion(&hub).await;
-    }
-    Ok(Json(saved))
+    Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?))
 }
 async fn agent_authority(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
@@ -411,6 +489,21 @@ async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<se
         .await.map_err(|e| Error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+#[derive(Deserialize)]
+struct BotOwnerQuery {
+    session_id: String,
+}
+
+async fn bot_session_owner(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Query(query): Query<BotOwnerQuery>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    let bot = super::ext::session_tools::session_owner(&hub, &query.session_id)?;
+    Ok(Json(json!({"bot_id":bot.map(|bot| bot.id)})))
+}
+
 fn desktop_bot_roster(hub: &Hub) -> Result<Json<serde_json::Value>> {
     let (revision, roster) = super::bots::roster(hub)?;
     // Front ends that run a bot outside the GUI runtime (dsh) send this text
@@ -422,8 +515,8 @@ fn desktop_bot_roster(hub: &Hub) -> Result<Json<serde_json::Value>> {
     let effective_prompts: serde_json::Map<String, serde_json::Value> = roster.bots.iter()
         .map(|bot| (bot.id.clone(), json!(super::bot_prompt::effective_prompt_from_docs(bot, &voices, &connectors))))
         .collect();
-    let index_doc = hub.store.document("session-index").unwrap_or_default();
-    let runtime_snaps = hub.ctx.upgrade().map(|ctx| ctx.runtimes.snapshots()).unwrap_or_default();
+    let index_doc = hub.store.shared_document("session-index").unwrap_or_default();
+    let runtime_snaps = hub.ctx.upgrade().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
     let alias_graph = super::bot_prompt::build_session_aliases(&index_doc, &runtime_snaps);
     let (main_aliases, adopted_aliases) = super::bot_prompt::roster_session_maps(&roster, &alias_graph);
     let root = roster.root();
@@ -461,15 +554,13 @@ fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde
 }
 async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
-    let preserve = body["bot"].get("workspaces").is_none();
-    let change = match serde_json::from_value(body).map_err(|error| Error(StatusCode::BAD_REQUEST, error.to_string()))? {
-        super::bots::Change::Upsert { bot } if preserve => super::bots::Change::UpsertPreservingWorkspaces { bot },
-        other => other,
-    };
-    let (roster, saved_id) = super::bots::change_with_saved_id(&hub, change)?;
-    let mut result = json!({"bots":bots_with_unread(&hub, &roster)?});
-    if let Some(id) = saved_id {
+    let change = super::bots::change_request(&hub, body).await?;
+    let mut result = json!({"bots":bots_with_unread(&hub, &change.roster)?});
+    if let Some(id) = change.saved_id {
         result["saved_id"] = json!(id);
+    }
+    if !change.warnings.is_empty() {
+        result["warnings"] = json!(change.warnings);
     }
     Ok(Json(result))
 }
@@ -521,12 +612,12 @@ async fn workbench_catalog(
         // snapshot is replicated. Use that live list when present.
         let endpoints = match state.get("endpoints") {
             Some(rows) => rows.clone(),
-            None => hub.store.document("session-index")?
+            None => hub.store.shared_document("session-index")?
                 .pointer("/value/gui/endpoints").cloned().unwrap_or_default(),
         };
         return Ok(Json(json!({"endpoints": endpoints.as_array().map(Vec::as_slice).unwrap_or_default()})));
     }
-    let document = hub.store.document("session-index")?;
+    let document = hub.store.shared_document("session-index")?;
     if let Some(gui) = document.pointer("/value/gui").and_then(|value| value.as_object()) {
         if let Some(state) = state.as_object_mut() { for (key, value) in gui { state.insert(key.clone(), value.clone()); } }
     }
@@ -549,7 +640,7 @@ async fn workbench_catalog(
             if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
         } else {tabs.push(tab);}
     }
-    let workspace_document=hub.store.document("workspaces")?;
+    let workspace_document=hub.store.shared_document("workspaces")?;
     let mut archived = super::session_catalog::ArchiveLookup::new(&workspace_document);
     let mut native_sessions = std::collections::HashMap::new();
     for row in document.pointer("/value/native_sessions").and_then(serde_json::Value::as_array).into_iter().flatten() {
@@ -960,35 +1051,24 @@ async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut inp
     admin(&hub,&h)?;
     let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
         let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-        let workspace_document = hub.store.document("workspaces")?;
-        enforce_archive_visibility(&mut input, &workspace_document["value"]);
-        let archived = workspace_document["value"]["global"]["archivedSessionIds"]
-            .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-        ctx.runtimes.retire_archived(&ctx, &archived)?;
-        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&ctx, &mut input); }
-        let runtime=input.runtime.clone();
-        let result=ctx.runtimes.publish(&ctx,input)?;
-        if runtime=="gui" && result["sessions"].as_array().is_some_and(|rows| !rows.is_empty()) {
-            // Snapshot the directory once, not once per published tab.
-            let snapshots: std::collections::HashMap<u64, serde_json::Value> = ctx.runtimes.snapshots().into_iter()
-                .filter_map(|snapshot| snapshot["local_id"].as_u64().map(|id| (id, snapshot))).collect();
-            for row in result["sessions"].as_array().into_iter().flatten() {
-                if let Some(id)=row["id"].as_u64() {
-                    let title=snapshots.get(&id).and_then(|snapshot| snapshot["dto"]["title"].as_str()).unwrap_or("Kode session");
-                    let sid=format!("kode:runtime:gui:{id}");
-                    hub.store.register(RegisterRequest{session_id:sid.clone(),title:title.into(),runtime:"kode".into(),owner_token:hub.store.db_token(&sid)?})?;
-                    hub.native.lock().insert(sid,id);
-                }
-            }
+        let archives = hub.reconcile_archive_visibility()?;
+        enforce_archive_visibility(&mut input, &archives.ids);
+        if input.runtime == "dsh" && !input.sessions.is_empty() { crate::session_images::project_dsh_images(&ctx, &mut input); }
+        let mut gui = Vec::new();
+        let result = ctx.runtimes.publish_with_titles(&ctx, input, &mut gui)?;
+        drop(archives);
+        if !gui.is_empty() { hub.store.dispatch.notify_one(); }
+        for (id, title) in gui {
+            let sid = format!("kode:runtime:gui:{id}");
+            hub.store.sync_native_session(&sid, &title, true)?;
+            hub.native.lock().insert(sid, id);
         }
         Ok(result)
     }).await.map_err(anyhow::Error::from)??;
     Ok(Json(result))
 }
 
-fn enforce_archive_visibility(input: &mut crate::runtime::Publication, workspaces: &serde_json::Value) {
-    let archived: std::collections::HashSet<&str> = workspaces["global"]["archivedSessionIds"]
-        .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+fn enforce_archive_visibility(input: &mut crate::runtime::Publication, archived: &std::collections::HashSet<String>) {
     for session in &mut input.sessions {
         if archived.contains(session.session_id.as_str())
             || session.dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
@@ -1012,12 +1092,12 @@ mod archive_visibility_tests {
                 {"session_id":"active","dto":{"status":"idle"},"events":[]}
             ]
         })).unwrap();
-        enforce_archive_visibility(&mut input, &json!({"global":{"archivedSessionIds":["archived"]}}));
+        enforce_archive_visibility(&mut input, &["archived".to_owned()].into());
         assert_eq!(input.sessions[0].dto["status"], "exited");
         assert!(input.sessions[0].events.is_empty());
         assert_eq!(input.sessions[1].dto["status"], "exited");
         assert_eq!(input.sessions[2].dto["status"], "idle");
-        enforce_archive_visibility(&mut input, &json!({}));
+        enforce_archive_visibility(&mut input, &Default::default());
         assert_eq!(input.sessions[2].dto["status"], "idle");
     }
 }
@@ -1068,7 +1148,9 @@ async fn runtime_request(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input):
 struct RuntimeSessionsQuery {
     #[serde(default)]
     runtimes_only: Option<String>,
+    live_only: Option<String>,
     runtime: Option<String>,
+    projection: Option<String>,
 }
 async fn runtime_sessions(
     State(hub): State<Arc<Hub>>,
@@ -1080,11 +1162,27 @@ async fn runtime_sessions(
     if matches!(query.runtimes_only.as_deref(), Some("1" | "true")) {
         return Ok(Json(json!({"sessions": [], "runtimes": runtimes})));
     }
-    let mut snapshots = ctx.runtimes.snapshots_for(query.runtime.as_deref());
-    super::project_ctx_sessions(&ctx, &mut snapshots);
-    let mut result = json!({"sessions":snapshots.into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
-    super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
-    Ok(Json(result))
+    tokio::task::spawn_blocking(move || {
+        let publisher = query.runtime.as_deref() == Some("gui") && query.projection.as_deref() == Some("publication");
+        let mut snapshots = if publisher {
+            ctx.runtimes.gui_publications()
+        } else {
+            let live_only = matches!(query.live_only.as_deref(), Some("1" | "true"));
+            let mut rows = ctx.runtimes.directory(query.runtime.as_deref(), live_only);
+            super::project_ctx_sessions(&ctx, &mut rows);
+            rows
+        };
+        let mut result = json!({"runtimes":runtimes});
+        result["sessions"] = serde_json::Value::Array(snapshots.iter_mut().map(|s| s["dto"].take()).collect());
+        if !publisher {
+            let archives = hub.reconcile_archive_visibility()?.ids.clone();
+            super::session_visibility::filter_archived(&mut result, &archives);
+            if query.projection.as_deref() == Some("desktop") {
+                result["archive_filtered"] = json!(true);
+            }
+        }
+        Ok(Json(result))
+    }).await.map_err(anyhow::Error::from)?
 }
 
 async fn cloud_status(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<crate::cloud_sync::CloudSyncStatus>> {
@@ -1274,16 +1372,32 @@ struct IntegrationStatus {
     kode_version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_delegation_trigger_prompt: Option<String>,
+    #[serde(rename = "memoryConfig", skip_serializing_if = "Option::is_none")]
+    memory_config: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct IntegrationQuery {
     delegation: Option<bool>,
+    caller_session: Option<String>,
 }
 
 async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<IntegrationQuery>) -> Result<Json<IntegrationStatus>> {
-    auth(&hub, &h)?;
+    let source = match auth(&hub, &h)? {
+        Principal::Admin => query.caller_session,
+        Principal::Session(source) => Some(source),
+    };
     let mut settings = super::integrations::settings(&hub)?;
+    // Session MCP reads this endpoint even with messaging turned off.
+    // An unqualified owner request must always see the global settings.
+    let memory_config = if let Some(source) = source {
+        let bot = super::ext::session_tools::session_owner(&hub, &source)?;
+        let policy = super::bots::memory_policy(bot.as_ref(), settings.memory_enabled);
+        settings.memory_enabled = policy.enabled;
+        Some(json!(policy))
+    } else {
+        None
+    };
     let policy = if query.delegation == Some(false) {
         None
     } else {
@@ -1300,15 +1414,23 @@ async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(que
         .map(|(prompt, default)| (prompt, Some(default)))
         .unwrap_or_default();
     settings.delegation_trigger_prompt = prompt;
-    Ok(Json(IntegrationStatus { settings, kode_version: env!("CARGO_PKG_VERSION"), default_delegation_trigger_prompt }))
+    Ok(Json(IntegrationStatus { settings, kode_version: env!("CARGO_PKG_VERSION"), default_delegation_trigger_prompt, memory_config }))
 }
 // Git runs synchronously, so every worktree call leaves the async executor.
 async fn worktree_call(hub: Arc<Hub>, h: &HeaderMap, call: impl FnOnce(&Hub) -> anyhow::Result<serde_json::Value> + Send + 'static) -> Result<Json<serde_json::Value>> {
     admin(&hub, h)?;
     Ok(Json(tokio::task::spawn_blocking(move || call(&hub)).await.map_err(anyhow::Error::from)??))
 }
-async fn worktrees_scan(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<super::worktrees::ScanQuery>) -> Result<Json<serde_json::Value>> {
-    worktree_call(hub, &h, move |hub| super::worktrees::scan(hub, &query)).await
+#[derive(Deserialize)]
+struct WorktreeQuery {
+    #[serde(flatten)]
+    scan: super::worktrees::ScanQuery,
+    force: Option<String>,
+    refresh: Option<String>,
+}
+async fn worktrees_scan(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<WorktreeQuery>) -> Result<Json<serde_json::Value>> {
+    let force = [query.force, query.refresh].iter().any(|flag| matches!(flag.as_deref(), Some("true" | "1")));
+    worktree_call(hub.clone(), &h, move |_| super::worktrees::scan_http(&hub, &query.scan, force)).await
 }
 async fn worktrees_create(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::CreateInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::create(hub, input)).await
@@ -1367,7 +1489,7 @@ async fn lifecycle_preview(hub: &Arc<Hub>, node: Option<&str>) -> Result<Json<se
     }
     let clone = hub.clone();
     Ok(Json(tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-        let snapshot = super::session_lifecycle::snapshot(&clone, crate::now_ms())?;
+        let snapshot = super::session_lifecycle::preview(&clone, crate::now_ms())?;
         let planned = super::session_lifecycle::plan(
             &snapshot.sessions, &snapshot.policy, crate::now_ms(),
             super::session_lifecycle::Mode::DryRun,
@@ -1429,9 +1551,46 @@ async fn memory_tool(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(input):Json<
 fn valid_memory_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
-async fn memory_pending_list(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+async fn memory_git_status(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    Ok(Json(super::integrations::memory_pending(&hub).await?))
+    Ok(Json(super::integrations::memory_git_status(&hub).await?))
+}
+
+async fn memory_git_configure(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<super::integrations::MemoryGitOptions>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::memory_git_configure(&hub, input).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryGitSync {
+    #[serde(default)]
+    pull_only: bool,
+}
+
+async fn memory_git_sync(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<MemoryGitSync>,
+) -> Result<Json<kode_memory::SyncReport>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::memory_git_sync(&hub, input.pull_only).await?))
+}
+
+#[derive(Deserialize)]
+struct MemoryPendingQuery {
+    scope: Option<String>,
+}
+async fn memory_pending_list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<MemoryPendingQuery>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::memory_pending(&hub, query.scope.as_deref()).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1516,7 +1675,7 @@ struct NativeResolution { native_id:u64, process_id:u64 }
 async fn resolve_native(State(hub):State<Arc<Hub>>,h:HeaderMap,Json(input):Json<NativeResolution>)->Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
     let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    let id=ctx.runtimes.snapshots().iter().find(|row|row["dto"]["runtime"]=="gui" && row["dto"]["native_runtime_id"]==input.native_id && row["dto"]["native_process_id"]==input.process_id).and_then(|row|row["local_id"].as_u64()).ok_or_else(||Error(StatusCode::NOT_FOUND,"GUI session has not published yet".into()))?;
+    let id=ctx.runtimes.shared_identities().iter().find(|row|row["dto"]["runtime"]=="gui" && row["dto"]["native_runtime_id"]==input.native_id && row["dto"]["native_process_id"]==input.process_id).and_then(|row|row["local_id"].as_u64()).ok_or_else(||Error(StatusCode::NOT_FOUND,"GUI session has not published yet".into()))?;
     native_credential(State(hub),h,Path(id)).await
 }
 
@@ -1717,4 +1876,22 @@ async fn pending_cancellations(
         None
     };
     Ok(Json(json!({"cancellations":records,"next":next})))
+}
+
+use kode_memory::runtime_context::AutoDigest;
+
+async fn digest_config(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<AutoDigest>> {
+    admin(&hub, &h)?;
+    Ok(Json(AutoDigest::load()))
+}
+
+async fn save_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<AutoDigest>) -> Result<Json<AutoDigest>> {
+    admin(&hub, &h)?;
+    tokio::task::spawn_blocking(move || input.save()).await.map_err(anyhow::Error::from)??;
+    Ok(Json(AutoDigest::load()))
+}
+
+async fn run_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::integrations::digest::Request>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::digest::run(&hub, input).await?))
 }

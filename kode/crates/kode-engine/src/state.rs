@@ -677,8 +677,14 @@ fn spawn_prompt_scan_loop(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // 上次推给前端的状态(per session)— 用来去重 emit
         let mut last_status: HashMap<SessionId, &'static str> = HashMap::new();
+        let mut wake = bus.session_wakes();
         loop {
-            tick.tick().await;
+            if sessions.lock().values().all(|s| matches!(s.state.status, kode_core::session::state::Status::Exited(_))) {
+                tokio::select! { _ = wake.changed() => {}, _ = tokio::time::sleep(Duration::from_secs(30)) => {} }
+                tick.reset();
+            } else {
+                tick.tick().await;
+            }
 
             // 1. 拍快照 —— 分两阶段,把锁持有时间压到最短,避免阻塞 write_input
             //    带来的按键乱序/卡顿。

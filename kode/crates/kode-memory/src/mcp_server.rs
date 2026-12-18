@@ -35,6 +35,79 @@ struct State {
     identity: AgentIdentity,
 }
 
+fn standalone_identity(root: &std::path::Path, record_usage: bool) -> Result<AgentIdentity> {
+    let cwd = std::env::var_os("KODE_MEMORY_CWD").map(std::path::PathBuf::from);
+    let project = cwd.as_deref().and_then(|path| {
+        let project = if record_usage {
+            crate::runtime_context::project_scope(root, path)
+        } else {
+            crate::runtime_context::project_identity::registered_scope(root, path)
+        };
+        project.unwrap_or_else(|error| {
+            tracing::warn!(%error, "Workspace identity unavailable, using shared memory only");
+            None
+        })
+    });
+    Ok(AgentIdentity {
+        author: std::env::var("KODE_BACKEND_KEY")?,
+        session: std::env::var("KODE_SESSION_ID")?,
+        usage_session: Some(standalone_usage_session(
+            std::env::var("KODE_MEMORY_SESSION").ok(),
+        )),
+        default_scope: project,
+        project_scope: None,
+        authorized_scopes: Vec::new(),
+        bot_scope: None,
+        record_usage,
+    })
+}
+
+/// Compare ordered facts and their scopes without a second recall, budget
+/// charge, or metrics search. Do not return local content to the caller.
+pub fn shadow_matches(args: &Value, response: &Value) -> Result<bool> {
+    let root = crate::runtime_context::project_scope_root();
+    let identity = standalone_identity(&root, false)?;
+    let scopes = identity.restrict(args, Some(&root))?;
+    let store = MemoryStore::open_index_only(&root)?;
+    let local = store.scoped_hits(
+        &scopes,
+        args["query"].as_str().context("Missing query")?,
+        args["current_path"].as_str(),
+        args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize,
+    )?;
+    let remote = response["hits"].as_array().context("Missing hits")?;
+    Ok(remote.len() == local.len()
+        && remote.iter().zip(local).all(|(row, hit)| {
+            row["id"] == hit.id && row["scope"] == hit.scope && row["snippet"] == hit.snippet
+        }))
+}
+
+fn local_state(offline: bool) -> Result<State> {
+    let root = match std::env::var("KODE_MEMORY_ROOT") {
+        Ok(v) => std::path::PathBuf::from(v),
+        Err(_) => dirs::home_dir()
+            .context("no home dir")?
+            .join(".kode-memory"),
+    };
+
+    let identity = standalone_identity(&root, true)?;
+    Ok(State {
+        store: Mutex::new(if offline {
+            MemoryStore::open_existing_or_init(&root)?
+        } else {
+            MemoryStore::open(&root)?
+        }),
+        budget: Mutex::new(BudgetStore::open(&root)?),
+        identity,
+    })
+}
+
+/// Reuse standalone ownership and review gates. Never accept identity from tool input.
+pub async fn offline_tool(name: &str, args: &Value) -> Result<Value> {
+    let state = tokio::task::spawn_blocking(|| local_state(true)).await??;
+    agent_tool(name, args, &state.store, &state.budget, &state.identity).await
+}
+
 pub async fn run() -> Result<()> {
     // The launcher is deliberately registered in backend user configuration for
     // broad version compatibility. Only Kode-owned CLI processes expose tools;
@@ -59,35 +132,7 @@ pub async fn run() -> Result<()> {
         && !aggregated
         && std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("0");
     let state = if kode_active {
-        let root = match std::env::var("KODE_MEMORY_ROOT") {
-            Ok(v) => std::path::PathBuf::from(v),
-            Err(_) => dirs::home_dir()
-                .context("no home dir")?
-                .join(".kode-memory"),
-        };
-        eprintln!("[kode-memory-mcp] root = {}", root.display());
-        let cwd = std::env::var_os("KODE_MEMORY_CWD").map(std::path::PathBuf::from);
-        let project = cwd.as_deref().and_then(|path| {
-            crate::runtime_context::project_scope(&root, path).unwrap_or_else(|error| {
-                tracing::warn!(%error, "Workspace identity unavailable, using shared memory only");
-                None
-            })
-        });
-        let identity = AgentIdentity {
-            author: std::env::var("KODE_BACKEND_KEY")?,
-            session: std::env::var("KODE_SESSION_ID")?,
-            usage_session: Some(standalone_usage_session(
-                std::env::var("KODE_MEMORY_SESSION").ok(),
-            )),
-            default_scope: project,
-            bot_scope: None,
-            record_usage: true,
-        };
-        Some(State {
-            store: Mutex::new(MemoryStore::open(&root)?),
-            budget: Mutex::new(BudgetStore::open(&root)?),
-            identity,
-        })
+        Some(local_state(false)?)
     } else {
         // Do not even open/create the memory root for an external CLI. We retain a
         // minimal MCP handshake only because old user-level registrations may still
@@ -229,7 +274,12 @@ pub struct AgentIdentity {
     /// that number for ownership resolution only, never for usage deduplication.
     pub usage_session: Option<String>,
     pub default_scope: Option<String>,
+    /// A bot may default to shared or private writes without losing access
+    /// to its inherited project. Never populated from MCP arguments.
+    pub project_scope: Option<String>,
     pub bot_scope: Option<String>,
+    /// Read-only workspaces resolved from the current approved bot roster.
+    pub authorized_scopes: Vec<String>,
     pub record_usage: bool,
 }
 
@@ -242,9 +292,24 @@ pub(crate) fn standalone_usage_session(nonce: Option<String>) -> String {
 
 impl AgentIdentity {
     pub fn scopes(&self) -> Vec<String> {
+        let mut scopes = self.write_scopes();
+        if let Some(project) = &self.project_scope {
+            scopes.retain(|scope| scope != project);
+            scopes.insert(0, project.clone());
+        }
+        for scope in &self.authorized_scopes {
+            if !scopes.contains(scope) {
+                scopes.push(scope.clone());
+            }
+        }
+        scopes
+    }
+
+    fn write_scopes(&self) -> Vec<String> {
         let mut scopes = Vec::new();
         for scope in [
-            self.default_scope.as_deref(),
+            Some(self.default_scope.as_deref().unwrap_or("shared")),
+            self.project_scope.as_deref(),
             self.bot_scope.as_deref(),
             Some("shared"),
         ]
@@ -259,7 +324,11 @@ impl AgentIdentity {
     }
 
     fn restrict(&self, args: &Value, read_root: Option<&std::path::Path>) -> Result<Vec<String>> {
-        let all = self.scopes();
+        let all = if read_root.is_some() {
+            self.scopes()
+        } else {
+            self.write_scopes()
+        };
         if args["scope"].is_null() {
             return Ok(all);
         }
@@ -301,15 +370,16 @@ pub async fn agent_tool(
     };
     // A legacy scope returned by search may be used to read its own facts.
     // Proposal ownership remains restricted to the original session scopes.
-    let scopes = if args["scope"].is_string()
-        && matches!(
-            name,
-            "memory_context"
-                | "memory_search"
-                | "memory_list_recent"
-                | "memory_read"
-                | "memory_feedback"
-        ) {
+    let scopes = if name != "memory_propose" && args["scope"].is_null() {
+        identity.scopes()
+    } else if matches!(
+        name,
+        "memory_context"
+            | "memory_search"
+            | "memory_list_recent"
+            | "memory_read"
+            | "memory_feedback"
+    ) {
         identity.restrict(args, Some(store.lock().await.root()))?
     } else {
         identity.restrict(args, None)?
@@ -343,14 +413,14 @@ pub async fn agent_tool(
             let top_k = args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
             let mut store = store.lock().await;
             if legacy_preload(args) {
-                let candidates = store.scoped_hits(&scopes, query, path, top_k)?;
+                let candidates = store.preload_hits(&scopes, query, path, top_k)?;
                 let mut hits = Vec::with_capacity(candidates.len());
                 for hit in candidates {
                     let mut candidate = serde_json::to_value(&hit)?;
-                    candidate["auto_eligible"] = json!(store.auto_applicable(&hit.id, path)?);
+                    candidate["auto_eligible"] = json!(true);
                     hits.push(candidate);
                 }
-                return Ok(json!({"hits": hits}));
+                return Ok(json!({"hits": hits, "scopes_count": scopes.len()}));
             }
             let hits = store.agent_search(&scopes, query, path, top_k)?;
             let compact = args["compact"].as_bool() == Some(true);
@@ -419,7 +489,7 @@ pub async fn agent_tool(
         "memory_budget_status" => {
             let energy = budget.lock().await.peek_energy(&identity.author);
             Ok(
-                json!({"author":identity.author, "scope":default_scope, "scopes":scopes, "energy":energy, "max":MAX_ENERGY}),
+                json!({"author":identity.author, "scope":default_scope, "scopes":scopes, "project_scope":identity.project_scope, "authorized_scopes":identity.authorized_scopes, "energy":energy, "max":MAX_ENERGY}),
             )
         }
         "memory_propose" => {
@@ -503,11 +573,26 @@ mod tests {
                 session: "trusted-session".into(),
                 usage_session: Some("usage-session".into()),
                 default_scope: Some("project:local".into()),
+                project_scope: None,
+                authorized_scopes: Vec::new(),
                 bot_scope: Some("bot:assistant".into()),
                 record_usage: true,
             },
         };
         (dir, state)
+    }
+
+    #[test]
+    fn workspace_access_is_read_only_and_revocable() {
+        let (dir, mut state) = test_state();
+        let args = json!({"scope":"project:other"});
+        let id = &mut state.identity;
+        id.authorized_scopes.push("project:other".into());
+        assert!(id.restrict(&args, Some(dir.path())).is_ok());
+        assert!(id.restrict(&args, None).is_err());
+        assert_eq!(id.restrict(&json!({}), None).unwrap()[0], "project:local");
+        id.authorized_scopes.clear();
+        assert!(id.restrict(&args, Some(dir.path())).is_err());
     }
 
     #[test]
@@ -572,8 +657,7 @@ mod tests {
         let metrics = dir.path().join(".kode/metrics.jsonl");
         let before = std::fs::read(&metrics).unwrap();
         let candidates = call(json!({"query":"Semaphore","preload":true})).await;
-        assert_eq!(candidates.len(), 2);
-        assert!(candidates.iter().all(|hit| hit["auto_eligible"] == false));
+        assert!(candidates.is_empty());
         let applicable =
             call(json!({"query":"Semaphore","preload":true,"current_path":"src/a.rs"})).await;
         assert!(applicable
@@ -619,6 +703,31 @@ mod tests {
             .unwrap_err();
             assert!(err.to_string().contains("owner-only"));
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_proposal_is_rejected_before_charging_the_bot() {
+        let (_dir, mut state) = test_state();
+        state
+            .identity
+            .authorized_scopes
+            .push("project:other".into());
+        let id = &state.identity;
+        let before = state.budget.lock().await.peek_energy(&id.author);
+        let err = agent_tool(
+            "memory_propose",
+            &json!({
+                "scope": "project:other", "body": "Reject writing into an inherited workspace"
+            }),
+            &state.store,
+            &state.budget,
+            id,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("not available"));
+        assert_eq!(before, state.budget.lock().await.peek_energy(&id.author));
+        assert!(state.store.lock().await.list_pending().unwrap().is_empty());
     }
 
     #[tokio::test]

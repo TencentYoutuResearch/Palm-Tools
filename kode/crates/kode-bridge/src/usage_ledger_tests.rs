@@ -147,6 +147,88 @@ impl Fixture {
 }
 
 #[test]
+fn bot_runtime_usage_is_visible_before_and_after_a_ledger_pass() {
+    let f = Fixture::new();
+    let now = chrono::Utc::now().timestamp_millis();
+    let at = now - HOUR_MS;
+    let base = ".kode/bots-runtime/bot_fixture";
+    let transcript = |tokens| {
+        serde_json::json!({
+            "timestamp": at, "model": "gemini-fixture",
+            "input_tokens": tokens, "output_tokens": 5
+        })
+        .to_string()
+    };
+    let main = f.write(
+        &format!("{base}/main/antigravity/.gemini/antigravity-cli/brain/conversation/.system_generated/logs/transcript.jsonl"),
+        &[transcript(15)],
+    );
+    let child = f.write(
+        &format!("{base}/child/antigravity/.gemini/antigravity/brain/conversation/.system_generated/logs/transcript.jsonl"),
+        &[transcript(25)],
+    );
+    let rollout = f.write(
+        &format!("{base}/child/tcodex/archived_sessions/rollout-2026-12-01T09-00-00-01a08a9b-3843-7142-92df-d5e216af043b.jsonl"),
+        &[token_count(at, 100, 100)],
+    );
+    let index = f.home.join(base).join("child/tcodex/state_5.sqlite");
+    let db = Connection::open(&index).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, model TEXT, tokens_used INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_at_ms INTEGER)").unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES ('gone', ?1, 'gpt-fixture', 200, 1, ?2)",
+        params![f.home.join("missing.jsonl").to_string_lossy(), at],
+    )
+    .unwrap();
+    drop(db);
+
+    let (files, complete) = model_usage::pass_files(&f.home);
+    let overlay = f.home.join(base);
+    let files: Vec<_> = files
+        .into_iter()
+        .filter(|file| file.path.starts_with(&overlay))
+        .collect();
+    let actual: HashSet<_> = files
+        .iter()
+        .map(|file| (file.source.usage_key(), backend::usage_path_id(&file.path)))
+        .collect();
+    let expected = HashSet::from([
+        ("antigravity", backend::usage_path_id(&main)),
+        ("antigravity", backend::usage_path_id(&child)),
+        ("tcodex", backend::usage_path_id(&rollout)),
+        ("tcodex", backend::usage_path_id(&index)),
+    ]);
+    assert_eq!(actual, expected);
+    assert!(complete);
+
+    let snapshot = || {
+        model_usage::scan(
+            &model_usage::UsageCache::new(Duration::ZERO),
+            &f.home,
+            &[f.source("antigravity"), f.source("tcodex")],
+            "today",
+            Some(at - HOUR_MS),
+            Some(now),
+            Some(0),
+            Some(&f.ledger),
+        )
+        .unwrap()
+    };
+    assert_eq!(snapshot().totals.total_tokens, 350);
+    f.ledger.run_pass(now as u64, &files, complete).unwrap();
+    for (key, path) in [
+        ("antigravity", &main),
+        ("antigravity", &child),
+        ("tcodex", &rollout),
+        ("tcodex", &index),
+    ] {
+        assert!(f.state(&source_key(f.source(key), path)).is_some());
+    }
+    assert_eq!(snapshot().totals.total_tokens, 350);
+    f.ledger.run_pass(now as u64, &files, complete).unwrap();
+    assert_eq!(snapshot().totals.total_tokens, 350);
+}
+
+#[test]
 fn new_records_are_booked_once_and_appends_only_book_the_tail() {
     let f = Fixture::new();
     let now = ms("2026-12-15T12:00:00Z");
@@ -607,11 +689,18 @@ fn a_second_writer_waits_for_the_lock() {
 fn watermarks_of_long_missing_files_are_pruned_only_after_a_complete_walk() {
     let f = Fixture::new();
     let now = ms("2026-12-15T12:00:00Z");
+    // Pruning checks both the last sighting and the file's modification time.
+    // Use the simulated clock for both, regardless of the day this test runs.
+    let book = |path: PathBuf| {
+        let mut file = f.pass_file("kode-ledger", &path);
+        file.mtime_ms = Some(now);
+        f.ledger.run_pass(now as u64, &[file], true).unwrap();
+    };
     let path = f.write(
         ".kode/usage/a.jsonl",
         &[usage("g1", "gpt-5.6", now - HOUR_MS, 100)],
     );
-    f.pass(now, &[("kode-ledger", path)]);
+    book(path);
     assert_eq!(f.sources(), 1);
     let complete = f
         .ledger
@@ -619,12 +708,11 @@ fn watermarks_of_long_missing_files_are_pruned_only_after_a_complete_walk() {
         .unwrap();
     assert_eq!((complete.pruned_sources, complete.merged_hours), (1, 1));
     assert_eq!(f.sources(), 0);
-    f.write(
+    let path = f.write(
         ".kode/usage/b.jsonl",
         &[usage("g2", "gpt-5.6", now - HOUR_MS, 100)],
     );
-    let path = f.home.join(".kode/usage/b.jsonl");
-    f.pass(now, &[("kode-ledger", path)]);
+    book(path);
     let truncated = f
         .ledger
         .run_pass((now + 61 * DAY_MS) as u64, &[], false)

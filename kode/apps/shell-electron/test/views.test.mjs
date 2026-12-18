@@ -1,0 +1,483 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { compileFunction } from 'node:vm'
+import {
+  FIRST_INTERACTION_EVENTS,
+  RENDERER_ERROR_EVENTS,
+  createViewDiagnostics,
+  diagnosticId,
+  diagnosticRoute,
+  remoteScope,
+  rendererError,
+  startupDiagnostics,
+  viewTiming,
+} from '../view-diagnostics.mjs'
+
+const source = await readFile(new URL('../views.mjs', import.meta.url), 'utf8')
+const body = source
+  .slice(source.indexOf('export function extensionUrl('))
+  .replace(/\bexport\s+(?=function|class)/g, '')
+
+function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController } = {}) {
+  let nowValue = 1000
+  const events = []
+  const calls = []
+  const createdViews = []
+  const extensionSession = {
+    setProxy: async () => {},
+    resolveProxy: async () => 'DIRECT',
+    clearCache: async () => {},
+    clearStorageData: async () => {},
+  }
+
+  class MockWebContents extends EventEmitter {
+    constructor() {
+      super()
+      this.destroyed = false
+      this.executed = []
+      this.loadedUrls = []
+      this.mainFrame = { url: '' }
+      this.session = extensionSession
+    }
+    isDestroyed() { return this.destroyed }
+    close() { this.destroyed = true; this.emit('destroyed') }
+    send(channel, value) { calls.push([channel, value]) }
+    setWindowOpenHandler(fn) { this.windowOpenHandler = fn }
+    async executeJavaScript(script) {
+      this.executed.push(script)
+      return true
+    }
+    loadURL(href) {
+      this.loadedUrls.push(href)
+      this.mainFrame.url = href
+      calls.push(['loadURL', href])
+      if (loadController) return loadController(this, href)
+      return Promise.resolve()
+    }
+  }
+
+  class MockWebContentsView {
+    constructor(options) {
+      this.options = options
+      this.webContents = new MockWebContents()
+      this.bounds = { x: 0, y: 0, width: 0, height: 0 }
+      this.visible = true
+      createdViews.push(this)
+    }
+    setBounds(rect) {
+      this.bounds = rect
+      calls.push(['setBounds', rect])
+    }
+    getBounds() { return this.bounds }
+    setVisible(flag) {
+      this.visible = flag
+      calls.push(['setVisible', flag])
+    }
+  }
+
+  const window = {
+    contentView: {
+      addChildView(view) { calls.push(['addChildView', createdViews.indexOf(view)]) },
+      removeChildView(view) { calls.push(['removeChildView', createdViews.indexOf(view)]) },
+    },
+    webContents: {
+      isDestroyed: () => false,
+      setBackgroundThrottling: value => assert.equal(value, true),
+      send(channel, value) { calls.push([channel, value]) },
+      focus() { calls.push(['windowFocus']) },
+    },
+  }
+
+  let resolveCount = 0
+  const engine = {
+    child: { pid: 4242 },
+    async invoke(command) {
+      if (command === 'extension_resolve_view') {
+        resolveCount += 1
+        if (resolveDelayMs > 0) await new Promise(r => setTimeout(r, resolveDelayMs))
+        return {
+          url: 'http://127.0.0.1:6712/',
+          contribution: { drag_region: null, html_attributes: {} },
+        }
+      }
+      if (command === 'extension_list') {
+        return [{ id: 'kode.new-ui', dir: '/tmp/dsh', manifest: { version: '1.0.0' } }]
+      }
+      throw new Error('Unexpected command: ' + command)
+    },
+  }
+
+  const desktop = {
+    refresh() { calls.push(['desktopRefresh']) },
+    hideOwner() { calls.push(['desktopHide']) },
+    closeOwner() { calls.push(['desktopClose']) },
+    windowOpen() { return null },
+    childCreated() {},
+  }
+  const browser = {
+    restack() { calls.push(['browserRestack']) },
+    hideOwner() { calls.push(['browserHide']) },
+    closeOwner() { calls.push(['browserClose']) },
+  }
+
+  const mocks = {
+    powerMonitor: Object.assign(new EventEmitter(), { isOnBatteryPower: () => false }),
+    WebContentsView: MockWebContentsView,
+    app: { getPath: () => '/tmp', getVersion: () => '0.2.2-test' },
+    session: { fromPartition: () => extensionSession },
+    shell: { openExternal: async () => {} },
+    readFile: async path => {
+      if (String(path).endsWith('embed.js')) return '/*embed*/__KODE_EMBED_CONFIG__'
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    },
+    join,
+    homedir: () => '/tmp',
+    FIRST_INTERACTION_EVENTS,
+    RENDERER_ERROR_EVENTS,
+    createViewDiagnostics,
+    diagnosticRoute,
+    remoteScope,
+    rendererError,
+    startupDiagnostics,
+    viewTiming,
+    configureExtensionProxy: async () => {},
+    prepareExtensionAssets: async () => false,
+    recoverExtensionStyles: async () => false,
+  }
+
+  const { Views } = compileFunction(
+    `${body}\nreturn { Views, extensionUrl, viewBounds }`,
+    Object.keys(mocks),
+  )(...Object.values(mocks))
+
+  const log = (event, record, details = {}) => {
+    events.push({
+      event,
+      view: diagnosticId([record.extension, record.name]),
+      ...(record.fragment ? { route: diagnosticId(record.fragment) } : {}),
+      ...details,
+    })
+  }
+
+  const views = new Views(
+    window,
+    engine,
+    { shell: '/tmp/shell', embed: '/tmp/embed.js' },
+    desktop,
+    browser,
+    { hideDebounceMs, now: () => nowValue, log },
+  )
+
+  return {
+    views,
+    events,
+    calls,
+    createdViews,
+    getResolveCount: () => resolveCount,
+    advanceNow: delta => { nowValue += delta },
+  }
+}
+
+test('view diagnostics separate Electron load milestones, navigation, and whitelisted DSH hydration events', async t => {
+  let loadGate
+  const h = createHarness({
+    hideDebounceMs: 25,
+    loadController: () => new Promise(resolve => { loadGate = resolve }),
+  })
+  t.after(() => h.views.destroy())
+
+  const showing = h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1000, height: 700 },
+    fragment: 'kode-open-session=alpha',
+  })
+
+  while (!h.createdViews.length) await new Promise(r => setTimeout(r, 5))
+  const wc = h.createdViews[0].webContents
+
+  h.advanceNow(180)
+  wc.emit('dom-ready')
+
+  h.advanceNow(240)
+  wc.emit('did-finish-load')
+
+  h.advanceNow(30)
+  loadGate()
+  await showing
+
+  h.advanceNow(70)
+  wc.emit('did-navigate-in-page', {}, 'http://127.0.0.1:6712/?token=secret#kode-open-session=beta', true)
+
+  h.advanceNow(300)
+  const record = h.views.get('kode.new-ui', 'dsh')
+  await h.views.diagnose(record, {
+    level: 'info',
+    event: 'dsh-startup',
+    message: 'composer-editable page_ms=790',
+  })
+
+  const byEvent = name => h.events.find(e => e.event === name)
+  assert.deepEqual(byEvent('create'), {
+    event: 'create',
+    view: diagnosticId(['kode.new-ui', 'dsh']),
+    route: diagnosticId('kode-open-session=alpha'),
+    phase: 'electron-load',
+    elapsedMs: 0,
+  })
+  assert.equal(byEvent('dom-ready').phase, 'electron-load')
+  assert.equal(byEvent('dom-ready').elapsedMs, 180)
+  assert.equal(byEvent('did-finish-load').phase, 'electron-load')
+  assert.equal(byEvent('did-finish-load').elapsedMs, 420)
+  assert.equal(byEvent('did-finish-load').sinceDomReadyMs, 240)
+  assert.equal(byEvent('show').phase, 'electron-load')
+  assert.equal(byEvent('show').initial, true)
+  assert.equal(byEvent('show').elapsedMs, 450)
+
+  const nav = byEvent('did-navigate-in-page')
+  assert.equal(nav.phase, 'navigation')
+  assert.equal(nav.fromRoute, diagnosticId('kode-open-session=alpha'))
+  assert.equal(nav.route, diagnosticId('kode-open-session=beta'))
+  assert.equal(nav.mainFrame, true)
+  assert.doesNotMatch(JSON.stringify(nav), /secret|127\.0\.0\.1|beta|alpha/)
+
+  const hydration = byEvent('dsh-startup')
+  assert.equal(hydration.phase, 'dsh-hydration')
+  assert.equal(hydration.stage, 'composer-editable')
+  assert.equal(hydration.pageMs, 790)
+  assert.equal(hydration.elapsedMs, 820)
+  assert.equal(hydration.sinceDomReadyMs, 640)
+  assert.equal(hydration.sinceFinishLoadMs, 400)
+})
+
+test('short hide/show flicker within debounce window does not hide or interrupt in-flight load', async t => {
+  let loadGate
+  const h = createHarness({
+    hideDebounceMs: 40,
+    loadController: () => new Promise(resolve => { loadGate = resolve }),
+  })
+  t.after(() => h.views.destroy())
+
+  const show1 = h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 800, height: 600 },
+    fragment: 'kode-open-session=first',
+  })
+
+  while (!h.createdViews.length) await new Promise(r => setTimeout(r, 5))
+  const callsBeforeFlicker = h.calls.length
+  h.views.hide('kode.new-ui')
+  await new Promise(r => setTimeout(r, 10))
+  const show2 = h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 800, height: 600 },
+    fragment: 'kode-open-session=second',
+  })
+
+  loadGate()
+  await Promise.all([show1, show2])
+  await new Promise(r => setTimeout(r, 55))
+
+  assert.equal(h.createdViews.length, 1)
+  assert.equal(h.views.get('kode.new-ui', 'dsh').visible, true)
+  assert.equal(h.calls.slice(callsBeforeFlicker).some(([op, arg]) => op === 'setVisible' && arg === false), false)
+  assert.equal(h.events.some(e => e.event === 'hide'), false)
+  assert.equal(h.events.filter(e => e.event === 'show').length, 1)
+  assert.equal(h.events.filter(e => e.event === 'route-change').length, 1)
+})
+
+test('genuine hide commits after debounce and blocks stale in-flight show from covering overlays', async t => {
+  let loadGate
+  const h = createHarness({
+    hideDebounceMs: 20,
+    loadController: () => new Promise(resolve => { loadGate = resolve }),
+  })
+  t.after(() => h.views.destroy())
+
+  const show1 = h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 800, height: 600 },
+  })
+  while (!h.createdViews.length) await new Promise(r => setTimeout(r, 5))
+
+  // Modal opens before load completes.
+  h.views.hide('kode.new-ui')
+  loadGate()
+  await show1
+  await new Promise(r => setTimeout(r, 35))
+
+  const record = h.views.get('kode.new-ui', 'dsh')
+  assert.equal(record.visible, false)
+  assert.equal(h.events.some(e => e.event === 'hide'), false)
+  assert.equal(h.events.some(e => e.event === 'show'), false)
+
+  // Duplicate hide while already hidden must not log a hide either.
+  h.views.hide('kode.new-ui')
+  await new Promise(r => setTimeout(r, 35))
+  assert.equal(h.events.some(e => e.event === 'hide'), false)
+
+  // Closing the modal re-shows the view cleanly.
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 800, height: 600 },
+  })
+  assert.equal(record.visible, true)
+  assert.equal(h.events.filter(e => e.event === 'show').length, 1)
+})
+
+test('same-bounds show avoids redundant restack while explicit restack and concurrent creates behave cleanly', async t => {
+  const h = createHarness({ hideDebounceMs: 20, resolveDelayMs: 15 })
+  t.after(() => h.views.destroy())
+
+  await Promise.all([
+    h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } }),
+    h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } }),
+  ])
+  assert.equal(h.getResolveCount(), 1)
+  assert.equal(h.createdViews.length, 1)
+  const addCountAfterInitial = h.calls.filter(([op]) => op === 'addChildView').length
+  assert.equal(addCountAfterInitial, 2)
+
+  // Identical bounds show without restack should be a no-op.
+  const callsBeforeRedundant = h.calls.filter(([op]) => op === 'addChildView').length
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  assert.equal(h.calls.filter(([op]) => op === 'addChildView').length, callsBeforeRedundant)
+  assert.equal(h.events.filter(e => e.event === 'show').length, 1)
+
+  // Explicit restack re-adds child view and logs 'restack'.
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 }, restack: true })
+  assert.equal(h.calls.filter(([op]) => op === 'addChildView').length, callsBeforeRedundant + 1)
+  assert.equal(h.events.filter(e => e.event === 'restack').length, 1)
+
+  // closeExtension hides and closes synchronously.
+  h.views.closeExtension('kode.new-ui')
+  assert.equal(h.views.get('kode.new-ui', 'dsh'), undefined)
+  assert.equal(h.events.filter(e => e.event === 'hide').length, 1)
+  assert.equal(h.events.filter(e => e.event === 'close').length, 1)
+})
+
+test('views writes diagnostics cleanly to disk via createViewDiagnostics', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-views-test-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'view-diagnostics.jsonl')
+  const log = createViewDiagnostics(file, () => ({ version: '0.2.2' }))
+  const record = {
+    extension: 'kode.new-ui',
+    name: 'dsh',
+    metrics: { createdAt: 100, loadStartedAt: 110, domReadyAt: 260, finishLoadAt: 410 },
+  }
+  await log('dsh-startup', record, {
+    ...startupDiagnostics({ event: 'dsh-startup', message: 'session-opened page_ms=520' }),
+    ...viewTiming(record, 620),
+  })
+  const parsed = JSON.parse((await readFile(file, 'utf8')).trim())
+  assert.equal(parsed.event, 'dsh-startup')
+  assert.equal(parsed.phase, 'dsh-hydration')
+  assert.equal(parsed.stage, 'session-opened')
+  assert.equal(parsed.pageMs, 520)
+  assert.equal(parsed.elapsedMs, 520)
+  assert.equal(parsed.sinceFinishLoadMs, 210)
+})
+
+test('DSH keeps native view hidden until initial load completes and failed navigation cleans up', async t => {
+  let rejectLoad
+  const h = createHarness({
+    hideDebounceMs: 20,
+    loadController: () => new Promise((_resolve, reject) => { rejectLoad = reject }),
+  })
+  t.after(() => h.views.destroy())
+
+  const opening = h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 800, height: 600 },
+  })
+  while (!h.createdViews.length) await new Promise(r => setTimeout(r, 5))
+  const native = h.createdViews[0]
+  assert.equal(native.visible, false)
+  assert.equal(h.views.get('kode.new-ui', 'dsh').visible, false)
+
+  rejectLoad(new Error('load failed'))
+  await assert.rejects(opening, /load failed/)
+  assert.equal(native.webContents.isDestroyed(), true)
+  assert.equal(h.views.get('kode.new-ui', 'dsh'), undefined)
+  assert.equal(h.views.creating.size, 0)
+})
+
+test('multiple views of the same extension hide and show independently without cancelling each other', async t => {
+  const h = createHarness({ hideDebounceMs: 20 })
+  t.after(() => h.views.destroy())
+
+  await h.views.show({ extension: 'kode.multi', view: 'main', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  await h.views.show({ extension: 'kode.multi', view: 'panel', rect: { x: 0, y: 0, width: 400, height: 600 } })
+  assert.equal(h.views.get('kode.multi', 'main').visible, true)
+  assert.equal(h.views.get('kode.multi', 'panel').visible, true)
+
+  // Hiding main while re-showing panel must still hide main and keep panel visible.
+  h.views.hide('kode.multi', 'main')
+  await h.views.show({ extension: 'kode.multi', view: 'panel', rect: { x: 10, y: 0, width: 400, height: 600 } })
+  await new Promise(r => setTimeout(r, 35))
+
+  assert.equal(h.views.get('kode.multi', 'main').visible, false)
+  assert.equal(h.views.get('kode.multi', 'panel').visible, true)
+})
+
+test('Views.destroy() during in-flight createView aborts at every async boundary and blocks late attaches', async () => {
+  // 1. destroy() while extension_resolve_view is pending
+  {
+    const h = createHarness({ hideDebounceMs: 10, resolveDelayMs: 30 })
+    const showing = h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+    await new Promise(r => setTimeout(r, 5))
+    h.views.destroy()
+    await showing
+
+    assert.equal(h.createdViews.length, 0, 'destroyed Views must not construct WebContentsView after late resolve')
+    assert.equal(h.views.items.size, 0)
+    assert.equal(h.calls.some(([op]) => op === 'addChildView'), false)
+
+    // Subsequent show() after destroy() must remain a no-op.
+    await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+    assert.equal(h.createdViews.length, 0)
+  }
+
+  // 2. destroy() while loadURL is in flight
+  {
+    let resolveLoad
+    const h = createHarness({
+      hideDebounceMs: 10,
+      loadController: () => new Promise(resolve => { resolveLoad = resolve }),
+    })
+    const showing = h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+    while (!h.createdViews.length) await new Promise(r => setTimeout(r, 5))
+    const native = h.createdViews[0]
+    h.views.destroy()
+    assert.equal(native.webContents.isDestroyed(), true)
+    assert.equal(h.views.items.size, 0)
+
+    const callsAfterDestroy = h.calls.length
+    resolveLoad()
+    await showing
+    assert.equal(h.views.items.size, 0)
+    assert.equal(native.visible, false)
+    assert.equal(h.calls.slice(callsAfterDestroy).some(([op, arg]) => op === 'setVisible' && arg === true), false)
+    assert.equal(h.calls.slice(callsAfterDestroy).some(([op]) => op === 'addChildView'), false)
+  }
+})
+
+test('GUI polling follows committed DSH coverage and the renderer receives power status', async t => {
+  const h = createHarness()
+  t.after(() => h.views.destroy())
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  h.createdViews[0].webContents.emit('dom-ready')
+  h.views.hide('kode.new-ui', undefined, { immediate: true })
+  assert.deepEqual(h.calls.filter(([name]) => name === 'kode:coverage'), [['kode:coverage', true], ['kode:coverage', false]])
+  assert.ok(h.calls.some(([name, value]) => name === 'kode:power' && value === false))
+})

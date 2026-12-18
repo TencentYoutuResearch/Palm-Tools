@@ -99,6 +99,7 @@ pub struct Hub {
     remote: Mutex<HashMap<String, Vec<SessionInfo>>>,
     native: Mutex<HashMap<String, crate::SessionId>>,
     native_bindings: Mutex<NativeBindings>,
+    archives: Mutex<ArchiveCache>,
     worktree_cache: worktrees::Cache,
     archiving: Mutex<std::collections::HashSet<Address>>,
     workspace_pending: Mutex<HashMap<String, (String, workspaces::Command, tokio::sync::oneshot::Sender<std::result::Result<serde_json::Value, String>>)>>,
@@ -106,6 +107,12 @@ pub struct Hub {
     stopped: AtomicBool,
     /// Wakes peer links when a workspace request is queued for them.
     link_wake: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct ArchiveCache {
+    revision: Option<u64>,
+    ids: Arc<HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -186,6 +193,7 @@ impl Hub {
             remote: Mutex::new(HashMap::new()),
             native: Mutex::new(HashMap::new()),
             native_bindings: Default::default(),
+            archives: Default::default(),
             worktree_cache: Default::default(),
             archiving: Mutex::new(std::collections::HashSet::new()),
             workspace_pending: Mutex::new(HashMap::new()),
@@ -227,22 +235,30 @@ impl Hub {
         let weak = Arc::downgrade(self);
         let mut stop = self.ext.stop_signal();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
-            let mut workspace_revision = None;
+            let mut delay = std::time::Duration::ZERO;
+            let Some(dispatch) = weak.upgrade().map(|hub| hub.store.dispatch.clone()) else { return };
+            let Some(mut wake) = weak.upgrade().and_then(|hub| hub.ctx.upgrade()).map(|ctx|ctx.bus.session_wakes()) else { return };
             loop {
                 tokio::select! {
                     _ = stop.changed() => break,
-                    _ = interval.tick() => {}
+                    _ = tokio::time::sleep(delay) => {}
+                    result = wake.changed() => if result.is_err() { break },
+                    _ = dispatch.notified() => {}
                 }
                 let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) else {
                     break;
                 };
-                if let Err(e) = hub.reconcile_archive_visibility(&mut workspace_revision) {
+                if let Err(e) = hub.reconcile_archive_visibility() {
                     tracing::warn!(error=%e,"archive visibility reconciliation failed");
                 }
-                if let Err(e) = hub.tick().await {
-                    tracing::warn!(error=%e,"messaging dispatch failed");
-                }
+                delay = match hub.tick().await {
+                    Ok(false) => std::time::Duration::from_secs(15),
+                    Ok(true) => std::time::Duration::from_millis(250),
+                    Err(e) => {
+                        tracing::warn!(error=%e,"messaging dispatch failed");
+                        std::time::Duration::from_millis(250)
+                    }
+                };
             }
         });
         let weak = Arc::downgrade(self);
@@ -334,19 +350,27 @@ impl Hub {
     pub(crate) fn cloud_routes(&self) -> Vec<relay_link::CloudPeer> {
         self.relay.routes(self)
     }
-    fn reconcile_archive_visibility(&self, revision: &mut Option<u64>) -> Result<()> {
-        if *revision == Some(self.store.document_revision("workspaces")?) {
-            return Ok(());
+    // Hold through publication so a concurrent retirement cannot be undone
+    // by a stale Host publishing against the previous revision.
+    fn reconcile_archive_visibility(&self) -> Result<parking_lot::MutexGuard<'_, ArchiveCache>> {
+        let mut cache = self.archives.lock();
+        let revision = self.store.document_revision("workspaces")?;
+        if cache.revision == Some(revision) {
+            return Ok(cache);
         }
-        let document = self.store.document("workspaces")?;
-        let current = document["revision"].as_u64();
-        if let Some(ctx) = self.ctx.upgrade() {
-            let archived = document["value"]["global"]["archivedSessionIds"]
-                .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-            ctx.runtimes.retire_archived(&ctx, &archived)?;
+        let document = self.store.shared_document("workspaces")?;
+        let current = document["revision"].as_u64().unwrap_or_default();
+        let ids: HashSet<String> = document["value"]["global"]["archivedSessionIds"]
+            .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+        if *cache.ids != ids {
+            if let Some(ctx) = self.ctx.upgrade() {
+                let archived = ids.iter().map(String::as_str).collect();
+                ctx.runtimes.retire_archived(&ctx, &archived)?;
+            }
+            cache.ids = Arc::new(ids);
         }
-        *revision = current;
-        Ok(())
+        cache.revision = Some(current);
+        Ok(cache)
     }
 
     fn refresh_native_bindings(&self, live: &HashSet<(&str, &str)>) -> Result<()> {
@@ -735,10 +759,10 @@ impl Hub {
             kode_protocol::TransitionOutcome::Invalid { reason } => bail!("{reason}"),
         }
     }
-    async fn tick(&self) -> Result<()> {
+    async fn tick(&self) -> Result<bool> {
         let Some(ctx) = self.ctx.upgrade() else {
             self.shutdown();
-            return Ok(());
+            return Ok(false);
         };
         // Existing PTY/ACP sessions stay owned by their original runtime.
         let rows: Vec<_> = ctx
@@ -760,13 +784,13 @@ impl Hub {
                 )
             })
             .collect();
-        let mut live_ids: std::collections::HashSet<_> = rows.iter().map(|row| row.0).collect();
-        live_ids.extend(ctx.runtimes.snapshots().iter().filter(|row|row["dto"]["status"]!="exited").filter_map(|row|row["local_id"].as_u64()));
+        let live_ids: HashSet<_> = rows.iter().map(|row| row.0).collect();
+        let dispatch = ctx.runtimes.dispatch_index()?;
         let removed: Vec<_> = self
             .native
             .lock()
             .iter()
-            .filter(|(_, id)| !live_ids.contains(id))
+            .filter(|(_, id)| !live_ids.contains(id) && !dispatch.live.contains(id))
             .map(|(key, _)| key.clone())
             .collect();
         for old in removed {
@@ -775,6 +799,10 @@ impl Hub {
         }
         let live_bindings = rows.iter().filter_map(|row| Some((row.4.as_str(), row.2.as_deref()?))).collect();
         self.refresh_native_bindings(&live_bindings)?;
+        // Polling an idle mailbox need not copy every session's event history
+        // or acquire the claim gate. New arrivals are picked up next tick.
+        let has_work = self.store.has_open_messages()?;
+        let active = has_work || !dispatch.live.is_empty() || rows.iter().any(|row| !matches!(row.3, kode_core::session::state::Status::Exited(_)));
         for (id, title, uuid, status, backend_key, has_pty, config, profile_id, cwd, model) in rows {
             if let Some(thread_id) = uuid.as_ref() {
                 let key = (backend_key.clone(), thread_id.clone());
@@ -809,7 +837,7 @@ impl Hub {
             self.native.lock().insert(sid.clone(), id);
             let exited = matches!(status, kode_core::session::state::Status::Exited(_));
             self.store.sync_native_session(&sid, &title, !exited)?;
-            if exited {
+            if exited || !has_work {
                 continue;
             }
             if status != kode_core::session::state::Status::Idle
@@ -840,26 +868,29 @@ impl Hub {
                 }
             }
         }
-        for snapshot in ctx.runtimes.snapshots().into_iter().filter(|row|row["dto"]["runtime"]=="gui" && row["dto"]["status"]=="idle") {
-            let Some(id)=snapshot["local_id"].as_u64() else {continue};
-            if !ctx.runtimes.available("gui") || crate::pending_interaction(&ctx,id).is_some(){continue}
+        // Native submission may have awaited a host; re-read the cheap index.
+        let dispatch = ctx.runtimes.dispatch_index()?;
+        let gui_online = !dispatch.idle_gui.is_empty() && ctx.runtimes.available("gui");
+        for &id in &dispatch.idle_gui {
+            if !gui_online { break; }
             let sid=format!("kode:runtime:gui:{id}");
+            if !has_work {
+                self.store.renew_native_lease_if_due(&sid)?;
+                continue;
+            }
+            if crate::pending_interaction(&ctx,id).is_some(){continue}
             if let Some(message)=self.claim_for_tick(&sid)?.first(){
                 let text = native_message_input(&message);
                 let result=ctx.runtimes.command(id,"input",serde_json::json!({"text":text}),&message.id).await;
                 self.settle(&sid,&message.id,if result.is_ok(){Status::Accepted}else{Status::Uncertain},Some(if result.is_ok(){"submitted to runtime; processing is not confirmed"}else{"runtime submission unconfirmed; do not automatically retry"}.into()))?;
             }
         }
+        if !has_work {
+            return Ok(active);
+        }
         let _guard = self.gate.lock();
-        let online: std::collections::HashSet<_> = self
-            .store
-            .sessions()?
-            .into_iter()
-            .filter(|s| s.online)
-            .map(|s| s.address.session_id)
-            .collect();
         for mut m in self.store.open_messages()? {
-            if m.target.node_id == self.node_id() && !online.contains(&m.target.session_id) {
+            if m.target.node_id == self.node_id() && !self.store.online(&m.target.session_id)? {
                 if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
                     kode_protocol::transition_message(
                         &m.status,
@@ -887,7 +918,7 @@ impl Hub {
                 }
             }
         }
-        Ok(())
+        Ok(active)
     }
 }
 

@@ -414,7 +414,17 @@
         submit: (mode, ...args) => props.keyboard.submit(mode === 'steer' ? 'queue' : mode, ...args),
         steerQueue: () => {},
       })
-      return h(native, { ...props, keyboard,
+      const lifetime = useMemo(() => ({ active: false }), [props.sessionId])
+      useEffect(() => {
+        lifetime.active = true
+        return () => { lifetime.active = false }
+      }, [lifetime])
+      const desktop = transport?.desktop
+      const addFiles = props.addFiles && desktop?.intake
+        ? (files, directories) => desktop.intake(props.addFiles, files, directories,
+            () => lifetime.active && transport?.desktop === desktop)
+        : props.addFiles
+      return h(native, { ...props, keyboard, addFiles,
         renderSlot: (name, options) => {
           if (name === 'conversation.input.activity' && !slots.entries(name).length) {
             return h(SystemVoiceInput, { key: props.sessionId, input: props.inputActions, editor: keyboard?.editor, locked: options.locked })

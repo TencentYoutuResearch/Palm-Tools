@@ -53,6 +53,7 @@ export class BackendClient {
     const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
       : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'approve' ? 330000
+      : path === '/api/v1/messaging/memory/git/sync' ? 180000
       : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
       : ['/api/v1/messaging/workbench/documents/agents', '/api/v1/messaging/workbench/agent-bindings'].includes(path) ? 45_000
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
@@ -81,10 +82,16 @@ export class BackendClient {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     })
+    const workspaceRead = method === 'GET' && path.split('?')[0] === '/api/v1/messaging/workbench/documents/workspaces'
+    const revision = workspaceRead && /^.*\?if_none_match_rev=(\d+)$/.exec(path)?.[1]
+    if (revision && response.status === 304) return null
     if (!response.ok && (path === '/api/v1/nodes' || path.startsWith('/api/v1/nodes/'))) {
       throw await nodeRequestError(response)
     }
     const text = await response.text()
+    // Legacy servers still return 200. Keep one wire image per client so
+    // identical polls allocate no parsed object graph or mutable shared DTO.
+    if (revision && response.ok && this.workspaceWire?.revision === revision && this.workspaceWire.text === text) return null
     if (response.status === 404) throw Object.assign(new Error(`Kode backend is missing ${path} (HTTP 404); update the shared Kode backend and reconnect`), { status: 404 })
     let result
     try { result = text ? JSON.parse(text) : undefined } catch {
@@ -92,6 +99,7 @@ export class BackendClient {
     }
     if (result === undefined) throw new Error(`Kode backend returned an empty response (HTTP ${response.status}, ${path})`)
     if (!response.ok) throw Object.assign(new Error(`kode backend (${response.status}): ${result.error ?? 'request failed'}`), { status: response.status })
+    if (workspaceRead && result?.revision) this.workspaceWire = { revision: String(result.revision), text }
     return result
   }
   media(path, method, range, signal) {

@@ -21,6 +21,7 @@ pub async fn invoke(
         | "list_bots"
         | "mutate_bots"
         | "shared_runtime_sessions"
+        | "shared_runtime_runtimes"
         | "native_transcript_available"
         | "shared_runtime_request"
         | "shared_runtime_archive"
@@ -99,6 +100,7 @@ pub async fn invoke(
         | "acp_session_action"
         | "get_theme"
         | "get_session_view"
+        | "get_startup_mode"
         | "set_session_view"
         | "get_locale"
         | "set_locale"
@@ -254,7 +256,8 @@ mod backend_runtime_rpc {
             }
             "list_bots" => value(list_bots().await?),
             "mutate_bots" => value(mutate_bots(arg(&args, "change")?).await?),
-            "shared_runtime_sessions" => value(shared_runtime_sessions().await?),
+            "shared_runtime_sessions" => value(shared_runtime_sessions(args["liveOnly"].as_bool().unwrap_or(false)).await?),
+            "shared_runtime_runtimes" => shared_runtime_runtimes().await,
             "native_transcript_available" => value(
                 native_transcript_available(
                     arg(&args, "backendKey")?,
@@ -829,6 +832,7 @@ mod commands_rpc {
             ),
             "get_theme" => value(get_theme()),
             "get_session_view" => value(get_session_view()),
+            "get_startup_mode" => value(get_startup_mode()),
             "set_session_view" => value(set_session_view(
                 arg(&args, "mode")?,
                 host.require::<AppState>()?,
@@ -1551,7 +1555,9 @@ mod extensions_rpc {
                 extension_set_enabled(host.clone(), arg(&args, "id")?, arg(&args, "enabled")?)
                     .await?,
             ),
-            "extension_start" => value(extension_start(host.clone(), arg(&args, "id")?).await?),
+            "extension_start" => value(
+                extension_start(host.clone(), arg(&args, "id")?, arg(&args, "locale")?).await?,
+            ),
             "extension_restart" => value(extension_restart(host.clone(), arg(&args, "id")?).await?),
             "extension_logs" => value(extension_logs(host.clone(), arg(&args, "id")?)?),
             _ => unreachable!(),

@@ -1,4 +1,5 @@
 //! Single backend owner of plugin configuration, synchronization and idle inhibition.
+pub(crate) mod scope;
 use super::{extension_antigravity, extension_files as files, extension_targets, Hub};
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
@@ -121,7 +122,9 @@ impl Extensions {
         let catalog = extension_targets::catalog(hub, agents)?;
         value["targets"] = json!(catalog.paths);
         value["profileTargets"] = json!(catalog.profiles);
-        value["capabilities"] = json!({"packageToggle": true});
+        value["capabilities"] = json!({"packageToggle":true,"botScopedPlugins":true,"inheritToChildrenToggle":true});
+        let (_, roster) = super::bots::roster(hub)?;
+        let mut conflicts = vec![];
         // Releases synced by older services already recorded the relative package path.
         // Expose that durable identity immediately, without re-cloning or reinstalling.
         for source in value["sources"].as_array_mut().into_iter().flatten() {
@@ -133,7 +136,10 @@ impl Extensions {
                     package["enabled"] = json!(!disabled.contains(&package["path"]));
                 }
             }
+            scope::project(source, &roster);
+            conflicts.extend(source["conflicts"].as_array().into_iter().flatten().cloned());
         }
+        value["conflicts"] = json!(conflicts);
         value["power"] = self.power.lock().status();
         Ok(value)
     }
@@ -164,7 +170,20 @@ impl Extensions {
                     .as_deref()
                     .map(|row| &row["targets"])
                     .unwrap_or(&Value::Null);
-                let source = files::validate(&input["source"], &catalog.paths, prior_targets)?;
+                let mut source = files::validate(&input["source"], &catalog.paths, prior_targets)?;
+                if input["source"].get("installScope").is_some() || input["source"].get("scope").is_some() {
+                    scope::update(hub, &mut source, &input["source"], None)?;
+                }
+                if let Some(scopes) = input["source"].get("packageScopes") {
+                    let scopes = scopes.as_object().context("packageScopes must be an object")?;
+                    if let Some(existing) = prior.as_deref().filter(|s| s["release"].is_string()) {
+                        if !scopes.is_empty() && existing["packageScopes"] != input["source"]["packageScopes"] {
+                            bail!("请通过 set-package-scope 更新已安装包的范围");
+                        }
+                    } else {
+                        for (key, policy) in scopes { scope::update(hub, &mut source, policy, Some(key))?; }
+                    }
+                }
                 if let Some(prior) = prior {
                     if intent == Some("create") {
                         bail!("此来源标识已在使用，请更换标识。");
@@ -173,6 +192,13 @@ impl Extensions {
                     let expected = input.get("expectedTargets").unwrap_or(&source["targets"]);
                     if intent == Some("edit") && &prior["targets"] != expected {
                         bail!("来源已变更，请刷新后重试。");
+                    }
+                    if source.get("installScope").is_some() && prior["release"].is_string() {
+                        let mut projected = prior.clone();
+                        scope::project(&mut projected, &super::bots::roster(hub)?.1);
+                        if projected["installScope"] != source["installScope"] {
+                            bail!("请通过 set-source-scope 更新已安装来源的范围");
+                        }
                     }
                     if prior["targets"] != source["targets"] && !prior["syncedTargets"].is_array() {
                         prior["syncedTargets"] = prior["targets"].clone();
@@ -188,8 +214,9 @@ impl Extensions {
                 }
                 save(hub, &value)?;
             }
-            action @ ("sync-source" | "set-package-enabled") => {
-                let id = input["id"].as_str().context("source identity required")?;
+            "resolve-skill-conflict" => scope::resolve(hub, &value, &input)?,
+            action @ ("sync-source" | "set-package-enabled" | "set-source-scope" | "set-package-scope") => {
+                let id = input["id"].as_str().or(input["sourceId"].as_str()).context("source identity required")?;
                 let index = value["sources"]
                     .as_array()
                     .unwrap()
@@ -197,10 +224,28 @@ impl Extensions {
                     .position(|row| row["id"].as_str() == Some(id))
                     .context("source not found")?;
                 let before = value["sources"][index].clone();
+                let mut config = before.clone();
+                if matches!(action, "set-source-scope" | "set-package-scope") {
+                    if input["release"].is_string() && input["release"] != before["release"] {
+                        bail!("来源已更新，请刷新后重试。");
+                    }
+                    let key = if action == "set-package-scope" {
+                        let key = input["packageKey"].as_str().context("package key required")?;
+                        // Skill-only sources are presented as one synthetic
+                        // package by the capability hub and partner profile.
+                        if before["packages"].as_array().is_some_and(Vec::is_empty)
+                            && (key == "." || key == id) { None } else { Some(key) }
+                    } else { None };
+                    scope::update(hub, &mut config, &input, key)?;
+                    if !before["release"].is_string() {
+                        value["sources"][index] = config;
+                        save(hub, &value)?;
+                        return self.view_with_agents(hub, agents);
+                    }
+                }
                 let operation = (|| -> Result<()> {
                     let catalog = extension_targets::catalog(hub, agents)?;
-                    let mut config = before.clone();
-                    let (skills, plugins, revision, release, packages) = if action == "set-package-enabled" {
+                    let (mut skills, mut plugins, revision, release, packages) = if action == "set-package-enabled" {
                         let release = before["release"].as_str().context("sync this source first")?;
                         if input["release"].as_str() != Some(release) { bail!("来源已更新，请刷新后重试。"); }
                         let key = input["packageKey"].as_str().context("package key required")?;
@@ -213,17 +258,22 @@ impl Extensions {
                         if !enabled { disabled.push(json!(key)); }
                         config["disabledPackages"] = json!(disabled);
                         files::inspect_release(&self.root, &config, release, before["revision"].as_str().map(str::to_owned))?
-                    } else {
+                    } else if action == "sync-source" {
                         files::snapshot(&self.root, &config)?
+                    } else {
+                        files::inspect_release(&self.root, &config, before["release"].as_str().unwrap(), before["revision"].as_str().map(str::to_owned))?
                     };
+                    scope::split(&mut config, &mut skills, &mut plugins);
+                    config["release"] = json!(release);
+                    extension_antigravity::stage_scoped(&self.root, &mut config, &catalog.antigravity)?;
                     let (previous, next) = files::plan_links(
-                        &self.root, &self.home, &before, &skills, &catalog.paths, &catalog.antigravity, &plugins,
+                        &self.root, &self.home, &config, &skills, &catalog.paths, &catalog.antigravity, &plugins,
                     )?;
-                    value["sources"][index]["disabledPackages"] = config["disabledPackages"].clone();
+                    value["sources"][index] = config;
                     value["sources"][index]["syncedTargets"] = before["targets"].clone();
                     value["sources"][index]["links"] = json!(next);
                     value["sources"][index]["skills"] =
-                        json!(skills.iter().map(|s| &s["name"]).collect::<Vec<_>>());
+                        json!(value["sources"][index]["skillInventory"].as_array().unwrap().iter().map(|s| &s["name"]).collect::<Vec<_>>());
                     value["sources"][index]["plugins"] = plugins;
                     value["sources"][index]["release"] = json!(release);
                     value["sources"][index]["packages"] = json!(packages);
@@ -237,18 +287,20 @@ impl Extensions {
                         value["sources"][index] = before.clone();
                         return Err(error);
                     }
-                    files::native_sync(
+                    let native = files::native_sync(
                         &self.root,
                         &mut value["sources"][index],
                         &catalog.native_launch,
-                    )?;
+                    );
                     extension_antigravity::sync(&self.root, &self.home, &mut value["sources"][index], &catalog.antigravity)?;
+                    native?;
                     save(hub, &value)?;
                     Ok(())
                 })();
                 if let Err(error) = operation {
                     value["sources"][index]["error"] = json!(error.to_string());
                     save(hub, &value)?;
+                    super::agents::refresh_launch_catalog(hub)?;
                     return Err(error);
                 }
             }
@@ -301,6 +353,9 @@ pub fn save(hub: &Hub, value: &Value) -> Result<()> {
     Ok(())
 }
 pub fn launch_args(hub: &Hub, profile: &Value) -> Result<Vec<String>> {
+    launch_args_for_bot(hub, profile, None, false)
+}
+pub fn launch_args_for_bot(hub: &Hub, profile: &Value, bot: Option<&str>, child: bool) -> Result<Vec<String>> {
     let Some(kind) = extension_targets::launch_kind_for_profile(profile) else {
         return Ok(vec![]);
     };
@@ -318,7 +373,10 @@ pub fn launch_args(hub: &Hub, profile: &Value) -> Result<Vec<String>> {
         {
             continue;
         }
-        for plugin in source["plugins"][kind].as_array().into_iter().flatten() {
+        let fields: &[&str] = if bot.is_some() { &["plugins", "stagedPlugins"] } else { &["plugins"] };
+        for plugin in fields.iter()
+            .flat_map(|key| source[*key][kind].as_array().into_iter().flatten()) {
+            if !scope::allowed(scope::effective(source, plugin["packageKey"].as_str()), bot, child) { continue; }
             if let Some(path) = plugin["path"].as_str() {
                 if paths.insert(path.to_string()) {
                     args.push("--plugin-dir".into());

@@ -112,7 +112,7 @@ test('saved sessions already owned by a live dsh runtime reuse its shared view w
   const h = importFixture()
   const live = { id: 42, runtime: 'dsh', backend_key: h.tab.backend_key, native_thread_id: h.tab.session_id, session_uuid: 'existing-dsh-session', status: 'idle', owner_alive: true }
   const call = h.client.call
-  h.client.call = async (path, body) => path.endsWith('/runtime/sessions') ? { sessions: [{...live, backend_key:'other-agent'}, live] } : call(path, body)
+  h.client.call = async (path, body) => path.endsWith('/runtime/sessions?live_only=1') ? { sessions: [{...live, backend_key:'other-agent'}, live] } : call(path, body)
   assert.deepEqual(await importSavedSession(h.ctx, h.client, h.tab), {sharedSession:live, imported:false})
   assert.deepEqual(h.calls, [])
 })
@@ -152,7 +152,7 @@ test('missing local imports with unavailable native history leave the workspace 
 
 test('cold saved runtime projections do not bypass local history recovery', async () => {
   const h = importFixture({ cached: true, persisted: false }), call = h.client.call
-  h.client.call = async (path, body) => path.endsWith('/runtime/sessions') ? { sessions: [{
+  h.client.call = async (path, body) => path.endsWith('/runtime/sessions?live_only=1') ? { sessions: [{
     runtime: 'dsh', backend_key: h.tab.backend_key, native_thread_id: h.tab.session_id,
     runtime_saved: true, runtime_online: true, status: 'idle',
   }] } : call(path, body)
@@ -337,7 +337,7 @@ test('concurrent imports sharing one unregistered workspace create it once and s
   let indexDoc = { version: 1, imports: {} }
   const client = {
     call: async (path, body) => {
-      if (path.endsWith('/runtime/sessions')) return { sessions: [] }
+      if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [] }
       if (path.endsWith('/transcript')) {
         await new Promise(resolve => setTimeout(resolve, 10))
         return { available: true, messages: [] }
@@ -399,7 +399,7 @@ test('re-imports a fresh copy and retires an existing blank zombie copy of the s
   const workspace = { id: 'ws-1', path: cwd, attachSession: async () => {} }
   const client = {
     call: async (path, body) => {
-      if (path.endsWith('/runtime/sessions')) return { sessions: [] }
+      if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [] }
       if (path.endsWith('/transcript')) {
         return {
           available: true,
@@ -472,7 +472,7 @@ test('reopening a blank copy of an empty native thread keeps its identity', asyn
     kodeNativeFactory: { importHistory: async () => assert.fail('empty history must not create another copy') },
     sessionController: { list: async () => ({ items: [{ sessionId: id, blank: true, running: false, updatedAt: 1 }] }) },
   }
-  const client = { call: async path => path.endsWith('/runtime/sessions') ? { sessions: [] }
+  const client = { call: async path => path.endsWith('/runtime/sessions?live_only=1') ? { sessions: [] }
     : path.endsWith('/transcript') ? { available: true, timeline: [], history_window: { count: 0, truncated: false } }
       : { revision: 1, value: { version: 1 } } }
   const tab = { backend_key: 'cursor', session_id: 'empty-thread', cwd, title: 'Empty' }
@@ -489,7 +489,7 @@ test('opening the active local DSH owner uses its native composer without import
     runtime_session_id: owner, status: 'busy', owner_alive: true }
   const ctx = { get: name => name === 'agents' ? new Map([[owner, {}]]) : h.ctx.get(name) }
   ctx.get('kodeAgents').profiles.binding = id => id === owner ? { threadId: h.tab.session_id } : undefined
-  h.client.call = async path => { assert.ok(path.endsWith('/runtime/sessions')); return { sessions: [live] } }
+  h.client.call = async path => { assert.ok(path.endsWith('/runtime/sessions?live_only=1')); return { sessions: [live] } }
   assert.deepEqual(await importSavedSession(ctx, h.client, h.tab), { sessionId: owner, imported: false })
   assert.deepEqual(await importSavedSession(h.ctx, h.client, h.tab), { sharedSession: live, imported: false })
   live.status = 'idle'
@@ -555,7 +555,7 @@ test('opening a bound sidebar session refreshes its explicit copy without catalo
   }
   let live = []
   const directory = new NativeSessionDirectory({ get: name => services[name] }, { call: async path => {
-    if (path.endsWith('/runtime/sessions')) return { sessions: live }
+    if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: live }
     if (path.endsWith('/documents/agents')) return { value: { desktop_ids: { code: 'code' } } }
     assert.ok(path.endsWith('/session-index'), 'sidebar opens must not enumerate the workbench catalog')
     return { revision: 1, value: {} }
@@ -620,7 +620,7 @@ test('fresh import retiring a bot main session updates the bot main_session poin
   let indexDoc = { version: 1 }
   const client = {
     call: async (path, body) => {
-      if (path.endsWith('/runtime/sessions')) return { sessions: [] }
+      if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [] }
       if (path.endsWith('/transcript')) return { available: true, timeline: [{ role: 'user', text: 'hi' }], history_window: { count: 1, truncated: false } }
       if (path.endsWith('/workbench/bots')) {
         if (body) { botUpdates.push(body); return {} }
@@ -705,7 +705,7 @@ test('only overlapping refreshes of the same local copy share its live owner and
   let owners = 0, transcripts = 0
   const original = h.client.call
   h.client.call = async (path, args) => {
-    if (path.endsWith('/runtime/sessions')) owners++
+    if (path.endsWith('/runtime/sessions?live_only=1')) owners++
     if (path.endsWith('/transcript')) { transcripts++; return { available: false } }
     return original(path, args)
   }
@@ -809,6 +809,6 @@ test('an available transcript keeps the normal fresh-import path', async () => {
   const original = h.client.call
   h.client.call = async (path, body) => { paths.push([path, body]); return original(path, body) }
   await importSavedSession(h.ctx, h.client, h.tab, { fresh: true }).catch(() => {})
-  assert.ok(paths.some(([path]) => path === '/api/v1/messaging/runtime/sessions'), 'a real transcript is imported')
+  assert.ok(paths.some(([path]) => path === '/api/v1/messaging/runtime/sessions?live_only=1'), 'a real transcript is imported')
   assert.ok(paths.some(([path, body]) => path.endsWith('/transcript') && body?.limit === 1 && !('tail_bytes' in body)), 'the probe uses no tail window')
 })

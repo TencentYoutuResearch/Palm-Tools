@@ -61,6 +61,33 @@ fn native_transcripts_decode_codex_and_claude_envelopes_without_system_or_tool_n
 }
 
 #[test]
+fn native_transcripts_hide_task_board_prompts_without_dropping_user_text() {
+    let prompt = "[Kode task board rule for this turn]\nPrivate task\n[/Kode task board rule for this turn]";
+    let rows = [
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
+            {"type":"input_text","text":"Continue that task"},{"type":"input_text","text":prompt}
+        ]}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
+            {"type":"input_text","text":prompt}
+        ]}}),
+        json!({"type":"user","message":{"role":"user","content":format!("Check the result\n{prompt}")}}),
+        json!({"role":"user","message":{"content":format!("<user_query>Review the changes\n{prompt}</user_query>")}}),
+        json!({"type":"message","role":"user","content":format!("Report the result\n{prompt}")}),
+        json!({"type":"assistant","message":{"role":"assistant","content":prompt}}),
+    ];
+    let messages = parse_transcript_lines(rows.iter().map(Value::to_string));
+    assert_eq!(
+        messages.iter().map(|row| row["text"].as_str().unwrap()).collect::<Vec<_>>(),
+        vec!["Continue that task", "Check the result", "Review the changes", "Report the result", prompt]
+    );
+    let backend = kode_core::session::jsonl_tail::Backend::Codex;
+    let events = semantic::parse_line(17, backend, &rows[0].to_string());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload["text"], "Continue that task");
+    assert!(semantic::parse_line(17, backend, &rows[1].to_string()).is_empty());
+}
+
+#[test]
 fn cursor_transcripts_decode_role_messages_and_unwrap_user_query() {
     let rows = [
         json!({"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Wed</timestamp>\n<user_query>\n修复 Cursor 切 dsh\n</user_query>"}]}}),

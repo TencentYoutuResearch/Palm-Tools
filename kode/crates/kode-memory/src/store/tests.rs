@@ -1678,3 +1678,97 @@ fn duplicate_info_returns_candidates_array() {
         other => panic!("expected Duplicate, got {:?}", other),
     }
 }
+
+#[test]
+fn index_only_never_initializes_or_locks_the_vault() {
+    let tmp = TempDir::new().unwrap();
+    assert!(MemoryStore::open_index_only(tmp.path()).is_err());
+    assert!(!private_dir(tmp.path()).exists());
+    drop(MemoryStore::open(tmp.path()).unwrap());
+    let _lock = exclusive_lock(&private_dir(tmp.path()).join("vault.lock")).unwrap();
+    let reader = MemoryStore::open_index_only(tmp.path()).unwrap();
+    assert!(reader.conn.is_readonly(rusqlite::DatabaseName::Main).unwrap());
+    assert_eq!(reader.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i32>(0)).unwrap(), 5000);
+}
+
+#[test]
+fn hourly_recall_rollup_truncates_wal() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    store.conn.execute_batch("CREATE TABLE checkpoint_probe (id INTEGER)").unwrap();
+    let wal = sqlite_path(dir.path()).with_extension("sqlite-wal");
+    assert!(wal.metadata().unwrap().len() > 0);
+    store.aggregate_recall_30d().unwrap();
+    assert_eq!(wal.metadata().unwrap().len(), 0);
+}
+
+#[test]
+fn review_reminder_is_not_an_automatic_recall_veto() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    let id = store
+        .write_for_test(
+            "tester",
+            None,
+            Scope::Shared,
+            "Semaphore caution",
+            vec![],
+            Some(0.9),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE facts SET created_ts=unixepoch()-181*86400 WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    assert!(store.fact_health(&id).unwrap().needs_review);
+    assert!(store.auto_applicable(&id, None).unwrap());
+    store
+        .record_feedback(&["shared".into()], &id, "reviewer", false)
+        .unwrap();
+    assert!(!store.auto_applicable(&id, None).unwrap());
+}
+
+#[test]
+fn preload_fills_after_ineligible_rows_before_truncating() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    let id = store.write_for_test(
+        "tester", None, Scope::Shared, "Semaphore caution", vec![], Some(0.8),
+    ).unwrap();
+    for i in 0..16 {
+        store.write_for_test_full(
+            "tester", None, Scope::Shared, &format!("Semaphore {i}"), vec![],
+            Some(1.0), Kind::Invariant, None, vec!["other/**".into()], vec![],
+        ).unwrap();
+    }
+    let hits = store.preload_hits(&["shared".into()], "Semaphore", None, 1).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, id);
+}
+
+#[test]
+fn glob_validation_and_cached_matching_share_the_same_policy() {
+    assert!(retrieval::checked_glob("src/{lib,{core,ui}}.rs").is_err());
+    assert!(!retrieval::path_matches("src/{lib,{core,ui}}.rs", "src/ui.rs"));
+    for _ in 0..2 {
+        assert!(retrieval::path_matches("src/{lib,ui}.rs", "src/ui.rs"));
+        assert!(!retrieval::path_matches("src/{lib,ui}.rs", "src/other.rs"));
+    }
+}
+
+#[test]
+fn current_project_survives_a_full_shared_candidate_window() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    for i in 0..55 {
+        store.write_for_test("tester", None, Scope::Shared,
+            &format!("Semaphore rule {i}"), vec![], Some(0.99)).unwrap();
+    }
+    let id = store.write_for_test("tester", None, Scope::Project("local".into()),
+        "Semaphore rule 99", vec![], Some(0.9)).unwrap();
+    let scopes = ["project:local".into(), "shared".into()];
+    assert_eq!(store.preload_hits(&scopes, "Semaphore", None, 1).unwrap()[0].id, id);
+}

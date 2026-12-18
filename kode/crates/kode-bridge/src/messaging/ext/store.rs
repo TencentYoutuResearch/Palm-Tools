@@ -675,6 +675,25 @@ pub struct TaskRecord {
 
 const TASK_SELECT: &str = "SELECT id,bot,kind,title,detail,status,reason,payload,session_id,session_uuid,due,nudged,last_activity,created,updated,closed FROM bot_tasks";
 
+#[derive(serde::Serialize)]
+pub(super) struct OpenTaskSummary {
+    id: String,
+    title: String,
+    status: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    wait_reason: String,
+}
+
+fn compact_task_text(text: &str, limit: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = line.chars();
+    let mut preview: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        preview.push_str("...");
+    }
+    preview
+}
+
 fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRecord> {
     Ok(TaskRecord {
         id: r.get(0)?,
@@ -710,6 +729,32 @@ impl Store {
 
     pub fn task(&self, id: &str) -> Result<Option<TaskRecord>> {
         Ok(self.db.lock().query_row(&format!("{TASK_SELECT} WHERE id=?1"), [id], task_row).optional()?)
+    }
+
+    pub(super) fn open_task_summaries(&self, bot: &str) -> Result<Vec<OpenTaskSummary>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare_cached(
+            "SELECT id,title,status,reason FROM bot_tasks
+             WHERE bot=?1 AND kind='task' AND closed IS NULL AND status NOT IN ('done','cancelled')
+             ORDER BY updated DESC, status, id LIMIT 12",
+        )?;
+        let rows = stmt.query_map([bot], |row| {
+            let status: String = row.get(2)?;
+            let title: String = row.get(1)?;
+            let wait_reason = if matches!(status.as_str(), "waiting" | "needs_user") {
+                let reason: String = row.get(3)?;
+                compact_task_text(&reason, 100)
+            } else {
+                String::new()
+            };
+            Ok(OpenTaskSummary {
+                id: row.get(0)?,
+                title: compact_task_text(&title, 100),
+                status,
+                wait_reason,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Open tasks, and ones closed since `closed_since`, newest first.

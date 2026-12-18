@@ -14,6 +14,7 @@ use std::{
 // self-addressed events. Each branch seeks its participant+cursor index.
 const SESSION_EVENTS: &str = "SELECT seq,message FROM events WHERE json_extract(message,'$.source.node_id')=?3 AND json_extract(message,'$.source.session_id')=?2 AND seq>?1
     UNION SELECT seq,message FROM events WHERE json_extract(message,'$.target.node_id')=?3 AND json_extract(message,'$.target.session_id')=?2 AND seq>?1 ORDER BY seq LIMIT 200";
+const HEARTBEAT_FLUSH_MS: u64 = 30_000;
 const NATIVE_LEASE_RENEWAL_MS: u64 = LEASE_MS / 3;
 
 struct NativeLease {
@@ -25,7 +26,10 @@ struct NativeLease {
     persisted: u64,
 }
 
+mod documents;
 pub struct Store {
+    documents: Mutex<HashMap<String,std::sync::Arc<serde_json::Value>>>,
+    pub(super) dispatch: std::sync::Arc<tokio::sync::Notify>,
     pub(super) db: Mutex<Connection>,
     pub node_id: String,
     _lock: Option<File>,
@@ -38,43 +42,19 @@ pub struct Store {
 }
 impl Store {
     pub(super) fn document_revision(&self, key: &str) -> Result<u64> {
-        Ok(self.db.lock().prepare_cached("SELECT revision FROM workbench_documents WHERE key=?1")?
-            .query_row([key], |row| row.get(0)).optional()?.unwrap_or(0))
+        let db = self.db.lock();
+        if let Some(doc) = self.documents.lock().get(key) {
+            return Ok(doc["revision"].as_u64().unwrap_or_default());
+        }
+        let revision = db.prepare_cached("SELECT revision FROM workbench_documents WHERE key=?1")?
+            .query_row([key], |row| row.get(0)).optional()?.unwrap_or(0);
+        Ok(revision)
     }
 
-    pub fn document(&self, key: &str) -> Result<serde_json::Value> {
-        let row: Option<(u64, String)> = self.db.lock().query_row(
-            "SELECT revision,value FROM workbench_documents WHERE key=?1", [key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
-        match row {
-            Some((revision, value)) => Ok(serde_json::json!({"revision":revision,"value":serde_json::from_str::<serde_json::Value>(&value)?})),
-            None => Ok(serde_json::json!({"revision":0,"value":null})),
-        }
-    }
     pub fn save_document(&self, key: &str, expected: u64, value: serde_json::Value) -> Result<serde_json::Value> {
         Ok(self.save_documents([(key, expected, value)])?.remove(0))
     }
 
-    /// Commit related catalog edits together, with the same revision checks as
-    /// a single-document write.
-    pub(super) fn save_documents<'a>(
-        &self,
-        documents: impl IntoIterator<Item = (&'a str, u64, serde_json::Value)>,
-    ) -> Result<Vec<serde_json::Value>> {
-        let mut db = self.db.lock();
-        let transaction = db.transaction()?;
-        let mut saved = Vec::new();
-        for (key, expected, value) in documents {
-            let current: u64 = transaction.query_row("SELECT revision FROM workbench_documents WHERE key=?1", [key], |row| row.get(0)).optional()?.unwrap_or(0);
-            if current != expected { bail!("configuration changed; reload before saving") }
-            let revision = current + 1;
-            transaction.execute("INSERT INTO workbench_documents VALUES (?1,?2,?3) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,value=excluded.value", params![key, revision, serde_json::to_string(&value)?])?;
-            saved.push(serde_json::json!({"revision":revision,"value":value}));
-        }
-        transaction.commit()?;
-        Ok(saved)
-    }
     pub fn open(path: &Path, node_id: &str) -> Result<Self> {
         if !valid_id(node_id) {
             bail!("invalid node_id")
@@ -91,6 +71,7 @@ impl Store {
         lock.try_lock_exclusive()
             .context("messaging store already owned by another bridge")?;
         let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -98,7 +79,7 @@ impl Store {
         }
         Self::init(db, node_id, Some(lock))
     }
-    fn init(db: Connection, node_id: &str, lock: Option<File>) -> Result<Self> {
+    fn init(mut db: Connection, node_id: &str, lock: Option<File>) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         // Receipts and cancellation records share this database with the
         // registry and must survive a power loss after acknowledgement.
@@ -144,7 +125,10 @@ impl Store {
             bail!("database belongs to a different node")
         }
         // Process loss after submission is ambiguous: never replay into an external runtime.
+        documents::migrate(&mut db)?;
         let store = Self {
+            documents: Default::default(),
+            dispatch: Default::default(),
             db: Mutex::new(db),
             node_id: node_id.into(),
             _lock: lock,
@@ -286,19 +270,7 @@ impl Store {
         Ok(())
     }
     pub fn heartbeat(&self, id: &str) -> Result<()> {
-        let db = self.db.lock();
-        let count = db.execute(
-            "UPDATE sessions SET seen=?2 WHERE id=?1",
-            params![id, now()],
-        )?;
-        if count == 0 {
-            bail!("unknown session")
-        }
-        let mut leases = self.native_leases.lock();
-        if leases.get(id).is_some_and(|lease| !lease.online) {
-            leases.remove(id);
-        }
-        Ok(())
+        self.renew_lease(id, HEARTBEAT_FLUSH_MS)
     }
     pub fn offline(&self, id: &str) -> Result<()> {
         let db = self.db.lock();
@@ -315,6 +287,10 @@ impl Store {
     }
 
     pub(super) fn renew_native_lease_if_due(&self, id: &str) -> Result<()> {
+        self.renew_lease(id, NATIVE_LEASE_RENEWAL_MS)
+    }
+
+    fn renew_lease(&self, id: &str, interval_ms: u64) -> Result<()> {
         let db = self.db.lock();
         let at = now();
         let mut leases = self.native_leases.lock();
@@ -322,11 +298,11 @@ impl Store {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let seen = db.prepare_cached("SELECT seen FROM sessions WHERE id=?1")?
-                    .query_row([id], |row| row.get(0))?;
+                    .query_row([id], |row| row.get(0)).optional()?.context("unknown session")?;
                 entry.insert(NativeLease { title: None, online: true, seen, persisted: seen })
             }
         };
-        if at.saturating_sub(lease.persisted) >= NATIVE_LEASE_RENEWAL_MS {
+        if !lease.online || at.saturating_sub(lease.persisted) >= interval_ms {
             db.execute("UPDATE sessions SET seen=?2 WHERE id=?1", params![id, at])?;
             lease.persisted = at;
         }
@@ -363,6 +339,22 @@ impl Store {
         let rows = q.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
+    pub(super) fn has_open_messages(&self) -> Result<bool> {
+        Ok(self.db.lock().prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE json_extract(body,'$.status') IN ('queued','received','delivering'))"
+        )?.query_row([], |row| row.get(0))?)
+    }
+
+    pub(super) fn online(&self, id: &str) -> Result<bool> {
+        let db = self.db.lock();
+        let persisted: Option<u64> = db.prepare_cached("SELECT seen FROM sessions WHERE id=?1")?
+            .query_row([id], |row| row.get(0)).optional()?;
+        let Some(seen) = persisted else { return Ok(false) };
+        let seen = self.native_leases.lock().get(id).filter(|lease| lease.online)
+            .map_or(seen, |lease| seen.max(lease.seen));
+        Ok(now().saturating_sub(seen) < LEASE_MS)
+    }
+
     pub fn open_messages(&self) -> Result<Vec<Message>> {
         let db = self.db.lock();
         let mut q = db.prepare("SELECT body FROM messages WHERE json_extract(body,'$.status') IN ('queued','received','delivering') ORDER BY rowid")?;
@@ -492,6 +484,7 @@ impl Store {
             super::session_archive::remember(&tx, &m)?;
         }
         tx.commit()?;
+        self.dispatch.notify_one();
         self.changed.send_modify(|n| *n += 1);
         Ok(m)
     }
@@ -508,6 +501,7 @@ impl Store {
         }
         tx.execute("INSERT INTO events(message) VALUES (?1)", [&text])?;
         tx.commit()?;
+        self.dispatch.notify_one();
         self.changed.send_modify(|n| *n += 1);
         Ok(())
     }
@@ -667,6 +661,33 @@ impl Store {
 #[cfg(test)]
 mod query_tests {
     use super::*;
+
+    #[test]
+    fn heartbeat_coalesces_claims_and_merges_seen_on_read() {
+        let store = Store::init(Connection::open_in_memory().unwrap(), "local", None).unwrap();
+        assert_eq!(store.heartbeat("missing").unwrap_err().to_string(), "unknown session");
+        store.sync_native_session("claim", "Title", true).unwrap();
+        store.offline("claim").unwrap();
+        let changes = || store.db.lock().query_row("SELECT total_changes()", [], |r| r.get::<_, u64>(0)).unwrap();
+        let start = changes();
+        for _ in 0..30 {
+            store.heartbeat("claim").unwrap();
+        }
+        assert_eq!(changes(), start + 1);
+        store.db.lock().execute("UPDATE sessions SET seen=0", []).unwrap();
+        assert!(store.sessions().unwrap()[0].online);
+        assert!(store.online("claim").unwrap());
+        store.native_leases.lock().get_mut("claim").unwrap().persisted = now() - 25_000;
+        let pending = changes();
+        store.heartbeat("claim").unwrap();
+        assert_eq!(changes(), pending);
+        store.native_leases.lock().get_mut("claim").unwrap().persisted = now() - HEARTBEAT_FLUSH_MS;
+        let before = changes();
+        store.heartbeat("claim").unwrap();
+        assert_eq!(changes(), before + 1);
+        store.offline("claim").unwrap();
+        assert!(!store.sessions().unwrap()[0].online);
+    }
 
     #[test]
     fn native_registration_skips_unchanged_writes_and_preserves_ownership() {

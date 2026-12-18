@@ -10,6 +10,10 @@
 //! archive/delete is done on a separate connection with a busy timeout so a
 //! loaded workbench is never blocked by our mutexes.
 
+#[path = "runtime_archive.rs"]
+mod archive;
+pub use archive::archive_reader;
+
 use anyhow::{bail, Context, Result};
 use chrono::Local;
 use rusqlite::{params, Connection};
@@ -92,21 +96,13 @@ fn data_dir() -> PathBuf {
 fn archive_dir() -> PathBuf { data_dir().join("archives") }
 fn sql_quote(value: &str) -> String { format!("'{}'", value.replace('\'', "''")) }
 
-/// A dated archive, rotated when the current file reaches the size limit.
-fn archive_path(dir: &Path, max_bytes: u64) -> PathBuf {
-    let date = Local::now().format("%Y%m%d");
-    let base = format!("workbench.runtime-events-{}.sqlite", date);
-    let first = dir.join(&base);
-    if fs::metadata(&first).map(|m| m.len()).unwrap_or(0) < max_bytes {
-        return first;
-    }
-    for index in 2..1000 {
-        let path = dir.join(format!("workbench.runtime-events-{}-{}.sqlite", date, index));
-        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) < max_bytes {
-            return path;
-        }
-    }
-    dir.join(format!("workbench.runtime-events-{}-overflow.sqlite", uuid::Uuid::new_v4()))
+// Compressed archives are immutable. Reserve a fresh file for each pass so
+// no existing database (including a legacy archive) is ever overwritten.
+fn archive_path(dir: &Path) -> Result<PathBuf> {
+    let prefix = format!("workbench.runtime-events-{}-", Local::now().format("%Y%m%d"));
+    let file = tempfile::Builder::new().prefix(&prefix).suffix(".sqlite").tempfile_in(dir)?;
+    let (_, path) = file.keep()?;
+    Ok(path)
 }
 
 fn open_source(path: &Path) -> Result<Connection> {
@@ -129,13 +125,11 @@ pub fn archive_expired(db: &mut Connection, dir: &Path, policy: &Policy, now_ms:
         return Ok(json!({"cutoff_ms": cutoff, "expired": 0, "archived": 0, "deleted": 0, "archive": null}));
     }
     fs::create_dir_all(dir)?;
-    let path = archive_path(dir, policy.archive_max_bytes);
+    let path = archive_path(dir)?;
     db.execute_batch(&format!("ATTACH DATABASE {} AS archive", sql_quote(&path.to_string_lossy())))?;
     let result = archive_and_delete(db, &path, cutoff, expired);
     // DETACH even when the pass failed: the next pass may pick a new file.
-    if let Err(error) = db.execute_batch("DETACH DATABASE archive") {
-        tracing::warn!(error = %error, "runtime retention could not detach the archive");
-    }
+    db.execute_batch("DETACH DATABASE archive")?;
     result
 }
 
@@ -207,14 +201,21 @@ pub fn maybe_vacuum(db: &Connection, path: &Path, state: &mut State, now_ms: u64
 
 /// Total size of archives we generated. Over the cap we only warn unless the
 /// explicit prune switch is on; the switch never touches manual archives.
+fn manifest_path(path: &Path) -> PathBuf {
+    if path.extension().is_some_and(|e| e == "zst") {
+        path.with_extension("").with_extension("json")
+    } else { path.with_extension("json") }
+}
+
 fn enforce_archive_cap(dir: &Path, policy: &Policy) -> Result<u64> {
     let mut files: Vec<(u64, PathBuf)> = Vec::new();
     let mut total = 0u64;
     for entry in fs::read_dir(dir)?.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if !name.starts_with("workbench.runtime-events-") || !name.ends_with(".sqlite") { continue }
-        let manifest = path.with_extension("json");
+        if !name.starts_with("workbench.runtime-events-") || !(name.ends_with(".sqlite") || name.ends_with(".sqlite.zst")) || !entry.file_type()?.is_file() { continue }
+        let manifest = manifest_path(&path);
+        if manifest.is_symlink() { continue }
         let ours = fs::read(&manifest)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -236,21 +237,43 @@ fn enforce_archive_cap(dir: &Path, policy: &Policy) -> Result<u64> {
             if total <= policy.archive_total_cap_bytes { break }
             let size = fs::metadata(&path)?.len();
             fs::remove_file(&path)?;
-            let _ = fs::remove_file(path.with_extension("json"));
+            let _ = fs::remove_file(manifest_path(&path));
             total = total.saturating_sub(size);
         }
     }
     Ok(total)
 }
 
+// Preserve explicit legacy overrides, including unlimited and disabled pruning.
+fn effective_policy(settings: &crate::messaging::IntegrationSettings, raw: &Value) -> Policy {
+    let mut policy = Policy::from_settings(settings);
+    if raw.get("runtime_events_retention_days").is_none() { policy.retention_days = 14; }
+    if raw.get("runtime_events_archive_total_cap_bytes").is_none() {
+        policy.archive_total_cap_bytes = policy.archive_max_bytes.max(512 * 1024 * 1024);
+    }
+    if raw.get("runtime_events_archive_prune_enabled").is_none() { policy.archive_prune_enabled = true; }
+    policy
+}
+
 /// One background pass. Returns a small JSON report for tracing.
 pub fn maintain(hub: &Arc<crate::messaging::Hub>, db_path: &Path) -> Result<Value> {
-    let policy = Policy::from_settings(&crate::messaging::integration_settings(hub)?);
+    let settings = crate::messaging::integration_settings(hub)?;
+    if db_path == data_dir().join("workbench.runtime.sqlite") && db_path.is_absolute() {
+        crate::disk_maintenance::maintain(&crate::messaging::worktrees::effective_root_dir(&settings));
+    }
+    let raw = hub.store.document("integrations")?;
+    let snapshot = if raw["value"].is_null() { Default::default() }
+        else { serde_json::from_value(raw["value"].clone())? };
+    let policy = effective_policy(&snapshot, &raw["value"]);
     policy.validate()?;
     if !policy.enabled {
         return Ok(json!({"skipped": "disabled"}));
     }
     let dir = archive_dir();
+    fs::create_dir_all(&dir)?;
+    anyhow::ensure!(!dir.is_symlink(), "unexpected archive symlink");
+    let lock = fs::OpenOptions::new().create(true).append(true).open(dir.join(".maintenance.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock)?;
     let mut state = State::load(&dir);
     let now = crate::now_ms();
     let mut db = open_source(db_path).context("runtime event database unavailable")?;
@@ -260,6 +283,21 @@ pub fn maintain(hub: &Arc<crate::messaging::Hub>, db_path: &Path) -> Result<Valu
             let _ = state.save(&dir);
             Err(error)
         })?;
+    if let Some(path) = report["archive"].as_str().map(PathBuf::from) {
+        match archive::compress(&path) {
+            Ok(dest) => {
+                report["archive_bytes"] = json!(fs::metadata(&dest)?.len());
+                report["archive"] = json!(dest);
+                let manifest = manifest_path(&dest);
+                let mut value: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+                value["archive"] = json!(dest);
+                let tmp = tempfile::NamedTempFile::new_in(&dir)?;
+                serde_json::to_writer_pretty(tmp.as_file(), &value)?;
+                tmp.persist(manifest)?;
+            }
+            Err(error) => tracing::warn!(%error, "runtime archive compression failed"),
+        }
+    }
     let vacuumed = maybe_vacuum(&db, db_path, &mut state, now)?;
     report["vacuumed"] = json!(vacuumed);
     report["archive_total_bytes"] = json!(enforce_archive_cap(&dir, &policy)?);
@@ -273,6 +311,38 @@ pub fn maintain(hub: &Arc<crate::messaging::Hub>, db_path: &Path) -> Result<Valu
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn missing_settings_get_new_defaults_but_explicit_overrides_win() {
+        let settings = crate::messaging::IntegrationSettings::default();
+        let defaults = effective_policy(&settings, &Value::Null);
+        assert_eq!(defaults.retention_days, 14);
+        assert_eq!(defaults.archive_total_cap_bytes, 512 << 20);
+        assert!(defaults.archive_prune_enabled);
+        let explicit = effective_policy(&settings, &serde_json::to_value(&settings).unwrap());
+        assert_eq!(explicit, Policy::from_settings(&settings));
+    }
+
+    #[test]
+    fn cap_prunes_oldest_owned_archive_across_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut policy = policy();
+        policy.archive_prune_enabled = true;
+        policy.archive_total_cap_bytes = 4;
+        for (index, suffix) in ["sqlite.zst", "sqlite"].iter().enumerate() {
+            let path = dir.path().join(format!("workbench.runtime-events-{index}.{suffix}"));
+            fs::write(&path, b"data").unwrap();
+            // Windows requires write access to update file timestamps.
+            fs::OpenOptions::new().write(true).open(&path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000 + index as u64)).unwrap();
+            fs::write(manifest_path(&path), json!({"generator":ARCHIVE_GENERATOR}).to_string()).unwrap();
+        }
+        let unknown = dir.path().join("workbench.runtime-events-other.sqlite");
+        fs::write(&unknown, b"keep").unwrap();
+        assert_eq!(enforce_archive_cap(dir.path(), &policy).unwrap(), 4);
+        assert!(!dir.path().join("workbench.runtime-events-0.sqlite.zst").exists());
+        assert!(unknown.exists());
+    }
 
     fn fixture() -> (tempfile::TempDir, PathBuf, Connection) {
         let dir = tempfile::tempdir().unwrap();

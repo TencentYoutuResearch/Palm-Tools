@@ -1,13 +1,16 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { installInterfacePreferences } from '../packages/transport/interface.js'
 
+const agentClientSource = await readFile(new URL('../src/agent-client.js', import.meta.url), 'utf8')
 const appearanceSource = await readFile(new URL('../src/agent-client/session-appearance.js', import.meta.url), 'utf8')
 const modelSource = await readFile(new URL('../src/agent-client/agent-appearance-and-model.js', import.meta.url), 'utf8')
 const botProfileSource = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
@@ -184,6 +187,9 @@ test('useBackgroundPreference syncs with kodeInterface across port changes, focu
 
 test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, and window.focus, and shows immediately when readyState >= 2', async () => {
   const videoSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
     appearanceSource.indexOf('  function BackgroundVideo('),
     appearanceSource.indexOf('  function localArtworkUrl('),
   )
@@ -225,6 +231,8 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
     },
     h: (_type, props) => props,
   }
+  scope.navigator = {}
+  Object.assign(scope.document, { hasFocus: () => true, documentElement: { hasAttribute: () => false } })
   vm.runInNewContext(videoSlice, scope)
 
   const render = () => { hooks.resetCursor(); return scope.BackgroundVideo({ src: '/scene.mp4', poster: '/bg.webp', animate: true }) }
@@ -260,6 +268,8 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
     document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     h: (_type, props) => props,
   }
+  cachedScope.navigator = {}
+  Object.assign(cachedScope.document, { hasFocus: () => true, documentElement: { hasAttribute: () => false } })
   vm.runInNewContext(videoSlice, cachedScope)
   cachedHooks.resetCursor()
   cachedScope.BackgroundVideo({ src: '/cached.mp4', animate: true })
@@ -405,16 +415,16 @@ test('macOS [data-conversation-content] uses background-color and preserves back
   assert.doesNotMatch(drawerBlock[1], /(?:^|[;\s])background:\s*var\(--dsw-alias-bg-base\)/)
 
   // 2. Real headless Chrome computed-style verification when Chrome is available.
-  const chromeCandidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ].filter(Boolean)
-  const chrome = chromeCandidates.find(path => existsSync(path))
+  const chrome = resolveChrome()
   if (!chrome) return
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-css-'))
   try {
+    const regularImg = join(dir, 'bg-regular.webp')
+    const drawerImg = join(dir, 'bg-drawer.webp')
+    const profileDir = join(dir, 'chrome-profile')
+    await writeFile(regularImg, '')
+    await writeFile(drawerImg, '')
     const htmlPath = join(dir, 'scene.html')
     const html = `<!doctype html>
 <html data-kode-platform="macos">
@@ -428,14 +438,14 @@ test('macOS [data-conversation-content] uses background-color and preserves back
     <div class="x_frame">
       <div class="x_centerCol">
         <div data-phase="active">
-          <div id="scene-regular" data-conversation-content data-kode-scene style="--kode-scene-image: url(&quot;https://example.test/bg-regular.webp&quot;)"></div>
+          <div id="scene-regular" data-conversation-content data-kode-scene style="--kode-scene-image: url(&quot;file://${regularImg}&quot;)"></div>
         </div>
       </div>
     </div>
     <div class="x_frame" data-sidebar-drawer>
       <div class="x_centerCol">
         <div data-phase="active">
-          <div id="scene-drawer" data-conversation-content data-kode-scene style="--kode-scene-image: url(&quot;https://example.test/bg-drawer.webp&quot;)"></div>
+          <div id="scene-drawer" data-conversation-content data-kode-scene style="--kode-scene-image: url(&quot;file://${drawerImg}&quot;)"></div>
         </div>
       </div>
     </div>
@@ -455,9 +465,10 @@ test('macOS [data-conversation-content] uses background-color and preserves back
 </html>`
     await writeFile(htmlPath, html, 'utf8')
     const dumped = execFileSync(chrome, [
-      '--headless=new',
+      ...headlessArgs,
       '--disable-gpu',
       '--no-sandbox',
+      `--user-data-dir=${profileDir}`,
       '--dump-dom',
       `file://${htmlPath}`,
     ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
@@ -661,4 +672,452 @@ test('ConversationBackground & resolveSessionAvatarId: partner main keeps partne
     data: { currentProfile: { id: 'claude', type: 'claude', avatar: { id: 'gallery/Opus娘', url: '/opus.png' } }, selection: { model: 'deepseek-v4.1-flash' } },
   })
   assert.match(explicitFallback.sceneImage, /avatar=opus&kind=background\.webp/, '{ id: null, url } on row falls through to explicit currentProfile.avatar.id')
+})
+
+test('loadAvatars keeps loaded=false on cold-start failure and automatically recovers on retry/mount/focus', async () => {
+  const loaderSlice = appearanceSource.slice(
+    0,
+    appearanceSource.indexOf('  function kodeInterfaceService('),
+  )
+  let attempts = 0
+  let shouldFail = true
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const hooks = createHookRunner()
+  const scope = {
+    setTimeout: (fn, delay) => setTimeout(fn, Math.min(delay, 15)),
+    clearTimeout,
+    useEffect: hooks.useEffect,
+    useSyncExternalStore: hooks.useSyncExternalStore,
+    window: {
+      addEventListener: (type, fn) => winListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (winListeners.get(type) === fn) winListeners.delete(type) },
+    },
+    document: {
+      hidden: false,
+      addEventListener: (type, fn) => docListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (docListeners.get(type) === fn) docListeners.delete(type) },
+    },
+    fetchHost: async () => {
+      attempts += 1
+      if (shouldFail) return { ok: false, status: 503, json: async () => ({ error: 'starting up' }) }
+      return { ok: true, status: 200, json: async () => ({ avatars: [{ id: 'gallery/kanade', name: '立华奏', backgroundVideo: '/kanade.mp4' }], canRename: true }) }
+    },
+    parseHostJson: async res => res.json(),
+  }
+  vm.runInNewContext(`${loaderSlice}\nglobalThis.readAvatarSnapshot = avatarSnapshotOf\n`, scope)
+
+  const first = await scope.loadAvatars()
+  assert.equal(first.loaded, false, 'cold-start failure must NOT lock avatarSnapshot.loaded to true')
+  assert.equal(first.error, 'starting up')
+  assert.equal(first.avatars.length, 0)
+
+  // Mount useAvatarLibrary(true) so focus/visibility recovery is installed too, and verify backoff retry recovers automatically.
+  hooks.resetCursor()
+  const mounted = scope.useAvatarLibrary(true)
+  assert.equal(mounted.loaded, false)
+  assert.equal(typeof winListeners.get('focus'), 'function', 'registers window focus recovery listener')
+
+  // Once backend becomes ready, backoff retry recovers automatically without force=true.
+  shouldFail = false
+  const deadline = Date.now() + 1000
+  while (!scope.readAvatarSnapshot().loaded && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(attempts >= 2, 'automatically retried after cold-start failure')
+  assert.equal(scope.readAvatarSnapshot().loaded, true)
+  assert.equal(scope.readAvatarSnapshot().error, '')
+  assert.equal(scope.readAvatarSnapshot().avatars[0].id, 'gallery/kanade')
+  hooks.cleanup()
+})
+
+test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers via onLoadedMetadata, and exposes data-playing and error types', async () => {
+  const videoSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+    appearanceSource.indexOf('  function localArtworkUrl('),
+  )
+
+  let playAttempt = 0
+  const calls = []
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+  const video = {
+    readyState: 1,
+    paused: true,
+    ended: false,
+    muted: false,
+    error: null,
+    play() {
+      playAttempt += 1
+      calls.push(`play#${playAttempt}`)
+      if (playAttempt === 1) {
+        const err = new Error('interrupted')
+        err.name = 'AbortError'
+        return Promise.reject(err)
+      }
+      if (playAttempt === 3) {
+        const err = new Error('blocked')
+        err.name = 'NotAllowedError'
+        return Promise.reject(err)
+      }
+      this.paused = false
+      return Promise.resolve()
+    },
+    pause() { this.paused = true; calls.push('pause') },
+  }
+  const hooks = createHookRunner()
+  const scope = {
+    React: { useRef: initial => { const r = hooks.useRef(initial); if (r.current === null) r.current = video; return r } },
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    window: { matchMedia: () => reduced, addEventListener() {}, removeEventListener() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    h: (_type, props) => props,
+  }
+  scope.navigator = {}
+  Object.assign(scope.document, { hasFocus: () => true, documentElement: { hasAttribute: () => false } })
+  vm.runInNewContext(videoSlice, scope)
+
+  const render = (animate = true) => {
+    hooks.resetCursor()
+    return scope.BackgroundVideo({ src: '/scene.mp4', poster: '/bg.webp', animate, onFailure: () => calls.push('onFailure') })
+  }
+
+  let props = render(true)
+  assert.equal(props.preload, 'auto', 'animate=true must use preload=auto even when poster is provided')
+  assert.equal(props.autoPlay, true, 'animate=true enables autoPlay')
+  assert.equal(video.muted, true, 'imperatively forces muted=true before play()')
+  await settle()
+  props = render(true)
+  assert.equal(props['data-playing'], 'false')
+  assert.equal(props['data-play-error'], 'AbortError', 'exposes AbortError on DOM instead of swallowing silently')
+
+  // onLoadedMetadata unblocks readyState=1 stalls by retrying play()
+  props.onLoadedMetadata()
+  await settle()
+  props = render(true)
+  assert.deepEqual(calls.slice(0, 2), ['play#1', 'play#2'])
+  assert.equal(props['data-playing'], 'true')
+  assert.equal(props['data-play-error'], undefined, 'clears error once playback succeeds')
+
+  // onPause -> data-playing=false; onPlaying -> ready + data-playing=true
+  props.onPause()
+  props = render(true)
+  assert.equal(props['data-playing'], 'false')
+
+  props.onPlaying()
+  props = render(true)
+  assert.equal(props['data-frame-ready'], true)
+  assert.equal(props['data-playing'], 'true')
+
+  // NotAllowedError surfaced on data-play-error
+  props.onLoadedMetadata()
+  await settle()
+  props = render(true)
+  assert.equal(props['data-playing'], 'false')
+  assert.equal(props['data-play-error'], 'NotAllowedError')
+
+  // MediaError surfaced on onError and invokes onFailure
+  video.error = { code: 4 }
+  props.onError()
+  props = render(true)
+  assert.equal(props['data-frame-ready'], undefined)
+  assert.equal(props['data-playing'], 'false')
+  assert.equal(props['data-play-error'], 'MediaError(4)')
+  assert.ok(calls.includes('onFailure'))
+
+  // Still mode (animate=false) keeps preload=metadata with poster and autoPlay=false
+  props = render(false)
+  assert.equal(props.preload, 'metadata')
+  assert.equal(props.autoPlay, false)
+  assert.equal(props['data-playing'], 'false')
+  hooks.cleanup()
+})
+
+test('agent-client injects kodeInterface and mounts ConversationBackground persistently via conversation.session instead of conversation.input.overlay, and auto-triggers refreshBots', () => {
+  // 1. Static wiring checks on src/agent-client.js
+  assert.match(agentClientSource, /inject:\s*\[[^\]]*'kodeInterface'/, 'agent-client explicitly injects kodeInterface')
+  assert.doesNotMatch(agentClientSource, /id:\s*'kode-conversation-background'/, 'ConversationBackground is removed from ephemeral conversation.input.overlay')
+  assert.match(agentClientSource, /wrapSlot\(ctx,\s*'conversation\.session'[\s\S]*?ConversationSessionHost/, 'ConversationBackground is mounted via persistent conversation.session wrapper')
+
+  // 2. Runtime behavior of ConversationSessionHost + ConversationBackground auto refreshBots + data-scene-mode
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const hooks = createHookRunner()
+  let refreshBotsCalls = 0
+  const portals = []
+  const attrs = new Map()
+  const styleProps = new Map()
+  const rootEl = {
+    style: { setProperty: (k, v) => styleProps.set(k, v), removeProperty: k => styleProps.delete(k) },
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: k => attrs.delete(k),
+  }
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', node, target } },
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    useCallback: hooks.useCallback,
+    transport: null,
+    BackgroundVideo: 'BackgroundVideo',
+    BotSettingsViewBridge: 'BotSettingsViewBridge',
+    useDirectory: () => ({ data: { currentProfile: { id: 'claude', avatar: { id: 'gallery/kanade' } } } }),
+    useAvatarLibrary: () => ({ loaded: true, avatars: [{ id: 'gallery/kanade', background: '/k.webp', backgroundVideo: '/k.mp4' }] }),
+    useBackgroundPreference: () => ['motion', () => {}],
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    useBotsData: () => null,
+    refreshBots: () => { refreshBotsCalls += 1; return Promise.resolve() },
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useSessionTreeLinks: () => [],
+    botOfSession: () => undefined,
+  }
+  vm.runInNewContext(bgSlice, scope)
+
+  // ConversationSessionHost resolves sessionId from useSession when props.sessionId is omitted
+  const hostTree = scope.ConversationSessionHost({
+    native: 'NativeSessionViews',
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    useSession: sel => sel({ sessionId: 's-persist' }),
+  })
+  const nodes = flatten(hostTree)
+  assert.ok(nodes.some(n => n.type === 'BotSettingsViewBridge' && n.props.native === 'NativeSessionViews'))
+  const bgNode = nodes.find(n => n.type === scope.ConversationBackground)
+  assert.ok(bgNode, 'ConversationSessionHost mounts ConversationBackground')
+  assert.equal(bgNode.props.sessionId, 's-persist')
+
+  // Render ConversationBackground and verify refreshBots() is triggered once when roster is null, and portal marks data-scene-mode="motion"
+  hooks.resetCursor()
+  const bgFirst = scope.ConversationBackground(bgNode.props)
+  assert.equal(refreshBotsCalls, 1, 'triggers refreshBots once when local partner roster is not ready')
+  bgFirst.children[0].props.ref({ closest: selector => selector === '[data-conversation-content]' ? rootEl : null })
+  portals.length = 0
+  hooks.resetCursor()
+  scope.ConversationBackground(bgNode.props)
+  assert.equal(refreshBotsCalls, 1, 'does not spam refreshBots on subsequent re-renders')
+  assert.equal(portals.length, 1)
+  assert.equal(portals[0].node.props['data-scene-mode'], 'motion')
+  hooks.cleanup()
+})
+
+test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises opacity with readability scrim in light & dark themes, and survives composer approval takeover', async () => {
+  const chromePath = resolveChrome()
+  if (!chromePath) return
+
+  let css = ''
+  const styleNode = { textContent: '', remove() {} }
+  vm.runInNewContext(stylesSource, {
+    document: { createElement: () => styleNode, head: { append(node) { css = node.textContent } } },
+    ctx: { effect() {} },
+    sidebarIconSize: 16,
+    automationMask: '',
+    pluginMask: '',
+  })
+
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-motion-'))
+  const profileDir = join(dir, 'chrome-profile')
+  const videoPath = join(dir, 'loop.mp4')
+  let hasRealVideo = false
+  try {
+    execFileSync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'testsrc=duration=1:size=64x64:rate=10',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', videoPath,
+    ], { stdio: 'ignore', timeout: 10000 })
+    hasRealVideo = existsSync(videoPath)
+  } catch {
+    hasRealVideo = false
+  }
+
+  const videoBytes = hasRealVideo ? await readFile(videoPath) : null
+  const posterSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#334466"/></svg>')
+
+  const server = createServer((req, res) => {
+    if (req.url === '/loop.mp4' && videoBytes) {
+      res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': videoBytes.length, 'accept-ranges': 'bytes' })
+      res.end(videoBytes)
+      return
+    }
+    if (req.url === '/poster.svg') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml', 'content-length': posterSvg.length })
+      res.end(posterSvg)
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-border-l2: rgb(210, 210, 210); }
+  body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-border-l2: rgb(60, 62, 68); }
+  body { margin: 0; }
+  [data-conversation-content] { width: 960px; height: 600px; }
+</style>
+<style>${css}</style>
+</head>
+<body>
+  <div id="content" data-conversation-content data-kode-scene style="--kode-scene-image: url('/poster.svg')">
+    <div data-conversation-scroll>
+      <span data-slot="conversation.session" style="display: contents">
+        <div id="views">Chat messages</div>
+        <span id="bg-anchor" hidden></span>
+      </span>
+      <div id="composer-seat" data-composer-seat>
+        <div id="input-overlay" data-slot="conversation.input.overlay">Composer</div>
+      </div>
+    </div>
+    <div id="motion-layer" class="kode-scene-video" data-scene-mode="motion" aria-hidden="true">
+      <video id="motion-video" muted autoplay loop playsinline preload="auto" poster="/poster.svg" data-playing="false"></video>
+    </div>
+    <div id="still-layer" class="kode-scene-video" data-scene-mode="still" aria-hidden="true">
+      <video id="still-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="false"></video>
+    </div>
+  </div>
+</body>
+</html>`)
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const chrome = spawn(chromePath, [
+    ...headlessArgs,
+    '--no-sandbox',
+    '--disable-gpu',
+    '--autoplay-policy=no-user-gesture-required',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profileDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+
+  let ws
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
+      let stderr = ''
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString()
+        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+        if (match) { clearTimeout(timeout); resolve(match[1]) }
+      })
+      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
+    })
+    const cdpPort = new URL(wsUrl).port
+    const targets = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evalJs = async expression => {
+      const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    await send('Page.enable')
+    await send('Page.navigate', { url: `http://127.0.0.1:${port}/` })
+    await evalJs(`new Promise(r => document.readyState === 'complete' ? r() : window.addEventListener('load', r, { once: true }))`)
+
+    const report = await evalJs(`(async () => {
+      const layer = document.getElementById('motion-layer')
+      const video = document.getElementById('motion-video')
+      const stillVideo = document.getElementById('still-video')
+      const content = document.getElementById('content')
+      const beforeReadyVisibility = getComputedStyle(layer).visibility
+
+      const hasRealVideo = ${JSON.stringify(hasRealVideo)}
+      if (hasRealVideo) {
+        video.addEventListener('loadedmetadata', () => { void video.play().catch(() => {}) })
+        video.addEventListener('loadeddata', () => { video.setAttribute('data-frame-ready', 'true') })
+        video.addEventListener('playing', () => {
+          video.setAttribute('data-frame-ready', 'true')
+          video.setAttribute('data-playing', 'true')
+        })
+        video.src = '/loop.mp4'
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('video play timeout; readyState=' + video.readyState + ' paused=' + video.paused)), 8000)
+          const done = () => { clearTimeout(timer); resolve() }
+          if (!video.paused && video.readyState >= 2) done()
+          else video.addEventListener('playing', done, { once: true })
+          void video.play().catch(() => {})
+        })
+      } else {
+        video.setAttribute('data-frame-ready', 'true')
+        video.setAttribute('data-playing', 'true')
+      }
+
+      const lightStyle = {
+        layerVisibility: getComputedStyle(layer).visibility,
+        layerZIndex: getComputedStyle(layer).zIndex,
+        contentIsolation: getComputedStyle(content).isolation,
+        motionOpacity: parseFloat(getComputedStyle(video).opacity),
+        motionFilter: getComputedStyle(video).filter,
+        motionScrim: getComputedStyle(layer, '::after').backgroundImage,
+        stillOpacity: parseFloat(getComputedStyle(stillVideo).opacity),
+      }
+
+      document.body.setAttribute('data-ds-dark-theme', '')
+      const darkStyle = {
+        motionOpacity: parseFloat(getComputedStyle(video).opacity),
+        motionScrim: getComputedStyle(layer, '::after').backgroundImage,
+        stillOpacity: parseFloat(getComputedStyle(stillVideo).opacity),
+      }
+
+      // Simulate approval/ask-user takeover replacing conversation.composer and unmounting conversation.input.overlay
+      const composerSeat = document.getElementById('composer-seat')
+      composerSeat.innerHTML = '<div data-conversation-composer-overlay>Approval Prompt</div>'
+      const afterTakeover = {
+        inputOverlayPresent: Boolean(document.getElementById('input-overlay')),
+        anchorStillConnected: document.getElementById('bg-anchor').isConnected,
+        motionLayerStillConnected: layer.isConnected,
+        videoStillPlaying: hasRealVideo ? !video.paused : video.getAttribute('data-playing') === 'true',
+        dataPlaying: video.getAttribute('data-playing'),
+        readyState: video.readyState,
+      }
+
+      return { beforeReadyVisibility, lightStyle, darkStyle, afterTakeover }
+    })()`)
+
+    assert.equal(report.beforeReadyVisibility, 'hidden', 'hidden before first video frame is ready')
+    assert.equal(report.lightStyle.layerVisibility, 'visible', 'becomes visible once data-frame-ready / data-playing is set')
+    assert.equal(report.lightStyle.layerZIndex, '-1')
+    assert.equal(report.lightStyle.contentIsolation, 'isolate')
+    assert.ok(Math.abs(report.lightStyle.stillOpacity - 0.24) < 0.02, `still opacity remains 0.24 (got ${report.lightStyle.stillOpacity})`)
+    assert.ok(report.lightStyle.motionOpacity >= 0.55 && report.lightStyle.motionOpacity <= 0.65, `light motion opacity in 0.55..0.65 (got ${report.lightStyle.motionOpacity})`)
+    assert.match(report.lightStyle.motionFilter, /contrast\(/)
+    assert.match(report.lightStyle.motionScrim, /linear-gradient/, 'light mode applies readability scrim')
+    assert.ok(report.darkStyle.motionOpacity >= 0.55 && report.darkStyle.motionOpacity <= 0.65, `dark motion opacity in 0.55..0.65 (got ${report.darkStyle.motionOpacity})`)
+    assert.match(report.darkStyle.motionScrim, /linear-gradient/, 'dark mode applies readability scrim')
+
+    assert.equal(report.afterTakeover.inputOverlayPresent, false, 'composer takeover unmounted conversation.input.overlay')
+    assert.equal(report.afterTakeover.anchorStillConnected, true, 'conversation.session background anchor survives composer takeover')
+    assert.equal(report.afterTakeover.motionLayerStillConnected, true, 'portaled .kode-scene-video survives composer takeover')
+    assert.equal(report.afterTakeover.dataPlaying, 'true')
+    assert.equal(report.afterTakeover.videoStillPlaying, true, 'video keeps playing without interruption across approval takeover')
+    if (hasRealVideo) assert.ok(report.afterTakeover.readyState >= 2, `real H.264 MP4 reached readyState=${report.afterTakeover.readyState}`)
+  } finally {
+    try { ws?.close() } catch {}
+    try { chrome.kill('SIGKILL') } catch {}
+    await new Promise(resolve => server.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  }
 })

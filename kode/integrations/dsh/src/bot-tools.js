@@ -1,7 +1,5 @@
 /** Tools a bot ("伙伴") uses to track work for the user: its task board,
- *  plans the user approves, a progress snapshot and its own schedules. A
- *  session belongs to a bot when it is the bot's main conversation, filed
- *  under it, one of its watch runs, or running in the bot's own folder. */
+ *  plans the user approves, a progress snapshot and its own schedules. */
 const PREFIX = '/api/v1/messaging/'
 const TASKS = `${PREFIX}workbench/bot-tasks`
 const WATCHES = `${PREFIX}workbench/watches`
@@ -10,7 +8,16 @@ const STATUSES = ['planned', 'in_progress', 'waiting', 'needs_user', 'done', 'ca
 const inside = (path, folder) => Boolean(path && folder) && (path === folder || path.startsWith(`${folder.replace(/\/$/, '')}/`))
 
 export async function ownerOf(admin, sessionId, cwd, signal, extraAliases = []) {
-  const roster = await admin.call(BOTS, undefined, signal)
+  const [roster, owner] = await Promise.all([
+    admin.call(BOTS, undefined, signal),
+    admin.call(`${BOTS}/owner?session_id=${encodeURIComponent(sessionId)}`, undefined, signal).catch(error => {
+      if (error?.status !== 404) throw error
+      return null // Older Bridge.
+    }),
+  ])
+  if (owner !== null) return { roster, bot: roster.bots.find(row => row.id === owner.bot_id) }
+
+  // Keep the previous resolution only when the Bridge predates the owner route.
   const keys = Array.from(new Set([String(sessionId), ...extraAliases.filter(Boolean).map(String)]))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
   let bot = roster.bots.find(row => {
@@ -89,7 +96,7 @@ export function botTools(admin, agent, client, linkNativeLineage) {
       const { tasks } = await admin.call(`${TASKS}?bot=${encodeURIComponent(bot.id)}`, undefined, signal)
       return { bot: bot.name, tasks: tasks.filter(task => args.include_closed || !task.closed).map(compact) }
     }],
-    ['bot_task_update', 'Add a task to your board or update one. Keep status honest: planned, in_progress, waiting (give reason), needs_user (the user must decide; give reason), done, cancelled. Link the conversation doing it with link_session (a session_id from kode_sessions_list/create) so Kode tells you when it finishes, asks something, stalls or runs late.', {
+    ['bot_task_update', 'Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.', {
       task_id: { type: 'string', description: 'Existing task to update; omit to add a new task.' },
       title: { type: 'string', description: 'Short task title (required for a new task).' },
       detail: { type: 'string' },
@@ -181,11 +188,25 @@ export async function draftOutbound(admin, agent, args, signal, owner) {
   const bot = owner !== undefined ? owner : await sessionBot(admin, agent, signal)
   if (bot?.outbound !== 'draft') return null
   const content = String(args.content ?? '')
+  const attachments = Array.isArray(args.attachments) ? args.attachments.filter(Boolean).slice(0, 10) : []
+  const attachmentPaths = attachments
+    .map(item => typeof item === 'string' ? item : item?.path ?? item?.file_path ?? item?.filePath)
+    .map(value => String(value ?? '').trim())
+    .filter(Boolean)
+  const label = content.replace(/\s+/g, ' ').trim().slice(0, 40)
+    || (attachments.length ? `${attachments.length} 个附件` : '')
+  const detail = content.slice(0, 8000) || attachmentPaths.join('\n').slice(0, 8000)
   const { task } = await admin.call(TASKS, { action: 'upsert', task: {
     bot: bot.id, kind: 'outbound', status: 'needs_user',
-    title: `发到企业微信 ${args.chat_id}：${content.replace(/\s+/g, ' ').slice(0, 40)}`,
-    detail: content.slice(0, 8000),
-    payload: { channel: 'wecom', chat_id: String(args.chat_id), content: content.slice(0, 8000), format: args.format === 'text' ? 'text' : 'markdown' },
+    title: `发到企业微信 ${args.chat_id}：${label}`,
+    detail,
+    payload: {
+      channel: 'wecom',
+      chat_id: String(args.chat_id),
+      content: content.slice(0, 8000),
+      format: args.format === 'text' ? 'text' : 'markdown',
+      ...(attachments.length ? { attachments } : {}),
+    },
   } }, signal)
   return { sent: false, drafted: true, draft_id: task.id, note: '这个伙伴的对外消息需要用户确认：已作为草稿放进用户的待处理，用户确认后才会发送。告诉用户你起草了什么。' }
 }

@@ -1,8 +1,9 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -183,7 +184,7 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
     const props = {
       bot: { id: 'b1', name: 'Alpha', backend_key: 'claude', agent: 'Claude' },
       data: { agents: [], workspaces: [] },
-      initialTab: 'skills',
+      initialTab: 'advanced',
       onDeleted: () => { deletedCalled += 1 },
       onClose: () => { closedCalled += 1 },
     }
@@ -509,12 +510,12 @@ test('P2 fixes: integration-hub Cancel button has type=button, BotSessionsSectio
   assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bot-line:not\(:hover\):not\(:focus-within\)>\.kode-bot-gear\{display:inline-grid\}/)
 })
 
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const CHROME_PATH = resolveChrome()
 
-test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Worktree & Partner header buttons unclipped and elementFromPoint hits each button; partner PendingBadge & card have zero nested buttons', { skip: !existsSync(CHROME_PATH) }, async () => {
+test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Worktree & Partner header buttons unclipped and elementFromPoint hits each button; partner PendingBadge & card have zero nested buttons', { skip: !CHROME_PATH }, async () => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-chrome-audit-'))
   const chrome = spawn(CHROME_PATH, [
-    '--headless=new',
+    ...headlessArgs,
     '--no-sandbox',
     '--disable-gpu',
     '--remote-debugging-port=0',
@@ -783,4 +784,30 @@ test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Work
     chrome.kill('SIGKILL')
     await rm(userDataDir, { recursive: true, force: true })
   }
+})
+
+test('Plan A Plugin-Bot Hub audit: zero native <input type="checkbox">, 36x20 role=switch pill, custom bot scope pills, and no secondary left sidebar', () => {
+  const capHubRaw = readFileSync(join(agentClientDir, 'capability-hub.js'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+  const botProfileRaw = readFileSync(join(agentClientDir, 'bot-profile.js'), 'utf8')
+  const botCapSlice = botProfileRaw.slice(
+    botProfileRaw.indexOf('  function BotCapabilitiesPanel('),
+    botProfileRaw.indexOf('  // Single unified partner settings page'),
+  )
+
+  // Zero native <input type="checkbox"> in capability-hub.js and BotCapabilitiesPanel
+  assert.doesNotMatch(capHubRaw, /type:\s*['"]checkbox['"]/, 'capability-hub.js must have ZERO native <input type="checkbox">')
+  assert.doesNotMatch(capHubRaw, /type:\s*['"]radio['"]/, 'capability-hub.js must have ZERO native <input type="radio">')
+  assert.doesNotMatch(botCapSlice, /type:\s*['"]checkbox['"]/, 'BotCapabilitiesPanel must have ZERO native <input type="checkbox">')
+
+  // Uses custom 36x20 role=switch button and custom bot scope pills
+  assert.match(capHubRaw, /role:\s*'switch'[\s\S]*?className:\s*'kode-hub-switch'/)
+  assert.match(capHubRaw, /role:\s*'checkbox'[\s\S]*?className:\s*'kode-bot-scope-pill'/)
+  assert.match(stylesSource, /\.kode-hub-switch\{[^}]*width:36px;min-width:36px;height:20px;min-height:20px;[^}]*border-radius:999px/)
+  assert.match(stylesSource, /\.kode-hub-switch\[aria-checked="true"\]::before\{transform:translateX\(16px\)\}/)
+
+  // No secondary left sidebar or duplicate h2 inside tabs
+  assert.doesNotMatch(capHubRaw, /kode-settings-sidebar|aside/)
+  assert.equal((capHubRaw.match(/h\('h2'/g) ?? []).length, 1, 'KodeHubPage renders only one page h2 header and never duplicates headings inside tabs')
 })

@@ -12,11 +12,7 @@ pub use project_identity::project_scope;
 pub fn project_scope_root() -> std::path::PathBuf {
     std::env::var_os("KODE_MEMORY_ROOT")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_default()
-                .join(".kode-memory")
-        })
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".kode-memory"))
 }
 
 /// True when the current process belongs to a Kode-managed CLI session.
@@ -37,9 +33,17 @@ pub fn active_backend_for(families: &[&str]) -> Option<String> {
     match std::env::var("KODE_BACKEND_PROTOCOL") {
         Ok(protocol) => key.filter(|key| {
             is_active_values(host.as_deref(), session.as_deref(), Some(key), None)
-                && families.iter().any(|family| backend_matches(family, &protocol))
+                && families
+                    .iter()
+                    .any(|family| backend_matches(family, &protocol))
         }),
-        Err(_) => active_backend_for_values(host.as_deref(), session.as_deref(), key.as_deref(), families).map(str::to_owned),
+        Err(_) => active_backend_for_values(
+            host.as_deref(),
+            session.as_deref(),
+            key.as_deref(),
+            families,
+        )
+        .map(str::to_owned),
     }
 }
 
@@ -181,8 +185,260 @@ mod tests {
 
 /// Whether this GUI backend has migrated from the legacy memory-only MCP to
 /// Kode's session-scoped backend services. Other CLI hosts stay unaffected.
-pub fn uses_shared_services(backend:&str)->bool {
-    let path=std::env::var_os("KODE_WORKBENCH_CONNECTION").and_then(|path|std::path::PathBuf::from(path).parent().map(|root|root.join("shared-mcp.json"))).or_else(||dirs::config_dir().map(|root|root.join("kode/shared-mcp.json")));
-    let Some(path)=path else {return false};
-    std::fs::read(path).ok().and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok()).is_some_and(|value|value["backends"].as_array().is_some_and(|rows|rows.iter().any(|row|row.as_str()==Some(backend))))
+pub fn uses_shared_services(backend: &str) -> bool {
+    registered_backends().iter().any(|key| key == backend)
+}
+
+pub fn registered_backends() -> Vec<String> {
+    let Some(root) = runtime_dir() else {
+        return vec![];
+    };
+    read_settings(&root.join("shared-mcp.json"))
+        .get("backends")
+        .and_then(|keys| serde_json::from_value(keys.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub fn runtime_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("KODE_WORKBENCH_CONNECTION")
+        .and_then(|p| std::path::PathBuf::from(p).parent().map(|p| p.to_owned()))
+        .or_else(|| dirs::config_dir().map(|p| p.join("kode")))
+}
+
+fn read_settings(path: &std::path::Path) -> serde_json::Value {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Re-read for every request so rollback does not require a host restart.
+pub fn memory_workspace_inheritance() -> bool {
+    workspace_inheritance_enabled(&runtime_settings())
+}
+
+fn workspace_inheritance_enabled(settings: &serde_json::Value) -> bool {
+    settings["memory_workspace_inheritance"] == true
+}
+
+fn runtime_settings() -> serde_json::Value {
+    runtime_dir()
+        .map(|p| read_settings(&p.join("memory-runtime.json")))
+        .unwrap_or_default()
+}
+
+pub fn lock_runtime(root: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(root.join("shared-mcp.lock"))?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
+pub fn rollback(root: &std::path::Path, backend: &str) -> anyhow::Result<()> {
+    let _lock = lock_runtime(root)?;
+    for (file, field) in [
+        ("memory-runtime.json", "shared_services_default"),
+        ("memory-runtime.json", "shared_services_shadow"),
+        ("shared-mcp.json", "backends"),
+    ] {
+        let path = root.join(file);
+        if !path.try_exists()? {
+            continue;
+        }
+        let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let Some(keys) = doc[field].as_array_mut() else {
+            continue;
+        };
+        let count = keys.len();
+        keys.retain(|k| k != backend);
+        if keys.len() == count {
+            continue;
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        serde_json::to_writer(&mut tmp, &doc)?;
+        tmp.persist(path)?;
+    }
+    Ok(())
+}
+
+pub fn offline_enabled() -> bool {
+    runtime_settings()["shared_services_offline_fallback"] != false
+}
+
+pub fn shadow_enabled(backend: &str) -> bool {
+    runtime_settings()["shared_services_shadow"]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|k| k == backend))
+}
+
+pub fn shared_defaults() -> Vec<String> {
+    serde_json::from_value(runtime_settings()["shared_services_default"].clone())
+        .unwrap_or_default()
+}
+
+pub fn event(kind: &str, mut fields: serde_json::Value) {
+    use std::io::Write;
+    if cfg!(test) || (kind != "drift_detected" && !is_active(None)) {
+        return;
+    }
+    fields["ts"] = serde_json::json!(std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs());
+    fields["kind"] = kind.into();
+    if fields.get("backend").is_none() {
+        fields["backend"] = std::env::var("KODE_BACKEND_KEY").unwrap_or_default().into();
+    }
+    let dir = project_scope_root().join(".kode");
+    if !dir.is_dir() && std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("metrics.jsonl"))
+    {
+        let _ = file.write_all(format!("{fields}\n").as_bytes());
+    }
+}
+
+pub fn health(bridge_ok: bool) -> serde_json::Value {
+    use std::io::{BufRead, BufReader};
+    let mut samples = Vec::new();
+    let mut fallback = 0;
+    let mut drift = 0;
+    let since = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_sub(86400);
+    if let Ok(file) = std::fs::File::open(project_scope_root().join(".kode/metrics.jsonl")) {
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if row["ts"].as_u64().unwrap_or_default() < since {
+                continue;
+            }
+            match row["kind"].as_str() {
+                Some("mcp_rtt_ms") => samples.extend(row["ms"].as_u64()),
+                Some("mcp_transport_fallback") => fallback += 1,
+                Some("drift_detected") => drift += 1,
+                _ => {}
+            }
+        }
+    }
+    samples.sort_unstable();
+    let p95 = samples.get((samples.len() * 95).div_ceil(100).saturating_sub(1));
+    let shared = std::env::var("KODE_BACKEND_KEY").map_or_else(
+        |_| !registered_backends().is_empty(),
+        |key| uses_shared_services(&key),
+    );
+    serde_json::json!({"mode":if shared {"shared-services"} else {"standalone"},
+        "bridge_ok":bridge_ok,"fallback_count_24h":fallback,"drift_count":drift,"p95_rtt_ms":p95})
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_inheritance_is_opt_in_and_reversible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory-runtime.json");
+        assert!(!workspace_inheritance_enabled(&read_settings(&path)));
+        for (value, expected) in [("null", false), ("true", true), ("false", false), ("true", true)] {
+            std::fs::write(&path, format!(r#"{{"memory_workspace_inheritance":{value}}}"#)).unwrap();
+            assert_eq!(workspace_inheritance_enabled(&read_settings(&path)), expected);
+        }
+    }
+
+    #[test]
+    fn rollback_is_scoped_idempotent_and_preserves_operator_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let flags = tmp.path().join("memory-runtime.json");
+        let marker = tmp.path().join("shared-mcp.json");
+        std::fs::write(
+            &flags,
+            r#"{"shared_services_default":["a","b"],"other":true}"#,
+        )
+        .unwrap();
+        std::fs::write(&marker, r#"{"backends":["a","b"]}"#).unwrap();
+        for _ in 0..2 {
+            rollback(tmp.path(), "a").unwrap();
+        }
+        assert_eq!(
+            read_settings(&flags),
+            serde_json::json!({"shared_services_default":["b"],"other":true})
+        );
+        assert_eq!(read_settings(&marker)["backends"], serde_json::json!(["b"]));
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum DigestOverride {
+    Enabled(bool),
+    Backends(Vec<String>),
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoDigest {
+    pub enabled: bool,
+    pub backends: Vec<String>,
+    pub bot_overrides: std::collections::BTreeMap<String, DigestOverride>,
+    pub max_daily_proposals: u8,
+    pub idle_minutes: u16,
+}
+
+impl Default for AutoDigest {
+    fn default() -> Self {
+        Self { enabled: false, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 4, idle_minutes: 10 }
+    }
+}
+
+impl AutoDigest {
+    pub fn allows(&self, bot: Option<&str>, backend: &str) -> bool {
+        self.enabled && self.backends.iter().any(|b| b == backend)
+            && match bot.and_then(|id| self.bot_overrides.get(id)) {
+                Some(DigestOverride::Enabled(value)) => *value,
+                Some(DigestOverride::Backends(list)) => list.iter().any(|b| b == backend),
+                None => true,
+            }
+    }
+
+    fn valid(&self) -> bool {
+        (1..=4).contains(&self.max_daily_proposals)
+            && (1..=1440).contains(&self.idle_minutes)
+            && self.backends.iter().all(|b| matches!(b.as_str(), "claude" | "codebuddy"))
+            && self.bot_overrides.values().all(|v| match v {
+                DigestOverride::Enabled(_) => true,
+                DigestOverride::Backends(list) => list.iter().all(|b| matches!(b.as_str(), "claude" | "codebuddy")),
+            })
+            && self.bot_overrides.keys().all(|k| !k.is_empty() && k.len() <= 128)
+    }
+
+    pub fn load() -> Self {
+        serde_json::from_value::<Self>(runtime_settings()["auto_digest"].take())
+            .ok().filter(Self::valid).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.valid(), "Invalid auto digest settings");
+        let root = runtime_dir().ok_or_else(|| anyhow::anyhow!("Missing runtime directory"))?;
+        std::fs::create_dir_all(&root)?;
+        let _guard = lock_runtime(&root)?;
+        let file = root.join("memory-runtime.json");
+        let mut doc = if file.try_exists()? {
+            serde_json::from_slice(&std::fs::read(&file)?)?
+        } else { serde_json::json!({}) };
+        anyhow::ensure!(doc.is_object(), "Invalid runtime settings");
+        doc["auto_digest"] = serde_json::to_value(self)?;
+        crate::store::atomic_write(&file.with_extension("digest.tmp"), &file, &serde_json::to_string_pretty(&doc)?)
+    }
 }

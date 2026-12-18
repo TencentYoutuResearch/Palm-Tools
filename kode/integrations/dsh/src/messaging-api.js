@@ -1,7 +1,16 @@
-import { readSessionList } from './session-list-read.js'
+import { matchesPublicSessionId } from './session-tree-link.js'
+import { getCachedSessionList, readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 import { profileRoute } from './agent-profiles.js'
 import { importedSessionId } from './saved-session-state.js'
+import { desktopHostDeadline } from './desktop-runtime.js'
+
+// Bound both the transport and the caller: older providers and supplied
+// directory promises may ignore an AbortSignal.
+function boundedRead(read, ms = 1000) {
+  const signal = AbortSignal.timeout(ms)
+  return desktopHostDeadline(Promise.resolve().then(() => read(signal)), ms, () => new Error('Messaging read timed out'))
+}
 
 /** Read-only, owner-authenticated name directory; backend credentials stay on the Host. */
 export function registerMessagingApi(ctx, client, nodeId) {
@@ -12,7 +21,7 @@ export function registerMessagingApi(ctx, client, nodeId) {
     if (admitted.peer.principal.kind !== 'owner') return json(403, { error: 'Host owner required' })
     if (req.method !== 'GET') return json(405, { error: 'GET required' })
     try {
-      const directory = await client.call('/api/v1/messaging/sessions')
+      const directory = await boundedRead(signal => client.call('/api/v1/messaging/sessions', undefined, signal))
       const sessions = directory.sessions.map(({ address, title, online }) => ({ address, title, online }))
       if (sessions.some(row => row.address?.node_id === nodeId)) {
         await enrichDirectory(ctx, client, nodeId, sessions).catch(() => {})
@@ -53,14 +62,21 @@ function directoryProfiles(profiles) {
   }
 }
 
-async function readContext(ctx, client, directoryRead, signal) {
+async function readContext(ctx, client, directoryRead, options = {}) {
   const controller = ctx.get?.('sessionController'), service = ctx.get?.('kodeAgents')
+  const { listMaxAgeMs = 5000, source = 'messaging:context', contextTimeoutMs = 750 } = options
+  let partial = false
   const [directory, runtime, artwork] = await Promise.all([
-    directoryRead ?? (controller?.list ? readSessionList(controller, signal).catch(() => null) : null),
-    client.call('/api/v1/messaging/runtime/sessions', undefined, signal).catch(() => null),
-    readAppearance(service?.appearance, client, signal).catch(() => ({})),
+    boundedRead(signal => directoryRead ?? (controller?.list && readSessionList(controller, signal, { maxAgeMs: listMaxAgeMs, source })),
+      options.directoryTimeoutMs > 0 ? options.directoryTimeoutMs : contextTimeoutMs)
+      .catch(() => { partial = true; return getCachedSessionList(controller)?.directory }),
+    boundedRead(signal => client.call('/api/v1/messaging/runtime/sessions?live_only=1', undefined, signal), contextTimeoutMs)
+      .catch(() => { partial = true; return null }),
+    boundedRead(signal => readAppearance(service?.appearance, client, signal), contextTimeoutMs)
+      .catch(() => { partial = true; return {} }),
   ])
   return {
+    partial,
     controllerItems: directory?.items ?? [], agents: ctx.get?.('agents'), profiles: directoryProfiles(service?.profiles),
     runtimeSessions: runtime?.sessions, ...artwork,
   }
@@ -68,7 +84,7 @@ async function readContext(ctx, client, directoryRead, signal) {
 
 async function enrichDirectory(ctx, client, nodeId, sessions) {
   if (!ctx.get?.('kodeAgents')?.appearance?.avatarForSession) return
-  const context = await readContext(ctx, client, undefined, AbortSignal.timeout(1000))
+  const context = await readContext(ctx, client)
   if (!context.appearance || !Array.isArray(context.runtimeSessions)) return
   const { itemsById, dshIdByAlias, runtimeByKey, runtimeById } = sessionLookup(context)
   for (const row of sessions) {
@@ -86,7 +102,16 @@ async function enrichDirectory(ctx, client, nodeId, sessions) {
 }
 
 /** Parent/child links between conversations, for the child-session pill. */
-export function registerSessionTreeApi(ctx, client) {
+export function registerSessionTreeApi(ctx, client, { freshMs = 500, ...options } = {}) {
+  // Only share owner HTTP projections within this mount. Partner callers
+  // supply their own directory generation and must see its fresh projection.
+  let cached, pending
+  function refresh() {
+    return pending ??= sessionTreeSnapshot(ctx, client, undefined, options).then(snapshot => {
+      if (!snapshot.partial) cached = { snapshot, at: Date.now() }
+      return snapshot
+    }).finally(() => { pending = null })
+  }
   return ctx.webServer.register({ kind: 'exact', path: '/api/kode/session-tree', handler: async (req, res, peer) => {
     const json = (status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
     const admitted = admitHostRequest(ctx, req, peer)
@@ -94,25 +119,37 @@ export function registerSessionTreeApi(ctx, client) {
     if (admitted.peer.principal.kind !== 'owner') return json(403, { error: 'Host owner required' })
     if (req.method !== 'GET') return json(405, { error: 'GET required' })
     try {
-      json(200, { links: await readSessionTree(ctx, client) })
+      if (!cached) return json(200, await refresh())
+      if (Date.now() - cached.at < freshMs) return json(200, cached.snapshot)
+      if (!pending) {
+        const updated = await desktopHostDeadline(refresh(), 50, () => new Error('Slow tree refresh')).catch(() => null)
+        if (updated && !updated.partial) return json(200, updated)
+      }
+      json(200, { ...cached.snapshot, stale: true, partial: true })
     } catch { json(502, { error: '暂时无法读取子会话' }) }
   } })
 }
 
 const isChildLink = row => typeof row?.parent === 'string' && ['helper', 'subtask', 'watch'].includes(row.kind)
 
-export async function readSessionTree(ctx, client, directoryRead) {
-  const document = await client.call('/api/v1/messaging/workbench/documents/session-tree')
-  if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return []
+export async function readSessionTree(ctx, client, directoryRead, options = {}) {
+  return (await sessionTreeSnapshot(ctx, client, directoryRead, options)).links
+}
+
+async function sessionTreeSnapshot(ctx, client, directoryRead, options) {
+  const document = await boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/session-tree', undefined, signal), options.documentTimeoutMs)
+  if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return { links: [] }
+  const archived = ctx.get?.('workspaceRegistry')?.archivedSessionIds
   const [context, workspaces] = await Promise.all([
-    readContext(ctx, client, directoryRead),
+    readContext(ctx, client, directoryRead, { ...options, source: options.source ?? 'messaging:session-tree' }),
     // The runtime snapshot omits archived children; the archive index still has their aliases.
-    client.call('/api/v1/messaging/workbench/documents/workspaces').catch(() => null),
+    archived ? null : boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/workspaces', undefined, signal), options.contextTimeoutMs ?? 750).catch(() => null),
   ])
-  return sessionTreeLinks(document.value, {
+  const links = sessionTreeLinks(document.value, {
     ...context, runtimeSessions: context.runtimeSessions ?? [],
-    archivedIds: workspaces?.value?.global?.archivedSessionIds ?? [],
+    archivedIds: archived ?? workspaces?.value?.global?.archivedSessionIds ?? [],
   })
+  return context.partial || (!archived && !workspaces) ? { links, partial: true } : { links }
 }
 
 function nonempty(...values) {
@@ -220,21 +257,42 @@ export function sessionTreeLinks(value, context = {}) {
   const links = Object.entries(value?.links ?? {}).filter(([, row]) => isChildLink(row))
   // Follow references to the same GUI child even when a grandchild uses a
   // different alias. Keep the child key already recorded in the tree.
+  const resolveChildRuntime = (key, row) => {
+    const exact = runtimeByKey.get(key)
+    if (exact) return exact
+    const id = row.child_id ?? key
+    const rt = runtimeById.get(String(id))
+    if (rt && matchesPublicSessionId(key, id, [rt.runtime_session_id, rt.session_uuid, rt.native_thread_id])) return rt
+  }
   const guiChildKeys = new Map()
   for (const [key, row] of links) {
-    const rt = runtimeByKey.get(key) ?? runtimeById.get(String(row.child_id ?? key))
+    const rt = resolveChildRuntime(key, row)
     if (rt?.runtime === 'gui' && (!guiChildKeys.has(rt) || key === `kode:runtime:gui:${rt.id}`)) guiChildKeys.set(rt, key)
   }
   const resolveKey = (key, rt) => dshIdByAlias.get(key)
     ?? (rt?.runtime === 'dsh' ? rt.runtime_session_id : guiChildKeys.get(rt)) ?? key
+  const identityOf = session => session
+    ? [session.runtime_session_id, session.session_uuid, session.native_thread_id].filter(key => typeof key === 'string' && key)
+    : []
+  // A cold main pointer and its live successor are one conversation line.
+  // An older bridge could record that successor as a child of the cold
+  // pointer: never expose that self-reference as a parent breadcrumb.
+  const isSelfLine = (row, child, childRuntime, rt, projectedParent, parentRuntime, parent) => {
+    if (parent === child || (projectedParent && projectedParent === child)) return true
+    if (dshIdByAlias.get(row.parent) === child || dshIdByAlias.get(parent) === child) return true
+    const childKeys = identityOf(runtimeByKey.get(child) ?? childRuntime ?? rt)
+    const parentKeys = identityOf(parentRuntime ?? runtimeByKey.get(parent))
+    return Boolean(childKeys.length && parentKeys.some(key => childKeys.includes(key)))
+  }
   return links
     .map(([rawChild, row]) => {
-      const childRuntime = runtimeByKey.get(rawChild) ?? runtimeById.get(String(row.child_id ?? rawChild))
+      const childRuntime = resolveChildRuntime(rawChild, row)
       const child = resolveKey(rawChild, childRuntime)
       const rt = runtimeByKey.get(child) ?? childRuntime
       const projectedParent = dshIdByAlias.get(String(rt?.parent_session_id))
       const parentRuntime = runtimeByKey.get(row.parent) ?? runtimeById.get(String(row.parent_id ?? row.parent))
       const parent = projectedParent && projectedParent !== child ? projectedParent : resolveKey(row.parent, parentRuntime)
+      if (isSelfLine(row, child, childRuntime, rt, projectedParent, parentRuntime, parent)) return null
       const recentFloor = rt?.child_recent_floor ?? (runtimeByKey.get(parent) ?? parentRuntime)?.recent_turn_floor
       const item = itemsById.get(child)
       const agent = context.agents?.get?.(child)
@@ -269,12 +327,13 @@ export function sessionTreeLinks(value, context = {}) {
         ...(rt?.child_archived === true || archived.has(child) || archived.has(rawChild) ? { archived: true } : {}),
       }
     })
+    .filter(Boolean)
 }
 
 /** Backfill display names for previously registered, inactive sessions without resuming them. */
 export async function syncSessionTitles(controller, client, ownedIds, signal) {
   if (!controller.list) return
-  const { items } = await readSessionList(controller, signal)
+  const { items } = await readSessionList(controller, signal, { maxAgeMs: 5000, source: 'messaging:sync-titles' })
   for (const session of items) {
     signal?.throwIfAborted()
     const title = session.projections?.values?.title

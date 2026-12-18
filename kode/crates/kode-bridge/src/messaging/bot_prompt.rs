@@ -237,6 +237,15 @@ pub fn orchestration_prompt() -> &'static str {
     "跨端统一调度（可用时）：先用 kode_nodes_list 与 kode_node_inventory 看在线节点的资源、负载、CLI 能力与 ADB，再用 kode_node_workspaces 解析目标节点工作区的绝对 cwd；跨设备派单优先用 kode_dispatch_task（可声明 preferred_node/os/arch/backend/requires_adb/workspace/max_load_1m、depends_on 任务 DAG、queue_if_offline 离线排队），或直接 kode_sessions_create 传 node_id + task_id 绑定任务板。远端会话用 kode_node_session_respond（answer/plan_response）与 kode_node_session_control（mode/model）跟进；需要换设备或换 Backend 时用 kode_handoff（可带 include_git_context）。高危动作可能命中设备 × 仓库 × 动作策略，出现 needs_user 审批单时等用户批准后用原参数重试。每次派单与接力都会带上 trace_id，便于 kode_progress_snapshot 复盘。"
 }
 
+pub(super) const TASK_BOARD_TURN_PROMPT: &str = concat!(
+    "Track multi-step work, work needing follow-up, and work to dispatch. ",
+    "Reuse a matching open task or create one with bot_task_update before starting. ",
+    "Keep its status current: planned, in_progress, waiting or needs_user (with a reason), then done when complete. ",
+    "Pass the task_id to kode_sessions_create when dispatching to a Host that supports task binding. ",
+    "When a plan needs approval, use bot_plan_propose and use the step tasks created on approval. ",
+    "Skip cards for simple one-turn answers. Use bot_schedule_upsert for recurring reminders and kode_progress_snapshot before reporting progress."
+);
+
 pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc: &Value) -> String {
     let voice_entry = voices_doc
         .pointer(&format!("/value/voices/{}", bot.id))
@@ -356,6 +365,21 @@ pub fn build_session_aliases(
             link_pair(&mut graph, Some(&gui_principal), rsid);
             link_pair(&mut graph, Some(&gui_principal), uuid);
             link_pair(&mut graph, Some(&gui_principal), ntid);
+        }
+    }
+    graph
+}
+
+/// Identity graph of the whole workbench: the live `session-index` catalog,
+/// the legacy `dsh-session-index` document older DSH hosts wrote for
+/// native-to-DSH mappings, and every published runtime row. Readers of a cold
+/// bot main pointer must use the same graph as `bots::follow_main_sessions`.
+pub fn session_alias_graph(hub: &Hub, snapshots: &[Value]) -> HashMap<String, HashSet<String>> {
+    let index = hub.store.document("session-index").unwrap_or_default();
+    let mut graph = build_session_aliases(&index, snapshots);
+    if let Ok(legacy) = hub.store.document("dsh-session-index") {
+        for (key, links) in build_session_aliases(&legacy, &[]) {
+            graph.entry(key).or_default().extend(links);
         }
     }
     graph

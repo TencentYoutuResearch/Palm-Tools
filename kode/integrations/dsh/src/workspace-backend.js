@@ -54,8 +54,9 @@ export function repairWorkspaceCatalog(state) {
   if (workspaceIds.length === ids.length && workspaceIds.every((id, index) => id === ids[index])) return null
   return { ...state, global: { ...state.global, workspaceIds } }
 }
-async function readConsistentCatalog(document) {
-  const state = await document.read()
+async function readConsistentCatalog(document, revision) {
+  const state = await document.read(revision)
+  if (revision && state === undefined) return
   if (state?.version !== 2) throw new Error('Unsupported Kode workspace catalog; upgrade the backend')
   const repaired = repairWorkspaceCatalog(state)
   if (!repaired) return state
@@ -75,6 +76,9 @@ export class KodeWorkspaceBackend {
     if (this.stopped) throw new Error('Kode workspace storage is closed')
     if (!groups.size) return
     const document = new BackendDocument(this.client, 'workspaces')
+    const index = await new BackendDocument(this.client, 'session-index').read()
+    const pendingAssignments = new Set(Object.values(index?.creations ?? {})
+      .filter(row => row.awaitingWorkspaceAttach).map(row => row.sessionId))
     for (let attempt = 0; attempt < 6; attempt++) {
       const state = await document.read()
       if (state?.version !== 2) throw new Error('Unsupported Kode workspace catalog; upgrade the backend')
@@ -87,7 +91,7 @@ export class KodeWorkspaceBackend {
         if (!candidates) continue
         const missing = []
         for (const id of candidates) {
-          if (accounted.has(id) || archived.has(id)) continue
+          if (accounted.has(id) || archived.has(id) || pendingAssignments.has(id)) continue
           accounted.add(id)
           missing.push(id)
         }
@@ -138,12 +142,19 @@ export class KodeWorkspaceBackend {
       })
       chain=task.catch(()=>{});return task
     }
-    let projected
+    // The writer may have merged unseen external edits. Only acknowledge
+    // revisions actually applied to the registry, independently of its CAS.
+    const reader = new BackendDocument(this.client, 'workspaces')
+    let projected, appliedRevision
     const unit = {
       refresh: async apply => {
-        const catalog = await readConsistentCatalog(document)
+        const catalog = await readConsistentCatalog(reader, appliedRevision)
+        if (!catalog) return
         projected = catalog
-        try { await apply(catalog) } finally { projected = undefined }
+        try {
+          await apply(catalog)
+          if (!catalog.global.pendingMutation) appliedRevision = reader.revision
+        } finally { projected = undefined }
       },
       loadAll: async () => { check(); return structuredClone({ tables: snapshot.tables, global: snapshot.global }) },
       putRecord: async (table, key, value) => { if (table !== 'workspaces') throw new Error('Unknown workspace table'); await write(next => { next.tables.workspaces[key] = value }) },

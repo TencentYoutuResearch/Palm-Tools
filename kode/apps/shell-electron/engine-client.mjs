@@ -44,7 +44,7 @@ export class EngineClient {
         throw new Error('Unsafe engine connection file')
       record = JSON.parse(await readFile(file, 'utf8'))
     } else {
-      const child = this.child = spawn(binary, ['desktop-engine', '--stdio-ready'], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+      const child = this.child = spawn(binary, ['desktop-engine', '--stdio-ready'], { env: { ...env, KODE_CLI_BIN: binary }, stdio: ['pipe', 'pipe', 'inherit'] })
       child.stdin.on('error', () => {})
       record = await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('Desktop engine startup timed out')), 30000)

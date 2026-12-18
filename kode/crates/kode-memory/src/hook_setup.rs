@@ -721,6 +721,10 @@ pub fn resolve_named_binary(name: &str) -> Option<PathBuf> {
     // 但 hook 配置应优先引用已安装 kode.app 的 sidecar,避免 PATH 上旧版
     // ~/.cargo/bin/kode-memory 抢先导致子命令不匹配。
     if cfg!(target_os = "macos") {
+        let electron = PathBuf::from("/Applications/Kode.app/Contents/Resources/bin").join(name);
+        if is_executable(&electron) {
+            return Some(electron);
+        }
         let candidate = PathBuf::from("/Applications/kode.app/Contents/MacOS").join(name);
         if is_executable(&candidate) {
             return Some(candidate);
@@ -1140,16 +1144,22 @@ fn mcp_config_paths() -> Vec<(String, PathBuf)> {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".codex"));
-    vec![
-        ("claude".into(), claude_dir.join(".claude.json")),
+    let mut paths = vec![
+        ("claude".into(), home.join(".claude.json")),
         ("codebuddy".into(), home.join(".codebuddy/mcp.json")),
         ("codebuddy".into(), home.join(".codebuddy.json")),
         ("cursor".into(), home.join(".cursor/mcp.json")),
         ("antigravity".into(), home.join(".gemini/config/mcp_config.json")),
+        ("claude-internal".into(), home.join(".claude-internal/.claude.json")),
         ("tclaude".into(), home.join(".tclaude/.claude.json")),
         ("codex".into(), codex_home.join("config.toml")),
         ("tcodex".into(), home.join(".tcodex/config.toml")),
-    ]
+    ];
+    let custom = claude_dir.join(".claude.json");
+    if !paths.iter().any(|(_, path)| path == &custom) {
+        paths.push(("claude".into(), custom));
+    }
+    paths
 }
 
 fn json_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
@@ -1161,7 +1171,7 @@ fn json_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
     let Some(command) = memory.get("command").and_then(|v| v.as_str()) else {
         return Vec::new();
     };
-    if Path::new(command).file_name().and_then(|name| name.to_str()) != Some(MCP_SIDECAR_BINARY) {
+    if !managed_command(command) {
         return Vec::new(); // user-owned foreign server: never touch
     }
     let mut issues = Vec::new();
@@ -1197,48 +1207,172 @@ fn json_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
     issues
 }
 
+fn managed_command(command: &str) -> bool {
+    let name = Path::new(command).file_name().and_then(|v| v.to_str());
+    name == Some(MCP_SIDECAR_BINARY) || cfg!(windows) && name == Some("kode-memory-mcp.exe")
+}
+
 fn toml_mcp_env_issues(path: &Path, expected: &Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let Some(section) = text.lines().position(|line| line.trim() == "[mcp_servers.memory]") else {
-        return Vec::new();
+    let Some(doc) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+    else {
+        return vec![];
     };
-    let body: Vec<&str> = text.lines().skip(section + 1).take_while(|line| !line.trim().starts_with('[')).collect();
-    let command = body.iter().find_map(|line| {
-        line.trim().strip_prefix("command")?.trim().strip_prefix('=')?.trim().trim_matches(['\'', '"']).to_string().into()
-    });
-    let mut issues = Vec::new();
-    if let Some(command) = command {
-        let current = Path::new(command.trim());
-        if is_outdated_mcp_binary(current, expected) {
-            issues.push((
-                format!("stale MCP binary {command}"),
-                format!("refresh command to {}", expected.display()),
-            ));
+    let Some(server) = doc.get("mcp_servers").and_then(|s| s.get("memory")) else {
+        return vec![];
+    };
+    let Some(command) = server
+        .get("command")
+        .and_then(|v| v.as_str())
+        .filter(|c| managed_command(c))
+    else {
+        return vec![];
+    };
+    let mut issues = vec![];
+    if is_outdated_mcp_binary(Path::new(command), expected) {
+        issues.push((
+            format!("stale MCP binary {command}"),
+            format!("refresh command to {}", expected.display()),
+        ));
+    }
+    if let Some(vars) = server.get("env_vars").and_then(|v| v.as_array()) {
+        for name in ISOLATED_MCP_ENV {
+            if !vars.iter().any(|v| v.as_str() == Some(name)) {
+                issues.push((
+                    format!("missing isolated env_vars {name}"),
+                    "add dynamic env_vars entry".into(),
+                ));
+            }
         }
-    }
-    let env_vars = body.iter().find(|line| line.trim().starts_with("env_vars")).map(|line| line.to_string()).unwrap_or_default();
-    if !env_vars.is_empty() && !env_vars.contains("env_vars") {
-        return issues;
-    }
-    if env_vars.is_empty() {
+    } else {
         issues.push((
             "missing env_vars array".into(),
             "add dynamic KODE_* pass-through".into(),
         ));
-        return issues;
-    }
-    for name in ISOLATED_MCP_ENV {
-        if !env_vars.contains(name) {
-            issues.push((
-                format!("missing isolated env_vars {name}"),
-                "add dynamic env_vars entry".into(),
-            ));
-        }
     }
     issues
 }
 
+/// Refresh only existing Kode entries. Preserve owner options, markers and file permissions.
+pub fn refresh_memory_config(path: &Path, expected: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let toml = path.extension().is_some_and(|ext| ext == "toml");
+    let original = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let updated = if toml {
+        let mut doc = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| "invalid TOML")?;
+        let Some(server) = doc
+            .get_mut("mcp_servers")
+            .and_then(|s| s.get_mut("memory"))
+            .and_then(|s| s.as_table_like_mut())
+        else {
+            return Ok(());
+        };
+        let Some(command) = server
+            .get("command")
+            .and_then(|v| v.as_str())
+            .filter(|c| managed_command(c))
+        else {
+            return Ok(());
+        };
+        if Path::new(command) != expected {
+            server.insert("command", toml_edit::value(expected.display().to_string()));
+        }
+        let vars = server
+            .entry("env_vars")
+            .or_insert(toml_edit::value(toml_edit::Array::new()))
+            .as_array_mut()
+            .ok_or("invalid env_vars")?;
+        for name in ISOLATED_MCP_ENV {
+            if !vars.iter().any(|v| v.as_str() == Some(name)) {
+                vars.push(*name);
+            }
+        }
+        doc.to_string()
+    } else {
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&original).map_err(|_| "invalid JSON")?;
+        let Some(server) = doc.pointer_mut("/mcpServers/memory") else {
+            return Ok(());
+        };
+        if !server["command"].as_str().is_some_and(managed_command) {
+            return Ok(());
+        }
+        let before = server.clone();
+        server["command"] = serde_json::json!(expected);
+        if let Some(env) = server.get_mut("env").and_then(|e| e.as_object_mut()) {
+            if env
+                .values()
+                .any(|v| v.as_str().is_some_and(|s| s.contains("${env:")))
+            {
+                for name in ISOLATED_MCP_ENV {
+                    env.insert(
+                        name.to_string(),
+                        serde_json::json!(format!("${{env:{name}}}")),
+                    );
+                }
+            }
+        }
+        if *server == before {
+            return Ok(());
+        }
+        serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?
+    };
+    if original == updated {
+        return Ok(());
+    }
+    let write = || -> std::io::Result<()> {
+        let metadata = path.symlink_metadata()?;
+        if !metadata.is_file() || std::fs::read_to_string(path)? != original {
+            return Err(std::io::Error::other(
+                "config changed or not a regular file",
+            ));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        tmp.write_all(updated.as_bytes())?;
+        tmp.as_file().set_permissions(metadata.permissions())?;
+        tmp.persist(path)?;
+        Ok(())
+    };
+    write().map_err(|e| format!("refresh {}: {e}", path.display()))
+}
+
+pub fn heal_memory_configs() -> Result<(), String> {
+    if let Some(expected) = resolve_named_binary(MCP_SIDECAR_BINARY) {
+        for (_, path) in mcp_config_paths() {
+            let issues = if path.extension().is_some_and(|ext| ext == "toml") {
+                toml_mcp_env_issues(&path, &expected)
+            } else {
+                json_mcp_env_issues(&path, &expected)
+            };
+            if !issues.is_empty() {
+                refresh_memory_config(&path, &expected)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Read-only drift checklist for MCP/Hook configs of every backend family.
+pub fn shared_launcher_present(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let command = if path.extension().is_some_and(|ext| ext == "toml") {
+        text.parse::<toml_edit::DocumentMut>().ok().and_then(|doc| {
+            doc.get("mcp_servers")?.get("kode-shared-services")?.get("command")?.as_str().map(str::to_owned)
+        })
+    } else {
+        serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|doc| {
+            doc.pointer("/mcpServers/kode-shared-services/command")?.as_str().map(str::to_owned)
+        })
+    };
+    command.is_some_and(|cmd| {
+        let p = Path::new(&cmd);
+        p.is_file() && p.file_stem().is_some_and(|name| name == "shared-session-mcp")
+    })
+}
+
 pub fn runtime_config_report() -> Vec<RuntimeHealItem> {
     let hook_binary = resolve_named_binary(HOOK_BINARY_NAME);
     let mcp_binary = resolve_named_binary(MCP_SIDECAR_BINARY);
@@ -1300,11 +1434,24 @@ pub fn runtime_config_report() -> Vec<RuntimeHealItem> {
             }
         }
     }
+    let paths = mcp_config_paths();
+    for backend in crate::runtime_context::registered_backends() {
+        let candidates: Vec<_> = paths.iter().filter(|(key, _)| key == &backend).collect();
+        if let Some((_, path)) = candidates.first() {
+            if !candidates.iter().any(|(_, path)| shared_launcher_present(path)) {
+                out.push(RuntimeHealItem {
+                    backend: backend.clone(),
+                    path: path.display().to_string(),
+                    issue: "Missing or stale kode-shared-services launcher".into(),
+                    action: format!("heal-runtime --rollback-shared {backend}"),
+                });
+            }
+        }
+    }
     out
 }
 
-/// Apply the safe subset in place; MCP config refresh itself is owned by the
-/// GUI/headless setup paths so that backend-specific CLIs stay authoritative.
+/// Refresh existing hook commands independently of MCP config migration.
 pub fn heal_hook_commands() -> Vec<RuntimeHealItem> {
     let Some(expected) = resolve_named_binary(HOOK_BINARY_NAME) else { return Vec::new() };
     let mut out = Vec::new();
@@ -2299,5 +2446,48 @@ mod tests {
             .any(|e| e["command"]
                 .as_str()
                 .is_some_and(|s| s.contains("cursor-hook"))));
+    }
+}
+
+#[cfg(test)]
+mod memory_repair_tests {
+    use super::*;
+
+    #[test]
+    fn repair_preserves_claude_options_and_foreign_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude.json");
+        let expected = dir.path().join(MCP_SIDECAR_BINARY);
+        let mut doc = serde_json::json!({"other":0.12345678912345678,"mcpServers":{"memory":{
+            "command":"old/kode-memory-mcp","_kode_managed":true,"args":["custom"],
+            "env":{"CUSTOM":"keep"}
+        }}});
+        std::fs::write(&path, doc.to_string()).unwrap();
+        refresh_memory_config(&path, &expected).unwrap();
+        doc["mcpServers"]["memory"]["command"] = serde_json::json!(expected);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            doc
+        );
+        refresh_memory_config(&path, &expected).unwrap();
+        assert_eq!(bytes, std::fs::read(&path).unwrap());
+        doc["mcpServers"]["memory"]["command"] = serde_json::json!("foreign");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        refresh_memory_config(&path, &expected).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), doc.to_string());
+    }
+
+    #[test]
+    fn repair_toml_preserves_custom_env_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let expected = dir.path().join(MCP_SIDECAR_BINARY);
+        std::fs::write(&expected, "").unwrap();
+        std::fs::write(&path, "# keep\n[mcp_servers.memory]\ncommand='old/kode-memory-mcp'\nenv_vars=[\n'CUSTOM',\n]\n").unwrap();
+        refresh_memory_config(&path, &expected).unwrap();
+        assert!(toml_mcp_env_issues(&path, &expected).is_empty());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# keep") && text.contains("CUSTOM"));
     }
 }

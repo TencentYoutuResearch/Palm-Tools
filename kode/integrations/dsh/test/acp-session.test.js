@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, stat, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -218,4 +219,26 @@ test('ACP discovers all workspaces and pages only when listing and restoration a
     assert.equal(replay.timeline[0].text, 'REPLAY MUST NOT REAPPEAR')
     assert.equal(supported.threadId, undefined)
   } finally { await Promise.all([supported.close(), unsupported.close(), noRestore.close()]); await rm(root, { recursive: true, force: true }) }
+})
+
+test('missing bot transcript fails before ACP initialization', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'missing-claude-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const session = new AcpSession({ type: 'claude', botRuntime: { claudeSource: join(cwd, 'source') },
+    env: { CLAUDE_CONFIG_DIR: join(cwd, 'overlay') } }, cwd)
+  session.initialize = () => assert.fail('must not start ACP')
+  await assert.rejects(session.open({ threadId: 'missing' }, []), { code: -32002, data: { uri: 'missing' } })
+})
+
+test('Claude auth launcher is directly executable', { skip: process.platform === 'win32' }, async t => {
+  const session = new AcpSession({ type: 'claude', executable: process.execPath,
+    args: ['-e', 'console.log(process.argv.slice(1).join(" "))', '--'] }, process.cwd())
+  t.after(() => session.close())
+  await session.launch()
+  const cli = join(session.launchRoot, 'cli.mjs')
+  const first = (await readFile(cli, 'utf8')).split('\n')[0]
+  assert.ok(first.startsWith('#!'))
+  assert.equal(await realpath(first.slice(2)), await realpath(process.execPath))
+  assert.equal((await stat(cli)).mode & 0o777, 0o700)
+  assert.equal(execFileSync(cli, ['auth', 'status', '--json'], { encoding: 'utf8' }).trim(), 'auth status --json')
 })

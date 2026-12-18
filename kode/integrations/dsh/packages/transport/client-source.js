@@ -1,3 +1,4 @@
+import { desktopFiles } from './desktop-files.js'
 import { installConnection } from '@deepseek-ai/dsh-client-connection/client'
 import { waitForSessionService } from './readiness.js'
 import { createModelCatalogReader } from './model-catalog.js'
@@ -16,16 +17,19 @@ function sessionCatalogError(sessions) {
 }
 
 export async function apply(ctx) {
-  installInterfacePreferences(ctx)
+  const interfacePreferences = installInterfacePreferences(ctx)
   const startup=new AbortController()
   ctx.effect(()=>()=>startup.abort(new Error('Host transport unloaded')),'kode.transport-startup')
   await waitForSessionService(fetch,startup.signal)
+  if (!startup.signal.aborted) void interfacePreferences?.refresh?.()
   let current = 'local', switching = false, revision = 0
   let navigation, catalogTransition, previousWorkspaceItems, rememberedLocalSummary, catalogHost = current
   let priorSessionIds = new Set()
   const lastSessions = new Map()
   const listeners = new Set(), publish = () => { snapshot = { current, switching, revision, catalogHost, priorSessionIds }; for (const fn of listeners) fn() }
   let snapshot = { current, switching, revision, catalogHost, priorSessionIds }
+  const desktop = globalThis.kodeDesktop?.filePath ? desktopFiles(globalThis, () => snapshot) : {}
+  if (desktop.dispose) ctx.effect(() => desktop.dispose, 'kode.desktop-files')
   const pathFor = (input, host = current) => {
     const url = new URL(input, window.location.href)
     if (url.origin !== window.location.origin && !['ws:', 'wss:'].includes(url.protocol)) throw new Error('Unsupported cross-origin Host path')
@@ -127,6 +131,7 @@ export async function apply(ctx) {
   }
 
   const service = {
+    desktop,
     get current() { return current }, path: pathFor, fetch: fetchHost,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
     async select(host, target = {}) {

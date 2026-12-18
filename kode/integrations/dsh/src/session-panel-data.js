@@ -42,6 +42,8 @@ function reviewsIn(text) {
   return urls.flatMap(value => reviewReference(value.replace(/[.,;:!?，。；：！？]+$/u, '')) ?? [])
 }
 
+const isGongfengServer = server => typeof server === 'string' && /^(?:.*[_-])?gongfeng$/.test(server)
+
 // Only accept provider records with a stable review URL. Search results may include
 // unrelated reviews: remember their status, but only pin links mentioned in chat.
 function observedReviews(message) {
@@ -50,11 +52,11 @@ function observedReviews(message) {
   for (const block of message.content ?? []) {
     if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length > 1_000_000) continue
     const call = parseJson(block.text)
-    if (!call || !['gongfeng','github','codex_apps'].includes(call.server) || call.status !== 'completed') continue
+    if (!call || (!isGongfengServer(call.server) && !['github','codex_apps'].includes(call.server)) || call.status !== 'completed') continue
     const payload = call.result?.structuredContent ?? parseJson(blocksText(call.result?.content, 1_000_000))
     for (const row of Array.isArray(payload) ? payload : [payload]) {
       const project = call.arguments?.tool_args?.project_id ?? call.arguments?.project_id
-      const gongfengUrl = call.server === 'gongfeng' && typeof project === 'string' && /^[\w.-]+(?:\/[\w.-]+)+$/.test(project) && row?.iid
+      const gongfengUrl = isGongfengServer(call.server) && typeof project === 'string' && /^[\w.-]+(?:\/[\w.-]+)+$/.test(project) && row?.iid
         ? `https://git.woa.com/${project}/-/merge_requests/${row.iid}` : undefined
       const ref = reviewReference(row?.web_url ?? row?.html_url ?? row?.url ?? gongfengUrl)
       if (!ref || String(row.iid ?? row.number) !== ref.number) continue
@@ -209,7 +211,7 @@ export const sessionPanelProjection = {
     const visible = event.type === 'assistant/message' || message.source?.kind === 'user'
     const reviews = reviewsIn(relay?.content ?? (visible ? blocksText(message.content, 65536) : '')).filter(row => !state.dismissedReviews.includes(reviewKey(row.url)))
     if (!reviews.length && !relay) return state
-    return { ...state, reviews: reviews.length ? addRecent(state.reviews, reviews, row => row.url) : state.reviews,
+    return { ...state, reviews: reviews.length ? addRecent(state.reviews, reviews, row => reviewKey(row.url)) : state.reviews,
       relays: relay ? addRecentRelays(state.relays, [relay]) : state.relays }
   },
   wire: { viewSchema, view: ({ reviews, relays, reviewStates, nativeDismissed }) => ({ reviews:reviews.filter(row => !nativeDismissed.includes(reviewKey(row.url))).map(row => reviewStates?.[reviewKey(row.url)] ? {...row,status:reviewStates[reviewKey(row.url)]} : row), relays }) },

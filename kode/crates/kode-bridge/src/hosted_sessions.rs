@@ -106,7 +106,7 @@ fn archived_keys(ctx: &Ctx) -> HashSet<String> {
     let Some(store) = ctx.runtimes.workbench_store.lock().upgrade() else {
         return HashSet::new();
     };
-    let Ok(doc) = store.document("workspaces") else {
+    let Ok(doc) = store.shared_document("workspaces") else {
         return HashSet::new();
     };
     let mut keys = HashSet::new();
@@ -155,7 +155,7 @@ pub(crate) fn live_unified_snapshots(ctx: &Ctx) -> Vec<Value> {
     let archived = archived_keys(ctx);
     let mut runtime_rows: Vec<Value> = ctx
         .runtimes
-        .snapshots()
+        .directory(None, true)
         .into_iter()
         .filter(|snap| runtime_snap_is_live(&snap["dto"], &archived))
         .collect();
@@ -216,7 +216,7 @@ pub(crate) async fn list_sessions_route(Extension(ctx): Extension<Arc<Ctx>>) -> 
 
 fn linked_runtime_ids(ctx: &Ctx, target_id: u64, seed_id: Option<u64>) -> Vec<u64> {
     let mut ids = Vec::new();
-    let snapshots = ctx.runtimes.snapshots();
+    let snapshots = ctx.runtimes.shared_identities();
     let mut seeds = vec![format!("kode:runtime:gui:{target_id}")];
     if let Some(seed) = seed_id {
         seeds.push(format!("kode:runtime:gui:{seed}"));
@@ -233,7 +233,7 @@ fn linked_runtime_ids(ctx: &Ctx, target_id: u64, seed_id: Option<u64>) -> Vec<u6
     let primary = seeds.last().map(String::as_str).unwrap_or_default();
     let aliases = ctx.runtimes.expand_aliases(primary, &seeds);
     let alias_set: HashSet<&str> = aliases.iter().map(String::as_str).collect();
-    for snap in &snapshots {
+    for snap in snapshots.iter() {
         let Some(lid) = snap["local_id"].as_u64() else {
             continue;
         };
@@ -347,8 +347,8 @@ pub(crate) async fn resolve_session_target(
             Some(num)
         } else {
             ctx.runtimes
-                .snapshots()
-                .into_iter()
+                .shared_identities()
+                .iter()
                 .filter(|snap| snap["dto"]["native_runtime_id"].as_u64() == Some(num))
                 .filter_map(|snap| snap["local_id"].as_u64())
                 .last()

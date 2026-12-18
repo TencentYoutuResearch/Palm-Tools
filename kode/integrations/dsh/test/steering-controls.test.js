@@ -4,9 +4,9 @@ import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-function controls() {
+function controls(transport) {
   const h = (type, props) => ({ type, props })
-  const scope = { h, React: {
+  const scope = { h, transport, useMemo: fn => fn(), useEffect: fn => fn(), React: {
     isValidElement: node => Boolean(node.type && node.props),
     cloneElement: (node, props, children) => h(node.type, { ...node.props, ...props, children }),
   } }
@@ -61,4 +61,16 @@ test('unsupported composer coerces steering to queue and blocks empty-draft queu
   const codex = controls()({ ...props, useProjection: () => ({ type: 'codex' }) })
   assert.equal(codex.props.keyboard, keyboard)
   assert.equal(codex.props.useInput, props.useInput)
+})
+
+test('composer delegates attachment intake to the current transport', () => {
+  const file = { name: 'project' }, directories = new Set([file])
+  const desktop = { intake(add, files, dirs, mounted) {
+    assert.ok(mounted())
+    assert.equal(dirs, directories)
+    return add(files)
+  } }
+  const view = controls({ desktop })({ native: {}, sessionId: 'one', seat: 'conversation.composer.bar',
+    useProjection: () => null, addFiles: files => files[0] })
+  assert.equal(view.props.addFiles([file], directories), file)
 })

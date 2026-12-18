@@ -84,7 +84,7 @@ test('the subscription is installed once, tolerates a missing method and ignores
   assert.equal(bare.followBotNotifications(), undefined)
   const absent = pushScope({ bots: [{ id: 'b1' }] })
   assert.equal(absent.followBotNotifications(), undefined)
-  assert.match(source, /useEffect\(\(\) => \{ followBotsFreshness\(\); followBotNotifications\(\); void refreshBots\(\) \}, \[\]\)/)
+  assert.match(source, /useEffect\(\(\) => \{\s*if \(targetHost === 'local'\) \{ followBotsFreshness\(\); followBotNotifications\(\); void refreshBots\(\) \}\s*else void refreshBots\(\{ host: targetHost \}\)\s*\}, \[targetHost\]\)/)
   assert.doesNotMatch(source, /onBotNotificationClick|notification\.onclick/, 'system-notification clicks stay owned by the transport')
 })
 
@@ -107,7 +107,9 @@ test('sidebar partner cards remove pin/group headers, support rail/sections layo
   assert.match(source, /\.kode-bot-avatar-frame\{[^}]*border-radius:50%;corner-shape:round/)
   assert.match(source, /\.kode-bot-row\{[^}]*border-radius:var\(--dsw-radius-md,8px\);corner-shape:round/)
   assert.match(source, /\.kode-bot-row\.is-selected:not\(\.has-banner\)\{background:var\(--dsw-specific-sidebar-nav-item-active/)
-  assert.match(source, /\.kode-bot-row\.has-banner\.is-selected\{[^}]*border-color:#7c3aed/)
+  assert.doesNotMatch(source, /\.kode-bot-row\.has-banner\.is-selected\{[^}]*border-color:#7c3aed/, 'selected banner card yields outer border to status aura')
+  assert.match(source, /\.kode-bot-row\.has-banner\.is-selected\{color:var\(--dsw-alias-label-primary\);border-color:color-mix\(in srgb,var\(--dsw-alias-border-l1,var\(--dsw-alias-border-l2\)\) 85%,transparent\)\}/)
+  assert.match(source, /\.kode-bot-row\.is-selected::after\{[^}]*left:2px;top:7px;bottom:7px;width:2\.5px;/)
   assert.match(source, /\.kode-bot-item\.has-banner\.is-image\.is-selected::before\{opacity:\.82\}/)
   assert.match(source, /\.kode-bots-list\.is-rail \.kode-bot-pin-rail\{display:flex;flex-wrap:wrap;/)
   assert.match(source, /\.kode-bots-list\.is-rail \.kode-bot-rail-item\.is-selected \.kode-bot-avatar-frame\{box-shadow:0 0 0 2px #7c3aed\}/)
@@ -158,11 +160,31 @@ test('3A: opening or switching to a partner marks its notifications read', async
   assert.match(source, /useEffect\(\(\) => \{ if \(currentBot\) markBotNotificationsRead\(currentBot\) \}, \[currentBot\?\.id, currentBot\?\.notification_unread\]\)/)
 })
 
-test('4A: ordinary workspace sessions keep their own completion badge', () => {
+test('4A: ordinary workspace sessions keep their own completion badge while partner child completionUnread stays idle and only main completionUnread turns done', () => {
   const sidebar = source.slice(source.indexOf('  function rowActivityState('), source.indexOf('  const rowIsWorking'))
   assert.match(sidebar, /if \(status\?\.completionUnread \?\? row\.completed\) return 'done'/)
-  const partner = source.slice(source.indexOf('  function useBotAvatarStatus('), source.indexOf('  function BotAvatar('))
-  assert.doesNotMatch(partner, /completionUnread/)
+  let statuses = new Map()
+  const scope = {
+    pendingBadges: {},
+    useSyncExternalStore: (_sub, get) => get(),
+    avatarContext: {
+      get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    },
+  }
+  vm.runInNewContext([
+    source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  function BotsSidebarSection(')),
+    source.slice(source.indexOf('  function useBotAvatarStatus('), source.indexOf('  function BotAvatar(')),
+    'Object.assign(globalThis, { botVisualState, useBotAvatarStatus, botNotificationUnread })',
+  ].join('\n'), scope)
+  const bot = { id: 'b1', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'child-1' }], notification_unread: 0 }
+  statuses = new Map([['child-1', { running: false, completionUnread: true }]])
+  assert.equal(scope.botVisualState(bot, statuses, {}), 'idle')
+  assert.equal(scope.useBotAvatarStatus(bot, true), 'idle')
+  statuses = new Map([['main', { running: false, completionUnread: true }]])
+  assert.equal(scope.botVisualState(bot, statuses, {}), 'done')
+  assert.equal(scope.useBotAvatarStatus(bot, true), 'done')
+  assert.equal(scope.botNotificationUnread(bot), 0, 'main session completion does not fabricate a numeric notification badge')
 })
 
 test('the 设置 view is registered only while a partner conversation is open and unifies all bot settings entries', () => {
@@ -174,7 +196,7 @@ test('the 设置 view is registered only while a partner conversation is open an
   assert.match(source, /function BotSessionSettingsView/)
   assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/, 'settings view uses kode-settings-main scroll container')
   assert.match(source, /className: `kode-bot-settings-topbar\$\{dirty \? ' is-dirty-bar' : ''\}\$\{topbarBanner \? ` has-banner is-\$\{topbarBanner\.kind\}` : ''\}`/, 'Plan A sticky topbar with coaxial dirty indicator and banner')
-  assert.match(source, /\['identity', '身份与人设'\], \['appearance', '个性化设置'\], \['runtime', '运行与权限'\], \['connectors', '连接器'\], \['automation', '自动化与看板'\], \['skills', '技能与高级'\]/)
+  assert.match(source, /\['identity', '身份'\][\s\S]*?\['appearance', '外观'\][\s\S]*?\['runtime', '模型与运行'\][\s\S]*?\['delegation', '委派'\][\s\S]*?\['memory', '记忆'\][\s\S]*?\['channels', '连接渠道'\][\s\S]*?\['skills', '插件与技能'\][\s\S]*?\['routines', '关注与定时'\][\s\S]*?\['advanced', '更多'\]/)
   assert.doesNotMatch(source, /h\(AdvancedSection,\s*\{[^}]*title:\s*'伙伴设置'/, 'redundant AdvancedSection 伙伴设置 is removed from BotsPage')
   assert.doesNotMatch(source, /kode-bot-settings-foot/, 'legacy bottom footer bar is removed in favor of Plan A sticky topbar')
   assert.match(source, /className: 'kode-bot-pop-top-gear'/, 'BotProfilePopover exposes explicit top-right ⚙ 伙伴设置 capsule')
@@ -559,8 +581,8 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
     },
     get requestedBotStart() { return requestedBotStartVal },
     set requestedBotStart(v) { requestedBotStartVal = v },
-    BOT_SETTINGS_TABS: [['identity', '身份与人设'], ['appearance', '个性化设置'], ['runtime', '运行与权限'], ['connectors', '连接器'], ['automation', '自动化与看板'], ['skills', '技能与高级']],
-    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', tasks: 'automation', watches: 'automation', advanced: 'skills' },
+    BOT_SETTINGS_TABS: [['identity', '身份'], ['appearance', '外观'], ['runtime', '模型与运行'], ['delegation', '委派'], ['memory', '记忆'], ['channels', '连接渠道'], ['skills', '插件与技能'], ['routines', '关注与定时'], ['advanced', '更多']],
+    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', delegate: 'delegation', roles: 'delegation', memories: 'memory', connectors: 'channels', plugins: 'skills', capabilities: 'skills', automation: 'routines', tasks: 'routines', watches: 'routines', more: 'advanced' },
     BotSettingsPage: props => {
       renderedSettingsPages.push({ botId: props.bot?.id, initialTab: props.initialTab, requestSeq: props.requestSeq })
       return h('BotSettingsPage', props)
@@ -703,13 +725,16 @@ test('sidebar .kode-bot-gear and PendingBadge are non-nested sibling buttons ins
     const lines = harness.findAll(nestTree, n => n.props?.className === 'kode-bot-line')
     assert.equal(lines.length, 1)
     const directChildren = lines[0].children
-    assert.equal(directChildren.length, 2, '.kode-bot-line has .kode-bot-row container and sibling .kode-bot-gear')
-    assert.equal(directChildren[0].type, 'div', '.kode-bot-row is a non-button container so badges never nest inside a button')
-    assert.ok(directChildren[0].props.className.includes('kode-bot-row'))
-    const openBtn = harness.findAll(directChildren[0], n => n.type === 'button' && n.props?.className === 'kode-bot-open')
+    assert.equal(directChildren.length, 3, '.kode-bot-line has outer aura glow, .kode-bot-row container and sibling .kode-bot-gear')
+    assert.equal(directChildren[0].props.className, 'kode-bot-aura-glow')
+    assert.equal(directChildren[0].props['aria-hidden'], true)
+    assert.equal(directChildren[0].children[0].props.className, 'kode-bot-outer-aura')
+    assert.equal(directChildren[1].type, 'div', '.kode-bot-row is a non-button container so badges never nest inside a button')
+    assert.ok(directChildren[1].props.className.includes('kode-bot-row'))
+    const openBtn = harness.findAll(directChildren[1], n => n.type === 'button' && n.props?.className === 'kode-bot-open')
     assert.equal(openBtn.length, 1, '.kode-bot-row contains an overlay primary .kode-bot-open button')
-    assert.equal(directChildren[1].type, 'button')
-    assert.equal(directChildren[1].props.className, 'kode-bot-gear')
+    assert.equal(directChildren[2].type, 'button')
+    assert.equal(directChildren[2].props.className, 'kode-bot-gear')
     const allButtons = harness.findAll(lines[0], n => n.type === 'button')
     for (const btn of allButtons) {
       const nested = harness.findAll(btn, n => n !== btn && (n.type === 'button' || n.props?.role === 'button'))
@@ -771,17 +796,17 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     const footerSettingsBtn = buttons.find(b => b.children.includes('伙伴设置'))
     assert.ok(topGear && cardBody && noticeBar && boardBtn && connectorsBtn && footerSettingsBtn)
 
-    // Notice bar -> automation
+    // Notice bar -> automation (normalized to routines)
     noticeBar.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
 
-    // Footer 连接器 -> connectors
+    // Footer 连接器 -> connectors (normalized to channels)
     connectorsBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'connectors')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'channels')
 
     // Top gear -> identity
     topGear.props.onClick({ stopPropagation() {} })
@@ -789,11 +814,11 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'identity')
 
-    // Footer 看板 -> automation
+    // Footer 看板 -> automation (normalized to routines)
     boardBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
 
     // Card body -> identity
     cardBody.props.onClick()
@@ -840,7 +865,7 @@ test('cross-session settings click from plain session and another partner opens 
     assert.equal(harness.getActiveView('m1'), 'kode-bot-settings')
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b1')
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'connectors')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'channels')
     assert.equal(harness.scope.getPendingBotSettings(), null, 'pending target is cleared once BotSessionSettingsView resolves bot')
 
     // Case B: Switching from partner b1 (m1) to partner b2 (m2)
@@ -854,7 +879,7 @@ test('cross-session settings click from plain session and another partner opens 
     assert.equal(harness.getActiveView('m2'), 'kode-bot-settings')
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b2')
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'automation')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'routines')
     assert.equal(harness.openViewCalls.length, 0)
   } finally {
     harness.unmountAll()
@@ -910,7 +935,7 @@ test('partner without main_session_id greeted into settings stays on kode-bot-se
     const failedResult = await harness.scope.openBotSettings(botBroken, 'connectors')
     assert.equal(failedResult, false)
     assert.equal(harness.botsPageOpens.length, 1, 'opens KodeBotsPage fallback instead of failing silently')
-    assert.deepEqual({ ...harness.getRequestedBotStart() }, { id: 'b-broken', tab: 'connectors', error: 'Agent 未就绪' })
+    assert.deepEqual({ ...harness.getRequestedBotStart() }, { id: 'b-broken', tab: 'channels', error: 'Agent 未就绪' })
   } finally {
     harness.unmountAll()
   }
@@ -1047,4 +1072,151 @@ test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/e
   // 4. Full Kanban board specificity: .kode-bots-section.kode-kanban outranks single-class .kode-bots-section (gap:0; margin-bottom:2px)
   assert.match(source, /\.kode-kanban,\.kode-bots-section\.kode-kanban\{display:flex;flex-direction:column;gap:12px;margin-bottom:0\}/)
   assert.match(source, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/, 'sidebar partner section keeps 0px gap and 2px bottom margin')
+})
+
+test('followBotsFreshness marks background catalog changes dirty while hidden, bypasses 30s throttle on return, and avoids storms on unrelated ticks', async () => {
+  let now = 1_800_000_000_000
+  let hidden = false
+  let botsCallCount = 0
+  let avatarLoads = 0
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const listListeners = new Set()
+  const timers = []
+  let byId = {
+    m1: { title: 'Main', running: false, updatedAt: 100 },
+    c1: { title: 'Child 1', running: true, updatedAt: 100 },
+    u1: { title: 'Other Session', running: false, updatedAt: 100 },
+  }
+  const initialBots = [{ id: 'b1', main_session_id: 'm1', sessions: [{ id: 'm1' }, { id: 'c1', status: 'busy' }] }]
+  const addListener = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set())
+    map.get(type).add(fn)
+  }
+  const fire = (map, type) => {
+    for (const fn of [...(map.get(type) ?? [])]) fn()
+  }
+  const emitCatalog = () => {
+    for (const fn of [...listListeners]) fn()
+  }
+  const runTimers = () => {
+    const batch = timers.splice(0, timers.length)
+    for (const entry of batch) {
+      if (entry && !entry.cleared) entry.fn()
+    }
+  }
+  const scope = {
+    Date: { now: () => now },
+    window: { addEventListener: (type, fn) => addListener(winListeners, type, fn) },
+    document: {
+      get hidden() { return hidden },
+      addEventListener: (type, fn) => addListener(docListeners, type, fn),
+    },
+    setTimeout: (fn, ms) => {
+      const entry = { fn, ms, cleared: false }
+      timers.push(entry)
+      return entry
+    },
+    clearTimeout: entry => { if (entry) entry.cleared = true },
+    botsCall: async () => {
+      botsCallCount++
+      return { bots: initialBots }
+    },
+    loadAvatars: async () => { avatarLoads++ },
+    avatarContext: {
+      sessions: {
+        list: {
+          subscribe: fn => { listListeners.add(fn); return () => listListeners.delete(fn) },
+          getSnapshot: () => ({ byId }),
+        },
+      },
+    },
+  }
+  const slice = source.slice(source.indexOf('  let botsSnapshot = {'), source.indexOf('  botsListeners.add('))
+  vm.runInNewContext(`${slice}\nObject.assign(globalThis, { publishBots, refreshBots, followBotsFreshness })`, scope)
+
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+
+  // Seed initial roster and record botsLastFetchedAt & botsFocusAt.
+  await scope.refreshBots()
+  assert.equal(botsCallCount, 1)
+  scope.followBotsFreshness()
+  fire(winListeners, 'focus')
+  await flush()
+  assert.equal(botsCallCount, 1, 'initial focus within refreshBots 30s minIntervalMs reuses fresh snapshot')
+  assert.equal(avatarLoads, 1)
+
+  // 1. Background new child session created while document.hidden=true.
+  now += 5_000 // well inside 30s focus throttle!
+  hidden = true
+  byId = { ...byId, c2: { title: 'New Background Child', running: true, parentSessionId: 'm1' } }
+  emitCatalog()
+  assert.equal(botsCallCount, 1, 'hidden tab does not fetch immediately')
+
+  // Return to foreground 2s later (still inside 30s focus throttle): must bypass throttle and catch up immediately.
+  now += 2_000
+  hidden = false
+  fire(docListeners, 'visibilitychange')
+  await flush()
+  assert.equal(botsCallCount, 2, 'returning visible bypasses 30s throttle when dirty while hidden')
+
+  // Subsequent focus right after return stays throttled because dirty flag was cleared.
+  now += 1_000
+  fire(winListeners, 'focus')
+  await flush()
+  assert.equal(botsCallCount, 2, 'cleared dirty flag restores 30s focus throttle')
+
+  // 2. Timer scheduled while visible, then tab becomes hidden before timer fires -> marks dirty and catches up on focus.
+  now += 4_000
+  byId = { ...byId, c3: { title: 'Child 3', running: true } }
+  emitCatalog()
+  assert.equal(timers.length, 1)
+  hidden = true
+  runTimers()
+  assert.equal(botsCallCount, 2, 'timer firing while hidden skips network and sets dirty flag')
+  now += 1_000
+  hidden = false
+  fire(winListeners, 'focus')
+  await flush()
+  assert.equal(botsCallCount, 3, 'focus catches up missed refresh after timer fired while hidden')
+
+  // 3. High-frequency updatedAt streaming ticks & unrelated session changes must NOT trigger refreshBots.
+  now += 5_000
+  byId = {
+    ...byId,
+    c1: { ...byId.c1, updatedAt: 999 },
+    u1: { title: 'Unrelated Renamed', running: true, updatedAt: 999 },
+  }
+  emitCatalog()
+  assert.equal(timers.filter(t => !t.cleared).length, 0, 'unrelated session and updatedAt ticks schedule no refresh')
+  assert.equal(botsCallCount, 3)
+
+  // 4. Tracked bot session running transition (true -> false) triggers debounced refresh when visible.
+  now += 5_000
+  byId = { ...byId, c1: { ...byId.c1, running: false } }
+  emitCatalog()
+  assert.equal(timers.filter(t => !t.cleared).length, 1)
+  runTimers()
+  await flush()
+  assert.equal(botsCallCount, 4, 'tracked bot session running transition refreshes bots snapshot')
+
+  // 5. Tracked bot session title change while hidden marks dirty and catches up on return.
+  now += 1_000
+  hidden = true
+  byId = { ...byId, c1: { ...byId.c1, title: 'Renamed Child 1' } }
+  emitCatalog()
+  now += 1_000
+  hidden = false
+  fire(docListeners, 'visibilitychange')
+  await flush()
+  assert.equal(botsCallCount, 5, 'tracked bot session title change while hidden refreshes immediately on return')
+})
+
+test('Plan A Plugin-Bot Hub contract: kode-hub main panel & sidebar entry, 1140px width, BotDirectoryCard & BotNameplate plugin display', () => {
+  assert.match(source, /name: 'main', key: 'kode-hub'/, 'registers kode-hub main panel slot')
+  assert.match(source, /name: 'sidebar\.panellist', id: 'kode-hub', order: 5\.7, label: \(\) => '插件与技能'/, 'registers 插件与技能 sidebar entry beside 共享记忆')
+  assert.match(source, /openHubPage = target =>/, 'exposes openHubPage navigation helper')
+  assert.match(source, /\.kode-settings-main \.kode-settings-page\.kode-hub-page\{max-width:1140px\}/, 'kode-hub aligns with 1140px memory-page width')
+  assert.match(source, /function BotPluginChips/, 'BotNameplate renders plugin chips')
+  assert.match(source, /pluginCount > 0 \? `\$\{pluginCount\} 插件` : ''/, 'BotDirectoryCard displays partner plugin count')
 })

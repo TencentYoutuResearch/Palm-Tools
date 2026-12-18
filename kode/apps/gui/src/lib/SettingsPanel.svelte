@@ -6,6 +6,7 @@
     | 'integrations'
     | 'lifecycle'
     | 'backends'
+    | 'mode'
     | 'plugins'
     | 'extensions'
     | 'memory'
@@ -37,6 +38,7 @@
     MemoryMcpCheckResult,
     LocaleMode,
   } from './ipc'
+  import type { UiMode } from './startup_mode'
   import type { UnlistenFn } from './host_bridge.ts'
   import ExtensionsSettings from './ExtensionsSettings.svelte'
   import BackendIcon from './BackendIcon.svelte'
@@ -78,6 +80,10 @@
 
   type Props = {
     onClose: () => void
+    mode: UiMode
+    dshIssue: string
+    botNeedsDsh: boolean
+    onSwitchMode: (mode: UiMode) => void
     initialTab?: Tab
     /** A drawer or dialog is open above Settings; it owns Escape. */
     childOpen?: boolean
@@ -94,6 +100,10 @@
   }
   let {
     onClose,
+    mode,
+    dshIssue,
+    botNeedsDsh,
+    onSwitchMode,
     initialTab = 'backends',
     childOpen = false,
     onOpenMemorySync,
@@ -518,6 +528,10 @@
         <span>{tr('settings.remote.title')}</span>
       </button>
       <div class="nav-divider" aria-hidden="true"></div>
+      <button class="nav-item mode-tab" class:active={tab === 'mode'} onclick={() => (tab = 'mode')}>
+        <Icon name="monitor" size={16} />
+        <span>{tr('settings.mode.title')}</span>
+      </button>
       <button class="nav-item" class:active={tab === 'backends'} onclick={() => (tab = 'backends')}>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="6" rx="1.5" /><rect x="3" y="14" width="18" height="6" rx="1.5" />
@@ -595,7 +609,43 @@
         </div>
       {/if}
 
-      {#if tab === 'backends'}
+      {#if tab === 'mode'}
+        <div class="content-head">
+          <div>
+            <h2>{tr('settings.mode.title')}</h2>
+            {#if botNeedsDsh}<p class="mode-context" role="status">{tr('settings.mode.bot')}</p>{/if}
+            <p class="sub">{tr('settings.mode.hint')}</p>
+          </div>
+        </div>
+        <ul class="list">
+          {#each ['tui', 'view'] as value}
+            {@const isDsh = value === 'view'}
+            {@const name = isDsh ? 'dsh' : 'tui'}
+            <li class="item mode-row">
+              <Icon name={isDsh ? 'message-square' : 'terminal'} size={18} />
+              <div class="item-body">
+                <div class="item-title"><span class="name">{tr(`firstRun.${name}.title`)}</span></div>
+                <span class="item-cmd plain">{tr(`firstRun.${name}.description`)}</span>
+              </div>
+              <div class="item-actions">
+                {#if mode === value}
+                  <span class="mode-current"><Icon name="check" size={14} />{tr('settings.mode.current')}</span>
+                {:else if isDsh && dshIssue}
+                  <button class="btn ghost sm" onclick={() => (tab = 'extensions')}>{tr('extensions.title')}</button>
+                {:else}
+                  <button class="btn primary sm mode-switch" disabled={busy || !!installing}
+                    onclick={() => onSwitchMode(isDsh ? 'view' : 'tui')}>
+                    {tr('settings.mode.switch', { name: isDsh ? 'DSH' : 'TUI' })}
+                  </button>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+        {#if mode === 'tui'}
+          <p class="mode-note">{dshIssue || tr('firstRun.install')}</p>
+        {/if}
+      {:else if tab === 'backends'}
         {#if editing}
           <!-- ===== inline 编辑表单 ===== -->
           <div class="content-head">
@@ -1241,6 +1291,17 @@
     transition: border-color var(--t-fast), opacity var(--t-fast);
   }
   .item:hover { border-color: var(--bd-strong); }
+  .mode-context { margin: var(--sp-2) 0; }
+  .mode-row { padding: var(--sp-4); }
+  .mode-row .item-cmd { white-space: normal; line-height: 1.5; }
+  .mode-current {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--st-ok);
+    font-size: var(--fs-sm);
+  }
+  .mode-note { color: var(--fg-secondary); font-size: var(--fs-sm); line-height: 1.5; }
   .item.off { opacity: 0.55; }
   .item-icon {
     flex-shrink: 0;

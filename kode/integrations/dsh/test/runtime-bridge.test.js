@@ -832,7 +832,10 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   assert.deepEqual(publications[0].sessions.map(row => row.session_id), ['a','b','c','d','e'])
   assert.ok(publications[0].sessions.every(row => row.events.length === 0))
   assert.equal(reads.length, 1, 'only one cold history read starts')
+  bridge.startupHistoryStartedAt = performance.now() - 61_000
   release(); await turn
+  assert.equal(bridge.startupHistoryStartedAt, undefined)
+  assert.ok(bridge.coldQueue.size > 0, 'tracing timeout preserves pending history')
   for (let i = 1; i < rows.length; i++) await bridge.tick()
   assert.deepEqual(reads, ['a','b','c','d','e','unknown-blank'])
   assert.equal(records.has('unknown-blank'), false, 'unverified blank draft is never published')
@@ -1550,4 +1553,65 @@ test('runtime input unarchives an archived session before prompt and republishes
   assert.ok(resumed.events.some(event => event.kind === 'session.status' && event.payload.status === 'busy'))
   assert.ok(resumed.events.some(event => event.kind === 'message' && event.payload.text === 'Continue archived session'))
   assert.equal(rows.some(row => row.session_id === 'archived-silent'), false, 'silent archived session must stay filtered out')
+})
+
+test('five concurrent streams materialize once per window and flush final chunks', async () => {
+  const bridge = new RuntimeBridge({}, {})
+  let reads = 0
+  for (let i = 0; i < 5; i++) {
+    const parts = []
+    bridge.streams.set(i, { sessionId: String(i), id: String(i), assembler: {
+      push: part => parts.push(part), blocks: () => { reads++; return [{ type: 'text', text: parts.join('') }] },
+    } })
+    for (let revision = 1; revision <= 500; revision++) bridge.queueStream(i, { revision, chunk: '掌' })
+  }
+  assert.equal(reads, 0)
+  bridge.flushStream(0, bridge.streams.get(0))
+  await new Promise(resolve => setTimeout(resolve, 220))
+  assert.equal(reads, 5)
+  for (let i = 0; i < 5; i++) {
+    const [row] = bridge.extra.get(String(i))
+    assert.equal(row.payload.text, '掌'.repeat(500))
+    assert.equal(row.key, `stream:${i}:500`)
+  }
+})
+
+test('stream-only publications share one request and map unordered IDs by session', async () => {
+  const bridge = new RuntimeBridge({}, {})
+  const requests = [], done = []
+  bridge.call = async (_, body) => {
+    requests.push(body)
+    return { sessions: body.sessions.map(({ session_id }, id) => ({ session_id, id })).reverse() }
+  }
+  const entries = Array.from({ length: 5 }, (_, i) => ({ row: { sessionId: String(i) }, dto: {}, publication: [{ key: String(i) }] }))
+  await bridge.publishStreams(entries, entry => done.push(entry), assert.fail)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].sessions.length, 5)
+  assert.deepEqual(done, entries)
+  assert.equal(bridge.ids.get('4'), 4)
+})
+
+test('coldQueue drops sessions that become live so background backfill does not spin', async () => {
+  const now = Date.now()
+  const rows = [{ sessionId: 's-live', title: 'Live', blank: false, updatedAt: now }]
+  const liveAgents = new Map()
+  const ctx = {
+    sessionController: { list: async () => ({ items: rows }) },
+    agents: { get: id => liveAgents.get(id), values: () => liveAgents.values() },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const bridge = new RuntimeBridge(ctx, {
+    call: async (path, body) => {
+      if (path.includes('/sessions')) return { sessions: [] }
+      if (path.endsWith('/publish')) return { sessions: (body.sessions ?? []).map((s, i) => ({ session_id: s.session_id, id: i + 1 })) }
+      return {}
+    },
+  })
+  await bridge.publish({ directoryOnly: true })
+  assert.equal(bridge.coldQueue.has('s-live'), true)
+  // Session attaches as a live agent before cold backfill runs
+  liveAgents.set('s-live', { id: 's-live', status: 'idle', session: { header: { cwd: '/tmp' }, snapshotEvents: () => [] } })
+  await bridge.publish({ coldOnly: true, coldLimit: 1 })
+  assert.equal(bridge.coldQueue.has('s-live'), false)
+  assert.equal(bridge.hasDueColdBackfill(), false)
 })

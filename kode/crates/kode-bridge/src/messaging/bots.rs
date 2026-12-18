@@ -2,7 +2,7 @@
 //! session template with an identity: persona, Agent, memory scope and a
 //! permission ceiling. Kode owns the identity; extensions (teams, routines,
 //! IM) only use it. Stored as one versioned workbench document.
-use super::{model::valid_id, Hub};
+use super::{delegation_roles, integrations, model::valid_id, Hub};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,6 +32,56 @@ const MAX_POLICY_PATTERN_BYTES: usize = 512;
 
 /// Least to most permissive. A bot never runs above its ceiling.
 pub const PERMISSION_MODES: &[&str] = &["plan", "default", "acceptEdits", "bypassPermissions"];
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotDelegation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_prompt: Option<String>,
+    #[serde(default)]
+    pub roles: Vec<delegation_roles::Role>,
+}
+
+impl BotDelegation {
+    fn snapshot(document: &Value, prompt: String) -> Result<Self> {
+        Ok(Self {
+            enabled: None,
+            trigger_prompt: (!prompt.trim().is_empty()).then_some(prompt),
+            roles: delegation_roles::all(document)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotMemoryConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_recall: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_scope: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MemoryPolicy<'a> {
+    pub enabled: bool,
+    pub auto_recall: bool,
+    pub default_scope: &'a str,
+}
+
+pub(super) fn memory_policy(bot: Option<&Bot>, global: bool) -> MemoryPolicy<'_> {
+    let config = bot.and_then(|bot| bot.memory.as_ref());
+    let enabled = config.and_then(|m| m.enabled).unwrap_or(global);
+    MemoryPolicy {
+        enabled,
+        auto_recall: enabled && config.and_then(|m| m.auto_recall).unwrap_or(true),
+        default_scope: config.and_then(|m| m.default_scope.as_deref()).unwrap_or("project"),
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +133,10 @@ pub struct Bot {
     /// bot documents parse unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<kode_protocol::DevicePolicyRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<BotDelegation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<BotMemoryConfig>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -108,6 +162,37 @@ pub struct MainSession {
     /// Front end that runs it, such as `dsh`.
     pub runtime: String,
     pub session_id: String,
+}
+
+/// Prefer the most recent matching row on the original runtime, then any
+/// attached runtime. Reuse the caller's live batch for every bot.
+pub(super) fn live_main<'a>(rows: &'a [Value], main: &MainSession, aliases: &[String]) -> Option<&'a Value> {
+    let matches = |key: &str| !key.is_empty() && (key == main.session_id || aliases.iter().any(|s| s == key));
+    rows.iter().filter(|row| {
+        let dto = &row["dto"];
+        dto["status"] != "exited" && dto["runtime_online"] == true
+            && (dto["native_process_id"].is_null() || dto["owner_alive"] == true)
+            && row["local_id"].as_u64().is_some_and(|id| {
+                matches(&format!("kode:runtime:gui:{id}"))
+                    || ["runtime_session_id", "session_uuid", "native_thread_id"]
+                        .iter().any(|field| dto[*field].as_str().is_some_and(matches))
+            })
+    }).max_by_key(|row| row["dto"]["runtime"] == main.runtime)
+}
+
+#[test]
+fn live_main_prefers_latest_attached_owner_and_skips_exited_aliases() {
+    let main = MainSession { runtime: "dsh".into(), session_id: "old".into() };
+    let rows = [
+        json!({"local_id":1,"dto":{"runtime":"dsh","runtime_online":true,"session_uuid":"thread"}}),
+        json!({"local_id":2,"dto":{"runtime":"dsh","runtime_online":true,"session_uuid":"thread"}}),
+        json!({"local_id":3,"dto":{"runtime":"gui","runtime_online":true,"session_uuid":"thread"}}),
+        json!({"local_id":4,"dto":{"runtime":"dsh","runtime_online":true,"runtime_session_id":"old","status":"exited"}}),
+        json!({"local_id":5,"dto":{"runtime":"dsh","runtime_online":false,"runtime_session_id":"old"}}),
+    ];
+    assert!(live_main(&rows, &main, &[]).is_none());
+    assert_eq!(live_main(&rows, &main, &["thread".into()]).unwrap()["local_id"], 2);
+    assert_eq!(live_main(&rows[2..], &main, &["thread".into()]).unwrap()["local_id"], 3);
 }
 
 fn default_ceiling() -> String {
@@ -175,8 +260,6 @@ pub fn default_root() -> PathBuf {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Upsert { bot: Bot },
-    #[serde(skip)]
-    UpsertPreservingWorkspaces { bot: Bot },
     Delete { id: String },
     SetPinned { id: String, pinned: bool },
     MarkNotificationsRead { id: String },
@@ -321,6 +404,20 @@ impl Bot {
             bail!("outbound must be direct or draft")
         }
         self.validate_policies()?;
+        if let Some(config) = &self.delegation {
+            delegation_roles::validate_roles(&config.roles)?;
+            if config.trigger_prompt.as_deref().is_some_and(|prompt| {
+                prompt.chars().count() > 4000
+                    || prompt.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            }) {
+                bail!("invalid delegation trigger prompt (maximum 4000 characters)")
+            }
+        }
+        if let Some(scope) = self.memory.as_ref().and_then(|m| m.default_scope.as_deref()) {
+            if !matches!(scope, "bot" | "project" | "shared") {
+                bail!("memory defaultScope must be bot, project or shared")
+            }
+        }
         if self.skills.len() > MAX_SKILLS {
             bail!("at most {MAX_SKILLS} skills")
         }
@@ -436,11 +533,10 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
     if stale.is_empty() {
         return Ok(vec![]);
     }
-    let index = hub.store.document("dsh-session-index").unwrap_or_default();
-    let graph = super::bot_prompt::build_session_aliases(&index["value"], &ctx.runtimes.identity_snapshots());
-    let snapshots = ctx.runtimes.snapshots();
+    let graph = super::bot_prompt::session_alias_graph(hub, &ctx.runtimes.shared_identities());
+    let snapshots = ctx.runtimes.directory(None, true);
     let tree = hub.store.document(super::session_tree::DOCUMENT).unwrap_or_default();
-    let links = tree["value"]["links"].as_object().cloned().unwrap_or_default();
+    let mut links = tree["value"]["links"].as_object().cloned().unwrap_or_default();
     fn cwd(dto: &Value) -> Option<&str> {
         dto["execution_cwd"].as_str().or_else(|| dto["cwd"].as_str())
     }
@@ -470,14 +566,33 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
             .collect();
         let Some(old) = ctx.runtimes.find(&main.runtime, &main.session_id).and_then(|id| ctx.runtimes.snapshot(id)) else { continue };
         let aliases = super::bot_prompt::expand_session_key(&main.session_id, &graph);
-        let Some(id) = ctx.runtimes.resolve_live(&main.runtime, &main.session_id, &aliases) else { continue };
-        let Some(candidate) = snapshots.iter().find(|snap| snap["local_id"].as_u64() == Some(id)) else { continue };
+        let Some(candidate) = live_main(&snapshots, &main, &aliases) else { continue };
         let dto = &candidate["dto"];
         if dto["status"] == "exited" || !dto["parent_session_id"].is_null() || dto["child_kind"].is_string() {
             continue;
         }
         let identity = keys(candidate);
-        if identity.iter().any(|key| links.contains_key(key)) {
+        // An older watch dispatcher could write the bot's own live successor
+        // back to the cold pointer as a `watch` child. That is a
+        // self-reference, not a real child: keeping it would make this heal
+        // loop skip the bot forever. Drop only watch edges pointing at the
+        // old main line; helper/subtask links still block the promotion.
+        let blocked: Vec<&String> = identity.iter().filter(|key| links.contains_key(*key)).collect();
+        let stale_edges: Vec<String> = blocked
+            .iter()
+            .filter(|key| links.get(key.as_str()).is_some_and(|row| {
+                row["kind"] == "watch"
+                    && row["parent"].as_str().is_some_and(|parent| aliases.iter().any(|alias| alias == parent))
+            }))
+            .map(|key| (*key).clone())
+            .collect();
+        if !stale_edges.is_empty() {
+            super::session_tree::unlink(&hub.store, &stale_edges);
+            for key in &stale_edges {
+                links.remove(key);
+            }
+        }
+        if blocked.len() > stale_edges.len() {
             continue;
         }
         if identity.iter().any(|key| claimed.contains(&key.as_str())) || assigned.iter().any(|key| identity.contains(key)) {
@@ -508,35 +623,103 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
 }
 
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
-    change_with_saved_id(hub, change).map(|(roster, _)| roster)
+    change_with_saved_id(hub, change, None).map(|result| result.roster)
 }
 
-pub(super) fn change_with_saved_id(hub: &Hub, change: Change) -> Result<(Roster, Option<String>)> {
-    if let Change::MarkNotificationsRead { id } = change {
-        return super::ext::attention::mark_read(hub, &id).map(|roster| (roster, None));
+pub(super) struct ChangeResult {
+    pub roster: Roster,
+    pub saved_id: Option<String>,
+    pub warnings: Vec<Value>,
+}
+
+pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Result<ChangeResult> {
+    let mut change = Change::deserialize(&body)?;
+    // A worker's local documents may be stale. Fetch the controller's snapshot
+    // before taking the synchronous roster lock; never await with it held.
+    if let Change::Upsert { bot } = &mut change {
+        if bot.id.is_empty() && body["bot"].get("delegation").is_none() && super::agent_authority::node(hub)?.is_some() {
+            let settings = integrations::settings(hub)?;
+            let (document, (prompt, _)) = tokio::try_join!(
+                delegation_roles::document(hub), settings.delegation_policy(hub)
+            )?;
+            bot.delegation = Some(BotDelegation::snapshot(&document, prompt)?);
+        }
     }
+    change_with_saved_id(hub, change, Some(&body["bot"]))
+}
+
+fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) -> Result<ChangeResult> {
+    if let Change::MarkNotificationsRead { id } = change {
+        let roster = super::ext::attention::mark_read(hub, &id)?;
+        return Ok(ChangeResult { roster, saved_id: None, warnings: vec![] });
+    }
+    let deleted = match &change { Change::Delete { id } => Some(id.clone()), _ => None };
+    // Same lock order as resolve-skill-conflict. Commit both documents at once.
+    let _extensions = deleted.as_ref().map(|_| hub.extensions.gate.lock());
     let _gate = hub.gate.lock();
     let (revision, mut roster) = roster(hub)?;
+    if let Change::Upsert { bot } = &mut change {
+        // Merge under the same lock as the write. JSON null deliberately
+        // clears an override; an omitted key from an old editor preserves it.
+        let omitted = |key: &str| payload.is_some_and(|v| v.get(key).is_none());
+        if bot.id.is_empty() {
+            if bot.delegation.is_none() && (payload.is_none() || omitted("delegation")) {
+                bot.delegation = Some(BotDelegation::snapshot(
+                    &hub.store.document(delegation_roles::KEY)?,
+                    integrations::settings(hub)?.delegation_trigger_prompt,
+                )?);
+            }
+        } else if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+            if omitted("workspaces") {
+                bot.workspaces.clone_from(&existing.workspaces);
+            }
+            if omitted("delegation") || (payload.is_none() && bot.delegation.is_none()) {
+                bot.delegation.clone_from(&existing.delegation);
+            }
+            if omitted("memory") || (payload.is_none() && bot.memory.is_none()) {
+                bot.memory.clone_from(&existing.memory);
+            }
+        }
+    }
     let saved_id = apply(&mut roster, change, crate::now_ms())?;
-    hub.store.save_document(DOCUMENT, revision, serde_json::to_value(&roster)?)?;
-    Ok((roster, saved_id))
+    let mut edits = vec![(DOCUMENT, revision, serde_json::to_value(&roster)?)];
+    let mut runtime = None;
+    if let Some(id) = deleted {
+        let mut doc = hub.store.document("agent-hub")?;
+        if super::extensions::scope::prune(&mut doc["value"], &id) {
+            edits.push(("agent-hub", doc["revision"].as_u64().unwrap(), doc["value"].take()));
+        }
+        let path = super::extensions::scope::runtime(&hub.extensions.home, &id)?;
+        runtime = Some((id, path));
+    }
+    hub.store.save_documents(edits)?;
+    // The roster and grants are committed. Retrying Delete cannot repair a leftover directory.
+    let mut warnings = vec![];
+    if let Some((id, path)) = runtime {
+        if let Err(error) = std::fs::remove_dir_all(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(bot_id = %id, path = %path.display(), %error, "deleted bot runtime cleanup failed");
+                warnings.push(json!({
+                    "code":"bot_runtime_cleanup_failed", "botId":id,
+                    "message":"伙伴已删除，但运行目录清理失败"
+                }));
+            }
+        }
+    }
+    Ok(ChangeResult { roster, saved_id, warnings })
 }
 
 fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
-    let change = match change {
-        Change::UpsertPreservingWorkspaces { mut bot } => {
-            if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
-                bot.workspaces.clone_from(&existing.workspaces);
-            }
-            Change::Upsert { bot }
-        }
-        other => other,
-    };
     match change {
-        Change::UpsertPreservingWorkspaces { .. } => unreachable!(),
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
             bot.workspaces = normalize_workspaces(bot.workspaces)?;
+            // Validate like associated workspaces, but retain the chosen launch
+            // path (including symlink spelling) for terminal and GUI sessions.
+            if let Some(cwd) = &mut bot.default_cwd {
+                *cwd = cwd.trim().to_owned();
+                normalize_workspaces(vec![cwd.clone()])?;
+            }
             bot.validate()?;
             bot.updated_at = now;
             if let Some(existing) = roster.bots.iter_mut().find(|b| !bot.id.is_empty() && b.id == bot.id) {
@@ -707,7 +890,7 @@ mod tests {
     #[test]
     fn invalid_bots_are_rejected() {
         let mut roster = Roster::default();
-        for patch in [json!({"name":""}), json!({"permission_ceiling":"root"}), json!({"default_cwd":"relative"}), json!({"backend_key":"a b"})] {
+        for patch in [json!({"name":""}), json!({"permission_ceiling":"root"}), json!({"default_cwd":"relative"}), json!({"default_cwd":"/repo\ninvalid"}), json!({"backend_key":"a b"})] {
             let mut value = serde_json::to_value(bot("Kit")).unwrap();
             for (k, v) in patch.as_object().unwrap() {
                 value[k] = v.clone();
