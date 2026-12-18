@@ -413,6 +413,16 @@ fn document_validators() {
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(response.headers()["etag"], "\"7\"");
     assert_eq!(response.headers()["x-kode-revision"], "7");
+    // An authority can edit profiles without changing this host's binding revision.
+    let mut remote = json!({"revision":7,"authority_node_id":"peer","value":{"profiles":[]}});
+    let first = document_response(&headers, Some(7), &remote);
+    assert_eq!(first.status(), StatusCode::OK);
+    headers.insert("if-none-match", first.headers()["etag"].clone());
+    assert_eq!(document_response(&headers, Some(7), &remote).status(), StatusCode::NOT_MODIFIED);
+    remote["value"]["profiles"] = json!([{"id":"new"}]);
+    assert_eq!(document_response(&headers, Some(7), &remote).status(), StatusCode::OK);
+    remote["revision"] = json!(8);
+    assert_eq!(document_response(&headers, Some(8), &remote).status(), StatusCode::OK);
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -39,7 +39,9 @@ export class BackendDocument {
   async read(ifNoneMatch) {
     if (!this.client?.call) return this.readFallback()
     try {
-      const conditional = Number.isSafeInteger(ifNoneMatch) && ifNoneMatch > 0
+      // A remote agent authority can change profiles at the same local revision.
+      // Only workspace reads negotiate numeric 304s with BackendClient.
+      const conditional = this.key === 'workspaces' && Number.isSafeInteger(ifNoneMatch) && ifNoneMatch > 0
       const query = conditional ? '?if_none_match_rev=' + ifNoneMatch : ''
       const row = await this.client.call(`/api/v1/messaging/workbench/documents/${this.key}${query}`)
       if (conditional && (row === null || row.revision === ifNoneMatch)) return undefined

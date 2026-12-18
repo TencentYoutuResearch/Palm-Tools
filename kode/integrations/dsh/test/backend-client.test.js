@@ -118,3 +118,11 @@ test('legacy workspace server returning identical bytes bypasses JSON decoding o
   assert.equal(await backend.call(path + '?if_none_match_rev=9'), null)
   assert.equal((await backend.call(path)).value.version, 2)
 })
+
+test('agent authority changes survive an unchanged local binding revision', async () => {
+  const { BackendDocument } = await import('../src/backend-state.js')
+  const doc = new BackendDocument(client(Response.json({
+    authority_node_id: 'peer', revision: 7, value: { profiles: [{ id: 'updated' }] },
+  })), 'agents')
+  assert.deepEqual(await doc.read(7), { profiles: [{ id: 'updated' }] })
+})
