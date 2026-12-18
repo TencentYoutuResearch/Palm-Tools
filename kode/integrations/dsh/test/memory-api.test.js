@@ -190,7 +190,7 @@ test('auto digest configuration is owner-only and rejects unrecognized fields', 
   assert.equal((await post()).status, 403)
   assert.equal((await api.request({ query: '?view=auto-digest' })).status, 403)
   api.setOwner(true)
-  for (const patch of [{ force: true }, { idle_minutes: 0 }, { backends: ['other'] }, { max_daily_proposals: 5 }]) {
+  for (const patch of [{ allow_delegated_edits: 'yes' }, { force: true }, { idle_minutes: 0 }, { backends: ['other'] }, { max_daily_proposals: 5 }]) {
     assert.equal((await post(patch)).status, 400)
   }
   assert.deepEqual(calls, [])

@@ -58,13 +58,14 @@ export function registerMemoryApi(ctx, backend) {
       if (!input || typeof input !== 'object') return fail(400, 'KODE_MEMORY_BAD_JSON', 'Invalid JSON payload')
       if (input.action === 'auto-digest') {
         const config = input.config
-        const fields = ['enabled', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes']
+        const fields = ['enabled', 'backends', 'bot_overrides', 'allow_delegated_edits', 'max_daily_proposals', 'idle_minutes']
         if (!config || Object.keys(input).some(k => !['action', 'config'].includes(k))
           || Object.keys(config).some(k => !fields.includes(k)) || typeof config.enabled !== 'boolean'
           || !Array.isArray(config.backends) || !config.backends.every(b => ['claude', 'codebuddy'].includes(b))
           || !config.bot_overrides || typeof config.bot_overrides !== 'object' || Array.isArray(config.bot_overrides)
           || !Object.entries(config.bot_overrides).every(([id, v]) => VALID_ID.test(id) && (typeof v === 'boolean'
             || Array.isArray(v) && v.every(b => ['claude', 'codebuddy'].includes(b))))
+          || ('allow_delegated_edits' in config && typeof config.allow_delegated_edits !== 'boolean')
           || !Number.isInteger(config.max_daily_proposals) || config.max_daily_proposals < 1 || config.max_daily_proposals > 4
           || !Number.isInteger(config.idle_minutes) || config.idle_minutes < 1 || config.idle_minutes > 1440) {
           return send(400, { error: 'Invalid auto digest configuration' })

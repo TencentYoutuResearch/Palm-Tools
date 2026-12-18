@@ -990,6 +990,7 @@ export class AgentRuntimeAdapter {
           service: this.ctx.get?.('kodeMessagingTools'), lifetime: this.stop.signal,
         })
       } else if (compacted) this.digests.compact(agent.id)
+      else if (command) this.digests.command(agent.id, command.name)
       else this.digests.drop(agent.id)
       yield { type: 'finish', reason: { kind: 'stop' } }
     } catch (error) {
