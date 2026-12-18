@@ -423,7 +423,7 @@ export async function apply(ctx, config = {}) {
       workspace: { type: 'string', description: 'Workspace name or path returned for the selected execution Host by kode_sessions_list. Required when more than one target workspace exists.' },
       workspace_id: { type: 'string', description: 'Exact workspace identity returned for the selected Host; never copy one from a different Host.' },
       cwd: { type: 'string', description: 'Existing registered Kode workspace path on the selected Host. Does not create a workspace.' }, idempotency_key: { type: 'string', required: true },
-      task_id: { type: 'string', description: 'A task on your bot task board that this conversation will do (local Host only); Kode then follows it for you.' },
+      task_id: { type: 'string', description: 'On the local Host, bind an existing bot task or pass the ID returned by bot_task_update.' },
       runtime: { type: 'string', enum: ['dsh', 'tui'], description: "Target local runtime surface: 'dsh' (default structured chat view) or 'tui' (native Kode terminal tab)." },
       worktree: {
         description: 'Run the new local session in its own Kode-managed git worktree of the target repository (true, or options). Locked to the session and tracked until merged back and cleaned up.',

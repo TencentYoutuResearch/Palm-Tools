@@ -89,7 +89,7 @@ export function botTools(admin, agent, client, linkNativeLineage) {
       const { tasks } = await admin.call(`${TASKS}?bot=${encodeURIComponent(bot.id)}`, undefined, signal)
       return { bot: bot.name, tasks: tasks.filter(task => args.include_closed || !task.closed).map(compact) }
     }],
-    ['bot_task_update', 'Add a task to your board or update one. Keep status honest: planned, in_progress, waiting (give reason), needs_user (the user must decide; give reason), done, cancelled. Link the conversation doing it with link_session (a session_id from kode_sessions_list/create) so Kode tells you when it finishes, asks something, stalls or runs late.', {
+    ['bot_task_update', 'Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.', {
       task_id: { type: 'string', description: 'Existing task to update; omit to add a new task.' },
       title: { type: 'string', description: 'Short task title (required for a new task).' },
       detail: { type: 'string' },

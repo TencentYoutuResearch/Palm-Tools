@@ -33,6 +33,26 @@ use tokio::time::sleep;
 
 use crate::{BridgeBus, EventEnvelope};
 
+pub(crate) fn strip_task_board_prompt<'a>(role: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
+    const START: &str = "[Kode task board rule for this turn]\n";
+    const END: &str = "\n[/Kode task board rule for this turn]";
+    if role != "user" {
+        return text.into();
+    }
+    let mut rest = text;
+    let mut clean = String::new();
+    while let Some((before, block)) = rest.split_once(START) {
+        let Some((_, after)) = block.split_once(END) else { break };
+        clean.push_str(before.trim_end());
+        rest = after;
+    }
+    if rest.len() == text.len() {
+        return text.into();
+    }
+    clean.push_str(rest);
+    clean.into()
+}
+
 /// 启动语义 tail。task 在 bus 不再有强引用 / 文件被删 时自然退出。
 ///
 /// `is_resume`:true 时使用带全局搜索兜底的路径解析(cwd 不确定时也能找到文件)。
@@ -269,7 +289,8 @@ fn parse_codebuddy_message(id: SessionId, v: &Value) -> Vec<EventEnvelope> {
         .as_ref()
         .map(crate::session_images::from_content)
         .unwrap_or_default();
-    let trimmed = text.trim();
+    let visible = strip_task_board_prompt(role, &text);
+    let trimmed = visible.trim();
     if trimmed.is_empty() && images.is_empty() {
         return vec![];
     }
@@ -752,12 +773,14 @@ fn parse_claude(id: SessionId, line: &str) -> Vec<EventEnvelope> {
         }
     }
 
-    let merged = text_parts.join("\n").trim().to_string();
+    let merged = text_parts.join("\n");
+    let visible = strip_task_board_prompt(&role, &merged);
+    let merged = visible.trim();
     if !merged.is_empty() || !images.is_empty() {
         let mut payload = json!({
-            "id": format!("{}-{}", id, message_hash(&merged, &images)),
+            "id": format!("{}-{}", id, message_hash(merged, &images)),
             "role": role,
-            "text": cap_text(&merged, 16 * 1024),
+            "text": cap_text(merged, 16 * 1024),
             "tool_calls": tool_call_ids,
             "timestamp_ms": timestamp_ms,
         });
@@ -801,7 +824,8 @@ fn parse_codex_response_item(id: SessionId, v: &Value) -> Vec<EventEnvelope> {
         .get("content")
         .and_then(content_to_text)
         .unwrap_or_default();
-    let trimmed = text.trim();
+    let visible = strip_task_board_prompt(role, &text);
+    let trimmed = visible.trim();
     if is_codex_control_message(role, trimmed) {
         return vec![];
     }
@@ -903,7 +927,7 @@ fn parse_cursor(id: SessionId, line: &str) -> Vec<EventEnvelope> {
     let mut events = Vec::new();
     if let Some(text) = content_to_text(content) {
         let text = if role == "user" {
-            cursor_user_query(&text)
+            cursor_user_query(&strip_task_board_prompt(role, &text))
         } else {
             text.trim().to_string()
         };

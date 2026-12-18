@@ -414,7 +414,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "model": {"type": "string", "description": "Optional model override"},
                     "reasoning_effort": {"type":"string","description":"Optional supported reasoning effort for the selected model"},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "bypassPermissions"]},
-                    "task_id": {"type": "string", "description": "Optional bot_tasks id to bind so turns, questions, and exit are automatically reported back"},
+                    "task_id": {"type": "string", "description": "If the bot task board is available, pass the existing task ID or the ID returned by bot_task_update to bind the worker."},
                     "approval_id": {"type": "string", "description": "Approved policy ticket id for step-up replay"},
                     "runtime": {"type": "string", "enum": ["tui", "dsh"], "description": "Target runtime surface: 'tui' for native Kode terminal tab or 'dsh' for structured chat view (defaults to caller's active runtime)"},
                     "worktree": {
@@ -522,7 +522,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "bot_task_update",
-                "description": "Add a task to your board or update one. Keep status honest: planned, in_progress, waiting (give reason), needs_user (the user must decide; give reason), done, cancelled. Link the conversation doing it with link_session.",
+                "description": "Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -648,6 +648,19 @@ async fn session_policy(hub: &Arc<Hub>, bot: Option<&bots::Bot>, settings: &inte
         "delegationEnabled": enabled,
         "delegationRoles": [],
     });
+    if let Some(bot) = bot.filter(|_| settings.messaging_enabled) {
+        let open_tasks = match hub.ext.store.open_task_summaries(&bot.id) {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                tracing::warn!(%error, bot = %bot.id, "Unable to read open task summaries");
+                Vec::new()
+            }
+        };
+        value["taskBoard"] = json!({
+            "prompt": bot_prompt::TASK_BOARD_TURN_PROMPT,
+            "openTasks": open_tasks,
+        });
+    }
     if !enabled {
         return value;
     }

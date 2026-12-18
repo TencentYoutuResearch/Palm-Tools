@@ -33,6 +33,73 @@ async fn get(s: &Server, token: &str, path: &str) -> Value {
 }
 
 #[tokio::test]
+async fn session_policy_summarizes_only_recent_open_tasks_for_the_session_bot() {
+    let s = server().await;
+    let owner = register(&s, "board-owner");
+    let plain = register(&s, "plain");
+    let saved = bots(&s, json!({"action":"upsert","bot":{
+        "name":"Board owner","backend_key":"claude","delegation":{"enabled":false}
+    }})).await;
+    let bot = saved["saved_id"].as_str().unwrap();
+    bots(&s, json!({"action":"adopt","session":"board-owner","id":bot})).await;
+    let first = get(&s, &owner, "session-tools/catalog").await;
+    let prompt = first["taskBoard"]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("bot_task_update") && prompt.contains("task_id"));
+    assert_eq!(first["taskBoard"]["openTasks"], json!([]));
+    assert_eq!(first["delegationEnabled"], false);
+
+    let save = |id: &str, bot: &str, kind: &str, status: &str, updated: u64, closed| {
+        s.hub.ext.store.save_task(&super::super::store::TaskRecord {
+            id: id.into(),
+            bot: bot.into(),
+            kind: kind.into(),
+            title: format!("Follow up\n{id}"),
+            detail: "omit this detail".into(),
+            status: status.into(),
+            reason: "Waiting\nfor verification".into(),
+            payload: json!({"private":true}),
+            session_id: None,
+            session_uuid: None,
+            due: None,
+            nudged: 0,
+            last_activity: 0,
+            created: 0,
+            updated,
+            closed,
+        }).unwrap();
+    };
+    for i in 0..13 {
+        save(&format!("open-{i}"), bot, "task", if i == 12 { "waiting" } else { "planned" }, i, None);
+    }
+    save("closed", bot, "task", "waiting", 13, Some(1));
+    save("done", bot, "task", "done", 14, Some(1));
+    save("cancelled", bot, "task", "cancelled", 15, None);
+    save("plan", bot, "plan", "needs_user", 16, None);
+    save("foreign", "another-bot", "task", "needs_user", 17, None);
+
+    let directory = get(&s, &owner, "session-tools/catalog").await;
+    let tools = get(&s, &owner, "session-tools").await;
+    assert_eq!(directory["taskBoard"], tools["taskBoard"]);
+    let tasks = directory["taskBoard"]["openTasks"].as_array().unwrap();
+    let ids: Vec<_> = tasks.iter().map(|task| task["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, (1..=12).rev().map(|i| format!("open-{i}")).collect::<Vec<_>>());
+    assert_eq!(tasks[0], json!({
+        "id":"open-12","title":"Follow up open-12","status":"waiting","wait_reason":"Waiting for verification"
+    }));
+    assert_eq!(tasks[1], json!({"id":"open-11","title":"Follow up open-11","status":"planned"}));
+    assert!(get(&s, &plain, "session-tools/catalog").await.get("taskBoard").is_none());
+
+    crate::messaging::integrations::change(
+        &s.hub,
+        crate::messaging::integrations::Change {
+            messaging_enabled: Some(false),
+            ..Default::default()
+        },
+    ).unwrap();
+    assert_eq!(get(&s, &owner, "session-tools").await, json!({"tools":[]}));
+}
+
+#[tokio::test]
 async fn bots_snapshot_all_roles_and_legacy_edits_preserve_independent_settings() {
     let s = server().await;
     let set_global = |revision, id: &str| {

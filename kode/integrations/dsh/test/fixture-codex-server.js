@@ -62,7 +62,12 @@ async function receive(message) {
     }
     if (params.expectedTurnId !== turnId) return send({ id, error: { code: -32602, message: 'wrong active turn' } })
     result(id, { turnId })
-    const text = `steered: ${params.input.filter(part => part.type === 'text').map(part => part.text).join(' ')}`
+    const text = process.env.KODE_FIXTURE_USER_ECHO === '1'
+      ? `steered: ${params.input[0]?.text ?? ''}`
+      : `steered: ${params.input.filter(part => part.type === 'text').map(part => part.text).join(' ')}`
+    if (process.env.KODE_FIXTURE_USER_ECHO === '1') {
+      notify('item/completed', { threadId, turnId, item: { type: 'userMessage', id: 'steering-input', content: params.input } })
+    }
     notify('item/agentMessage/delta', { threadId, turnId, itemId: 'steered-answer', delta: text })
     notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'steered-answer', text } })
     notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } }); return
@@ -87,6 +92,9 @@ async function receive(message) {
     const turnId = 'turn-' + ++turn, threadId = params.threadId
     result(id, { turn: { id: turnId, status: 'inProgress' } })
     notify('turn/started', { threadId, turn: { id: turnId } })
+    if (process.env.KODE_FIXTURE_USER_ECHO === '1') {
+      notify('item/completed', { threadId, turnId, item: { type: 'userMessage', id: 'input', content: params.input } })
+    }
     const text = params.input[0]?.text ?? ''
     const complete = () => {
       notify('item/agentMessage/delta', { threadId, turnId, itemId: 'answer', delta: `${process.env.KODE_FIXTURE_AGENT_LABEL ?? 'fixture'}: ${text}` })
