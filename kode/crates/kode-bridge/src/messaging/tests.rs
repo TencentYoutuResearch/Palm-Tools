@@ -351,6 +351,11 @@ async fn publisher_and_runtime_health_skip_presentation_and_preserve_full_direct
     let desktop = get("?projection=desktop").await;
     assert_eq!(desktop["archive_filtered"], true);
     assert_eq!(desktop["sessions"], before["sessions"]);
+    let live = get("?projection=desktop&live_only=1").await;
+    assert_eq!(live["archive_filtered"], true);
+    assert_eq!(live["sessions"], json!([before["sessions"].as_array().unwrap().iter()
+        .find(|row| row["status"] != "exited").unwrap()]));
+    assert_eq!(before, get("").await);
 }
 
 #[tokio::test]

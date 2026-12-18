@@ -122,7 +122,7 @@ let activityTimer: number | null = null
 
 async function pollDesktopActivity() {
   try {
-    const snap = await invoke<{ sessions?: Array<{ status?: string; attention?: boolean }> }>('shared_runtime_sessions')
+    const snap = await invoke<{ sessions?: Array<{ status?: string; attention?: boolean }> }>('shared_runtime_sessions', { liveOnly: true })
     const live = (snap?.sessions ?? []).filter((s) => s.status && s.status !== 'exited')
     let awaiting = 0
     let running = 0

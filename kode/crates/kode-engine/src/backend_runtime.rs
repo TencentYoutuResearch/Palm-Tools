@@ -444,8 +444,13 @@ pub fn start(ctx: Arc<kode_bridge::Ctx>) {
     });
 }
 
-pub async fn shared_runtime_sessions() -> Result<Value, String> {
-    let mut result = call("/runtime/sessions?projection=desktop", None).await?;
+pub async fn shared_runtime_sessions(live_only: bool) -> Result<Value, String> {
+    let path = if live_only {
+        "/runtime/sessions?projection=desktop&live_only=1"
+    } else {
+        "/runtime/sessions?projection=desktop"
+    };
+    let mut result = call(path, None).await?;
     // Older standalone services ignore the projection query. Keep the
     // compatibility read only when the service did not certify filtering.
     if result.as_object_mut().and_then(|map| map.remove("archive_filtered")) != Some(Value::Bool(true)) {

@@ -14,6 +14,7 @@ use std::{
 // self-addressed events. Each branch seeks its participant+cursor index.
 const SESSION_EVENTS: &str = "SELECT seq,message FROM events WHERE json_extract(message,'$.source.node_id')=?3 AND json_extract(message,'$.source.session_id')=?2 AND seq>?1
     UNION SELECT seq,message FROM events WHERE json_extract(message,'$.target.node_id')=?3 AND json_extract(message,'$.target.session_id')=?2 AND seq>?1 ORDER BY seq LIMIT 200";
+const HEARTBEAT_FLUSH_MS: u64 = 30_000;
 const NATIVE_LEASE_RENEWAL_MS: u64 = LEASE_MS / 3;
 
 struct NativeLease {
@@ -286,19 +287,7 @@ impl Store {
         Ok(())
     }
     pub fn heartbeat(&self, id: &str) -> Result<()> {
-        let db = self.db.lock();
-        let count = db.execute(
-            "UPDATE sessions SET seen=?2 WHERE id=?1",
-            params![id, now()],
-        )?;
-        if count == 0 {
-            bail!("unknown session")
-        }
-        let mut leases = self.native_leases.lock();
-        if leases.get(id).is_some_and(|lease| !lease.online) {
-            leases.remove(id);
-        }
-        Ok(())
+        self.renew_lease(id, HEARTBEAT_FLUSH_MS)
     }
     pub fn offline(&self, id: &str) -> Result<()> {
         let db = self.db.lock();
@@ -315,6 +304,10 @@ impl Store {
     }
 
     pub(super) fn renew_native_lease_if_due(&self, id: &str) -> Result<()> {
+        self.renew_lease(id, NATIVE_LEASE_RENEWAL_MS)
+    }
+
+    fn renew_lease(&self, id: &str, interval_ms: u64) -> Result<()> {
         let db = self.db.lock();
         let at = now();
         let mut leases = self.native_leases.lock();
@@ -322,11 +315,11 @@ impl Store {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let seen = db.prepare_cached("SELECT seen FROM sessions WHERE id=?1")?
-                    .query_row([id], |row| row.get(0))?;
+                    .query_row([id], |row| row.get(0)).optional()?.context("unknown session")?;
                 entry.insert(NativeLease { title: None, online: true, seen, persisted: seen })
             }
         };
-        if at.saturating_sub(lease.persisted) >= NATIVE_LEASE_RENEWAL_MS {
+        if !lease.online || at.saturating_sub(lease.persisted) >= interval_ms {
             db.execute("UPDATE sessions SET seen=?2 WHERE id=?1", params![id, at])?;
             lease.persisted = at;
         }
@@ -683,6 +676,33 @@ impl Store {
 #[cfg(test)]
 mod query_tests {
     use super::*;
+
+    #[test]
+    fn heartbeat_coalesces_claims_and_merges_seen_on_read() {
+        let store = Store::init(Connection::open_in_memory().unwrap(), "local", None).unwrap();
+        assert_eq!(store.heartbeat("missing").unwrap_err().to_string(), "unknown session");
+        store.sync_native_session("claim", "Title", true).unwrap();
+        store.offline("claim").unwrap();
+        let changes = || store.db.lock().query_row("SELECT total_changes()", [], |r| r.get::<_, u64>(0)).unwrap();
+        let start = changes();
+        for _ in 0..30 {
+            store.heartbeat("claim").unwrap();
+        }
+        assert_eq!(changes(), start + 1);
+        store.db.lock().execute("UPDATE sessions SET seen=0", []).unwrap();
+        assert!(store.sessions().unwrap()[0].online);
+        assert!(store.online("claim").unwrap());
+        store.native_leases.lock().get_mut("claim").unwrap().persisted = now() - 25_000;
+        let pending = changes();
+        store.heartbeat("claim").unwrap();
+        assert_eq!(changes(), pending);
+        store.native_leases.lock().get_mut("claim").unwrap().persisted = now() - HEARTBEAT_FLUSH_MS;
+        let before = changes();
+        store.heartbeat("claim").unwrap();
+        assert_eq!(changes(), before + 1);
+        store.offline("claim").unwrap();
+        assert!(!store.sessions().unwrap()[0].online);
+    }
 
     #[test]
     fn native_registration_skips_unchanged_writes_and_preserves_ownership() {

@@ -450,7 +450,7 @@ impl Registry {
         self.directory(Some("gui"), true)
     }
 
-    fn directory(&self, runtime: Option<&str>, live_only: bool) -> Vec<Value> {
+    pub(crate) fn directory(&self, runtime: Option<&str>, live_only: bool) -> Vec<Value> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return vec![];
@@ -503,7 +503,7 @@ impl Registry {
         };
         match Arc::try_unwrap(rows) {
             Ok(rows) => rows.into_iter().filter(|(_, dto)| selected(dto)).map(|(id, dto)| decorate((id, Arc::unwrap_or_clone(dto)))).collect(),
-            Err(rows) => rows.iter().filter(|(_, dto)| selected(dto)).cloned().map(|(id, dto)| decorate((id, Arc::unwrap_or_clone(dto)))).collect(),
+            Err(rows) => rows.iter().filter(|(_, dto)| selected(dto)).map(|(id, dto)| decorate((*id, (**dto).clone()))).collect(),
         }
     }
 
@@ -1906,6 +1906,22 @@ mod tests {
         let result = registry.claim("dsh", "boot").unwrap();
         assert_eq!(result["commands"].as_array().unwrap().len(), CLAIM_BATCH);
         assert_eq!(result["commands"][0]["id"], CLAIM_BATCH.to_string());
+    }
+
+    #[tokio::test]
+    async fn live_directory_skips_retired_rows_without_truncating_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        registry.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let rows = (0..3404).map(|id| {
+            let status = if id < 126 { "idle" } else { "exited" };
+            (id, Arc::new(json!({"runtime":"dsh","status":status})))
+        }).collect();
+        *registry.session_cache.lock() = Some(Arc::new(rows));
+        let live = registry.directory(None, true);
+        assert_eq!(live.len(), 126);
+        assert!(live.iter().all(|row| row["dto"]["status"] == "idle"));
+        assert_eq!(registry.snapshots().len(), 3404);
     }
 
     #[tokio::test]
