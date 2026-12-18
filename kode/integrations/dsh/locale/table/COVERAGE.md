@@ -374,13 +374,13 @@
 - `16` 执行报错
 - `61` 刚刚
 - `69` 报错
-- `525` 按看板状态筛选
-- `543` 当前筛选状态下没有条目。
-- `543` 看板暂无待办。
-- `755` 会话权限
-- `757` 会话归档
-- `758` 已归档
-- `793` 打开共享记忆
+- `547` 按看板状态筛选
+- `565` 当前筛选状态下没有条目。
+- `565` 看板暂无待办。
+- `788` 会话权限
+- `790` 会话归档
+- `791` 已归档
+- `826` 打开共享记忆
 
 ### src/agent-client/settings-page.js
 
@@ -564,7 +564,7 @@
 | src/agent-client/capability-hub.js | 689 | ${sources.length} 个来源 |
 | src/agent-client/agent-appearance-and-model.js | 141 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |
-| src/agent-client/session-panel.js | 533 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
+| src/agent-client/session-panel.js | 555 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
 | src/agent-client/integration-hub.js | 607 | ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/integration-hub.js | 748 | ${where} 报告了未识别的 ${row.name} 状态，点击刷新状态 |
 | src/agent-client/mentions.js | 319 | ${wsCount} 工作区 |
