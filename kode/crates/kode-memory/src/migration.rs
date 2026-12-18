@@ -417,7 +417,7 @@ fn clean_path(raw: &str) -> Option<String> {
     {
         return None;
     }
-    if globset::Glob::new(&path).is_err() {
+    if super::retrieval::checked_glob(&path).is_err() {
         return None;
     }
     Some(path)
@@ -477,7 +477,7 @@ pub fn derive_path_metadata(body: &str, evidence: &[String]) -> (Vec<String>, Op
         };
         if patterns.len() < 16
             && !patterns.contains(&pattern)
-            && globset::Glob::new(&pattern).is_ok()
+            && super::retrieval::checked_glob(&pattern).is_ok()
         {
             patterns.push(pattern);
         }

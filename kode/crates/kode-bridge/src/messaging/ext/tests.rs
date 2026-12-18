@@ -487,7 +487,8 @@ async fn bot_upsert_identifies_the_saved_bot_and_gui_wake_uses_its_workspace() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }).await.expect("GUI was asked to wake the unloaded main session");
-    assert_eq!(payload["cwd"], json!(work.path()));
+    let normalized = work.path().canonicalize().unwrap();
+    assert_eq!(payload["cwd"], json!(kode_core::pty::simplify_windows_path(&normalized)));
     assert_eq!(payload["resume_session_uuid"], "unloaded-native-main");
     assert_eq!(payload["title"], "Kit Updated");
     assert!(root.path().join(id).is_dir());

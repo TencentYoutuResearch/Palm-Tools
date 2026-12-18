@@ -1748,3 +1748,27 @@ fn preload_fills_after_ineligible_rows_before_truncating() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, id);
 }
+
+#[test]
+fn glob_validation_and_cached_matching_share_the_same_policy() {
+    assert!(retrieval::checked_glob("src/{lib,{core,ui}}.rs").is_err());
+    assert!(!retrieval::path_matches("src/{lib,{core,ui}}.rs", "src/ui.rs"));
+    for _ in 0..2 {
+        assert!(retrieval::path_matches("src/{lib,ui}.rs", "src/ui.rs"));
+        assert!(!retrieval::path_matches("src/{lib,ui}.rs", "src/other.rs"));
+    }
+}
+
+#[test]
+fn current_project_survives_a_full_shared_candidate_window() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    for i in 0..55 {
+        store.write_for_test("tester", None, Scope::Shared,
+            &format!("Semaphore rule {i}"), vec![], Some(0.99)).unwrap();
+    }
+    let id = store.write_for_test("tester", None, Scope::Project("local".into()),
+        "Semaphore rule 99", vec![], Some(0.9)).unwrap();
+    let scopes = ["project:local".into(), "shared".into()];
+    assert_eq!(store.preload_hits(&scopes, "Semaphore", None, 1).unwrap()[0].id, id);
+}

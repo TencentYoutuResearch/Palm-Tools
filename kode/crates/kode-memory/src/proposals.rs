@@ -401,7 +401,7 @@ impl ProposalDetails {
         }
         self.applies_to = normalized_paths(&self.applies_to);
         for pattern in &self.applies_to {
-            globset::Glob::new(pattern).context("invalid applies_to glob")?;
+            super::retrieval::checked_glob(pattern).context("invalid applies_to glob")?;
         }
         Ok(())
     }
