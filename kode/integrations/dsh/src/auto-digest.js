@@ -55,7 +55,8 @@ export class DigestQueue {
     if (job) setImmediate(() => this.flush(job, 'close'))
   }
   schedule(turn) {
-    const { agent, profile, config, service, botId, model, lifetime } = turn
+    const { agent, profile, config, service, botId, lifetime } = turn
+    const model = turn.model === 'default' ? profile?.defaultModel ?? 'default' : turn.model
     if (!config.enabled || !service?.digest || !profile || !Array.isArray(config.backends)) return this.drop(agent.id)
     if (!['claude', 'codebuddy'].includes(profile.type) || profile.args?.length) {
       void this.log('propose_skip', profile.type, { reason: 'backend_unsupported', trigger_kind: 'turn_end' })
@@ -77,7 +78,7 @@ export class DigestQueue {
         if (!(seq > job.seq)) return
         job.seq = seq
         const start = events.findLastIndex(e => e.type === 'user/message')
-        const row = signals(turn, events.slice(start + 1))
+        const row = signals(turn, start < 0 ? [] : events.slice(start + 1))
         if (row) job.turns = [...job.turns.slice(-3), row]
         if (turn.compacted) this.flush(job, 'compact_boundary')
       } catch { this.drop(agent.id) }

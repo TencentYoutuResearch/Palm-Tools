@@ -124,3 +124,19 @@ test('quota and cooldown are enforced before a model request', async () => {
     assert.equal(f.logs[0].reason, reason)
   }
 })
+
+test('daily report counts charged empty samples and only digest verdicts without identifiers', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const events = [
+    { kind: 'auto_digest', reason: 'submitted', est_tokens: 218 },
+    { kind: 'auto_digest', reason: 'model_empty', est_tokens: 182 },
+    { kind: 'auto_digest', reason: 'disabled', est_tokens: 0 },
+    { kind: 'reject', author: 'manual' },
+    { kind: 'approve', author: 'auto_digest:test' },
+  ]
+  const input = events.map(e => JSON.stringify({ ts: 0, ...e })).join('\n')
+  const output = execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/auto-digest-report.js', import.meta.url))], { input })
+  assert.deepEqual(JSON.parse(output), { day: '1970-01-01', samples: 2, est_tokens: 400, submitted: 1,
+    reviewed: 1, approved: 1, mean_est_tokens: 200, approval_rate: 1 })
+})
