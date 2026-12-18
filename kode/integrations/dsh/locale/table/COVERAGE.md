@@ -374,13 +374,13 @@
 - `16` 执行报错
 - `61` 刚刚
 - `69` 报错
-- `531` 按看板状态筛选
-- `549` 当前筛选状态下没有条目。
-- `549` 看板暂无待办。
-- `761` 会话权限
-- `763` 会话归档
-- `764` 已归档
-- `799` 打开共享记忆
+- `525` 按看板状态筛选
+- `543` 当前筛选状态下没有条目。
+- `543` 看板暂无待办。
+- `755` 会话权限
+- `757` 会话归档
+- `758` 已归档
+- `793` 打开共享记忆
 
 ### src/agent-client/settings-page.js
 
@@ -499,7 +499,7 @@
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
 | src/agent-client/session-appearance.js | 353 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
-| src/agent-client/agent-appearance-and-model.js | 349 | ${bot.name} · 伙伴（${base.name}） |
+| src/agent-client/agent-appearance-and-model.js | 341 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/capability-hub.js | 384 | ${bot.name} 失败：${syncErr}（点击重试） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/capability-hub.js | 66 | ${botName(conflict.botId)} 私有目录已有${conflict.existingSource \|\| '本地技能'}  |
@@ -554,7 +554,7 @@
 | src/agent-client/subagents-pill.js | 185 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
 | src/agent-client/subagents-pill.js | 186 | ${runningSessions}/${sessionEntries.length} 子会话 |
 | src/agent-client/subagents-pill.js | 187 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
-| src/agent-client/agent-appearance-and-model.js | 1372 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
+| src/agent-client/agent-appearance-and-model.js | 1364 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 66 | ${selected?.name ?? '默认图标'}的背景预览 |
 | src/agent-client/workspace-sidebar.js | 1086 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 185 | ${sessionEntries.length} 个子会话 |
@@ -564,7 +564,7 @@
 | src/agent-client/capability-hub.js | 689 | ${sources.length} 个来源 |
 | src/agent-client/agent-appearance-and-model.js | 141 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |
-| src/agent-client/session-panel.js | 539 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
+| src/agent-client/session-panel.js | 533 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
 | src/agent-client/integration-hub.js | 607 | ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/integration-hub.js | 748 | ${where} 报告了未识别的 ${row.name} 状态，点击刷新状态 |
 | src/agent-client/mentions.js | 319 | ${wsCount} 工作区 |
@@ -662,7 +662,7 @@
 | src/agent-client/bot-profile.js | 2149 | 所有已登记插件均已对「${bot.name}」生效。 |
 | src/agent-client/bot-profile.js | 955 | 打开 ${row.bot.name} 设置 |
 | src/agent-client/bot-profile.js | 956 | 打开 ${row.bot.name} 设置 |
-| src/agent-client/agent-appearance-and-model.js | 323 | 打开伙伴 ${bot.name} 设置 |
+| src/agent-client/agent-appearance-and-model.js | 324 | 打开伙伴 ${bot.name} 设置 |
 | src/agent-client/capability-hub.js | 950 | 技能「${name \|\| slug}」已切换为全局生效（普通工作区与全部伙伴共享）。 |
 | src/agent-client/capability-hub.js | 948 | 技能「${name \|\| slug}」已切换为全局生效，但部分伙伴旧副本清理失败，可单独重试。 |
 | src/agent-client/cli-access-ui.js | 232 | 授权目标：${targetDescription}。${host === 'local' ? '只会在此计算机执行。' : '不会改用此计算机执行。'}${target.sessionId ? '当前会话与输入草稿会保留。' : ''} |
@@ -686,7 +686,7 @@
 | src/agent-client/settings-page.js | 124 | 自动 · 全部就绪 (${detectedRows.length}) |
 | src/agent-client/settings-page.js | 127 | 自定义 · ${visibleDetected.length} / ${detectedRows.length \|\| providerRows.length} 项 |
 | src/agent-client/agy-mcp-terminal.js | 89 | 若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。 |
-| src/agent-client/agent-appearance-and-model.js | 324 | 设置 ${profile.name} 的头像与背景 |
+| src/agent-client/agent-appearance-and-model.js | 325 | 设置 ${profile.name} 的头像与背景 |
 | src/agent-client/settings-page.js | 552 | 设置 ${profile.name} |
 | src/agent-client/integration-hub.js | 748 | 请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态 |
 | src/agent-client/integration-hub.js | 444 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 |
