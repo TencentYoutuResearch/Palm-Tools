@@ -166,7 +166,7 @@ test('messaging-api passes partnerAvatarId only for bot_kind === main, letting a
   const client = {
     async call(path) {
       if (path === '/api/v1/messaging/sessions') return { sessions: rows }
-      if (path.endsWith('/runtime/sessions')) {
+      if (path.endsWith('/runtime/sessions?live_only=1')) {
         return {
           sessions: [
             { runtime: 'dsh', runtime_session_id: 's-main', runtime_backend_key: 'dsh:tcodex', bot_id: 'bot-kanade', bot_kind: 'main', avatar_id: 'gallery/立华奏', model: 'deepseek-v4.1-flash' },
