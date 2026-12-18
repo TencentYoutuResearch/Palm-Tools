@@ -13,6 +13,14 @@ for await (const line of createInterface({ input: stdin })) {
   const day = new Date(row.ts * 1000).toISOString().slice(0, 10)
   const data = days.get(day) ?? { day, samples: 0, est_tokens: 0, submitted: 0, reviewed: 0, approved: 0 }
   if (sample) {
+    // Keep estimates separate from CLI measurements, including partial
+    // coverage when a provider does not return accounting information.
+    if (Number.isSafeInteger(row.input_tokens) && Number.isSafeInteger(row.output_tokens)) {
+      data.metered_samples = (data.metered_samples ?? 0) + 1
+      for (const key of ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'num_turns', 'total_cost_usd']) {
+        if (Number.isFinite(row[key]) && row[key] >= 0) data[key] = (data[key] ?? 0) + row[key]
+      }
+    }
     data.samples++
     data.est_tokens += row.est_tokens
     if (row.reason === 'submitted') data.submitted++
