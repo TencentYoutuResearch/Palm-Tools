@@ -70,6 +70,7 @@ export class RestartResume {
     if (!shouldResume) { for (const id of this.previous) delete this.records[id]; await this.persist(); return }
     if (!inspect) return
     const archived = new Set(get('workspaceRegistry')?.archivedSessionIds ?? [])
+    let nextAdmission = 0
     const continueSession = async (id, events) => {
       signal.throwIfAborted()
       try {
@@ -81,6 +82,15 @@ export class RestartResume {
         // An oversized log keeps its durable intent for a later boot after compaction.
         if (!storedEvents) return true
         if (!interruptedByRestart(storedEvents)) { delete this.records[id]; return true }
+        // followup queues work without waiting for the CLI and MCP handshake.
+        const delay = nextAdmission - performance.now()
+        if (delay > 0) {
+          await scheduler.wait(delay, { signal })
+          if (get('workspaceRegistry')?.archivedSessionIds?.includes(id)) { delete this.records[id]; return true }
+          const current = get('agents').get(id)
+          if (current !== live || current?.status === 'running') return true
+          if (current && !interruptedByRestart(current.session.snapshotEvents())) { delete this.records[id]; return true }
+        }
         // Re-read policy before every admission: turning off the switch stops the batch.
         if (!await enabled()) return false
         signal.throwIfAborted()
@@ -90,6 +100,7 @@ export class RestartResume {
         const agent = result.agent
         if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return true
         agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'system' }, content: [{ type: 'text', text: '应用重启导致上一轮任务中断。请根据已有会话上下文检查当前执行结果，继续完成尚未完成的任务；已完成的操作不要重复执行。' }] })
+        nextAdmission = performance.now() + 1500
         await agent.ctx.parallel('session/flush', agent.session)
       } catch (error) {
         if (signal.aborted) throw error

@@ -222,6 +222,9 @@ pub struct Publication {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Projection {
+    /// Set only by the bridge archive gate, never by a publishing host.
+    #[serde(skip)]
+    pub(crate) archived: bool,
     /// Stable native identity. A GUI tab uses its backend + CLI thread uuid so
     /// restoring the tab in a new process reuses the same public session id.
     pub session_id: String,
@@ -560,6 +563,7 @@ impl Registry {
                 {
                     dto["status"] = json!("exited");
                     tx.execute("UPDATE runtime_sessions SET dto=?2 WHERE id=?1", params![id, serde_json::to_string(&dto)?])?;
+                    emitted.push(EventEnvelope::new(id, "session.exited", json!({"reason":"lifecycle"})));
                     updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(id, "session.updated", dto));
                 }
@@ -1021,6 +1025,9 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
                         params![id, encoded],
                     )?;
+                    if session.archived {
+                        emitted.push(EventEnvelope::new(id, "session.exited", json!({"reason":"lifecycle"})));
+                    }
                     updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(
                         id,
@@ -1982,6 +1989,9 @@ mod tests {
         let mut bus = ctx.bus.subscribe();
         let archived = std::collections::HashSet::from(["session-1"]);
         ctx.runtimes.retire_archived(&ctx, &archived).unwrap();
+        let event = bus.try_recv().unwrap();
+        assert_eq!(event.r#type, "session.exited");
+        assert_eq!(event.payload["reason"], "lifecycle");
         let event = bus.try_recv().unwrap();
         assert_eq!(event.r#type, "session.updated");
         assert_eq!(event.payload["status"], "exited");

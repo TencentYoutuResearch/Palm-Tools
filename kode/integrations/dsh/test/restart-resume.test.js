@@ -147,3 +147,19 @@ test('restart recovery keeps oversized logs pending without opening or resuming 
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { journal: true })
   assert.deepEqual(JSON.parse(await readFile(`${file}.discovery-v1.json`, 'utf8')).pending, ['older'])
 })
+
+test('restart followups are staggered even when flush returns immediately', async () => {
+  const times = []
+  const agents = new Map(['first', 'second'].map(id => [id, {
+    id, status: 'idle', session: { snapshotEvents: () => [start] },
+    inbox: { nextTurn: [], nextStep: [] }, followup: () => times.push(performance.now()),
+    ctx: { parallel: async () => {} },
+  }]))
+  const service = new RestartResume({ agents, sessionController: { inspect: async () => {} } },
+    { call: async () => ({ auto_resume_interrupted: true }) }, '')
+  service.previous = new Set(agents.keys())
+  service.persist = async () => {}
+  await service.recover(new AbortController().signal)
+  assert.equal(times.length, 2)
+  assert.ok(times[1] - times[0] >= 1450)
+})
