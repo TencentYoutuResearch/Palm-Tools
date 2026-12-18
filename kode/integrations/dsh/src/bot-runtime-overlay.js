@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -201,9 +201,13 @@ export function materializeBotOverlay(profile, hub, context, home = homedir()) {
   const agy = spec.kind === 'antigravity'
   const explicit = profile.env?.[spec.envVar]
   const original = profile.env?.HOME ?? home
+  const leaf = typeof profile.executable === 'string' ? profile.executable.replace(/[/\\]+$/, '').split(/[/\\]/).pop() : ''
+  const stem = leaf ? basename(leaf, extname(leaf)) : ''
+  const tclaude = target === 'tclaude' || (spec.kind === 'claude' && stem === 'tclaude')
   const sourceHome = spec.kind === 'dsh' ? resolve(explicit ?? process.env.DSH_AGENTS_HOME ?? join(original, '.agents'))
     : explicit && explicit !== defaultIsolatedHomeFor(spec.kind) ? resolve(explicit)
-    : ['tclaude', 'tcodex'].includes(target) ? join(original, `.${target}`)
+    : tclaude ? join(original, '.tclaude')
+    : target === 'tcodex' ? join(original, '.tcodex')
       : original !== homedir() ? join(original, spec.defaultSourceSubdir) : defaultSourceHomeFor(spec.kind)
   const sources = (hub.sources ?? []).filter(source => (source.syncedTargets ?? source.targets)?.includes(target))
   const skills = entries(agy ? join(dirname(sourceHome), 'config', 'skills') : profile.env?.KODE_SKILLS_DIR ?? join(sourceHome, 'skills'))
@@ -221,10 +225,8 @@ export function materializeBotOverlay(profile, hub, context, home = homedir()) {
   }
   const isolatedHome = agy ? directory(join(directory(join(root, '.gemini')), 'antigravity-cli')) : root
   if (spec.kind !== 'dsh') {
-    const leaf = typeof profile.executable === 'string' ? profile.executable.replace(/[/\\]+$/, '').split(/[/\\]/).pop() : ''
-    const stem = leaf ? basename(leaf, extname(leaf)) : ''
     const overlayKind = target === 'tcodex' || (spec.kind === 'codex' && stem === 'tcodex') ? 'tcodex'
-      : target === 'tclaude' || (spec.kind === 'claude' && stem === 'tclaude') ? 'tclaude'
+      : tclaude ? 'tclaude'
         : spec.kind
     write(join(root, '.kode-overlay-kind'), overlayKind)
     ensureIsolatedAgentHome(spec.kind, {
@@ -233,6 +235,7 @@ export function materializeBotOverlay(profile, hub, context, home = homedir()) {
     })
   }
   const result = { ...profile, botRuntime: { botId: context.botId, child: !!context.child, target }, env: { ...profile.env } }
+  if (spec.kind === 'claude') result.botRuntime.claudeSource = sourceHome
   if (agy) {
     result.geminiDir = antigravity(root, sourceHome, sources, { ...context, target }, skills)
     delete result.isolatedAppDataDir
@@ -263,4 +266,49 @@ export function botPluginView(hub, bot, profile) {
   counts.plugins = plugins.length
   counts.skills += bot.skills?.length ?? 0
   return { effectivePlugins: plugins, capabilityCounts: counts }
+}
+
+// Match Claude Agent SDK's project name, including its long-path suffix.
+function projectName(cwd) {
+  const slug = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+  if (slug.length <= 200) return slug
+  let hash = 0
+  for (let i = 0; i < cwd.length; i++) hash = (31 * hash + cwd.charCodeAt(i)) | 0
+  return slug.slice(0, 200) + '-' + Math.abs(hash).toString(36)
+}
+
+function linkHistory(source, target, dir) {
+  const existing = info(target)
+  if (existing && (!existing.isSymbolicLink() || statSync(target, { throwIfNoEntry: false }))) return
+  const entry = info(source)
+  if (!(dir ? entry?.isDirectory() : entry?.isFile())) return
+  if (existing) unlinkSync(target)
+  try {
+    symlinkSync(source, target, dir ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file')
+  } catch (error) {
+    // Windows without Developer Mode may disallow file symlinks.
+    if (!dir && process.platform === 'win32' && error.code === 'EPERM') {
+      copyFileSync(source, target, constants.COPYFILE_EXCL)
+    } else if (error.code !== 'EEXIST') throw error
+  }
+}
+
+// Import only the bound thread, even when several bots share a workspace.
+export function prepareClaudeResume(profile, cwd, id) {
+  const source = profile.botRuntime?.claudeSource
+  if (!source) return true
+  if (!component(id)) return false
+  const root = profile.env.CLAUDE_CONFIG_DIR
+  const names = new Set([projectName(resolve(cwd)), projectName(realpathSync(cwd))])
+  for (const slug of names) {
+    const dest = directory(join(directory(join(root, 'projects')), slug))
+    const src = join(source, 'projects', slug)
+    const file = id + '.jsonl'
+    if (info(src)?.isDirectory()) {
+      linkHistory(join(src, file), join(dest, file), false)
+      if (info(join(src, file))?.isFile()) linkHistory(join(src, id), join(dest, id), true)
+    }
+    if (statSync(join(dest, file), { throwIfNoEntry: false })?.isFile()) return true
+  }
+  return false
 }

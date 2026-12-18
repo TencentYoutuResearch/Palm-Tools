@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
 import { localSkills } from '../src/bot-skills.js'
-import { botPluginView, materializeBotOverlay } from '../src/bot-runtime-overlay.js'
+import { botPluginView, materializeBotOverlay, prepareClaudeResume } from '../src/bot-runtime-overlay.js'
 import { ExtensionHub, sessionOverlayContext } from '../src/extension-hub.js'
 import { apply as applyHost } from '../src/host.js'
 import { withNativePlugins } from '../src/native-extensions.js'
@@ -444,4 +444,27 @@ test('real agy and Codex detect only authorized native plugins in disposable hom
       assert.deepEqual(await lookupReviews([url], { hub, home }), { [url]: 'merged' })
     }
   }
+})
+
+test('Claude imports only the requested bot thread and preserves overlay writes', t => {
+  const { home, launch, context } = fixture(t)
+  const profile = launch('tclaude', context)
+  const slug = home.replace(/[^a-zA-Z0-9]/g, '-')
+  const src = join(home, '.tclaude/projects', slug)
+  const dest = join(profile.env.CLAUDE_CONFIG_DIR, 'projects', slug)
+  put(join(src, 'old.jsonl'))
+  put(join(src, 'old/subagents/log'))
+  put(join(src, 'other.jsonl'))
+  put(join(src, '../unrelated/old.jsonl'))
+  put(join(src, 'new.jsonl'))
+  put(join(dest, 'new.jsonl'), 'local')
+  if (process.platform !== 'win32') symlinkSync(join(src, 'gone'), join(dest, 'old.jsonl'))
+  for (const id of ['old', 'new', 'old']) assert.equal(prepareClaudeResume(profile, home, id), true)
+  assert.equal(readFileSync(join(dest, 'new.jsonl'), 'utf8'), 'local')
+  assert.equal(readFileSync(join(dest, 'old.jsonl'), 'utf8'), 'example')
+  assert.equal(realpathSync(join(dest, 'old')), realpathSync(join(src, 'old')))
+  if (process.platform !== 'win32') assert.ok(lstatSync(join(dest, 'old.jsonl')).isSymbolicLink())
+  assert.equal(existsSync(join(dest, 'other.jsonl')), false)
+  assert.equal(existsSync(join(dest, '../unrelated')), false)
+  assert.equal(prepareClaudeResume(profile, home, '../unrelated/old'), false)
 })
