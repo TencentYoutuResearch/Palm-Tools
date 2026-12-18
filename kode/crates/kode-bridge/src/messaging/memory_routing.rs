@@ -292,7 +292,9 @@ impl Routing {
         };
         let mut authorized_scopes = Vec::new();
         if let Some(bot) = bot.filter(|_| enabled) {
-            for path in bot.authorized_workspaces().filter(|p| !self.is_bot_home(p)) {
+            for raw in bot.authorized_workspaces().filter(|p| !self.is_bot_home(p)) {
+                let Ok(paths) = bots::normalize_workspaces(vec![raw.to_owned()]) else { continue };
+                let Some(path) = paths.first().filter(|p| !self.is_bot_home(p)) else { continue };
                 if let Ok(Some(scope)) = kode_memory::runtime_context::project_identity::registered_scope(
                     &self.root, Path::new(path),
                 ) {

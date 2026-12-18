@@ -714,8 +714,11 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
             bot.workspaces = normalize_workspaces(bot.workspaces)?;
-            if let Some(cwd) = bot.default_cwd.take() {
-                bot.default_cwd = normalize_workspaces(vec![cwd])?.pop();
+            // Validate like associated workspaces, but retain the chosen launch
+            // path (including symlink spelling) for terminal and GUI sessions.
+            if let Some(cwd) = &mut bot.default_cwd {
+                *cwd = cwd.trim().to_owned();
+                normalize_workspaces(vec![cwd.clone()])?;
             }
             bot.validate()?;
             bot.updated_at = now;
