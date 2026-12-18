@@ -35,7 +35,8 @@ function extractCss(fileSource) {
   return chunks.join('\n')
 }
 
-function createBotStateScope({ statuses = new Map(), catalogById = {}, watches = { runs: [] }, links = [] } = {}) {
+function createBotStateScope({ statuses = new Map(), catalogById = {}, watches = { runs: [] }, links = [], dirSessions = [] } = {}) {
+  const dirListeners = new Set()
   const scope = {
     h,
     kodeT,
@@ -60,6 +61,10 @@ function createBotStateScope({ statuses = new Map(), catalogById = {}, watches =
     sessionTreeStore: { links, listeners: new Set() },
     watchesSnapshot: { data: watches, error: '' },
     watchesListeners: new Set(),
+    workspaceDirectoryStore: {
+      subscribe: fn => { dirListeners.add(fn); return () => dirListeners.delete(fn) },
+      getSnapshot: () => ({ current: 'local', hosts: [{ id: 'local', sessions: dirSessions }] }),
+    },
     avatarContext: {
       get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) } },
@@ -76,6 +81,7 @@ function createBotStateScope({ statuses = new Map(), catalogById = {}, watches =
     setCatalog(next) { catalogById = next },
     setWatches(next) { watches = next; scope.watchesSnapshot.data = next },
     setLinks(next) { links = next; scope.sessionTreeStore.links = next },
+    setDirSessions(next) { dirSessions = next },
   }
 }
 
@@ -98,9 +104,41 @@ test('botVisualState and BotAvatar enforce awaiting > delegating > running > don
   // 1. Idle baseline
   assert.deepEqual(check(), { card: 'idle', avatar: 'idle' })
 
-  // 2. Child completionUnread alone stays idle (Contract 3A/4A)
+  // 2. Child completionUnread / completed alone stays idle (Contract 3A/4A)
   env.setStatuses(new Map([['child-1', { running: false, completionUnread: true }]]))
+  env.setCatalog({ 'child-1': { id: 'child-1', running: false, completed: true } })
+  env.setDirSessions([{ id: 'child-1', running: false, completed: true }])
   assert.deepEqual(check(), { card: 'idle', avatar: 'idle' })
+  env.setCatalog({})
+  env.setDirSessions([])
+
+  // 2b. Partner's own main_session_id completionUnread / completed triggers done even when notification_unread === 0
+  env.setStatuses(new Map([['main-1', { running: false, completionUnread: true }]]))
+  assert.deepEqual(check(), { card: 'done', avatar: 'done' })
+  // Priority over main completionUnread done: delegating > done, running > delegating > done, awaiting > running > delegating > done
+  env.setStatuses(new Map([['main-1', { running: false, completionUnread: true }], ['child-1', { running: true }]]))
+  assert.deepEqual(check(), { card: 'delegating', avatar: 'delegating' })
+  env.setStatuses(new Map([['main-1', { running: true, completionUnread: true }], ['child-1', { running: true }]]))
+  assert.deepEqual(check(), { card: 'running', avatar: 'running' })
+  env.setStatuses(new Map([['main-1', { running: true, completionUnread: true, pendingInteraction: { kind: 'approval' } }], ['child-1', { running: true }]]))
+  assert.deepEqual(check(), { card: 'awaiting', avatar: 'awaiting' })
+
+  // 2c. Catalog / directory completed fallback on main-1 when not running, cleared once live completionUnread is false
+  env.setStatuses(new Map())
+  env.setCatalog({ 'main-1': { id: 'main-1', running: false, completed: true } })
+  assert.deepEqual(check(), { card: 'done', avatar: 'done' })
+  env.setCatalog({})
+  env.setDirSessions([{ id: 'main-1', running: false, completed: true }])
+  assert.deepEqual(check(), { card: 'done', avatar: 'done' })
+  env.setStatuses(new Map([['main-1', { running: false, completionUnread: false }]]))
+  assert.deepEqual(check(), { card: 'idle', avatar: 'idle' })
+  env.setDirSessions([])
+
+  // 2d. Explicit live completionUnread: false overrides stale catalog completed/completionUnread === true -> stays idle
+  env.setCatalog({ 'main-1': { completed: true, completionUnread: true } })
+  env.setStatuses(new Map([['main-1', { running: false, completionUnread: false }]]))
+  assert.deepEqual(check(), { card: 'idle', avatar: 'idle' })
+  env.setCatalog({})
 
   // 3. Explicit partner notification_unread triggers done (Emerald)
   bot.notification_unread = 2
@@ -135,6 +173,91 @@ test('botVisualState and BotAvatar enforce awaiting > delegating > running > don
   // 9. Direct partner pendingInteraction outranks everything -> awaiting (Amber)
   env.setStatuses(new Map([['main-1', { running: true, pendingInteraction: { kind: 'approval' } }], ['child-1', { running: true }]]))
   assert.deepEqual(check(), { card: 'awaiting', avatar: 'awaiting' })
+})
+
+test('useBotAvatarStatus subscribes to botsStore and refreshes static bot prop to done when notification_unread is pushed', () => {
+  let statuses = new Map()
+  let notifications = 0
+  let activeCleanup
+  const statusListeners = new Set()
+  const catalogListeners = new Set()
+  const dirListeners = new Set()
+  const scope = {
+    h,
+    kodeT,
+    AgentAvatar: 'AgentAvatar',
+    pendingBadges: {},
+    emptyAvatarSubscribe: () => () => {},
+    emptyAvatarSnapshot: () => new Map(),
+    stopBotsPartialPoll() {},
+    followBotsPartial() {},
+    sessionTreeStore: { links: [], listeners: new Set() },
+    watchesSnapshot: { data: { runs: [] }, error: '' },
+    watchesListeners: new Set(),
+    workspaceDirectoryStore: {
+      subscribe: fn => { dirListeners.add(fn); return () => dirListeners.delete(fn) },
+      getSnapshot: () => ({ current: 'local', hosts: [] }),
+    },
+    avatarContext: {
+      get: name => name === 'uiSession' ? { sessionStatus: { subscribe: fn => { statusListeners.add(fn); return () => statusListeners.delete(fn) }, getSnapshot: () => statuses } } : undefined,
+      sessions: { list: { subscribe: fn => { catalogListeners.add(fn); return () => catalogListeners.delete(fn) }, getSnapshot: () => ({ byId: {} }) } },
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      activeCleanup?.()
+      activeCleanup = subscribe(() => { notifications += 1 })
+      return getSnapshot()
+    },
+  }
+  vm.runInNewContext([
+    source.slice(source.indexOf('  let botsSnapshot = {'), source.indexOf('  async function refreshBots(')),
+    source.slice(source.indexOf('  const unreadCount = value =>'), source.indexOf('  // Avatars change outside this view')),
+    source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function BotsSidebarSection(')),
+    source.slice(source.indexOf('  function botProfile('), source.indexOf('  function useCurrentSessionId(')),
+    'Object.assign(globalThis, { publishBots, botsStore, applyBotNotificationEvent, useBotAvatarStatus, BotAvatar })',
+  ].join('\n'), scope)
+
+  const staticBotProp = Object.freeze({
+    id: 'kanade',
+    name: '小奏-Kode',
+    agent_type: 'claude',
+    avatar: 'gallery/kanade',
+    main_session_id: 'main-1',
+    sessions: [{ id: 'main-1' }],
+    notification_unread: 0,
+  })
+  scope.publishBots({ data: { bots: [{ ...staticBotProp }] }, error: '' })
+  assert.equal(scope.BotAvatar({ bot: staticBotProp }).props.status, 'idle')
+  assert.equal(notifications, 0)
+  assert.equal(statusListeners.size, 1)
+  assert.equal(catalogListeners.size, 1)
+  assert.equal(scope.sessionTreeStore.listeners.size, 1)
+  assert.equal(scope.watchesListeners.size, 1)
+  assert.equal(dirListeners.size, 1)
+
+  // Pushing a notification event updates botsStore without mutating staticBotProp; subscription notifies and resolves 'done'.
+  assert.equal(scope.applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'kanade', notification_unread: 1 }), true)
+  assert.equal(notifications, 1, 'botsStore push notifies useBotAvatarStatus subscriber')
+  assert.equal(staticBotProp.notification_unread, 0)
+  assert.equal(scope.BotAvatar({ bot: staticBotProp }).props.status, 'done')
+
+  // Clearing pushed notification_unread returns to idle unless main-1 has completionUnread.
+  assert.equal(scope.applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'kanade', notification_unread: 0 }), true)
+  assert.equal(notifications, 2)
+  assert.equal(scope.BotAvatar({ bot: staticBotProp }).props.status, 'idle')
+
+  statuses = new Map([['main-1', { running: false, completionUnread: true }]])
+  assert.equal(scope.BotAvatar({ bot: staticBotProp }).props.status, 'done')
+
+  activeCleanup?.()
+  activeCleanup = undefined
+  const before = notifications
+  scope.applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'kanade', notification_unread: 3 })
+  assert.equal(notifications, before, 'cleanup unsubscribes from botsStore')
+  assert.equal(statusListeners.size, 0, 'cleanup unsubscribes from sessionStatus')
+  assert.equal(catalogListeners.size, 0, 'cleanup unsubscribes from session catalog')
+  assert.equal(scope.sessionTreeStore.listeners.size, 0, 'cleanup unsubscribes from sessionTreeStore')
+  assert.equal(scope.watchesListeners.size, 0, 'cleanup unsubscribes from watchesListeners')
+  assert.equal(dirListeners.size, 0, 'cleanup unsubscribes from workspaceDirectoryStore')
 })
 
 test('BotsNest mounts Scheme 1 outer aura DOM, data-bot-state, data-selected, and syncs BotAvatar status', () => {

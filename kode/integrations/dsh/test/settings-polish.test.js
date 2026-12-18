@@ -838,6 +838,7 @@ test('relay peer avatar and compact kanban bot avatars omit the status dot while
   }
   vm.runInNewContext([
     between('  function AgentAvatar(', '  async function stageAvatarPrompt('),
+    between('  /** Unread bot notifications', '  function BotsSidebarSection('),
     between('  function botProfile(', '  /** The session currently shown'),
     between('  function renderRelayPeerAvatar(', '  // Presentation only'),
     between('  const KANBAN_COLUMNS = [', '  const BOT_SLUG = '),
