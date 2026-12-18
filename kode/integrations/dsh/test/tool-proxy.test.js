@@ -72,3 +72,25 @@ test('the installed Rust proxy is preferred only after capability detection', { 
     } finally { await proxy.close() }
   }
 })
+
+test('real Kode stdio client calls the authenticated multiplexed host', { skip: !process.env.KODE_TEST_CLI_BIN }, async () => {
+  const original = process.env.KODE_CLI_BIN
+  process.env.KODE_CLI_BIN = process.env.KODE_TEST_CLI_BIN
+  const { createToolProxy } = await import('../src/tool-proxy.js?native-integration')
+  const client = new Client({ name: 'native-test', version: '1' })
+  let proxy
+  try {
+    proxy = await createToolProxy([{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+      async (_, args) => ({ success: true, contentItems: [{ type: 'inputText', text: args.text }] }))
+    assert.deepEqual(proxy.definition.args, ['--stdio-mcp-proxy'])
+    const env = Object.fromEntries(proxy.definition.env.map(({ name, value }) => [name, value]))
+    await client.connect(new StdioClientTransport({ ...proxy.definition, env }))
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['echo'])
+    assert.equal((await client.callTool({ name: 'echo', arguments: { text: 'roundtrip' } })).content[0].text, 'roundtrip')
+  } finally {
+    await client.close()
+    await proxy?.close()
+    if (original === undefined) delete process.env.KODE_CLI_BIN
+    else process.env.KODE_CLI_BIN = original
+  }
+})
