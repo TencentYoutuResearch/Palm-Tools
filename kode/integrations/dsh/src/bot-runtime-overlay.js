@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { defaultIsolatedHomeFor, defaultSourceHomeFor, ensureIsolatedAgentHome, isolationSpecFor, stripManagedMemoryServer } from './agent-session-isolation.js'
 import { permitted, policyFor, targetFor } from './native-extensions.js'
 
@@ -37,12 +37,67 @@ function mirror(path, desired, prune = true) {
   }
 }
 
+const originFile = '.kode-overlay-origin'
+function copyOrigin(path) {
+  const origin = join(path, originFile)
+  if (info(path)?.isDirectory() && info(origin)?.isFile()) return readFileSync(origin, 'utf8')
+}
+
+function removePluginCopy(path) {
+  if (!info(path)?.isDirectory()) return
+  // Pre-copy overlays owned the version directory but only put links inside it.
+  if (copyOrigin(path) || [...entries(path).values()].every(entry => info(entry)?.isSymbolicLink())) {
+    rmSync(path, { recursive: true })
+  }
+}
+
+function copyPlugin(path, source) {
+  // Staged release paths are immutable. A new release can keep the same
+  // plugin version, so the origin, rather than the version, identifies a copy.
+  if (copyOrigin(path) === source) return
+  const root = realpathSync(source)
+  const temp = mkdtempSync(join(dirname(path), '.kode-plugin-'))
+  function copyTree(from, to) {
+    for (const [name, entry] of entries(from)) {
+      const dest = join(to, name)
+      const meta = info(entry)
+      if (meta?.isDirectory()) copyTree(entry, directory(dest))
+      else if (meta?.isFile()) copyFileSync(entry, dest)
+      else if (meta?.isSymbolicLink()) {
+        if (name === 'node_modules') {
+          // The backend installer may mount dependencies from its shared npm
+          // store. Keep the mount without walking or duplicating that store.
+          symlinkSync(resolve(dirname(entry), readlinkSync(entry)), dest, 'junction')
+          continue
+        }
+        const target = realpathSync(entry)
+        const within = relative(root, target)
+        if (within === '..' || within.startsWith('..' + sep) || isAbsolute(within)) throw new Error('Codex plugin link escapes its package')
+        const rebased = relative(dirname(dest), join(temp, within)) || '.'
+        symlinkSync(rebased, dest, statSync(target).isDirectory() ? 'dir' : 'file')
+      } else throw new Error('Unsupported entry in Codex plugin package')
+    }
+  }
+  try {
+    copyTree(root, temp)
+    writeFileSync(join(temp, originFile), source, { flag: 'wx', mode: 0o600 })
+    if (info(path)?.isSymbolicLink()) unlinkSync(path)
+    removePluginCopy(path)
+    renameSync(temp, path)
+  } finally { rmSync(temp, { recursive: true, force: true }) }
+}
+
+function pruneEmpty(path) {
+  if (info(path)?.isDirectory() && !readdirSync(path).length) rmdirSync(path)
+}
+
 function codex(root, sourceHome, sources, context) {
   const config = join(sourceHome, 'config.toml')
   let text = existsSync(config) ? stripManagedMemoryServer(readFileSync(config, 'utf8'), 'config.toml') : ''
   const plugins = directory(join(root, 'plugins'))
   const cache = directory(join(plugins, 'cache'))
   const shared = entries(join(sourceHome, 'plugins', 'cache'))
+  for (const name of shared.keys()) if (name.startsWith('kode-bot-')) shared.delete(name)
   mirror(cache, shared)
   const markets = directory(join(root, 'bot-marketplaces'))
   const active = new Set()
@@ -52,41 +107,63 @@ function codex(root, sourceHome, sources, context) {
     const market = `kode-bot-${source.id}`
     const marketRoot = directory(join(markets, market))
     const index = directory(join(directory(join(marketRoot, '.agents')), 'plugins'))
-    const rows = [], paths = new Map()
+    const rows = [], names = new Set()
+    const marketPlugins = directory(join(marketRoot, 'plugins'))
     text += `\n[marketplaces.${market}]\nsource_type = "local"\nsource = ${JSON.stringify(marketRoot)}\n`
     const marketCache = directory(join(cache, market))
     for (const { name, path } of plugins) {
       const manifest = JSON.parse(readFileSync(join(path, '.codex-plugin/plugin.json'), 'utf8'))
       const version = manifest.version ?? '0.0.0'
-      if (!component(name) || !component(version) || paths.has(name)) throw new Error('无效的 Codex 插件标识或版本')
+      if (!component(name) || !component(version) || names.has(name)) throw new Error('无效的 Codex 插件标识或版本')
       rows.push({ name, source: { source: 'local', path: `./plugins/${name}` } })
-      paths.set(name, path)
-      // Codex ignores a symlink at the version level; link its contents instead.
+      names.add(name)
+      const marketPlugin = join(marketPlugins, name)
       const versions = directory(join(marketCache, name))
       const folder = join(versions, version)
+      // Both the registry and the loader require manifests rooted in the install.
+      active.add(marketPlugin)
       active.add(folder)
-      mirror(folder, entries(path))
+      copyPlugin(marketPlugin, path)
+      copyPlugin(folder, path)
       text += `\n[plugins.${JSON.stringify(`${name}@${market}`)}]\nenabled = true\n`
     }
-    mirror(join(marketRoot, 'plugins'), paths)
     write(join(index, 'marketplace.json'), JSON.stringify({ name: market, plugins: rows }))
   }
-  // Remove only the links we generated. Do not descend through marketplace
-  // symlinks, which point into the user's global Codex cache.
+  // Shared cache entries are symlinks. Reconcile only Kode's generated markets.
   for (const [market, dir] of entries(markets)) {
     const cached = join(cache, market)
-    if (!market.startsWith('kode-bot-') || !info(dir)?.isDirectory() || !info(cached)?.isDirectory()) continue
-    let used = false
-    for (const [, versions] of entries(cached)) {
-      if (!info(versions)?.isDirectory()) continue
-      for (const [, version] of entries(versions)) {
-        if (active.has(version)) { used = true; continue }
-        if (!info(version)?.isDirectory()) continue
-        mirror(version, new Map())
-        if (!readdirSync(version).length) rmdirSync(version)
+    if (!market.startsWith('kode-bot-') || !info(dir)?.isDirectory()) continue
+    if (info(cached)?.isDirectory()) {
+      for (const versions of entries(cached).values()) {
+        if (!info(versions)?.isDirectory()) continue
+        for (const version of entries(versions).values()) {
+          if (!active.has(version)) removePluginCopy(version)
+        }
+        pruneEmpty(versions)
       }
+      pruneEmpty(cached)
     }
-    if (!used) mirror(join(dir, 'plugins'), new Map())
+    const local = join(dir, 'plugins')
+    if (!info(local)?.isDirectory()) continue
+    let used = false
+    for (const plugin of entries(local).values()) {
+      if (active.has(plugin)) used = true
+      else if (info(plugin)?.isSymbolicLink()) unlinkSync(plugin)
+      else if (copyOrigin(plugin)) removePluginCopy(plugin)
+    }
+    if (!used) {
+      const agents = join(dir, '.agents')
+      const index = join(agents, 'plugins')
+      const manifest = join(index, 'marketplace.json')
+      if (info(agents)?.isDirectory() && info(index)?.isDirectory() && info(manifest)?.isFile()) {
+        const catalog = JSON.parse(readFileSync(manifest, 'utf8'))
+        if (catalog.name === basename(dir)) unlinkSync(manifest)
+        pruneEmpty(index)
+        pruneEmpty(agents)
+      }
+      pruneEmpty(local)
+      pruneEmpty(dir)
+    }
   }
   write(join(root, 'config.toml'), text)
 }

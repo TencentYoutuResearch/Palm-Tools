@@ -276,7 +276,7 @@ function buildClientHarness({
   }
   // Replace botsCall inside bot-profile.js so our spy is used
   const botProfileSlice = botProfileSource
-    .replace(/async function botsCall\(body\) \{[\s\S]*?\n  \}/, '/* botsCall injected by test harness */')
+    .replace(/async function botsCall\([^)]*\) \{[\s\S]*?\n  \}/, '/* botsCall injected by test harness */')
   vm.runInNewContext([
     botProfileSlice,
     botsPageSource,

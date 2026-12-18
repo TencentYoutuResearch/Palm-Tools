@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { BackendClient } from '../src/backend-client.js'
+import { effectiveCliPath } from '../src/agent-defaults.js'
 import { HUB_PATH } from '../src/extension-hub.js'
 import { materializeBotOverlay } from '../src/bot-runtime-overlay.js'
 import { withNativePlugins } from '../src/native-extensions.js'
@@ -20,6 +21,7 @@ const names = ['palm-device-toolkit', 'testx-api']
 const installScope = { mode: 'selected', botIds, inheritToChildren: false, includeNonBot: false }
 const dirs = ['.agents', '.claude', '.codex', '.codebuddy', '.cursor', '.tcodex', '.tclaude', '.gemini/config']
 const stat = path => lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
+const exec = promisify(execFile)
 
 // Remove just this selector. The palm-device-team marketplace and unrelated
 // plugins (including workflow-builder) are not owned by Kode.
@@ -100,10 +102,21 @@ async function verify(home, hub, roster, config, probe = false) {
           profile.env?.CODEX_HOME ?? profile.env?.CLAUDE_CONFIG_DIR ?? profile.env?.CODEBUDDY_CONFIG_DIR ?? profile.env?.CURSOR_CONFIG_DIR ?? profile.env?.DSH_AGENTS_HOME
         if (probe && !checked.has(target) && ['codex', 'antigravity'].includes(target)) {
           const agy = type === 'antigravity'
-          const env = { PATH: process.env.PATH, HOME: agy && root ? resolve(root, '../..') : home, CODEX_HOME: profile.env?.CODEX_HOME ?? join(home, '.codex') }
-          const { stdout } = await promisify(execFile)(agy ? 'agy' : 'codex', ['plugin', 'list', '--json'], { env, cwd: home, timeout: 20000 })
+          const env = { PATH: effectiveCliPath(), HOME: agy && root ? resolve(root, '../..') : home, CODEX_HOME: profile.env?.CODEX_HOME ?? join(home, '.codex') }
+          const cliOptions = { env, cwd: home, timeout: 20000 }
+          const { stdout } = await exec(agy ? 'agy' : 'codex', ['plugin', 'list', '--json'], cliOptions)
           const list = JSON.parse(stdout)
           assert.equal((agy ? list : list.installed).some(p => p.name === names[0] && p.enabled), expected, `${bot?.id ?? 'ordinary'} ${target}`)
+          if (!agy) {
+            const label = `${bot?.id ?? 'ordinary'} ${target}`
+            const mcp = await exec('codex', ['mcp', 'list', '--json'], cliOptions).catch(() => {
+              throw new Error(`${label}: Codex MCP registry probe failed`)
+            })
+            const servers = JSON.parse(mcp.stdout)
+            for (const name of ['gongfeng', 'tapd_taihu']) {
+              assert.equal(servers.some(server => server.name === name && server.enabled), expected, `${label}: ${name} MCP loaded`)
+            }
+          }
           checked.add(target)
         }
         for (const source of sources) {

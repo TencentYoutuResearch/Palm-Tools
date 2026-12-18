@@ -102,6 +102,50 @@ test('review status is keyed by provider URL and survives later mentions', () =>
   assert.equal(project(event,assistant(url.replace('/org/','/other/'))).reviews[0].status,undefined)
 })
 
+test('prefixed gongfeng MCP servers are recognized and MR URL variants deduplicate by reviewKey', () => {
+  const dashed = 'https://git.woa.com/team/repo/-/merge_requests/1507'
+  const plain = 'https://git.woa.com/team/repo/merge_requests/1507'
+  const toolResult = payload => ({ type: 'tool/result', data: { message: { content: text(JSON.stringify(payload)) } } })
+
+  // 1. Plugin-prefixed server (palm-device-toolkit_gongfeng) builds gongfengUrl from project_id + iid and matches both URL variants.
+  const prefixedFallback = toolResult({
+    server: 'palm-device-toolkit_gongfeng',
+    status: 'completed',
+    arguments: { tool_args: { project_id: 'team/repo' } },
+    result: { structuredContent: { iid: 1507, state: 'merged' } },
+  })
+  const deduped = project(prefixedFallback, assistant(plain), assistant(dashed))
+  assert.deepEqual(deduped.reviews, [
+    { url: dashed, repo: 'team/repo', number: '1507', kind: 'MR', status: 'merged' },
+  ])
+
+  // Reverse mention order (/-/merge_requests/ then /merge_requests/ in one or multiple messages) also keeps one row.
+  const reverseDeduped = project(assistant(`${dashed} and ${plain}`), prefixedFallback)
+  assert.deepEqual(reverseDeduped.reviews, [
+    { url: plain, repo: 'team/repo', number: '1507', kind: 'MR', status: 'merged' },
+  ])
+
+  // Hyphen-prefixed server with explicit web_url also works; unseparated suffix or unsafe project_id is ignored.
+  const hyphenEvent = toolResult({
+    server: 'palm-toolkit-gongfeng',
+    status: 'completed',
+    result: { structuredContent: { web_url: dashed, iid: 1507, state: 'opened', draft: true } },
+  })
+  const rejectedServer = toolResult({
+    server: 'notgongfeng',
+    status: 'completed',
+    arguments: { project_id: 'team/repo' },
+    result: { structuredContent: { iid: 1507, state: 'closed' } },
+  })
+  const unsafeProject = toolResult({
+    server: 'palm-device-toolkit_gongfeng',
+    status: 'completed',
+    arguments: { project_id: '../etc/passwd' },
+    result: { structuredContent: { iid: 1507, state: 'closed' } },
+  })
+  assert.equal(project(hyphenEvent, rejectedServer, unsafeProject, assistant(plain)).reviews[0].status, 'draft')
+})
+
 test('delivery evidence keeps the newest peer receipt separate from a reply and the send-time status', () => {
   const target = {node_id:'peer',session_id:'s'}
   const message = {id:'m',target,content:'hello',status:'queued'}
@@ -229,4 +273,110 @@ test('BotSessionsSection triggers light-throttled refreshBots on mount (even whe
   const rowEl = tree.props.renderRow(child)
   assert.equal(rowEl.props.title, '最新子任务标题')
   assert.equal(rowEl.props.remove.label, '移出 最新子任务标题')
+})
+
+test('SessionReviewLinks refreshes immediately on window focus with busy and visibility guards, and cleans up listeners', async () => {
+  const source = await readAgentClientSource()
+  const reviewSlice = source.slice(source.indexOf('  function useRowDismissal('), source.indexOf('  function ForgeReviewLinks('))
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+
+  const url = 'https://git.woa.com/team/repo/-/merge_requests/1507'
+  const reviews = [{ url, repo: 'team/repo', kind: 'MR', number: '1507', status: 'open' }]
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const clearedTimers = []
+  const requests = []
+  let stateCursor = 0
+  let effectCursor = 0
+  const states = []
+  const effects = []
+  let nextResponse = () => Promise.resolve({ ok: true, json: async () => ({ [url]: 'open' }) })
+
+  const document = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) { docListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (docListeners.get(type) === fn) docListeners.delete(type) },
+  }
+  const window = {
+    addEventListener(type, fn) { winListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (winListeners.get(type) === fn) winListeners.delete(type) },
+  }
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT,
+    PanelList: 'PanelList',
+    SessionPanelRow: 'SessionPanelRow',
+    IconBranchOutlineRegular: 'branch',
+    cardKey: id => id,
+    transport: { current: 'local' },
+    AbortController,
+    URLSearchParams,
+    window,
+    document,
+    globalThis: { requestAnimationFrame: fn => fn() },
+    setInterval: () => 42,
+    clearInterval: id => clearedTimers.push(id),
+    fetchHost: (path, options, host) => { requests.push({ path, host, options }); return nextResponse() },
+    useState(initial) {
+      const idx = stateCursor++
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial
+      return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value }]
+    },
+    useEffect(fn, deps) {
+      const idx = effectCursor++
+      const prev = effects[idx]
+      if (!prev || !deps || !prev.deps || deps.some((d, i) => !Object.is(d, prev.deps[i]))) {
+        prev?.cleanup?.()
+        effects[idx] = { deps, cleanup: fn() }
+      }
+    },
+  }
+  vm.runInNewContext(`${reviewSlice}\nglobalThis.SessionReviewLinks = SessionReviewLinks`, scope)
+
+  const render = () => {
+    stateCursor = 0
+    effectCursor = 0
+    return scope.SessionReviewLinks({ sessionId: 's1', useProjection: (_, select) => select({ reviews }) })
+  }
+
+  // Initial mount refreshes once and installs both focus and visibilitychange listeners.
+  render()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.length, 1)
+  assert.equal(typeof winListeners.get('focus'), 'function')
+  assert.equal(typeof docListeners.get('visibilitychange'), 'function')
+
+  // Window focus triggers an immediate refresh; concurrent focus/visibilitychange while busy is deduplicated.
+  let releaseGate
+  nextResponse = () => new Promise(resolve => {
+    releaseGate = () => resolve({ ok: true, json: async () => ({ [url]: 'merged' }) })
+  })
+  winListeners.get('focus')()
+  assert.equal(requests.length, 2)
+  winListeners.get('focus')()
+  docListeners.get('visibilitychange')()
+  assert.equal(requests.length, 2, 'in-flight refresh deduplicates concurrent focus/visibility events')
+
+  releaseGate()
+  await new Promise(resolve => setImmediate(resolve))
+  const updatedTree = render()
+  assert.equal(updatedTree.props.rows[0].status, 'merged')
+
+  // Hidden document suppresses focus refresh until visible again.
+  document.visibilityState = 'hidden'
+  winListeners.get('focus')()
+  assert.equal(requests.length, 2)
+
+  document.visibilityState = 'visible'
+  nextResponse = () => Promise.resolve({ ok: true, json: async () => ({ [url]: 'merged' }) })
+  winListeners.get('focus')()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.length, 3)
+
+  // Cleanup removes window focus listener, document visibilitychange listener, and timer.
+  for (const effect of effects) effect?.cleanup?.()
+  assert.equal(winListeners.has('focus'), false)
+  assert.equal(docListeners.has('visibilitychange'), false)
+  assert.deepEqual(clearedTimers, [42])
 })

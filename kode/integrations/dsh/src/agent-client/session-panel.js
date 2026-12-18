@@ -457,8 +457,8 @@
       }
       void refresh()
       const timer=setInterval(refresh,60000)
-      document.addEventListener('visibilitychange',refresh)
-      return ()=>{active=false;stop.abort();clearInterval(timer);document.removeEventListener('visibilitychange',refresh)}
+      window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh)
+      return ()=>{active=false;stop.abort();clearInterval(timer);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)}
     },[host,urls])
     const resolved = rows?.map(row => provider.host===host && provider.states[row.url] ? {...row,status:provider.states[row.url]} : row)
     const finished = row => row.status === 'merged' || row.status === 'closed'

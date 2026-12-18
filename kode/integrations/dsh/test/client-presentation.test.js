@@ -1635,12 +1635,13 @@ test('running sessions use one steady avatar marker for default and custom artwo
  assert.doesNotMatch(css,/@keyframes kode-(?:aura-(?:orbit|breathe)|beacon|serene)-[^\{]*\{[^}]*(scale|inset|outline-offset|width)/,'status motion keyframes animate angle and opacity only, nothing grows')
  // The pause/reduced selectors must match the active rules so motion halts cleanly.
  assert.match(css,/prefers-reduced-motion:reduce\)\{[^}]*\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot::before\{animation:none\}/)
- assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face::before,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot::before,\.kode-motion-paused \.kode-bot-outer-aura\{animation-play-state:paused\}/)
+ assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face::before,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot::before,\.kode-motion-paused \.kode-bot-outer-aura,\.kode-motion-paused \.kode-bot-outer-aura::before,\.kode-motion-paused \.kode-bot-outer-aura::after,\.kode-motion-paused \.kode-bot-aura-glow::before\{animation-play-state:paused !important\}/)
  assert.match(css,/\.kode-status-avatar-body::after\{content:none\}/,'the sidebar overlay adds no second frame')
  assert.match(css,/\.kode-workspace-status\[data-status=ongoing\]\{background:#3b82f6;/,'workspace summary dots keep their own semantics')
- // Orbital and stationary pulse keyframes animate only @property --kode-aura-angle or opacity, never border-color or color-mix.
+ // v6 C1 GPU spin / linear stream and Plan A stationary pulse keyframes never animate border-color or color-mix.
  assert.doesNotMatch(css,/@keyframes kode-(?:aura|beacon|serene)-[^\{]*\{[^}]*(border-color|color-mix)/)
- assert.match(css,/@keyframes kode-aura-orbit-flow\{0%\{--kode-aura-angle:0deg\}[^\n]*100%\{--kode-aura-angle:360deg\}\}/,'fluid non-linear orbital flow drives running')
+ assert.match(css,/@keyframes kode-aura-gpu-spin\{from\{transform:rotate\(35deg\) translateZ\(0\)\}to\{transform:rotate\(395deg\) translateZ\(0\)\}\}/,'v6 GPU point-symmetric spin drives running and delegating avatars')
+ assert.match(css,/@keyframes kode-aura-stream-260\{from\{background-position:64px 0\}to\{background-position:324px 0\}\}/,'v6 C1 linear counter-flow drives running and delegating partner card rims')
  assert.match(css,/@keyframes kode-beacon-double\{0%,100%\{opacity:\.36\}20%\{opacity:1\}36%\{opacity:\.56\}52%\{opacity:\.96\}76%\{opacity:\.4\}\}/,'Plan A awaiting uses a 2.0s stationary double-beat beacon without rotation')
  assert.match(css,/@keyframes kode-serene-twinkle\{0%,100%\{opacity:\.34\}46%\{opacity:\.94\}58%\{opacity:\.88\}\}/,'Plan A done uses a 3.6s stationary serene twinkle without rotation')
  assert.doesNotMatch(css,/kode-aura-orbit-serene/,'done no longer rotates')

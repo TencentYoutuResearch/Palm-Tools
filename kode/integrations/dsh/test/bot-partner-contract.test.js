@@ -84,7 +84,7 @@ test('the subscription is installed once, tolerates a missing method and ignores
   assert.equal(bare.followBotNotifications(), undefined)
   const absent = pushScope({ bots: [{ id: 'b1' }] })
   assert.equal(absent.followBotNotifications(), undefined)
-  assert.match(source, /useEffect\(\(\) => \{ followBotsFreshness\(\); followBotNotifications\(\); void refreshBots\(\) \}, \[\]\)/)
+  assert.match(source, /useEffect\(\(\) => \{\s*if \(targetHost === 'local'\) \{ followBotsFreshness\(\); followBotNotifications\(\); void refreshBots\(\) \}\s*else void refreshBots\(\{ host: targetHost \}\)\s*\}, \[targetHost\]\)/)
   assert.doesNotMatch(source, /onBotNotificationClick|notification\.onclick/, 'system-notification clicks stay owned by the transport')
 })
 
