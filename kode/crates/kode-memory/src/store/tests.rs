@@ -1701,3 +1701,32 @@ fn hourly_recall_rollup_truncates_wal() {
     store.aggregate_recall_30d().unwrap();
     assert_eq!(wal.metadata().unwrap().len(), 0);
 }
+
+#[test]
+fn review_reminder_is_not_an_automatic_recall_veto() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    let id = store
+        .write_for_test(
+            "tester",
+            None,
+            Scope::Shared,
+            "Semaphore caution",
+            vec![],
+            Some(0.9),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE facts SET created_ts=unixepoch()-181*86400 WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    assert!(store.fact_health(&id).unwrap().needs_review);
+    assert!(store.auto_applicable(&id, None).unwrap());
+    store
+        .record_feedback(&["shared".into()], &id, "reviewer", false)
+        .unwrap();
+    assert!(!store.auto_applicable(&id, None).unwrap());
+}

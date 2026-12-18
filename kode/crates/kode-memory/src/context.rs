@@ -20,6 +20,8 @@ pub struct FactHealth {
     pub invalid_count: u32,
     pub expired: bool,
     pub needs_review: bool,
+    #[serde(skip)]
+    pub(super) unresolved_dispute: bool,
 }
 
 impl FactHealth {
@@ -41,15 +43,15 @@ impl FactHealth {
             "gotcha" => age_days >= 180,
             _ => false,
         };
+        let unresolved_dispute = disputed.is_some_and(|v| verified.is_none_or(|t| v >= t));
         Ok(Self {
             last_verified_at: verified.map(format_rfc3339),
             last_used_at: r.get::<_, Option<u64>>(7)?.map(format_rfc3339),
             useful_count: r.get(5)?,
             invalid_count: r.get(6)?,
             expired,
-            needs_review: expired
-                || review_due
-                || disputed.is_some_and(|v| verified.is_none_or(|t| v >= t)),
+            unresolved_dispute,
+            needs_review: expired || review_due || unresolved_dispute,
         })
     }
 }
@@ -201,7 +203,7 @@ impl MemoryStore {
         let Some(row) = self.eligibility(id)? else {
             return Ok(false);
         };
-        if row.health.needs_review || row.health.expired {
+        if row.health.unresolved_dispute || row.health.expired {
             return Ok(false);
         }
         self.matches_explicit_path(id, current_path)
@@ -239,31 +241,38 @@ impl MemoryStore {
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
         let mut results = vec![];
-        let mut seen = HashSet::new();
-        for (priority, scope) in scopes.iter().enumerate() {
-            if !seen.insert(scope) {
-                continue;
-            }
-            let rows = self.search_active_unlogged(&SearchOpts {
+        let rows = self.ranked_in_scopes(
+            &SearchOpts {
                 query,
                 current_path: path,
-                scope: Some(scope),
                 top_k: (limit * 2).max(12),
                 ..Default::default()
-            })?;
-            for mut row in rows {
-                let Some(health) = self.allowed(scopes, &row.id)? else {
-                    continue;
-                };
-                row.relations
-                    .retain(|r| self.allowed(scopes, &r.id).ok().flatten().is_some());
-                row.score += 0.04 / (1. + priority as f32);
-                row.score += health.useful_count.min(3) as f32 * 0.012;
-                if health.needs_review {
-                    row.score *= 0.70;
-                }
-                results.push(row);
+            },
+            true,
+            Some(scopes),
+        )?;
+        let current = scopes
+            .iter()
+            .take_while(|s| !s.starts_with("bot:"))
+            .find(|s| s.starts_with("project:"));
+        for mut row in rows {
+            let Some(health) = self.allowed(scopes, &row.id)? else {
+                continue;
+            };
+            row.score += if current == Some(&row.scope) {
+                0.04
+            } else if row.scope.starts_with("bot:") {
+                0.03
+            } else if row.scope.starts_with("project:") {
+                0.02
+            } else {
+                0.0
+            };
+            row.score += health.useful_count.min(3) as f32 * 0.012;
+            if health.needs_review {
+                row.score *= 0.70;
             }
+            results.push(row);
         }
         results.sort_by(|a, b| {
             b.score
@@ -272,6 +281,11 @@ impl MemoryStore {
                 .then_with(|| a.id.cmp(&b.id))
         });
         results.truncate(limit);
+        for row in &mut results {
+            row.relations = self.relations(&row.id, 2)?;
+            row.relations
+                .retain(|r| self.allowed(scopes, &r.id).ok().flatten().is_some());
+        }
         Ok(results)
     }
 
@@ -367,7 +381,7 @@ impl MemoryStore {
                         continue;
                     }
                     let health = self.fact_health(&id)?;
-                    if health.needs_review {
+                    if health.expired || health.unresolved_dispute {
                         continue;
                     }
                     let confidence: f32 = row.get(4)?;
@@ -399,6 +413,11 @@ impl MemoryStore {
                         + 0.08 / (priority + 1) as f32
                         + subsystem_bonus
                         + health.useful_count.min(3) as f32 * 0.03;
+                    let score = if health.needs_review {
+                        score * 0.70
+                    } else {
+                        score
+                    };
                     let body: String = row.get(6)?;
                     let hit_title: Option<String> = row.get(9)?;
                     hits.insert(

@@ -191,8 +191,17 @@ impl Routing {
     }
 
     fn project(&self, path: &str) -> Option<String> {
+        // Owner scans and alias construction also pass through here.
+        if self.is_bot_home(path) {
+            return None;
+        }
         self.projects.lock().entry(path.to_owned())
             .or_insert_with(|| project(&self.root, path)).clone()
+    }
+
+    fn is_bot_home(&self, path: &str) -> bool {
+        let root = self.roster.root();
+        self.roster.bots.iter().any(|bot| Path::new(path) == bot.home(&root))
     }
 
     fn aliases(&self) -> &Scopes {
@@ -277,7 +286,20 @@ impl Routing {
             Some("shared") => None,
             _ => project_scope.clone().or_else(|| bot_scope.clone()),
         };
+        let mut authorized_scopes = Vec::new();
+        if let Some(bot) = bot.filter(|_| kode_memory::runtime_context::memory_workspace_inheritance()) {
+            for path in bot.authorized_workspaces().filter(|p| !self.is_bot_home(p)) {
+                if let Ok(Some(scope)) = kode_memory::runtime_context::project_identity::registered_scope(
+                    &self.root, Path::new(path),
+                ) {
+                    if scope.starts_with("project:") && !authorized_scopes.contains(&scope) {
+                        authorized_scopes.push(scope);
+                    }
+                }
+            }
+        }
         kode_memory::mcp_server::AgentIdentity {
+            authorized_scopes,
             author, default_scope, project_scope, bot_scope, session: source.into(), usage_session: None,
             record_usage: source != "owner",
         }
@@ -360,23 +382,16 @@ impl Routing {
                         .and_then(|id| self.bot(id))
                 })
         });
-        let fallback_project = lineage
-            .iter()
-            .rev()
-            .find_map(|key| self.project(self.sessions.get(*key)?.get("cwd")?.as_str()?));
-        let scope = fallback_project.as_ref().map(|name| format!("project:{name}"));
+        let project = |key: &&str| {
+            let cwd = self.sessions.get(*key)?.get("cwd")?.as_str()?;
+            self.project(cwd).map(|name| format!("project:{name}"))
+        };
         if let Some(bot) = fallback_bot {
             let author = format!("bot:{}", bot.id);
-            let home_project = fallback_project.as_deref() == Some(bot.id.as_str());
-            return (
-                author.clone(),
-                if home_project {
-                    Some(author)
-                } else {
-                    scope.or(Some(author))
-                },
-            );
+            let scope = lineage.iter().find_map(project);
+            return (author.clone(), scope.or(Some(author)));
         }
+        let scope = lineage.iter().rev().find_map(project);
         (scope.clone().unwrap_or_else(|| root.to_owned()), scope)
     }
 
@@ -446,6 +461,52 @@ fn inherited_is_unknown(owner: &str, author: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_prefers_leaf_and_never_registers_home_or_unopened_workspaces() {
+        use kode_memory::runtime_context::{project_identity::registered_scope, project_scope};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let home = root.join("bot_demo");
+        let child = root.join("palm-tools");
+        let leaf = root.join("other");
+        let unopened = root.join("unopened");
+        for path in [&home, &child, &leaf, &unopened] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let mut bot: bots::Bot = serde_json::from_value(json!({
+            "id":"bot_demo", "name":"demo", "backend_key":"codex",
+            "workspaces":[child, unopened]
+        })).unwrap();
+        let directory = Directory {
+            roster: bots::Roster {
+                root: Some(root.display().to_string()),
+                bots: vec![bot.clone()],
+                ..Default::default()
+            },
+            parents: HashMap::from([
+                ("leaf".into(), "child".into()), ("child".into(), "bot_demo".into()),
+            ]),
+            sessions: HashMap::from([
+                ("bot_demo".into(), Arc::new(json!({"cwd":home}))),
+                ("child".into(), Arc::new(json!({"cwd":child}))),
+                ("leaf".into(), Arc::new(json!({"cwd":leaf}))),
+            ]),
+            ..Default::default()
+        };
+        let routing = Routing { directory: Arc::new(directory), root: root.into(), ..Default::default() };
+        assert_eq!(routing.resolve("bot_demo").1.as_deref(), Some("bot:bot_demo"));
+        assert_eq!(routing.resolve("child").1.as_deref(), Some("project:palm-tools"));
+        assert_eq!(routing.resolve("leaf").1.as_deref(), Some("project:other"));
+        let scope = project_scope(root, &child).unwrap().unwrap();
+        let identity = routing.identity("bot_demo", Some(&bot));
+        assert!(identity.scopes().contains(&scope));
+        assert_eq!(identity.default_scope.as_deref(), Some("bot:bot_demo"));
+        assert_eq!(registered_scope(root, &home).unwrap(), None);
+        assert_eq!(registered_scope(root, &unopened).unwrap(), None);
+        bot.workspaces.clear();
+        assert!(!routing.identity("bot_demo", Some(&bot)).scopes().contains(&scope));
+    }
 
     #[test]
     fn resolves_nested_children_and_normalizes_legacy_scopes() {

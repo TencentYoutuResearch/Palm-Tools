@@ -292,13 +292,29 @@ impl MemoryStore {
         opts: &SearchOpts<'_>,
         active_only: bool,
     ) -> Result<Vec<SearchHit>> {
-        if opts.top_k == 0 {
+        self.ranked_in_scopes(opts, active_only, None)
+    }
+
+    pub(super) fn ranked_in_scopes(
+        &self,
+        opts: &SearchOpts<'_>,
+        active_only: bool,
+        scopes: Option<&[String]>,
+    ) -> Result<Vec<SearchHit>> {
+        if opts.top_k == 0 || scopes.is_some_and(<[String]>::is_empty) {
             return Ok(Vec::new());
         }
         let query = Query::parse(opts.query);
         let mut hits = Vec::new();
         if !query.terms.is_empty() {
-            self.candidates(opts, &query, PassKind::PrimaryFts, active_only, &mut hits)?;
+            self.candidates(
+                scopes,
+                opts,
+                &query,
+                PassKind::PrimaryFts,
+                active_only,
+                &mut hits,
+            )?;
         }
 
         let primary_had_hits = !hits.is_empty();
@@ -331,6 +347,7 @@ impl MemoryStore {
         }
         if !short.is_empty() {
             self.candidates(
+                scopes,
                 opts,
                 &query,
                 PassKind::ShortScan(&short),
@@ -345,6 +362,7 @@ impl MemoryStore {
         let expand = !single_term || hits.is_empty();
         if expand && !query.short_expansions.is_empty() {
             self.candidates(
+                scopes,
                 opts,
                 &query,
                 PassKind::ExpansionScan,
@@ -365,6 +383,7 @@ impl MemoryStore {
             if primary_had_hits || !has_identifier || known {
                 let min_matches = if unknown && !primary_had_hits { 2 } else { 1 };
                 self.candidates(
+                    scopes,
                     opts,
                     &query,
                     PassKind::ExpansionFts { min_matches },
@@ -389,6 +408,7 @@ impl MemoryStore {
 
     fn candidates(
         &self,
+        scopes: Option<&[String]>,
         opts: &SearchOpts<'_>,
         query: &Query,
         pass: PassKind<'_>,
@@ -450,6 +470,11 @@ impl MemoryStore {
         if let Some(scope) = opts.scope {
             args.push(scope.to_owned().into());
             sql.push_str(" AND f.scope = ?");
+        }
+        if let Some(scopes) = scopes {
+            let marks = vec!["?"; scopes.len()].join(",");
+            sql.push_str(&format!(" AND f.scope IN ({marks})"));
+            args.extend(scopes.iter().cloned().map(Value::Text));
         }
         if !opts.kinds.is_empty() {
             let marks = vec!["?"; opts.kinds.len()].join(",");

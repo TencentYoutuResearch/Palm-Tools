@@ -212,6 +212,11 @@ fn read_settings(path: &std::path::Path) -> serde_json::Value {
         .unwrap_or_default()
 }
 
+/// Re-read for every request so rollback does not require a host restart.
+pub fn memory_workspace_inheritance() -> bool {
+    runtime_settings()["memory_workspace_inheritance"].as_bool().unwrap_or(true)
+}
+
 fn runtime_settings() -> serde_json::Value {
     runtime_dir()
         .map(|p| read_settings(&p.join("memory-runtime.json")))

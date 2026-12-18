@@ -56,6 +56,7 @@ fn standalone_identity(root: &std::path::Path, record_usage: bool) -> Result<Age
         )),
         default_scope: project,
         project_scope: None,
+        authorized_scopes: Vec::new(),
         bot_scope: None,
         record_usage,
     })
@@ -69,13 +70,16 @@ pub fn shadow_matches(args: &Value, response: &Value) -> Result<bool> {
     let scopes = identity.restrict(args, Some(&root))?;
     let store = MemoryStore::open_index_only(&root)?;
     let local = store.scoped_hits(
-        &scopes, args["query"].as_str().context("Missing query")?,
-        args["current_path"].as_str(), args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize,
+        &scopes,
+        args["query"].as_str().context("Missing query")?,
+        args["current_path"].as_str(),
+        args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize,
     )?;
     let remote = response["hits"].as_array().context("Missing hits")?;
-    Ok(remote.len() == local.len() && remote.iter().zip(local).all(|(row, hit)| {
-        row["id"] == hit.id && row["scope"] == hit.scope && row["snippet"] == hit.snippet
-    }))
+    Ok(remote.len() == local.len()
+        && remote.iter().zip(local).all(|(row, hit)| {
+            row["id"] == hit.id && row["scope"] == hit.scope && row["snippet"] == hit.snippet
+        }))
 }
 
 fn local_state(offline: bool) -> Result<State> {
@@ -274,6 +278,8 @@ pub struct AgentIdentity {
     /// to its inherited project. Never populated from MCP arguments.
     pub project_scope: Option<String>,
     pub bot_scope: Option<String>,
+    /// Read-only workspaces resolved from the current approved bot roster.
+    pub authorized_scopes: Vec<String>,
     pub record_usage: bool,
 }
 
@@ -286,6 +292,20 @@ pub(crate) fn standalone_usage_session(nonce: Option<String>) -> String {
 
 impl AgentIdentity {
     pub fn scopes(&self) -> Vec<String> {
+        let mut scopes = self.write_scopes();
+        if let Some(project) = &self.project_scope {
+            scopes.retain(|scope| scope != project);
+            scopes.insert(0, project.clone());
+        }
+        for scope in &self.authorized_scopes {
+            if !scopes.contains(scope) {
+                scopes.push(scope.clone());
+            }
+        }
+        scopes
+    }
+
+    fn write_scopes(&self) -> Vec<String> {
         let mut scopes = Vec::new();
         for scope in [
             Some(self.default_scope.as_deref().unwrap_or("shared")),
@@ -304,7 +324,11 @@ impl AgentIdentity {
     }
 
     fn restrict(&self, args: &Value, read_root: Option<&std::path::Path>) -> Result<Vec<String>> {
-        let all = self.scopes();
+        let all = if read_root.is_some() {
+            self.scopes()
+        } else {
+            self.write_scopes()
+        };
         if args["scope"].is_null() {
             return Ok(all);
         }
@@ -346,15 +370,16 @@ pub async fn agent_tool(
     };
     // A legacy scope returned by search may be used to read its own facts.
     // Proposal ownership remains restricted to the original session scopes.
-    let scopes = if args["scope"].is_string()
-        && matches!(
-            name,
-            "memory_context"
-                | "memory_search"
-                | "memory_list_recent"
-                | "memory_read"
-                | "memory_feedback"
-        ) {
+    let scopes = if name != "memory_propose" && args["scope"].is_null() {
+        identity.scopes()
+    } else if matches!(
+        name,
+        "memory_context"
+            | "memory_search"
+            | "memory_list_recent"
+            | "memory_read"
+            | "memory_feedback"
+    ) {
         identity.restrict(args, Some(store.lock().await.root()))?
     } else {
         identity.restrict(args, None)?
@@ -464,7 +489,7 @@ pub async fn agent_tool(
         "memory_budget_status" => {
             let energy = budget.lock().await.peek_energy(&identity.author);
             Ok(
-                json!({"author":identity.author, "scope":default_scope, "scopes":scopes, "energy":energy, "max":MAX_ENERGY}),
+                json!({"author":identity.author, "scope":default_scope, "scopes":scopes, "project_scope":identity.project_scope, "authorized_scopes":identity.authorized_scopes, "energy":energy, "max":MAX_ENERGY}),
             )
         }
         "memory_propose" => {
@@ -549,11 +574,25 @@ mod tests {
                 usage_session: Some("usage-session".into()),
                 default_scope: Some("project:local".into()),
                 project_scope: None,
+                authorized_scopes: Vec::new(),
                 bot_scope: Some("bot:assistant".into()),
                 record_usage: true,
             },
         };
         (dir, state)
+    }
+
+    #[test]
+    fn workspace_access_is_read_only_and_revocable() {
+        let (dir, mut state) = test_state();
+        let args = json!({"scope":"project:other"});
+        let id = &mut state.identity;
+        id.authorized_scopes.push("project:other".into());
+        assert!(id.restrict(&args, Some(dir.path())).is_ok());
+        assert!(id.restrict(&args, None).is_err());
+        assert_eq!(id.restrict(&json!({}), None).unwrap()[0], "project:local");
+        id.authorized_scopes.clear();
+        assert!(id.restrict(&args, Some(dir.path())).is_err());
     }
 
     #[test]
