@@ -1062,6 +1062,7 @@ async fn runtime_request(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input):
 struct RuntimeSessionsQuery {
     #[serde(default)]
     runtimes_only: Option<String>,
+    live_only: Option<String>,
     runtime: Option<String>,
     projection: Option<String>,
 }
@@ -1080,7 +1081,8 @@ async fn runtime_sessions(
         let mut snapshots = if publisher {
             ctx.runtimes.gui_publications()
         } else {
-            let mut rows = ctx.runtimes.snapshots_for(query.runtime.as_deref());
+            let live_only = matches!(query.live_only.as_deref(), Some("1" | "true"));
+            let mut rows = ctx.runtimes.directory(query.runtime.as_deref(), live_only);
             super::project_ctx_sessions(&ctx, &mut rows);
             rows
         };

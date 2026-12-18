@@ -420,7 +420,54 @@ fn avatar_rules_initialized(presentation: &Value) -> bool {
     presentation["avatarRules"].is_array() || presentation["avatarRulesVersion"].as_u64().unwrap_or(0) != 0
 }
 
+// Keep source positions so matches across aliases still prefer the first
+// GUI tab, then native rows, independent of the order of the lookup keys.
+#[derive(Default)]
+struct AvatarRows<'a> {
+    rows: Vec<&'a Value>,
+    aliases: HashMap<String, Vec<usize>>,
+    native: HashMap<(&'a str, &'a str), Vec<usize>>,
+}
+
+impl<'a> AvatarRows<'a> {
+    fn new(index: &'a Value) -> Self {
+        let value = index.get("value").unwrap_or(index);
+        let mut result = Self::default();
+        for row in [&value["gui"]["tabs"], &value["native_sessions"]].into_iter()
+            .filter_map(Value::as_array).flatten().filter(|row| is_local_endpoint(row))
+        {
+            let pos = result.rows.len();
+            result.rows.push(row);
+            if let Some(id) = row["dsh_session_id"].as_str() {
+                result.aliases.entry(id.to_owned()).or_default().push(pos);
+            }
+            if let Some(id) = imported_session_id(row) {
+                result.aliases.entry(id).or_default().push(pos);
+                let pair = (row["backend_key"].as_str().unwrap(), row["session_id"].as_str().unwrap());
+                result.native.entry(pair).or_default().push(pos);
+            }
+        }
+        result
+    }
+
+    fn matching(&self, keys: &[String], backend: &str, uuid: &str) -> impl Iterator<Item = &'a Value> + '_ {
+        let mut positions = Vec::new();
+        for key in keys {
+            if let Some(ids) = self.aliases.get(key) {
+                positions.extend_from_slice(ids);
+            }
+        }
+        if let Some(ids) = self.native.get(&(backend, uuid)) {
+            positions.extend_from_slice(ids);
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        positions.into_iter().map(|i| self.rows[i])
+    }
+}
+
 fn resolve_session_avatar_from_index(
+    rows: &AvatarRows<'_>,
     dto: &Value,
     index: &Value,
     desktop_ids: &Value,
@@ -431,36 +478,13 @@ fn resolve_session_avatar_from_index(
     let backend = dto.get("backend_key").and_then(Value::as_str).unwrap_or("");
     let session_uuid = dto.get("session_uuid").and_then(Value::as_str).unwrap_or("");
 
-    let matches_row = |row: &Value| -> bool {
-        if !is_local_endpoint(row) {
-            return false;
-        }
-        let dsh_id = row.get("dsh_session_id").and_then(Value::as_str);
-        let imported = imported_session_id(row);
-        if session_keys.iter().any(|k| {
-            dsh_id == Some(k.as_str()) || imported.as_deref() == Some(k.as_str())
-        }) {
-            return true;
-        }
-        if !backend.is_empty() && !session_uuid.is_empty() {
-            let rb = row.get("backend_key").and_then(Value::as_str);
-            let rs = row.get("session_id").and_then(Value::as_str);
-            if rb == Some(backend) && rs == Some(session_uuid) {
-                return true;
-            }
-        }
-        false
-    };
-
     let pending = value.pointer("/presentation/sessionAvatars").and_then(Value::as_object);
     let mut saved_override = None;
     let mut model = dto["model"].as_str().filter(|s| !s.trim().is_empty());
     let mut profile = dto["agent_id"].as_str().filter(|s| !s.is_empty())
         .or_else(|| dto["runtime_backend_key"].as_str()?.strip_prefix("dsh:"));
     let mut agent_type = dto["agent_type"].as_str();
-    for row in [&value["gui"]["tabs"], &value["native_sessions"]].into_iter()
-        .filter_map(Value::as_array).flatten().filter(|row| matches_row(row))
-    {
+    for row in rows.matching(session_keys, backend, session_uuid) {
         if let Some(avatar) = row["avatar_id"].as_str().filter(|s| !s.is_empty()) {
             return Some(avatar.to_string());
         }
@@ -685,7 +709,9 @@ pub(crate) fn project_session_identity(
     desktop_ids: &Value,
     avatar_root: Option<&Path>,
     main_aliases: &HashMap<String, HashSet<String>>,
-) {
+) -> Vec<Vec<String>> {
+    let avatar_rows = AvatarRows::new(index_doc);
+    let mut keys = Vec::with_capacity(snapshots.len());
     let roster: Roster = bots_doc
         .get("value")
         .filter(|v| !v.is_null())
@@ -710,10 +736,12 @@ pub(crate) fn project_session_identity(
         let local_id = snapshot.get("local_id").and_then(Value::as_u64);
         let dto = &mut snapshot["dto"];
         if !dto.is_object() {
+            keys.push(Vec::new());
             continue;
         }
         let seed_keys = seed_session_keys(dto, local_id);
-        let session_keys = expand_keys(&seed_keys, &alias_graph);
+        keys.push(expand_keys(&seed_keys, &alias_graph));
+        let session_keys = &keys[index];
         let exec_cwd = dto
             .get("execution_cwd")
             .and_then(Value::as_str)
@@ -729,7 +757,7 @@ pub(crate) fn project_session_identity(
             .and_then(|bot_id| bots_by_id.get(bot_id.as_str()))
             .map(|bot| (*bot, "main"));
         if matched_bot.is_none() {
-            for key in &session_keys {
+            for key in session_keys {
                 if let Some(bot_id) = roster.adopted.get(key) {
                     if let Some(bot) = bots_by_id.get(bot_id.as_str()) {
                         matched_bot = Some((*bot, "adopted"));
@@ -772,7 +800,7 @@ pub(crate) fn project_session_identity(
                     .filter(|a| valid_gallery_id(a))
                     .map(str::to_string)
             })
-            .or_else(|| resolve_session_avatar_from_index(dto, index_doc, desktop_ids, &session_keys, &seed));
+            .or_else(|| resolve_session_avatar_from_index(&avatar_rows, dto, index_doc, desktop_ids, session_keys, &seed));
 
         let Some(raw_avatar) = raw_avatar else { continue };
         let (gallery_id, image) = avatars.resolve(&raw_avatar);
@@ -787,6 +815,7 @@ pub(crate) fn project_session_identity(
             }
         }
     }
+    keys
 }
 
 fn missing_dsh_title(dto: &Value) -> bool {
@@ -907,7 +936,7 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
         if agents["value"].is_object() {
             fill_avatar_bindings(snapshots, &agents["value"]);
         }
-        project_session_identity(
+        let keys = project_session_identity(
             snapshots,
             &bots,
             &index,
@@ -926,7 +955,6 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
                 }
             }
         }
-        let keys = snapshot_session_keys(snapshots, &index);
         crate::session_subagents::project_ctx(ctx, snapshots);
         // Only linked children and their parents need the runtime log read;
         // an unlinked directory entry must not cost a scan on this hot path.
@@ -1025,6 +1053,20 @@ mod tests {
     }
 
     #[test]
+    fn indexed_avatar_matches_keep_source_order_and_exclude_remote_rows() {
+        let index = json!({"gui":{"tabs":[
+            {"dsh_session_id":"a","endpoint_id":{"kind":"ssh"}},
+            {"dsh_session_id":"b","backend_key":"x","session_id":"1"},
+            {"dsh_session_id":"a"}]},
+            "native_sessions":[{"backend_key":"x","session_id":"1"}]});
+        let rows = AvatarRows::new(&index);
+        let hits: Vec<_> = rows.matching(&["a".into(), "b".into(), "x:1".into()], "x", "1").collect();
+        assert_eq!(hits, vec![&index["gui"]["tabs"][1], &index["gui"]["tabs"][2], &index["native_sessions"][0]]);
+        assert_eq!(rows.matching(&[], "x", "1").count(), 2);
+        assert_eq!(rows.matching(&["x:1".into()], "", "").count(), 2);
+    }
+
+    #[test]
     fn ordered_avatar_rules_respect_session_null_aliases_and_saved_model() {
         let dto = json!({"backend_key":"agy","runtime_backend_key":"dsh:work","session_uuid":"s"});
         let ids = json!({"team":"agy"});
@@ -1038,7 +1080,7 @@ mod tests {
             ]}
         });
         let resolve = |index: &Value, dto: &Value| {
-            resolve_session_avatar_from_index(dto, index, &ids, &["s".into()], &[])
+            resolve_session_avatar_from_index(&AvatarRows::new(index), dto, index, &ids, &["s".into()], &[])
         };
         assert_eq!(resolve(&index, &dto).as_deref(), Some("gallery/work"));
         assert_eq!(resolve(&index, &json!({"backend_key":"agy","session_uuid":"s"})), None);
@@ -1161,7 +1203,7 @@ mod tests {
             "codebuddy":"gallery/native", "kode-codebuddy":"gallery/kode",
             "builtin-codebuddy":"gallery/builtin", "team-buddy":"gallery/team","other":"gallery/other"
         }}});
-        let resolve = |index: &Value| resolve_session_avatar_from_index(&dto, index, &ids, &["s".into()], &[]);
+        let resolve = |index: &Value| resolve_session_avatar_from_index(&AvatarRows::new(index), &dto, index, &ids, &["s".into()], &[]);
         for (key, expected) in [
             ("codebuddy", "gallery/native"), ("kode-codebuddy", "gallery/kode"),
             ("builtin-codebuddy", "gallery/builtin"), ("team-buddy", "gallery/team"),

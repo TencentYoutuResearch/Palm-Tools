@@ -357,7 +357,7 @@ type SharedSession = { id: number; runtime: string; runtime_session_id: string; 
 // The workbench can list saved sessions while their DSH host is offline.
 export const dshOnline = writable(false)
 async function sharedSessions(): Promise<SharedSession[]> {
-  const snapshot = await invoke<{ sessions: SharedSession[]; runtimes: Record<string, boolean> }>('shared_runtime_sessions')
+  const snapshot = await invoke<{ sessions: SharedSession[]; runtimes: Record<string, boolean> }>('shared_runtime_sessions', { liveOnly: true })
   dshOnline.set(!!snapshot.runtimes?.dsh)
   return snapshot.sessions.filter(row => row.runtime === 'dsh')
 }
