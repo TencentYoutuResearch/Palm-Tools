@@ -90,7 +90,10 @@ fn handle_json_with_policy(input: &str, backend: &str, enabled: bool) -> Result<
         }
         "Stop" => {
             relay_to_kode(input)?;
-            if enabled { stop_output(&hook, backend) } else { Ok(None) }
+            if enabled { stop_output(&hook, backend) } else {
+                crate::runtime_context::event("guard_eval", json!({"backend":backend,"trigger":false,"decision":"disabled","missed":false}));
+                Ok(None)
+            }
         },
         "UserPromptSubmit" => {
             relay_to_kode(input)?;
@@ -159,6 +162,7 @@ fn auto_recall_output(hook: &HookInput) -> Result<Option<String>> {
 
 fn stop_output(hook: &HookInput, backend: &str) -> Result<Option<String>> {
     if hook.stop_hook_active {
+        crate::runtime_context::event("guard_eval", json!({"backend":backend,"trigger":false,"decision":"recursive","missed":false}));
         return Ok(None);
     }
 
@@ -171,7 +175,13 @@ fn stop_output(hook: &HookInput, backend: &str) -> Result<Option<String>> {
     }
 
     let (search_available, proposal_seen) = memory_tool_evidence(&transcript);
-    if !search_available || proposal_seen || !contains_any(&searchable, MEMORY_TRIGGER_MARKERS) {
+    let trigger = contains_any(&searchable, MEMORY_TRIGGER_MARKERS);
+    let missed = trigger && !proposal_seen;
+    let block = missed && search_available;
+    crate::runtime_context::event("guard_eval", json!({"backend":backend,"trigger":trigger,
+        "decision":if block {"block"} else {"allow"},"missed":missed}));
+    if !block {
+        if trigger { crate::runtime_context::event("propose_skip", json!({"backend":backend,"proposal_seen":proposal_seen})); }
         return Ok(None);
     }
 

@@ -28,7 +28,7 @@ import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
-import { memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
+import { memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
@@ -823,6 +823,7 @@ export class AgentRuntimeAdapter {
           execute: executeNativeTool, agent, signal,
           seen: runtime.autoRecallSeen, query: keywords, currentPath,
         })
+        void memoryEvent('auto_recall', profile.type || 'dsh', { injected: Boolean(recall) })
         if (recall) input.push(recall)
       }
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, catalog: toolsCatalog })
@@ -945,6 +946,12 @@ export class AgentRuntimeAdapter {
       // Native providers own the summary. Carry one private continuation into
       // the next real prompt without scheduling another billable turn.
       const missed = guard && turnCompleted && missedProposal(requested, agent.session.snapshotEvents().slice(startIndex))
+      if (checkMemory) {
+        const backend = profile.type || 'dsh'
+        const decision = missed ? 'remind' : !guard && requested ? 'unavailable' : 'allow'
+        void memoryEvent('guard_eval', backend, { trigger: requested, decision, missed: Boolean(missed) })
+        if (missed || (requested && !guard)) void memoryEvent('propose_skip', backend, { decision })
+      }
       const reminder = compacted || missed
         ? { memoryReminderThreadId: binding.threadId, memoryMissed: missed || Boolean(pending && !checkMemory && binding.memoryMissed) }
         : pending && checkMemory ? { memoryReminderThreadId: null, memoryMissed: false } : {}

@@ -200,6 +200,9 @@ enum Cmd {
     },
     /// Read-only drift checklist (or safe in-place repair) of managed MCP/Hook config.
     HealRuntime {
+        /// Restore the retained standalone registration for this backend.
+        #[arg(long, conflicts_with = "dry_run")]
+        rollback_shared: Option<String>,
         #[arg(long, default_value_t = false)]
         dry_run: bool,
         #[arg(long, default_value_t = false)]
@@ -338,7 +341,14 @@ fn main() -> Result<()> {
                 kode_memory::store::migrate_scopes(&root, dry_run, with_metadata, &explicit)?;
             print_migration_report(&report, json)
         }
-        Cmd::HealRuntime { dry_run, json } => cmd_heal_runtime(dry_run, json),
+        Cmd::HealRuntime { dry_run, json, rollback_shared } => {
+            if let Some(backend) = rollback_shared {
+                let dir = kode_memory::runtime_context::runtime_dir().context("Missing runtime directory")?;
+                kode_memory::runtime_context::rollback(&dir, &backend)?;
+                return Ok(());
+            }
+            cmd_heal_runtime(dry_run, json)
+        },
         Cmd::BackfillMetadata { dry_run, json } => {
             let report = kode_memory::store::backfill_metadata(&root, dry_run)?;
             print_migration_report(&report, json)

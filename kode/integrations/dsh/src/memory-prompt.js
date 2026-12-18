@@ -1,4 +1,6 @@
 import { basename, dirname, join, relative, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { appendFile } from 'node:fs/promises'
 import { readFileSync, statSync } from 'node:fs'
 
 // Display hint only. An inherited server scope always wins, including a
@@ -78,7 +80,7 @@ export function memoryPromptInput({ cwd, scope = memoryScope(cwd), backend = 'ds
 
 export function requestsMemory(messages) {
   return messages.some(m => ['human', 'user'].includes(m.source?.kind)
-    && m.content.some(p => p.type === 'text' && /记住|以后都|这是规范|\bremember\b/i.test(p.text)))
+    && m.content.some(p => p.type === 'text' && /记住|以后都|以后用|以后不要|别再|不要再|这是规范|这个规范|就这么定|用户拍板|remember|always use|never again/i.test(p.text)))
 }
 
 export function compactBoundary({ method, params }) {
@@ -112,4 +114,13 @@ export function missedProposal(requested, events) {
     }
     return /(?:^|__)memory_propose$/.test(name)
   })
+}
+
+// Avoid logging prompts, queries, identities, and returned facts. Metrics
+// failures must never interrupt a turn or initialize a missing vault.
+export async function memoryEvent(kind, backend, fields, root = process.env.KODE_MEMORY_ROOT) {
+  if (!root && process.env.NODE_TEST_CONTEXT) return
+  const path = join(root || join(homedir(), '.kode-memory'), '.kode', 'metrics.jsonl')
+  const row = { ts: Math.floor(Date.now() / 1000), kind, backend, ...fields }
+  try { await appendFile(path, JSON.stringify(row) + '\n', { mode: 0o600 }) } catch {}
 }

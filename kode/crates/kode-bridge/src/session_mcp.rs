@@ -11,6 +11,7 @@ struct Client {
     http: reqwest::Client,
     origin: String,
     token: String,
+    catalog: Option<(std::time::Instant, Vec<Value>)>,
 }
 impl Client {
     async fn call(&self, path: &str, body: Option<Value>) -> Result<Value> {
@@ -22,6 +23,9 @@ impl Client {
         };
         let response = request.bearer_auth(&self.token).send().await?;
         let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            response.error_for_status_ref()?;
+        }
         let value: Value = response.json().await?;
         if !status.is_success() {
             bail!(
@@ -63,10 +67,14 @@ impl Client {
         .await?;
         let client = Self {
             http: reqwest::Client::builder()
+                // Only authenticated HTTP loopback URLs pass validation.
+                .no_proxy()
+                .tls_built_in_root_certs(false)
                 .timeout(Duration::from_secs(35))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
             origin,
+            catalog: None,
             token: owner.trim().into(),
         };
         Ok(client)
@@ -92,19 +100,27 @@ impl Client {
                     client.call("self", None).await?;
                     return Ok(client);
                 }
+                Err(error) if transport(&error) => return Err(error),
                 Err(error) => last = Some(error),
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         Err(last.context("GUI session did not register")?)
     }
-    async fn tools(&self) -> Result<Vec<Value>> {
-        let settings = self.call("integrations?delegation=false", None).await?;
-        let capabilities = self.call("node", None).await?;
-        // Tools extensions contribute to this session; an older backend has none.
-        let contributed: Vec<Value> = self
-            .call("extensions/tools", None)
-            .await
+    async fn tools(&mut self) -> Result<Vec<Value>> {
+        if let Some((at, tools)) = &self.catalog {
+            if at.elapsed() < Duration::from_secs(30) {
+                return Ok(tools.clone());
+            }
+        }
+        let (settings, capabilities, extensions, sessions) = tokio::join!(
+            self.call("integrations?delegation=false", None),
+            self.call("node", None),
+            self.call("extensions/tools", None),
+            self.call("session-tools", None),
+        );
+        let (settings, capabilities) = (settings?, capabilities?);
+        let contributed: Vec<Value> = extensions
             .map(|value| value["tools"].as_array().cloned().unwrap_or_default())
             .unwrap_or_default()
             .into_iter()
@@ -113,8 +129,7 @@ impl Client {
         // Bridge owns orchestration schemas for both HTTP and STDIO clients,
         // including the optional Git checkout fields on bot_workspaces_propose.
         let orchestration: Vec<Value> = if settings["messaging_enabled"] == true {
-            self.call("session-tools", None)
-                .await
+            sessions
                 .map(|value| value["tools"].as_array().cloned().unwrap_or_default())
                 .unwrap_or_default()
                 .into_iter()
@@ -142,9 +157,11 @@ impl Client {
                 }
             })
             .collect();
-        Ok(builtin.into_iter().chain(orchestration).chain(contributed).collect())
+        let tools: Vec<_> = builtin.into_iter().chain(orchestration).chain(contributed).collect();
+        self.catalog = Some((std::time::Instant::now(), tools.clone()));
+        Ok(tools)
     }
-    async fn execute(&self, name: &str, args: Value) -> Result<Value> {
+    async fn execute(&mut self, name: &str, args: Value) -> Result<Value> {
         let tools = self.tools().await?;
         let Some(tool) = tools.iter().find(|tool| tool["name"] == name) else {
             bail!("This capability is disabled in Kode settings")
@@ -255,9 +272,60 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
     tools
 }
 
+fn transport(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some_and(|e|
+        e.is_connect() || e.status() == Some(reqwest::StatusCode::UNAUTHORIZED))
+}
+
+async fn dispatch(slot: &mut Option<Client>, method: &str, name: &str, args: &Value) -> Result<Value> {
+    let mut retry = slot.is_some();
+    loop {
+        let result = async {
+            if slot.is_none() { *slot = Some(Client::bootstrap().await?); }
+            let client = slot.as_mut().context("Session unavailable")?;
+            match method {
+                "tools/list" => {
+                    client.catalog = None;
+                    let mut tools = client.tools().await?;
+                    for tool in &mut tools {
+                        if let Some(map) = tool.as_object_mut() {
+                            map.remove("x-kode-extension");
+                            map.remove("x-kode-session-tool");
+                        }
+                    }
+                    Ok(json!({"tools":tools}))
+                }
+                "tools/call" => client.execute(name, args.clone()).await,
+                _ => bail!("Method not found"),
+            }
+        }.await;
+        let Err(error) = result else { return result };
+        let missing = slot.is_none() && error.downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !transport(&error) && !missing {
+            if let Some(client) = slot { client.catalog = None; }
+            return Err(error);
+        }
+        *slot = None;
+        if retry { retry = false; continue; }
+        // Never replay an ambiguous POST or bypass an explicit denial.
+        if !missing && !error.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect()) {
+            return Err(error);
+        }
+        if std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("1")
+            || !kode_memory::runtime_context::offline_enabled() { return Err(error); }
+        let specs = kode_memory::mcp_server::tool_specs();
+        if method == "tools/list" { return Ok(json!({"tools":specs})); }
+        if method != "tools/call" || !specs.iter().any(|t| t["name"] == name) { return Err(error); }
+        kode_memory::runtime_context::event("mcp_transport_fallback", json!({}));
+        return kode_memory::mcp_server::offline_tool(name, args).await;
+    }
+}
+
 pub async fn run() -> Result<()> {
     let active = kode_memory::runtime_context::is_active(None)
-        && std::env::var_os("KODE_GUI_PROCESS_ID").is_some();
+        && std::env::var_os("KODE_GUI_PROCESS_ID").is_some()
+        && std::env::var("KODE_BACKEND_KEY").is_ok_and(|key| kode_memory::runtime_context::uses_shared_services(&key));
     let mut client = None;
     let mut reader = BufReader::new(tokio::io::stdin()).lines();
     let mut writer = tokio::io::stdout();
@@ -277,11 +345,13 @@ pub async fn run() -> Result<()> {
             if method=="initialize" {return Ok(json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"kode-shared-services","version":env!("CARGO_PKG_VERSION")}}))}
             if method=="ping" {return Ok(json!({}))}
             if !active {return if method=="tools/list"{Ok(json!({"tools":[]}))}else{bail!("Session tools require a Kode-owned GUI session")}}
-            if client.is_none(){client=Some(Client::bootstrap().await?)}
-            let client=client.as_ref().context("Session client unavailable")?;
-            if method=="tools/list"{return Ok(json!({"tools":client.tools().await?.into_iter().map(|mut tool|{ if let Some(map)=tool.as_object_mut(){map.remove("x-kode-extension");map.remove("x-kode-session-tool");} tool }).collect::<Vec<_>>()}))}
+            let name = request["params"]["name"].as_str().unwrap_or_default();
+            let args = &request["params"]["arguments"];
+            let started = std::time::Instant::now();
+            let result = dispatch(&mut client, method, name, args).await;
+            if method == "tools/list" { return result; }
             if method=="tools/call"{
-                let result=client.execute(request["params"]["name"].as_str().unwrap_or_default(),request["params"]["arguments"].clone()).await;
+                kode_memory::runtime_context::event("mcp_rtt_ms",json!({"ms":started.elapsed().as_millis()}));
                 return Ok(match result{Ok(value)=>json!({"content":[{"type":"text","text":match value { Value::String(text)=>text, value=>value.to_string() }}]}),Err(error)=>json!({"isError":true,"content":[{"type":"text","text":error.to_string()}]})})
             }
             bail!("Method not found")
@@ -359,7 +429,7 @@ pub(crate) async fn reserve_gui_session_with_policy(
     };
     let path = format!("integrations?delegation=false&caller_session=kode:runtime:gui:{public_id}");
     let enabled = tokio::time::timeout(
-        Duration::from_millis(800), client.call(&path, None)
+        Duration::from_secs(3), client.call(&path, None)
     ).await;
     match enabled {
         Ok(Ok(settings)) => {
@@ -369,9 +439,29 @@ pub(crate) async fn reserve_gui_session_with_policy(
                 auto_recall: enabled && settings["memoryConfig"]["autoRecall"] != false,
             })
         }
-        _ => {
-            tracing::warn!("Memory policy unavailable, omitting memory for this launch");
-            Ok(LaunchMemory::default())
-        }
+        Ok(Err(error)) => Err(error.context("Could not read session memory policy")),
+        Err(_) => bail!("Workbench busy while reading memory policy. Retry launch."),
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn catalog_expires_after_thirty_seconds_and_list_invalidates() {
+        let mut client = Client {
+            http: reqwest::Client::new(),
+            origin: "invalid".into(),
+            token: String::new(),
+            catalog: Some((std::time::Instant::now(), vec![json!({"name":"fixture"})])),
+        };
+        assert_eq!(client.tools().await.unwrap()[0]["name"], "fixture");
+        client.catalog.as_mut().unwrap().0 -= Duration::from_secs(31);
+        assert!(client.tools().await.is_err());
+        client.catalog.as_mut().unwrap().0 = std::time::Instant::now();
+        let mut slot = Some(client);
+        assert!(dispatch(&mut slot, "tools/list", "", &Value::Null).await.is_err());
+        assert!(slot.unwrap().catalog.is_none());
     }
 }

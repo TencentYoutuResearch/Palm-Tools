@@ -371,8 +371,33 @@ fn detect_multicall(argv0: Option<&str>) -> Option<&'static str> {
     }
 }
 
+fn main() -> Result<()> {
+    // A serial stdio helper does not need a worker per logical CPU. Select
+    // the runtime before starting any threads, including on multicall installs.
+    let alias = detect_multicall(std::env::args().next().as_deref());
+    let helper = match alias {
+        Some("kode-memory-mcp") => Some(false),
+        Some("kode-session-mcp") => Some(true),
+        None => match std::env::args().nth(1).as_deref() {
+            Some("--kode-memory-mcp") => Some(false),
+            Some("--kode-session-mcp") => Some(true),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(shared) = helper {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        return if shared {
+            runtime.block_on(kode_bridge::session_mcp::run())
+        } else {
+            runtime.block_on(kode_memory::mcp_server::run())
+        };
+    }
+    run_cli()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run_cli() -> Result<()> {
     match detect_multicall(std::env::args().next().as_deref()) {
         Some("kode-bridge") => return kode_bridge::run().await,
         Some("kode-session-server") => {
@@ -381,20 +406,16 @@ async fn main() -> Result<()> {
         Some("kode-ssh-tunnel") => {
             return kode_bridge::messaging::run_stdio_tunnel(std::env::args().skip(1)).await
         }
-        Some("kode-session-mcp") => return kode_bridge::session_mcp::run().await,
-        Some("kode-memory-mcp") => return kode_memory::mcp_server::run().await,
         Some("kode-sync-server") => return kode_sync_server::run_from_env().await,
         _ => {}
     }
     match std::env::args().nth(1).as_deref() {
-        Some("--kode-memory-mcp") => return kode_memory::mcp_server::run().await,
         // Used by the shared deployment job after --bootstrap-workbench so the
         // unified service also installs the agents' memory_propose channel.
         Some("--kode-setup-memory-mcp") => { kode_bridge::headless_mcp::register(); return Ok(()) }
         Some("--kode-ssh-tunnel") => {
             return kode_bridge::messaging::run_stdio_tunnel(std::env::args().skip(2)).await
         }
-        Some("--kode-session-mcp") => return kode_bridge::session_mcp::run().await,
         Some("--kode-workbench-server") => {
             return kode_bridge::messaging::server::run(std::env::args().skip(2)).await;
         }
@@ -515,7 +536,7 @@ async fn main() -> Result<()> {
         }
         Command::Pair { .. } => unreachable!("clap requires a pairing mode"),
         Command::Status => {
-            let status = match bridge
+            let mut status = match bridge
                 .request(Method::GET, "/api/v1/host/status", None)
                 .await
             {
@@ -525,6 +546,7 @@ async fn main() -> Result<()> {
                     "memory":kode_bridge::memory_counts(&kode_bridge::MemoryHandle::open()).await}),
                 Err(error) => return Err(error),
             };
+            status["memory_runtime"] = kode_memory::runtime_context::health(status["server"] != "offline");
             print_json(status)
         }
         Command::Nodes {

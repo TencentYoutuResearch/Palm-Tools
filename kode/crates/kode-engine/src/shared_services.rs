@@ -1,15 +1,14 @@
 //! Owner-requested MCP setup for GUI CLIs. The managed launcher is inactive
 //! outside Kode and obtains only its own session credential at runtime.
 use kode_core::config::{BackendConfig, McpSetupSpec};
-use kode_core::process::HideConsole;
+
+use crate::host::State;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::Duration,
 };
-use crate::host::State;
 
 #[derive(Serialize)]
 pub struct Outcome {
@@ -38,7 +37,12 @@ async fn launcher() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
-        std::env::current_exe().map_err(|e| e.to_string())
+        let path = root.join("shared-session-mcp.exe");
+        let source = std::env::current_exe().map_err(|e| e.to_string())?;
+        let tmp = tempfile::NamedTempFile::new_in(&root).map_err(|e| e.to_string())?;
+        std::fs::copy(source, tmp.path()).map_err(|e| e.to_string())?;
+        tmp.persist(&path).map_err(|e| e.to_string())?;
+        Ok(path)
     }
     #[cfg(not(windows))]
     {
@@ -69,144 +73,180 @@ fn launcher_args() -> Vec<&'static str> {
     }
 }
 
-async fn command(cli: &str, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut process = tokio::process::Command::new(cli).hide_console();
-    process.args(args).kill_on_drop(true);
-    tokio::time::timeout(Duration::from_secs(15), process.output())
-        .await
-        .map_err(|_| format!("{cli} MCP configuration timed out"))?
-        .map_err(|e| format!("Could not start {cli}: {e}"))
-}
 const NAME: &str = "kode-shared-services";
 const SESSION_ENV: &[&str] = &[
-    "KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY", "KODE_GUI_PROCESS_ID",
-    "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION", "KODE_MEMORY_ENABLED",
+    "KODE_HOST",
+    "KODE_SESSION_ID",
+    "KODE_BACKEND_KEY",
+    "KODE_GUI_PROCESS_ID",
+    "KODE_MEMORY_ROOT",
+    "KODE_MEMORY_CWD",
+    "KODE_MEMORY_SESSION",
+    "KODE_MEMORY_ENABLED",
 ];
+
+// Older Windows releases registered the versioned GUI/CLI executable.
+// Require both a known binary and the exact, single session switch.
+fn legacy_windows(command: Option<&str>, args: &[&str]) -> bool {
+    cfg!(windows)
+        && args == ["--kode-session-mcp"]
+        && command.is_some_and(|cmd| {
+            Path::new(cmd)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    ["kode.exe", "kode-gui.exe", "kode-engine.exe"]
+                        .iter()
+                        .any(|n| name.eq_ignore_ascii_case(n))
+                })
+        })
+}
 
 /// Codex drops unlisted environment variables from spawned MCP servers.
 /// Upgrade both newly registered and existing managed entries in place.
 fn ensure_codex_session_env(path: &Path, launcher: &Path) -> Result<(), String> {
     use toml_edit::{value, Array, DocumentMut};
-    let original = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut doc = original.parse::<DocumentMut>().map_err(|e| e.to_string())?;
-    let Some(server) = doc.get_mut("mcp_servers").and_then(|servers| servers.get_mut(NAME))
-        .and_then(|entry| entry.as_table_mut()) else {
-        return Err("Shared MCP configuration unavailable".into());
+    let original = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
     };
-    if server.get("command").and_then(|c| c.as_str()) != launcher.to_str() {
-        return Err("Refusing to change an unmanaged MCP entry".into());
+    let mut doc = original.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let servers = doc
+        .entry("mcp_servers")
+        .or_insert_with(toml_edit::table)
+        .as_table_mut()
+        .ok_or("Invalid MCP table")?;
+    if !servers.contains_key(NAME) {
+        let mut entry = toml_edit::Table::new();
+        entry.insert(
+            "command",
+            value(launcher.to_str().ok_or("Invalid launcher path")?),
+        );
+        entry.insert(
+            "args",
+            value(launcher_args().into_iter().collect::<Array>()),
+        );
+        servers.insert(NAME, toml_edit::Item::Table(entry));
     }
-    let env = server.entry("env_vars").or_insert_with(|| value(Array::new()))
-        .as_array_mut().ok_or("MCP env_vars must be an array")?;
+    let server = servers[NAME]
+        .as_table_mut()
+        .ok_or("Invalid shared MCP entry")?;
+    if server.get("command").and_then(|c| c.as_str()) != launcher.to_str() {
+        let args = server
+            .get("args")
+            .and_then(|item| item.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|v| v.as_str().unwrap_or_default())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !legacy_windows(server.get("command").and_then(|v| v.as_str()), &args) {
+            return Err("Refusing to change an unmanaged MCP entry".into());
+        }
+        server.insert(
+            "command",
+            value(launcher.to_str().ok_or("Invalid launcher path")?),
+        );
+    }
+    crate::memory_mcp::apply_memory_policy(server)?;
+    let env = server
+        .entry("env_vars")
+        .or_insert_with(|| value(Array::new()))
+        .as_array_mut()
+        .ok_or("MCP env_vars must be an array")?;
     for &key in SESSION_ENV {
         if !env.iter().any(|v| v.as_str() == Some(key)) {
             env.push(key);
         }
     }
     let updated = doc.to_string();
-    if updated == original { return Ok(()) }
+    if updated == original {
+        return Ok(());
+    }
     use std::io::Write;
     let parent = path.parent().ok_or("Codex config has no directory")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    tmp.write_all(updated.as_bytes()).map_err(|e| e.to_string())?;
-    tmp.as_file().set_permissions(std::fs::metadata(path).map_err(|e|e.to_string())?.permissions()).map_err(|e|e.to_string())?;
+    tmp.write_all(updated.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        tmp.as_file()
+            .set_permissions(meta.permissions())
+            .map_err(|e| e.to_string())?;
+    }
     tmp.persist(path).map(|_| ()).map_err(|e| e.to_string())
 }
 
-fn upgrade_session_env(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
-    if matches!(spec, McpSetupSpec::Codex { .. }) {
-        let path = crate::memory_mcp::codex_config_path().ok_or("Codex config path unavailable")?;
-        ensure_codex_session_env(&path, launcher)?;
-    }
-    Ok(())
-}
-
 async fn configure(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
-    if let McpSetupSpec::JsonMerge { config_path } = spec {
-        let path = if let Some(suffix) = config_path.strip_prefix("~/") {
-            dirs::home_dir()
-                .ok_or("Home directory unavailable")?
-                .join(suffix)
-        } else {
-            PathBuf::from(config_path)
-        };
-        let mut value: Value = match tokio::fs::read(&path).await {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Invalid MCP configuration: {e}"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-            Err(e) => return Err(e.to_string()),
-        };
-        let object = value
-            .as_object_mut()
-            .ok_or("MCP configuration must be an object")?;
-        let servers = object
-            .entry("mcpServers")
-            .or_insert(json!({}))
-            .as_object_mut()
-            .ok_or("mcpServers must be an object")?;
-        if let Some(existing) = servers.get(NAME) {
-            if existing["command"].as_str() != launcher.to_str() {
+    let path = crate::memory_mcp::config_check_paths(spec)
+        .into_iter()
+        .next()
+        .ok_or("Missing user configuration path")?;
+    let parent = path.parent().ok_or("Missing configuration directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if matches!(spec, McpSetupSpec::Codex { .. }) {
+        return ensure_codex_session_env(&path, launcher);
+    }
+    let mut value: Value = match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid MCP configuration: {e}"))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e.to_string()),
+    };
+    let object = value
+        .as_object_mut()
+        .ok_or("MCP configuration must be an object")?;
+    let servers = object
+        .entry("mcpServers")
+        .or_insert(json!({}))
+        .as_object_mut()
+        .ok_or("mcpServers must be an object")?;
+    if let Some(existing) = servers.get_mut(NAME) {
+        if existing["command"].as_str() != launcher.to_str() {
+            let args = existing["args"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|v| v.as_str().unwrap_or_default())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !legacy_windows(existing["command"].as_str(), &args) {
                 return Err("An unmanaged kode-shared-services MCP entry already exists; rename it before configuring".into());
             }
+            existing["command"] = json!(launcher);
         }
-        let entry = servers.entry(NAME).or_insert_with(|| json!({"command":launcher, "args":launcher_args()}));
-        if entry["env"].is_null() { entry["env"] = json!({}); }
-        let env = entry["env"].as_object_mut().ok_or("Shared MCP env must be an object")?;
+    }
+    let entry = servers
+        .entry(NAME)
+        .or_insert_with(|| json!({"command":launcher, "args":launcher_args()}));
+    if matches!(spec, McpSetupSpec::JsonMerge { .. }) {
+        if entry["env"].is_null() {
+            entry["env"] = json!({});
+        }
+        let env = entry["env"]
+            .as_object_mut()
+            .ok_or("Shared MCP env must be an object")?;
         for &name in SESSION_ENV {
             env.insert(name.into(), json!(format!("${{env:{name}}}")));
         }
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        let temporary = path.with_extension("kode-shared.tmp");
-        tokio::fs::write(
-            &temporary,
-            serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?,
-        )
-        .await
+    }
+    atomic_json(&path, &value)
+}
+
+fn atomic_json(path: &Path, data: &Value) -> Result<(), String> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing directory")?)
         .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        tokio::fs::rename(temporary, path)
-            .await
+    serde_json::to_writer_pretty(&mut tmp, data).map_err(|e| e.to_string())?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        tmp.as_file()
+            .set_permissions(meta.permissions())
             .map_err(|e| e.to_string())?;
-        return Ok(());
     }
-    let cli = spec.cli().ok_or("Backend has no MCP setup command")?;
-    let path = launcher.to_str().ok_or("MCP launcher path is not UTF-8")?;
-    let existing = command(cli, &["mcp", "get", NAME]).await?;
-    if existing.status.success() {
-        if !String::from_utf8_lossy(&existing.stdout).contains(path) {
-            return Err("An unmanaged kode-shared-services MCP entry already exists; rename it before configuring".into());
-        }
-        return upgrade_session_env(spec, launcher);
-    }
-    let mut args = match spec {
-        McpSetupSpec::Codex { .. } => vec!["mcp", "add", NAME, "--", path],
-        McpSetupSpec::Claude { .. } => vec!["mcp", "add", "-s", "user", NAME, "--", path],
-        McpSetupSpec::Codebuddy { .. } => vec!["mcp", "add", "-s", "user", NAME, path],
-        McpSetupSpec::JsonMerge { .. } => unreachable!(),
-    };
-    args.extend(launcher_args());
-    let output = command(cli, &args).await?;
-    if !output.status.success() {
-        return Err(format!(
-            "{cli} rejected MCP setup (exit {}). Check this Agent's MCP support and retry.",
-            output
-                .status
-                .code()
-                .map(|code| code.to_string())
-                .unwrap_or_else(|| "signal".into())
-        ));
-    }
-    upgrade_session_env(spec, launcher)
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn setup(backends: HashMap<String, BackendConfig>) -> Result<Vec<Outcome>, String> {
@@ -228,6 +268,9 @@ async fn setup(backends: HashMap<String, BackendConfig>) -> Result<Vec<Outcome>,
             continue;
         };
         let result = configure(&spec, &launcher).await;
+        if result.is_err() {
+            kode_memory::runtime_context::event("drift_detected", json!({"backend":key}));
+        }
         if result.is_ok() && !configured.contains(&json!(key)) {
             configured.push(json!(key));
         }
@@ -237,12 +280,7 @@ async fn setup(backends: HashMap<String, BackendConfig>) -> Result<Vec<Outcome>,
             error: result.err(),
         });
     }
-    tokio::fs::write(
-        &marker,
-        serde_json::to_vec(&json!({"backends":configured})).map_err(|e| e.to_string())?,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    atomic_json(&marker, &json!({"backends":configured}))?;
     Ok(outcomes)
 }
 pub async fn setup_shared_services(
@@ -255,10 +293,12 @@ pub async fn setup_shared_services(
 }
 pub fn start_saved(backends: HashMap<String, BackendConfig>) {
     crate::runtime::spawn(async move {
-        if root()
-            .ok()
-            .is_some_and(|root| root.join("shared-mcp.json").exists())
-        {
+        let saved = kode_memory::runtime_context::registered_backends();
+        let backends: HashMap<_, _> = backends
+            .into_iter()
+            .filter(|(key, _)| saved.contains(key))
+            .collect();
+        if !backends.is_empty() {
             if let Err(error) = setup(backends).await {
                 tracing::warn!(%error,"Shared MCP setup unavailable");
             }
@@ -273,17 +313,35 @@ mod tests {
     fn codex_migration_only_adds_dynamic_session_markers() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("config.toml");
-        std::fs::write(&path, r#"[mcp_servers.kode-shared-services]
+        std::fs::write(
+            &path,
+            r#"[mcp_servers.kode-shared-services]
 command = "launcher"
 env_vars = ["USER_SETTING", "KODE_HOST"]
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         assert!(ensure_codex_session_env(&path, Path::new("other")).is_err());
         ensure_codex_session_env(&path, Path::new("launcher")).unwrap();
         let after = std::fs::read_to_string(&path).unwrap();
         ensure_codex_session_env(&path, Path::new("launcher")).unwrap();
         assert_eq!(after, std::fs::read_to_string(path).unwrap());
         assert!(after.contains("USER_SETTING"));
-        for key in SESSION_ENV { assert_eq!(after.matches(key).count(), 1); }
+        for key in SESSION_ENV {
+            assert_eq!(after.matches(key).count(), 1);
+        }
+    }
+
+    #[test]
+    fn new_codex_config_preserves_hook_trust_and_enables_review_safe_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let hooks = "[hooks.state]\ntrusted_hash = 'unchanged'\n";
+        std::fs::write(&path, hooks).unwrap();
+        ensure_codex_session_env(&path, Path::new("launcher")).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.starts_with(hooks));
+        assert!(text.contains("disabled_tools") && text.contains("memory_propose"));
     }
 
     #[tokio::test]
@@ -308,7 +366,10 @@ env_vars = ["USER_SETTING", "KODE_HOST"]
         assert_eq!(config["mcpServers"]["personal"]["command"], "user-server");
         assert_eq!(config["mcpServers"].as_object().unwrap().len(), 2);
         for key in SESSION_ENV {
-            assert_eq!(config["mcpServers"][NAME]["env"][*key], format!("${{env:{key}}}"));
+            assert_eq!(
+                config["mcpServers"][NAME]["env"][*key],
+                format!("${{env:{key}}}")
+            );
         }
         assert!(configure(&spec, &root.path().join("other-launcher"))
             .await

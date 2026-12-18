@@ -35,6 +35,49 @@ struct State {
     identity: AgentIdentity,
 }
 
+fn local_state(offline: bool) -> Result<State> {
+    let root = match std::env::var("KODE_MEMORY_ROOT") {
+        Ok(v) => std::path::PathBuf::from(v),
+        Err(_) => dirs::home_dir()
+            .context("no home dir")?
+            .join(".kode-memory"),
+    };
+
+    let cwd = std::env::var_os("KODE_MEMORY_CWD").map(std::path::PathBuf::from);
+    let project = cwd.as_deref().and_then(|path| {
+        crate::runtime_context::project_scope(&root, path).unwrap_or_else(|error| {
+            tracing::warn!(%error, "Workspace identity unavailable, using shared memory only");
+            None
+        })
+    });
+    let identity = AgentIdentity {
+        author: std::env::var("KODE_BACKEND_KEY")?,
+        session: std::env::var("KODE_SESSION_ID")?,
+        usage_session: Some(standalone_usage_session(
+            std::env::var("KODE_MEMORY_SESSION").ok(),
+        )),
+        default_scope: project,
+        project_scope: None,
+        bot_scope: None,
+        record_usage: true,
+    };
+    Ok(State {
+        store: Mutex::new(if offline {
+            MemoryStore::open_existing_or_init(&root)?
+        } else {
+            MemoryStore::open(&root)?
+        }),
+        budget: Mutex::new(BudgetStore::open(&root)?),
+        identity,
+    })
+}
+
+/// Reuse standalone ownership and review gates. Never accept identity from tool input.
+pub async fn offline_tool(name: &str, args: &Value) -> Result<Value> {
+    let state = tokio::task::spawn_blocking(|| local_state(true)).await??;
+    agent_tool(name, args, &state.store, &state.budget, &state.identity).await
+}
+
 pub async fn run() -> Result<()> {
     // The launcher is deliberately registered in backend user configuration for
     // broad version compatibility. Only Kode-owned CLI processes expose tools;
@@ -59,36 +102,7 @@ pub async fn run() -> Result<()> {
         && !aggregated
         && std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("0");
     let state = if kode_active {
-        let root = match std::env::var("KODE_MEMORY_ROOT") {
-            Ok(v) => std::path::PathBuf::from(v),
-            Err(_) => dirs::home_dir()
-                .context("no home dir")?
-                .join(".kode-memory"),
-        };
-        eprintln!("[kode-memory-mcp] root = {}", root.display());
-        let cwd = std::env::var_os("KODE_MEMORY_CWD").map(std::path::PathBuf::from);
-        let project = cwd.as_deref().and_then(|path| {
-            crate::runtime_context::project_scope(&root, path).unwrap_or_else(|error| {
-                tracing::warn!(%error, "Workspace identity unavailable, using shared memory only");
-                None
-            })
-        });
-        let identity = AgentIdentity {
-            author: std::env::var("KODE_BACKEND_KEY")?,
-            session: std::env::var("KODE_SESSION_ID")?,
-            usage_session: Some(standalone_usage_session(
-                std::env::var("KODE_MEMORY_SESSION").ok(),
-            )),
-            default_scope: project,
-            project_scope: None,
-            bot_scope: None,
-            record_usage: true,
-        };
-        Some(State {
-            store: Mutex::new(MemoryStore::open(&root)?),
-            budget: Mutex::new(BudgetStore::open(&root)?),
-            identity,
-        })
+        Some(local_state(false)?)
     } else {
         // Do not even open/create the memory root for an external CLI. We retain a
         // minimal MCP handshake only because old user-level registrations may still
