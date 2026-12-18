@@ -97,3 +97,74 @@ test('released persistence automatically repairs on history load, then resumes t
     assert.equal(reports.length, 1)
   } finally { release?.(); await fiber.dispose(); await rm(home, { recursive: true, force: true }) }
 })
+
+test('findLog caches verified session directories, coalesces misses, and invalidates on delete or create', async () => {
+  let fullScans = 0, dirProbes = 0
+  const present = new Map([
+    ['s1', { sourcePath: '/root/proj-a/s1/session.v4.jsonl.zstd', sourceVersion: 4, currentPath: '/root/proj-a/s1/session.v4.jsonl.zstd' }],
+  ])
+  const storage = {
+    open: async () => 'ok',
+    async list() {
+      return [...present.entries()].map(([sid, rec]) => ({ header: { id: sid }, location: { kind: 'jsonl', path: rec.sourcePath } }))
+    },
+    async resolveGenerationInDirectory(dir) {
+      dirProbes++
+      for (const rec of present.values()) {
+        if (rec.sourcePath.startsWith(dir + '/')) return rec
+      }
+      return undefined
+    },
+    async findLog(sid) {
+      fullScans++
+      await new Promise(resolve => setTimeout(resolve, 10))
+      return present.get(sid)
+    },
+    async create(header) {
+      const existing = await this.findLog(header.id)
+      if (existing) throw new Error('exists')
+      present.set(header.id, { sourcePath: `/root/proj-b/${header.id}/session.v4.jsonl.zstd`, sourceVersion: 4, currentPath: `/root/proj-b/${header.id}/session.v4.jsonl.zstd` })
+      return 'created'
+    },
+    async delete(sid) {
+      present.delete(sid)
+    },
+  }
+  const origFindLog = storage.findLog
+  const release = installSessionRecovery({ sessionPersistence: storage, logger: { warn() {} } }, { missingTtlMs: 5000 })
+  try {
+    // list() seeds locations so subsequent findLog() hits O(1) directory probe without full scan
+    await storage.list()
+    assert.equal(fullScans, 0)
+    const found = await storage.findLog('s1')
+    assert.equal(found.sourcePath, '/root/proj-a/s1/session.v4.jsonl.zstd')
+    assert.equal(fullScans, 0)
+    assert.equal(dirProbes, 1)
+
+    // Concurrent misses coalesce into one scan, then hit negative cache
+    const [m1, m2] = await Promise.all([storage.findLog('missing'), storage.findLog('missing')])
+    assert.equal(m1, undefined)
+    assert.equal(m2, undefined)
+    assert.equal(fullScans, 1)
+    assert.equal(await storage.findLog('missing'), undefined)
+    assert.equal(fullScans, 1)
+
+    // create() bypasses and clears the negative cache
+    await storage.create({ id: 'missing' })
+    assert.equal(fullScans, 2)
+    const created = await storage.findLog('missing')
+    assert.equal(created.sourcePath, '/root/proj-b/missing/session.v4.jsonl.zstd')
+    assert.equal(fullScans, 3)
+    // Subsequent hit uses cached dir directly
+    assert.equal((await storage.findLog('missing')).sourcePath, '/root/proj-b/missing/session.v4.jsonl.zstd')
+    assert.equal(fullScans, 3)
+
+    // delete() evicts location cache
+    await storage.delete('s1')
+    assert.equal(await storage.findLog('s1'), undefined)
+    assert.equal(fullScans, 4)
+  } finally {
+    release()
+  }
+  assert.equal(storage.findLog, origFindLog)
+})
