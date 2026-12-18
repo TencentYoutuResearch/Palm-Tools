@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readFile, writeFile, rename, rm, unlink } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, totalmem } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -413,7 +413,8 @@ async function serve(dsh) {
   progress(5, '正在启动本地 DSH 服务，等待服务响应', 'Starting the local DSH service and waiting for a response')
   const [program, args] = dshCommand(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'])
   const heap = env.KODE_DSH_HEAP_MB
-  args.unshift('--max-old-space-size=' + (/^[1-9]\d{1,4}$/.test(heap) && Number(heap) >= 128 ? heap : 1024))
+  const defaultHeapMb = Math.min(2048, Math.max(1024, Math.floor(totalmem() / (16 * 1024 * 1024))))
+  args.unshift('--max-old-space-size=' + (/^[1-9]\d{1,4}$/.test(heap) && Number(heap) >= 128 ? heap : defaultHeapMb))
   // Keep legacy profiles supervised so missing pnpm can still be repaired.
   if (process.platform !== 'win32' && process.execve && env.KODE_DSH_SUPERVISED !== '1'
       && existsSync(dsh.packageManager.args[0])) {
