@@ -466,6 +466,22 @@ impl Client {
             .and_then(|o| o["currentValue"].as_str())
             .map(str::to_owned)
     }
+    /// Select the advertised reasoning effort of the current model for a new
+    /// session, without re-selecting the model or publishing a switch.
+    /// Returns the effort the agent confirmed.
+    pub async fn apply_effort(&self, effort: &str) -> Result<Option<String>, String> {
+        self.select_config_option("thought_level", effort).await
+            .unwrap_or_else(|| Err("This ACP agent does not advertise reasoning effort switching".into()))?;
+        Ok(self.reasoning_effort())
+    }
+    pub fn reasoning_effort(&self) -> Option<String> {
+        self.config_options
+            .lock()
+            .iter()
+            .find(|o| o["category"] == "thought_level")
+            .and_then(|o| o["currentValue"].as_str())
+            .map(str::to_owned)
+    }
     /// Select `value` on the advertised select option of `category`; `None` when not advertised.
     async fn select_config_option(
         &self,

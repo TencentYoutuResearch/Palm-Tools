@@ -69,6 +69,67 @@ pub struct ModelDiscoveryResult {
     pub warning: Option<String>,
 }
 
+/// The catalogue row a terminal session launches for a model route.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalRoute {
+    /// Id passed to the CLI. An effort-qualified row (`gemini-4-carbon-medium`)
+    /// carries its reasoning effort inside the id and needs no effort flag.
+    pub id: String,
+    pub model: DiscoveredModel,
+    pub effort_in_id: bool,
+}
+
+/// Effort values DSH uses to leave the effort to the model: the Claude ACP
+/// bridge's `Default` row and CodeBuddy's `enabled` option. A terminal session
+/// simply passes no effort flag.
+pub fn is_model_default_effort(effort: &str) -> bool {
+    matches!(effort, "default" | "enabled")
+}
+
+/// Reasoning levels some CLIs publish as separate model ids
+/// (`gemini-4-carbon-medium`, `gpt-5.3-codex-high-fast`).
+const EFFORT_QUALIFIERS: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "extra-high",
+];
+
+fn is_effort_family(models: &[DiscoveredModel], model: &str) -> bool {
+    models.iter().filter_map(|row| row.id.strip_prefix(&format!("{model}-"))).any(|rest| {
+        EFFORT_QUALIFIERS.contains(&rest.strip_suffix("-fast").unwrap_or(rest))
+    })
+}
+
+/// Resolve a model route the way DSH addresses models: a model id with an
+/// optional reasoning effort. An exact catalogue row wins. Otherwise an
+/// effort-qualified row (`{model}-{effort}`, optionally `-fast`) carries the
+/// effort for CLIs that list every variant, and a family named by DSH with no
+/// effort is launched by that base id so the CLI applies its own default.
+pub fn resolve_terminal_route(
+    models: &[DiscoveredModel],
+    model: &str,
+    effort: Option<&str>,
+) -> Option<TerminalRoute> {
+    let route = |model: DiscoveredModel, effort_in_id: bool| {
+        Some(TerminalRoute { id: model.id.clone(), model, effort_in_id })
+    };
+    if let Some(row) = models.iter().find(|row| row.id == model) {
+        return route(row.clone(), false);
+    }
+    match effort.filter(|effort| !is_model_default_effort(effort)) {
+        Some(effort) => ["", "-fast"].into_iter().find_map(|suffix| {
+            models.iter().find(|row| row.id == format!("{model}-{effort}{suffix}"))
+                .cloned().and_then(|row| route(row, true))
+        }),
+        None => is_effort_family(models, model).then(|| route(DiscoveredModel {
+            id: model.into(),
+            label: model.into(),
+            description: None,
+            is_default: false,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+        }, false)).flatten(),
+    }
+}
+
 #[derive(Clone)]
 struct ProcessCacheEntry {
     cached_at: u64,
@@ -341,9 +402,14 @@ fn parse_codebuddy_models(result: &Value) -> Vec<DiscoveredModel> {
                 .or_else(|| m.get("id"))?
                 .as_str()?
                 .to_string();
+            // `rawModels` carries each model's own reasoning levels.
+            let (reasoning_efforts, default_reasoning_effort) = payload["rawModels"].as_array()
+                .and_then(|raw| raw.iter().find(|raw| raw["id"] == id))
+                .map(codebuddy_efforts)
+                .unwrap_or_default();
             Some(DiscoveredModel {
-                reasoning_efforts: Vec::new(),
-                default_reasoning_effort: None,
+                reasoning_efforts,
+                default_reasoning_effort,
                 label: m
                     .get("name")
                     .and_then(Value::as_str)
@@ -358,6 +424,17 @@ fn parse_codebuddy_models(result: &Value) -> Vec<DiscoveredModel> {
             })
         })
         .collect()
+}
+
+fn codebuddy_efforts(raw: &Value) -> (Vec<String>, Option<String>) {
+    let efforts: Vec<String> = raw["reasoning"]["supportedEfforts"].as_array().into_iter().flatten()
+        .filter_map(|level| level.as_str()).map(str::trim)
+        .filter(|level| !level.is_empty() && level.len() <= 32 && level.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .map(str::to_owned).collect();
+    let default = raw["reasoning"]["defaultEffort"].as_str()
+        .filter(|default| efforts.iter().any(|effort| effort == default))
+        .map(str::to_owned);
+    (efforts, default)
 }
 
 async fn discover_codebuddy(backend: &str, command: &str, args: &[String]) -> Result<ModelDiscoveryResult, String> {
@@ -411,7 +488,7 @@ async fn discover_codebuddy(backend: &str, command: &str, args: &[String]) -> Re
     })
 }
 
-async fn discover_claude(backend: &str, command: &str) -> Result<ModelDiscoveryResult, String> {
+async fn discover_claude(backend: &str, command: &str, args: &[String]) -> Result<ModelDiscoveryResult, String> {
     let output = timeout(
         Duration::from_secs(5),
         cli_command(command)
@@ -433,6 +510,18 @@ async fn discover_claude(backend: &str, command: &str) -> Result<ModelDiscoveryR
             warning: Some(
                 "This Claude CLI does not advertise --model; backend default will be used.".into(),
             ),
+        });
+    }
+    // The CLI's own catalogue is authoritative when it answers the SDK; the
+    // aliases below stay the compatibility fallback for older builds.
+    if let Ok(models) = claude_sdk_models(command, args).await {
+        return Ok(ModelDiscoveryResult {
+            backend: backend.into(),
+            source: "claude-sdk-models".into(),
+            version: None,
+            custom_allowed: true,
+            models,
+            warning: None,
         });
     }
     let efforts: Vec<String> = help.lines()
@@ -518,14 +607,99 @@ async fn discover_models_with_args(
     match Backend::from_backend_key(protocol) {
         Some(Backend::Codex | Backend::Tcodex) => discover_codex(backend, command, args).await,
         Some(Backend::Codebuddy) => discover_codebuddy(backend, command, args).await,
-        Some(Backend::Claude) => discover_claude(backend, command).await,
+        Some(Backend::Claude) => discover_claude(backend, command, args).await,
         Some(Backend::Tclaude) => discover_tclaude(command).await,
         Some(Backend::Cursor) => discover_cursor(backend, command).await,
         _ => Err(format!("model discovery is not supported for {backend}")),
     }
 }
 
-async fn discover_tclaude(command: &str) -> Result<ModelDiscoveryResult, String> {
+/// Ask a Claude-family CLI for the models this account may run. The Agent SDK
+/// `initialize` control request answers the rows DSH reads through its ACP
+/// bridge, with each model's own effort levels. No prompt is sent.
+async fn claude_sdk_models(command: &str, args: &[String]) -> Result<Vec<DiscoveredModel>, String> {
+    let mut child = cli_command(command)
+        .args(args)
+        .args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("cannot start {command}: {e}"))?;
+    let stdout = child.stdout.take().ok_or("backend stdout unavailable")?;
+    let mut lines = BufReader::new(stdout).lines();
+    write_line(&mut child, json!({"type":"control_request","request_id":"kode-models","request":{"subtype":"initialize"}})).await?;
+    let response = timeout(Duration::from_secs(20), async {
+        while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                let request_id = v
+                    .get("request_id")
+                    .or_else(|| v.get("response").and_then(|r| r.get("request_id")))
+                    .and_then(Value::as_str);
+                if request_id == Some("kode-models") {
+                    return Ok::<Value, String>(v["response"]["response"].clone());
+                }
+            }
+        }
+        Err::<Value, String>("Claude exited before reporting its models".to_string())
+    })
+    .await
+    .map_err(|_| "Claude model discovery timed out".to_string())??;
+    let _ = child.kill().await;
+    parse_claude_models(&response["models"])
+}
+
+fn parse_claude_models(models: &Value) -> Result<Vec<DiscoveredModel>, String> {
+    let rows = models.as_array().filter(|rows| !rows.is_empty())
+        .ok_or("Claude did not report its available models")?;
+    let default_model = rows.iter().find(|m| m["value"] == "default")
+        .and_then(|m| m["resolvedModel"].as_str());
+    let mut result = Vec::new();
+    for m in rows {
+        let Some(id) = m["value"].as_str().map(str::trim)
+            .filter(|id| valid_model_id(id) && *id != "default") else { continue };
+        // Mirror DSH's picker: a "Default" row plus the model's own levels.
+        let levels: Vec<String> = m["supportedEffortLevels"].as_array().into_iter().flatten()
+            .filter_map(|level| level.as_str()).map(str::trim)
+            .filter(|level| !level.is_empty() && level.len() <= 32
+                && level.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            .map(str::to_owned).collect();
+        let (reasoning_efforts, default_reasoning_effort) = if m["supportsEffort"] == true && !levels.is_empty() {
+            (std::iter::once("default".to_owned()).chain(levels).collect(), Some("default".to_owned()))
+        } else {
+            (Vec::new(), None)
+        };
+        result.push(DiscoveredModel {
+            id: id.into(),
+            label: m["displayName"].as_str().map(str::trim).filter(|name| !name.is_empty())
+                .unwrap_or(id).to_owned(),
+            description: m["description"].as_str().map(str::trim).filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            is_default: default_model == Some(id),
+            reasoning_efforts,
+            default_reasoning_effort,
+        });
+    }
+    if result.is_empty() {
+        return Err("Claude reported no usable models".into());
+    }
+    Ok(result)
+}
+
+fn valid_model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/[]@".contains(&b))
+}
+
+async fn tclaude_validated_models(command: &str) -> Result<Vec<DiscoveredModel>, String> {
     // The wrapper validates model ids before forwarding --help, and reports
     // its account-specific catalogue. Upstream aliases (opus/sonnet) are not
     // accepted by this wrapper, so returning Claude's aliases is incorrect.
@@ -548,6 +722,30 @@ async fn discover_tclaude(command: &str) -> Result<ModelDiscoveryResult, String>
     if models.is_empty() {
         return Err("tclaude did not report its available models; check its desktop login".into());
     }
+    Ok(models)
+}
+
+async fn discover_tclaude(command: &str) -> Result<ModelDiscoveryResult, String> {
+    // The wrapper's validation list stays authoritative for which ids the CLI
+    // accepts (it also knows aliases such as `opusplan` that the SDK omits);
+    // the SDK adds the effort levels DSH selects for the same account.
+    let validated = tclaude_validated_models(command).await;
+    let models = match (validated, claude_sdk_models(command, &[]).await) {
+        (Ok(mut models), Ok(sdk)) => {
+            for row in &mut models {
+                if let Some(model) = sdk.iter().find(|model| model.id == row.id).cloned() {
+                    row.label = model.label;
+                    row.description = model.description;
+                    row.is_default = model.is_default;
+                    row.reasoning_efforts = model.reasoning_efforts;
+                    row.default_reasoning_effort = model.default_reasoning_effort;
+                }
+            }
+            models
+        }
+        (Ok(models), Err(_)) | (Err(_), Ok(models)) => models,
+        (Err(error), Err(_)) => return Err(error),
+    };
     Ok(ModelDiscoveryResult {
         backend: "tclaude".into(),
         source: "tclaude-model-validation".into(),
@@ -849,6 +1047,164 @@ printf '{"id":2,"result":{"data":[{"id":"%s","isDefault":true}]}}\n' "$KODE_MODE
         );
         assert_eq!(models[0].id, "x");
         assert_eq!(models[0].label, "Model X");
+    }
+
+    #[test]
+    fn claude_sdk_models_carry_their_own_effort_levels() {
+        let models = parse_claude_models(&json!([
+            {"value":"default","displayName":"Default (recommended)","description":"Use the default model","resolvedModel":"claude-hy4[1m]","supportsEffort":true,"supportedEffortLevels":["high"]},
+            {"value":"claude-hy4[1m]","displayName":"claude-hy4[1m]","description":"x0.00 credits","supportsEffort":true,"supportedEffortLevels":["high"]},
+            {"value":"claude-glm-5.4[1m]","displayName":"claude-glm-5.4[1m]","description":"","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},
+            {"value":"claude-plain","displayName":"  ","supportsEffort":false},
+            {"value":"bad model","displayName":"Dropped"},
+        ])).unwrap();
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["claude-hy4[1m]", "claude-glm-5.4[1m]", "claude-plain"]);
+        assert!(models[0].is_default, "the model `default` resolves to is the account default");
+        assert_eq!(models[0].reasoning_efforts, ["default", "high"]);
+        assert_eq!(models[0].default_reasoning_effort.as_deref(), Some("default"));
+        assert_eq!(models[1].reasoning_efforts, ["default", "low", "high", "max"]);
+        assert_eq!(models[1].description.as_deref(), None);
+        assert!(models[2].reasoning_efforts.is_empty());
+        assert_eq!(models[2].label, "claude-plain");
+        assert!(parse_claude_models(&json!(null)).is_err());
+        assert!(parse_claude_models(&json!([])).is_err());
+    }
+
+    fn route_row(id: &str) -> DiscoveredModel {
+        DiscoveredModel {
+            id: id.into(), label: id.into(), description: None, is_default: false,
+            reasoning_efforts: Vec::new(), default_reasoning_effort: None,
+        }
+    }
+
+    #[test]
+    fn terminal_routes_follow_dsh_model_ids() {
+        let models: Vec<DiscoveredModel> = [
+            "gemini-4-neon-high", "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-4-carbon-low",
+            "grok-4.7-low", "grok-4.7-low-fast", "grok-4.7-high", "grok-4.7-high-fast", "grok-4.7-xhigh-fast",
+            "gpt-5.4", "opusplan",
+        ].into_iter().map(route_row).collect();
+        let route = |model: &str, effort: Option<&str>| resolve_terminal_route(&models, model, effort)
+            .map(|route| (route.id, route.effort_in_id));
+        // An exact row is launched exactly as listed.
+        assert_eq!(route("gemini-4-carbon-medium", None), Some(("gemini-4-carbon-medium".into(), false)));
+        assert_eq!(route("opusplan", Some("default")), Some(("opusplan".into(), false)));
+        // A base id plus the effort selects that row, never the fast variant.
+        assert_eq!(route("gemini-4-carbon", Some("medium")), Some(("gemini-4-carbon-medium".into(), true)));
+        assert_eq!(route("grok-4.7", Some("high")), Some(("grok-4.7-high".into(), true)));
+        assert_eq!(route("grok-4.7", Some("xhigh")), Some(("grok-4.7-xhigh-fast".into(), true)));
+        // A bare base id, or DSH's "model default" value, launches the base id.
+        for effort in [None, Some("default")] {
+            assert_eq!(route("gemini-4-carbon", effort), Some(("gemini-4-carbon".into(), false)));
+        }
+        // An unlisted effort or an unknown family stays unadvertised.
+        assert_eq!(route("gemini-4-carbon", Some("xhigh")), None);
+        assert_eq!(route("claude-opus-5-5", None), None);
+        // An ordinary id that merely shares a prefix is not an effort family.
+        assert_eq!(route("gpt-5", None), None);
+        assert_eq!(route("gemini-4", None), None);
+    }
+
+    #[test]
+    fn codebuddy_models_read_their_reasoning_levels() {
+        let models = parse_codebuddy_models(&json!({
+            "response": {"subtype": "success", "response": {"availableModels": [
+                {"modelId": "hy4std", "name": "Hy4"},
+                {"modelId": "claude-sonnet-5", "name": "Claude-Sonnet-5"},
+                {"modelId": "gpt-6-astra", "name": "GPT-6-Astra"}
+            ], "rawModels": [
+                {"id": "hy4std", "reasoning": {"defaultEffort": "high", "supportedEfforts": ["high"]}},
+                {"id": "claude-sonnet-5", "reasoning": Value::Null, "supportsReasoning": true},
+                {"id": "gpt-6-astra", "reasoning": {"defaultEffort": "low", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"]}}
+            ]}}
+        }));
+        assert_eq!(models[0].reasoning_efforts, ["high"]);
+        assert_eq!(models[0].default_reasoning_effort.as_deref(), Some("high"));
+        assert!(models[1].reasoning_efforts.is_empty());
+        // A default outside the advertised levels is not reported as one.
+        assert_eq!(models[2].default_reasoning_effort.as_deref(), Some("low"));
+    }
+
+    /// A tclaude stand-in: the wrapper's validation probe and the Agent SDK's
+    /// `initialize` control request. A real launch records its arguments.
+    fn tclaude_fixture(dir: &std::path::Path, sdk: bool) -> std::path::PathBuf {
+        let cli = dir.join("tclaude-fixture");
+        std::fs::write(&cli, format!(r#"#!/bin/sh
+if [ "$1" = --model ] && [ "$2" = kode-model-discovery ]; then
+  printf 'model "%s" is not available.\nAvailable models: claude-a[1m], claude-b[1m], opusplan\n' "$2"
+  exit 1
+fi
+if [ "$1" = --print ]; then
+  read -r request
+  {}
+  exit 0
+fi
+printf '%s\n' "$@" > "$(dirname "$0")/arguments"
+while read -r line; do :; done
+"#,
+            if sdk {
+                r#"printf '%s\n' '{"type":"system","subtype":"init"}'
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"kode-models","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Use the default model","resolvedModel":"claude-a[1m]","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-a[1m]","displayName":"claude-a[1m]","description":"x0.00 credits","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-b[1m]","displayName":"claude-b[1m]","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"sdk-only[1m]","displayName":"sdk-only[1m]","supportsEffort":true,"supportedEffortLevels":["max"]}]}}}'
+exit 0"#
+            } else {
+                "exit 3"
+            })).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        cli
+    }
+
+    #[tokio::test]
+    async fn tclaude_adds_sdk_effort_levels_to_the_ids_its_wrapper_accepts() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = tclaude_fixture(dir.path(), true).to_str().unwrap().to_owned();
+        let result = discover_models("tclaude", &cli).await.unwrap();
+        assert_eq!(result.source, "tclaude-model-validation");
+        assert!(!result.custom_allowed, "the wrapper still decides which ids exist");
+        let ids: Vec<&str> = result.models.iter().map(|model| model.id.as_str()).collect();
+        // The wrapper's list stays authoritative: the SDK-only row is not offered.
+        assert_eq!(ids, ["claude-a[1m]", "claude-b[1m]", "opusplan"]);
+        assert!(result.models[0].is_default);
+        assert_eq!(result.models[0].label, "claude-a[1m]");
+        assert_eq!(result.models[0].reasoning_efforts, ["default", "high"]);
+        assert_eq!(result.models[0].default_reasoning_effort.as_deref(), Some("default"));
+        assert_eq!(result.models[1].reasoning_efforts, ["default", "low", "high", "max"]);
+        // An id the SDK does not know keeps no effort levels.
+        assert!(result.models[2].reasoning_efforts.is_empty());
+        assert_eq!(result.models[2].label, "opusplan");
+    }
+
+    #[tokio::test]
+    async fn tclaude_without_an_sdk_catalogue_keeps_its_validated_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = tclaude_fixture(dir.path(), false).to_str().unwrap().to_owned();
+        let result = discover_models("tclaude", &cli).await.unwrap();
+        let ids: Vec<&str> = result.models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["claude-a[1m]", "claude-b[1m]", "opusplan"]);
+        assert!(result.models.iter().all(|model| model.reasoning_efforts.is_empty() && !model.is_default));
+    }
+
+    /// Prints what this machine's installed CLIs really advertise. Opt-in:
+    /// it launches the signed-in CLIs (no prompt is sent), so CI never runs it.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires installed and signed-in CLIs"]
+    async fn live_terminal_model_catalogues() {
+        let mut found = 0;
+        for backend in ["tclaude", "codebuddy", "codex", "tcodex"] {
+            let Ok(result) = discover_models(backend, backend).await else { continue };
+            found += 1;
+            eprintln!("{backend}: source={} custom_allowed={} models={}", result.source, result.custom_allowed, result.models.len());
+            for model in &result.models {
+                eprintln!("  {} | {} | default={} | efforts={:?} | default_effort={:?}", model.id, model.label,
+                    model.is_default, model.reasoning_efforts, model.default_reasoning_effort);
+            }
+        }
+        assert!(found > 0, "no Claude-family or Codex CLI answered");
     }
 
     #[test]
