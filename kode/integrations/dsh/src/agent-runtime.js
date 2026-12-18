@@ -29,7 +29,7 @@ import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
 import { autoRecallEvent, memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
-import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
+import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -842,6 +842,7 @@ export class AgentRuntimeAdapter {
           execute: executeNativeTool, agent, signal,
           seen: runtime.autoRecallSeen, query: keywords, currentPath,
           bootstrapIds: memoryPrompt && bootstrap ? new Set(bootstrap.hits.slice(0, 6).map(hit => hit.id)) : undefined,
+          title: relayTitle(taskText),
           relay: task?.source?.kind === 'agent-message' || /^Kode session message\s+/i.test(taskText ?? ''),
           metrics, onReason: value => { metrics.reason = value },
         })

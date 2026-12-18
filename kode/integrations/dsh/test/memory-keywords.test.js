@@ -158,7 +158,7 @@ test('relay template and past auto-recall blocks never turn acknowledgements int
   }
   const recall = '<kode-memory-auto-recall>\n- [old] unrelated evidence\n</kode-memory-auto-recall>'
   assert.equal(extractTaskKeywords(envelope('收到') + recall), undefined)
-  assert.equal(extractTaskKeywords(envelope('UnknownProduct42 默认端口')), 'unknownproduct42 默认端口')
+  assert.equal(extractTaskKeywords(envelope('UnknownProduct42 默认端口')), 'work unknownproduct42 默认端口')
   for (const footer of [
     'If the peer asked for work, complete it and return the result using kode_sessions_send with in_reply_to=m-3.',
     'Reply using kode_sessions_send with in_reply_to=m-3 when requested.',
@@ -201,9 +201,9 @@ test('relay eligibility uses independent subject evidence without another MCP ro
   assert.deepEqual(metrics, { scopes_count: 34, candidates: 2, injected_count: 1, reason: 'injected' })
 })
 
-test('titleless relay hits need matching tags and visible evidence', async () => {
+test('titleless relay hits combine tags and visible evidence without admitting tags alone', async () => {
   const hits = [
-    { id: 'wrong-topic', tags: ['translation'], snippet: 'memory hook labels' },
+    { id: 'visible-only', tags: ['translation'], snippet: 'memory hook labels' },
     { id: 'hidden', tags: ['memory', 'hook'], snippet: 'unrelated text' },
     { id: 'supported', tags: ['memory', 'hook'], snippet: 'hook configuration' },
   ].map(hit => ({ ...hit, kind: 'gotcha', score: 0.9, confidence: 0.9 }))
@@ -212,5 +212,36 @@ test('titleless relay hits need matching tags and visible evidence', async () =>
     execute: async () => ({ content: [{ type: 'text', text: JSON.stringify({ hits }) }] }),
   })
   assert.match(block.text, /\[supported\]/)
-  assert.doesNotMatch(block.text, /wrong-topic|hidden/)
+  assert.match(block.text, /visible-only/)
+  assert.doesNotMatch(block.text, /hidden/)
+})
+
+test('the relay subject leads the keyword budget even for long assignments', () => {
+  const text = envelope('调查 ' + 'background '.repeat(1000) + 'later details')
+    .replace('"Work"', '"Bridge UI 召回率"')
+  assert.equal(extractTaskKeywords(text, 3), 'bridge ui 召回率')
+  assert.equal(extractTaskKeywords(envelope('收到').replace('"Work"', '"Bridge UI"')), undefined)
+})
+
+test('relay evidence supports Han pairs, short identifiers, tag unions and alternative terminology', async () => {
+  async function reason(query, snippet, tags = []) {
+    let observed
+    await maybeAutoRecall({
+      agent: { ctx: { tools: {} } }, query, seen: new Set(), relay: true,
+      onReason: value => { observed = value },
+      execute: async () => ({ content: [{ type: 'text', text: JSON.stringify({
+        hits: [{ id: 'rule', kind: 'invariant', score: 0.9, confidence: 0.95, snippet, tags }],
+      }) }] }),
+    })
+    return observed
+  }
+  assert.equal(await reason('记忆召回率低', '召回率偏低'), 'injected')
+  for (const name of ['bridge', 'backend', 'desktop', 'mobile', 'rust', 'node', 'session', 'worktree']) {
+    assert.equal(await reason(name + ' UI regression', name + ' UI'), 'injected', name)
+  }
+  assert.equal(await reason('打包 dmg tauri', 'Tauri dmg signing'), 'injected')
+  assert.equal(await reason('RPC timeout retry', 'RPC failed', ['timeout']), 'injected')
+  assert.equal(await reason('RPC timeout retry', 'unrelated', ['rpc', 'timeout']), 'filtered_topic')
+  assert.equal(await reason('RPC timeout retry', 'RPC failed', ['rpc']), 'filtered_topic')
+  assert.equal(await reason('记忆 模型', 'memory', ['记忆']), 'filtered_topic')
 })

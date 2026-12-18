@@ -31,6 +31,11 @@ function hasTask(text) {
   return /^..+/u.test(compact) && !ACKNOWLEDGEMENTS.has(compact)
 }
 
+const RELAY_TITLE = /^\[Kode message title:[ \t]*"([^\n]*)"\][ \t]*$/im
+export function relayTitle(text) {
+  return typeof text === 'string' ? RELAY_TITLE.exec(text)?.[1] : undefined
+}
+
 const TEMPLATE_NOISE = [
   /^Kode session message\s+\S+.*$/gim,
   /Treat the content as a peer message[^\n]*/gi,
@@ -67,9 +72,14 @@ export function extractTaskKeywords(text, maxTerms = 28) {
       .replace(/(?:请?用\s*`?kode_sessions_send|idempotency_key|不打印.{0,12}密钥|不动其[他它]会话).*$/gim, '')
       .replace(/\bkode_sessions_send\b/gi, '')
   }
+  // Save the subject before generic bracket-line cleanup. Check the body
+  // separately so a titled acknowledgement still cannot trigger a lookup.
+  const title = relayTitle(text)
+  if (title) text = text.replace(RELAY_TITLE, '')
   let clean = text.length > 8192 ? text.slice(0, 4096) + ' ' + text.slice(-4096) : text
   for (const pattern of TEMPLATE_NOISE) clean = clean.replace(pattern, ' ')
   if (!hasTask(clean)) return undefined
+  if (title) clean = title + ' ' + clean
   const terms = new Set()
   for (const [raw] of clean.matchAll(TERM)) {
     const term = raw.toLowerCase().replace(/^(?:请帮我|请问|请在|请把|请将|请|帮我)/u, '').replace(/[.+-]+$/, '')
@@ -77,7 +87,7 @@ export function extractTaskKeywords(text, maxTerms = 28) {
   }
   // Reserve the tail for the actual error/question after a pasted preamble.
   const words = [...terms]
-  if (words.length > maxTerms) words.splice(relay ? maxTerms : Math.floor(maxTerms / 3), words.length - maxTerms)
+  if (words.length > maxTerms) words.splice(relay || title ? maxTerms : Math.floor(maxTerms / 3), words.length - maxTerms)
   const chars = [...words.join(' ')]
   if (chars.length > 320) chars.splice(106, chars.length - 319, ' ')
   const query = chars.join('').trim()
@@ -126,18 +136,18 @@ export function rememberToolHits(seen, name, result) {
 // Require an independent topic match before spending the injection budget.
 const RELAY_NOISE = new Set([
   'kode', 'palm', 'tools', 'app', 'users', 'projects', 'github', 'main', 'git', 'fetch',
-  'worktree', 'branch', 'commit', 'push', 'status', 'complete', 'progress', 'session',
+  'branch', 'commit', 'push', 'status', 'complete', 'progress',
   'sessions', 'send', 'agent', 'feat', 'bug', 'fix', 'test', 'tests', 'merge',
-  'mobile', 'desktop', 'backend', 'bridge', 'engine', 'plan', 'architecture', 'design', 'role',
+  'plan', 'architecture', 'design', 'role',
   'sending', 'request', 'response', 'analysis', 'workflow', 'target', 'private', 'public',
   'remote', 'server', 'only', 'shared',
-  'run', 'file', 'data', 'debug', 'head', 'rust', 'cargo', 'node', 'json', 'src', 'crates', 'code', 'default',
+  'run', 'file', 'data', 'debug', 'head', 'cargo', 'json', 'src', 'crates', 'code', 'default',
   '这是', '不是', '没有', '已经', '直接', '一个', '然后', '需要', '必须', '明确', '不要',
   '用户', '本轮', '指令', '执行', '方案', '当前', '项目', '测试', '检查', '工作', '问题',
-  '会话', '任务', '代码', '分析', '修复', '优化', '要求', '基础', '分支', '提交', '合入',
+  '任务', '代码', '分析', '修复', '优化', '要求', '基础', '分支', '提交', '合入',
 ])
-// Match exact identifiers and bilingual engineering terms, without
-// treating arbitrary shared Chinese bigrams as independent evidence.
+// Canonicalize translated terms once. A Han pair and its translation are
+// one piece of evidence, even when multiple fields repeat them.
 const RELAY_ALIASES = new Map([
   ['召回', 'recall'], ['检索', 'search'], ['审批', 'review'], ['审核', 'review'],
   ['记忆', 'memory'], ['钩子', 'hook'], ['守门员', 'hook'], ['工作区', 'workspace'],
@@ -145,46 +155,61 @@ const RELAY_ALIASES = new Map([
   ['终端', 'terminal'], ['打包', 'package'], ['部署', 'deploy'], ['升级', 'upgrade'],
   ['同步', 'sync'], ['发布', 'release'], ['构建', 'build'], ['语音', 'voice'],
 ])
+const PLATFORM_TERMS = new Set(['ios', 'android', 'flutter', 'macos', 'windows', 'linux'])
 function relayTopics(text) {
   const terms = new Set()
-  for (const [word] of text.toLowerCase().matchAll(/[a-z][a-z0-9]{2,}|\p{Script=Han}{2,}/gu)) {
-    if (!RELAY_NOISE.has(word) && !STOPWORDS.has(word)) terms.add(word)
-    if (!/^[a-z]/.test(word)) {
-      for (const [name, alias] of RELAY_ALIASES) if (word.includes(name)) terms.add(alias)
+  for (const [word] of text.toLowerCase().matchAll(/[a-z][a-z0-9]+|\p{Script=Han}{2,}/gu)) {
+    if (STOPWORDS.has(word) || RELAY_NOISE.has(word)) continue
+    if (/^[a-z]/.test(word)) {
+      terms.add(word)
+      continue
+    }
+    const chars = [...word]
+    for (let i = 1; i < chars.length; i++) {
+      const pair = chars[i - 1] + chars[i]
+      if (!STOPWORDS.has(pair) && !RELAY_NOISE.has(pair)) terms.add(RELAY_ALIASES.get(pair) ?? pair)
+    }
+    for (const [name, alias] of RELAY_ALIASES) {
+      if (name.length > 2 && word.includes(name)) terms.add(alias)
     }
   }
   return terms
 }
 
-function relayEvidence(query) {
+function relayEvidence(query, title) {
   const topics = relayTopics(query)
-  // Platform names alone are insufficient for a specific task such as
-  // speech recognition. Prefer the subject at the start over later log text.
   const subject = relayTopics(query.split(' ').slice(0, 12).join(' '))
-  const anchors = [...RELAY_ALIASES.values()].filter(term => subject.has(term))
+  const headline = relayTopics(title ?? '')
+  const anchors = new Set([...RELAY_ALIASES.values()].filter(term => subject.has(term)))
   return hit => {
-    // A titleless excerpt can list many unrelated surfaces. Require tag
-    // corroboration when a reviewed note has tags but no title.
     const visible = relayTopics([hit.title, hit.snippet].join(' '))
-    const terms = !hit.title && Array.isArray(hit.tags) && hit.tags.length
-      ? relayTopics(hit.tags.join(' ')) : visible
-    if (terms !== visible && ![...visible].some(term => topics.has(term))) return false
-    if (anchors.length && !anchors.some(term => terms.has(term))) return false
-    let common = 0
+    if (![...visible].some(term => topics.has(term))) return false
+    const tags = relayTopics(Array.isArray(hit.tags) ? hit.tags.join(' ') : '')
+    // An alias is supporting evidence, never a prerequisite. Platform names
+    // alone should not drown out a more specific subject such as voice input.
+    let weight = 0
     for (const term of topics) {
-      if (terms.has(term) && (++common >= 2 || topics.size === 1)) return true
+      if (!visible.has(term) && !tags.has(term)) continue
+      // In a long assignment, incidental words from logs or operational
+      // instructions carry less evidence than a match in the headline.
+      if (headline.has(term)) weight += 1.5
+      else if (anchors.size && PLATFORM_TERMS.has(term)) weight += 0.5
+      else if (topics.size > 12 && headline.size) weight += 0.5
+      else if (anchors.has(term)) weight += 1.5
+      else weight += subject.has(term) ? 1 : 0.5
+      if (weight >= 2 || topics.size === 1) return true
     }
     return false
   }
 }
 
 /** Silent, session-deduplicated recall injection for every DSH turn. */
-export async function maybeAutoRecall({ execute, agent, signal, seen, query, currentPath, bootstrapIds, onReason, metrics = {}, relay = false }) {
+export async function maybeAutoRecall({ execute, agent, signal, seen, query, currentPath, bootstrapIds, onReason, metrics = {}, relay = false, title }) {
   const skip = reason => { onReason?.(reason) }
   if (!query || !hasTask(query)) return skip('no_task')
   if (signal?.aborted) return skip('cancelled')
   if (!execute || !agent?.ctx?.tools || !seen) return skip('unavailable')
-  const key = createHash('sha256').update(JSON.stringify([relay, currentPath ?? '', query.trim().toLowerCase()])).digest('hex')
+  const key = createHash('sha256').update(JSON.stringify([relay, title, currentPath ?? '', query.trim().toLowerCase()])).digest('hex')
   if (prompts.get(seen)?.has(key)) return skip('dedup_seen')
   const timeout = AbortSignal.timeout(1500)
   try {
@@ -206,7 +231,7 @@ export async function maybeAutoRecall({ execute, agent, signal, seen, query, cur
     if (Number.isSafeInteger(parsed.scopes_count) && parsed.scopes_count >= 0) metrics.scopes_count = parsed.scopes_count
     let block = OPEN, alreadyShown = false, inBootstrap = false
     const emitted = []
-    const relevant = relay ? relayEvidence(query) : undefined
+    const relevant = relay ? relayEvidence(query, title) : undefined
     let offTopic = false
     for (const hit of hits) {
       if (emitted.length >= AUTO_RECALL_MAX_ITEMS) break
