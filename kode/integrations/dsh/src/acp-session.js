@@ -1,10 +1,11 @@
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
 import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
-import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
+import { prepareClaudeResume } from './bot-runtime-overlay.js'
+import { RequestError, client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
-import { writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { chmod, symlink, writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -74,7 +75,14 @@ export class AcpSession {
       const launcher = join(this.launchRoot, 'cli.mjs')
       // The upstream bridge accepts a configurable Claude executable. This tiny
       // launcher preserves argument arrays and custom wrappers without a shell.
-      await writeFile(launcher, `import {spawn} from 'node:child_process';\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst child=spawn(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env,stdio:'inherit',shell:false});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o600 })
+      // Kernels split shebangs on whitespace, including macOS Application Support.
+      let node = process.execPath
+      if (process.platform !== 'win32' && (/\s/.test(node) || Buffer.byteLength(node) > 120)) {
+        node = join(this.launchRoot, 'node')
+        await symlink(process.execPath, node)
+      }
+      await writeFile(launcher, `#!${node}\nimport {spawn} from 'node:child_process';\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst child=spawn(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env,stdio:'inherit',shell:false});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o700 })
+      if (process.platform !== 'win32') await chmod(launcher, 0o700)
       this.lifetime.signal.throwIfAborted()
       this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })
     } else {
@@ -204,6 +212,7 @@ export class AcpSession {
     } finally { this.replay = undefined }
   }
   async forkHistory(threadId, boundary, signal) {
+    if (!prepareClaudeResume(this.profile, this.cwd, threadId)) return
     await this.initialize(signal)
     const capabilities = this.info.agentCapabilities
     if (!capabilities?.loadSession || !capabilities.sessionCapabilities?.fork) return
@@ -246,7 +255,7 @@ export class AcpSession {
     } finally { this.replay = undefined }
   }
   async forkBranch(sourceThreadId, { claudeBoundary, canUseLatest = false } = {}, tools = [], signal = this.lifetime.signal) {
-    if (!sourceThreadId) return undefined
+    if (!sourceThreadId || !prepareClaudeResume(this.profile, this.cwd, sourceThreadId)) return undefined
     signal.throwIfAborted()
     await this.initialize(signal)
     const capabilities = this.info.agentCapabilities
@@ -358,6 +367,9 @@ export class AcpSession {
   }
   async open(binding, tools, signal = this.lifetime.signal) {
     signal.throwIfAborted()
+    if (binding.threadId && !prepareClaudeResume(this.profile, this.cwd, binding.threadId)) {
+      throw RequestError.resourceNotFound(binding.threadId)
+    }
     await this.initialize(signal)
     this.tools = tools
     const mcpServers = []
