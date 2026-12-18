@@ -6,7 +6,12 @@ function normalizeTriggerPrompt(value) {
 
 /** The bridge owns the default; the UI, live turns and tool directory use the same rule. */
 export function delegationTriggerPolicy(settings, catalog) {
-  if (catalog?.delegationEnabled === false) return undefined
+  if (catalog?.delegationEnabled === false || catalog?.delegationAutoTrigger === false) return undefined
+  if (catalog?.delegationAutoTrigger !== true) {
+    const scope = catalog?.delegationAutoScope ?? settings?.delegation_auto_scope
+    if (scope === 'explicit') return undefined
+    if (scope === 'partners' && catalog && !catalog.botId) return undefined
+  }
   const overridePrompt = normalizeTriggerPrompt(catalog?.delegationTrigger)
   if (overridePrompt) return { prompt: overridePrompt }
   if (typeof settings?.delegation_trigger_prompt !== 'string') return undefined
@@ -17,7 +22,7 @@ export function delegationTriggerPolicy(settings, catalog) {
 function shouldReadTurnRule(session, messages, tools, observing, toolName) {
   // Native subagents carry lineage in the header. Kode worker assignments,
   // peer replies and notices instead come through as non-human inbox inputs.
-  if (observing || session.header.origin === 'subagent' || session.header.delegationDepth > 0
+  if (observing || session.header.parentSession || session.header.origin === 'subagent' || session.header.delegationDepth > 0
     || !tools?.some(tool => tool.name === toolName)) return false
   return messages.some(message => {
     if (!['user', 'human'].includes(message.source?.kind) || message.id?.startsWith('kode-handoff-')) return false
@@ -68,7 +73,7 @@ export function stripTaskBoardInput(text) {
 }
 
 export function delegationTriggerInput(settings, { codex, steering = false, catalog } = {}) {
-  if (catalog?.delegationEnabled === false) return undefined
+  if (catalog?.delegationEnabled === false || catalog?.delegationAutoTrigger === false) return undefined
   const enabled = catalog?.delegationEnabled === true
     ? settings?.messaging_enabled !== false
     : Boolean(settings?.messaging_enabled)

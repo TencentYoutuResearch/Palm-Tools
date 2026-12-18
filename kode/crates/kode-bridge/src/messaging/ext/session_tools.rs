@@ -399,7 +399,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         json!({"name":"kode_nodes_list","description":"List local, direct, SSH and cloud nodes available for session dispatch.","inputSchema":{"type":"object","properties":{}}}),
         json!({
             "name": "kode_sessions_create",
-            "description": "Create and assign a worker session in a target project directory (TUI or DSH). Before starting a direct user task that could fit a role (for example, bug diagnosis), read the current delegationTrigger rule in kode_sessions_list. Follow it even if the user did not ask for a new session. Use role_id for a matching enabled role. Handle peer assignments and replies directly without dispatching the same work again.",
+            "description": "Create and assign a worker session in a target project directory (TUI or DSH). Use when the user asks to delegate work or when the active session enables an automatic delegationTrigger rule in kode_sessions_list. Use role_id for a matching enabled role. Handle peer assignments and replies directly without dispatching the same work again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -676,20 +676,25 @@ async fn session_policy(hub: &Arc<Hub>, source: &str, bot: Option<&bots::Bot>, s
         });
     }
     if !enabled {
+        value["delegationAutoTrigger"] = json!(false);
         return value;
     }
-    let trigger = async {
-        let prompt = bot.and_then(|b| b.delegation.as_ref())
-            .and_then(|d| d.trigger_prompt.as_deref()).map(str::trim).filter(|p| !p.is_empty());
-        match prompt {
-            Some(prompt) => Ok(prompt.to_owned()),
-            None => settings.delegation_trigger(hub).await,
-        }
-    };
-    let (roles, prompt) = tokio::join!(delegation_roles::catalog(hub, bot), trigger);
-    if let (Ok(roles), Ok(prompt)) = (roles, prompt) {
+    let bot_override = bot.and_then(|b| b.delegation.as_ref()).and_then(|d| d.enabled);
+    let (roles, policy) = tokio::join!(delegation_roles::catalog(hub, bot), settings.delegation_policy(hub));
+    if let (Ok(roles), Ok(policy)) = (roles, policy) {
+        let auto_trigger = policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
         value["delegationRoles"] = json!(roles);
-        value["delegationTrigger"] = json!({ "prompt": prompt });
+        value["delegationAutoScope"] = json!(policy.auto_scope);
+        value["delegationAutoTrigger"] = json!(auto_trigger);
+        if auto_trigger {
+            let prompt = bot.and_then(|b| b.delegation.as_ref())
+                .and_then(|d| d.trigger_prompt.as_deref())
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| policy.effective_prompt());
+            value["delegationTrigger"] = json!({ "prompt": prompt });
+        }
     } else {
         value["delegationRolesError"] = json!("Cannot read delegation settings from the controlling Kode backend; retry before selecting a role.");
     }

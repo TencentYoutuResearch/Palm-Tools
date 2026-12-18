@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import { delegationTriggerInput, delegationTriggerPolicy } from '../src/delegation-trigger.js'
+import { delegationTriggerInput, delegationTriggerPolicy, shouldReadDelegationTrigger } from '../src/delegation-trigger.js'
 import { AgentRuntimeAdapter, resolveEffectiveMemoryConfig } from '../src/agent-runtime.js'
 import { installSessionCreator } from '../src/session-create.js'
 import { storedBot } from '../src/bots-api.js'
@@ -101,12 +101,14 @@ function createRenderer() {
 function buildClientHarness({
   globalRoles = [],
   globalTriggerPrompt = '',
+  globalAutoScope = 'partners',
   defaultTriggerPrompt = 'Default global delegation trigger.',
   globalMemoryEnabled = true,
   memorySummaryData = null,
   memoryFactsByScope = {},
   onBotsCall,
   onFetchHost,
+  onIntegrationUpdate,
   onOpenMemoryPage,
 } = {}) {
   const r = createRenderer()
@@ -172,7 +174,7 @@ function buildClientHarness({
         return {
           ok: true, status: 200,
           json: async () => ({
-            settings: { messaging_enabled: true, memory_enabled: globalMemoryEnabled, delegation_trigger_prompt: globalTriggerPrompt },
+            settings: { messaging_enabled: true, memory_enabled: globalMemoryEnabled, delegation_trigger_prompt: globalTriggerPrompt, delegation_auto_scope: globalAutoScope },
             delegationTrigger: { defaultPrompt: defaultTriggerPrompt },
           }),
         }
@@ -207,11 +209,12 @@ function buildClientHarness({
     },
     useIntegrationSettings: () => ({
       data: {
-        settings: { messaging_enabled: true, memory_enabled: globalMemoryEnabled, delegation_trigger_prompt: globalTriggerPrompt },
+        settings: { messaging_enabled: true, memory_enabled: globalMemoryEnabled, delegation_trigger_prompt: globalTriggerPrompt, delegation_auto_scope: globalAutoScope },
         delegationTrigger: { defaultPrompt: defaultTriggerPrompt },
       },
-      busy: false, error: '', recoveryNeeded: false, update: async () => null,
+      busy: false, error: '', recoveryNeeded: false, update: async payload => (onIntegrationUpdate ? onIntegrationUpdate(payload) : null),
     }),
+    SessionRuleSettings: 'SessionRuleSettings',
     useWatches: () => ({ data: { tasks: [], watches: [], runs: [] }, error: '' }),
     useAvatarLibrary: () => ({ avatars: [], loaded: true, error: '' }),
     useAvatarRules: () => ({ rules: [] }),
@@ -282,7 +285,7 @@ function buildClientHarness({
     botsPageSource,
     memoryPageSource,
     delegationSettingsSource,
-    'Object.assign(globalThis, { BOT_SETTINGS_TABS, BOT_SETTINGS_TAB_IDS, normalizeBotSettingsTab, storedBotFields, normalizeBotDelegation, normalizeBotMemory, BotSettingsPage, BotDelegationTab, BotMemoryTab, BotQuickCreateForm, createBot, publishBots, botsStore, KodeMemoryPage, requestMemoryPageTarget, consumeMemoryPageTarget, publishMemory, fetchGlobalDelegationConfig, DelegationRolesEditorList, DelegationRoleEditor, DelegationRoleToggle })',
+    'Object.assign(globalThis, { BOT_SETTINGS_TABS, BOT_SETTINGS_TAB_IDS, normalizeBotSettingsTab, storedBotFields, normalizeBotDelegation, normalizeBotMemory, BotSettingsPage, BotDelegationTab, BotMemoryTab, BotQuickCreateForm, createBot, publishBots, botsStore, KodeMemoryPage, requestMemoryPageTarget, consumeMemoryPageTarget, publishMemory, fetchGlobalDelegationConfig, DelegationRolesEditorList, DelegationRoleEditor, DelegationRoleToggle, DelegationTriggerSettings })',
   ].join('\n'), scope)
   return { scope, renderer: r, fetchCalls, botsCalls, memoryCalls, openMemoryCalls, profiles }
 }
@@ -1007,4 +1010,57 @@ test('BotSettingsPage skills tab upgrades to 插件与技能 with 4-stat overvie
   scope.publishHubData('local', structuredClone(hubData))
   tree = render()
   assert.match(r.textOf(tree), /更新 Kode 服务后即可为本伙伴独立启停专属插件/)
+})
+
+test('delegationTriggerPolicy, shouldReadDelegationTrigger, and DelegationTriggerSettings honor delegation_auto_scope', async () => {
+  const settings = {
+    messaging_enabled: true,
+    delegation_trigger_prompt: 'Global rule.',
+    default_delegation_trigger_prompt: 'Built-in default.',
+    delegation_auto_scope: 'partners',
+  }
+  // Plain session under partners scope gets no auto-trigger rule
+  assert.equal(delegationTriggerPolicy(settings, { botId: null, delegationEnabled: true, delegationAutoScope: 'partners', delegationAutoTrigger: false }), undefined)
+  assert.equal(delegationTriggerInput(settings, { codex: false, catalog: { botId: null, delegationEnabled: true, delegationAutoScope: 'partners', delegationAutoTrigger: false } }), undefined)
+  // Partner session under partners scope gets trigger rule
+  assert.deepEqual(
+    delegationTriggerPolicy(settings, { botId: 'b1', delegationEnabled: true, delegationAutoScope: 'partners', delegationAutoTrigger: true, delegationTrigger: { prompt: 'Partner rule.' } }),
+    { prompt: 'Partner rule.' },
+  )
+  // Explicit scope suppresses auto-trigger even without catalog.delegationAutoTrigger, unless explicitly forced true by a partner
+  assert.equal(delegationTriggerPolicy({ ...settings, delegation_auto_scope: 'explicit' }, undefined), undefined)
+  assert.deepEqual(
+    delegationTriggerPolicy({ ...settings, delegation_auto_scope: 'explicit' }, { botId: 'b1', delegationEnabled: true, delegationAutoScope: 'explicit', delegationAutoTrigger: true, delegationTrigger: { prompt: 'Forced bot.' } }),
+    { prompt: 'Forced bot.' },
+  )
+  // Child session with parentSession never reads delegation trigger
+  const msg = { id: 'm1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }
+  const tools = [{ name: 'kode_sessions_create' }]
+  assert.equal(shouldReadDelegationTrigger({ header: { parentSession: 'root' } }, [msg], tools, false), false)
+  assert.equal(shouldReadDelegationTrigger({ header: {} }, [msg], tools, false), true)
+
+  // DelegationTriggerSettings renders auto scope radiogroup and updates delegation_auto_scope
+  const updates = []
+  const harness = buildClientHarness({
+    globalAutoScope: 'partners',
+    globalTriggerPrompt: 'Custom rule',
+    onIntegrationUpdate: payload => { updates.push(payload); return { settings: payload.settings } },
+  })
+  const tree = harness.renderer.expand(harness.renderer.h(harness.scope.DelegationTriggerSettings, { embedded: true }))
+  const radios = harness.renderer.findAll(tree, n => n.type === 'button' && n.props?.role === 'radio')
+  assert.deepEqual(radios.map(harness.renderer.textOf), ['仅伙伴', '仅显式触发', '全部顶层会话'])
+  assert.equal(radios[0].props['aria-checked'], true)
+  radios[1].props.onClick()
+  assert.deepEqual(plain(updates), [{ action: 'configure', settings: { delegation_auto_scope: 'explicit' } }])
+
+  // BotDelegationTab reflects explicit global scope when partner is set to follow global
+  const explicitHarness = buildClientHarness({ globalAutoScope: 'explicit' })
+  const botTree = explicitHarness.renderer.expand(explicitHarness.renderer.h(explicitHarness.scope.BotDelegationTab, {
+    bot: { id: 'b1', name: 'PM', backend_key: 'claude' },
+    draft: { delegation: { enabled: null, triggerPrompt: null, roles: [] } },
+    busy: false,
+    onChange: () => {},
+  }))
+  await settle()
+  assert.match(explicitHarness.renderer.textOf(botTree), /当前全局为仅显式触发/)
 })
