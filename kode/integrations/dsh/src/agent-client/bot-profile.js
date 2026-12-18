@@ -433,6 +433,12 @@
     return undefined
   }
   function botVisualState(bot, statuses, catalogById, watches, links, dirSessions) {
+    const resolvedDirSessions = dirSessions ?? (typeof workspaceDirectoryStore === 'object'
+      ? (() => {
+        const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
+        return dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
+      })()
+      : undefined)
     const directIds = botSessionIds(bot, catalogById)
     const ids = botLinkedSessionIds(bot, catalogById, links)
     const isPending = id => Boolean(statuses?.get?.(id)?.pendingInteraction ?? catalogById?.[id]?.pendingInteraction)
@@ -440,7 +446,7 @@
       const live = statuses?.get?.(id)
       if (live && typeof live.running === 'boolean') return live.running
       if (typeof catalogById?.[id]?.running === 'boolean') return catalogById[id].running
-      return dirSessions?.find?.(row => row?.id === id)?.running === true
+      return resolvedDirSessions?.find?.(row => row?.id === id)?.running === true
     }
     if (directIds.some(isPending)) return 'awaiting'
     const mainId = bot?.main_session_id
@@ -448,7 +454,13 @@
     const childWorking = ids.some(id => id !== mainId && (isRunning(id) || isPending(id)))
     const watchWorking = Boolean(watches?.runs?.some(run => run.bot === bot?.id && ['starting', 'running', 'needs_user'].includes(run.status)))
     if (childWorking || watchWorking) return 'delegating'
-    if (botNotificationUnread(bot, watches) > 0) return 'done'
+    const mainDone = Boolean(mainId) && !isRunning(mainId) && Boolean(
+      statuses?.get?.(mainId)?.completionUnread
+      ?? catalogById?.[mainId]?.completionUnread
+      ?? catalogById?.[mainId]?.completed
+      ?? resolvedDirSessions?.find?.(row => row?.id === mainId)?.completed,
+    )
+    if (mainDone || botNotificationUnread(bot, watches) > 0) return 'done'
     return 'idle'
   }
   function botsActivitySummary(bots, statuses, catalogById, watches, links) {
@@ -478,7 +490,8 @@
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
-      return () => { a?.(); b?.(); tree?.delete?.(listener) }
+      const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
+      return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
     }
     // The sidebar badges only depend on unread/pending/activity facts for the roster.
     // Native list updates for unrelated sessions no longer rerender the section.
@@ -767,32 +780,25 @@
       tree?.add?.(listener)
       watches?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
-      return () => { a?.(); b?.(); tree?.delete?.(listener); watches?.delete?.(listener); dir?.() }
+      const roster = typeof botsStore === 'object'
+        ? botsStore?.subscribe?.(listener)
+        : (typeof botsListeners === 'object' ? (botsListeners?.add?.(listener), () => botsListeners?.delete?.(listener)) : undefined)
+      return () => { a?.(); b?.(); tree?.delete?.(listener); watches?.delete?.(listener); dir?.(); roster?.() }
     }
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
       if (!enabled || !bot) return 'idle'
+      const rosterSnap = typeof botsStore === 'object'
+        ? botsStore?.getSnapshot?.()
+        : (typeof botsSnapshot === 'object' ? botsSnapshot : undefined)
+      const rosterBot = bot.id ? rosterSnap?.data?.bots?.find?.(row => row?.id === bot.id) : undefined
+      const currentBot = rosterBot && rosterBot !== bot ? { ...bot, ...rosterBot } : bot
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
       const watches = typeof watchesSnapshot === 'object' ? watchesSnapshot?.data : undefined
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
       const dirSessions = dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
-      if (typeof botVisualState === 'function') return botVisualState(bot, statuses, byId, watches, undefined, dirSessions)
-      const ids = botLinkedSessionIds(bot, byId)
-      const isPending = id => Boolean(statuses?.get?.(id)?.pendingInteraction ?? byId[id]?.pendingInteraction)
-      const isRunning = id => {
-        const live = statuses?.get?.(id)
-        if (live && typeof live.running === 'boolean') return live.running
-        if (typeof byId[id]?.running === 'boolean') return byId[id].running
-        return dirSessions?.find?.(row => row?.id === id)?.running === true
-      }
-      const directIds = typeof botSessionIds === 'function' ? botSessionIds(bot, byId) : ids
-      if (directIds.some(isPending)) return 'awaiting'
-      if (bot?.main_session_id && isRunning(bot.main_session_id)) return 'running'
-      if (ids.some(id => id !== bot?.main_session_id && (isRunning(id) || isPending(id)))) return 'delegating'
-      if (watches?.runs?.some(run => run.bot === bot?.id && ['starting', 'running', 'needs_user'].includes(run.status))) return 'delegating'
-      if (typeof botNotificationUnread === 'function' && botNotificationUnread(bot, watches) > 0) return 'done'
-      return 'idle'
+      return botVisualState(currentBot, statuses, byId, watches, undefined, dirSessions)
     })
   }
   function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus }) {

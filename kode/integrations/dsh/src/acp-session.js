@@ -17,8 +17,10 @@ import { cursorModelVariant, resolveAdvertisedModel, resolveModelIntent } from '
 import { modeAllowed } from './native-commands.js'
 import { cursorConfigDir, ensureCursorAcpSession, ensureCursorCliChat } from './cursor-storage.js'
 import { findExecutable } from './agent-defaults.js'
+import { stripTaskBoardInput } from './delegation-trigger.js'
 
 const startupMethods = new Set(['initialize', 'session/new', 'session/resume', 'session/load', 'session/fork'])
+const taskBoardReplayAllowance = 8192
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
 const isEffortOption = option => option.type === 'select' && (option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id))
 const isFastOption = option => /^(?:fast|fast[_-]mode)$/i.test(option.id)
@@ -200,7 +202,8 @@ export class AcpSession {
     try {
       if (this.profile.type === 'cursor') await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
       await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: [] }, signal)
-      return { available: true, timeline: messages, history_window: { count: messages.length, truncated } }
+      const timeline = messages.map(row => row.role === 'user' ? { ...row, text: stripTaskBoardInput(row.text) } : row).filter(row => row.text)
+      return { available: true, timeline, history_window: { count: timeline.length, truncated } }
     } finally { this.replay = undefined }
   }
   async forkHistory(threadId, boundary, signal) {
@@ -210,6 +213,10 @@ export class AcpSession {
     const { previousText, targetText } = boundary
     let row, previous, found, matches = 0
     const settle = () => {
+      if (row?.role === 'user' && row.text) {
+        row.text = stripTaskBoardInput(row.text)
+        if (!row.text) { row = undefined; return }
+      }
       if (row?.role === 'user' && row.text === targetText && previous?.role === 'agent' && previous.text === previousText) {
         found = previous.id
         matches++
@@ -226,7 +233,7 @@ export class AcpSession {
       const id = update.messageId
       if (!id) { settle(); previous = undefined; return }
       if (id !== row?.id || role !== row.role) { settle(); row = { id, role, text: '' } }
-      const limit = (role === 'user' ? targetText : previousText).length
+      const limit = role === 'user' ? targetText.length + taskBoardReplayAllowance : previousText.length
       if (update.content?.type !== 'text' || row.text === null || row.text.length + update.content.text.length > limit) row.text = null
       else row.text += update.content.text
     } }
@@ -259,6 +266,10 @@ export class AcpSession {
       const entries = []
       let row
       const settle = () => {
+        if (row?.role === 'user' && row.text) {
+          row.text = stripTaskBoardInput(row.text)
+          if (!row.text) { row = undefined; return }
+        }
         if (row) entries.push(row)
         row = undefined
       }
@@ -271,7 +282,8 @@ export class AcpSession {
         const id = update.messageId
         if (!id) { settle(); entries.push({ role: 'unknown' }); return }
         if (id !== row?.id || role !== row.role) { settle(); row = { id, role, text: '' } }
-        if (update.content?.type !== 'text' || row.text === null || row.text.length + update.content.text.length > maxLen) row.text = null
+        const limit = role === 'user' ? maxLen + taskBoardReplayAllowance : maxLen
+        if (update.content?.type !== 'text' || row.text === null || row.text.length + update.content.text.length > limit) row.text = null
         else row.text += update.content.text
       } }
       try {

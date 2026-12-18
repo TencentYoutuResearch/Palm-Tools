@@ -144,6 +144,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/agent-bindings", get(agent_bindings).post(save_agent_bindings).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/api/v1/messaging/workbench/agents", get(agent_catalog).post(change_agent))
         .route(kode_relay_protocol::BOT_ROSTER_PATH, get(bot_roster).post(change_bots))
+        .route("/api/v1/messaging/workbench/bots/owner", get(bot_session_owner))
         .route("/api/v1/messaging/workbench/sessions", get(workbench_sessions))
         .route("/api/v1/messaging/workbench/workspaces", get(workspaces).post(change_workspace))
         .route("/api/v1/messaging/workbench/workspaces/hosts", get(workspace_hosts))
@@ -484,6 +485,21 @@ async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<se
     admin(&hub,&h)?;
     tokio::task::spawn_blocking(move || desktop_bot_roster(&hub))
         .await.map_err(|e| Error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+#[derive(Deserialize)]
+struct BotOwnerQuery {
+    session_id: String,
+}
+
+async fn bot_session_owner(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Query(query): Query<BotOwnerQuery>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    let bot = super::ext::session_tools::session_owner(&hub, &query.session_id)?;
+    Ok(Json(json!({"bot_id":bot.map(|bot| bot.id)})))
 }
 
 fn desktop_bot_roster(hub: &Hub) -> Result<Json<serde_json::Value>> {

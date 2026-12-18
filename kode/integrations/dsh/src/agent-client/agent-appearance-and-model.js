@@ -316,7 +316,9 @@
         ? 'running'
         : ((isPartnerMain && partnerStatus === 'delegating') || status === 'delegating' || delegatingFromTree)
           ? 'delegating'
-          : (status ?? (currentSession?.running ? 'running' : 'idle'))
+          : ((isPartnerMain && partnerStatus === 'done') || status === 'done')
+            ? 'done'
+            : (status ?? (currentSession?.running ? 'running' : 'idle'))
     const avatar = h(AgentAvatar, { profile, host, size: panel ? 32 : 24, status: avatarStatus })
     if (panel) {
       // Two lines beside a 32px avatar: the name with its edit pencil right after it, then the Agent type.
@@ -514,6 +516,7 @@
       const resolvedStatus = status === 'awaiting' || partnerStatus === 'awaiting' ? 'awaiting'
         : status === 'running' || partnerStatus === 'running' ? 'running'
         : partnerStatus === 'delegating' || status === 'delegating' ? 'delegating'
+        : status === 'done' || partnerStatus === 'done' ? 'done'
         : (status ?? 'idle')
       return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size: 20, status: resolvedStatus })
     }
