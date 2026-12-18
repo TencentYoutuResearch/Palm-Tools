@@ -1301,7 +1301,7 @@ separate Client combo that still needs its own `ctx.locale.bind('kode')` wiring.
 
 ### Desktop runtime resource settings
 
-The Kode launcher limits the DSH Node old generation to 384 MiB by default.
+The Kode launcher limits the DSH Node old generation to 1024 MiB by default.
 Set `KODE_DSH_HEAP_MB` to an integer of at least 128 to adjust it. This is
 not a limit on RSS, native buffers or child processes. On Unix with Node
 execve and the npm bin link, DSH replaces the launcher. Set

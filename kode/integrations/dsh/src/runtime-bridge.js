@@ -478,7 +478,7 @@ export class RuntimeBridge {
       }
       const dueEntries = []
       for (const [id, entry] of this.coldQueue) {
-        if (archived.has(id) || !this.lastDirectoryItems.has(id)) {
+        if (archived.has(id) || !this.lastDirectoryItems.has(id) || agentsService?.get?.(id)) {
           this.coldQueue.delete(id)
           continue
         }
@@ -824,17 +824,22 @@ export class RuntimeBridge {
       // Oversized logs are negatively cached by stamp + file version so background
       // backfill never re-probes unchanged oversized logs. Unnamed histories stay
       // retryable on the 60s retry schedule without dirtying the directory.
-      if (entry.stamp && entry.oversized) {
+      if (!entry.stamp) {
+        // Once a live agent attaches, remove any stale cold backfill entry so
+        // publishTask does not keep waking on an already-live session.
+        this.coldQueue.delete(id)
+        this.coldRetries.delete(id)
+      } else if (entry.oversized) {
         const fileHit = oversizedNegativeCacheHit(controller, query, id)
         this.oversizedNegative.set(id, { stampHash: entry.stamp, fileVersion: fileHit?.versionKey ?? null, checkedAt: Date.now() })
         this.coldRetries.delete(id)
         this.coldQueue.delete(id)
-      } else if (entry.stamp && !sessionTitle(entry.dto.title)) {
+      } else if (!sessionTitle(entry.dto.title)) {
         const retryAt = Date.now() + COLD_INSPECTION_RETRY_MS
         this.coldRetries.set(id, { stamp: entry.stamp, attempts: 1, retryAt, reason: 'unnamed' })
         const existing = this.coldQueue.get(id)
         if (existing) existing.dueAt = retryAt
-      } else if (entry.stamp) {
+      } else {
         this.coldStamps.set(id, entry.stamp)
         this.coldRetries.delete(id)
         this.oversizedNegative.delete(id)
@@ -852,7 +857,10 @@ export class RuntimeBridge {
     for (const item of work) {
       this.stop.signal.throwIfAborted()
       const { row, agent, stamp, getStampHash, unchanged, priority, previewOnly, legacyPreview } = item
-      if (unchanged || item.skipped || item.deferred) continue
+      if (unchanged || item.skipped || item.deferred) {
+        if (canColdBackfill && unchanged && !item.legacyPreview) this.coldQueue.delete(row.sessionId)
+        continue
+      }
       if (!legacyPreview) this.coldStamps.delete(row.sessionId)
       if (!agent) this.liveState.delete(row.sessionId)
       let prepared, oversized = false

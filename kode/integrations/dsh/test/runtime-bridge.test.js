@@ -1590,3 +1590,28 @@ test('stream-only publications share one request and map unordered IDs by sessio
   assert.deepEqual(done, entries)
   assert.equal(bridge.ids.get('4'), 4)
 })
+
+test('coldQueue drops sessions that become live so background backfill does not spin', async () => {
+  const now = Date.now()
+  const rows = [{ sessionId: 's-live', title: 'Live', blank: false, updatedAt: now }]
+  const liveAgents = new Map()
+  const ctx = {
+    sessionController: { list: async () => ({ items: rows }) },
+    agents: { get: id => liveAgents.get(id), values: () => liveAgents.values() },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const bridge = new RuntimeBridge(ctx, {
+    call: async (path, body) => {
+      if (path.includes('/sessions')) return { sessions: [] }
+      if (path.endsWith('/publish')) return { sessions: (body.sessions ?? []).map((s, i) => ({ session_id: s.session_id, id: i + 1 })) }
+      return {}
+    },
+  })
+  await bridge.publish({ directoryOnly: true })
+  assert.equal(bridge.coldQueue.has('s-live'), true)
+  // Session attaches as a live agent before cold backfill runs
+  liveAgents.set('s-live', { id: 's-live', status: 'idle', session: { header: { cwd: '/tmp' }, snapshotEvents: () => [] } })
+  await bridge.publish({ coldOnly: true, coldLimit: 1 })
+  assert.equal(bridge.coldQueue.has('s-live'), false)
+  assert.equal(bridge.hasDueColdBackfill(), false)
+})
