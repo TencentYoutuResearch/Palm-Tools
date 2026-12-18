@@ -3,8 +3,7 @@
 // bundled package manager instead of relying on a global pnpm on PATH.
 import { pathToFileURL } from 'node:url'
 
-// Loaded with --import in the replacement process only. Keep the actual DSH
-// entry as argv[1] for CLI detection, plugin recovery and service restarts.
+// The replacement process owns the readiness protocol and Host lifetime.
 import { fileURLToPath } from 'node:url'
 import { damagedPlugin, probeLocalStyles } from './startup-health.mjs'
 
@@ -21,6 +20,8 @@ if (process.env.KODE_DSH_HANDOFF === String(process.pid)) {
     process.kill(process.pid, 'SIGINT')
   }
   process.stdin.once('end', stop).once('close', stop).resume()
+  // The control pipe should signal EOF, never outlive the HTTP server.
+  process.stdin.unref?.()
   process.stderr.write = function (chunk, ...args) {
     if (!ready) diagnostics = (diagnostics + chunk).slice(-16384)
     return log(chunk, ...args)
@@ -29,7 +30,7 @@ if (process.env.KODE_DSH_HANDOFF === String(process.pid)) {
     if (!ready && !stopping && damagedPlugin(diagnostics)) {
       // Retry under the supervised launcher, which repairs the profile once.
       process.execve(process.execPath, [process.execPath, fileURLToPath(new URL('./start.mjs', import.meta.url))],
-        { ...process.env, KODE_DSH_SUPERVISED: '1' })
+        { ...process.env, KODE_DSH_SUPERVISED: '1', KODE_DSH_REPAIR_RESUME: '1' })
     }
   })
   async function announce(line) {

@@ -52,7 +52,7 @@ const chinese = locale === 'zh-CN' || (locale !== 'en' && /^zh\b|^zh_/i.test(
 // Match the engine's Node bootstrap. Retries can revisit an earlier task
 // without making the stage counter move backwards.
 const STEPS = 6
-let step = 0
+let step = process.env.KODE_DSH_REPAIR_RESUME === '1' ? 5 : 0
 function progress(stage, zh, en = zh) {
   const message = chinese ? zh : en
   step = Math.max(step, stage)

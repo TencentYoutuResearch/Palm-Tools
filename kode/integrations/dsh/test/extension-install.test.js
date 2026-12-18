@@ -48,6 +48,7 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
   if (marker) files.set('/data/runtime/install.complete', 'new\n')
   const installs = [], quarantines = [], messages = []
   const mocks = {
+    env: {}, trimOptionalEngines: async () => {},
     join: posix.join, runtime: '/data/runtime', data: '/data', dshVersion: 'new', pnpmVersion: 'pnpm-new',
     existsSync: p => files.has(p),
     packageReady: async (manifest, version, entry) => {
