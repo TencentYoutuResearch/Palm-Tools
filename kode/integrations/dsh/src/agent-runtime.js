@@ -28,7 +28,7 @@ import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
-import { memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
+import { autoRecallEvent, memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
@@ -830,18 +830,25 @@ export class AgentRuntimeAdapter {
       }
       const autoRecallEnabled = !command && !options.nativeContinuation && hasMemoryTool
         && effectiveMemory.enabled && effectiveMemory.autoRecall && Boolean(binding.threadId) && Boolean(keywords)
-      let reason = 'disabled'
+      const recallStart = performance.now()
+      const metrics = {
+        scopes_count: bootstrap?.scopes?.length ?? null,
+        candidates: 0, injected_count: 0, bootstrap_count: bootstrap?.hits?.length ?? 0,
+        reason: !effectiveMemory.autoRecall ? 'disabled' : !keywords ? 'no_task' : 'unavailable',
+      }
       if (autoRecallEnabled) {
         const recall = await maybeAutoRecall({
           execute: executeNativeTool, agent, signal,
           seen: runtime.autoRecallSeen, query: keywords, currentPath,
           bootstrapIds: memoryPrompt && bootstrap ? new Set(bootstrap.hits.slice(0, 6).map(hit => hit.id)) : undefined,
-          onReason: value => { reason = value },
+          relay: task?.source?.kind === 'agent-message' || /^Kode session message\s+/i.test(taskText ?? ''),
+          metrics, onReason: value => { metrics.reason = value },
         })
         if (recall) input.push(recall)
       }
       if (!command && !options.nativeContinuation && effectiveMemory.enabled) {
-        void memoryEvent('auto_recall', profile.type || 'dsh', { injected: reason === 'injected', reason })
+        void memoryEvent('auto_recall', profile.type || 'dsh',
+          autoRecallEvent(agent.id, effectiveMemory.botId, metrics, performance.now() - recallStart))
       }
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, catalog: toolsCatalog })
       // Send through the native protocol only; the DSH transcript retains the original user message.

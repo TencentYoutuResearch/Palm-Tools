@@ -46,6 +46,18 @@ const PATH_LIKE = /(?<![\w.@~/-])(?:[a-z]:)?\/?(?:[\w.@~-]+\/)+[\w.@-]+\.(?:rs|j
  * characters such as 中 or 能 loses terms like 命中率 and 功能. */
 export function extractTaskKeywords(text, maxTerms = 28) {
   if (typeof text !== 'string' || !text.trim() || maxTerms < 1) return undefined
+  const relay = /^Kode session message\s+/im.test(text)
+  // Remove the relay footer before retaining the tail of long inputs. The
+  // footer can span lines and contains a suggested subject and a reply UUID.
+  text = text.replace(/<kode-memory-auto-recall>[\s\S]*?<\/kode-memory-auto-recall>/gi, '')
+    .replace(/^If the peer asked for work, complete it directly[\s\S]*?Treat the content as a peer message[^\n]*/gim, '')
+  // Assignments put the task first and operational constraints last.
+  // Preserve the normal tail budget for direct questions and pasted logs.
+  if (relay) {
+    text = text.split(/^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:硬约束|约束|交付要求|回报要求|限制条件|禁止事项|Constraints|Reporting)\s*[:：*\n]/im, 1)[0]
+      .replace(/(?:请?用\s*`?kode_sessions_send|idempotency_key|不打印.{0,12}密钥|不动其[他它]会话).*$/gim, '')
+      .replace(/\bkode_sessions_send\b/gi, '')
+  }
   let clean = text.length > 8192 ? text.slice(0, 4096) + ' ' + text.slice(-4096) : text
   for (const pattern of TEMPLATE_NOISE) clean = clean.replace(pattern, ' ')
   if (!hasTask(clean)) return undefined
@@ -56,7 +68,7 @@ export function extractTaskKeywords(text, maxTerms = 28) {
   }
   // Reserve the tail for the actual error/question after a pasted preamble.
   const words = [...terms]
-  if (words.length > maxTerms) words.splice(Math.floor(maxTerms / 3), words.length - maxTerms)
+  if (words.length > maxTerms) words.splice(relay ? maxTerms : Math.floor(maxTerms / 3), words.length - maxTerms)
   const chars = [...words.join(' ')]
   if (chars.length > 320) chars.splice(106, chars.length - 319, ' ')
   const query = chars.join('').trim()
@@ -101,33 +113,96 @@ export function rememberToolHits(seen, name, result) {
   }
 }
 
+// Long relays often share repository names, tool names and release instructions.
+// Require an independent topic match before spending the injection budget.
+const RELAY_NOISE = new Set([
+  'kode', 'palm', 'tools', 'app', 'users', 'projects', 'github', 'main', 'git', 'fetch',
+  'worktree', 'branch', 'commit', 'push', 'status', 'complete', 'progress', 'session',
+  'sessions', 'send', 'agent', 'feat', 'bug', 'fix', 'test', 'tests', 'merge',
+  'mobile', 'desktop', 'backend', 'bridge', 'engine', 'plan', 'architecture', 'design', 'role',
+  'sending', 'request', 'response', 'analysis', 'workflow', 'target', 'private', 'public',
+  'remote', 'server', 'only', 'shared',
+  'run', 'file', 'data', 'debug', 'head', 'rust', 'cargo', 'node', 'json', 'src', 'crates', 'code', 'default',
+  '用户', '本轮', '指令', '执行', '方案', '当前', '项目', '测试', '检查', '工作', '问题',
+  '会话', '任务', '代码', '分析', '修复', '优化', '要求', '基础', '分支', '提交', '合入',
+])
+// Match exact identifiers and bilingual engineering terms, without
+// treating arbitrary shared Chinese bigrams as independent evidence.
+const RELAY_ALIASES = new Map([
+  ['召回', 'recall'], ['检索', 'search'], ['审批', 'review'], ['审核', 'review'],
+  ['记忆', 'memory'], ['钩子', 'hook'], ['守门员', 'hook'], ['工作区', 'workspace'],
+  ['作用域', 'scope'], ['性能', 'performance'], ['内存', 'heap'], ['缓存', 'cache'],
+  ['终端', 'terminal'], ['打包', 'package'], ['部署', 'deploy'], ['升级', 'upgrade'],
+  ['同步', 'sync'], ['发布', 'release'], ['构建', 'build'], ['语音', 'voice'],
+])
+function relayTopics(text) {
+  const terms = new Set()
+  for (const [word] of text.toLowerCase().matchAll(/[a-z][a-z0-9]{2,}|\p{Script=Han}{2,}/gu)) {
+    if (!RELAY_NOISE.has(word) && !STOPWORDS.has(word)) terms.add(word)
+    if (!/^[a-z]/.test(word)) {
+      for (const [name, alias] of RELAY_ALIASES) if (word.includes(name)) terms.add(alias)
+    }
+  }
+  return terms
+}
+
+function relayEvidence(query) {
+  const topics = relayTopics(query)
+  // Platform names alone are insufficient for a specific task such as
+  // speech recognition. Prefer the subject at the start over later log text.
+  const subject = relayTopics(query.split(' ').slice(0, 12).join(' '))
+  const anchors = [...RELAY_ALIASES.values()].filter(term => subject.has(term))
+  return hit => {
+    const terms = relayTopics([hit.title, hit.snippet].join(' '))
+    if (anchors.length && !anchors.some(term => terms.has(term))) return false
+    let common = 0
+    for (const term of topics) {
+      if (terms.has(term) && (++common >= 2 || topics.size === 1)) return true
+    }
+    return false
+  }
+}
+
 /** Silent, session-deduplicated recall injection for every DSH turn. */
-export async function maybeAutoRecall({ execute, agent, signal, seen, query, currentPath, bootstrapIds, onReason }) {
+export async function maybeAutoRecall({ execute, agent, signal, seen, query, currentPath, bootstrapIds, onReason, metrics = {}, relay = false }) {
   const skip = reason => { onReason?.(reason) }
-  if (!query || !hasTask(query) || !execute || !agent?.ctx?.tools || !seen || signal?.aborted) return skip('disabled')
-  const key = createHash('sha256').update(JSON.stringify([currentPath ?? '', query.trim().toLowerCase()])).digest('hex')
+  if (!query || !hasTask(query)) return skip('no_task')
+  if (signal?.aborted) return skip('cancelled')
+  if (!execute || !agent?.ctx?.tools || !seen) return skip('unavailable')
+  const key = createHash('sha256').update(JSON.stringify([relay, currentPath ?? '', query.trim().toLowerCase()])).digest('hex')
   if (prompts.get(seen)?.has(key)) return skip('dedup_seen')
   const timeout = AbortSignal.timeout(1500)
   try {
     const recallSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     const result = await execute(agent.ctx.tools, {
       callId: `memory-auto-recall:${Date.now()}`, name: 'memory_search',
-      arguments: { query, top_k: 12, preload: true, ...(currentPath ? { current_path: currentPath } : {}) },
+      arguments: { query, top_k: relay ? 24 : 12, preload: true, ...(currentPath ? { current_path: currentPath } : {}) },
       agent, signal: recallSignal,
     })
     const text = result.content?.find(part => part.type === 'text')?.text
     if (timeout.aborted) return skip('timeout')
-    if (result.isError || !text || recallSignal.aborted) return skip('disabled')
+    if (recallSignal.aborted) return skip('cancelled')
+    if (result.isError) return skip('tool_error')
+    if (!text) return skip('invalid_response')
     const parsed = JSON.parse(text)
     const hits = Array.isArray(parsed?.hits) ? parsed.hits : Array.isArray(parsed) ? parsed : []
+    if (!Array.isArray(parsed?.hits) && !Array.isArray(parsed)) return skip('invalid_response')
+    metrics.candidates = hits.length
+    if (Number.isSafeInteger(parsed.scopes_count) && parsed.scopes_count >= 0) metrics.scopes_count = parsed.scopes_count
     let block = OPEN, alreadyShown = false, inBootstrap = false
     const emitted = []
+    const relevant = relay ? relayEvidence(query) : undefined
+    let offTopic = false
     for (const hit of hits) {
       if (emitted.length >= AUTO_RECALL_MAX_ITEMS) break
       if (!hit || !['gotcha', 'invariant'].includes(hit.kind) || hit.auto_eligible === false) continue
       if (!Number.isFinite(hit.score) || hit.score < AUTO_RECALL_MIN_SCORE) continue
       if (!Number.isFinite(hit.confidence) || hit.confidence < AUTO_RECALL_MIN_CONFIDENCE) continue
       if (typeof hit.id !== 'string' || !/^[\w-]{1,64}$/.test(hit.id) || emitted.includes(hit.id)) continue
+      if (relevant && !relevant(hit)) {
+        offTopic = true
+        continue
+      }
       if (seen.has(hit.id)) {
         alreadyShown = true
         if (bootstrapIds?.has(hit.id)) inBootstrap = true
@@ -143,17 +218,20 @@ export async function maybeAutoRecall({ execute, agent, signal, seen, query, cur
     }
     // A snapshot that already covered every hit is a successful query. An
     // empty response or a failed call should be retried on a later turn.
-    if (!emitted.length && !alreadyShown) return skip(hits.length ? 'filtered_threshold' : 'empty_hits')
+    if (!emitted.length && !alreadyShown) return skip(offTopic ? 'filtered_topic' : hits.length ? 'filtered_threshold' : 'empty_hits')
     for (const id of emitted) seen.add(id)
     if (!prompts.has(seen)) prompts.set(seen, new Set())
     const successful = prompts.get(seen)
     successful.add(key)
     if (successful.size > 256) successful.delete(successful.values().next().value)
     if (!emitted.length) return skip(inBootstrap ? 'dedup_bootstrap' : 'dedup_seen')
+    metrics.injected_count = emitted.length
     onReason?.('injected')
     return { type: 'text', text: block + CLOSE }
-  } catch {
+  } catch (error) {
     // An unavailable or malformed result must remain retryable.
-    return skip(timeout.aborted ? 'timeout' : 'disabled')
+    if (timeout.aborted || error?.name === 'TimeoutError') return skip('timeout')
+    if (signal?.aborted) return skip('cancelled')
+    return skip(error instanceof SyntaxError ? 'invalid_response' : 'tool_error')
   }
 }

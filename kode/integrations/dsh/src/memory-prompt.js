@@ -116,7 +116,18 @@ export function missedProposal(requested, events) {
   })
 }
 
-// Avoid logging prompts, queries, identities, and returned facts. Metrics
+// Allowlist event fields so future diagnostics cannot leak tool responses.
+export function autoRecallEvent(sessionId, botSession, metrics, latencyMs) {
+  return {
+    session_id: sessionId, bot_session: Boolean(botSession),
+    scopes_count: metrics.scopes_count ?? null, reason: metrics.reason,
+    candidates: metrics.candidates, injected_count: metrics.injected_count,
+    injected: metrics.injected_count > 0, bootstrap_count: metrics.bootstrap_count,
+    latency_ms: Math.max(0, Math.round(latencyMs)),
+  }
+}
+
+// Log only the session identifier and aggregate recall diagnostics, never prompts or facts. Metrics
 // failures must never interrupt a turn or initialize a missing vault.
 export async function memoryEvent(kind, backend, fields, root = process.env.KODE_MEMORY_ROOT) {
   if (!root && process.env.NODE_TEST_CONTEXT) return
