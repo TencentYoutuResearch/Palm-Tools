@@ -62,6 +62,7 @@ mod directory_cache;
 pub mod pending_watch;
 pub mod runtime;
 pub mod runtime_retention;
+mod disk_maintenance;
 pub mod usage_ledger;
 mod scan_cache;
 pub mod semantic;
@@ -1363,7 +1364,7 @@ async fn host_status(
     Json(
         json!({"server":"online","cloud":cloud,"active_sessions":sessions,
         "runtimes":{"gui":ctx.runtimes.available("gui"),"dsh":ctx.runtimes.available("dsh")},
-        "direct_viewers":pairings.viewers(),"memory":memory}),
+        "direct_viewers":pairings.viewers(),"memory":memory,"worktree_disk":disk_maintenance::status()}),
     )
 }
 
