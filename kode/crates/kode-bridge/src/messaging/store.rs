@@ -92,6 +92,7 @@ impl Store {
         lock.try_lock_exclusive()
             .context("messaging store already owned by another bridge")?;
         let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

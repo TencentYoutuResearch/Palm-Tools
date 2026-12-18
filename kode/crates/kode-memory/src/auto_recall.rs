@@ -209,7 +209,8 @@ pub fn auto_recall_text(
     current_path: Option<&str>,
     session_id: &str,
 ) -> Result<Option<String>> {
-    let mut store = MemoryStore::open_index_only(root)?;
+    crate::runtime_context::event("auto_recall", serde_json::json!({}));
+    let mut store = MemoryStore::open_writer(root)?;
     let rows = store.auto_recall_lines(
         scopes,
         query,

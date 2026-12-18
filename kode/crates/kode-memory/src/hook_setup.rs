@@ -1150,6 +1150,7 @@ fn mcp_config_paths() -> Vec<(String, PathBuf)> {
         ("codebuddy".into(), home.join(".codebuddy.json")),
         ("cursor".into(), home.join(".cursor/mcp.json")),
         ("antigravity".into(), home.join(".gemini/config/mcp_config.json")),
+        ("claude-internal".into(), home.join(".claude-internal/.claude.json")),
         ("tclaude".into(), home.join(".tclaude/.claude.json")),
         ("codex".into(), codex_home.join("config.toml")),
         ("tcodex".into(), home.join(".tcodex/config.toml")),
@@ -1355,6 +1356,23 @@ pub fn heal_memory_configs() -> Result<(), String> {
 }
 
 /// Read-only drift checklist for MCP/Hook configs of every backend family.
+pub fn shared_launcher_present(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let command = if path.extension().is_some_and(|ext| ext == "toml") {
+        text.parse::<toml_edit::DocumentMut>().ok().and_then(|doc| {
+            doc.get("mcp_servers")?.get("kode-shared-services")?.get("command")?.as_str().map(str::to_owned)
+        })
+    } else {
+        serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|doc| {
+            doc.pointer("/mcpServers/kode-shared-services/command")?.as_str().map(str::to_owned)
+        })
+    };
+    command.is_some_and(|cmd| {
+        let p = Path::new(&cmd);
+        p.is_file() && p.file_stem().is_some_and(|name| name == "shared-session-mcp")
+    })
+}
+
 pub fn runtime_config_report() -> Vec<RuntimeHealItem> {
     let hook_binary = resolve_named_binary(HOOK_BINARY_NAME);
     let mcp_binary = resolve_named_binary(MCP_SIDECAR_BINARY);
@@ -1412,6 +1430,20 @@ pub fn runtime_config_report() -> Vec<RuntimeHealItem> {
                     path: path.display().to_string(),
                     issue,
                     action,
+                });
+            }
+        }
+    }
+    let paths = mcp_config_paths();
+    for backend in crate::runtime_context::registered_backends() {
+        let candidates: Vec<_> = paths.iter().filter(|(key, _)| key == &backend).collect();
+        if let Some((_, path)) = candidates.first() {
+            if !candidates.iter().any(|(_, path)| shared_launcher_present(path)) {
+                out.push(RuntimeHealItem {
+                    backend: backend.clone(),
+                    path: path.display().to_string(),
+                    issue: "Missing or stale kode-shared-services launcher".into(),
+                    action: format!("heal-runtime --rollback-shared {backend}"),
                 });
             }
         }

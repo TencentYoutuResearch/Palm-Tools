@@ -298,7 +298,7 @@ pub fn migrate_scopes(
         preview.dry_run = dry_run;
         return Ok(preview);
     }
-    let mut store = MemoryStore::open_index_only(root)?;
+    let mut store = MemoryStore::open_writer(root)?;
     let _lock = store.lock_vault()?;
     store.reconcile_locked()?;
     let ScopePlan {
@@ -558,7 +558,7 @@ fn apply_metadata_locked(store: &mut MemoryStore, plans: &[MetadataBackfill]) ->
 pub fn backfill_metadata(root: &Path, dry_run: bool) -> Result<MigrationReport> {
     let mut metadata = backfill_plan(&snapshot(root)?);
     if !dry_run && !metadata.is_empty() {
-        let mut store = MemoryStore::open_index_only(root)?;
+        let mut store = MemoryStore::open_writer(root)?;
         let _lock = store.lock_vault()?;
         store.reconcile_locked()?;
         metadata = backfill_plan(&snapshot(root)?);

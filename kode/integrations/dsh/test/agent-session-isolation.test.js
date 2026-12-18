@@ -287,3 +287,12 @@ test('aggregate memory MCP sessions get a filtered isolated MCP config without t
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('aggregate filters managed Windows launchers but preserves foreign TOML and JSON servers', async () => {
+  const { stripManagedMemoryServer: strip } = await import('../src/agent-session-isolation.js')
+  const foreign = '[mcp_servers.memory]\ncommand = "foreign"\n[mcp_servers.memory.env]\nUSER = "yes"\n'
+  assert.equal(strip(foreign + '[mcp_servers.kode-shared-services]\ncommand = "/bin/shared-session-mcp"\n', 'config.toml'), foreign)
+  const servers = { memory: { command: 'C:\\bin\\kode-memory-mcp.exe' }, 'kode-shared-services': { command: 'foreign' } }
+  assert.deepEqual(JSON.parse(strip(JSON.stringify({ servers }), '.claude.json')).servers,
+    { 'kode-shared-services': { command: 'foreign' } })
+})

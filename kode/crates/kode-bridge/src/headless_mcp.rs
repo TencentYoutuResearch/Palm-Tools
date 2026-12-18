@@ -1,7 +1,13 @@
 use super::*;
 
 pub fn register() {
-    let Some(binary) = kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp") else {
+    let Some(binary) =
+        kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp").or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .filter(|p| p.file_stem().is_some_and(|n| n == "kode"))
+        })
+    else {
         tracing::warn!("kode-memory-mcp was not found");
         return;
     };
@@ -14,8 +20,8 @@ pub fn register() {
         ".gemini/config/mcp_config.json",
     ] {
         let path = home.join(relative);
-        let isolated = relative == ".cursor/mcp.json"
-            || relative == ".gemini/config/mcp_config.json";
+        let isolated =
+            relative == ".cursor/mcp.json" || relative == ".gemini/config/mcp_config.json";
         if let Err(error) = register_json(&path, &binary, &root, isolated) {
             tracing::warn!(path = %path.display(), %error, "memory MCP registration failed");
         }
@@ -31,10 +37,20 @@ pub fn register() {
 
 const BINARY: &str = "kode-memory-mcp";
 
-fn managed(command: Option<&str>) -> bool {
+fn args(binary: &std::path::Path) -> Vec<&'static str> {
+    if binary.file_stem().is_some_and(|n| n == "kode") {
+        vec!["--kode-memory-mcp"]
+    } else {
+        vec![]
+    }
+}
+
+fn managed(command: Option<&str>, first: Option<&str>) -> bool {
     command
         .and_then(|command| std::path::Path::new(command).file_stem())
-        .is_some_and(|stem| stem == BINARY)
+        .is_some_and(|stem| {
+            stem == BINARY || (stem == "kode" && first == Some("--kode-memory-mcp"))
+        })
 }
 
 fn read(path: &std::path::Path) -> std::io::Result<String> {
@@ -83,7 +99,7 @@ fn register_json(
         .ok_or_else(|| anyhow::anyhow!("mcpServers must be an object"))?;
     if servers
         .get("memory")
-        .is_some_and(|entry| !managed(entry["command"].as_str()))
+        .is_some_and(|entry| !managed(entry["command"].as_str(), entry["args"][0].as_str()))
     {
         anyhow::bail!("the memory server name is already in use");
     }
@@ -95,7 +111,7 @@ fn register_json(
     }
     servers.insert(
         "memory".into(),
-        json!({"command":binary,"type":"stdio","args":[],"env":env}),
+        json!({"command":binary,"type":"stdio","args":args(binary),"env":env}),
     );
     save(path, &before, &serde_json::to_string_pretty(&config)?)
 }
@@ -113,10 +129,16 @@ fn register_codex(
         .or_insert(Item::Table(Table::new()))
         .as_table_mut()
         .ok_or_else(|| anyhow::anyhow!("mcp_servers must be a table"))?;
-    if servers
-        .get("memory")
-        .is_some_and(|entry| !managed(entry.get("command").and_then(Item::as_str)))
-    {
+    if servers.get("memory").is_some_and(|entry| {
+        !managed(
+            entry.get("command").and_then(Item::as_str),
+            entry
+                .get("args")
+                .and_then(Item::as_array)
+                .and_then(|a| a.get(0))
+                .and_then(|a| a.as_str()),
+        )
+    }) {
         anyhow::bail!("the memory server name is already in use");
     }
     let table = |name: &str| anyhow::anyhow!("{name} must be a TOML table");
@@ -125,6 +147,7 @@ fn register_codex(
         .or_insert(Item::Table(Table::new()))
         .as_table_mut()
         .ok_or_else(|| table("memory"))?;
+    memory["args"] = value(args(binary).into_iter().collect::<Array>());
     memory["command"] = value(binary.to_string_lossy().as_ref());
     let env = memory
         .entry("env")

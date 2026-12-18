@@ -7,6 +7,7 @@
  * user's default config directory.
  */
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -20,10 +21,10 @@ export const AGGREGATED_MEMORY_ENV = 'KODE_AGGREGATED_MEMORY_MCP'
 /// the user's global configuration is never modified.
 const MCP_CONFIG_ENTRIES = Object.freeze({
   codex: Object.freeze(['config.toml']),
-  codebuddy: Object.freeze(['mcp.json']),
-  claude: Object.freeze(['mcp.json']),
+  codebuddy: Object.freeze(['.codebuddy.json', 'mcp.json']),
+  claude: Object.freeze(['.claude.json', 'mcp.json']),
   cursor: Object.freeze(['mcp.json']),
-  antigravity: Object.freeze([]),
+  antigravity: Object.freeze(['mcp_config.json']),
 })
 
 export const ISOLATION_SPECS = Object.freeze({
@@ -55,6 +56,7 @@ export const ISOLATION_SPECS = Object.freeze({
     defaultSourceSubdir: '.codebuddy',
     defaultIsolatedSubdir: join('.kode', 'codebuddy-home'),
     sharedEntries: Object.freeze([
+      '.codebuddy.json',
       '.credentials.json',
       'settings.json',
       'mcp.json',
@@ -81,6 +83,7 @@ export const ISOLATION_SPECS = Object.freeze({
     defaultSourceSubdir: '.claude',
     defaultIsolatedSubdir: join('.kode', 'claude-home'),
     sharedEntries: Object.freeze([
+      '.claude.json',
       '.credentials.json',
       'settings.json',
       'settings.local.json',
@@ -126,6 +129,7 @@ export const ISOLATION_SPECS = Object.freeze({
     defaultSourceSubdir: join('.gemini', 'antigravity-cli'),
     defaultIsolatedSubdir: join('.gemini', 'kode-antigravity'),
     sharedEntries: Object.freeze([
+      'mcp_config.json',
       'antigravity-oauth-token',
       'settings.json',
       'mcp',
@@ -199,30 +203,36 @@ function filteredMarker(isolatedHome) {
 /// Remove only Kode's own `memory` MCP server; foreign same-name servers and
 /// all user settings are preserved verbatim.
 export function stripManagedMemoryServer(text, entry) {
+  function managed(name, command, args = []) {
+    if (typeof command !== 'string') return false
+    const binary = command.split(/[/\\]/).pop().replace(/\.exe$/i, '').toLowerCase()
+    if (name === 'memory') return binary === 'kode-memory-mcp' || (binary === 'kode' && args[0] === '--kode-memory-mcp')
+    return binary === 'shared-session-mcp' || (['kode', 'kode-engine', 'kode-gui'].includes(binary) && args[0] === '--kode-session-mcp')
+  }
   if (entry.endsWith('.toml')) {
-    const lines = text.split(/\r?\n/)
-    let skip = false
-    return lines.filter(line => {
-      const section = line.trim()
-      if (section.startsWith('[') && section.endsWith(']')) {
-        const name = section.slice(1, -1)
-        skip = name === 'mcp_servers.memory' || name.startsWith('mcp_servers.memory.')
-        return !skip
-      }
-      return !skip
-    }).join('\n')
+    const sections = text.split(/(?=^[ \t]*\[)/m)
+    const server = section => section.match(/^[ \t]*\[mcp_servers\.(memory|kode-shared-services)(\.|\])/)
+    const owned = new Set()
+    for (const section of sections) {
+      const header = server(section)
+      if (!header || header[2] !== ']') continue
+      const command = section.match(/^[ \t]*command\s*=\s*["']([^"'\r\n]+)["']\s*(?:#.*)?$/m)?.[1]
+      const arg = section.match(/^[ \t]*args\s*=\s*\[\s*["']([^"']+)["']/m)?.[1]
+      if (managed(header[1], command, [arg])) owned.add(header[1])
+    }
+    return sections.filter(section => !owned.has(server(section)?.[1])).join('')
   }
   let doc
   try { doc = JSON.parse(text) } catch { return text }
   let changed = false
   for (const key of ['mcpServers', 'mcp_servers', 'servers']) {
     const servers = doc?.[key]
-    const memory = servers?.memory
-    if (!memory || typeof memory !== 'object') continue
-    const command = typeof memory.command === 'string' ? memory.command : ''
-    if (!/(^|[/\\])kode-memory-mcp(\\.exe)?$/i.test(command)) continue
-    delete servers.memory
-    changed = true
+    for (const name of ['memory', 'kode-shared-services']) {
+      const entry = servers?.[name]
+      if (!managed(name, entry?.command, entry?.args ?? [])) continue
+      delete servers[name]
+      changed = true
+    }
   }
   return changed ? `${JSON.stringify(doc, null, 2)}\n` : text
 }
@@ -249,24 +259,33 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
   const aggregate = options.aggregateMemoryMcp === true
   const filteredEntries = MCP_CONFIG_ENTRIES[spec.kind] ?? []
   const marker = filteredMarker(isolatedHome)
-  if (!aggregate && safeLstat(marker)) {
-    // Restore symlinks for previously filtered copies when isolation without
-    // the aggregate proxy is requested (idempotent in both directions).
-    for (const entry of filteredEntries) {
-      const sourcePath = join(sourceHome, entry)
-      const targetPath = join(isolatedHome, entry)
-      const stat = safeLstat(targetPath)
-      if (stat && !stat.isSymbolicLink()) unlinkSync(targetPath)
-    }
-    unlinkSync(marker)
+  const digest = text => createHash('sha256').update(text).digest('hex')
+  let previous = {}
+  if (safeLstat(marker)?.isFile()) {
+    try { previous = JSON.parse(readFileSync(marker, 'utf8')) ?? {} } catch {}
   }
 
+  const generated = { ...previous }
+  for (const entry of filteredEntries) delete generated[entry]
   for (const entry of spec.sharedEntries) {
-    const sourcePath = join(sourceHome, entry)
+    const external = { '.claude.json': join(homedir(), entry), '.codebuddy.json': join(homedir(), entry),
+      'mcp_config.json': join(homedir(), '.gemini', 'config', entry) }[entry]
+    const sourcePath = !options.sourceHome && external && !safeLstat(join(sourceHome, entry))
+      ? external : join(sourceHome, entry)
     const targetPath = join(isolatedHome, entry)
     const sourceStat = safeLstat(sourcePath)
     const targetStat = safeLstat(targetPath)
 
+    if (filteredEntries.includes(entry) && targetStat?.isFile()) {
+      // Only refresh or remove files whose bytes still match our generated copy.
+      const current = readFileSync(targetPath, 'utf8')
+      if (previous[entry] !== digest(current)) continue
+      if (!aggregate || !sourceStat) {
+        unlinkSync(targetPath)
+        if (sourceStat) restoreSymlink(sourcePath, targetPath, null, sourceStat)
+        continue
+      }
+    }
     if (!sourceStat) {
       if (targetStat?.isSymbolicLink()) {
         try {
@@ -277,14 +296,16 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
     }
 
     if (aggregate && filteredEntries.includes(entry) && sourceStat.isFile()) {
-      const filtered = stripManagedMemoryServer(readFileSync(sourcePath, 'utf8'), entry)
-      if (filtered === readFileSync(sourcePath, 'utf8')) {
+      const source = readFileSync(sourcePath, 'utf8')
+      const filtered = stripManagedMemoryServer(source, entry)
+      if (filtered === source) {
         if (targetStat?.isFile()) unlinkSync(targetPath)
         restoreSymlink(sourcePath, targetPath, null, sourceStat)
         continue
       }
       if (targetStat?.isSymbolicLink()) unlinkSync(targetPath)
       const current = targetStat?.isFile() ? readFileSync(targetPath, 'utf8') : null
+      generated[entry] = digest(filtered)
       if (current !== filtered) writeFileSync(targetPath, filtered, { mode: 0o600 })
       continue
     }
@@ -292,7 +313,9 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
     restoreSymlink(sourcePath, targetPath, targetStat, sourceStat)
   }
 
-  if (aggregate) writeFileSync(marker, '1\n', { mode: 0o600 })
+  if (safeLstat(marker)?.isSymbolicLink()) unlinkSync(marker)
+  if (Object.keys(generated).length) writeFileSync(marker, JSON.stringify(generated), { mode: 0o600 })
+  else if (safeLstat(marker)?.isFile()) unlinkSync(marker)
   return isolatedHome
 }
 

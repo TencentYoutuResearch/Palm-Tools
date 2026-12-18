@@ -1678,3 +1678,15 @@ fn duplicate_info_returns_candidates_array() {
         other => panic!("expected Duplicate, got {:?}", other),
     }
 }
+
+#[test]
+fn index_only_never_initializes_or_locks_the_vault() {
+    let tmp = TempDir::new().unwrap();
+    assert!(MemoryStore::open_index_only(tmp.path()).is_err());
+    assert!(!private_dir(tmp.path()).exists());
+    drop(MemoryStore::open(tmp.path()).unwrap());
+    let _lock = exclusive_lock(&private_dir(tmp.path()).join("vault.lock")).unwrap();
+    let reader = MemoryStore::open_index_only(tmp.path()).unwrap();
+    assert!(reader.conn.is_readonly(rusqlite::DatabaseName::Main).unwrap());
+    assert_eq!(reader.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i32>(0)).unwrap(), 5000);
+}

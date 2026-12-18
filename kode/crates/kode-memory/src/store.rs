@@ -259,11 +259,32 @@ impl MemoryStore {
         Self::open_impl(root, true)
     }
 
-    /// Read-mostly handle for short-lived hook helpers. The private index is
-    /// rebuildable and the vault is not the source of truth for this path, so
-    /// skipping the full markdown reconciliation keeps prompt latency low.
+    /// Existing index only. Never acquire the vault lock, migrate or run DDL.
     pub fn open_index_only(root: impl AsRef<Path>) -> Result<Self> {
+        let root = root.as_ref().to_owned();
+        let conn = Connection::open_with_flags(sqlite_path(&root), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let metrics = Arc::new(MetricsLog::open(&root)?);
+        Ok(Self { root, conn, metrics })
+    }
+
+    /// Recall accounting and migrations need a writable index. Leave full
+    /// reconciliation to the long-lived vault owner.
+    pub fn open_writer(root: impl AsRef<Path>) -> Result<Self> {
         Self::open_impl(root, false)
+    }
+
+    pub(crate) fn open_existing_or_init(root: &Path) -> Result<Self> {
+        // A new or legacy vault needs a one-time FTS build. Existing vaults
+        // must not scan every Markdown note on each disconnected call.
+        if sqlite_path(root).is_file() {
+            let store = Self::open_writer(root)?;
+            if store.conn.query_row(
+                "SELECT count(*) FROM pragma_table_info('facts_fts') WHERE name IN ('title','applies_to')",
+                [], |r| r.get::<_, i64>(0),
+            )? == 2 { return Ok(store); }
+        }
+        Self::open(root)
     }
 
     fn open_impl(root: impl AsRef<Path>, reconcile: bool) -> Result<Self> {
@@ -281,6 +302,7 @@ impl MemoryStore {
 
         let db_path = sqlite_path(&root);
         let conn = Connection::open(&db_path).context("open sqlite")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;

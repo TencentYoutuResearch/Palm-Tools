@@ -323,6 +323,18 @@ fn merge_codex_memory_approval_policy(path: &Path) -> Result<(), String> {
         .as_table_mut()
         .ok_or("mcp_servers.memory must be a TOML table")?;
 
+    apply_memory_policy(memory)?;
+    let tmp = path.with_extension("tmp.kode");
+    std::fs::write(&tmp, doc.to_string())
+        .map_err(|e| format!("write {} failed: {e}", tmp.display()))?;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, metadata.permissions());
+    }
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("rename {} -> {} failed: {e}", tmp.display(), path.display()))
+}
+
+pub(crate) fn apply_memory_policy(memory: &mut Table) -> Result<(), String> {
     if !memory.contains_key("default_tools_approval_mode") {
         memory.insert("default_tools_approval_mode", value("writes"));
     }
@@ -354,14 +366,7 @@ fn merge_codex_memory_approval_policy(path: &Path) -> Result<(), String> {
     insert_codex_tool_approval_if_missing(tools, "memory_search", "approve")?;
     migrate_codex_memory_propose_approval(tools)?;
 
-    let tmp = path.with_extension("tmp.kode");
-    std::fs::write(&tmp, doc.to_string())
-        .map_err(|e| format!("write {} failed: {e}", tmp.display()))?;
-    if let Ok(metadata) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, metadata.permissions());
-    }
-    std::fs::rename(&tmp, path)
-        .map_err(|e| format!("rename {} -> {} failed: {e}", tmp.display(), path.display()))
+    Ok(())
 }
 
 /// Kode used `prompt` for this tool before pending proposals were treated as the first
@@ -882,7 +887,9 @@ fn probe(
             BackendStatus {
                 command_available: which(&backend.command).is_some(),
                 setup_cli_available: spec.cli().map(|c| which(c).is_some()),
-                configured: kode_memory::runtime_context::uses_shared_services(key) || is_configured_for_spec(spec),
+                configured: if kode_memory::runtime_context::uses_shared_services(key) {
+                    config_check_paths(spec).iter().any(|path| kode_memory::hook_setup::shared_launcher_present(path))
+                } else { is_configured_for_spec(spec) },
                 setup_style: spec_style_label(spec).to_string(),
             },
         );
@@ -1003,7 +1010,7 @@ fn json_memory_server_is_stale_kode_binary(p: &Path, expected_binary: Option<&Pa
 }
 
 /// 给定 spec,返回**所有候选**的 user-scope 配置文件路径(顺序:新版优先,老版兜底)。
-fn config_check_paths(spec: &McpSetupSpec) -> Vec<PathBuf> {
+pub(crate) fn config_check_paths(spec: &McpSetupSpec) -> Vec<PathBuf> {
     if matches!(spec, McpSetupSpec::Codex { .. }) {
         return codex_config_path().into_iter().collect();
     }
