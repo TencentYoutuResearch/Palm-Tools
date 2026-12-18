@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, lstat, readlink, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, symlink, writeFile, lstat, readlink, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -20,7 +20,7 @@ test('ensureIsolatedAgentHome symlinks shared config/auth and excludes session/s
     { kind: 'codebuddy', sharedFiles: ['.credentials.json', 'settings.json', 'mcp.json'], sharedDirs: ['skills', 'plugins'], excluded: ['sessions', 'projects', 'codebuddy.db', 'ide-acp'] },
     { kind: 'claude', sharedFiles: ['settings.json', 'CLAUDE.md'], sharedDirs: ['plugins', 'skills'], excluded: ['projects', 'history.jsonl', 'todos'] },
     { kind: 'cursor', sharedFiles: ['cli-config.json', 'hooks.json', 'auth.json', 'statsig-cache.json', 'agent-cli-state.json'], sharedDirs: ['skills', 'skills-cursor', 'plugins'], excluded: ['chats', 'acp-sessions', 'projects'] },
-    { kind: 'antigravity', sharedFiles: ['antigravity-oauth-token', 'settings.json'], sharedDirs: ['mcp', 'builtin'], excluded: ['conversations', 'brain', 'conversation_summaries.db'] },
+    { kind: 'antigravity', sharedFiles: ['antigravity-oauth-token', 'settings.json'], sharedDirs: ['builtin'], excluded: ['conversations', 'brain', 'conversation_summaries.db'] },
   ]
   const root = await mkdtemp(join(tmpdir(), 'kode-multi-agent-iso-'))
   try {
@@ -295,4 +295,22 @@ test('aggregate filters managed Windows launchers but preserves foreign TOML and
   const servers = { memory: { command: 'C:\\bin\\kode-memory-mcp.exe' }, 'kode-shared-services': { command: 'foreign' } }
   assert.deepEqual(JSON.parse(strip(JSON.stringify({ servers }), '.claude.json')).servers,
     { 'kode-shared-services': { command: 'foreign' } })
+})
+
+test('Antigravity migrates the shared MCP lock directory and retains user servers', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-cache-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sourceHome = join(root, 'src'), isolatedHome = join(root, 'bot')
+  await mkdir(join(sourceHome, 'mcp', 'kode'), { recursive: true })
+  await writeFile(join(sourceHome, 'mcp', '.write.lock'), 'global')
+  await mkdir(isolatedHome)
+  await symlink(join(sourceHome, 'mcp'), join(isolatedHome, 'mcp'), 'junction')
+  const config = JSON.stringify({ mcpServers: { other: { command: 'other' } } })
+  await writeFile(join(sourceHome, 'mcp_config.json'), config)
+  ensureIsolatedAgentHome('antigravity', { sourceHome, isolatedHome })
+  assert.ok((await lstat(join(isolatedHome, 'mcp'))).isDirectory())
+  for (const name of ['kode', '.write.lock']) {
+    await assert.rejects(lstat(join(isolatedHome, 'mcp', name)), { code: 'ENOENT' })
+  }
+  assert.equal(await readFile(join(isolatedHome, 'mcp_config.json'), 'utf8'), config)
 })

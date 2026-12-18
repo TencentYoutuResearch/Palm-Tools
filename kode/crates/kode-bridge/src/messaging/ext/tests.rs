@@ -2765,3 +2765,21 @@ async fn a_watch_run_in_another_thread_is_not_the_bot_main_line() {
     assert!(!super::watches::same_main_line(&s.hub, &main, watch_id, Some("session-watch-child")),
         "a genuine watch child of another CLI thread still gets its link");
 }
+
+#[tokio::test]
+async fn exit_watch_recovers_a_delivered_completion_without_overwriting_final_text() {
+    let s = server().await;
+    let id = publish(&s.ctx, "exited", json!([]))["sessions"][0]["id"].as_u64().unwrap();
+    s.hub.store.insert(serde_json::from_value(json!({
+        "id":"report", "idempotency_key":"report",
+        "source":{"node_id":"ext-test","session_id":"gui:1:1"},
+        "target":{"node_id":"ext-test","session_id":"parent"},
+        "content":"状态：完成\nVerified recovery", "status":"accepted",
+        "created_at":1, "expires_at":9999999999999u64
+    })).unwrap()).unwrap();
+    let exit = super::watches::enrich(&s.hub, id, &json!({"final_message":{"text":" "}}), true);
+    assert!(super::watch_spec::describe("session.exited", &exit).contains("Verified recovery"));
+    let final_text = json!({"final_message":{"text":"Final answer"}});
+    let exit = super::watches::enrich(&s.hub, id, &final_text, true);
+    assert_eq!(exit["final_message"], final_text["final_message"]);
+}

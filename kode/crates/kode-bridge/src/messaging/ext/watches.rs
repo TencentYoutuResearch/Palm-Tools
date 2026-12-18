@@ -349,7 +349,7 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
         if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.exited") {
             return;
         }
-        enrich(hub, session, payload)
+        enrich(hub, session, payload, topic == "session.exited")
     };
     let workspace = payload["workspace"].as_str().map(str::to_owned);
     // A bot's own main conversation never wakes that bot: run results are
@@ -457,10 +457,13 @@ pub(super) fn same_main_line(hub: &Hub, main: &crate::messaging::bots::MainSessi
 }
 
 /// Session events carry who and where, so watches can filter on them.
-fn enrich(hub: &Hub, session: u64, payload: &Value) -> Value {
+pub(super) fn enrich(hub: &Hub, session: u64, payload: &Value, exit: bool) -> Value {
     let mut payload = payload.clone();
     payload["session_id"] = json!(session);
     if let Some(dto) = hub.ctx.upgrade().and_then(|ctx| ctx.runtimes.snapshot(session)) {
+        if exit && payload["exited_at"].is_null() {
+            payload["exited_at"] = dto["exited_at"].clone();
+        }
         for key in ["title", "cwd", "backend_key", "runtime"] {
             if !dto[key].is_null() {
                 payload[key] = dto[key].clone();
@@ -473,12 +476,22 @@ fn enrich(hub: &Hub, session: u64, payload: &Value) -> Value {
     }
     // An exit or a question carries what the session last concluded, so the
     // bot has something to work from.
-    if payload["final_message"].is_null() {
+    if missing_text(&payload) {
         if let Ok(Some(last)) = hub.ext.store.last_final_message(session) {
             payload["final_message"] = last;
         }
     }
+    if exit && missing_text(&payload) {
+        let sources = super::relay::report_source_keys(hub, session);
+        if let Ok(Some(report)) = hub.store.last_completion_text(&sources) {
+            payload["final_message"] = json!({"text":report});
+        }
+    }
     payload
+}
+
+fn missing_text(payload: &Value) -> bool {
+    payload["final_message"]["text"].as_str().is_none_or(|text| text.trim().is_empty())
 }
 
 fn run_message_key(run: &str) -> String {
@@ -603,6 +616,23 @@ fn retire_undelivered(hub: &Arc<Hub>, state: &mut Dispatcher) {
     hub.ext.watches.changed(hub);
 }
 
+/// Keep only the current exit for each session within this watch batch.
+fn filter_exits(events: &mut Vec<(String, Value)>, snapshot: impl Fn(u64) -> Option<Value>) {
+    let mut seen = HashSet::new();
+    events.retain(|(topic, payload)| {
+        if topic != "session.exited" { return true; }
+        let Some(id) = payload["session_id"].as_u64() else { return true };
+        let current = snapshot(id);
+        if current.as_ref().is_some_and(|dto| dto["status"].as_str().is_some_and(|s| s != "exited")) {
+            return false;
+        }
+        let at = payload["exited_at"].as_u64();
+        let latest = current.as_ref().and_then(|dto| dto["exited_at"].as_u64());
+        if at.zip(latest).is_some_and(|(old, new)| old != new) { return false; }
+        at.or(latest).is_none_or(|stamp| seen.insert((id, stamp)))
+    });
+}
+
 /// Start runs for batches whose window closed, within each watch's budget.
 async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
     retire_undelivered(hub, state);
@@ -624,7 +654,10 @@ async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
             }
             continue;
         }
-        let batch = state.pending.remove(&id).unwrap();
+        let mut batch = state.pending.remove(&id).unwrap();
+        let ctx = hub.ctx.upgrade();
+        filter_exits(&mut batch.events, |id| ctx.as_ref()?.runtimes.snapshot(id));
+        if batch.events.is_empty() { continue; }
         let (bot, spec) = (watch.bot.clone(), watch.spec.clone());
         match start(hub, &id, &bot, &spec, batch.events, batch.dropped).await {
             Ok(workspace) => state.busy.entry(bot).or_default().push((workspace, None)),
@@ -1027,6 +1060,18 @@ pub(super) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
 
 #[cfg(test)]
 mod clock_tests {
+    #[test]
+    fn coalesced_exits_keep_real_first_turn_failures_once() {
+        let mut events = [1, 2, 2, 3].map(|id| ("session.exited".into(), json!({"session_id":id,"exited_at":5,"turns":0}))).to_vec();
+        filter_exits(&mut events, |id| Some(match id {
+            1 => json!({"status":"busy"}),
+            3 => json!({"status":"exited","exited_at":6}),
+            _ => json!({"status":"exited","exited_at":5}),
+        }));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].1["session_id"], 2);
+    }
+
     use super::*;
 
     fn dispatcher(cron: &str) -> Dispatcher {
