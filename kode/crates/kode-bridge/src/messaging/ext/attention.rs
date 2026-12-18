@@ -185,7 +185,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         }
     }
 
-    let live = ctx.runtimes.active_publications();
+    let live = ctx.runtimes.directory(None, true);
     if let Some(id) = crate::messaging::bots::live_main(&live, &main, &expanded)
         .and_then(|row| row["local_id"].as_u64())
         .filter(|id| *id != except_id)

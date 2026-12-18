@@ -155,7 +155,7 @@ pub(crate) fn live_unified_snapshots(ctx: &Ctx) -> Vec<Value> {
     let archived = archived_keys(ctx);
     let mut runtime_rows: Vec<Value> = ctx
         .runtimes
-        .active_publications()
+        .directory(None, true)
         .into_iter()
         .filter(|snap| runtime_snap_is_live(&snap["dto"], &archived))
         .collect();

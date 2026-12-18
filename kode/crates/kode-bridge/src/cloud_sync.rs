@@ -2191,7 +2191,7 @@ pub fn session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
     let mut snapshots = native_rows(ctx);
     snapshots.extend(
         ctx.runtimes
-            .active_publications()
+            .directory(None, true)
             .into_iter()
             .filter(|s| {
                 s["dto"]["status"] != "exited"

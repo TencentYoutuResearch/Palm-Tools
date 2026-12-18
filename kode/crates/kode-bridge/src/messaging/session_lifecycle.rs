@@ -1589,7 +1589,7 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
     let ctx = hub.ctx.upgrade();
     // Include cold rows for archive aliases but only probe live owners.
     let historical = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
-    let active = ctx.as_ref().map(|ctx| ctx.runtimes.active_publications()).unwrap_or_default();
+    let active = ctx.as_ref().map(|ctx| ctx.runtimes.directory(None, true)).unwrap_or_default();
     let projections: HashMap<String, &Value> = historical.iter()
         .filter(|row| row["dto"]["status"] == "exited").chain(active.iter())
         .filter_map(|row| Some((format!("kode:runtime:gui:{}",row["local_id"].as_u64()?),row)))

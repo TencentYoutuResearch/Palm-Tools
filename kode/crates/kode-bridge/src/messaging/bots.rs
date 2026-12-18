@@ -534,7 +534,7 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let graph = super::bot_prompt::session_alias_graph(hub, &ctx.runtimes.shared_identities());
-    let snapshots = ctx.runtimes.active_publications();
+    let snapshots = ctx.runtimes.directory(None, true);
     let tree = hub.store.document(super::session_tree::DOCUMENT).unwrap_or_default();
     let mut links = tree["value"]["links"].as_object().cloned().unwrap_or_default();
     fn cwd(dto: &Value) -> Option<&str> {
