@@ -654,8 +654,7 @@ async fn session_policy(hub: &Arc<Hub>, bot: Option<&bots::Bot>, settings: &inte
             .filter(|b| digest.allows(bot.map(|b| b.id.as_str()), b)).collect();
         value["memoryConfig"]["auto_digest"] = json!({
             "enabled": !backends.is_empty(),
-            "backends": backends, "idle_minutes": digest.idle_minutes,
-            "allow_delegated_edits": digest.allow_delegated_edits
+            "backends": backends, "idle_minutes": digest.idle_minutes
         });
     }
     if let Some(bot) = bot.filter(|_| settings.messaging_enabled) {

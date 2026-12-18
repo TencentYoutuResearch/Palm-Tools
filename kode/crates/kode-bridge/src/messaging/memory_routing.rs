@@ -120,7 +120,7 @@ impl Directory {
                 }
                 if let Some(fields) = dto.as_object_mut() {
                     fields.retain(|key, _| matches!(key.as_str(),
-                        "id" | "runtime_session_id" | "bot_id" | "cwd" | "execution_cwd"));
+                        "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd"));
                 }
                 let dto = Arc::new(dto);
                 for alias in aliases {
@@ -314,6 +314,27 @@ impl Routing {
             .or_insert(Some(scope));
     }
 
+    fn canonical_session<'a>(&'a self, key: &'a str) -> &'a str {
+        self.sessions.get(key).and_then(|row| row["runtime_session_id"].as_str()).unwrap_or(key)
+    }
+
+    fn digest_parent(&self, key: &str) -> Option<&String> {
+        self.parents.get(key)
+            .or_else(|| self.parents.get(self.canonical_session(key)))
+            .or_else(|| self.sessions.get(key)?["id"].as_u64().and_then(|id| self.parents.get(&id.to_string())))
+    }
+
+    // Check both before sampling and before enqueueing. This applies only
+    // to automatic digests and does not change the child's recall scopes.
+    pub fn digest_allowed(&self, key: &str, report_sources: &[String]) -> bool {
+        self.digest_parent(key).is_none()
+            && !matches!(self.sessions.get(key).and_then(|row| row["bot_kind"].as_str()), Some("subtask" | "helper" | "watch"))
+            && report_sources.iter().all(|source| {
+                self.digest_parent(source).is_some_and(|parent|
+                    self.canonical_session(parent) == self.canonical_session(key))
+            })
+    }
+
     pub fn resolve(&self, source: &str) -> (String, Option<String>) {
         if source.starts_with("project:") {
             let scope = self.scope(source);
@@ -480,6 +501,10 @@ mod tests {
             ..Default::default()
         };
         let mut routing = Routing { directory: Arc::new(directory), ..Default::default() };
+        assert!(!routing.digest_allowed("leaf", &[]));
+        assert!(!routing.digest_allowed("child", &["leaf".into()]));
+        assert!(routing.digest_allowed("root", &["child".into()]));
+        assert!(!routing.digest_allowed("root", &["unrelated".into()]));
         routing.projects.lock().extend([
             ("/repos/worktree".into(), Some("child-project".into())),
             ("/repos/Project".into(), Some("Project".into())),

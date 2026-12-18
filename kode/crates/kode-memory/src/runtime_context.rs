@@ -372,15 +372,13 @@ pub struct AutoDigest {
     pub enabled: bool,
     pub backends: Vec<String>,
     pub bot_overrides: std::collections::BTreeMap<String, DigestOverride>,
-    #[serde(default)]
-    pub allow_delegated_edits: bool,
     pub max_daily_proposals: u8,
     pub idle_minutes: u16,
 }
 
 impl Default for AutoDigest {
     fn default() -> Self {
-        Self { enabled: false, allow_delegated_edits: false, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 4, idle_minutes: 10 }
+        Self { enabled: false, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 4, idle_minutes: 10 }
     }
 }
 
