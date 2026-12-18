@@ -37,6 +37,7 @@ import { clearStaleLock, damagedPlugin, installWithRegistryFallback, integration
 
 const PROFILE = 'kode'
 const here = resolve(fileURLToPath(new URL('..', import.meta.url)))
+import { trimOptionalEngines } from './optional-engines.mjs'
 const dshRunner = join(here, 'bin', 'run-dsh.mjs')
 const installSpec = new URL('./install-spec.mjs', import.meta.url).href
 const data = process.env.KODE_EXTENSION_DATA ?? join(here, '.data')
@@ -258,6 +259,15 @@ async function ensureDsh(requirePnpm = false) {
   const complete = existsSync(join(runtime, 'install.complete')) && await dshReady()
   // A matching, healthy plugin needs no package-manager process. Some
   // otherwise complete offline installations predate the pinned pnpm.
+  const omitted = join(runtime, 'optional-engines.omitted')
+  const full = env.KODE_DSH_FULL_RUNTIME === '1'
+  if (complete && full && existsSync(omitted)) {
+    await installWithRegistryFallback(run, [...installArgs, '--include=optional'], log)
+    for (const name of (await readFile(omitted, 'utf8')).trim().split('\n')) {
+      if (!existsSync(join(runtime, 'node_modules', name, 'package.json'))) throw new Error('Optional engine unavailable: ' + name)
+    }
+    await unlink(omitted)
+  }
   if (complete && (!requirePnpm || await pnpmReady())) return { entry, pnpm: pnpmEntry }
   if (existsSync(join(runtime, 'package.json.lock'))) throw new Error('DSH runtime install is in use')
   if (complete) {
@@ -280,8 +290,11 @@ async function ensureDsh(requirePnpm = false) {
   }
   log(`installing @deepseek-ai/dsh@${dshVersion} and pnpm@${pnpmVersion} (first start can take a few minutes)`)
   if (!existsSync(join(runtime, 'package.json'))) await writeFile(join(runtime, 'package.json'), '{"private":true}\n')
+  const lean = !full && (!existsSync(installed) || existsSync(omitted))
   await quarantineDependencies(runtime, log)
   await installWithRegistryFallback(run, installArgs, log)
+  await rm(omitted, { force: true })
+  if (lean) await trimOptionalEngines(runtime, log)
   progress(2, '正在校验 DSH 运行环境和插件管理器', 'Verifying the DSH runtime and package manager')
   if (!await dshReady() || !await pnpmReady()) throw new Error('Installed dsh runtime is incomplete')
   await writeFile(join(runtime, 'install.complete'), dshVersion + '\n')
@@ -366,6 +379,16 @@ async function ensurePlugin(dsh) {
 async function serve(dsh) {
   progress(5, '正在启动本地 DSH 服务，等待服务响应', 'Starting the local DSH service and waiting for a response')
   const [program, args] = dshCommand(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'])
+  const heap = env.KODE_DSH_HEAP_MB
+  args.unshift('--max-old-space-size=' + (/^[1-9]\d{1,4}$/.test(heap) && Number(heap) >= 128 ? heap : 384))
+  // Keep legacy profiles supervised so missing pnpm can still be repaired.
+  if (process.platform !== 'win32' && process.execve && env.KODE_DSH_SUPERVISED !== '1'
+      && existsSync(dsh.packageManager.args[0])) {
+    lifetime.signal.throwIfAborted()
+    const message = chinese ? 'DSH 服务已响应，正在检查页面和样式' : 'DSH is responding. Checking the page and stylesheets'
+    process.execve(program, [program, ...args], { ...env, KODE_DSH_HANDOFF: String(process.pid),
+      KODE_DSH_PROBE_FRAME: JSON.stringify({ type: 'kode.extension.progress', step: 6, total: STEPS, message }) })
+  }
   const child = spawn(program, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let ready = false, probing = false, buffer = '', output = '', failure, timer
   const stop = () => {
