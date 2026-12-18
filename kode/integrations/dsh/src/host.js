@@ -887,6 +887,8 @@ export async function apply(ctx, config = {}) {
   )
   ctx.provide?.('kodeMessagingTools', {
     readCatalog: readSessionCatalog,
+    digest: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
+    digestSettings: signal => admin.call(PREFIX + 'memory/auto-digest', undefined, signal),
     ensure: async (agent, { signal } = {}) => {
       if (!shouldInstall(agent) || stop.signal.aborted || agent.disposed) return
       if (active.get(agent.id)?.agent === agent) return

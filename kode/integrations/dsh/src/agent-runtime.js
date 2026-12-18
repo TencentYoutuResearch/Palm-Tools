@@ -1,3 +1,4 @@
+import { DigestQueue } from './auto-digest.js'
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
 import { firstTaskTitle, namingInstruction, nameSessionTool, sampleCliTitle } from './native-session-title.js'
@@ -77,6 +78,7 @@ export class AgentRuntimeAdapter {
     this.resolveProfile = resolveProfile
     this.onThread = onThread
     this.integrationSettings = integrationSettings
+    this.digests = new DigestQueue()
     this.sessionToolsCatalog = sessionToolsCatalog
     this.modelCatalogCacheFile = modelCatalogCacheFile
     this.modelCatalogDiskTtlMs = modelCatalogDiskTtlMs
@@ -683,6 +685,7 @@ export class AgentRuntimeAdapter {
     const agent = this.ctx.agents.get(options.sessionId)
     if (!agent) throw new Error('dsh conversation is not active')
     if (this.busy.has(agent.id)) throw new Error('Agent conversation already has an active native request')
+    this.digests.active(agent.id)
     this.busy.add(agent.id)
     this.stepPreparers ??= new Map()
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
@@ -872,7 +875,9 @@ export class AgentRuntimeAdapter {
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0
       const shownQuestions = new Set()
       const streamed = new Set(), reasoningChannels=new Map()
+      let conclusion
       function* closeSegment() {
+        if (text) conclusion = text
         if (reasoningIndex === undefined && textIndex === undefined) return
         if (reasoningIndex !== undefined) yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoning } }
         if (textIndex !== undefined) yield { type: 'block-end', index: textIndex, block: { type: 'text', text } }
@@ -967,8 +972,8 @@ export class AgentRuntimeAdapter {
       if (checkMemory) {
         const backend = profile.type || 'dsh'
         const decision = missed ? 'remind' : !guard && requested ? 'unavailable' : 'allow'
-        void memoryEvent('guard_eval', backend, { trigger: requested, decision, missed: Boolean(missed) })
-        if (missed || (requested && !guard)) void memoryEvent('propose_skip', backend, { decision })
+        void memoryEvent('guard_eval', backend, { trigger: requested, trigger_kind: requested ? 'explicit' : compacted ? 'compact_boundary' : pending ? 'reminder' : 'none', decision, missed: Boolean(missed) })
+        if (missed || (requested && !guard)) void memoryEvent('propose_skip', backend, { decision, reason: decision })
       }
       const reminder = compacted || missed
         ? { memoryReminderThreadId: binding.threadId, memoryMissed: missed || Boolean(pending && !checkMemory && binding.memoryMissed) }
@@ -978,6 +983,14 @@ export class AgentRuntimeAdapter {
         ...reminder,
       })
       completed = true
+      if (checkMemory && turnCompleted && toolsCatalog?.memoryConfig?.auto_digest?.enabled) {
+        this.digests.schedule({
+          agent, profile: runtime.profile, model: options.model, messages, conclusion, compacted,
+          config: toolsCatalog.memoryConfig.auto_digest, botId: toolsCatalog.botId,
+          service: this.ctx.get?.('kodeMessagingTools'), lifetime: this.stop.signal,
+        })
+      } else if (compacted) this.digests.compact(agent.id)
+      else this.digests.drop(agent.id)
       yield { type: 'finish', reason: { kind: 'stop' } }
     } catch (error) {
       if (profile && !signal.aborted && requiresCliLogin(error, profile)) {
@@ -999,7 +1012,7 @@ export class AgentRuntimeAdapter {
       }
     }
   }
-  async closeSession(id) { const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
+  async closeSession(id) { this.digests.close(id); const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
   async invalidateExtensions(botId) {
     this.extensionGeneration = (this.extensionGeneration ?? 0) + 1
     this.resetExtensionRevision?.()
