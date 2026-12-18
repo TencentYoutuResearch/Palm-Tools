@@ -36,6 +36,7 @@ function fixture() {
     removeChildView(view) { attached.delete(view) },
   }
   const mocks = {
+    powerMonitor: Object.assign(new EventEmitter(), { isOnBatteryPower: () => false }),
     WebContentsView, app: { getPath: () => '.', getVersion: () => 'test' },
     session: { fromPartition: () => ({}) }, join, homedir: () => '.', readFile: async () => '{}',
     configureExtensionProxy: async () => {}, prepareExtensionAssets: async () => false,
