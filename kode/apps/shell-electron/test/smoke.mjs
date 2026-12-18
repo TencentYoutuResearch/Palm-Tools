@@ -30,6 +30,7 @@ try {
   if (walkthrough) {
     await mkdir(join(workspace, 'src'), { recursive: true })
     await mkdir(join(dir, 'outside'))
+    await mkdir(join(dir, 'project-two'))
     await Promise.all([
       writeFile(join(workspace, 'README.md'), '# Walkthrough workspace\n'),
       writeFile(join(workspace, 'src', 'example.js'), 'export const walkthrough = true\n'),
@@ -42,7 +43,9 @@ try {
   const config = join(dir, 'config.toml')
   await writeFile(config, '')
   await writeFile(join(dir, 'cloud-sync.json'), '{}')
-  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, tabs: [], config_path: config, session_view: walkthrough ? 'view' : 'tui' }))
+  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, tabs: [], config_path: config, session_view: walkthrough ? 'view' : 'tui',
+    ...(walkthrough ? { cwd_history: { local: [workspace, join(dir, 'project-two')] } } : {}),
+  }))
   await writeFile(join(fixture, 'kode-extension.json'), JSON.stringify({
     schema: 'kode.extension/v1', id: 'kode.new-ui', name: 'DSH smoke fixture', version: '0.1.0',
     engines: { kode: '>=0.2.2' }, capabilities: ['session.views', 'ui.panels'],
@@ -73,6 +76,10 @@ try {
     TERM: 'dumb', COLORTERM: '', NO_COLOR: '1', CI: '1', CODEX_CI: '1', FORCE_COLOR: '0', CLAUDE_CODE_CHILD_SESSION: '1',
     ...(process.platform === 'win32' ? { USERPROFILE: dir, APPDATA: join(dir, 'appdata'), LOCALAPPDATA: join(dir, 'localappdata') } : {}),
     ...(actualDsh ? {} : { KODE_BUNDLED_EXTENSIONS_DIR: join(dir, 'empty-bundle') }),
+  }
+  if (walkthrough && process.env.KODE_WALKTHROUGH_NPM_CACHE) {
+    env.npm_config_cache = resolve(process.env.KODE_WALKTHROUGH_NPM_CACHE)
+    env.npm_config_prefer_offline = 'true'
   }
   // Do not attach to or publish an externally supplied daemon connection.
   delete env.KODE_ENGINE_ATTACH
