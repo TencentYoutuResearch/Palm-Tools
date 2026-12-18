@@ -36,10 +36,13 @@ export class BackendDocument {
     await rename(temporary, this.fallbackFile)
     return value
   }
-  async read() {
+  async read(ifNoneMatch) {
     if (!this.client?.call) return this.readFallback()
     try {
-      const row = await this.client.call(`/api/v1/messaging/workbench/documents/${this.key}`)
+      const conditional = Number.isSafeInteger(ifNoneMatch) && ifNoneMatch > 0
+      const query = conditional ? '?if_none_match_rev=' + ifNoneMatch : ''
+      const row = await this.client.call(`/api/v1/messaging/workbench/documents/${this.key}${query}`)
+      if (conditional && (row === null || row.revision === ifNoneMatch)) return undefined
       this.revision = row.revision ?? 0
       this.authorityNodeId = row.authority_node_id
       this.usingFallback = false

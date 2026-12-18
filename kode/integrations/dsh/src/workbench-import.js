@@ -254,7 +254,7 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     startupTrace('restore transcript-probe', { available: Boolean(probe?.available), backend: tab.backend_key })
     if (!probe?.available) throw new Error('Native CLI transcript is unavailable on this Host')
   }
-  const published = await client.call('/api/v1/messaging/runtime/sessions')
+  const published = await client.call('/api/v1/messaging/runtime/sessions?live_only=1')
   const live = (published.sessions ?? []).find(row => row.backend_key === tab.backend_key
     && (row.runtime === 'gui' && row.session_uuid === tab.session_id || row.runtime === 'dsh' && row.native_thread_id === tab.session_id)
     && !row.runtime_saved && row.status !== 'exited' && (row.owner_alive ?? row.runtime_online))

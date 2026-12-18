@@ -78,7 +78,7 @@ test('a closed archived terminal returns to the sidebar with the same saved iden
 
 test('legacy runtime snapshots without dsh IDs archive the actual owner instead of a new alias',async()=>{
  const client=backend();client.documents['session-index'].native_sessions[0]={...tab,transport_kind:'runtime'}
- const call=client.call.bind(client);client.call=async(path,body)=>path.endsWith('/runtime/sessions')?{sessions:[{runtime:'dsh',runtime_session_id:'session-original',native_thread_id:tab.session_id,backend_key:tab.backend_key}]}:call(path,body)
+ const call=client.call.bind(client);client.call=async(path,body)=>path.endsWith('/runtime/sessions?runtime=dsh')?{sessions:[{runtime:'dsh',runtime_session_id:'session-original',native_thread_id:tab.session_id,backend_key:tab.backend_key}]}:call(path,body)
  await savedSessionOperation(client,{nativeSession:{backend_key:tab.backend_key,session_id:tab.session_id},operation:'archive-session'})
  assert.deepEqual(client.documents.workspaces.global.archivedSessionIds,['session-original'])
  assert.equal(client.documents['session-index'].native_sessions[0].dsh_session_id,'session-original')

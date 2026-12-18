@@ -54,8 +54,9 @@ export function repairWorkspaceCatalog(state) {
   if (workspaceIds.length === ids.length && workspaceIds.every((id, index) => id === ids[index])) return null
   return { ...state, global: { ...state.global, workspaceIds } }
 }
-async function readConsistentCatalog(document) {
-  const state = await document.read()
+async function readConsistentCatalog(document, revision) {
+  const state = await document.read(revision)
+  if (revision && state === undefined) return
   if (state?.version !== 2) throw new Error('Unsupported Kode workspace catalog; upgrade the backend')
   const repaired = repairWorkspaceCatalog(state)
   if (!repaired) return state
@@ -141,12 +142,19 @@ export class KodeWorkspaceBackend {
       })
       chain=task.catch(()=>{});return task
     }
-    let projected
+    // The writer may have merged unseen external edits. Only acknowledge
+    // revisions actually applied to the registry, independently of its CAS.
+    const reader = new BackendDocument(this.client, 'workspaces')
+    let projected, appliedRevision
     const unit = {
       refresh: async apply => {
-        const catalog = await readConsistentCatalog(document)
+        const catalog = await readConsistentCatalog(reader, appliedRevision)
+        if (!catalog) return
         projected = catalog
-        try { await apply(catalog) } finally { projected = undefined }
+        try {
+          await apply(catalog)
+          if (!catalog.global.pendingMutation) appliedRevision = reader.revision
+        } finally { projected = undefined }
       },
       loadAll: async () => { check(); return structuredClone({ tables: snapshot.tables, global: snapshot.global }) },
       putRecord: async (table, key, value) => { if (table !== 'workspaces') throw new Error('Unknown workspace table'); await write(next => { next.tables.workspaces[key] = value }) },

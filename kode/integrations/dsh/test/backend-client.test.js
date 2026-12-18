@@ -96,3 +96,25 @@ test('the local bridge client permits only the read-only native session preview 
   await assert.rejects(client.call('/api/v1/sessions/12/fs-stat?path=sample', {}), /unsupported backend path/)
   await assert.rejects(client.call('/api/v1/sessions/12/commands'), /unsupported backend path/)
 })
+
+test('conditional workspace reads skip 304 bodies and unchanged legacy revisions', async () => {
+  const { BackendDocument } = await import('../src/backend-state.js')
+  for (const response of [new Response(null, { status: 304 }), Response.json({ revision: 7, value: {} })]) {
+    const backend = new BackendClient('http://localhost:47870', 'test-token', { fetch: async url => {
+      assert.ok(url.endsWith('/documents/workspaces?if_none_match_rev=7'))
+      return response
+    } })
+    assert.equal(await new BackendDocument(backend, 'workspaces').read(7), undefined)
+  }
+})
+
+test('legacy workspace server returning identical bytes bypasses JSON decoding on the next poll', async () => {
+  const backend = new BackendClient('http://localhost:47870', 'test-token', {
+    fetch: async () => Response.json({ revision: 9, value: { version: 2 } }),
+  })
+  const path = '/api/v1/messaging/workbench/documents/workspaces'
+  const original = await backend.call(path)
+  original.value.version = 3
+  assert.equal(await backend.call(path + '?if_none_match_rev=9'), null)
+  assert.equal((await backend.call(path)).value.version, 2)
+})

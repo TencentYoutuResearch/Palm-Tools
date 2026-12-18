@@ -71,8 +71,9 @@ test('a running DSH registry publishes Bridge workspace additions and removals w
   initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [],
  } }
  let catalog = structuredClone(empty)
- let revision = 1
+ let revision = 1, hits = 0
  const client = { async call(_route, write) {
+  if (_route.endsWith('?if_none_match_rev=' + revision)) { hits++; return null }
   assert.equal(write, undefined, 'external catalog changes need no write-back')
   return { value: structuredClone(catalog), revision }
  } }
@@ -90,6 +91,8 @@ test('a running DSH registry publishes Bridge workspace additions and removals w
  catalog.global.workspaceIds = [id]
  revision++
  await ctx.workspaceRegistry.refreshCatalog()
+ await ctx.workspaceRegistry.refreshCatalog()
+ assert.equal(hits, 1, 'only acknowledge a revision after projecting it')
  assert.equal(ctx.workspaceRegistry.get(id).title, title)
  assert.deepEqual(ctx.workspaceRegistry.list().map(row => row.id), [id])
  assert.ok(events.some(event => event.table === '' && event.value.workspaceIds.includes(id)))

@@ -80,7 +80,7 @@ async function readContext(ctx, client, directoryRead, signal, options = {}) {
   const controller = ctx.get?.('sessionController'), service = ctx.get?.('kodeAgents')
   const [directory, runtime, artwork] = await Promise.all([
     resolveDirectoryWithBudget(controller, directoryRead, signal, options),
-    client.call('/api/v1/messaging/runtime/sessions', undefined, signal).catch(() => null),
+    client.call('/api/v1/messaging/runtime/sessions?live_only=1', undefined, signal).catch(() => null),
     readAppearance(service?.appearance, client, signal).catch(() => ({})),
   ])
   return {
@@ -127,14 +127,15 @@ const isChildLink = row => typeof row?.parent === 'string' && ['helper', 'subtas
 export async function readSessionTree(ctx, client, directoryRead, options = {}) {
   const document = await client.call('/api/v1/messaging/workbench/documents/session-tree')
   if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return []
+  const archived = ctx.get?.('workspaceRegistry')?.archivedSessionIds
   const [context, workspaces] = await Promise.all([
     readContext(ctx, client, directoryRead, undefined, { ...options, source: options?.source ?? 'messaging:session-tree' }),
     // The runtime snapshot omits archived children; the archive index still has their aliases.
-    client.call('/api/v1/messaging/workbench/documents/workspaces').catch(() => null),
+    archived ? null : client.call('/api/v1/messaging/workbench/documents/workspaces').catch(() => null),
   ])
   return sessionTreeLinks(document.value, {
     ...context, runtimeSessions: context.runtimeSessions ?? [],
-    archivedIds: workspaces?.value?.global?.archivedSessionIds ?? [],
+    archivedIds: archived ?? workspaces?.value?.global?.archivedSessionIds ?? [],
   })
 }
 

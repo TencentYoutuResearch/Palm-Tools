@@ -397,7 +397,7 @@ async function reopenMainSession(ctx, backend, roster, bot) {
     if (!result?.accepted) throw new Error('Kode 未能打开这个伙伴的主会话。')
     return { guiSessionId: shared.session_uuid ?? shared.runtime_session_id }
   }
-  const published = await backend.call('/api/v1/messaging/runtime/sessions')
+  const published = await backend.call('/api/v1/messaging/runtime/sessions?live_only=1')
   const shared = published.sessions?.find(row => row.runtime === 'gui' && row.status !== 'exited'
     && !row.runtime_saved && (row.owner_alive ?? row.runtime_online)
     && [row.session_uuid, row.runtime_session_id].some(id => aliases.has(id)))
