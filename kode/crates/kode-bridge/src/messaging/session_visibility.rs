@@ -721,7 +721,7 @@ pub(crate) fn project_session_identity(
     main_aliases: &HashMap<String, HashSet<String>>,
 ) -> Vec<Vec<String>> {
     let graph = super::bot_prompt::build_session_aliases(index_doc, snapshots);
-    project_with_graph(snapshots, bots_doc, index_doc, desktop_ids, avatar_root, main_aliases, &graph
+    project_with_graph(snapshots, bots_doc, index_doc, desktop_ids, avatar_root, main_aliases, &graph)
 }
 
 fn project_with_graph(

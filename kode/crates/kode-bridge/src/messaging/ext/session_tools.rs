@@ -279,7 +279,7 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> anyhow::
 
     // Some runtime sessions and their parents only carry a bot_id on the
     // published DTO, without a main/adopted pointer in the roster.
-    for snapshot in &snapshots {
+    for snapshot in snapshots.iter() {
         let dto = &snapshot["dto"];
         let Some(bot_id) = dto["bot_id"].as_str() else { continue };
         let matches = candidates.iter().any(|key| {
