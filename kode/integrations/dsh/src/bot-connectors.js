@@ -18,6 +18,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
+import { desktopHostDeadline } from './desktop-runtime.js'
 
 const execFileAsync = promisify(execFileCb)
 const WATCHES = '/api/v1/messaging/workbench/watches'
@@ -529,15 +530,23 @@ function safeEqual(a, b) {
 }
 
 export class BotConnectors {
-  constructor(backend, { wecom = null, tapd = null, execFile = execFileAsync, storageFile } = {}) {
+  constructor(backend, { wecom = null, tapd = null, execFile = execFileAsync, storageFile, readTimeoutMs = 1200 } = {}) {
     this.backend = backend
     this.wecom = wecom
     this.tapd = tapd
     this.execFile = execFile
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-bot-connectors.json') : storageFile
-    this.doc = new BackendDocument(backend, 'bot-connectors', { fallbackFile, migrateFallback: storageFile !== undefined })
+    this.readTimeoutMs = readTimeoutMs
+    this.reads = new Map()
+    // Bound document reads, never abandon a write halfway through a commit.
+    const client = backend?.call ? { call: (path, body) => body === undefined
+      ? this.boundedRead(signal => backend.call(path, undefined, signal))
+      : backend.call(path, body) } : backend
+    const options = { fallbackFile, migrateFallback: storageFile !== undefined }
+    this.doc = new BackendDocument(client, 'bot-connectors', options)
+    // Background UI reads must not advance the revision used by serial writes.
+    this.viewDoc = new BackendDocument(client, 'bot-connectors', options)
     this.chain = Promise.resolve()
-    this.ghCache = { checkedAt: 0, value: null }
   }
 
   serial(task) {
@@ -546,14 +555,47 @@ export class BotConnectors {
     return run
   }
 
+  boundedRead(read) {
+    const signal = AbortSignal.timeout(this.readTimeoutMs)
+    return desktopHostDeadline(Promise.resolve().then(() => read(signal)), this.readTimeoutMs, () => new Error('Connector read timed out'))
+  }
+
+  async snapshot(key, read, ttl = 0) {
+    let state = this.reads.get(key)
+    if (!state) this.reads.set(key, state = {})
+    if (state.at && Date.now() - state.at < ttl) return { value: state.value }
+    state.pending ??= this.boundedRead(read).then(value => {
+      state.value = value
+      state.at = Date.now()
+      return { value }
+    }, () => ({ value: state.value, partial: true, stale: Boolean(state.at) }))
+      .finally(() => { state.pending = null })
+    if (!state.at) return state.pending
+    // Give fast reads a chance to reflect a recent settings change. A slow
+    // provider keeps refreshing independently of the owner's response.
+    return desktopHostDeadline(state.pending, 50, () => new Error('Slow connector refresh'))
+      .catch(() => ({ value: state.value, stale: true, partial: true }))
+  }
+
   async readAll() {
-    const raw = await this.doc.read().catch(() => null)
-    const list = Array.isArray(raw?.connectors) ? raw.connectors : []
-    return list
+    const { value, stale } = await this.snapshot('connectors', async () => {
+      const raw = await this.viewDoc.read()
+      return Array.isArray(raw?.connectors) ? structuredClone(raw.connectors) : []
+    })
+    const rows = structuredClone(value ?? [])
+    if (stale) for (const row of rows) Object.assign(row, { stale: true, partial: true })
+    return rows
+  }
+
+  // Never use an old membership, secret or enabled flag for admission,
+  // routing, or read-modify-write operations.
+  async readCurrent() {
+    const raw = await this.doc.read()
+    return Array.isArray(raw?.connectors) ? raw.connectors : []
   }
 
   async acceptsWeComMention({ bot_id, chat_id, chat_type, sender, content }) {
-    const connectors = await this.readAll()
+    const connectors = await this.readCurrent()
     const owner = bot_id && connectors.find(row => row.type === 'wecom' && row.config?.bot_id === bot_id)
     if (owner) return this.admitWeComSender(owner.id, { chat_id, chat_type, sender, content })
     return connectors.some(row => row.type === 'wecom' && row.enabled && row.watch_id && !row.config?.bot_id
@@ -568,7 +610,7 @@ export class BotConnectors {
   async admitWeComSender(id, { chat_id, chat_type, sender, content = '' }) {
     let notice = null
     const accepted = await this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const row = all.find(item => item.id === id)
       if (!row || row.enabled === false || !row.watch_id || !sender) return false
       const allowed = row.config.allowed_senders ?? []
@@ -611,7 +653,7 @@ export class BotConnectors {
       return false
     })
     if (notice) {
-      const botId = (await this.readAll()).find(item => item.id === id)?.config?.bot_id
+      const botId = (await this.readCurrent()).find(item => item.id === id)?.config?.bot_id
       void Promise.resolve(this.wecom?.notifyMembers?.(botId, notice)).catch(() => {})
     }
     return accepted
@@ -620,7 +662,7 @@ export class BotConnectors {
   /** Card actions: allow or remove members, or dismiss a pending request. */
   async updateWeComMembers(id, { allow = [], remove = [], dismiss = [] } = {}) {
     return this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const row = all.find(item => item.id === id)
       if (!row || row.type !== 'wecom' || !row.config?.bot_id) throw new Error('找不到这个企业微信连接器')
       const ids = list => (Array.isArray(list) ? list : []).map(item => clean(item, 128)).filter(Boolean)
@@ -657,7 +699,7 @@ export class BotConnectors {
 
   /** The WeCom bot a 伙伴 speaks as, if its connector binds one. */
   async wecomBotFor(botId) {
-    const row = (await this.readAll()).find(item => item.type === 'wecom' && item.bot_id === botId && item.enabled !== false && item.config?.bot_id)
+    const row = (await this.readCurrent()).find(item => item.type === 'wecom' && item.bot_id === botId && item.enabled !== false && item.config?.bot_id)
     return row?.config.bot_id ?? null
   }
 
@@ -672,33 +714,33 @@ export class BotConnectors {
         throw error
       }
     }
+    this.reads.delete('connectors')
     return connectors
   }
 
-  async ghStatus() {
-    if (this.ghCache.value && Date.now() - this.ghCache.checkedAt < 60_000) return this.ghCache.value
+  async ghStatus(signal) {
     try {
-      const { stdout, stderr } = await this.execFile('gh', ['auth', 'status'], { timeout: 4000 })
+      const { stdout, stderr } = await this.execFile('gh', ['auth', 'status'], { timeout: this.readTimeoutMs, signal })
       const text = `${stdout ?? ''}\n${stderr ?? ''}`
       const match = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(text) || /account ([^\s(]+)/i.exec(text)
-      const value = { installed: true, authenticated: true, account: match?.[1] ?? null }
-      this.ghCache = { checkedAt: Date.now(), value }
-      return value
+      return { installed: true, authenticated: true, account: match?.[1] ?? null }
     } catch (error) {
+      if (signal?.aborted || error?.killed || error?.code === 'ETIMEDOUT') throw error
       const missing = error?.code === 'ENOENT'
-      const value = { installed: !missing, authenticated: false, account: null }
-      this.ghCache = { checkedAt: Date.now(), value }
-      return value
+      return { installed: !missing, authenticated: false, account: null }
     }
   }
 
   async environment() {
-    const [wecomStatus, tapdStatus, gh] = await Promise.all([
-      this.wecom?.status?.().catch(() => null) ?? Promise.resolve(null),
-      this.tapd?.status?.().catch(() => null) ?? Promise.resolve(null),
-      this.ghStatus(),
+    const parts = await Promise.all([
+      this.snapshot('wecom', signal => this.wecom?.status?.(signal), 3000),
+      this.snapshot('tapd', () => this.tapd?.status?.(), 3000),
+      this.snapshot('github', signal => this.ghStatus(signal), 60_000),
     ])
+    const [wecomStatus, tapdStatus, gh] = parts.map(part => part.value)
     return {
+      ...(parts.some(part => part.partial) && { partial: true }),
+      ...(parts.some(part => part.stale) && { stale: true }),
       wecom: wecomStatus ? {
         installed: Boolean(wecomStatus.installed),
         authorized: Boolean(wecomStatus.authorized),
@@ -709,13 +751,13 @@ export class BotConnectors {
         bots: this.wecom?.botStates?.() ?? [],
       } : { installed: false, authorized: false, bot_id: null, enabled: false, bots: this.wecom?.botStates?.() ?? [] },
       tapd: tapdStatus ?? { enabled: false, configured: false, ready: false, source: 'none', source_label: '', default_workspace_id: '' },
-      github: gh,
+      github: gh ?? { installed: false, authenticated: false, account: null },
     }
   }
 
   /** The default TAPD workspace_id a 伙伴 is bound to, if any. */
   async tapdWorkspaceFor(botId) {
-    const row = (await this.readAll()).find(item => item.type === 'tapd' && item.bot_id === botId && item.enabled !== false && item.config?.workspace_id)
+    const row = (await this.readCurrent()).find(item => item.type === 'tapd' && item.bot_id === botId && item.enabled !== false && item.config?.workspace_id)
     return row?.config.workspace_id ?? null
   }
 
@@ -723,6 +765,7 @@ export class BotConnectors {
     const hasWebhook = Boolean(connectorUsesWebhookWatch(connector) && connector.secret)
     return {
       id: connector.id,
+      ...(connector.stale && { stale: true, partial: true }),
       bot_id: connector.bot_id,
       type: connector.type,
       name: connector.name,
@@ -746,7 +789,7 @@ export class BotConnectors {
       const type = clean(input?.type, 32)
       if (!VALID_TYPES.has(type)) throw new Error('不支持的连接器类型')
       const catalog = CONNECTOR_CATALOG.find(item => item.type === type)
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const explicitExisting = input.id ? all.find(row => row.id === input.id && row.bot_id === bot.id) : null
       if (input.id && !explicitExisting) throw new Error('找不到这个连接器')
       const config = normalizeConnectorConfig(type, input.config ?? explicitExisting?.config ?? {}, bot)
@@ -882,7 +925,7 @@ export class BotConnectors {
 
   async toggle(id, enabled) {
     return this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const target = all.find(row => row.id === id)
       if (!target) throw new Error('找不到这个连接器')
       target.enabled = Boolean(enabled)
@@ -900,7 +943,7 @@ export class BotConnectors {
 
   async remove(id) {
     return this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const target = all.find(row => row.id === id)
       if (!target) throw new Error('找不到这个连接器')
       if (target.watch_id) {
@@ -915,7 +958,7 @@ export class BotConnectors {
 
   async removeForBot(botId) {
     return this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const removed = all.filter(row => row.bot_id === botId)
       const keep = all.filter(row => row.bot_id !== botId)
       for (const row of removed) {
@@ -933,7 +976,7 @@ export class BotConnectors {
   async syncByWatchToggle(watchId, enabled) {
     if (!watchId) return false
     return this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const target = all.find(row => row.watch_id === watchId)
       if (!target) return false
       target.enabled = Boolean(enabled)
@@ -947,7 +990,7 @@ export class BotConnectors {
   async removeByWatchId(watchId) {
     if (!watchId) return false
     return this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const keep = all.filter(row => row.watch_id !== watchId)
       if (keep.length === all.length) return false
       await this.writeAll(keep)
@@ -981,7 +1024,7 @@ export class BotConnectors {
 
   async rotateSecret(id) {
     return this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const target = all.find(row => row.id === id)
       if (!target) throw new Error('找不到这个连接器')
       if (!connectorUsesWebhookWatch(target)) throw new Error('该连接器当前不使用 Webhook 密钥')
@@ -994,7 +1037,7 @@ export class BotConnectors {
 
   async recordEvent(connectorId) {
     await this.serial(async () => {
-      const all = await this.readAll()
+      const all = await this.readCurrent()
       const row = all.find(item => item.id === connectorId)
       if (!row) return
       row.last_event_at = Date.now()
@@ -1004,7 +1047,7 @@ export class BotConnectors {
   }
 
   async test(id) {
-    const all = await this.readAll()
+    const all = await this.readCurrent()
     const target = all.find(row => row.id === id)
     if (!target) throw new Error('找不到这个连接器')
     if (target.enabled === false) throw new Error('连接器当前已暂停，请先启用后再测试')
@@ -1052,7 +1095,7 @@ export class BotConnectors {
     const url = new URL(req.url ?? '/', 'http://host')
     const id = decodeURIComponent(url.pathname.replace(/^\/api\/kode\/bot-webhooks\/?/, '').split('/')[0] ?? '')
     if (!id) return send(404, { error: 'Connector not found' })
-    const all = await this.readAll()
+    const all = await this.readCurrent().catch(() => [])
     const connector = all.find(row => row.id === id)
     if (!connector || !connector.secret || !connectorUsesWebhookWatch(connector)) return send(404, { error: 'Connector not found' })
     const auth = String(req.headers?.authorization ?? '')

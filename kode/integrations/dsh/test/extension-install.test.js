@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
 import { join, posix } from 'node:path'
+import { stageUpgrade } from '../kode-extension/bin/stage-upgrade.mjs'
 import { damagedPlugin } from '../kode-extension/bin/startup-health.mjs'
 const source = await readFile(new URL('../kode-extension/bin/start.mjs', import.meta.url), 'utf8')
+const prepareBody = source.slice(source.indexOf('async function preparePlugin('), source.indexOf('async function ensurePlugin('))
 const body = source.slice(source.indexOf('async function ensurePlugin('), source.indexOf('async function serve('))
 const installBody = source.slice(source.indexOf('async function ensureDsh('), source.indexOf('async function ensureProfile('))
 function fixture(saved, installed = true, fail = () => false) {
@@ -72,6 +74,54 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
   const fn = compileFunction(`${installBody}; return ensureDsh`, Object.keys(mocks))(...Object.values(mocks))
   return { fn, installs, quarantines, files, messages }
 }
+test('healthy pinned installs defer hashing and stage an update without touching the running profile', async t => {
+  const data = await mkdtemp(join(tmpdir(), 'kode-pending-'))
+  t.after(() => rm(data, { recursive: true, force: true }))
+  const saved = `new:${'a'.repeat(64)}`
+  const stamp = join(data, 'plugin.stamp'), pending = join(data, 'plugin.pending.tgz')
+  await mkdir(join(data, 'vendor'))
+  await writeFile(join(data, 'vendor/kode-dsh.tgz'), 'new build')
+  await writeFile(stamp, saved)
+  let reads = 0, installs = 0, healthy = true
+  const mocks = {
+    join, here: data, data, profileDirectory: data, dshVersion: 'new',
+    lifetime: new AbortController(), log() {}, progress() {},
+    existsSync: (await import('node:fs')).existsSync, readFile,
+    stageUpgrade: (...args) => { reads++; return stageUpgrade(...args) },
+    withProfileLock: fn => fn(), async recoverPluginOperation() {},
+    integrationReady: async () => healthy, installPlugin: async () => { installs++ },
+  }
+  const prepare = compileFunction(`${prepareBody}; return preparePlugin`, Object.keys(mocks))(...Object.values(mocks))
+  const check = await prepare({})
+  assert.equal(reads, 0)
+  assert.equal(installs, 0)
+  await check()
+  assert.equal(reads, 1)
+  assert.equal(await readFile(pending, 'utf8'), 'new build')
+  assert.equal(await readFile(stamp, 'utf8'), saved)
+  assert.equal(installs, 0)
+  await prepare({})
+  assert.equal(installs, 1, 'staged update must be installed on next launch')
+  await rm(pending)
+  healthy = false
+  await prepare({})
+  assert.equal(installs, 2, 'damaged installation must be repaired before serving')
+  healthy = true
+  await writeFile(stamp, '')
+  await prepare({})
+  assert.equal(installs, 3, 'first launch must not defer installation')
+})
+
+test('a staged archive is promoted by the normal verified install path', async () => {
+  const f = fixture('new:old-hash')
+  f.files.set('/data/plugin.pending.tgz', 'archive')
+  await f.fn('dsh')
+  assert.deepEqual(f.calls, ['offline'])
+  assert.equal(f.files.get('/data/packages/kode-dsh-hash.tgz'), 'archive')
+  assert.equal(f.files.has('/data/plugin.pending.tgz'), false)
+  assert.equal(f.files.get('/data/plugin.stamp'), 'new:hash\n')
+})
+
 test('runtime upgrade and legacy stamps reinstall the integration', async () => {
   for (const stamp of ['hash', 'old:hash']) {
     const f = fixture(stamp); await f.fn('dsh')

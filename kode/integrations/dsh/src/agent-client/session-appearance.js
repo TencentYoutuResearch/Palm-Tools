@@ -239,21 +239,41 @@
       }
     }
   }
+  const avatarVisibility = new WeakMap()
+  const avatarWildcardCallbacks = new Set()
+  let avatarViewport
+  function observeAvatar(element, onVisibility) {
+    if (!element || typeof IntersectionObserver !== 'function') return
+    avatarViewport ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry?.target) avatarVisibility.get(entry.target)?.(entry.isIntersecting)
+        else for (const fn of avatarWildcardCallbacks) fn(entry.isIntersecting)
+      }
+    })
+    avatarVisibility.set(element, onVisibility)
+    avatarWildcardCallbacks.add(onVisibility)
+    avatarViewport.observe(element)
+    return () => {
+      avatarVisibility.delete(element)
+      avatarWildcardCallbacks.delete(onVisibility)
+      avatarViewport.unobserve?.(element)
+    }
+  }
   function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false }) {
     const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), [settledUrl, setSettledUrl] = useState(null), element = React.useRef(null)
+    const [visible, setVisible] = useState(typeof IntersectionObserver !== 'function')
+    useEffect(() => observeAvatar(element.current, setVisible), [])
     const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
     const artwork = library.avatars.find(row => row.id === profile?.avatar?.id || row.aliases?.includes(profile?.avatar?.id))
     const animationStatus = avatarAnimationStatus(status), frames = avatarAnimationFrames(artwork, status)
     const frameKey = frames.join('|'), stepDivisor = animationStatus === 'delegating' ? 2 : 1
     useEffect(() => {
-      if ((!preview && animationStatus === 'idle') || frames.length < 2) { setMoving(false); return }
-      const motion = window.matchMedia('(prefers-reduced-motion: reduce)'); let visible = true
-      const update = () => setMoving(visible && !document.hidden && !motion.matches)
-      const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; update() }) : undefined
-      if (element.current) observer?.observe(element.current)
+      if (!visible || (!preview && animationStatus === 'idle') || frames.length < 2) { setMoving(false); return }
+      const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+      const update = () => setMoving(!document.hidden && !motion.matches)
       update(); document.addEventListener('visibilitychange', update); motion.addEventListener('change', update)
-      return () => { observer?.disconnect(); document.removeEventListener('visibilitychange', update); motion.removeEventListener('change', update) }
-    }, [preview, animationStatus, frameKey])
+      return () => { document.removeEventListener('visibilitychange', update); motion.removeEventListener('change', update) }
+    }, [visible, preview, animationStatus, frameKey])
     useEffect(() => {
       setFrame(0)
       if (!moving || (!preview && animationStatus === 'idle') || frames.length < 2) return
@@ -262,25 +282,32 @@
     }, [frameKey, moving, preview, animationStatus, stepDivisor])
     const typeFallback = profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null
     const sizeForMedia = src => (size > 80 && src && src !== typeFallback && typeof artworkMediaUrl === 'function') ? artworkMediaUrl(src, { width: Math.ceil(size * 2) }) : src
-    const primarySource = sizeForMedia(frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback)
+    const primarySource = sizeForMedia(frames[(moving ? frame : 0) % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback)
     const usingTypeFallback = failedStage === 1 && Boolean(typeFallback && primarySource !== typeFallback)
     const source = failedStage >= 2 ? null : (usingTypeFallback ? typeFallback : primarySource)
     useEffect(() => setFailedStage(0), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])
     const resolveTransportUrl = candidate => candidate && (transport && !candidate.startsWith('data:') ? transport.path(candidate, host ?? 'local') : candidate)
     const url = resolveTransportUrl(source), isDecoded = candidate => Boolean(candidate && typeof decodedImageUrls !== 'undefined' && decodedImageUrls.has(candidate))
-    useEffect(() => { if (moving && frames.length >= 2 && typeof Image === 'function' && typeof preloadAnimationFrames === 'function') preloadAnimationFrames(frames.map(item => resolveTransportUrl(sizeForMedia(item))).filter(Boolean), 6) }, [moving, frameKey, host, size])
     useEffect(() => {
+      if (visible && moving && frames.length >= 2 && typeof warmVisibleAvatar === 'function') return warmVisibleAvatar(resolveTransportUrl(sizeForMedia(frames[1])))
+    }, [visible, moving, frameKey, host, size])
+    useEffect(() => {
+      if (!visible) return
       if (!url) { setSettledUrl(null); return }
-      if (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') { if (settledUrl !== url && (usingTypeFallback || isDecoded(url))) setSettledUrl(url); return }
+      if (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') { if (settledUrl !== url && (usingTypeFallback || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function')) setSettledUrl(url); return }
       let active = true
       void preloadDecodedImage(url).then(ok => { if (!active) return; if (ok) setSettledUrl(url); else setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) })
       return () => { active = false }
-    }, [url, usingTypeFallback, settledUrl, typeFallback, primarySource])
-    const renderedUrl = !url ? null : (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') ? url : settledUrl
+    }, [visible, url, usingTypeFallback, settledUrl, typeFallback, primarySource])
+    const renderedUrl = !visible
+      ? ((typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') && settledUrl !== null ? (url ?? settledUrl) : settledUrl)
+      : !url
+        ? null
+        : (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') ? url : settledUrl
     const onImageLoad = () => { if (!renderedUrl) return; if (typeof markImageDecoded === 'function') markImageDecoded(renderedUrl); if (settledUrl !== renderedUrl) setSettledUrl(renderedUrl) }
     const onImageError = () => { setSettledUrl(null); setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) }
     const useCursorMask = (!profile?.avatar?.id || usingTypeFallback) && profile?.type === 'cursor'
-    const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${renderedUrl}")`, WebkitMaskImage: `url("${renderedUrl}")` } }) : h('img', { src: renderedUrl, alt: '', loading: 'lazy', decoding: 'async', onLoad: onImageLoad, onError: onImageError }) : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
+    const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: renderedUrl ? { maskImage: `url("${renderedUrl}")`, WebkitMaskImage: `url("${renderedUrl}")` } : {} }) : h('img', { src: renderedUrl, alt: '', loading: 'lazy', decoding: 'async', onLoad: onImageLoad, onError: onImageError }) : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
     // The artwork always fills exactly the avatar box. The state ring and dot are separate absolute layers outside it,
     // so switching state (or rounding the ring's stroke to device pixels) never moves or resizes the picture.
     const marked = status === 'running' || status === 'awaiting' || status === 'done' || status === 'delegating' || status === 'failed'
@@ -450,6 +477,15 @@
     })
     pendingImageDecodes.set(url, promise)
     return promise
+  }
+  // Frame one belongs to the visible <img>. Speculate just one frame ahead
+  // for six visible avatars total, not six frames for every mounted row.
+  let warmAvatarSlots = 0
+  function warmVisibleAvatar(url) {
+    if (!url || warmAvatarSlots >= 6 || typeof Image !== 'function') return
+    warmAvatarSlots++
+    preloadAnimationFrames([url], 1)
+    return () => { warmAvatarSlots-- }
   }
   function preloadAnimationFrames(urls, limit = 6) {
     if (!Array.isArray(urls) || !urls.length || typeof Image !== 'function') return []

@@ -444,6 +444,11 @@ pub fn start(ctx: Arc<kode_bridge::Ctx>) {
     });
 }
 
+/// Probe host availability without loading the session directory or workspaces.
+pub async fn shared_runtime_runtimes() -> Result<Value, String> {
+    call("/runtime/sessions?runtimes_only=1", None).await
+}
+
 pub async fn shared_runtime_sessions(live_only: bool) -> Result<Value, String> {
     let path = if live_only {
         "/runtime/sessions?projection=desktop&live_only=1"

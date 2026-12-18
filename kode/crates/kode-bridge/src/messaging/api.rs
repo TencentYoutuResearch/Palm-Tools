@@ -536,10 +536,13 @@ fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde
 }
 async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
-    let (roster, saved_id) = super::bots::change_request(&hub, body).await?;
-    let mut result = json!({"bots":bots_with_unread(&hub, &roster)?});
-    if let Some(id) = saved_id {
+    let change = super::bots::change_request(&hub, body).await?;
+    let mut result = json!({"bots":bots_with_unread(&hub, &change.roster)?});
+    if let Some(id) = change.saved_id {
         result["saved_id"] = json!(id);
+    }
+    if !change.warnings.is_empty() {
+        result["warnings"] = json!(change.warnings);
     }
     Ok(Json(result))
 }

@@ -312,15 +312,37 @@
     if (status?.completionUnread ?? row.completed) return 'done'
   }
   const rowIsWorking = (row, status) => Boolean(status ? status.pendingInteraction : row?.pendingInteraction) || (status?.running ?? row?.running) === true
-  /** Parents that are themselves idle while one of their children is working: the violet orbit half ring. */
+  /** Parents that are themselves idle while one of their children or descendants is working: the violet orbit half ring. */
   function delegatingParentIds(rows, statuses, links) {
-    const parents = new Set()
+    const parentsByChild = new Map()
     for (const link of links ?? []) {
       const { parent, child } = link ?? {}
-      if (!parent || !child || parent === child) continue
-      if (!rowIsWorking(rows?.[child], statuses.get(child))) continue
-      if (rowIsWorking(rows?.[parent], statuses.get(parent))) continue
-      parents.add(parent)
+      if (!parent || !child || parent === child || link?.archived) continue
+      let list = parentsByChild.get(child)
+      if (!list) {
+        list = new Set()
+        parentsByChild.set(child, list)
+      }
+      list.add(parent)
+    }
+    const parents = new Set()
+    const visited = new Set()
+    const queue = []
+    for (const child of parentsByChild.keys()) {
+      if (rowIsWorking(rows?.[child], statuses?.get?.(child))) {
+        visited.add(child)
+        queue.push(child)
+      }
+    }
+    for (let i = 0; i < queue.length; i++) {
+      const current = queue[i]
+      for (const parent of parentsByChild.get(current) ?? []) {
+        if (!rowIsWorking(rows?.[parent], statuses?.get?.(parent))) parents.add(parent)
+        if (!visited.has(parent)) {
+          visited.add(parent)
+          queue.push(parent)
+        }
+      }
     }
     return parents
   }
@@ -354,7 +376,9 @@
   function collectChildSessionIds(rows, links, foldedChildParents) {
     const childIds = new Set()
     for (const [id, row] of Object.entries(rows ?? {})) {
-      if (row?.origin === 'subagent' || (row?.parent_session_id && row.parent_session_id !== id)) childIds.add(id)
+      const hasSnakeParent = row?.parent_session_id != null && row.parent_session_id !== '' && String(row.parent_session_id) !== String(id)
+      const hasCamelParent = row?.parentSessionId != null && row.parentSessionId !== '' && String(row.parentSessionId) !== String(id)
+      if (row?.origin === 'subagent' || hasSnakeParent || hasCamelParent) childIds.add(id)
     }
     for (const link of links ?? []) {
       const { parent, child } = link ?? {}
@@ -416,19 +440,34 @@
         seen.add(key)
         visibleRows[id] = row
       }
-      const activeLinks = own ? (links ?? []).filter(link => link && !link.archived && !hidden.has(link.child)) : []
-      const delegating = activeLinks.length ? delegatingParentIds(rows, statuses, activeLinks) : undefined
+      const rowLinks = []
+      for (const [id, row] of Object.entries(rows)) {
+        if (hidden.has(id)) continue
+        const parentId = row?.parent_session_id != null && row.parent_session_id !== ''
+          ? String(row.parent_session_id)
+          : row?.parentSessionId != null && row.parentSessionId !== ''
+            ? String(row.parentSessionId)
+            : ''
+        if (parentId && parentId !== id) rowLinks.push({ parent: parentId, child: id })
+      }
+      const activeLinks = [
+        ...(own ? (links ?? []).filter(link => link && !link.archived && !hidden.has(link.child)) : []),
+        ...rowLinks,
+      ]
+      const hostStatuses = own ? statuses : new Map()
+      const delegating = activeLinks.length ? delegatingParentIds(rows, hostStatuses, activeLinks) : undefined
+      const foldedParents = activeLinks.length ? resolveFoldedChildParents(activeLinks, new Set(Object.keys(visibleRows))) : null
+      const childIds = collectChildSessionIds(rows, activeLinks, foldedParents)
       const hostStates = new Map()
       for (const [id, row] of Object.entries(visibleRows)) {
-        const state = rowActivityState(row, own ? statuses.get(id) : undefined) ?? (delegating?.has(id) ? 'delegating' : undefined)
+        const directState = rowActivityState(row, own ? statuses.get(id) : undefined)
+        const state = directState === 'awaiting' || directState === 'ongoing'
+          ? directState
+          : (delegating?.has(id) ? 'delegating' : directState)
         if (state) hostStates.set(id, state)
       }
-      const foldedParents = activeLinks.length ? resolveFoldedChildParents(activeLinks, new Set(Object.keys(visibleRows))) : null
       for (const [id, state] of hostStates) {
-        if (state === 'ongoing' && foldedParents) {
-          const parentId = foldedParents.get(id)
-          if (parentId && hostStates.has(parentId)) continue
-        }
+        if (childIds.has(id)) continue
         counts[state]++
       }
     }
@@ -480,6 +519,7 @@
         disposers.push(() => sessionTreeStore.listeners.delete(publish))
       }
       publish(); void refreshWorkspaceDirectory()
+      if (typeof refreshSessionTree === 'function') void refreshSessionTree()
       return () => { for (const dispose of disposers) dispose() }
     }, 'kode.global-activity-catalog')
     ctx.inject(['uiSession', 'uiSession.sessionStatus'], scope => scope.effect(() => {

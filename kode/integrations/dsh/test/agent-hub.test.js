@@ -260,3 +260,928 @@ test('the backend owns and releases its screen-off idle inhibitor', { skip: !pro
   const released = await backend.call(HUB_PATH, { action: 'power', enabled: false })
   assert.equal(released.keepAwake, false); assert.equal(released.power.active, false)
 })
+
+test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-bot confirm, inheritToChildren default false, conflict resolution, MCP trimming and legacy downgrade', async () => {
+  const vm = await import('node:vm')
+  const { readFileSync } = await import('node:fs')
+  const integrationHubSrc = readFileSync(new URL('../src/agent-client/integration-hub.js', import.meta.url), 'utf8')
+  const capabilityHubSrc = readFileSync(new URL('../src/agent-client/capability-hub.js', import.meta.url), 'utf8')
+  const hostSettingsSrc = readFileSync(new URL('../src/agent-client/host-settings.js', import.meta.url), 'utf8')
+
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+  const findAll = (node, pred, out = []) => {
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out }
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
+  const textOf = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (node && typeof node === 'object') return (node.children ?? []).map(textOf).join('')
+    return ''
+  }
+
+  // Minimal stateful renderer
+  const hosts = new Map()
+  let current = null
+  const getHost = key => { if (!hosts.has(key)) hosts.set(key, { states: [], cursor: 0 }); return hosts.get(key) }
+  const hooks = {
+    useState: initial => {
+      const i = current.cursor++
+      if (!(i in current.states)) current.states[i] = typeof initial === 'function' ? initial() : initial
+      const host = current
+      return [host.states[i], next => { host.states[i] = typeof next === 'function' ? next(host.states[i]) : next }]
+    },
+    useRef: initial => { const i = current.cursor++; return current.states[i] ??= { current: initial } },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useEffect: () => {},
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const expand = (node, path = 'root') => {
+    if (Array.isArray(node)) return node.flatMap((c, idx) => expand(c, `${path}.${idx}`))
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const prev = current
+      const key = `${path}:${node.type.name || 'anon'}:${node.props?.key ?? ''}`
+      current = getHost(key)
+      current.cursor = 0
+      const out = node.type({ ...(node.props ?? {}), children: node.children })
+      current = prev
+      return expand(out, key)
+    }
+    return { ...node, children: (node.children ?? []).flatMap((c, idx) => { const r = expand(c, `${path}.${idx}`); return Array.isArray(r) ? r : [r] }) }
+  }
+
+  const bots = [
+    { id: 'violet', name: '薇尔莉特', backend_key: 'antigravity', agent_type: 'antigravity', main_session_id: 'sess-violet', skills: [{ slug: 'testx-api', name: 'testx-api', source: 'local' }] },
+    { id: 'fern', name: '菲伦', backend_key: 'claude', agent_type: 'claude', main_session_id: null, skills: [] },
+    { id: 'kanade', name: '小奏', backend_key: 'codex', agent_type: 'codex', main_session_id: null, skills: [] },
+  ]
+  let hubState = {
+    capabilities: { packageToggle: true, botScopedPlugins: true },
+    targets: { antigravity: '~/.agy', claude: '~/.claude', codex: '~/.codex' },
+    profileTargets: { p_agy: 'antigravity', p_claude: 'claude', p_codex: 'codex' },
+    sources: [
+      {
+        id: 'palm-device-toolkit',
+        kind: 'git',
+        location: 'https://git.example/palm',
+        targets: ['antigravity', 'claude', 'codex'],
+        updatedAt: 1000,
+        release: 'r1',
+        packages: [
+          {
+            key: 'plugins/palm-device-plugin',
+            path: 'plugins/palm-device-plugin',
+            name: 'palm-device-plugin',
+            displayName: 'palm-device-plugin',
+            version: '1.8.2',
+            enabled: true,
+            scope: 'bots',
+            botIds: ['violet', 'fern'],
+            inheritToChildren: false,
+            skills: [{ name: 'analyse-log' }, { name: 'testx-api' }],
+            mcp: [{ name: 'gongfeng', type: 'http' }],
+          },
+        ],
+      },
+    ],
+  }
+  const hubRequests = []
+  const botRequests = []
+  const openedHubTargets = []
+
+  const scope = {
+    React: { Fragment: 'fragment', ...hooks },
+    ...hooks,
+    h, kodeT,
+    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    transport: { current: 'local', path: p => p },
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null
+      if (path.startsWith('/api/kode/agent-hub')) {
+        hubRequests.push(body)
+        if (body?.action === 'set-package-scope') {
+          const pkg = hubState.sources[0].packages[0]
+          pkg.scope = body.scope
+          pkg.botIds = body.botIds
+          pkg.enabled = body.scope !== 'disabled'
+          pkg.inheritToChildren = body.inheritToChildren
+        }
+        if (body?.action === 'set-package-enabled') {
+          const pkg = hubState.sources[0].packages[0]
+          pkg.enabled = body.enabled
+          pkg.scope = body.enabled ? 'global' : 'disabled'
+        }
+        if (body?.action === 'resolve-skill-conflict') {
+          bots[0].skills = bots[0].skills.filter(s => s.slug !== body.skillSlug)
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(hubState) }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
+    },
+    botsCall: async body => { botRequests.push(body); return { bots } },
+    botsQuery: async () => ({ categories: [], skills: [] }),
+    publishBots() {},
+    refreshBots: async () => {},
+    useBots: () => ({ data: { bots, agents: [{ backend_key: 'antigravity', profile_id: 'p_agy', type: 'antigravity' }, { backend_key: 'claude', profile_id: 'p_claude', type: 'claude' }, { backend_key: 'codex', profile_id: 'p_codex', type: 'codex' }] }, error: '' }),
+    useProjectHosts: () => ({ data: { hosts: [{ id: 'local', name: '此计算机' }] }, loaded: true }),
+    directory: () => ({
+      subscribe: () => () => {},
+      getSnapshot: () => ({ data: { profiles: [{ id: 'p_agy', name: 'Antigravity', type: 'antigravity' }, { id: 'p_claude', name: 'Claude Code', type: 'claude' }, { id: 'p_codex', name: 'Codex', type: 'codex' }] } }),
+      load: async () => {},
+    }),
+    openHubPage: target => openedHubTargets.push(target),
+    openSettings: () => {},
+    Button: 'Button', Modal: ({ open, children }) => (open ? h('div', { className: 'test-modal' }, children) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar',
+    IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
+    IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
+    IconCloseOutlineRegular: 'IconClose', IconRefreshOutlineRegular: 'IconRefresh', IconPluginPinwheelOutlineRegular: 'IconPlug',
+    IconClockOutlineRegular: 'IconClock', IconGlobeOutlineRegular: 'IconGlobe', IconGaugeOutlineRegular: 'IconGauge',
+    IconSkillOutlineRegular: 'IconSkill',
+    sidebarIconSize: 18,
+  }
+  vm.runInNewContext([
+    integrationHubSrc,
+    capabilityHubSrc,
+    hostSettingsSrc.slice(hostSettingsSrc.indexOf('  function IntegrationSettingsBody('), hostSettingsSrc.indexOf('  function MemoryApprovalRow(')),
+    'Object.assign(globalThis, { publishHubData, normalizePluginScope, computeCapabilityConflicts, sourceMcpProfilesForScope, buildHubCapabilities, writePackageScope, KodeHubPage, HubSummaryCard, IntegrationSettingsBody, SourcePreview, rememberedScopeBots })',
+  ].join('\n'), scope)
+
+  scope.publishHubData('local', structuredClone(hubState))
+
+  // 1. MCP trimming: palm-device-plugin is only assigned to violet (antigravity) + fern (claude) -> codex excluded!
+  const trimmedMcp = scope.sourceMcpProfilesForScope(
+    hubState.sources[0],
+    hubState.sources[0].packages[0],
+    hubState,
+    [{ id: 'p_agy', name: 'Antigravity', type: 'antigravity' }, { id: 'p_claude', name: 'Claude Code', type: 'claude' }, { id: 'p_codex', name: 'Codex', type: 'codex' }],
+    bots,
+    [{ backend_key: 'antigravity', profile_id: 'p_agy', type: 'antigravity' }, { backend_key: 'claude', profile_id: 'p_claude', type: 'claude' }, { backend_key: 'codex', profile_id: 'p_codex', type: 'codex' }],
+  )
+  assert.deepEqual(trimmedMcp.map(row => row.profile.id), ['p_agy', 'p_claude'], 'MCP checks trim to authorized partner CLIs only')
+  assert.deepEqual(trimmedMcp[0].matchedBots.map(b => b.id), ['violet'])
+
+  // 2. Render KodeHubPage: verify isolation strip, 3 tabs, inheritToChildren default OFF, conflict banner
+  const renderPage = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }))
+  let tree = renderPage()
+  const pageText = textOf(tree)
+  assert.match(pageText, /普通工作区只加载全局能力，不加载伙伴专属插件/)
+  assert.match(pageText, /已安装与分配/)
+  assert.match(pageText, /SkillHub 市场/)
+  assert.match(pageText, /插件来源/)
+  assert.match(pageText, /同名技能冲突/)
+
+  // Verify inheritToChildren switch defaults to false (aria-checked=false) and toggles to true
+  const inheritSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /子会话与定时 Watch 继承/.test(n.props['aria-label'] || ''))[0]
+  assert.ok(inheritSwitch, 'inheritToChildren 36x20 role=switch exists')
+  assert.equal(inheritSwitch.props['aria-checked'], false, 'inheritToChildren defaults to false')
+  await inheritSwitch.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).action, 'set-package-scope')
+  assert.equal(hubRequests.at(-1).inheritToChildren, true)
+  assert.equal(hubRequests.at(-1).includeNonBot, false)
+
+  // 3. Switch bots -> global -> bots restores remembered botIds ['violet', 'fern']
+  tree = renderPage()
+  const globalRadio = findAll(tree, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '全局')[0]
+  await globalRadio.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).scope, 'global')
+
+  tree = renderPage()
+  const botsRadio = findAll(tree, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  await botsRadio.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).scope, 'bots')
+  assert.deepEqual(Array.from(hubRequests.at(-1).botIds), ['violet', 'fern'], 'switching back to bots restores remembered botIds')
+
+  // 4. Zero-bot inline confirm: remove fern (now only violet remains), then click violet -> inline confirm!
+  tree = renderPage()
+  const fernPill = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-bot-scope-pill' && textOf(n).includes('菲伦'))[0]
+  await fernPill.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.deepEqual(Array.from(hubRequests.at(-1).botIds), ['violet'])
+
+  tree = renderPage()
+  const reqCountBeforeLast = hubRequests.length
+  const violetPill = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-bot-scope-pill' && textOf(n).includes('薇尔莉特'))[0]
+  await violetPill.props.onClick()
+  assert.equal(hubRequests.length, reqCountBeforeLast, 'clicking last partner does NOT silently disable')
+  tree = renderPage()
+  assert.match(textOf(tree), /取消最后一个伙伴后将停用/)
+  const confirmDisableBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '确认停用')[0]
+  assert.ok(confirmDisableBtn)
+  await confirmDisableBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).scope, 'disabled')
+  assert.deepEqual(Array.from(hubRequests.at(-1).botIds), [])
+
+  // Active partner session reload notice appears and triggers sync_main with reload_process: true
+  tree = renderPage()
+  const reloadBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '重载会话进程')[0]
+  assert.ok(reloadBtn, 'active partner session change renders 重载会话进程 button')
+  await reloadBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(botRequests.at(-1).action, 'sync_main')
+  assert.equal(botRequests.at(-1).id, 'violet')
+  assert.equal(botRequests.at(-1).reload_process, true)
+
+  // 5. Conflict resolution calls resolve-skill-conflict
+  // Re-enable for violet so conflict banner renders
+  hubState.sources[0].packages[0].scope = 'bots'
+  hubState.sources[0].packages[0].botIds = ['violet']
+  scope.publishHubData('local', structuredClone(hubState))
+  tree = renderPage()
+  const cleanBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '清理重复副本')[0]
+  assert.ok(cleanBtn)
+  await cleanBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(hubRequests.at(-1).action, 'resolve-skill-conflict')
+  assert.equal(hubRequests.at(-1).botId, 'violet')
+  assert.equal(hubRequests.at(-1).skillSlug, 'testx-api')
+
+  // 6. Legacy backend downgrade (capabilities.botScopedPlugins = false)
+  hubState.capabilities.botScopedPlugins = false
+  scope.publishHubData('local', structuredClone(hubState))
+  tree = renderPage()
+  assert.match(textOf(tree), /尚未启用分伙伴插件作用域/)
+  const disabledBotsRadio = findAll(tree, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  assert.equal(disabledBotsRadio.props.disabled, true, 'legacy backend disables 仅指定伙伴 radio')
+
+  // 7. HubSummaryCard opens Hub page
+  const summaryTree = expand(h(scope.HubSummaryCard, { host: 'local', hosts: [{ id: 'local', name: '此计算机' }], slots: {} }), 'summary')
+  const openHubBtn = findAll(summaryTree, n => n.type === 'Button' && textOf(n).includes('打开插件与技能中心'))[0]
+  assert.ok(openHubBtn)
+  openHubBtn.props.onClick()
+  assert.deepEqual({ ...openedHubTargets.at(-1) }, { tab: 'installed', host: 'local' })
+})
+
+test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile multi-bot MCP, honest sync/pendingMcpCount, single-skill global round-trip, remote host routing, detail toggle preserves scope, and bot capability modal controls', async () => {
+  const vm = await import('node:vm')
+  const { readFileSync } = await import('node:fs')
+  const integrationHubSrc = readFileSync(new URL('../src/agent-client/integration-hub.js', import.meta.url), 'utf8')
+  const capabilityHubSrc = readFileSync(new URL('../src/agent-client/capability-hub.js', import.meta.url), 'utf8')
+  const botProfileSrc = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
+
+  // Part A: ExtensionHub.prepareMcp materializes overlays for ALL bots sharing a profile when botId omitted, and respects explicit botId
+  {
+    const materialized = []
+    const backend = {
+      call: async path => {
+        if (path === HUB_PATH) {
+          return {
+            targets: { claude: '/tmp/claude/skills' },
+            profileTargets: { p_claude: 'claude' },
+            sources: [{
+              id: 'shared-src',
+              targets: ['claude'],
+              syncedTargets: ['claude'],
+              packages: [{ key: 'pkg-a', path: 'pkg-a', mcp: [{ name: 'gongfeng', type: 'http' }] }],
+              packageScopes: { 'pkg-a': { mode: 'selected', botIds: ['violet', 'iris'], inheritToChildren: false } },
+              stagedPlugins: { claude: [{ packageKey: 'pkg-a', path: '/tmp/staged/pkg-a' }] },
+            }],
+          }
+        }
+        return {
+          bots: [{ id: 'violet', name: '薇尔莉特', skills: [] }, { id: 'iris', name: '爱丽丝', skills: [] }],
+          homes: { violet: '/tmp/bots/violet', iris: '/tmp/bots/iris' },
+        }
+      },
+    }
+    const hub = new ExtensionHub(backend)
+    hub.nativeProfile = async (profile, context) => {
+      materialized.push(context.botId)
+      return { ...profile, botRuntime: { botId: context.botId }, geminiDir: `/tmp/bots/${context.botId}/.gemini` }
+    }
+    const unscopedInput = { action: 'mcp-status', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a' }
+    const unscopedOverlay = await hub.prepareMcp({ id: 'p_claude', type: 'claude' }, unscopedInput)
+    assert.deepEqual(materialized, ['violet', 'iris'], 'prepareMcp without botId materializes overlays for every authorized bot')
+    assert.equal(unscopedInput.botId, undefined, 'prepareMcp without botId must not rewrite input.botId to only the first bot')
+    assert.equal(unscopedOverlay.overlaysByBot.size, 2)
+
+    materialized.length = 0
+    const unscopedLoginInput = { action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', name: 'gongfeng' }
+    const unscopedLoginOverlay = await hub.prepareMcp({ id: 'p_claude', type: 'claude' }, unscopedLoginInput)
+    assert.equal(unscopedLoginOverlay, undefined, 'multi-bot mcp-login without botId does not auto-select first bot')
+    assert.equal(unscopedLoginInput.botId, undefined, 'multi-bot mcp-login without botId leaves input.botId unset for backend rejection')
+    assert.deepEqual(materialized, [])
+
+    materialized.length = 0
+    const scopedInput = { action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', botId: 'iris' }
+    const scopedOverlay = await hub.prepareMcp({ id: 'p_claude', type: 'claude' }, scopedInput)
+    assert.deepEqual(materialized, ['iris'])
+    assert.equal(scopedInput.botId, 'iris')
+    assert.equal(scopedOverlay.botRuntime.botId, 'iris')
+
+    // End-to-end through registerAgentHubApi: verify forwarded backend payload preserves absent botId on mcp-status & multi-bot mcp-login, and forwards explicit botId
+    const forwarded = []
+    const apiBackend = {
+      call: async (path, input) => {
+        if (input) forwarded.push(structuredClone(input))
+        if (path === HUB_PATH && input?.action === 'mcp-status') return { rows: [{ packageKey: 'pkg-a', name: 'gongfeng', botId: 'violet', status: 'authorized' }, { packageKey: 'pkg-a', name: 'gongfeng', botId: 'iris', status: 'login-required' }] }
+        if (path === HUB_PATH && input?.action === 'mcp-login') return { partial: true, rows: [{ packageKey: 'pkg-a', name: 'gongfeng', botId: input.botId, status: 'authorized' }] }
+        return backend.call(path, input)
+      },
+    }
+    const apiHub = new ExtensionHub(apiBackend)
+    const apiMaterialized = []
+    apiHub.nativeProfile = async (profile, context) => {
+      apiMaterialized.push(context.botId)
+      return { ...profile, botRuntime: { botId: context.botId } }
+    }
+    let apiHandler
+    registerAgentHubApi(
+      {
+        webServer: { register: route => { apiHandler = route.handler; return () => {} } },
+        connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+      },
+      {
+        hub: apiHub,
+        backend: apiBackend,
+        service: { profiles: { list: () => [{ id: 'p_claude', type: 'claude' }] }, adapter: { catalogs: new Map() } },
+      },
+    )
+    const callApi = async body => {
+      const req = { method: 'POST', url: '/api/kode/agent-hub', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { yield JSON.stringify(body) } }
+      const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
+      await apiHandler(req, res)
+      return res
+    }
+    await callApi({ action: 'mcp-status', id: 'shared-src', profileId: 'p_claude' })
+    assert.deepEqual(apiMaterialized, ['violet', 'iris'])
+    assert.equal('botId' in forwarded.at(-1), false, 'agent-hub-api forwards unscoped mcp-status without botId')
+
+    apiMaterialized.length = 0
+    await callApi({ action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', name: 'gongfeng' })
+    assert.deepEqual(apiMaterialized, [])
+    assert.equal('botId' in forwarded.at(-1), false, 'agent-hub-api forwards multi-bot unscoped mcp-login without injecting botIds[0]')
+
+    apiMaterialized.length = 0
+    await callApi({ action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', name: 'gongfeng', botId: 'iris' })
+    assert.deepEqual(apiMaterialized, ['iris'])
+    assert.equal(forwarded.at(-1).botId, 'iris', 'agent-hub-api forwards explicit row.botId on mcp-login')
+  }
+
+  // Part B: Frontend VM harness for CapabilityHub, IntegrationHub, and BotProfile
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+  const findAll = (node, pred, out = []) => {
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out }
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
+  const textOf = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (node && typeof node === 'object') return (node.children ?? []).map(textOf).join('')
+    return ''
+  }
+
+  const hostsMap = new Map()
+  let current = null
+  const effects = []
+  const getHost = key => { if (!hostsMap.has(key)) hostsMap.set(key, { states: [], cursor: 0 }); return hostsMap.get(key) }
+  const hooks = {
+    useState: initial => {
+      const i = current.cursor++
+      if (!(i in current.states)) current.states[i] = typeof initial === 'function' ? initial() : initial
+      const host = current
+      return [host.states[i], next => { host.states[i] = typeof next === 'function' ? next(host.states[i]) : next }]
+    },
+    useRef: initial => { const i = current.cursor++; return current.states[i] ??= { current: initial } },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useEffect: (fn, deps) => {
+      const i = current.cursor++
+      const prev = current.states[i]
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, idx) => !Object.is(d, prev.deps[idx]))
+      if (changed) {
+        current.states[i] = { deps }
+        effects.push(fn)
+      }
+    },
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const expand = (node, path = 'root') => {
+    if (Array.isArray(node)) return node.flatMap((c, idx) => expand(c, `${path}.${idx}`))
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const prev = current
+      const key = `${path}:${node.type.name || 'anon'}:${node.props?.key ?? ''}`
+      current = getHost(key)
+      current.cursor = 0
+      const out = node.type({ ...(node.props ?? {}), children: node.children })
+      current = prev
+      return expand(out, key)
+    }
+    return { ...node, children: (node.children ?? []).flatMap((c, idx) => { const r = expand(c, `${path}.${idx}`); return Array.isArray(r) ? r : [r] }) }
+  }
+  const flushEffects = async () => {
+    while (effects.length) {
+      const fn = effects.shift()
+      fn()
+    }
+    await new Promise(r => setImmediate(r))
+  }
+
+  const localBots = [
+    { id: 'violet', name: '薇尔莉特', backend_key: 'claude', agent_type: 'claude', main_session_id: 'sess-violet', skills: [{ slug: 'daily-brief', name: 'daily-brief', source: 'skillhub' }] },
+    { id: 'iris', name: '爱丽丝', backend_key: 'claude', agent_type: 'claude', main_session_id: null, skills: [] },
+  ]
+  let localGlobalSkills = []
+  const remoteBots = [
+    { id: 'remote-bot', name: '远端伙伴', backend_key: 'codex', agent_type: 'codex', main_session_id: 'sess-remote', skills: [] },
+  ]
+  const hubByHost = {
+    local: {
+      capabilities: { packageToggle: true, botScopedPlugins: true },
+      targets: { claude: '~/.claude', codex: '~/.codex' },
+      profileTargets: { p_claude: 'claude', p_codex: 'codex' },
+      sources: [
+        {
+          id: 'global-first-src',
+          kind: 'git',
+          location: 'https://git.example/global-first',
+          targets: ['claude'],
+          syncedTargets: ['claude'],
+          updatedAt: 1000,
+          release: 'r1',
+          packages: [
+            {
+              key: 'pkg-global',
+              path: 'pkg-global',
+              name: 'pkg-global',
+              displayName: 'GlobalFirstPkg',
+              enabled: true,
+              scope: 'global',
+              botIds: [],
+              installScope: { mode: 'all', botIds: [], inheritToChildren: false },
+              inheritToChildren: false,
+              skills: [],
+              mcp: [{ name: 'gongfeng', type: 'http' }],
+            },
+            {
+              key: 'pkg-second',
+              path: 'pkg-second',
+              name: 'pkg-second',
+              displayName: 'SecondPkg',
+              enabled: true,
+              scope: 'bots',
+              botIds: ['violet', 'iris'],
+              installScope: { mode: 'selected', botIds: ['violet', 'iris'], inheritToChildren: false },
+              inheritToChildren: false,
+              skills: [],
+              mcp: [{ name: 'tapd', type: 'http' }],
+            },
+          ],
+        },
+      ],
+    },
+    'ssh-dev': {
+      capabilities: { packageToggle: true, botScopedPlugins: true },
+      targets: { codex: '~/.codex' },
+      profileTargets: { p_codex: 'codex' },
+      sources: [
+        {
+          id: 'remote-src',
+          kind: 'git',
+          location: 'https://git.example/remote',
+          targets: ['codex'],
+          syncedTargets: [],
+          updatedAt: 0,
+          release: 'r-remote',
+          packages: [
+            {
+              key: 'pkg-remote',
+              path: 'pkg-remote',
+              name: 'pkg-remote',
+              displayName: 'RemotePkg',
+              enabled: true,
+              scope: 'global',
+              botIds: [],
+              inheritToChildren: false,
+              skills: [],
+              mcp: [],
+            },
+          ],
+        },
+      ],
+    },
+  }
+
+  const fetchCalls = []
+  const agentsList = [
+    { backend_key: 'claude', profile_id: 'p_claude', type: 'claude', name: 'Claude Code' },
+    { backend_key: 'codex', profile_id: 'p_codex', type: 'codex', name: 'Codex' },
+  ]
+  const profilesList = [
+    { id: 'p_claude', name: 'Claude Code', type: 'claude' },
+    { id: 'p_codex', name: 'Codex', type: 'codex' },
+  ]
+  const scope = {
+    React: { Fragment: 'fragment', ...hooks },
+    ...hooks,
+    h, kodeT,
+    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    kodeEmbedded: () => false,
+    avatarContext: null,
+    avatarSnapshot: { loaded: true, avatars: [] },
+    avatarPending: false,
+    loadAvatars: async () => {},
+    transport: { current: 'local', path: p => p },
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, options = {}, host = 'local') => {
+      const targetHost = host || 'local'
+      const body = options.body ? JSON.parse(options.body) : null
+      fetchCalls.push({ path, body, host: targetHost })
+      if (path.startsWith('/api/kode/agent-hub')) {
+        const state = hubByHost[targetHost]
+        if (body?.action === 'mcp-status') {
+          if (body.botId === 'violet') return { ok: true, status: 200, json: async () => ({ rows: [{ packageKey: 'pkg-second', name: 'tapd', status: 'authorized' }] }) }
+          if (body.botId === 'iris') return { ok: true, status: 200, json: async () => ({ rows: [{ packageKey: 'pkg-second', name: 'tapd', status: 'login-required' }] }) }
+          return { ok: true, status: 200, json: async () => ({ rows: [{ packageKey: 'pkg-global', name: 'gongfeng', status: 'login-required' }] }) }
+        }
+        if (body?.action === 'mcp-login') {
+          return { ok: true, status: 200, json: async () => ({ partial: true, rows: [{ packageKey: body.packageKey, name: body.name, status: 'authorized' }] }) }
+        }
+        if (body?.action === 'set-package-scope') {
+          const src = state.sources.find(s => s.id === body.id)
+          const pkg = src.packages.find(p => p.key === body.packageKey || p.path === body.packageKey)
+          pkg.scope = body.scope
+          pkg.botIds = [...body.botIds]
+          pkg.enabled = body.scope !== 'disabled'
+          pkg.inheritToChildren = Boolean(body.inheritToChildren)
+          pkg.installScope = { mode: body.scope === 'global' ? 'all' : 'selected', botIds: [...body.botIds], inheritToChildren: Boolean(body.inheritToChildren) }
+        }
+        if (body?.action === 'set-package-enabled') {
+          const src = state.sources.find(s => s.id === body.id)
+          const pkg = src.packages.find(p => p.key === body.packageKey || p.path === body.packageKey)
+          pkg.enabled = Boolean(body.enabled)
+          // Backend preserves installScope when toggling enabled!
+          pkg.scope = !pkg.enabled ? 'disabled' : (pkg.installScope?.mode === 'all' ? 'global' : (pkg.installScope?.botIds?.length ? 'bots' : 'disabled'))
+          pkg.botIds = pkg.scope === 'bots' ? [...(pkg.installScope?.botIds ?? [])] : []
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(state) }
+      }
+      if (path.startsWith('/api/kode/bots?')) {
+        if (path.includes('skillhub=categories')) return { ok: true, status: 200, json: async () => ({ categories: [{ key: 'dev', name: '开发' }] }) }
+        if (path.includes('skillhub=list')) return { ok: true, status: 200, json: async () => ({ skills: [{ slug: 'remote-skill', name: 'RemoteSkill' }] }) }
+        return { ok: true, status: 200, json: async () => ({ skills: [] }) }
+      }
+      if (path === '/api/kode/bots') {
+        const list = targetHost === 'ssh-dev' ? remoteBots : localBots
+        if (body?.action === 'skill_install') {
+          if (body.scope === 'global') {
+            localGlobalSkills = [...localGlobalSkills.filter(s => s.slug !== body.slug), {
+              slug: body.slug, name: body.name || body.slug, source: body.source || 'skillhub',
+              scope: 'global', inheritToChildren: Boolean(body.inheritToChildren),
+            }]
+          } else {
+            const bot = list.find(b => b.id === body.id)
+            if (bot) bot.skills = [...bot.skills.filter(s => s.slug !== body.slug), { slug: body.slug, name: body.name || body.slug, source: body.source || 'skillhub' }]
+          }
+        }
+        if (body?.action === 'skill_remove') {
+          if (body.scope === 'global') {
+            localGlobalSkills = localGlobalSkills.filter(s => s.slug !== body.slug)
+          } else {
+            const bot = list.find(b => b.id === body.id)
+            if (bot) bot.skills = bot.skills.filter(s => s.slug !== body.slug)
+          }
+        }
+        return { ok: true, status: 200, json: async () => ({ bots: structuredClone(list), agents: agentsList, global_skills: targetHost === 'local' ? structuredClone(localGlobalSkills) : [] }) }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
+    },
+    useProjectHosts: () => ({ data: { hosts: [{ id: 'local', name: '此计算机' }, { id: 'ssh-dev', name: 'Dev SSH' }] }, loaded: true }),
+    directory: () => ({
+      subscribe: () => () => {},
+      getSnapshot: () => ({ data: { profiles: profilesList } }),
+      load: async () => {},
+    }),
+    openHubPage: () => {},
+    openSettings: () => {},
+    useWatches: () => ({ data: { tasks: [] } }),
+    Button: 'Button', Modal: ({ open, children }) => (open ? h('div', { className: 'test-modal' }, children) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar', AgentAvatar: 'AgentAvatar', SkillGlyph: 'SkillGlyph',
+    IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
+    IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
+    IconCloseOutlineRegular: 'IconClose', IconRefreshOutlineRegular: 'IconRefresh', IconPluginPinwheelOutlineRegular: 'IconPlug',
+    IconClockOutlineRegular: 'IconClock', IconGlobeOutlineRegular: 'IconGlobe', IconGaugeOutlineRegular: 'IconGauge',
+    IconSkillOutlineRegular: 'IconSkill', IconChevronDownOutlineRegular: 'IconChevron',
+    navigationStrokeWidth: 1.5, sidebarIconSize: 18,
+  }
+  vm.runInNewContext([
+    botProfileSrc,
+    integrationHubSrc,
+    capabilityHubSrc,
+    'Object.assign(globalThis, { publishHubData, updateMcpStatusCache, publishBots, botsCall, botsQuery, useBots, sourceMcpProfilesForScope, computePendingMcpCount, mergeMcpLoginRows, mcpRowKey, mcpStatusKey, buildHubCapabilities, KodeHubPage, HubSettings, SourcePreview, BotCapabilitiesPanel, rememberedScopeBots })',
+  ].join('\n'), scope)
+
+  scope.publishHubData('local', structuredClone(hubByHost.local))
+  scope.publishHubData('ssh-dev', structuredClone(hubByHost['ssh-dev']))
+  scope.publishBots({ data: { bots: structuredClone(localBots), agents: agentsList, global_skills: [] }, error: '' }, 'local')
+  scope.publishBots({ data: { bots: structuredClone(remoteBots), agents: agentsList, global_skills: [] }, error: '' }, 'ssh-dev')
+
+  // 1. P1 #2: Two bots sharing Claude Code profile get separate (profile, botId) entries & independent MCP tags
+  const sharedEntries = scope.sourceMcpProfilesForScope(
+    hubByHost.local.sources[0],
+    hubByHost.local.sources[0].packages[1],
+    hubByHost.local,
+    profilesList,
+    localBots,
+    agentsList,
+  )
+  assert.deepEqual(sharedEntries.map(e => [e.profile.id, e.botId]), [['p_claude', 'violet'], ['p_claude', 'iris']], 'shared profile expands per authorized botId')
+
+  const mcpStatusSnapshot = {
+    'global-first-src\0p_claude\0violet': { busy: false, error: '', rows: [{ packageKey: 'pkg-second', name: 'tapd', status: 'authorized' }] },
+    'global-first-src\0p_claude\0iris': { busy: false, error: '', rows: [{ packageKey: 'pkg-second', name: 'tapd', status: 'login-required' }] },
+  }
+  const retriedMcp = []
+  const previewTree = expand(h(scope.SourcePreview, {
+    source: hubByHost.local.sources[0],
+    packagePath: 'pkg-second',
+    onPackageChange: () => {},
+    host: 'local',
+    packageToggle: true,
+    botScopedPlugins: true,
+    bots: localBots,
+    botAgents: agentsList,
+    mcpProfiles: [{ profile: profilesList[0], target: 'claude' }],
+    mcpStatuses: mcpStatusSnapshot,
+    onTogglePackage: null,
+    onRetryMcp: (src, pid, row, botId) => retriedMcp.push({ srcId: src.id, pid, name: row.name, botId }),
+  }), 'shared-mcp-preview')
+  const mcpTags = findAll(previewTree, n => String(n.props?.className || '').split(/\s+/).includes('kode-mcp-agent'))
+  assert.equal(mcpTags.length, 2, 'renders one MCP tag per bot sharing the same profile')
+  assert.equal(mcpTags[0].props['data-status'], 'ok')
+  assert.equal(mcpTags[1].props['data-status'], 'login')
+  mcpTags[1].props.onClick()
+  assert.deepEqual(retriedMcp, [{ srcId: 'global-first-src', pid: 'p_claude', name: 'tapd', botId: 'iris' }], 'login passes the specific botId')
+
+  // Explicitly passing onTogglePackage: null hides dead toggle switches in SourcePreview (P3 #10)
+  const switchesWhenReadOnly = findAll(previewTree, n => n.type === 'input' && n.props?.role === 'switch')
+  assert.equal(switchesWhenReadOnly.length, 0, 'SourcePreview hides package toggle switches when onTogglePackage is null')
+
+  // 2. P2 #3: pendingMcpCount & honest sync badge on CapabilityCard
+  const renderHub = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }), 'hub-page')
+  let tree = renderHub()
+  const firstCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('GlobalFirstPkg'))[0]
+  assert.doesNotMatch(textOf(firstCard), /✓ 已同步/, 'plugin with unchecked MCP must NOT fake ✓ 已同步')
+  assert.match(textOf(firstCard), /MCP: 1 项待检测/)
+
+  scope.updateMcpStatusCache('local', mcpStatusSnapshot)
+  tree = renderHub()
+  const secondCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('SecondPkg'))[0]
+  assert.match(textOf(secondCard), /MCP: 1 项待授权/, 'shows real pending MCP login count across shared-profile bots')
+
+  // 3. P1 #1: First-time global -> bots switch (Card view AND Matrix view)
+  // Card view: click 仅指定伙伴 on GlobalFirstPkg (which has no remembered bots) -> draftSelecting -> click 薇尔莉特 -> persists scope='bots', botIds=['violet']
+  const firstBotsRadio = findAll(firstCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  const callsBeforeDraft = fetchCalls.length
+  await firstBotsRadio.props.onClick()
+  assert.equal(fetchCalls.length, callsBeforeDraft, 'entering draft selection does not issue premature write')
+  tree = renderHub()
+  const draftCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('GlobalFirstPkg'))[0]
+  assert.match(textOf(draftCard), /选择伙伴/, 'shows 选择伙伴 guidance state')
+  const violetPill = findAll(draftCard, n => n.type === 'button' && n.props?.className === 'kode-bot-scope-pill' && textOf(n).includes('薇尔莉特'))[0]
+  assert.ok(violetPill, 'bot pill is clickable during draft selection')
+  await violetPill.props.onClick()
+  const lastHubWrite = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
+  assert.equal(lastHubWrite.body.action, 'set-package-scope')
+  assert.equal(lastHubWrite.body.scope, 'bots')
+  assert.deepEqual(Array.from(lastHubWrite.body.botIds), ['violet'], 'clicking a bot in draft selection persists selected scope')
+
+  // Matrix view: switch GlobalFirstPkg back to global and clear remembered bots, then test matrix draft + direct cell click
+  hubByHost.local.sources[0].packages[0].scope = 'global'
+  hubByHost.local.sources[0].packages[0].botIds = []
+  hubByHost.local.sources[0].packages[0].installScope = { mode: 'all', botIds: [], inheritToChildren: false }
+  scope.rememberedScopeBots.delete('global-first-src:pkg-global')
+  scope.publishHubData('local', structuredClone(hubByHost.local))
+
+  const matrixBtn = findAll(tree, n => n.type === 'button' && textOf(n) === '矩阵')[0]
+  matrixBtn.props.onClick()
+  tree = renderHub()
+  const globalRow = findAll(tree, n => n.type === 'tr' && textOf(n).includes('GlobalFirstPkg'))[0]
+  // Matrix cell for global plugin is clickable!
+  const inheritedCellBtn = findAll(globalRow, n => n.type === 'button' && n.props?.['data-inherited'] === 'true' && /爱丽丝/.test(n.props['aria-label'] || ''))[0]
+  assert.ok(inheritedCellBtn, 'matrix cell for global plugin is clickable')
+  // First test unchecking Global -> enters draftSelecting in matrix -> click Iris cell -> lands bots: ['iris']
+  const globalCheckbox = findAll(globalRow, n => n.type === 'button' && n.props?.['data-global'] === 'true')[0]
+  await globalCheckbox.props.onClick()
+  tree = renderHub()
+  const draftRow = findAll(tree, n => n.type === 'tr' && textOf(n).includes('GlobalFirstPkg'))[0]
+  assert.match(textOf(draftRow), /选择伙伴/, 'matrix row shows 选择伙伴 guidance tag')
+  const irisCell = findAll(draftRow, n => n.type === 'button' && /爱丽丝/.test(n.props['aria-label'] || ''))[0]
+  await irisCell.props.onClick()
+  const matrixWrite = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
+  assert.equal(matrixWrite.body.scope, 'bots')
+  assert.deepEqual(Array.from(matrixWrite.body.botIds), ['iris'])
+
+  // Switch back to cards view for remaining assertions
+  const cardsBtn = findAll(tree, n => n.type === 'button' && textOf(n) === '卡片')[0]
+  cardsBtn.props.onClick()
+
+  // 4. P2 #7: Detail modal package toggle preserves bot scope via set-package-enabled (never upgrades to global!)
+  tree = renderHub()
+  const secondCardFresh = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('SecondPkg'))[0]
+  const detailBtn = findAll(secondCardFresh, n => n.type === 'Button' && textOf(n) === '详情')[0]
+  detailBtn.props.onClick()
+  tree = renderHub()
+  const detailSwitches = findAll(tree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))
+  assert.equal(detailSwitches.length, 1)
+  await detailSwitches[0].props.onChange({ target: { checked: false } })
+  let toggleReq = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
+  assert.equal(toggleReq.body.action, 'set-package-enabled')
+  assert.equal(toggleReq.body.enabled, false)
+
+  tree = renderHub()
+  const detailSwitchOff = findAll(tree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))[0]
+  await detailSwitchOff.props.onChange({ target: { checked: true } })
+  toggleReq = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
+  assert.equal(toggleReq.body.action, 'set-package-enabled', 're-enabling uses set-package-enabled instead of upgrading to global')
+  assert.equal(toggleReq.body.enabled, true)
+  assert.equal(hubByHost.local.sources[0].packages[1].scope, 'bots', 'bot-scoped plugin remains bots scope after detail toggle round-trip')
+  assert.deepEqual(hubByHost.local.sources[0].packages[1].botIds, ['violet', 'iris'])
+
+  // 5. P2 #4: Single skill global scope round-trip (bots -> global -> inheritToChildren -> bots)
+  tree = renderHub()
+  const skillCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
+  assert.ok(skillCard)
+  const skillGlobalRadio = findAll(skillCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '全局')[0]
+  await skillGlobalRadio.props.onClick()
+  const skillInstallGlobal = fetchCalls.findLast(c => c.path === '/api/kode/bots' && c.body?.action === 'skill_install')
+  assert.equal(skillInstallGlobal.body.scope, 'global', 'single skill global switch persists scope: global')
+  tree = renderHub()
+  const skillGlobalCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
+  assert.equal(skillGlobalCard.props['data-scope'], 'global', 'single skill projects back as global scope')
+  assert.match(textOf(skillGlobalCard), /全局生效 · 含普通工作区/)
+
+  // Switch global skill back to bots -> removes global copy and restores remembered violet
+  const skillBotsRadio = findAll(skillGlobalCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  await skillBotsRadio.props.onClick()
+  const skillRemoveGlobal = fetchCalls.findLast(c => c.path === '/api/kode/bots' && c.body?.action === 'skill_remove' && c.body?.scope === 'global')
+  assert.ok(skillRemoveGlobal, 'leaving global removes global skill copy')
+  tree = renderHub()
+  const skillRestoredCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
+  assert.equal(skillRestoredCard.props['data-scope'], 'bots', 'skill round-trips back to bots scope')
+
+  // 6. P2 #5: Remote host selection uses remote host bots & queries, never local
+  const hostSelect = findAll(tree, n => n.type === 'SelectField' && n.props?.label === '主机')[0]
+  assert.ok(hostSelect)
+  hostSelect.props.onChange('ssh-dev')
+  tree = renderHub()
+  await flushEffects()
+  tree = renderHub()
+  assert.match(textOf(tree), /远端伙伴/, 'remote host renders remote host bots')
+  assert.doesNotMatch(textOf(tree), /薇尔莉特/, 'remote host does not show local bots')
+  const remoteCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('RemotePkg'))[0]
+  assert.match(textOf(remoteCard), /待同步/, 'unsynced remote plugin shows 待同步 instead of ✓ 已同步')
+
+  // Enter SkillHub tab on remote host -> botsQuery forwards host='ssh-dev'
+  const marketTabBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'SkillHub 市场')[0]
+  marketTabBtn.props.onClick()
+  tree = renderHub()
+  await flushEffects()
+  assert.ok(fetchCalls.some(c => c.path === '/api/kode/bots?skillhub=list' && c.host === 'ssh-dev'), 'SkillHub query routes to selected remote host')
+
+  // 7. P3 #10: BotCapabilitiesPanel detail modal wires onPackageChange and onTogglePackage live
+  const renderBotCap = () => expand(h(scope.BotCapabilitiesPanel, {
+    bot: localBots[0],
+    data: { bots: localBots, agents: agentsList },
+    slots: {},
+  }), 'bot-cap-panel')
+  let botTree = renderBotCap()
+  const botDetailBtn = findAll(botTree, n => n.type === 'Button' && textOf(n) === '详情')[0]
+  assert.ok(botDetailBtn)
+  botDetailBtn.props.onClick()
+  botTree = renderBotCap()
+  const pkgSelectButtons = findAll(botTree, n => n.type === 'button' && n.props?.className === 'kode-package-select')
+  assert.equal(pkgSelectButtons.length, 2)
+  assert.equal(pkgSelectButtons[1].props['aria-pressed'], true)
+  // Clicking the first package switches selection cleanly
+  pkgSelectButtons[0].props.onClick()
+  botTree = renderBotCap()
+  const pkgSelectAfter = findAll(botTree, n => n.type === 'button' && n.props?.className === 'kode-package-select')
+  assert.equal(pkgSelectAfter[0].props['aria-pressed'], true, 'BotCapabilitiesPanel SourcePreview package switcher updates selected package')
+  // Toggling switch in bot capability detail modal triggers set-package-enabled
+  const botDetailToggle = findAll(botTree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))[0]
+  assert.ok(botDetailToggle)
+  await botDetailToggle.props.onChange({ target: { checked: false } })
+  const botToggleReq = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
+  assert.equal(botToggleReq.body.action, 'set-package-enabled')
+  assert.equal(botToggleReq.body.packageKey, 'pkg-second')
+  assert.equal(botToggleReq.body.enabled, false)
+
+  // 8. Backend multi-bot MCP contract alignment:
+  //    (a) mergeMcpLoginRows & mcpRowKey differentiate by (packageKey, name, botId)
+  //    (b) unscoped mcp-status rows (global without botId + selected bots with row.botId) map cleanly in McpList & computePendingMcpCount
+  //    (c) HubSettings loginMcp forwards row.botId and merges partial result without clobbering sibling bots
+  const mergedRows = scope.mergeMcpLoginRows(
+    [
+      { packageKey: 'pkg-global', name: 'gongfeng', status: 'connected' },
+      { packageKey: 'pkg-second', name: 'tapd', botId: 'violet', status: 'authorized' },
+      { packageKey: 'pkg-second', name: 'tapd', botId: 'iris', status: 'login-required' },
+    ],
+    { partial: true, rows: [{ packageKey: 'pkg-second', name: 'tapd', botId: 'iris', status: 'authorized' }] },
+  )
+  assert.deepEqual(
+    Array.from(mergedRows, r => [r.packageKey, r.name, r.botId ?? null, r.status]),
+    [
+      ['pkg-global', 'gongfeng', null, 'connected'],
+      ['pkg-second', 'tapd', 'violet', 'authorized'],
+      ['pkg-second', 'tapd', 'iris', 'authorized'],
+    ],
+    'mergeMcpLoginRows matches by (packageKey, name, botId)',
+  )
+  assert.notEqual(
+    scope.mcpRowKey('global-first-src', 'p_claude', { packageKey: 'pkg-second', name: 'tapd', botId: 'violet' }),
+    scope.mcpRowKey('global-first-src', 'p_claude', { packageKey: 'pkg-second', name: 'tapd', botId: 'iris' }),
+    'mcpRowKey incorporates row.botId even when explicit botId param is omitted',
+  )
+
+  const unscopedStatusMap = {
+    [scope.mcpStatusKey('global-first-src', 'p_claude')]: {
+      busy: false,
+      error: '',
+      rows: [
+        { packageKey: 'pkg-global', name: 'gongfeng', status: 'connected' },
+        { packageKey: 'pkg-second', name: 'tapd', botId: 'violet', status: 'authorized' },
+        { packageKey: 'pkg-second', name: 'tapd', botId: 'iris', status: 'login-required' },
+      ],
+    },
+  }
+  const unscopedPreview = expand(h(scope.SourcePreview, {
+    source: {
+      ...hubByHost.local.sources[0],
+      packages: [
+        hubByHost.local.sources[0].packages[0],
+        { ...hubByHost.local.sources[0].packages[1], enabled: true, scope: 'bots', botIds: ['violet', 'iris'] },
+      ],
+    },
+    packagePath: 'pkg-second',
+    onPackageChange: () => {},
+    host: 'local',
+    packageToggle: true,
+    botScopedPlugins: true,
+    bots: localBots,
+    botAgents: agentsList,
+    mcpProfiles: [{ profile: profilesList[0], target: 'claude' }],
+    mcpStatuses: unscopedStatusMap,
+  }), 'unscoped-contract-preview')
+  const unscopedTags = findAll(unscopedPreview, n => String(n.props?.className || '').split(/\s+/).includes('kode-mcp-agent'))
+  assert.equal(unscopedTags.length, 2)
+  assert.equal(unscopedTags[0].props['data-status'], 'ok')
+  assert.equal(unscopedTags[1].props['data-status'], 'login')
+
+  // Re-enable pkg-second in hubByHost.local and exercise HubSettings loginMcp end-to-end with botId forwarding
+  hubByHost.local.sources[0].packages[1].enabled = true
+  hubByHost.local.sources[0].packages[1].scope = 'bots'
+  hubByHost.local.sources[0].packages[1].botIds = ['violet', 'iris']
+  scope.publishHubData('local', structuredClone(hubByHost.local))
+  scope.updateMcpStatusCache('local', unscopedStatusMap)
+  const renderSettings = () => expand(h(scope.HubSettings, {
+    host: 'local',
+    hosts: [{ id: 'local', name: '此计算机' }],
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    slots: {},
+    bots: localBots,
+    botAgents: agentsList,
+  }), 'hub-settings-contract')
+  let settingsTree = renderSettings()
+  const openDetailBtn = findAll(settingsTree, n => n.type === 'Button' && textOf(n) === '详情')[0]
+  openDetailBtn.props.onClick()
+  settingsTree = renderSettings()
+  // Switch to pkg-second in SourcePreview inside HubSettings
+  const pkgSecondBtn = findAll(settingsTree, n => n.type === 'button' && n.props?.className === 'kode-package-select' && textOf(n).includes('SecondPkg'))[0]
+  pkgSecondBtn.props.onClick()
+  settingsTree = renderSettings()
+  const irisLoginTag = findAll(settingsTree, n => n.type === 'button' && n.props?.['data-status'] === 'login' && n.props?.['data-bot-id'] === 'iris')[0]
+  assert.ok(irisLoginTag, 'HubSettings SourcePreview renders iris login tag from unscoped mcp-status rows')
+  await irisLoginTag.props.onClick()
+  await new Promise(r => setImmediate(r))
+  const loginCall = fetchCalls.findLast(c => c.path.startsWith('/api/kode/agent-hub') && c.body?.action === 'mcp-login')
+  assert.equal(loginCall.body.botId, 'iris', 'HubSettings loginMcp forwards row.botId in mcp-login request')
+  assert.equal(loginCall.body.packageKey, 'pkg-second')
+  assert.equal(loginCall.body.name, 'tapd')
+  // After login, iris becomes ok while violet stays ok!
+  settingsTree = renderSettings()
+  const postLoginTags = findAll(settingsTree, n => String(n.props?.className || '').split(/\s+/).includes('kode-mcp-agent'))
+  assert.deepEqual(postLoginTags.map(t => t.props['data-status']), ['ok', 'ok'], 'partial login merges into unscoped status map without clobbering sibling bot')
+})

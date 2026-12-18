@@ -79,7 +79,8 @@ export class AcpSession {
       this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })
     } else {
       const subcommandArgs = this.profile.type === 'antigravity'
-        ? ['acp', ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
+        ? ['acp', ...(this.profile.geminiDir ? ['--gemini-dir', this.profile.geminiDir] : []),
+          ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
         : this.profile.type === 'cursor'
           ? ['acp']
           : this.profile.type === 'codebuddy'

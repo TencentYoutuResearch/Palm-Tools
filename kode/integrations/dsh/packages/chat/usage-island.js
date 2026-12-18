@@ -898,6 +898,10 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
 const QUOTA_CLIENT_CACHE_MS = 30_000
 const USAGE_CLIENT_CACHE_MS = 15_000
 const ISLAND_WAKE_THROTTLE_MS = 30_000
+const ISLAND_LEAVE_CLOSE_DELAY_MS = 120
+const ISLAND_HOVER_COOLDOWN_CLOSE_MS = 380
+const ISLAND_HOVER_COOLDOWN_LEAVE_MS = 120
+const ISLAND_NATIVE_PICKER_GUARD_MS = 500
 const quotaClientCache = { value: null, at: 0, promise: null }
 const usageClientCache = new Map()
 const usageClientInflight = new Map()
@@ -944,6 +948,51 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const lastQuotaRefresh = react.useRef(0)
   const openRef = react.useRef(open)
   openRef.current = open
+  const pinnedRef = react.useRef(false)
+  const leaveTimerRef = react.useRef(null)
+  const suppressHoverUntilLeaveRef = react.useRef(false)
+  const hoverCooldownUntilRef = react.useRef(0)
+  const nativePickerGuardUntilRef = react.useRef(0)
+  const clearLeaveTimer = () => {
+    if (leaveTimerRef.current != null) {
+      clearTimeout(leaveTimerRef.current)
+      leaveTimerRef.current = null
+    }
+  }
+  const openIsland = ({ pin = false } = {}) => {
+    clearLeaveTimer()
+    if (pin) {
+      pinnedRef.current = true
+      suppressHoverUntilLeaveRef.current = false
+      hoverCooldownUntilRef.current = 0
+    }
+    if (!openRef.current) setOpen(true)
+  }
+  const closeIsland = ({ suppressHover = 'none', cooldownMs = 0 } = {}) => {
+    clearLeaveTimer()
+    pinnedRef.current = false
+    if (suppressHover === 'until-leave') suppressHoverUntilLeaveRef.current = true
+    if (cooldownMs > 0) hoverCooldownUntilRef.current = Date.now() + cooldownMs
+    if (openRef.current) setOpen(false)
+  }
+  const scheduleHoverClose = () => {
+    suppressHoverUntilLeaveRef.current = false
+    if (!openRef.current || pinnedRef.current) return
+    clearLeaveTimer()
+    leaveTimerRef.current = setTimeout(() => {
+      leaveTimerRef.current = null
+      if (!openRef.current || pinnedRef.current) return
+      if (root.current?.querySelector?.(':hover') || root.current?.matches?.(':hover')) return
+      closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_LEAVE_MS })
+    }, ISLAND_LEAVE_CLOSE_DELAY_MS)
+  }
+  react.useEffect(() => {
+    if (!open) {
+      clearLeaveTimer()
+      pinnedRef.current = false
+    }
+  }, [open])
+  react.useEffect(() => () => clearLeaveTimer(), [])
   react.useEffect(() => {
     if (!enabled) { quotaLoaderRef.current = null; return }
     const controller = new AbortController()
@@ -1189,11 +1238,31 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     }
   }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
   react.useEffect(() => {
-    if (!open || desktop) return
-    const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false) }
-    document.addEventListener('pointerdown', dismiss)
-    return () => document.removeEventListener('pointerdown', dismiss)
-  }, [open])
+    if (!open) return
+    const dismissOutsidePointer = event => {
+      if (root.current?.contains?.(event.target)) return
+      closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_LEAVE_MS })
+    }
+    const dismissFromExternal = payload => {
+      const reason = typeof payload === 'string' ? payload : payload?.reason ?? 'blur'
+      if (reason === 'blur' && Date.now() < nativePickerGuardUntilRef.current) return
+      closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_LEAVE_MS })
+    }
+    const onNativeBlur = () => dismissFromExternal('blur')
+    const onNativeDocMouseLeave = () => scheduleHoverClose()
+    document.addEventListener?.('pointerdown', dismissOutsidePointer, true)
+    nativeWindow?.document?.addEventListener?.('pointerdown', dismissOutsidePointer, true)
+    nativeWindow?.document?.documentElement?.addEventListener?.('mouseleave', onNativeDocMouseLeave)
+    nativeWindow?.addEventListener?.('blur', onNativeBlur)
+    const offDesktopDismiss = nativeWindow ? globalThis.kodeDesktop?.onIslandDismiss?.(dismissFromExternal) : null
+    return () => {
+      document.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
+      nativeWindow?.document?.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
+      nativeWindow?.document?.documentElement?.removeEventListener?.('mouseleave', onNativeDocMouseLeave)
+      nativeWindow?.removeEventListener?.('blur', onNativeBlur)
+      if (typeof offDesktopDismiss === 'function') offDesktopDismiss()
+    }
+  }, [open, nativeWindow])
   const rangeEnd = range?.until ?? snapshot?.until_ms ?? Date.now()
   const rangeStart = range?.since ?? usageDefaultStart(snapshot, bucketPeriod, rangeEnd)
   const view = usageView(snapshot, bucketPeriod, dimension, selected, new Date(rangeEnd), rangeStart), { totals, rows, timeline } = view
@@ -1272,6 +1341,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     ...(snapshot?.warnings ?? []).map(w => '· 提示：' + w),
   ].join('\n')
   const updateHud = event => {
+    clearLeaveTimer()
     const target = event?.target?.closest?.('[data-kode-hud]')
     if (!target) { if (hudState) setHudState(null); return }
     const text = target.getAttribute('data-kode-hud')
@@ -1283,15 +1353,42 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     const top = targetRect.bottom - railRect.top + 7
     setHudState({ text, left, top })
   }
+  const onRailPointerEnter = () => {
+    clearLeaveTimer()
+    if (openRef.current) return
+    if (suppressHoverUntilLeaveRef.current) return
+    if (Date.now() < hoverCooldownUntilRef.current) return
+    openIsland({ pin: false })
+  }
+  const onRailPointerLeave = () => {
+    setHudState(null)
+    scheduleHoverClose()
+  }
+  const handleInternalInteract = event => {
+    const target = event?.target
+    if (!target || typeof target.closest !== 'function') return
+    if (target.closest('.kode-token-close, .kode-n1-top-readout')) return
+    if (target.closest('select, input[type="datetime-local"], input[type="date"], input[type="time"]')) {
+      nativePickerGuardUntilRef.current = Date.now() + ISLAND_NATIVE_PICKER_GUARD_MS
+    }
+    if (target.closest('.kode-token-panel, .kode-n1-top-strip')) {
+      clearLeaveTimer()
+      pinnedRef.current = true
+    }
+  }
   const onNotchClick = event => {
     const halo = event?.target?.closest?.('.kode-c2-halo')
     const backend = halo?.getAttribute?.('data-backend')
     if (backend) {
       setQuotaTab(backend)
-      if (!open) setOpen(true)
+      openIsland({ pin: true })
       return
     }
-    setOpen(!open)
+    if (!openRef.current || !pinnedRef.current) {
+      openIsland({ pin: true })
+      return
+    }
+    closeIsland({ suppressHover: 'until-leave', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS })
   }
   const meterCost = Number.isFinite(meter?.totals?.cost_usd)
     ? meter.totals.cost_usd
@@ -1442,12 +1539,16 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
 
   const notchState = ['ongoing', 'running', 'delegating', 'awaiting', 'done'].includes(status?.state) ? status.state : 'idle'
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', 'data-hoisted': hoistedTabs && open ? 'true' : undefined, ref: root,
+    onPointerEnter: onRailPointerEnter,
     onPointerOver: updateHud,
-    onPointerLeave: () => setHudState(null),
+    onPointerLeave: onRailPointerLeave,
+    onPointerDownCapture: handleInternalInteract,
+    onClickCapture: handleInternalInteract,
     onKeyDown: event => {
-      if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
+      if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() }
     } },
     h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'data-state': notchState, 'aria-expanded': open, 'aria-controls': panelId,
+      onPointerEnter: onRailPointerEnter,
       onClick: onNotchClick,
       title: `${status.label} · 本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
       'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${meterCost > 0 ? `，预估费用：${meterCostText}` : ''}${compactQuotaLabel}` },
@@ -1470,7 +1571,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
           selectedBackend: quotaBackend, updatedText: updatedTextTop, canManage: canManageTop,
           cliPickerOpen, setCliPickerOpen, hiddenCount: hiddenCountTop, resolveAvatar, preferences, haloInTabs: true,
         })),
-      h('button', { type: 'button', className: 'kode-n1-top-readout', onClick: () => { setOpen(false); trigger.current?.focus() }, title: '收起用量为刘海胶囊' },
+      h('button', { type: 'button', className: 'kode-n1-top-readout', onClick: () => { closeIsland({ suppressHover: 'until-leave', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() }, title: '收起用量为刘海胶囊' },
         tokenReadout ?? h('span', { className: 'kode-island-period-label' }, '收起'))),
     present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, 'data-hoisted': hoistedTabs ? 'true' : undefined, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
       renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar, preferences, updatePreferences, cliPickerOpen, setCliPickerOpen, { hoistedTabs, ringEditorOpen, setRingEditorOpen }),
@@ -1487,7 +1588,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         h('div', { className: 'kode-token-actions' },
           h('button', { type: 'button', className: 'kode-token-info-btn', 'aria-label': '统计说明', 'data-kode-hud': infoHudText, title: infoHudText }, 'ⓘ'),
           h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
-          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } },
+          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() } },
             h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
               h('path', { d: 'M18 6 6 18M6 6l12 12' }))))),
       h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: !(showRange || period === 'custom') },

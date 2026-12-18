@@ -517,4 +517,33 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
   hooks.reset()
   const settledB = uiScope.AgentAvatar({ profile: { type: 'codex', avatar: { id: 'gallery/beta', url: urlB } }, size: 32 })
   assert.equal(settledB.children[0].children[0].props.src, urlB, 'atomically swaps to new image once decoded')
+
+  // A mounted offscreen avatar must not request a frame until observed.
+  const element = {}
+  let intersection, unobserved
+  uiScope.IntersectionObserver = class {
+    constructor(callback) { intersection = callback }
+    observe(target) { assert.equal(target, element) }
+    unobserve(target) { unobserved = target }
+  }
+  uiScope.React.useRef = () => ({ current: element })
+  states.length = effects.length = 0
+  const render = () => {
+    hooks.reset()
+    return uiScope.AgentAvatar({ profile: { avatar: { id: 'gallery/alpha', url: urlA } } }).children[0].children[0]
+  }
+  assert.equal(render().props.src, null)
+  intersection([{ target: element, isIntersecting: true }])
+  assert.equal(render().props.src, urlA)
+  for (const effect of effects) effect.cleanup?.()
+  assert.equal(unobserved, element)
+
+  // The global speculative budget is six frames, even with many visible rows.
+  const releases = Array.from({ length: 12 }, (_, i) => uiScope.warmVisibleAvatar(`next-${i}`))
+  assert.equal(releases.filter(Boolean).length, 6)
+  assert.equal(uiScope.imageDecodeQueueStats().active, 3)
+  assert.equal(uiScope.imageDecodeQueueStats().queued, 3)
+  releases[0]()
+  assert.equal(typeof uiScope.warmVisibleAvatar('newly-visible'), 'function')
+  while (pendingImages.size) pendingImages.values().next().value.complete(false)
 })

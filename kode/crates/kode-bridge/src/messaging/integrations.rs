@@ -398,8 +398,8 @@ impl ReviewVerdict {
 async fn route_memory(
     hub: &Hub,
     memory: &crate::MemoryHandle,
-) -> Result<super::memory_routing::Routing> {
-    let routing = super::memory_routing::Routing::new(hub, &memory.root);
+) -> Result<Arc<super::memory_routing::Routing>> {
+    let routing = super::memory_routing::Routing::for_owner(hub, &memory.root);
     let key = routing.migration_key();
     let mut migrated = hub.memory_migration.lock().await;
     if *migrated == Some(key) {

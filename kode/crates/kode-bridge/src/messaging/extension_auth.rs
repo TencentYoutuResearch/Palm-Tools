@@ -3,6 +3,7 @@ use super::{
     agent_authority, extension_antigravity, extension_files, extension_targets, extensions, Hub,
 };
 use anyhow::{bail, Context, Result};
+use futures_util::{stream, StreamExt, TryStreamExt};
 use kode_core::process::HideConsole;
 use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
@@ -181,60 +182,111 @@ pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
     } else {
         hub.store.document("agents")?
     };
-    let (source, profile, target) = source_and_profile(hub, &agents, input)?;
-    if profile["type"] == "antigravity" {
-        let home = hub.extensions.home.clone();
-        let rows = tokio::task::spawn_blocking(move || {
-            extension_antigravity::mcp_rows(&profile, &home, &target, &source)
-        })
-        .await??;
-        if login {
-            let plugin = rows
-                .iter()
-                .find(|row| {
-                    row["packageKey"] == input["packageKey"]
-                        && row["name"] == input["name"]
-                        && row["status"] == "interactive"
-                })
-                .and_then(|row| row["plugin"].as_str())
-                .context("未找到 agy 中已启用的 MCP")?;
-            return Ok(json!({"interactive":{"plugin":plugin}}));
-        }
-        return Ok(json!({"rows":rows}));
+    let request = source_and_profile(hub, &agents, input)?;
+    if !login {
+        // Bound concurrent CLI probes while keeping the order of the effective grants.
+        let groups: Vec<Vec<Value>> = stream::iter(request.bots.iter().cloned())
+            .map(|bot| request.rows(hub, input, bot, false))
+            .buffered(4)
+            .try_collect()
+            .await?;
+        return Ok(json!({"rows":groups.into_iter().flatten().collect::<Vec<_>>()}));
     }
-    let _lease = if login {
-        Some(LOGIN.try_lock().context("另一个 MCP 授权正在进行")?)
-    } else {
-        None
+
+    let [bot] = request.bots.as_slice() else {
+        bail!("多个伙伴可使用此插件，请指定 botId 后授权");
     };
-    let rows = query(hub, &source, &profile, input, login).await?;
-    if login {
-        // Login completion alone does not prove credentials were stored in this CLI profile.
-        let (source, profile, _) = source_and_profile(hub, &agents, input)?;
-        let mut result = query(hub, &source, &profile, input, false).await?;
-        if input["partial"] == true {
-            result["partial"] = json!(true);
+    let matches_server =
+        |row: &Value| row["packageKey"] == input["packageKey"] && row["name"] == input["name"];
+    if request.profile["type"] == "antigravity" {
+        let rows = request.rows(hub, input, bot.clone(), true).await?;
+        let plugin = rows
+            .iter()
+            .find(|row| matches_server(row) && row["status"] == "interactive")
+            .and_then(|row| row["plugin"].as_str())
+            .context("未找到 agy 中已启用的 MCP")?;
+        let mut interactive = json!({"plugin":plugin});
+        if let Some(id) = bot {
+            interactive["botId"] = json!(id);
         }
-        let confirmed = result["rows"].as_array().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row["packageKey"] == input["packageKey"]
-                    && row["name"] == input["name"]
-                    && matches!(
-                        row["status"].as_str(),
-                        Some("connected" | "authorized" | "not-required")
-                    )
-            })
-        });
-        if !confirmed {
-            bail!("CLI 尚未确认此 MCP 的授权，请刷新状态或重试");
-        }
-        Ok(result)
-    } else {
-        Ok(rows)
+        return Ok(json!({"interactive":interactive}));
     }
+    let _lease = LOGIN.try_lock().context("另一个 MCP 授权正在进行")?;
+    request.rows(hub, input, bot.clone(), true).await?;
+    // A changed grant must not let a different registry confirm this login.
+    let refreshed = source_and_profile(hub, &agents, input)?;
+    if refreshed.bots != request.bots {
+        bail!("插件授权范围已变化，请刷新状态后重试");
+    }
+    let rows = refreshed.rows(hub, input, bot.clone(), false).await?;
+    if !rows.iter().any(|row| {
+        matches_server(row)
+            && matches!(
+                row["status"].as_str(),
+                Some("connected" | "authorized" | "not-required")
+            )
+    }) {
+        bail!("CLI 尚未确认此 MCP 的授权，请刷新状态或重试");
+    }
+    let mut result = json!({"rows":rows});
+    if input["partial"] == true {
+        result["partial"] = json!(true);
+    }
+    Ok(result)
 }
 
-fn source_and_profile(hub: &Hub, agents: &Value, input: &Value) -> Result<(Value, Value, String)> {
+struct McpRequest {
+    source: Value,
+    profile: Value,
+    target: String,
+    bots: Vec<Option<String>>,
+}
+
+// None denotes the global registry, not an arbitrary bot. Package overrides can
+// introduce additional registries even when the source itself is global.
+fn registry_bots(source: &Value, input: &Value) -> Result<Vec<Option<String>>> {
+    let explicit = input
+        .get("botId")
+        .map(|v| v.as_str().context("无效的 botId"))
+        .transpose()?;
+    let key = input
+        .get("packageKey")
+        .map(|v| v.as_str().context("无效的 packageKey"))
+        .transpose()?;
+    if input["action"] == "mcp-login" && key.is_none() {
+        bail!("请指定要授权的插件");
+    }
+    let mut bots = vec![];
+    let mut add = |id: Option<&str>| {
+        if !bots.iter().any(|v: &Option<String>| v.as_deref() == id) {
+            bots.push(id.map(str::to_owned));
+        }
+    };
+    for pkg in source["packages"].as_array().into_iter().flatten() {
+        let path = pkg["path"].as_str();
+        if pkg["enabled"] == false || key.is_some() && path != key {
+            continue;
+        }
+        let policy = extensions::scope::effective(source, path);
+        if let Some(id) = explicit {
+            if extensions::scope::allowed(policy, Some(id), false) {
+                add(Some(id));
+            }
+        } else if extensions::scope::allowed(policy, None, false) {
+            add(None);
+        } else if policy["mode"] == "selected" {
+            for id in policy["botIds"].as_array().into_iter().flatten() {
+                add(Some(id.as_str().context("无效的 botId")?));
+            }
+        }
+    }
+    if bots.is_empty() && (explicit.is_some() || key.is_some()) {
+        bail!("伙伴未获授权使用此插件");
+    }
+    Ok(bots)
+}
+
+fn source_and_profile(hub: &Hub, agents: &Value, input: &Value) -> Result<McpRequest> {
     let data = extensions::state(hub)?;
     let source = data["sources"]
         .as_array()
@@ -255,10 +307,111 @@ fn source_and_profile(hub: &Hub, agents: &Value, input: &Value) -> Result<(Value
     {
         bail!("此来源尚未同步到所选 Agent");
     }
-    Ok((source.clone(), profile.clone(), target))
+    let bots = registry_bots(source, input)?;
+    if bots.iter().any(Option::is_some) {
+        let (_, roster) = super::bots::roster(hub)?;
+        for id in bots.iter().flatten() {
+            if !roster.bots.iter().any(|bot| bot.id == *id) {
+                bail!("unknown bot");
+            }
+        }
+    }
+    Ok(McpRequest {
+        source: source.clone(),
+        profile: profile.clone(),
+        target,
+        bots,
+    })
 }
 
-async fn query(hub: &Hub, source: &Value, profile: &Value, input: &Value, login: bool) -> Result<Value> {
+impl McpRequest {
+    fn profile_for(&self, home: &Path, bot: Option<&str>) -> Result<Value> {
+        let mut profile = self.profile.clone();
+        let Some(id) = bot else { return Ok(profile) };
+        let base = extensions::scope::runtime(home, id)?;
+        let main = base.join("main");
+        let root = main.join(&self.target);
+        if base.is_symlink() || main.is_symlink() || root.is_symlink() {
+            bail!("无效的伙伴运行目录");
+        }
+        let variable = match profile["type"].as_str() {
+            Some("antigravity") => "HOME",
+            Some("codex") => "CODEX_HOME",
+            Some("claude") => "CLAUDE_CONFIG_DIR",
+            Some("cursor") => "CURSOR_CONFIG_DIR",
+            Some("codebuddy") => "CODEBUDDY_CONFIG_DIR",
+            Some("dsh") => "DSH_AGENTS_HOME",
+            _ => return Ok(profile),
+        };
+        if !profile["env"].is_null() && !profile["env"].is_object() {
+            bail!("无效的 Agent 环境配置");
+        }
+        profile["env"][variable] = json!(root);
+        Ok(profile)
+    }
+
+    async fn rows(
+        &self,
+        hub: &Hub,
+        input: &Value,
+        bot: Option<String>,
+        login: bool,
+    ) -> Result<Vec<Value>> {
+        let profile = self.profile_for(&hub.extensions.home, bot.as_deref())?;
+        let mut source = self.source.clone();
+        let allowed = |path: Option<&str>| {
+            let scope = extensions::scope::effective(&self.source, path);
+            extensions::scope::allowed(scope, bot.as_deref(), false)
+                && (input.get("botId").is_some() || bot.is_none() || scope["mode"] == "selected")
+        };
+        if let Some(packages) = source["packages"].as_array_mut() {
+            packages.retain(|p| {
+                allowed(p["path"].as_str())
+                    && (input["action"] == "mcp-login"
+                        || input.get("packageKey").is_none()
+                        || p["path"] == input["packageKey"])
+            });
+        }
+        let mut rows = if profile["type"] == "antigravity" {
+            let home = hub.extensions.home.clone();
+            let target = self.target.clone();
+            tokio::task::spawn_blocking(move || {
+                extension_antigravity::mcp_rows(&profile, &home, &target, &source)
+            })
+            .await??
+        } else {
+            let kind = profile["type"].as_str().context("Agent 类型缺失")?;
+            let mut plugins = source["plugins"][kind]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            plugins.extend(
+                source["stagedPlugins"][kind]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| allowed(p["packageKey"].as_str()))
+                    .cloned(),
+            );
+            source["plugins"][kind] = json!(plugins);
+            query(hub, &source, &profile, input, login).await?
+        };
+        if let Some(id) = bot {
+            for row in &mut rows {
+                row["botId"] = json!(id);
+            }
+        }
+        Ok(rows)
+    }
+}
+
+async fn query(
+    hub: &Hub,
+    source: &Value,
+    profile: &Value,
+    input: &Value,
+    login: bool,
+) -> Result<Vec<Value>> {
     let kind = profile["type"].as_str().unwrap_or("");
     let release_root = hub
         .extensions
@@ -332,7 +485,11 @@ async fn query(hub: &Hub, source: &Value, profile: &Value, input: &Value, login:
                         .as_str()
                         .map(Path::new)
                         .unwrap_or(&hub.extensions.home);
-                    let config = std::fs::read(home.join(".cursor/mcp.json"))
+                    let dir = profile["env"]["CURSOR_CONFIG_DIR"]
+                        .as_str()
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| home.join(".cursor"));
+                    let config = std::fs::read(dir.join("mcp.json"))
                         .ok()
                         .and_then(|s| serde_json::from_slice::<Value>(&s).ok());
                     let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
@@ -400,12 +557,209 @@ async fn query(hub: &Hub, source: &Value, profile: &Value, input: &Value, login:
     if login && !matched {
         bail!("未找到已启用的 MCP");
     }
-    Ok(json!({"rows":rows}))
+    Ok(rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_profile_uses_effective_package_grants_and_isolated_homes() {
+        let source = json!({
+            "installScope":{"mode":"selected","botIds":["bot_a","bot_b"]},
+            "packageScopes":{
+                "extra":{"mode":"selected","botIds":["bot_c","bot_b"]},
+                "global":{"mode":"all"},
+                "off":{"mode":"selected","botIds":[]}
+            },
+            "packages":[{"path":"shared"},{"path":"extra"},{"path":"global"},{"path":"off"}]
+        });
+        let bots = registry_bots(&source, &json!({})).unwrap();
+        assert_eq!(
+            bots,
+            [
+                Some("bot_a".into()),
+                Some("bot_b".into()),
+                Some("bot_c".into()),
+                None
+            ]
+        );
+        for input in [
+            json!({"botId":"bot_a","packageKey":"extra"}),
+            json!({"packageKey":"off"}),
+            json!({"botId":false}),
+            json!({"action":"mcp-login"}),
+        ] {
+            assert!(registry_bots(&source, &input).is_err());
+        }
+        let home = tempfile::tempdir().unwrap();
+        for (kind, variable) in [
+            ("codex", "CODEX_HOME"),
+            ("claude", "CLAUDE_CONFIG_DIR"),
+            ("cursor", "CURSOR_CONFIG_DIR"),
+            ("codebuddy", "CODEBUDDY_CONFIG_DIR"),
+            ("antigravity", "HOME"),
+            ("dsh", "DSH_AGENTS_HOME"),
+        ] {
+            let request = McpRequest {
+                source: source.clone(),
+                profile: json!({"type":kind,"env":{(variable):"/original"}}),
+                target: "directory-test".into(),
+                bots: bots.clone(),
+            };
+            for id in ["bot_a", "bot_b"] {
+                let profile = request.profile_for(home.path(), Some(id)).unwrap();
+                let root = home
+                    .path()
+                    .join(".kode/bots-runtime")
+                    .join(id)
+                    .join("main/directory-test");
+                assert_eq!(profile["env"][variable], json!(root));
+            }
+            assert_eq!(
+                request.profile_for(home.path(), None).unwrap(),
+                request.profile
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shared_profile_status_and_login_use_the_authorized_bot_registry() {
+        use crate::messaging::{bots, Config};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "admin-test".into());
+        let hub = Hub::open_with_agent_home(
+            Config {
+                node_id: "auth-test".into(),
+                database: root.path().join("messages.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            root.path().join("home"),
+        )
+        .unwrap();
+        let add = |name| {
+            let bot = serde_json::from_value(json!({"name":name,"backend_key":"claude"})).unwrap();
+            bots::change(&hub, bots::Change::Upsert { bot })
+                .unwrap()
+                .bots
+                .pop()
+                .unwrap()
+                .id
+        };
+        let a = add("One");
+        let b = add("Two");
+        let overlay = |id: &str| {
+            extensions::scope::runtime(&hub.extensions.home, id)
+                .unwrap()
+                .join("main/claude")
+        };
+        fs::create_dir_all(overlay(&a)).unwrap();
+        fs::create_dir_all(overlay(&b)).unwrap();
+        fs::write(overlay(&a).join("connected"), "").unwrap();
+        let executable = root.path().join("mock-cli");
+        fs::write(&executable, r#"#!/bin/sh
+case "$4" in
+  get) if [ -f "$CLAUDE_CONFIG_DIR/connected" ]; then echo 'Status: connected'; else echo 'Status: needs authentication'; fi;;
+  login) touch "$CLAUDE_CONFIG_DIR/connected";;
+  *) exit 1;;
+esac
+"#).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut agents = hub.store.document("agents").unwrap();
+        agents["value"]["profiles"] =
+            json!([{"id":"shared","type":"claude","executable":executable}]);
+        hub.store
+            .save_document(
+                "agents",
+                agents["revision"].as_u64().unwrap(),
+                agents["value"].take(),
+            )
+            .unwrap();
+        let source = root.path().join("source");
+        for key in ["both", "second", "public"] {
+            let dir = source.join(key).join(".claude-plugin");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("plugin.json"),
+                json!({"name":key,"mcpServers":{
+                    "calendar":{"type":"http","url":"https://example.org/calendar"}
+                }})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        hub.extensions
+            .change(
+                &hub,
+                json!({"action":"save-source","source":{
+                    "id":"team","kind":"local","location":source,"targets":["claude"],
+                    "packageScopes":{
+                        "both":{"mode":"selected","botIds":[a,b]},
+                        "second":{"mode":"selected","botIds":[b]}
+                    }
+                }}),
+            )
+            .unwrap();
+        hub.extensions
+            .change(&hub, json!({"action":"sync-source","id":"team"}))
+            .unwrap();
+        let mut input = json!({"action":"mcp-status","id":"team","profileId":"shared"});
+        let result = execute(&hub, &input).await.unwrap();
+        let rows = result["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert!(rows
+            .iter()
+            .any(|r| r["packageKey"] == "public" && r.get("botId").is_none()));
+        assert!(rows
+            .iter()
+            .any(|r| r["packageKey"] == "second" && r["botId"] == b));
+        for (id, status) in [(&a, "connected"), (&b, "login-required")] {
+            assert!(rows
+                .iter()
+                .any(|r| r["packageKey"] == "both" && r["botId"] == *id && r["status"] == status));
+        }
+        input["packageKey"] = json!("both");
+        assert_eq!(
+            execute(&hub, &input).await.unwrap()["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        input["action"] = json!("mcp-login");
+        input["name"] = json!("calendar");
+        input["partial"] = json!(true);
+        assert!(execute(&hub, &input)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("botId"));
+        assert!(!overlay(&b).join("connected").exists());
+        input["botId"] = json!(b);
+        let result = execute(&hub, &input).await.unwrap();
+        assert_eq!(
+            result,
+            json!({"partial":true,"rows":[
+                {"packageKey":"both","name":"calendar","botId":b,"status":"connected"}
+            ]})
+        );
+        assert!(overlay(&b).join("connected").is_file());
+        input["botId"] = json!(a);
+        input["packageKey"] = json!("second");
+        assert!(execute(&hub, &input).await.is_err());
+        input["action"] = json!("mcp-status");
+        assert!(execute(&hub, &input).await.is_err());
+        input["packageKey"] = json!("both");
+        fs::remove_dir_all(overlay(&a)).unwrap();
+        std::os::unix::fs::symlink(overlay(&b), overlay(&a)).unwrap();
+        assert!(execute(&hub, &input).await.is_err());
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn browser_login_only_opens_web_urls() {

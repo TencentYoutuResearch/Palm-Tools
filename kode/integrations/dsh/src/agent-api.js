@@ -311,7 +311,8 @@ export function registerAgentApi(ctx, service) {
           catch (error) { modelError = error.message }
         }
         const policy = agent?.ctx?.get('sandboxPolicy')?.resolve({ session: agent.session })
-        const skills = !profilesOnly && query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd) : undefined
+        const skillOwner = agent ?? (storedRow && { id: sessionId, session: { header: { parentSession: storedRow.parentSessionId } } })
+        const skills = !profilesOnly && query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd, skillOwner) : undefined
         const fastState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeFast') : storedRow?.projections?.values?.kodeFast
         const configState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeModelConfig') : storedRow?.projections?.values?.kodeModelConfig
         const draftDefault = !binding && canChangeAgent && launchDefault ? defaultModelSelection : undefined

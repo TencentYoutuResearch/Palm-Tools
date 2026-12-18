@@ -9,12 +9,16 @@ import { damagedPlugin, probeLocalStyles } from './startup-health.mjs'
 
 if (process.env.KODE_DSH_HANDOFF === String(process.pid)) {
   delete process.env.KODE_DSH_HANDOFF
+  const installed = process.env.KODE_DSH_INSTALLED_STAMP
+  delete process.env.KODE_DSH_INSTALLED_STAMP
+  const lifetime = new AbortController()
   const write = process.stdout.write.bind(process.stdout)
   const log = process.stderr.write.bind(process.stderr)
   let buffer = '', diagnostics = '', probing = false, ready = false, stopping = false
   function stop() {
     if (stopping) return
     stopping = true
+    lifetime.abort()
     process.stdin.pause()
     setTimeout(() => process.exit(1), 5000).unref()
     process.kill(process.pid, 'SIGINT')
@@ -44,6 +48,12 @@ if (process.env.KODE_DSH_HANDOFF === String(process.pid)) {
     diagnostics = ''
     process.stderr.write = log
     write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: url.href }) + '\n')
+    if (installed) {
+      const tgz = new URL('../vendor/kode-dsh.tgz', import.meta.url)
+      void import('./stage-upgrade.mjs').then(({ stageUpgrade }) =>
+        stageUpgrade(process.env.KODE_EXTENSION_DATA, tgz, installed, lifetime.signal, console.error)
+      ).catch(error => { if (!stopping) console.error('background integration check skipped:', error.message) })
+    }
   }
   process.stdout.write = function (chunk, encoding, callback) {
     buffer += chunk

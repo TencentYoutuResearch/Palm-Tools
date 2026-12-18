@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile)
 
 export const MAX_BACKGROUND_VIDEO_BYTES = 100 * 1024 * 1024
 export const THUMB_WIDTH_BUCKETS = [80, 160, 320, 480, 640, 960, 1280]
-export const DEFAULT_THUMB_CONCURRENCY = 3
+export const DEFAULT_THUMB_CONCURRENCY = 2
 const THUMB_EXEC_TIMEOUT_MS = 8000
 const COMPACT_WEBP_SKIP_BYTES = 128 * 1024
 const REENCODE_MIN_BYTES = 24 * 1024
@@ -167,15 +167,16 @@ function fitDimensions(width, height, targetMax) {
 
 const thumbInflight = new Map()
 const thumbWaiters = []
+const firstFrameWaiters = []
 let activeThumbJobs = 0
 
-function runWithThumbLimit(limit, fn) {
+function runWithThumbLimit(limit, firstFrame, fn) {
   const cap = Math.max(1, Math.min(8, Number(limit) || DEFAULT_THUMB_CONCURRENCY))
   const run = async () => {
     try { return await fn() }
     finally {
       activeThumbJobs = Math.max(0, activeThumbJobs - 1)
-      const next = thumbWaiters.shift()
+      const next = firstFrameWaiters.shift() ?? thumbWaiters.shift()
       if (next) next()
     }
   }
@@ -184,7 +185,8 @@ function runWithThumbLimit(limit, fn) {
     return run()
   }
   return new Promise((resolve, reject) => {
-    thumbWaiters.push(() => {
+    const queue = firstFrame ? firstFrameWaiters : thumbWaiters
+    queue.push(() => {
       activeThumbJobs += 1
       run().then(resolve, reject)
     })
@@ -227,6 +229,7 @@ export async function resolveOptimizedMedia({
   orig = false,
   cacheDir = null,
   skipCompactWebp = false,
+  firstFrame = false,
   tools: customTools = null,
   maxConcurrency = DEFAULT_THUMB_CONCURRENCY,
 }) {
@@ -288,7 +291,7 @@ export async function resolveOptimizedMedia({
   const inflightKey = `${cacheDir}\0${key}.${outExt}`
   let job = thumbInflight.get(inflightKey)
   if (!job) {
-    job = runWithThumbLimit(maxConcurrency, async () => {
+    job = runWithThumbLimit(maxConcurrency, firstFrame, async () => {
       await mkdir(cacheDir, { recursive: true })
       const recheck = await stat(cachedPath).catch(() => null)
       if (recheck?.isFile() && recheck.size > 0) {

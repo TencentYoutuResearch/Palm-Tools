@@ -18,26 +18,29 @@ function legacyKodeNodeBins(home = homedir()) {
   const dataRoot = process.platform === 'darwin'
     ? join(home, 'Library', 'Application Support', 'kode', 'extensions', 'data', 'kode.new-ui')
     : join(process.env.XDG_DATA_HOME || join(home, '.local', 'share'), 'kode', 'extensions', 'data', 'kode.new-ui')
-  const bins = []
+  return [...versionedNodeBins(join(dataRoot, 'node-runtime')), join(dataRoot, 'node-24', 'node_modules', 'node', 'bin')]
+}
+
+function versionedNodeBins(root) {
   try {
-    const runtimes = readdirSync(join(dataRoot, 'node-runtime'), { withFileTypes: true })
+    return readdirSync(root, { withFileTypes: true })
       .filter(entry => entry.isDirectory())
       .map(entry => entry.name)
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-    for (const version of runtimes) bins.push(join(dataRoot, 'node-runtime', version, 'bin'))
-  } catch { /* no legacy managed node-runtime installed */ }
-  bins.push(join(dataRoot, 'node-24', 'node_modules', 'node', 'bin'))
-  return bins
+      .map(version => join(root, version, 'bin'))
+  } catch { return [] }
 }
 
 /** Fallback CLI bin dirs appended after the user's PATH so Kode Tauri and Electron Desktop share CLIs. */
 export function defaultCliSearchDirs(home = homedir()) {
   const prefix = unifiedCliPrefix(home)
   if (!prefix) return []
-  return [join(prefix, 'bin'), ...legacyKodeNodeBins(home)]
+  const homebrew = process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : []
+  const nvm = versionedNodeBins(join(process.env.NVM_DIR || join(home, '.nvm'), 'versions', 'node'))
+  return [join(prefix, 'bin'), ...legacyKodeNodeBins(home), ...homebrew, ...nvm]
 }
 
-/** Build the effective PATH: preserves explicit/user PATH order first, then appends unified + legacy dirs. */
+/** Preserve an explicit PATH or append fallback directories to the Host's PATH. */
 export function effectiveCliPath(path, { home = homedir() } = {}) {
   const base = path ?? (process.env.PATH ?? '')
   if (path !== undefined) return base

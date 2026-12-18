@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { compileFunction } from 'node:vm'
 import { islandLayout } from '../island-layout.mjs'
 
 const notched = { internal: true, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 32, width: 1512, height: 950 } }
@@ -49,4 +52,104 @@ test('a compact HUD can extend below the menu rail without stretching it', () =>
   assert.equal(hud.rect.width, 417)
   assert.equal(hud.menuHeight, 32)
   assert.equal(islandLayout(notched, cutout, collapsed).rect.height, 32)
+})
+
+test('native Desktop forwards single-click island dismiss on panel blur, owner focus, hide, and external blur', async () => {
+  const preloadSource = await readFile(new URL('../extension-preload.cjs', import.meta.url), 'utf8')
+  assert.match(preloadSource, /onIslandDismiss:\s*cb\s*=>\s*listen\('kode-desktop:island-dismiss',\s*cb\)/)
+
+  const nativeSource = await readFile(new URL('../native-desktop.mjs', import.meta.url), 'utf8')
+  const body = nativeSource
+    .slice(nativeSource.indexOf('const MIN_ISLAND_WIDTH'))
+    .replace(/\bexport\s+(?=class)/g, '')
+  const makeDesktop = compileFunction(
+    `${body}\nreturn Desktop`,
+    ['execFileSync', 'app', 'Menu', 'nativeImage', 'Notification', 'screen', 'shell', 'loadBotAttachments', 'showBotNotice', 'createSessionNotifications', 'islandLayout'],
+  )
+  const screen = Object.assign(new EventEmitter(), {
+    getDisplayMatching: () => notched,
+  })
+  const Desktop = makeDesktop(
+    () => '[]',
+    { isPackaged: false },
+    {},
+    {},
+    class {},
+    screen,
+    {},
+    () => null,
+    () => {},
+    () => ({ notify() {}, closeOwner() {} }),
+    islandLayout,
+  )
+
+  let mainFocused = true
+  let childFocused = false
+  const win = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isFocused: () => mainFocused,
+    getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+    webContents: new EventEmitter(),
+  })
+  const desktop = new Desktop(win, null)
+
+  const sent = []
+  const ownerWebContents = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    send: (channel, payload) => sent.push({ channel, payload }),
+  })
+  const owner = { visible: true, view: { webContents: ownerWebContents } }
+  const child = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isFocused: () => childFocused,
+    getBounds: () => ({ x: 0, y: 0, width: 120, height: 28 }),
+    setBounds() {},
+    setAlwaysOnTop() {},
+    setVisibleOnAllWorkspaces() {},
+    showInactive() {},
+    hide() {},
+    close() { this.emit('closed') },
+    webContents: Object.assign(new EventEmitter(), {
+      setWindowOpenHandler() {},
+      isLoadingMainFrame: () => false,
+      executeJavaScript: async () => {},
+    }),
+  })
+
+  desktop.childCreated(owner, child, { frameName: 'kode-token-island' })
+
+  child.emit('blur')
+  assert.deepEqual(sent.at(-1), { channel: 'kode-desktop:island-dismiss', payload: { reason: 'blur' } })
+
+  win.emit('focus')
+  assert.deepEqual(sent.at(-1), { channel: 'kode-desktop:island-dismiss', payload: { reason: 'owner-focus' } })
+
+  ownerWebContents.emit('focus')
+  assert.deepEqual(sent.at(-1), { channel: 'kode-desktop:island-dismiss', payload: { reason: 'owner-focus' } })
+
+  win.emit('hide')
+  assert.deepEqual(sent.at(-1), { channel: 'kode-desktop:island-dismiss', payload: { reason: 'owner-hide' } })
+
+  // Switching focus from main window into child island must NOT dismiss
+  const beforeSwitch = sent.length
+  mainFocused = false
+  childFocused = true
+  win.emit('blur')
+  await new Promise(r => setTimeout(r, 10))
+  assert.equal(sent.length, beforeSwitch, 'focus moving from owner window to island child does not dismiss')
+
+  // Switching focus from main window to an external macOS app DOES dismiss
+  childFocused = false
+  win.emit('blur')
+  await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(sent.at(-1), { channel: 'kode-desktop:island-dismiss', payload: { reason: 'blur' } })
+
+  // Closing child releases owner webContents focus listener cleanly
+  const beforeClose = sent.length
+  child.close()
+  ownerWebContents.emit('focus')
+  assert.equal(sent.length, beforeClose, 'closing island cleans up owner webContents focus listener')
 })

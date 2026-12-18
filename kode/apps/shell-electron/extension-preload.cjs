@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('kodeDesktop', {
   notify: data => ipcRenderer.invoke('kode-desktop:notification', data),
   onNotificationClick: cb => listen('kode-desktop:notification-click', cb),
   resizeIsland: size => ipcRenderer.send('kode-desktop:island-size', size),
+  onIslandDismiss: cb => listen('kode-desktop:island-dismiss', cb),
   browser: {
     request: (action, data = {}) => ipcRenderer.invoke('kode-browser:request', action, data),
     onState: cb => listen('kode-browser:state', cb),

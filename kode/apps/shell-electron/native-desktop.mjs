@@ -25,6 +25,23 @@ export class Desktop {
     this.readGeometry()
     const refresh = () => this.refresh()
     for (const event of ['move', 'resize', 'show', 'hide', 'minimize', 'restore', 'enter-full-screen', 'leave-full-screen']) window.on(event, refresh)
+    const dismissOnOwnerFocus = () => this.dismissAllIslands('owner-focus')
+    const dismissOnOwnerHide = () => this.dismissAllIslands('owner-hide')
+    const dismissOnOwnerBlur = () => {
+      setTimeout(() => {
+        if (window.isDestroyed() || window.isFocused()) return
+        for (const [owner, island] of this.islands) {
+          if (!island.child.isDestroyed() && !island.child.isFocused()) {
+            this.dismissIsland(owner, 'blur')
+          }
+        }
+      }, 0)
+    }
+    window.on('focus', dismissOnOwnerFocus)
+    window.on('blur', dismissOnOwnerBlur)
+    window.on('hide', dismissOnOwnerHide)
+    window.on('minimize', dismissOnOwnerHide)
+    window.webContents?.on?.('focus', dismissOnOwnerFocus)
     const geometryChanged = () => { this.readGeometry(); refresh() }
     for (const event of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(event, geometryChanged)
     window.on('closed', () => {
@@ -125,13 +142,27 @@ export class Desktop {
     child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     child.webContents.on('will-navigate', event => event.preventDefault())
-    child.once('closed', () => { if (this.islands.get(owner) === record) this.islands.delete(owner) })
+    const onChildBlur = () => this.dismissIsland(owner, 'blur')
+    const onOwnerWebContentsFocus = () => this.dismissIsland(owner, 'owner-focus')
+    child.on('blur', onChildBlur)
+    owner.view?.webContents?.on?.('focus', onOwnerWebContentsFocus)
+    child.once('closed', () => {
+      owner.view?.webContents?.off?.('focus', onOwnerWebContentsFocus)
+      if (this.islands.get(owner) === record) this.islands.delete(owner)
+    })
     // AppKit may resize or move a panel during Space transitions. Reassert
     // requested native bounds without treating those events as expansion.
     const correctBounds = () => this.refresh()
     for (const event of ['move', 'resize', 'show']) child.on(event, correctBounds)
     child.webContents.on('did-finish-load', () => { record.layout = undefined; this.refresh() })
     this.refresh()
+  }
+  dismissIsland(owner, reason = 'blur') {
+    if (!owner || owner.view?.webContents?.isDestroyed?.()) return
+    owner.view.webContents.send('kode-desktop:island-dismiss', { reason })
+  }
+  dismissAllIslands(reason = 'blur') {
+    for (const owner of this.islands.keys()) this.dismissIsland(owner, reason)
   }
   resizeIsland(owner, size) {
     const island = this.islands.get(owner)

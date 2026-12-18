@@ -178,12 +178,17 @@ test('Plan A removes legacy 6px status dots, mounts U-aura layers, and propagate
   assert.doesNotMatch(css, /\.kode-n1-top-dot\b/)
   assert.match(css, /padding:0 1\.75px 1\.75px 1\.75px/)
   assert.match(css, /mask-composite:exclude/)
-  assert.match(css, /@keyframes kode-notch-aura-stream\{/)
-  assert.match(css, /@keyframes kode-notch-aura-stream-dual\{/)
+  assert.match(css, /@keyframes kode-notch-aura-stream\{from\{background-position:0 0\}to\{background-position:260px 0\}\}/)
+  assert.match(css, /@keyframes kode-notch-aura-stream-wash\{from\{background-position:0 0,0 0\}to\{background-position:0 0,260px 0\}\}/)
+  assert.doesNotMatch(css, /kode-notch-aura-stream-dual/)
+  assert.match(css, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim\{[^}]*kode-notch-aura-stream 2\.1s linear infinite/)
+  assert.match(css, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-wash\{[^}]*kode-notch-aura-stream-wash 2\.1s linear infinite/)
   assert.match(css, /@keyframes kode-notch-aura-awaiting-beacon\{/)
   assert.match(css, /@keyframes kode-notch-aura-done-breathe\{/)
   assert.ok(builtClient.includes('kode-notch-aura-rim'), 'rebuilt packages/chat/client.js includes Plan A aura layers')
   assert.ok(builtClient.includes('kode-notch-aura-awaiting-beacon'), 'rebuilt packages/chat/client.js includes Plan A awaiting beacon')
+  assert.ok(!builtClient.includes('kode-notch-aura-stream-dual'), 'rebuilt packages/chat/client.js drops legacy sparse dual stream')
+  assert.ok(builtClient.includes('[data-state=delegating]>.kode-notch-aura-rim{background-image:linear-gradient(90deg,rgba(167,139,250,.24)'), 'rebuilt packages/chat/client.js aligns delegating rim with continuous violet stream')
   assert.ok(!builtClient.includes('.kode-n1-top-dot{'), 'rebuilt packages/chat/client.js drops legacy top-dot styles')
   assert.ok(!builtClient.includes('.kode-island-host>i{'), 'rebuilt packages/chat/client.js drops legacy host-dot styles')
 })
@@ -386,11 +391,13 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
         assert.equal(data[st].stripRimAnimationName, 'kode-notch-aura-stream', `${modeTag}/${st}: strip reuses stream animation`)
       }
 
-      // delegating (Purple): dual counter-phase strands, 260px wavelength, 2.6s
-      assert.equal(data.delegating.rimAnimationName, 'kode-notch-aura-stream-dual', `${modeTag}/delegating: dual counter-phase stream`)
-      assert.equal(data.delegating.rimAnimationDuration, '2.6s', `${modeTag}/delegating: 2.6s dual stream cycle`)
-      assert.equal(data.delegating.rimBackgroundSize, '260px 100%, 260px 100%', `${modeTag}/delegating: dual 260px wavelength`)
-      assert.equal(data.delegating.stripRimAnimationName, 'kode-notch-aura-stream-dual', `${modeTag}/delegating: strip reuses dual stream`)
+      // delegating (Purple): aligned with running blue single-strand kinetic flow, 260px wavelength, 2.1s + flowing wash
+      assert.equal(data.delegating.rimAnimationName, 'kode-notch-aura-stream', `${modeTag}/delegating: continuous single-strand violet stream aligned with running`)
+      assert.equal(data.delegating.rimAnimationDuration, '2.1s', `${modeTag}/delegating: 2.1s stream cycle aligned with running`)
+      assert.equal(data.delegating.rimBackgroundSize, '260px 100%', `${modeTag}/delegating: single continuous 260px wavelength`)
+      assert.equal(data.delegating.washAnimationName, 'kode-notch-aura-stream-wash', `${modeTag}/delegating: flowing inner wash aligned with running`)
+      assert.equal(data.delegating.washAnimationDuration, '2.1s', `${modeTag}/delegating: 2.1s wash cycle`)
+      assert.equal(data.delegating.stripRimAnimationName, 'kode-notch-aura-stream', `${modeTag}/delegating: strip reuses continuous stream`)
 
       // awaiting (Yellow): stationary 2.2s double-beat beacon, NEVER streaming/spinning
       assert.equal(data.awaiting.rimAnimationName, 'kode-notch-aura-awaiting-beacon', `${modeTag}/awaiting: stationary beacon pulse`)
@@ -406,6 +413,54 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
       assert.equal(data.done.rimTransform, 'none', `${modeTag}/done: zero rotation/transform`)
       assert.equal(data.done.stripRimAnimationName, 'kode-notch-aura-done-breathe', `${modeTag}/done: strip reuses breathe`)
     }
+
+    // Verify streaming states strictly flow left-to-right (every layer background-position-x increases monotonically, never reverses)
+    const streamKeyframes = await evalJson(`(() => {
+      const notch = document.getElementById('notch');
+      const rim = notch.querySelector(':scope > .kode-notch-aura-rim');
+      const wash = notch.querySelector(':scope > .kode-notch-aura-wash');
+      const inspectEl = el => el.getAnimations().map(a => ({
+        name: a.animationName,
+        frames: a.effect.getKeyframes().map(kf => ({
+          offset: kf.computedOffset,
+          x: kf.backgroundPositionX ?? '',
+        })),
+      }));
+      const out = {};
+      for (const st of ['ongoing', 'running', 'delegating']) {
+        notch.setAttribute('data-state', st);
+        void notch.offsetWidth;
+        out[st] = { rim: inspectEl(rim), wash: inspectEl(wash) };
+      }
+      return out;
+    })()`)
+    const parseLayerXs = raw => String(raw).split(',').map(part => parseFloat(part.trim()) || 0)
+    for (const [label, anims] of [
+      ['ongoing rim', streamKeyframes.ongoing.rim],
+      ['ongoing wash', streamKeyframes.ongoing.wash],
+      ['running rim', streamKeyframes.running.rim],
+      ['delegating rim', streamKeyframes.delegating.rim],
+      ['delegating wash', streamKeyframes.delegating.wash],
+    ]) {
+      assert.equal(anims.length, 1, `${label}: single streaming animation`)
+      const fromX = parseLayerXs(anims[0].frames[0].x)
+      const toX = parseLayerXs(anims[0].frames.at(-1).x)
+      assert.equal(fromX.length, toX.length, `${label}: consistent background layer count`)
+      let movedPositive = false
+      for (let i = 0; i < fromX.length; i++) {
+        assert.ok(toX[i] >= fromX[i], `${label} layer ${i}: must never move right-to-left (${fromX[i]}px -> ${toX[i]}px)`)
+        if (toX[i] > fromX[i]) {
+          movedPositive = true
+          assert.equal((toX[i] - fromX[i]) % 260, 0, `${label} layer ${i}: displacement must be a seamless 260px multiple`)
+        }
+      }
+      assert.equal(movedPositive, true, `${label}: streams strictly left-to-right`)
+    }
+    // Confirm delegating rim & wash stream identically to running (0px -> 260px)
+    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.rim[0].frames[0].x), [0])
+    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.rim[0].frames.at(-1).x), [260])
+    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.wash[0].frames[0].x), [0, 0])
+    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.wash[0].frames.at(-1).x), [0, 260])
 
     // Verify awaiting & done keyframes strictly animate opacity only (zero background-position / transform motion)
     const stationaryKeyframes = await evalJson(`(() => {

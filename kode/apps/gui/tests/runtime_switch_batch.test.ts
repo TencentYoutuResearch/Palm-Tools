@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   batchCurrentStep,
   createLimiter,
+  createRuntimeProbe,
   isProtectedBotMain,
   isSharedCleanupCandidate,
   openIdentityKeys,
@@ -192,5 +193,35 @@ test('protectedBotMainIds and isProtectedBotMain keep bot main conversations out
   assert.equal(isProtectedBotMain({ dshSessionId: 'session-side', sessionId: 'native-side' }, protectedIds), false)
 })
 
+test('createRuntimeProbe prefers lightweight shared_runtime_runtimes and falls back gracefully', async () => {
+  let probeCalls = 0
+  let fallbackCalls = 0
+  const light = createRuntimeProbe(
+    async () => {
+      probeCalls += 1
+      return { runtimes: { dsh: true } }
+    },
+    async () => {
+      fallbackCalls += 1
+      return { runtimes: { dsh: false } }
+    },
+  )
+  assert.deepEqual(await light(), { runtimes: { dsh: true } })
+  assert.equal(probeCalls, 1)
+  assert.equal(fallbackCalls, 0)
 
+  const degraded = createRuntimeProbe(
+    async () => {
+      probeCalls += 1
+      throw new Error('unknown command: shared_runtime_runtimes')
+    },
+    async () => {
+      fallbackCalls += 1
+      return { runtimes: { dsh: true } }
+    },
+  )
+  assert.deepEqual(await degraded(), { runtimes: { dsh: true } })
+  assert.equal(probeCalls, 2)
+  assert.equal(fallbackCalls, 1)
+})
 
