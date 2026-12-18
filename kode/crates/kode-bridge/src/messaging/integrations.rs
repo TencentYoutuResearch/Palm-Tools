@@ -1243,3 +1243,4 @@ mod tests {
         assert_eq!(reset.worktree_cleanup_ttl_hours, 720);
     }
 }
+pub(super) mod digest;

@@ -406,6 +406,10 @@ impl Routing {
     }
 
     pub fn rewrite(&self, author: &str, session: Option<&str>, scope: &str) -> (String, String) {
+        // Approval and penalties must stay on the isolated digest account.
+        if author.starts_with("auto_digest:") {
+            return (author.to_owned(), scope.to_owned());
+        }
         let (owner, inherited) = self.resolve(session.unwrap_or(author));
         let normalized = self.scope(scope);
         // Session lineage is not proof of a historical fact's ownership.

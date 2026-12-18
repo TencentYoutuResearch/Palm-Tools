@@ -648,6 +648,15 @@ async fn session_policy(hub: &Arc<Hub>, bot: Option<&bots::Bot>, settings: &inte
         "delegationEnabled": enabled,
         "delegationRoles": [],
     });
+    let digest = kode_memory::runtime_context::AutoDigest::load();
+    if digest.enabled {
+        let backends: Vec<_> = digest.backends.iter()
+            .filter(|b| digest.allows(bot.map(|b| b.id.as_str()), b)).collect();
+        value["memoryConfig"]["auto_digest"] = json!({
+            "enabled": !backends.is_empty(),
+            "backends": backends, "idle_minutes": digest.idle_minutes
+        });
+    }
     if let Some(bot) = bot.filter(|_| settings.messaging_enabled) {
         let open_tasks = match hub.ext.store.open_task_summaries(&bot.id) {
             Ok(tasks) => tasks,

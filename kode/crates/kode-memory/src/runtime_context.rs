@@ -358,3 +358,67 @@ mod runtime_tests {
         assert_eq!(read_settings(&marker)["backends"], serde_json::json!(["b"]));
     }
 }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum DigestOverride {
+    Enabled(bool),
+    Backends(Vec<String>),
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoDigest {
+    pub enabled: bool,
+    pub backends: Vec<String>,
+    pub bot_overrides: std::collections::BTreeMap<String, DigestOverride>,
+    pub max_daily_proposals: u8,
+    pub idle_minutes: u16,
+}
+
+impl Default for AutoDigest {
+    fn default() -> Self {
+        Self { enabled: false, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 4, idle_minutes: 10 }
+    }
+}
+
+impl AutoDigest {
+    pub fn allows(&self, bot: Option<&str>, backend: &str) -> bool {
+        self.enabled && self.backends.iter().any(|b| b == backend)
+            && match bot.and_then(|id| self.bot_overrides.get(id)) {
+                Some(DigestOverride::Enabled(value)) => *value,
+                Some(DigestOverride::Backends(list)) => list.iter().any(|b| b == backend),
+                None => true,
+            }
+    }
+
+    fn valid(&self) -> bool {
+        (1..=4).contains(&self.max_daily_proposals)
+            && (1..=1440).contains(&self.idle_minutes)
+            && self.backends.iter().all(|b| matches!(b.as_str(), "claude" | "codebuddy"))
+            && self.bot_overrides.values().all(|v| match v {
+                DigestOverride::Enabled(_) => true,
+                DigestOverride::Backends(list) => list.iter().all(|b| matches!(b.as_str(), "claude" | "codebuddy")),
+            })
+            && self.bot_overrides.keys().all(|k| !k.is_empty() && k.len() <= 128)
+    }
+
+    pub fn load() -> Self {
+        serde_json::from_value::<Self>(runtime_settings()["auto_digest"].take())
+            .ok().filter(Self::valid).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.valid(), "Invalid auto digest settings");
+        let root = runtime_dir().ok_or_else(|| anyhow::anyhow!("Missing runtime directory"))?;
+        std::fs::create_dir_all(&root)?;
+        let _guard = lock_runtime(&root)?;
+        let file = root.join("memory-runtime.json");
+        let mut doc = if file.try_exists()? {
+            serde_json::from_slice(&std::fs::read(&file)?)?
+        } else { serde_json::json!({}) };
+        anyhow::ensure!(doc.is_object(), "Invalid runtime settings");
+        doc["auto_digest"] = serde_json::to_value(self)?;
+        crate::store::atomic_write(&file.with_extension("digest.tmp"), &file, &serde_json::to_string_pretty(&doc)?)
+    }
+}

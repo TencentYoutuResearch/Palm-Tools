@@ -241,12 +241,14 @@ impl MemoryStore {
         atomic_write(&tmp, &final_path, &md)?;
 
         // metrics:propose 成功才记 — 路径上面的 dup / too-long 早返回了
-        self.metrics.append(
-            &MetricsEvent::new(EventKind::Propose)
+        let mut event = MetricsEvent::new(EventKind::Propose)
                 .author(author)
                 .scope(scope.as_str())
-                .fact_id(&id),
-        );
+                .fact_id(&id);
+        if author.starts_with("auto_digest:") {
+            event.session_id = session.map(str::to_owned);
+        }
+        self.metrics.append(&event);
         if !pending.meta.related.is_empty() {
             self.metrics.append(
                 &MetricsEvent::new(EventKind::RelationSuggested)
