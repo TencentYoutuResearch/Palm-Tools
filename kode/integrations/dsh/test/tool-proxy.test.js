@@ -33,7 +33,10 @@ test('MCP tool bridges reject foreign credentials and expose only their owning A
   const client = new Client({ name: 'test', version: '1' })
   try {
     const token = await readFile(a.tokenFile, 'utf8')
-    assert.equal((await fetch(b.url, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: '{}' })).status, 401)
+    assert.equal(a.url, b.url)
+    const retired = await readFile(b.tokenFile, 'utf8')
+    await b.close()
+    assert.equal((await fetch(a.url, { method: 'POST', headers: { authorization: `Bearer ${retired}` }, body: '{}' })).status, 401)
     assert.equal((await fetch(a.url, { method: 'POST', body: '{}' })).status, 401)
     assert.equal((await fetch(a.url, { method: 'POST', headers: { authorization: `Bearer ${token}`, origin: 'https://untrusted.example' }, body: '{}' })).status, 403)
     await client.connect(new StreamableHTTPClientTransport(new URL(a.url), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
@@ -42,4 +45,30 @@ test('MCP tool bridges reject foreign credentials and expose only their owning A
     await assert.rejects(client.callTool({ name: 'foreign_tool', arguments: {} }), /unadvertised/)
     assert.equal(calls.length, 1)
   } finally { await client.close(); await Promise.all([a.close(), b.close()]) }
+})
+
+test('the installed Rust proxy is preferred only after capability detection', { skip: process.platform === 'win32' }, async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = await mkdtemp(join(tmpdir(), 'kode-proxy-probe-'))
+  const original = process.env.KODE_CLI_BIN
+  t.after(async () => {
+    if (original === undefined) delete process.env.KODE_CLI_BIN
+    else process.env.KODE_CLI_BIN = original
+    await rm(root, { recursive: true, force: true })
+  })
+  const binary = process.env.KODE_CLI_BIN = join(root, 'kode')
+  for (const supported of [false, true]) {
+    await writeFile(binary, '#!/bin/sh\n' + (supported
+      ? 'echo "usage: kode --stdio-mcp-proxy [--url URL]" >&2\nexit 1\n'
+      : 'echo "unexpected argument --stdio-mcp-proxy" >&2\nexit 2\n'), { mode: 0o700 })
+    const { createToolProxy } = await import('../src/tool-proxy.js?native=' + supported)
+    const proxy = await createToolProxy([], async () => {})
+    try {
+      assert.equal(proxy.definition.command, supported ? binary : process.execPath)
+      if (supported) assert.deepEqual(proxy.definition.args, ['--stdio-mcp-proxy'])
+      else assert.match(proxy.definition.args[0], /tool-proxy-stdio\.js$/)
+    } finally { await proxy.close() }
+  }
 })
