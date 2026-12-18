@@ -159,6 +159,13 @@ test('relay template and past auto-recall blocks never turn acknowledgements int
   const recall = '<kode-memory-auto-recall>\n- [old] unrelated evidence\n</kode-memory-auto-recall>'
   assert.equal(extractTaskKeywords(envelope('收到') + recall), undefined)
   assert.equal(extractTaskKeywords(envelope('UnknownProduct42 默认端口')), 'unknownproduct42 默认端口')
+  for (const footer of [
+    'If the peer asked for work, complete it and return the result using kode_sessions_send with in_reply_to=m-3.',
+    'Reply using kode_sessions_send with in_reply_to=m-3 when requested.',
+    'This is a reply: use it to complete the pending task.',
+  ]) {
+    assert.equal(extractTaskKeywords('Kode session message m-3 from node-b/session-1:\r\n收到\r\n\r\n' + footer), undefined)
+  }
   const long = envelope('repair Semaphore\n' + 'background '.repeat(1200) + '\n## 约束\nstatus complete progress')
   const query = extractTaskKeywords(long)
   assert.match(query, /semaphore/)

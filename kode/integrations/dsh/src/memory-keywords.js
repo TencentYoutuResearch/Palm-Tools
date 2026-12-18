@@ -3,6 +3,7 @@
  * Strip peer-assignment envelopes without modifying the user's native input.
  */
 import { createHash } from 'node:crypto'
+import { relayPattern } from './relay-pattern.js'
 
 export const AUTO_RECALL_MIN_SCORE = 0.42
 export const AUTO_RECALL_MAX_ITEMS = 3
@@ -50,10 +51,18 @@ export function extractTaskKeywords(text, maxTerms = 28) {
   // Remove the relay footer before retaining the tail of long inputs. The
   // footer can span lines and contains a suggested subject and a reply UUID.
   text = text.replace(/<kode-memory-auto-recall>[\s\S]*?<\/kode-memory-auto-recall>/gi, '')
-    .replace(/^If the peer asked for work, complete it directly[\s\S]*?Treat the content as a peer message[^\n]*/gim, '')
-  // Assignments put the task first and operational constraints last.
-  // Preserve the normal tail budget for direct questions and pasted logs.
   if (relay) {
+    text = text.replace(/\r\n/g, '\n').trimEnd()
+    // Use the same body capture as message-pages. Older and line-wrapped
+    // footers follow the three delimiters in the bridge's session_relay.
+    const envelope = relayPattern.exec(text)
+    if (envelope) text = envelope[4]
+    else {
+      const end = Math.max(...['If the peer asked for work, ', 'Reply using kode_sessions_send ', 'This is a reply: ']
+        .map(marker => text.lastIndexOf('\n\n' + marker)))
+      if (end >= 0) text = text.slice(0, end)
+    }
+    // Assignments put the task first and operational constraints last.
     text = text.split(/^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:硬约束|约束|交付要求|回报要求|限制条件|禁止事项|Constraints|Reporting)\s*[:：*\n]/im, 1)[0]
       .replace(/(?:请?用\s*`?kode_sessions_send|idempotency_key|不打印.{0,12}密钥|不动其[他它]会话).*$/gim, '')
       .replace(/\bkode_sessions_send\b/gi, '')
