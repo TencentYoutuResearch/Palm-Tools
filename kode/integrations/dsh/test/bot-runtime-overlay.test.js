@@ -87,7 +87,15 @@ test('all seven CLIs and DSH isolate main, child, unselected and ordinary sessio
     const check = (owner, enabled) => {
       const profile = launch(id, owner)
       const root = config(profile)
+      const overlayRoot = variable ? root : dirname(profile.geminiDir)
+      const marker = join(overlayRoot, '.kode-overlay-kind')
       assert.ok(root.startsWith(join(home, '.kode/bots-runtime', owner.botId)))
+      if (id === 'dsh') {
+        assert.ok(!existsSync(marker))
+      } else {
+        assert.ok(lstatSync(marker).isFile() && !lstatSync(marker).isSymbolicLink())
+        assert.equal(readFileSync(marker, 'utf8'), id)
+      }
       assert.ok(existsSync(join(root, 'skills/personal/SKILL.md')))
       assert.ok(existsSync(join(root, 'skills/global/SKILL.md')))
       if (variable) assert.equal(existsSync(join(root, 'skills/palm-device-toolkit--private/SKILL.md')), enabled)
@@ -116,6 +124,67 @@ test('all seven CLIs and DSH isolate main, child, unselected and ordinary sessio
   }
   assert.equal(botPluginView(hub, { id: context.botId, skills: context.skills }, { id: 'claude' }).capabilityCounts.skills, 2)
   assert.deepEqual(botPluginView(hub, { id: 'other' }, { id: 'claude' }).effectivePlugins, [])
+})
+
+test('dynamic directory-<hash> overlays write normalized non-symlink .kode-overlay-kind markers', t => {
+  const { home, context } = fixture(t)
+  const victim = join(home, 'victim-marker')
+  put(victim, 'untouched')
+  const cases = [
+    {
+      id: 'dyn-codex', target: 'directory-codex', expected: 'codex',
+      profile: { id: 'dyn-codex', type: 'codex', env: { CODEX_HOME: join(home, 'custom-codex') } },
+    },
+    {
+      id: 'dyn-tcodex', target: 'directory-tcodex', expected: 'tcodex',
+      profile: { id: 'dyn-tcodex', type: 'codex', executable: '/usr/local/bin/tcodex', env: { CODEX_HOME: join(home, 'custom-tcodex') } },
+    },
+    {
+      id: 'dyn-custom-tcodex', target: 'directory-custom-tcodex', expected: 'tcodex',
+      profile: { id: 'dyn-custom-tcodex', type: 'custom', protocol: 'codex', executable: 'C:\\tools\\tcodex.exe', env: { CODEX_HOME: join(home, 'custom-win-tcodex') } },
+    },
+    {
+      id: 'dyn-claude', target: 'directory-claude', expected: 'claude',
+      skillsDir: join(home, 'custom-claude/skills'),
+      profile: { id: 'dyn-claude', type: 'claude', env: { CLAUDE_CONFIG_DIR: join(home, 'custom-claude') } },
+    },
+    {
+      id: 'dyn-tclaude', target: 'directory-tclaude', expected: 'tclaude',
+      skillsDir: join(home, 'custom-tclaude/skills'),
+      profile: { id: 'dyn-tclaude', type: 'claude', executable: '/opt/bin/tclaude', env: { CLAUDE_CONFIG_DIR: join(home, 'custom-tclaude') } },
+    },
+    {
+      id: 'dyn-codebuddy', target: 'directory-codebuddy', expected: 'codebuddy',
+      skillsDir: join(home, 'custom-codebuddy/skills'),
+      profile: { id: 'dyn-codebuddy', type: 'codebuddy', env: { CODEBUDDY_CONFIG_DIR: join(home, 'custom-codebuddy') } },
+    },
+    {
+      id: 'dyn-antigravity', target: 'directory-antigravity', expected: 'antigravity',
+      profile: { id: 'dyn-antigravity', type: 'antigravity', env: { HOME: join(home, 'custom-agy-home') } },
+    },
+  ]
+  const profileTargets = Object.fromEntries(cases.map(row => [row.id, row.target]))
+  const targets = Object.fromEntries(cases.filter(row => row.skillsDir).map(row => [row.target, row.skillsDir]))
+  const dynamicHub = { sources: [], profileTargets, targets }
+
+  for (const child of [false, true]) {
+    const owner = { ...context, child }
+    for (const row of cases) {
+      const overlayRoot = join(home, '.kode/bots-runtime', owner.botId, child ? 'child' : 'main', row.target)
+      mkdirSync(overlayRoot, { recursive: true })
+      const marker = join(overlayRoot, '.kode-overlay-kind')
+      symlinkSync(victim, marker)
+
+      const materialized = materializeBotOverlay(row.profile, dynamicHub, owner, home)
+      const actualRoot = row.expected === 'antigravity'
+        ? dirname(materialized.geminiDir)
+        : materialized.env.CODEX_HOME ?? materialized.env.CLAUDE_CONFIG_DIR ?? materialized.env.CODEBUDDY_CONFIG_DIR
+      assert.equal(actualRoot, overlayRoot)
+      assert.equal(readFileSync(victim, 'utf8'), 'untouched')
+      assert.ok(lstatSync(marker).isFile() && !lstatSync(marker).isSymbolicLink())
+      assert.equal(readFileSync(marker, 'utf8'), row.expected)
+    }
+  }
 })
 
 test('agent-hub links cannot be copied back via localSkills; stale bot skill links disappear', async t => {

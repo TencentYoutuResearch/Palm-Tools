@@ -351,8 +351,31 @@ fn with_isolated_usage(
 #[path = "extra_usage.rs"]
 mod extra_usage;
 
+const OVERLAY_KIND_FILE: &str = ".kode-overlay-kind";
+const MAX_OVERLAY_KIND_BYTES: usize = 64;
+
 fn usage_directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn overlay_kind_matches(entry_path: &Path, target: &str) -> bool {
+    let marker = entry_path.join(OVERLAY_KIND_FILE);
+    if !fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let Ok(file) = File::open(&marker) else {
+        return false;
+    };
+    let mut buf = Vec::with_capacity(MAX_OVERLAY_KIND_BYTES + 1);
+    if file
+        .take((MAX_OVERLAY_KIND_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_OVERLAY_KIND_BYTES
+    {
+        return false;
+    }
+    std::str::from_utf8(&buf).is_ok_and(|kind| kind.trim() == target)
 }
 
 /// Add each bot slot's concrete history roots so the usage walk starts at
@@ -385,28 +408,47 @@ pub fn append_bot_runtime_roots(
         }
         for slot in ["main", "child"] {
             let slot = bot.path().join(slot);
-            let target = slot.join(target);
-            if !usage_directory(&slot) || !usage_directory(&target) {
+            if !usage_directory(&slot) {
                 continue;
             }
-            'suffix: for suffix in suffixes {
-                let mut path = target.clone();
-                let mut components = Path::new(suffix).components();
-                let Some(Component::Normal(leaf)) = components.next_back() else {
+            let Ok(entries) = fs::read_dir(&slot) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let entry_path = entry.path();
+                if !usage_directory(&entry_path) {
                     continue;
-                };
-                for component in components {
-                    let Component::Normal(name) = component else {
-                        continue 'suffix;
-                    };
-                    path.push(name);
-                    if !usage_directory(&path) {
-                        continue 'suffix;
-                    }
                 }
-                path.push(leaf);
-                if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() || meta.is_file()) {
-                    overlay_roots.push(path);
+                let matches_target = match entry_path.file_name().and_then(|s| s.to_str()) {
+                    Some(name) if name == target => true,
+                    Some(name) if name.starts_with("directory-") => {
+                        overlay_kind_matches(&entry_path, target)
+                    }
+                    _ => false,
+                };
+                if !matches_target {
+                    continue;
+                }
+                'suffix: for suffix in suffixes {
+                    let mut path = entry_path.clone();
+                    let mut components = Path::new(suffix).components();
+                    let Some(Component::Normal(leaf)) = components.next_back() else {
+                        continue;
+                    };
+                    for component in components {
+                        let Component::Normal(name) = component else {
+                            continue 'suffix;
+                        };
+                        path.push(name);
+                        if !usage_directory(&path) {
+                            continue 'suffix;
+                        }
+                    }
+                    path.push(leaf);
+                    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() || meta.is_file())
+                    {
+                        overlay_roots.push(path);
+                    }
                 }
             }
         }
@@ -1970,6 +2012,122 @@ mod tests {
         let mut roots = Vec::new();
         append_bot_runtime_roots(&mut roots, &home, "codex", &[CODEX_STATE_DB]);
         assert!(roots.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bot_runtime_usage_roots_resolve_dynamic_directory_overlays_and_reject_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "kode-bot-dynamic-usage-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home = root.join("home");
+        let base = home.join(".kode/bots-runtime");
+        let mut expected = Vec::new();
+
+        for (kind, marker_text, slot, dir_name, leaves) in [
+            ("codebuddy", "codebuddy", "bot_one/main", "directory-cb111", &["projects"][..]),
+            ("claude", "claude", "bot_one/child", "directory-cl222", &["projects"][..]),
+            ("tclaude", "tclaude\n", "bot_two/main", "directory-tc333", &["projects"][..]),
+            (
+                "codex",
+                "codex",
+                "bot_one/main",
+                "directory-cx444",
+                &["sessions", "archived_sessions", CODEX_STATE_DB][..],
+            ),
+            (
+                "tcodex",
+                " tcodex\n",
+                "bot_two/child",
+                "directory-tx555",
+                &["sessions", "archived_sessions", CODEX_STATE_DB][..],
+            ),
+            (
+                "antigravity",
+                "antigravity",
+                "bot_one/main",
+                "directory-ag666",
+                &[".gemini/antigravity-cli/brain"][..],
+            ),
+            (
+                "antigravity",
+                "antigravity\n",
+                "bot_two/child",
+                "directory-ag777",
+                &[".gemini/antigravity/brain"][..],
+            ),
+        ] {
+            let overlay = base.join(slot).join(dir_name);
+            fs::create_dir_all(&overlay).unwrap();
+            fs::write(overlay.join(OVERLAY_KIND_FILE), marker_text).unwrap();
+            for leaf in leaves {
+                let path = overlay.join(leaf);
+                if *leaf == CODEX_STATE_DB {
+                    File::create(&path).unwrap();
+                } else {
+                    fs::create_dir_all(&path).unwrap();
+                }
+                expected.push((kind, path));
+            }
+        }
+
+        // Unmarked, oversized, directory-typed marker, and non-`directory-*` entries must never match.
+        let unmarked = base.join("bot_one/main/directory-unmarked");
+        fs::create_dir_all(unmarked.join("sessions")).unwrap();
+        fs::create_dir_all(unmarked.join("projects")).unwrap();
+
+        let oversized = base.join("bot_one/main/directory-oversized");
+        fs::create_dir_all(oversized.join("sessions")).unwrap();
+        fs::write(
+            oversized.join(OVERLAY_KIND_FILE),
+            format!("codex{}", " ".repeat(MAX_OVERLAY_KIND_BYTES)),
+        )
+        .unwrap();
+
+        let dir_marker = base.join("bot_one/main/directory-dir-marker");
+        fs::create_dir_all(dir_marker.join("sessions")).unwrap();
+        fs::create_dir_all(dir_marker.join(OVERLAY_KIND_FILE)).unwrap();
+
+        let wrong_prefix = base.join("bot_one/main/custom-codex");
+        fs::create_dir_all(wrong_prefix.join("sessions")).unwrap();
+        fs::write(wrong_prefix.join(OVERLAY_KIND_FILE), "codex").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside_marker = root.join("outside-kind");
+            fs::write(&outside_marker, "codex").unwrap();
+            let linked_marker_overlay = base.join("bot_one/main/directory-linked-marker");
+            fs::create_dir_all(linked_marker_overlay.join("sessions")).unwrap();
+            symlink(&outside_marker, linked_marker_overlay.join(OVERLAY_KIND_FILE)).unwrap();
+
+            let outside_overlay = root.join("outside-directory-overlay");
+            fs::create_dir_all(outside_overlay.join("sessions")).unwrap();
+            fs::write(outside_overlay.join(OVERLAY_KIND_FILE), "tcodex").unwrap();
+            symlink(
+                &outside_overlay,
+                base.join("bot_two/child/directory-linked-dir"),
+            )
+            .unwrap();
+        }
+
+        for source in usage_sources() {
+            let mut expected_roots: Vec<_> = expected
+                .iter()
+                .filter(|(kind, _)| *kind == source.usage_key())
+                .map(|(_, path)| path.clone())
+                .collect();
+            expected_roots.sort_unstable();
+            let actual: Vec<_> = source
+                .usage_roots(&home)
+                .into_iter()
+                .filter(|path| path.starts_with(&base))
+                .collect();
+            assert_eq!(actual, expected_roots, "{}", source.usage_key());
+        }
+
         fs::remove_dir_all(root).unwrap();
     }
 
