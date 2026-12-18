@@ -200,3 +200,17 @@ test('relay eligibility uses independent subject evidence without another MCP ro
   assert.doesNotMatch(block.text, /only memory/)
   assert.deepEqual(metrics, { scopes_count: 34, candidates: 2, injected_count: 1, reason: 'injected' })
 })
+
+test('titleless relay hits need matching tags and visible evidence', async () => {
+  const hits = [
+    { id: 'wrong-topic', tags: ['translation'], snippet: 'memory hook labels' },
+    { id: 'hidden', tags: ['memory', 'hook'], snippet: 'unrelated text' },
+    { id: 'supported', tags: ['memory', 'hook'], snippet: 'hook configuration' },
+  ].map(hit => ({ ...hit, kind: 'gotcha', score: 0.9, confidence: 0.9 }))
+  const block = await maybeAutoRecall({
+    agent: { ctx: { tools: {} } }, seen: new Set(), relay: true, query: 'memory hook setup',
+    execute: async () => ({ content: [{ type: 'text', text: JSON.stringify({ hits }) }] }),
+  })
+  assert.match(block.text, /\[supported\]/)
+  assert.doesNotMatch(block.text, /wrong-topic|hidden/)
+})

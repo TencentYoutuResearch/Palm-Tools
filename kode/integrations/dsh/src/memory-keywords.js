@@ -132,6 +132,7 @@ const RELAY_NOISE = new Set([
   'sending', 'request', 'response', 'analysis', 'workflow', 'target', 'private', 'public',
   'remote', 'server', 'only', 'shared',
   'run', 'file', 'data', 'debug', 'head', 'rust', 'cargo', 'node', 'json', 'src', 'crates', 'code', 'default',
+  '这是', '不是', '没有', '已经', '直接', '一个', '然后', '需要', '必须', '明确', '不要',
   '用户', '本轮', '指令', '执行', '方案', '当前', '项目', '测试', '检查', '工作', '问题',
   '会话', '任务', '代码', '分析', '修复', '优化', '要求', '基础', '分支', '提交', '合入',
 ])
@@ -162,7 +163,12 @@ function relayEvidence(query) {
   const subject = relayTopics(query.split(' ').slice(0, 12).join(' '))
   const anchors = [...RELAY_ALIASES.values()].filter(term => subject.has(term))
   return hit => {
-    const terms = relayTopics([hit.title, hit.snippet].join(' '))
+    // A titleless excerpt can list many unrelated surfaces. Require tag
+    // corroboration when a reviewed note has tags but no title.
+    const visible = relayTopics([hit.title, hit.snippet].join(' '))
+    const terms = !hit.title && Array.isArray(hit.tags) && hit.tags.length
+      ? relayTopics(hit.tags.join(' ')) : visible
+    if (terms !== visible && ![...visible].some(term => topics.has(term))) return false
     if (anchors.length && !anchors.some(term => terms.has(term))) return false
     let common = 0
     for (const term of topics) {
