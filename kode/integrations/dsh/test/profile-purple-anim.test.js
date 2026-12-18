@@ -1,7 +1,8 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -403,17 +404,12 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact avatars veri
     pluginMask: '',
   })
 
-  const chromeCandidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ].filter(Boolean)
-  const chromePath = chromeCandidates.find(path => existsSync(path))
+  const chromePath = resolveChrome()
   assert.ok(chromePath, 'headless Chrome binary should be available to verify real computed CSSOM')
 
   const userDataDir = await mkdtemp(join(tmpdir(), 'kode-profile-purple-anim-'))
   const chrome = spawn(chromePath, [
-    '--headless=new',
+    ...headlessArgs,
     '--no-sandbox',
     '--disable-gpu',
     '--remote-debugging-port=0',

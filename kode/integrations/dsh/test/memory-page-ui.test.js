@@ -1,7 +1,8 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -311,11 +312,7 @@ test('Scheme A facts view supports graph inspector and 2-col list mode with heal
   assert.match(visibleText(neighbors[0]), /Legacy localStorage fallback/)
 })
 
-const CHROME_PATH = [
-  process.env.CHROME_PATH,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-].find(p => p && existsSync(p))
+const CHROME_PATH = resolveChrome()
 
 function extractRealClientCss() {
   const chunks = []
@@ -494,7 +491,7 @@ document.getElementById('out').textContent = JSON.stringify(measurements)
 
     for (const [vpWidth, vpHeight] of [[1280, 900], [1440, 900]]) {
       const dumped = execFileSync(CHROME_PATH, [
-        '--headless=new',
+        ...headlessArgs,
         '--disable-gpu',
         '--no-sandbox',
         `--window-size=${vpWidth},${vpHeight}`,

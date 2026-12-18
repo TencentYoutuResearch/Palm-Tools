@@ -1,8 +1,9 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -577,12 +578,12 @@ test('conversation.session.header.lineage slot wiring: wraps native entry when p
   assert.equal(preEntries[0].component({ sessionId: 's2' }).props.native, NativeSubagentLineage)
 })
 
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const CHROME_PATH = resolveChrome()
 
-test('headless Chrome: profile card chevron outranks peer link on click, hover has no blue underline or width shift, inline Style A card & Scheme A header hit-test cleanly', { skip: !existsSync(CHROME_PATH) }, async () => {
+test('headless Chrome: profile card chevron outranks peer link on click, hover has no blue underline or width shift, inline Style A card & Scheme A header hit-test cleanly', { skip: !CHROME_PATH }, async () => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-relay-chrome-'))
   const chrome = spawn(CHROME_PATH, [
-    '--headless=new',
+    ...headlessArgs,
     '--no-sandbox',
     '--disable-gpu',
     '--remote-debugging-port=0',

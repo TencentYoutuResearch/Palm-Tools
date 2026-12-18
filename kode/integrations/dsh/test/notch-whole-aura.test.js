@@ -1,8 +1,8 @@
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 /** Plan A whole-notch U-contour aura + inner wash, legacy 6px dot removal, and CI-safe headless Chrome CSSOM verification. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -193,16 +193,12 @@ test('Plan A removes legacy 6px status dots, mounts U-aura layers, and propagate
   assert.ok(!builtClient.includes('.kode-island-host>i{'), 'rebuilt packages/chat/client.js drops legacy host-dot styles')
 })
 
-const CHROME_PATH = [
-  process.env.CHROME_PATH,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-].find(p => p && existsSync(p))
+const CHROME_PATH = resolveChrome()
 
 test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, physical/non-camera modes, narrow cold-start width, and prefers-reduced-motion', { skip: !CHROME_PATH }, async () => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kode-notch-whole-aura-'))
   const chrome = spawn(CHROME_PATH, [
-    '--headless=new',
+    ...headlessArgs,
     '--no-sandbox',
     '--disable-gpu',
     '--remote-debugging-port=0',
