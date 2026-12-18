@@ -143,7 +143,7 @@ fn session_aliases(hub: &Hub, snapshots: &[Value]) -> std::collections::HashMap<
 }
 
 fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> CallerCtx {
-    let snapshots = bridge_ctx.runtimes.snapshots();
+    let snapshots = bridge_ctx.runtimes.shared_identities();
     let aliases = session_aliases(hub, &snapshots);
 
     if let Some(id) = session_id
@@ -223,7 +223,7 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> anyhow::
     if roster.bots.is_empty() {
         return Ok(None);
     }
-    let snapshots = bridge_ctx.runtimes.snapshots();
+    let snapshots = bridge_ctx.runtimes.shared_identities();
     let aliases = session_aliases(hub, &snapshots);
     let (main_map, adopted_map) = bot_prompt::roster_session_maps(&roster, &aliases);
 

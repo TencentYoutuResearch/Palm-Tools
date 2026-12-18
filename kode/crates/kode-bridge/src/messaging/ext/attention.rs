@@ -170,7 +170,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
     // message sources record it as a report.
     let (report_kind, report_title) = report_source(&text);
 
-    let snapshots = ctx.runtimes.snapshots();
+    let snapshots = ctx.runtimes.shared_identities();
     let index = hub
         .store
         .document("dsh-session-index")
@@ -185,9 +185,9 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         }
     }
 
-    if let Some(id) = ctx
-        .runtimes
-        .resolve_live(&main.runtime, &main.session_id, &expanded)
+    let live = ctx.runtimes.active_publications();
+    if let Some(id) = crate::messaging::bots::live_main(&live, &main, &expanded)
+        .and_then(|row| row["local_id"].as_u64())
         .filter(|id| *id != except_id)
     {
         tokio::spawn(async move {

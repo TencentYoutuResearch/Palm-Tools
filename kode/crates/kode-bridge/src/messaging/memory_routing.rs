@@ -42,11 +42,20 @@ impl Routing {
             scopes: HashMap::new(),
         };
         if let Some(ctx) = hub.ctx.upgrade() {
-            let mut snapshots = ctx.runtimes.snapshots();
+            // Cold aliases are required for legacy memory ownership. Only project
+            // routing fields, never transcript previews or artwork.
+            let mut snapshots: Vec<_> = ctx.runtimes.shared_identities().iter().map(|row| {
+                let mut dto = json!({});
+                for field in ["id","runtime","runtime_session_id","session_uuid","native_thread_id",
+                    "backend_key","cwd","execution_cwd","status","bot_id","bot_kind","agent_id"] {
+                    if let Some(value) = row["dto"].get(field) { dto[field] = value.clone(); }
+                }
+                json!({"local_id":row["local_id"],"dto":dto})
+            }).collect();
             let mut projects = HashMap::new();
-            let index = hub.store.document("session-index").unwrap_or_default();
+            let index = hub.store.shared_document("session-index").unwrap_or_default();
             let bots = hub.store.document("bots").unwrap_or_default();
-            let workspaces = hub.store.document("workspaces").unwrap_or_default();
+            let workspaces = hub.store.shared_document("workspaces").unwrap_or_default();
             session_visibility::project_mobile_workspaces(&mut snapshots, &workspaces, &index);
             let main_aliases = session_visibility::main_aliases_for(&ctx, &bots, &index);
             session_visibility::project_session_identity(

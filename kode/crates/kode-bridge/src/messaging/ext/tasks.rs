@@ -395,7 +395,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             None
         } else {
             hub.ctx.upgrade().and_then(|ctx| {
-            let snapshots = ctx.runtimes.snapshots();
+            let snapshots = ctx.runtimes.shared_identities();
             let index = hub
                 .store
                 .document("dsh-session-index")
@@ -665,7 +665,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
     let Ok(tasks) = store.tasks(None, u64::MAX) else { return };
     let ctx = hub.ctx.upgrade();
     let aliases = ctx.as_ref().map(|ctx| {
-        let snapshots = ctx.runtimes.snapshots();
+        let snapshots = ctx.runtimes.shared_identities();
         let index = hub
             .store
             .document("dsh-session-index")

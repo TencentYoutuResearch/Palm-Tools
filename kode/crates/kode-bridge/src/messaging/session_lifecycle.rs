@@ -1587,20 +1587,13 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
         HashMap::new()
     };
     let ctx = hub.ctx.upgrade();
-    let projections: HashMap<String, Value> = ctx
-        .as_ref()
-        .map(|ctx| {
-            ctx.runtimes
-                .snapshots()
-                .into_iter()
-                .filter_map(|row| {
-                    row["local_id"]
-                        .as_u64()
-                        .map(|id| (format!("kode:runtime:gui:{id}"), row))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // Include cold rows for archive aliases but only probe live owners.
+    let historical = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
+    let active = ctx.as_ref().map(|ctx| ctx.runtimes.active_publications()).unwrap_or_default();
+    let projections: HashMap<String, &Value> = historical.iter()
+        .filter(|row| row["dto"]["status"] == "exited").chain(active.iter())
+        .filter_map(|row| Some((format!("kode:runtime:gui:{}",row["local_id"].as_u64()?),row)))
+        .collect();
     // A messaging registration may use a DSH id while the archive records
     // the UUID or GUI principal of the same runtime projection (or vice versa).
     let archived_aliases: HashSet<_> = projections
@@ -1726,7 +1719,7 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
     let runtime_only = projections.iter().filter_map(|(id, row)| {
         (!registered.contains(id.as_str())
             && !runtime_aliases(&row["dto"]).any(|alias| registered.contains(alias)))
-            .then_some(row)
+            .then_some(*row)
     });
     let mut runtime_only = sessions_from_directory(runtime_only, &states, &links, &archived_ids, now);
     for row in &mut runtime_only {
@@ -1835,7 +1828,7 @@ fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
         }
     }
     if let Some(ctx) = hub.ctx.upgrade() {
-        for snapshot in ctx.runtimes.snapshots() {
+        for snapshot in ctx.runtimes.shared_identities().iter() {
             let dto = &snapshot["dto"];
             if let Some(local) = snapshot["local_id"].as_u64() {
                 let principal = format!("kode:runtime:gui:{local}");

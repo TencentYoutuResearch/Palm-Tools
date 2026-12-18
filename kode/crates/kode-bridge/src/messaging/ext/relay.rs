@@ -37,7 +37,7 @@ fn session_keys(hub: &Hub, ctx: &crate::Ctx, session: u64) -> Vec<String> {
 
 fn expand(hub: &Hub, ctx: &crate::Ctx, seeds: Vec<String>) -> Vec<String> {
     let index = hub.store.document("dsh-session-index").map(|d| d["value"].clone()).unwrap_or_default();
-    let aliases = bot_prompt::build_session_aliases(&index, &ctx.runtimes.snapshots());
+    let aliases = bot_prompt::build_session_aliases(&index, &ctx.runtimes.shared_identities());
     let mut keys = vec![];
     for seed in seeds {
         for key in std::iter::once(seed.clone()).chain(bot_prompt::expand_session_key(&seed, &aliases)) {
