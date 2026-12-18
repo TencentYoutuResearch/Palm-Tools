@@ -305,6 +305,7 @@ impl MemoryStore {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch("PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=1048576;")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
 
         conn.execute_batch(
@@ -1045,6 +1046,11 @@ impl MemoryStore {
                 "UPDATE facts SET recall_count_30d = ?2 WHERE id = ?1",
                 params![id, n as i64],
             )?;
+        }
+        // Hourly housekeeping. Never wait on another reader to truncate the WAL.
+        if let Ok(db) = Connection::open_with_flags(sqlite_path(&self.root), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) {
+            let _ = db.busy_timeout(std::time::Duration::ZERO)
+                .and_then(|_| db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)"));
         }
         Ok(updated)
     }
