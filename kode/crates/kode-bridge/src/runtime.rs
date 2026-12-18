@@ -191,12 +191,25 @@ const RECENT_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
 const INCREMENTAL_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
     WHERE session_id=?1 AND ts>=?2 ORDER BY ts LIMIT ?3";
 
-fn bounded_runtime_payload(payload: &mut Value) {
-    let Some(output) = payload.get("output").and_then(Value::as_str) else { return };
-    if output.len() <= RUNTIME_OUTPUT_LIMIT { return }
-    let mut end = RUNTIME_OUTPUT_LIMIT;
-    while !output.is_char_boundary(end) { end -= 1 }
-    payload["output"] = json!(format!("{}… [truncated {} bytes]", &output[..end], output.len() - end));
+fn bounded_runtime_payload(payload: &mut Value, tool: bool) {
+    let Some(fields) = payload.as_object_mut() else { return };
+    for (key, value) in fields {
+        if !tool && !matches!(key.as_str(), "input" | "output" | "content" | "tool_use" | "arguments") {
+            continue;
+        }
+        let encoded;
+        let text = if let Some(s) = value.as_str() { s } else {
+            encoded = value.to_string();
+            &encoded
+        };
+        if text.len() <= RUNTIME_OUTPUT_LIMIT { continue }
+        let mut end = RUNTIME_OUTPUT_LIMIT;
+        while !text.is_char_boundary(end) { end -= 1 }
+        let summary = format!("{}… [truncated {} bytes]", &text[..end], text.len() - end);
+        *value = if value.is_object() { json!({"_truncated": summary}) }
+            else if value.is_array() { json!([{"type":"text","text":summary}]) }
+            else { json!(summary) };
+    }
 }
 
 #[derive(Deserialize)]
@@ -268,7 +281,11 @@ impl Registry {
         }
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+            PRAGMA cache_size=-32000;
+            PRAGMA mmap_size=67108864;
+            PRAGMA journal_size_limit=16777216;
+            PRAGMA temp_store=MEMORY;
             CREATE TABLE IF NOT EXISTS runtime_hosts(runtime TEXT PRIMARY KEY, boot TEXT NOT NULL, seen INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS runtime_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL, UNIQUE(runtime,native_id));
             CREATE TABLE IF NOT EXISTS runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
@@ -1039,10 +1056,22 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     crate::session_subagents::annotate_report(&mut env);
                     let streaming = env.r#type == "message" && env.payload.get("streaming").and_then(Value::as_bool) == Some(true);
                     let mut stored = serde_json::to_string(&env.payload)?;
-                    if env.r#type == "tool_use" && stored.len() > RUNTIME_OUTPUT_LIMIT {
+                    if stored.len() > RUNTIME_OUTPUT_LIMIT && (env.r#type == "tool_use"
+                        || ["input", "output", "content", "tool_use", "arguments"].iter().any(|k| env.payload.get(*k).is_some())) {
                         let mut bounded = env.payload.clone();
-                        bounded_runtime_payload(&mut bounded);
+                        bounded_runtime_payload(&mut bounded, env.r#type == "tool_use");
                         stored = serde_json::to_string(&bounded)?;
+                        // A tool may split a large payload across many small keys.
+                        if env.r#type == "tool_use" && stored.len() > 2 * RUNTIME_OUTPUT_LIMIT {
+                            let mut summary = json!({"output": stored});
+                            bounded_runtime_payload(&mut summary, false);
+                            for key in ["id", "name", "tool_use_id", "status"] {
+                                if let Some(value) = bounded.get(key).filter(|v| v.to_string().len() <= 1024) {
+                                    summary[key] = value.clone();
+                                }
+                            }
+                            stored = serde_json::to_string(&summary)?;
+                        }
                     }
                     if replay.is_some() && !streaming && event.key.starts_with("log:") {
                         if replay_pending {
@@ -2002,12 +2031,18 @@ mod tests {
 
     #[test]
     fn bounded_runtime_payload_keeps_small_output_intact() {
+        let mut nested = json!({"input":{"args":"中".repeat(100000)}, "content":["x".repeat(100000)], "tool_use":"a".repeat(100000)});
+        bounded_runtime_payload(&mut nested, false);
+        for key in ["input", "content", "tool_use"] {
+            assert!(nested[key].to_string().contains("truncated"));
+            assert!(nested[key].to_string().len() < RUNTIME_OUTPUT_LIMIT + 128);
+        }
         let mut small = json!({"id":"t1","output":"short"});
-        bounded_runtime_payload(&mut small);
+        bounded_runtime_payload(&mut small, true);
         assert_eq!(small["output"], "short");
         let big = "x".repeat(100_000);
         let mut large = json!({"id":"t2","output":big});
-        bounded_runtime_payload(&mut large);
+        bounded_runtime_payload(&mut large, true);
         let stored = large["output"].as_str().unwrap();
         assert!(stored.len() < RUNTIME_OUTPUT_LIMIT + 80, "{}", stored.len());
         assert!(stored.ends_with("bytes]"));
@@ -2147,6 +2182,10 @@ mod tests {
         assert_eq!(registry.history(1, 0, 1).unwrap()[0].ts, 104);
         let guard = registry.db.lock();
         let db = guard.as_ref().unwrap();
+        for (key, expected) in [("synchronous", 1), ("cache_size", -32000),
+            ("journal_size_limit", 16777216), ("temp_store", 2)] {
+            assert_eq!(db.pragma_query_value(None, key, |r| r.get::<_, i64>(0)).unwrap(), expected);
+        }
         for (sql, index, args) in [
             (RECENT_HISTORY_SQL, "runtime_events_session_ts", vec![1, 0, 3]),
             (INCREMENTAL_HISTORY_SQL, "runtime_events_session_ts", vec![1, 2, 3]),
