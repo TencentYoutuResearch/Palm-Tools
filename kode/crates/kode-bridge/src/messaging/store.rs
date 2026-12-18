@@ -26,7 +26,10 @@ struct NativeLease {
     persisted: u64,
 }
 
+mod documents;
 pub struct Store {
+    documents: Mutex<HashMap<String,std::sync::Arc<serde_json::Value>>>,
+    pub(super) dispatch: std::sync::Arc<tokio::sync::Notify>,
     pub(super) db: Mutex<Connection>,
     pub node_id: String,
     _lock: Option<File>,
@@ -39,43 +42,19 @@ pub struct Store {
 }
 impl Store {
     pub(super) fn document_revision(&self, key: &str) -> Result<u64> {
-        Ok(self.db.lock().prepare_cached("SELECT revision FROM workbench_documents WHERE key=?1")?
-            .query_row([key], |row| row.get(0)).optional()?.unwrap_or(0))
+        let db = self.db.lock();
+        if let Some(doc) = self.documents.lock().get(key) {
+            return Ok(doc["revision"].as_u64().unwrap_or_default());
+        }
+        let revision = db.prepare_cached("SELECT revision FROM workbench_documents WHERE key=?1")?
+            .query_row([key], |row| row.get(0)).optional()?.unwrap_or(0);
+        Ok(revision)
     }
 
-    pub fn document(&self, key: &str) -> Result<serde_json::Value> {
-        let row: Option<(u64, String)> = self.db.lock().query_row(
-            "SELECT revision,value FROM workbench_documents WHERE key=?1", [key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
-        match row {
-            Some((revision, value)) => Ok(serde_json::json!({"revision":revision,"value":serde_json::from_str::<serde_json::Value>(&value)?})),
-            None => Ok(serde_json::json!({"revision":0,"value":null})),
-        }
-    }
     pub fn save_document(&self, key: &str, expected: u64, value: serde_json::Value) -> Result<serde_json::Value> {
         Ok(self.save_documents([(key, expected, value)])?.remove(0))
     }
 
-    /// Commit related catalog edits together, with the same revision checks as
-    /// a single-document write.
-    pub(super) fn save_documents<'a>(
-        &self,
-        documents: impl IntoIterator<Item = (&'a str, u64, serde_json::Value)>,
-    ) -> Result<Vec<serde_json::Value>> {
-        let mut db = self.db.lock();
-        let transaction = db.transaction()?;
-        let mut saved = Vec::new();
-        for (key, expected, value) in documents {
-            let current: u64 = transaction.query_row("SELECT revision FROM workbench_documents WHERE key=?1", [key], |row| row.get(0)).optional()?.unwrap_or(0);
-            if current != expected { bail!("configuration changed; reload before saving") }
-            let revision = current + 1;
-            transaction.execute("INSERT INTO workbench_documents VALUES (?1,?2,?3) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,value=excluded.value", params![key, revision, serde_json::to_string(&value)?])?;
-            saved.push(serde_json::json!({"revision":revision,"value":value}));
-        }
-        transaction.commit()?;
-        Ok(saved)
-    }
     pub fn open(path: &Path, node_id: &str) -> Result<Self> {
         if !valid_id(node_id) {
             bail!("invalid node_id")
@@ -100,7 +79,7 @@ impl Store {
         }
         Self::init(db, node_id, Some(lock))
     }
-    fn init(db: Connection, node_id: &str, lock: Option<File>) -> Result<Self> {
+    fn init(mut db: Connection, node_id: &str, lock: Option<File>) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         // Receipts and cancellation records share this database with the
         // registry and must survive a power loss after acknowledgement.
@@ -146,7 +125,10 @@ impl Store {
             bail!("database belongs to a different node")
         }
         // Process loss after submission is ambiguous: never replay into an external runtime.
+        documents::migrate(&mut db)?;
         let store = Self {
+            documents: Default::default(),
+            dispatch: Default::default(),
             db: Mutex::new(db),
             node_id: node_id.into(),
             _lock: lock,
@@ -502,6 +484,7 @@ impl Store {
             super::session_archive::remember(&tx, &m)?;
         }
         tx.commit()?;
+        self.dispatch.notify_one();
         self.changed.send_modify(|n| *n += 1);
         Ok(m)
     }
@@ -518,6 +501,7 @@ impl Store {
         }
         tx.execute("INSERT INTO events(message) VALUES (?1)", [&text])?;
         tx.commit()?;
+        self.dispatch.notify_one();
         self.changed.send_modify(|n| *n += 1);
         Ok(())
     }
