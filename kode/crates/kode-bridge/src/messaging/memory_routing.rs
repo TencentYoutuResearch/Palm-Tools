@@ -95,8 +95,8 @@ impl Directory {
             let workspaces = hub.store.document("workspaces").unwrap_or_default();
             session_visibility::project_mobile_workspaces(&mut snapshots, &workspaces, &index);
             let main_aliases = session_visibility::main_aliases_for(&ctx, &bots, &index);
-            let keys = session_visibility::project_routing_owners(
-                &mut snapshots, &routing.roster, &index, &main_aliases,
+            let keys = session_visibility::project_session_identity(
+                &mut snapshots, &bots, &index, &Value::Null, None, &main_aliases,
             );
             for (mut snapshot, mut aliases) in snapshots.into_iter().zip(keys) {
                 let mut dto = snapshot["dto"].take();
