@@ -2920,6 +2920,28 @@ var module = { exports: {} };
 				loadedTurns: turnNavigationItems,
 				transcriptView
 			});
+			const [historyDepth, setHistoryDepth] = (0, react.useState)(300);
+			const [background, setBackground] = (0, react.useState)(false);
+			(0, react.useEffect)(() => {
+				const list = scroll.listRef.current;
+				if (!list || typeof ResizeObserver === "undefined") return;
+				let timer;
+				const sync = () => {
+					clearTimeout(timer);
+					if (document.hidden || !list.getClientRects().length) timer = setTimeout(() => setBackground(true), 5000);
+					else setBackground(false);
+				};
+				const observer = new ResizeObserver(sync);
+				observer.observe(list);
+				document.addEventListener("visibilitychange", sync);
+				sync();
+				return () => {
+					clearTimeout(timer);
+					observer.disconnect();
+					document.removeEventListener("visibilitychange", sync);
+				};
+			}, [scroll.listRef]);
+			const clipped = scroll.followingTail && entries.length > historyDepth;
 			const flowContext = (0, react.useMemo)(() => ({ motion: scroll.motion }), [scroll.motion]);
 			return (0, react_jsx_runtime.jsxs)("div", {
 				className: ChatView_module_css_default.frame,
@@ -2928,7 +2950,11 @@ var module = { exports: {} };
 						items: railItems,
 						activeTurn: scroll.activeTurn,
 						busyTurn: scroll.busyTurn,
-						onNavigate: scroll.navigateToTurn,
+						onNavigate: item => {
+							if (!clipped) return scroll.navigateToTurn(item);
+							setHistoryDepth(entries.length);
+							requestAnimationFrame(() => scroll.navigateToTurn(item));
+						},
 						t
 					}),
 					(0, react_jsx_runtime.jsx)("div", {
@@ -2958,12 +2984,12 @@ var module = { exports: {} };
 											code: openError.code
 										})
 									}),
-									hasMore && (0, react_jsx_runtime.jsx)("div", {
+									(hasMore || clipped) && (0, react_jsx_runtime.jsx)("div", {
 										className: ChatView_module_css_default.older,
 										children: (0, react_jsx_runtime.jsx)("button", {
 											type: "button",
 											disabled: loadingOlder,
-											onClick: scroll.loadEarlier,
+											onClick: clipped ? () => setHistoryDepth(depth => depth + 300) : scroll.loadEarlier,
 											children: loadingOlder ? t("loading") : t("chat.loadOlder")
 										})
 									}),
@@ -2972,7 +2998,7 @@ var module = { exports: {} };
 										openExternalLink,
 										fileImages,
 										children: renderSlot("conversation.chat.flow", {
-											entries,
+											entries: background && scroll.followingTail ? entries.slice(-16) : clipped ? entries.slice(-historyDepth) : entries,
 											historyEdits,
 											pendingInputs,
 											lastInputTurn,
