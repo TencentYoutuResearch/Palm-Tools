@@ -214,7 +214,11 @@ fn read_settings(path: &std::path::Path) -> serde_json::Value {
 
 /// Re-read for every request so rollback does not require a host restart.
 pub fn memory_workspace_inheritance() -> bool {
-    runtime_settings()["memory_workspace_inheritance"].as_bool().unwrap_or(true)
+    workspace_inheritance_enabled(&runtime_settings())
+}
+
+fn workspace_inheritance_enabled(settings: &serde_json::Value) -> bool {
+    settings["memory_workspace_inheritance"] == true
 }
 
 fn runtime_settings() -> serde_json::Value {
@@ -341,6 +345,17 @@ pub fn health(bridge_ok: bool) -> serde_json::Value {
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
+
+    #[test]
+    fn workspace_inheritance_is_opt_in_and_reversible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory-runtime.json");
+        assert!(!workspace_inheritance_enabled(&read_settings(&path)));
+        for (value, expected) in [("null", false), ("true", true), ("false", false), ("true", true)] {
+            std::fs::write(&path, format!(r#"{{"memory_workspace_inheritance":{value}}}"#)).unwrap();
+            assert_eq!(workspace_inheritance_enabled(&read_settings(&path)), expected);
+        }
+    }
 
     #[test]
     fn rollback_is_scoped_idempotent_and_preserves_operator_settings() {

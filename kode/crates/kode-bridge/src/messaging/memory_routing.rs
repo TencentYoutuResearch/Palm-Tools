@@ -201,7 +201,7 @@ impl Routing {
 
     fn is_bot_home(&self, path: &str) -> bool {
         let root = self.roster.root();
-        self.roster.bots.iter().any(|bot| Path::new(path) == bot.home(&root))
+        self.roster.bots.iter().any(|bot| Path::new(path).starts_with(bot.home(&root)))
     }
 
     fn aliases(&self) -> &Scopes {
@@ -277,6 +277,10 @@ impl Routing {
     /// A write preference must never change ownership migration or the
     /// project's allowed scopes. Keep resolve() independent of preferences.
     pub fn identity(&self, source: &str, bot: Option<&bots::Bot>) -> kode_memory::mcp_server::AgentIdentity {
+        self.identity_with_inheritance(source, bot, bot.is_some() && kode_memory::runtime_context::memory_workspace_inheritance())
+    }
+
+    fn identity_with_inheritance(&self, source: &str, bot: Option<&bots::Bot>, enabled: bool) -> kode_memory::mcp_server::AgentIdentity {
         let (author, inherited) = self.resolve(source);
         let project_scope = inherited.filter(|scope| scope.starts_with("project:"));
         let bot_scope = bot.map(bots::Bot::memory_scope);
@@ -287,7 +291,7 @@ impl Routing {
             _ => project_scope.clone().or_else(|| bot_scope.clone()),
         };
         let mut authorized_scopes = Vec::new();
-        if let Some(bot) = bot.filter(|_| kode_memory::runtime_context::memory_workspace_inheritance()) {
+        if let Some(bot) = bot.filter(|_| enabled) {
             for path in bot.authorized_workspaces().filter(|p| !self.is_bot_home(p)) {
                 if let Ok(Some(scope)) = kode_memory::runtime_context::project_identity::registered_scope(
                     &self.root, Path::new(path),
@@ -489,6 +493,7 @@ mod tests {
             ]),
             sessions: HashMap::from([
                 ("bot_demo".into(), Arc::new(json!({"cwd":home}))),
+                ("asset".into(), Arc::new(json!({"cwd":home.join("assets/cache"), "execution_cwd":leaf}))),
                 ("child".into(), Arc::new(json!({"cwd":child}))),
                 ("leaf".into(), Arc::new(json!({"cwd":leaf}))),
             ]),
@@ -499,13 +504,50 @@ mod tests {
         assert_eq!(routing.resolve("child").1.as_deref(), Some("project:palm-tools"));
         assert_eq!(routing.resolve("leaf").1.as_deref(), Some("project:other"));
         let scope = project_scope(root, &child).unwrap().unwrap();
-        let identity = routing.identity("bot_demo", Some(&bot));
+        let nested = home.join("assets/cache");
+        std::fs::create_dir_all(&nested).unwrap();
+        routing.migration_key();
+        assert!(routing.project(nested.to_str().unwrap()).is_none());
+        assert_eq!(registered_scope(root, &nested).unwrap(), None);
+        let identity = routing.identity_with_inheritance("bot_demo", Some(&bot), true);
+        let disabled = routing.identity_with_inheritance("bot_demo", Some(&bot), false);
+        assert!(disabled.authorized_scopes.is_empty());
+        assert!(!disabled.scopes().contains(&scope));
         assert!(identity.scopes().contains(&scope));
         assert_eq!(identity.default_scope.as_deref(), Some("bot:bot_demo"));
         assert_eq!(registered_scope(root, &home).unwrap(), None);
         assert_eq!(registered_scope(root, &unopened).unwrap(), None);
         bot.workspaces.clear();
-        assert!(!routing.identity("bot_demo", Some(&bot)).scopes().contains(&scope));
+        assert!(!routing.identity_with_inheritance("bot_demo", Some(&bot), true).scopes().contains(&scope));
+    }
+
+    #[test]
+    fn bot_default_workspace_does_not_override_child_read_or_write_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("repo-a");
+        let b = root.path().join("repo-b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let bot: bots::Bot = serde_json::from_value(json!({
+            "id":"bot_demo", "name":"demo", "backend_key":"codex", "default_cwd":a
+        })).unwrap();
+        let directory = Directory {
+            roster: bots::Roster { bots: vec![bot.clone()], ..Default::default() },
+            parents: HashMap::from([("child".into(), "bot_demo".into())]),
+            sessions: HashMap::from([
+                ("bot_demo".into(), Arc::new(json!({"cwd":a}))),
+                ("child".into(), Arc::new(json!({"cwd":b}))),
+            ]),
+            ..Default::default()
+        };
+        let routing = Routing { directory: Arc::new(directory), root: root.path().into(), ..Default::default() };
+        assert_eq!(routing.resolve("bot_demo").1.as_deref(), Some("project:repo-a"));
+        for enabled in [true, false, true] {
+            let id = routing.identity_with_inheritance("child", Some(&bot), enabled);
+            assert_eq!(id.project_scope.as_deref(), Some("project:repo-b"));
+            assert_eq!(id.default_scope, id.project_scope);
+            assert_eq!(id.scopes().contains(&"project:repo-a".to_string()), enabled);
+        }
     }
 
     #[test]

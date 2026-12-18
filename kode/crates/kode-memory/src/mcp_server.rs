@@ -706,6 +706,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_proposal_is_rejected_before_charging_the_bot() {
+        let (_dir, mut state) = test_state();
+        state.identity.authorized_scopes.push("project:other".into());
+        let id = &state.identity;
+        let before = state.budget.lock().await.peek_energy(&id.author);
+        let err = agent_tool("memory_propose", &json!({
+            "scope": "project:other", "body": "Reject writing into an inherited workspace"
+        }), &state.store, &state.budget, id).await.unwrap_err();
+        assert!(err.to_string().contains("not available"));
+        assert_eq!(before, state.budget.lock().await.peek_energy(&id.author));
+        assert!(state.store.lock().await.list_pending().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn session_controls_scope_and_proposal_attribution() {
         let (_dir, state) = test_state();
         let invoke = |name: &str, args: Value| {
