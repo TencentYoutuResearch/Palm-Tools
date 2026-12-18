@@ -6,6 +6,8 @@ use std::{path::PathBuf, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod pages;
+mod rollout;
+use kode_memory::runtime_context as runtime;
 
 struct Client {
     http: reqwest::Client,
@@ -326,6 +328,10 @@ pub async fn run() -> Result<()> {
     let active = kode_memory::runtime_context::is_active(None)
         && std::env::var_os("KODE_GUI_PROCESS_ID").is_some()
         && std::env::var("KODE_BACKEND_KEY").is_ok_and(|key| kode_memory::runtime_context::uses_shared_services(&key));
+    let backend = std::env::var("KODE_BACKEND_KEY").unwrap_or_default();
+    let enrolled = active && runtime::shared_defaults().contains(&backend);
+    let shadow = active && runtime::shadow_enabled(&backend);
+    let mut window = rollout::Window::default();
     let mut client = None;
     let mut reader = BufReader::new(tokio::io::stdin()).lines();
     let mut writer = tokio::io::stdout();
@@ -348,10 +354,27 @@ pub async fn run() -> Result<()> {
             let name = request["params"]["name"].as_str().unwrap_or_default();
             let args = &request["params"]["arguments"];
             let started = std::time::Instant::now();
-            let result = dispatch(&mut client, method, name, args).await;
+            let memory = method == "tools/call" && name.starts_with("memory_");
+            let local = memory && !runtime::uses_shared_services(&backend);
+            let result = if local {
+                if std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("1")
+                    || !kode_memory::mcp_server::tool_specs().iter().any(|t| t["name"] == name) {
+                    bail!("Memory disabled for this session")
+                }
+                kode_memory::mcp_server::offline_tool(name, args).await
+            } else {
+                dispatch(&mut client, method, name, args).await
+            };
+            let elapsed = started.elapsed();
+            if memory && !local {
+                if enrolled { window.record(&backend, elapsed, client.is_none() && result.is_ok(), &result); }
+                if shadow && name == "memory_search" && client.is_some() {
+                    if let Ok(value) = &result { rollout::shadow(args.clone(), value.clone()).await; }
+                }
+            }
             if method == "tools/list" { return result; }
             if method=="tools/call"{
-                kode_memory::runtime_context::event("mcp_rtt_ms",json!({"ms":started.elapsed().as_millis()}));
+                kode_memory::runtime_context::event("mcp_rtt_ms",json!({"ms":elapsed.as_millis()}));
                 return Ok(match result{Ok(value)=>json!({"content":[{"type":"text","text":match value { Value::String(text)=>text, value=>value.to_string() }}]}),Err(error)=>json!({"isError":true,"content":[{"type":"text","text":error.to_string()}]})})
             }
             bail!("Method not found")

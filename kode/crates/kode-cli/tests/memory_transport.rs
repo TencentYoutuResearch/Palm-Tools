@@ -59,6 +59,12 @@ async fn warm_calls_use_one_request_and_rebootstrap_on_unauthorized() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    drop(kode_memory::MemoryStore::open(root).unwrap());
+    std::fs::write(
+        root.join("memory-runtime.json"),
+        r#"{"shared_services_shadow":["codex"]}"#,
+    )
+    .unwrap();
     let credential = root.join("credential");
     std::fs::write(&credential, "fixture").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -99,4 +105,44 @@ async fn warm_calls_use_one_request_and_rebootstrap_on_unauthorized() {
     drop(writer);
     assert!(child.wait().unwrap().success());
     server.abort();
+    let events = std::fs::read_to_string(root.join(".kode/metrics.jsonl")).unwrap();
+    let comparisons = events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["kind"] == "memory_shadow")
+        .collect::<Vec<_>>();
+    assert_eq!(comparisons.len(), 3);
+    assert!(comparisons.iter().all(|row| row["matched"] == true));
+    assert!(!events.contains("fixture"));
+}
+
+#[test]
+fn rollback_keeps_the_same_stdio_session_and_preserves_other_backends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config = root.join("memory-runtime.json");
+    std::fs::write(
+        &config,
+        r#"{"shared_services_default":["codex","cursor"],"shared_services_shadow":["codex"]}"#,
+    )
+    .unwrap();
+    let mut child = launch(root);
+    let mut writer = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap()).lines();
+    for n in 1..=4 {
+        writeln!(writer, "{}", json!({"id":n,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"fixture"}}})).unwrap();
+        let row: Value = serde_json::from_str(&reader.next().unwrap().unwrap()).unwrap();
+        assert!(
+            row["result"]["content"].is_array() && row["result"]["isError"] != true,
+            "{row}"
+        );
+    }
+    drop(writer);
+    assert!(child.wait().unwrap().success());
+    let flags: Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+    assert_eq!(flags["shared_services_default"], json!(["cursor"]));
+    assert_eq!(flags["shared_services_shadow"], json!([]));
+    let events = std::fs::read_to_string(root.join(".kode/metrics.jsonl")).unwrap();
+    assert_eq!(events.matches("mcp_transport_fallback").count(), 3);
+    assert_eq!(events.matches("shared_services_rollback").count(), 1);
 }
