@@ -53,12 +53,26 @@ test('task board prompt formats optional entries and can be removed from replaye
   assert.equal(stripTaskBoardInput(`What is ${boardHeader}?`), `What is ${boardHeader}?`)
 })
 
-test('ACP history removes a task board block replayed across user chunks', async () => {
+test('task board cleanup keeps unmatched markers and surrounding text', () => {
+  const begin = boardHeader + '\n'
+  const end = '\n[/Kode task board rule for this turn]'
+  const prompt = taskBoardInput({ catalog: { taskBoard: board } }).text
+  const orphan = `Quoted marker:\n${begin}Keep this user text  `
+  assert.equal(stripTaskBoardInput(`${orphan}\n${prompt}\nContinue\n${prompt}\n${begin}Unclosed`),
+    `${orphan}\nContinue\n${begin}Unclosed`)
+  assert.equal(stripTaskBoardInput(begin + prompt), begin)
+  assert.equal(stripTaskBoardInput(orphan), orphan)
+  assert.equal(stripTaskBoardInput(`${orphan}\n${boardHeader}${end}`), orphan)
+  assert.equal(stripTaskBoardInput(end), end)
+})
+
+test('ACP history removes a task board block across chunks without dropping preceding user text', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-task-board-replay-'))
   const fixture = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
   const prompt = taskBoardInput({ catalog: { taskBoard: board } }).text
+  const user = `Quoted marker:\n${boardHeader}\nContinue the review`
   const rows = [
-    ['user', 'user-1', 'Continue the review\n'],
+    ['user', 'user-1', user + '\n'],
     ['user', 'user-1', prompt.slice(0, 10)],
     ['user', 'user-1', prompt.slice(10)],
   ]
@@ -69,7 +83,7 @@ test('ACP history removes a task board block replayed across user chunks', async
   try {
     const history = await runtime.readHistory('original-thread', AbortSignal.timeout(5000))
     assert.deepEqual(history.timeline.filter(row => row.role === 'user'), [
-      { kind: 'text', role: 'user', text: 'Continue the review' },
+      { kind: 'text', role: 'user', text: user },
     ])
   } finally {
     await runtime.close()

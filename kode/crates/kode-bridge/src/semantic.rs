@@ -41,10 +41,19 @@ pub(crate) fn strip_task_board_prompt<'a>(role: &str, text: &'a str) -> std::bor
     }
     let mut rest = text;
     let mut clean = String::new();
-    while let Some((before, block)) = rest.split_once(START) {
-        let Some((_, after)) = block.split_once(END) else { break };
-        clean.push_str(before.trim_end());
-        rest = after;
+    while let Some(first) = rest.find(START) {
+        let search = first + START.len() - 1;
+        let Some(offset) = rest[search..].find(END) else { break };
+        let end = search + offset;
+        // A later BEGIN supersedes an unmatched one. Keep the preceding user text.
+        let start = rest[..=end].rfind(START).expect("BEGIN precedes END");
+        let before = &rest[..start];
+        clean.push_str(if before.ends_with(START) {
+            before
+        } else {
+            before.strip_suffix('\n').unwrap_or(before)
+        });
+        rest = &rest[end + END.len()..];
     }
     if rest.len() == text.len() {
         return text.into();
@@ -1350,6 +1359,27 @@ pub(crate) fn value_to_preview(v: &Value, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_board_cleanup_keeps_unmatched_markers_and_surrounding_text() {
+        let begin = "[Kode task board rule for this turn]\n";
+        let end = "\n[/Kode task board rule for this turn]";
+        let prompt = format!("{begin}Private task{end}");
+        let orphan = format!("Quoted marker:\n{begin}Keep this user text  ");
+        let user = format!("{orphan}\n{prompt}\nContinue\n{prompt}\n{begin}Unclosed");
+        assert_eq!(
+            strip_task_board_prompt("user", &user),
+            format!("{orphan}\nContinue\n{begin}Unclosed")
+        );
+        let adjacent = format!("{begin}{prompt}");
+        assert_eq!(strip_task_board_prompt("user", &adjacent), begin);
+        assert_eq!(strip_task_board_prompt("user", &orphan), orphan);
+        let empty = format!("{orphan}\n{}{end}", begin.trim_end());
+        assert_eq!(strip_task_board_prompt("user", &empty), orphan);
+        assert_eq!(strip_task_board_prompt("user", end), end);
+        assert_eq!(strip_task_board_prompt("user", &prompt), "");
+        assert_eq!(strip_task_board_prompt("assistant", &user), user);
+    }
 
     #[test]
     fn kimi_wire_turn_maps_to_messages_tools_and_lifecycle() {

@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { botTools, draftOutbound, ownerOf, scheduleSpec, taskAssignment } from '../src/bot-tools.js'
 import { registerBotsApi } from '../src/bots-api.js'
+import { isolatedHub } from './support/isolated-hub.js'
 
-function fakeAdmin({ outbound } = {}) {
+function fakeAdmin({ outbound, owners = {} } = {}) {
   const calls = [], tasks = [], watches = []
   const roster = {
     bots: [
@@ -17,6 +18,11 @@ function fakeAdmin({ outbound } = {}) {
     call: async (path, body) => {
       calls.push([path, body])
       if (path.endsWith('/workbench/bots')) return roster
+      if (path.startsWith('/api/v1/messaging/workbench/bots/owner?')) {
+        const id = new URL(`http://x${path}`).searchParams.get('session_id')
+        if (Object.hasOwn(owners, id)) return { bot_id: owners[id] }
+        throw Object.assign(new Error('not found'), { status: 404 })
+      }
       if (path.includes('/workbench/watches')) {
         if (body?.action === 'upsert') { const id = body.id ?? `watch-${watches.length + 1}`; watches.push({ id, bot: body.bot, enabled: body.enabled, spec: body.spec }); return { watches, saved: id } }
         if (body?.action === 'delete') return { watches }
@@ -63,6 +69,68 @@ test('a session belongs to the bot whose main, filed, run or own folder it is', 
   assert.equal((await ownerOf(admin, 'side', '/bots/b1/assets')).bot.id, 'b1', 'its own folder')
   assert.equal((await ownerOf(admin, 'stranger', '/bots/b10')).bot, undefined)
   await assert.rejects(tool(admin, agent('stranger'), 'bot_tasks_list')({}), /不属于任何伙伴/)
+})
+
+test('bot task tools prefer the Bridge owner and never let tool args select a bot', async () => {
+  const { admin, calls, tasks } = fakeAdmin({ owners: { 'grandchild-1': 'b2', 'dto-only': 'b2', removed: 'gone', unowned: null } })
+  for (const id of ['grandchild-1', 'dto-only']) {
+    await tool(admin, agent(id, '/bots/b1/assets'), 'bot_task_update')({ title: id, bot: 'b1' })
+    assert.equal(calls.at(-1)[1].task.bot, 'b2')
+  }
+  for (const id of ['removed', 'unowned']) {
+    await assert.rejects(tool(admin, agent(id, '/bots/b1/assets'), 'bot_task_update')({ title: 'No write' }), /不属于任何伙伴/)
+  }
+  const unavailable = { call: (...args) => args[0].includes('/bots/owner?')
+    ? Promise.reject(Object.assign(new Error('unavailable'), { status: 503 }))
+    : admin.call(...args) }
+  await assert.rejects(tool(unavailable, agent('main-1'), 'bot_task_update')({ title: 'No write' }), /unavailable/)
+  await tool(admin, agent('main-1'), 'bot_task_update')({ title: 'Legacy main' })
+  assert.deepEqual(tasks.map(row => row.bot), ['b2', 'b2', 'b1'])
+})
+
+test('Bridge task board and DSH tools share ownership for descendants and DTO-only sessions', {
+  skip: !process.env.KODE_TEST_BACKEND_URL, timeout: 20000,
+}, async () => {
+  const hub = await isolatedHub('board-tool-owners')
+  try {
+    const prefix = '/api/v1/messaging/'
+    const path = prefix + 'workbench/bots'
+    const saveBot = async name => (await hub.client.call(path, {
+      action: 'upsert', bot: { name, backend_key: 'claude', delegation: { enabled: false } },
+    })).saved_id
+    const inherited = await saveBot('Inherited board')
+    const published = await saveBot('Published board')
+    await hub.client.call(path, { action: 'adopt', id: inherited, session: 'adopted' })
+    await hub.client.call(prefix + 'workbench/documents/session-tree', {
+      expected_revision: 0, value: { links: {
+        helper: { parent: 'adopted' }, grandchild: { parent: 'helper' },
+        'remote-shadow': { parent: 'adopted', child_node_id: 'another-node' },
+      } },
+    })
+    await hub.client.call(prefix + 'runtime/publish', {
+      runtime: 'dsh', boot_id: 'board-fixture', sessions: ['grandchild', 'dto-only', 'unknown-bot'].map(id => ({
+        session_id: id, dto: { title: id, status: 'idle', backend_key: 'codex', bot_id: id === 'unknown-bot' ? 'gone' : published },
+      })),
+    })
+    for (const [id, expected] of [['grandchild', inherited], ['dto-only', published], ['unknown-bot', null], ['remote-shadow', null]]) {
+      const registration = await hub.client.call(prefix + 'sessions', { session_id: id, runtime: 'dsh', title: id })
+      const client = hub.client.forSession(registration.owner_token)
+      const policy = await client.call(prefix + 'session-tools/catalog')
+      assert.equal(policy.botId, expected)
+      assert.equal(Boolean(policy.taskBoard), Boolean(expected))
+      await assert.rejects(client.call(`${path}/owner?session_id=adopted`), { status: 403 })
+      const update = tool(hub.client, agent(id), 'bot_task_update')
+      if (!expected) {
+        await assert.rejects(update({ title: id, bot: inherited }), /不属于任何伙伴/)
+      } else {
+        const result = await update({ title: id, bot: expected === inherited ? published : inherited })
+        const after = await client.call(prefix + 'session-tools/catalog')
+        assert.deepEqual(after.taskBoard.openTasks.map(row => row.id), [result.task_id])
+      }
+    }
+  } finally {
+    await hub.close()
+  }
 })
 
 test('a bot keeps its own task board and links the conversation doing a task', async () => {
@@ -198,7 +266,10 @@ test('tui-originated bot main sessions and adopted subtasks are recognized seaml
     ],
   )
 
-  const admin = { call: async () => roster }
+  const admin = { call: async path => {
+    if (path.includes('/bots/owner?')) throw Object.assign(new Error('not found'), { status: 404 })
+    return roster
+  } }
   const boundMainAgent = {
     id: 'dsh-bound-main',
     session: { header: { cwd: '/elsewhere' } },
@@ -208,7 +279,7 @@ test('tui-originated bot main sessions and adopted subtasks are recognized seaml
   assert.equal((await ownerOf(admin, 'dsh-imported-worker', '/elsewhere')).bot.id, 'b1')
   // Verify bot_tasks_list works for the imported TUI main session inside DSH
   const adminWithTasks = {
-    call: async path => (path.endsWith('/workbench/bots') ? roster : { tasks: [] }),
+    call: async path => (path.endsWith('/bot-tasks?bot=b1') ? { tasks: [] } : admin.call(path)),
   }
   const listRes = await tool(adminWithTasks, boundMainAgent, 'bot_tasks_list')({})
   assert.equal(listRes.bot, 'Kit')

@@ -1,7 +1,5 @@
 /** Tools a bot ("伙伴") uses to track work for the user: its task board,
- *  plans the user approves, a progress snapshot and its own schedules. A
- *  session belongs to a bot when it is the bot's main conversation, filed
- *  under it, one of its watch runs, or running in the bot's own folder. */
+ *  plans the user approves, a progress snapshot and its own schedules. */
 const PREFIX = '/api/v1/messaging/'
 const TASKS = `${PREFIX}workbench/bot-tasks`
 const WATCHES = `${PREFIX}workbench/watches`
@@ -10,7 +8,16 @@ const STATUSES = ['planned', 'in_progress', 'waiting', 'needs_user', 'done', 'ca
 const inside = (path, folder) => Boolean(path && folder) && (path === folder || path.startsWith(`${folder.replace(/\/$/, '')}/`))
 
 export async function ownerOf(admin, sessionId, cwd, signal, extraAliases = []) {
-  const roster = await admin.call(BOTS, undefined, signal)
+  const [roster, owner] = await Promise.all([
+    admin.call(BOTS, undefined, signal),
+    admin.call(`${BOTS}/owner?session_id=${encodeURIComponent(sessionId)}`, undefined, signal).catch(error => {
+      if (error?.status !== 404) throw error
+      return null // Older Bridge.
+    }),
+  ])
+  if (owner !== null) return { roster, bot: roster.bots.find(row => row.id === owner.bot_id) }
+
+  // Keep the previous resolution only when the Bridge predates the owner route.
   const keys = Array.from(new Set([String(sessionId), ...extraAliases.filter(Boolean).map(String)]))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
   let bot = roster.bots.find(row => {

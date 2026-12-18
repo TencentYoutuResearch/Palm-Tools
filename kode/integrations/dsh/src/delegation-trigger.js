@@ -54,14 +54,17 @@ export function taskBoardInput({ codex, steering = false, catalog } = {}) {
 }
 
 export function stripTaskBoardInput(text) {
-  let start = text.indexOf(taskBoardHeader)
-  while (start !== -1) {
-    const end = text.indexOf(taskBoardEnd, start + taskBoardHeader.length)
+  let rest = text, clean = ''
+  for (let first; (first = rest.indexOf(taskBoardHeader)) !== -1;) {
+    const end = rest.indexOf(taskBoardEnd, first + taskBoardHeader.length - 1)
     if (end === -1) break
-    text = text.slice(0, start).trimEnd() + text.slice(end + taskBoardEnd.length)
-    start = text.indexOf(taskBoardHeader, start)
+    // A later BEGIN supersedes an unmatched one. Keep the preceding user text.
+    const start = rest.lastIndexOf(taskBoardHeader, end + 1 - taskBoardHeader.length)
+    const before = rest.slice(0, start)
+    clean += before.endsWith('\n') && !before.endsWith(taskBoardHeader) ? before.slice(0, -1) : before
+    rest = rest.slice(end + taskBoardEnd.length)
   }
-  return text
+  return clean + rest
 }
 
 export function delegationTriggerInput(settings, { codex, steering = false, catalog } = {}) {

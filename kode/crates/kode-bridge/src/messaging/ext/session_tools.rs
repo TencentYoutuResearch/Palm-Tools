@@ -245,7 +245,7 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> anyhow::
         let mut index = 0;
         while index < candidates.len() {
             let candidate = &candidates[index];
-            let link = links.get(candidate).or_else(|| {
+            let link = links.get(candidate).filter(|link| link["child_node_id"].is_null()).or_else(|| {
                 let id = candidate.strip_prefix("kode:runtime:gui:").unwrap_or(candidate)
                     .parse::<u64>().ok()?;
                 links.values().find(|link| link["child_node_id"].is_null() && link["child_id"].as_u64() == Some(id))
