@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::UNIX_EPOCH,
 };
 
@@ -42,8 +42,14 @@ pub(crate) fn project_mobile_workspaces(
     workspaces: &Value,
     index: &Value,
 ) {
+    apply_projects(snapshots, &project_index(workspaces,index));
+}
+
+type Projects = HashMap<String,(String,String)>;
+
+fn project_index(workspaces: &Value, index: &Value) -> Projects {
     let Some(table) = workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object) else {
-        return;
+        return HashMap::new();
     };
     let parents = index.pointer("/value/worktreeParents");
     let mut projects = std::collections::HashMap::new();
@@ -60,9 +66,13 @@ pub(crate) fn project_mobile_workspaces(
             continue;
         };
         for session in workspace["sessionIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            projects.insert(session, (root, path));
+            projects.insert(session.to_owned(), (root.to_owned(), path.to_owned()));
         }
     }
+    projects
+}
+
+fn apply_projects(snapshots: &mut [Value], projects: &Projects) {
     for snapshot in snapshots {
         let dto = &mut snapshot["dto"];
         if dto["runtime"] != "dsh" {
@@ -75,8 +85,8 @@ pub(crate) fn project_mobile_workspaces(
             if dto.get("execution_cwd").is_none() {
                 dto["execution_cwd"] = dto["cwd"].clone();
             }
-            dto["cwd"] = Value::from(*path);
-            dto["workspace_id"] = Value::from(*id);
+            dto["cwd"] = Value::from(path.clone());
+            dto["workspace_id"] = Value::from(id.clone());
         }
     }
 }
@@ -629,7 +639,7 @@ pub(super) fn main_aliases_for(
         .unwrap_or_default();
     let graph = crate::messaging::bot_prompt::build_session_aliases(
         index_doc,
-        &ctx.runtimes.identity_snapshots(),
+        &ctx.runtimes.shared_identities(),
     );
     let aliases = crate::messaging::bot_prompt::main_session_aliases(&roster, &graph);
     if let Ok(mut guard) = cache.lock() {
@@ -710,6 +720,19 @@ pub(crate) fn project_session_identity(
     avatar_root: Option<&Path>,
     main_aliases: &HashMap<String, HashSet<String>>,
 ) -> Vec<Vec<String>> {
+    let graph = super::bot_prompt::build_session_aliases(index_doc, snapshots);
+    project_with_graph(snapshots, bots_doc, index_doc, desktop_ids, avatar_root, main_aliases, &graph
+}
+
+fn project_with_graph(
+    snapshots: &mut [Value],
+    bots_doc: &Value,
+    index_doc: &Value,
+    desktop_ids: &Value,
+    avatar_root: Option<&Path>,
+    main_aliases: &HashMap<String, HashSet<String>>,
+    alias_graph: &HashMap<String, HashSet<String>>,
+) -> Vec<Vec<String>> {
     let avatar_rows = AvatarRows::new(index_doc);
     let mut keys = Vec::with_capacity(snapshots.len());
     let roster: Roster = bots_doc
@@ -729,7 +752,6 @@ pub(crate) fn project_session_identity(
     } else {
         avatars.model_seed()
     };
-    let alias_graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
     let main_owners = main_conversation_owners(snapshots, &roster, main_aliases, &alias_graph);
 
     for (index, snapshot) in snapshots.iter_mut().enumerate() {
@@ -861,9 +883,7 @@ fn project_registered_titles(store: &super::Store, snapshots: &mut [Value]) {
 
 // DSH publishes `runtime_backend_key: dsh:<profile>` and normally a model.
 // Older cold snapshots may only have a session identity and a saved binding.
-fn fill_avatar_bindings(snapshots: &mut [Value], agents: &Value) {
-    let profiles: HashMap<_, _> = agents["profiles"].as_array().into_iter().flatten()
-        .filter_map(|p| Some((p["id"].as_str()?, p))).collect();
+fn fill_avatar_bindings(snapshots: &mut [Value], agents: &Value, profiles: &HashMap<String,usize>) {
     for snapshot in snapshots {
         let dto = &mut snapshot["dto"];
         if !dto.is_object() {
@@ -879,7 +899,7 @@ fn fill_avatar_bindings(snapshots: &mut [Value], agents: &Value) {
         let profile = if binding["profile"].is_object() {
             &binding["profile"]
         } else {
-            published.and_then(|id| profiles.get(id).copied()).unwrap_or(&Value::Null)
+            published.and_then(|id| profiles.get(id).and_then(|i| agents["profiles"].get(*i))).unwrap_or(&Value::Null)
         };
         if dto["agent_id"].is_null() && binding["profile"]["id"].is_string() {
             dto["agent_id"] = binding["profile"]["id"].clone();
@@ -893,26 +913,88 @@ fn fill_avatar_bindings(snapshots: &mut [Value], agents: &Value) {
     }
 }
 
+type Graph = HashMap<String,HashSet<String>>;
+
+#[derive(Default)]
+struct Projection {
+    projects: Projects,
+    profiles: HashMap<String,usize>,
+    archived: HashSet<String>,
+    aliases: Graph,
+}
+
+impl Projection {
+    fn get(ctx: &crate::Ctx, workspaces: &Value, index: &Value, agents: &Value, document: &Value) -> Arc<Self> {
+        static CACHE: OnceLock<Mutex<Option<([u64;5],Arc<Projection>)>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        let rev = |v: &Value| v["revision"].as_u64().unwrap_or(0);
+        let key = [ctx.runtimes.identity_key(),rev(workspaces),rev(index),rev(agents),rev(document)];
+        if let Ok(guard) = cache.lock() {
+            if let Some((_, cached)) = guard.as_ref().filter(|(stamp,_)| *stamp == key) {
+                return cached.clone();
+            }
+        }
+        let mut archived = HashSet::new();
+        archived.extend(workspaces.pointer("/value/global/archivedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
+        archived.extend(workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flatten()
+            .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
+        {
+            for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
+                if matches!(row.state, super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
+                    archived.insert(id);
+                }
+            }
+        }
+        let built = Arc::new(Self {
+            projects: project_index(workspaces, index),
+            profiles: agents["value"]["profiles"].as_array().into_iter().flatten().enumerate()
+                .filter_map(|(i,p)| Some((p["id"].as_str()?.to_owned(),i))).collect(),
+            archived,
+            aliases: super::bot_prompt::build_session_aliases(index, &[]),
+        });
+        if let Ok(mut guard) = cache.lock() { *guard = Some((key, built.clone())); }
+        built
+    }
+
+    // Only materialize index edges reachable from this request's sessions.
+    fn graph(&self, snapshots: &[Value]) -> Graph {
+        let mut graph = super::bot_prompt::build_session_aliases(&Value::Null, snapshots);
+        let mut todo: Vec<_> = graph.keys().cloned().collect();
+        for row in snapshots {
+            todo.extend(seed_session_keys(&row["dto"], row["local_id"].as_u64()));
+        }
+        let mut seen = HashSet::new();
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id.clone()) { continue; }
+            if let Some(edges) = self.aliases.get(&id) {
+                todo.extend(edges.iter().cloned());
+                graph.entry(id).or_default().extend(edges.iter().cloned());
+            }
+        }
+        graph
+    }
+}
+
 /// Run workspace + bot + gallery artwork projection against a live `Ctx`
 /// for both Cloud Sync snapshots and direct `/api/v1/sessions` / `/ws` callers.
 pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
-    let mut archived: HashSet<String> = HashSet::new();
+    if snapshots.is_empty() { return; }
     let store = ctx.runtimes.workbench_store.lock().upgrade();
     if let Some(store) = store {
         project_registered_titles(&store, snapshots);
-        let workspaces = store.document("workspaces").unwrap_or_else(|error| {
+        let workspaces = store.shared_document("workspaces").unwrap_or_else(|error| {
             tracing::warn!(%error, "mobile workspace projection unavailable");
-            json!({"value": null})
+            Arc::new(Value::Null)
         });
-        let index = store.document("session-index").unwrap_or_else(|error| {
+        let index = store.shared_document("session-index").unwrap_or_else(|error| {
             tracing::warn!(%error, "mobile session-index projection unavailable");
-            json!({"value": null})
+            Arc::new(Value::Null)
         });
-        let bots = store.document("bots").unwrap_or_else(|error| {
+        let bots = store.shared_document("bots").unwrap_or_else(|error| {
             tracing::warn!(%error, "mobile bot projection unavailable");
-            json!({"value": null})
+            Arc::new(Value::Null)
         });
-        project_mobile_workspaces(snapshots, &workspaces, &index);
+
         let avatar_root = avatar_root_dir();
         let main_aliases = main_aliases_for(ctx, &bots, &index);
         // The registry also holds all bindings. Avoid loading it on the
@@ -929,36 +1011,32 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
             presentation["agentAvatars"].as_object().is_some_and(|map| !map.is_empty())
         };
         let agents = if needs_profiles {
-            store.document("agents").unwrap_or_default()
+            store.shared_document("agents").unwrap_or_default()
         } else {
-            Value::Null
+            Arc::new(Value::Null)
         };
+        let lifecycle = store.shared_document(super::session_lifecycle::DOCUMENT).unwrap_or_default();
+        let projection = Projection::get(ctx, &workspaces, &index, &agents, &lifecycle);
+        apply_projects(snapshots, &projection.projects);
+        let graph = projection.graph(snapshots);
         if agents["value"].is_object() {
-            fill_avatar_bindings(snapshots, &agents["value"]);
+            fill_avatar_bindings(snapshots, &agents["value"], &projection.profiles);
         }
-        let keys = project_session_identity(
+        let keys = project_with_graph(
             snapshots,
             &bots,
             &index,
             &agents["value"]["desktop_ids"],
             avatar_root.as_deref(),
             &main_aliases,
+            &graph,
         );
-        let tree = store.document(super::session_tree::DOCUMENT).unwrap_or_else(|_| json!({"value": null}));
-        archived.extend(workspaces.pointer("/value/global/archivedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
-        archived.extend(workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flatten()
-            .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
-        if let Ok(document) = store.document(super::session_lifecycle::DOCUMENT) {
-            for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
-                if matches!(row.state, super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
-                    archived.insert(id);
-                }
-            }
-        }
+        let tree = store.shared_document(super::session_tree::DOCUMENT).unwrap_or_else(|_| Arc::new(Value::Null));
         crate::session_subagents::project_ctx(ctx, snapshots);
         // Only linked children and their parents need the runtime log read;
         // an unlinked directory entry must not cost a scan on this hot path.
-        let rows = tree["value"]["links"].as_object().cloned().unwrap_or_default();
+        let empty = serde_json::Map::new();
+        let rows = tree["value"]["links"].as_object().unwrap_or(&empty);
         let mut linked: HashSet<String> = rows.keys().cloned().collect();
         linked.extend(rows.values().filter_map(|row| row["parent"].as_str().map(str::to_owned)));
         let linked_ids: HashSet<_> = rows.values()
@@ -983,7 +1061,7 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
                 snapshot["dto"]["recent_turn_floor"] = json!(floor);
             }
         }
-        super::session_tree::project(snapshots, &keys, &tree, &main_aliases, &activity, &archived);
+        super::session_tree::project(snapshots, &keys, &tree, &main_aliases, &activity, &projection.archived);
     } else {
         crate::session_subagents::project_ctx(ctx, snapshots);
     }
@@ -1150,7 +1228,7 @@ mod tests {
             r#"{"renamed":{"gallery/GPT娘":"gallery/desk"}}"#).unwrap();
         let agents = json!({"bindings":{"s":{"profile":{"id":"worker","type":"tclaude"},"model":"tcodex-gpt-6-astra"}}});
         let mut batch = vec![json!({"dto":{"runtime":"dsh","runtime_session_id":"s","backend_key":"worker"}})];
-        fill_avatar_bindings(&mut batch, &agents);
+        fill_avatar_bindings(&mut batch, &agents, &HashMap::new());
         let rules = json!({"value":{"presentation":{"avatarRules":[
             {"enabled":true,"agents":["claude"],"models":{"families":["gpt-astra"]},"avatarId":"gallery/GPT娘"}
         ]}}});
@@ -1609,7 +1687,7 @@ mod tests {
         assert!(ctx.runtimes.generation() > generation);
         let refreshed = main_aliases_for(&ctx, &bots_doc, &index_doc);
         assert!(refreshed["fox"].contains("session-new"));
-        assert_eq!(ctx.runtimes.identity_snapshots().len(), 3);
+        assert_eq!(ctx.runtimes.shared_identities().len(), 3);
 
         // A bots document revision is part of the cache key too.
         let changed = json!({"revision": 2, "value": {"bots": [
