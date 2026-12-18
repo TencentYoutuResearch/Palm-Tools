@@ -1,3 +1,4 @@
+import { relayInput } from '../src/message-pages.js'
 import { metadataArgs, metadataResult } from '../src/native-session-title.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -203,26 +204,51 @@ test('credential continuations cannot escape through unlabelled lines or text bl
   assert.equal(signals(turn, []).goal, 'Inspect')
 })
 
-test('relay and child sessions cannot digest even with successful writes', async () => {
+test('children never schedule digests, even on human turns with successful edits', async () => {
+  for (const header of [{ parentSession: 'p' }, { origin: 'subagent' }]) {
+    const f = fixture()
+    f.turn.agent.session.header = header
+    const events = [
+      { type: 'tool/call', data: { name: 'apply_patch', callId: 'c', arguments: '{"path":"src/a.js"}' } },
+      { type: 'tool/result', data: { message: { toolCallId: 'c', isError: false } } },
+    ]
+    assert.equal(signals(f.turn, events), undefined)
+    await f.send()
+    await f.send(true)
+    f.queue.close('s')
+    await tick()
+    assert.deepEqual([f.samples.length, f.calls.length, f.queue.jobs.size], [0, 0, 0])
+  }
+})
+
+test('a parent contributes its own conclusion after a completed child reply, never raw relay text', async () => {
+  const reply = relayInput({ id: 'r', in_reply_to: 'a', source: { node_id: 'n', session_id: 'child-id' },
+    content: '状态：完成\nDo not forward this raw message' }, 'reply')
+  const f = fixture()
+  await f.send()
+  f.turn.messages = [reply]
+  f.turn.conclusion = 'Verified the fix. Always serialize updates.'
+  await f.send(true)
+  assert.deepEqual(f.calls[0].report_sources, ['child-id'])
+  assert.deepEqual(f.calls[1].report_sources, ['child-id'])
+  assert.equal(JSON.parse(f.samples[0])[1].conclusion, f.turn.conclusion)
+  assert.doesNotMatch(f.samples[0], /raw message|child-id|Kode session message/)
+  const relayOnly = fixture()
+  relayOnly.turn.messages = [reply]
+  await relayOnly.send()
+  await relayOnly.send(true)
+  assert.equal(relayOnly.samples.length, 0)
+})
+
+test('parent assessment accepts typed task results and ignores watch, progress and question reports', () => {
   const { turn } = fixture()
-  turn.messages = [{ source: { kind: 'agent-message', form: 'relay' }, content: [{ type: 'text', text: 'never copy this envelope' }] }]
-  const events = [
-    { type: 'tool/call', data: { name: 'apply_patch', callId: 'c', arguments: JSON.stringify({ paths: ['/repo/src/a.js', '/other/a', '../escape', 'glob/*', '.env'] }) } },
-    { type: 'tool/result', data: { message: { toolCallId: 'c', isError: false } } },
-  ]
-  turn.agent.session.header.cwd = '/repo'
-  assert.equal(signals(turn, events), undefined)
-  turn.agent.session.header.parentSession = 'p'
-  assert.equal(signals(turn, events), undefined)
-  turn.messages[0].source = { kind: 'user' }
-  assert.equal(signals(turn, events), undefined)
-  delete turn.agent.session.header.parentSession
-  turn.agent.session.header.origin = 'subagent'
-  assert.equal(signals(turn, events), undefined)
-  delete turn.agent.session.header.origin
-  assert.deepEqual(signals(turn, events).paths, ['src/a.js'])
-  events[1].data.message.isError = true
-  assert.deepEqual(signals(turn, events).paths, [])
+  const report = (reportKind, text) => signals({ ...turn, messages: [{ source: { kind: 'agent-message', form: 'relay', reportKind },
+    content: [{ type: 'text', text }] }] }, [])
+  const text = '【任务 · Test】执行它的会话「Child」完成了一轮，它说：\nraw result'
+  assert.equal(report('subtask', text).report, true)
+  assert.equal(report('watch', text), undefined)
+  assert.equal(report('subtask', '【任务 · Test】执行它的会话「Child」在等人处理：help'), undefined)
+  assert.equal(report('system', 'Status: complete'), undefined)
 })
 
 test('the host supplies only verified paths and rejects model-authored restrictions', async () => {

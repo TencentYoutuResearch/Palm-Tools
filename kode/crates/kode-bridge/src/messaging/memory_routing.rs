@@ -120,7 +120,7 @@ impl Directory {
                 }
                 if let Some(fields) = dto.as_object_mut() {
                     fields.retain(|key, _| matches!(key.as_str(),
-                        "id" | "runtime_session_id" | "bot_id" | "cwd" | "execution_cwd"));
+                        "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd"));
                 }
                 let dto = Arc::new(dto);
                 for alias in aliases {
@@ -276,15 +276,6 @@ impl Routing {
 
     /// A write preference must never change ownership migration or the
     /// project's allowed scopes. Keep resolve() independent of preferences.
-    pub fn is_child(&self, source: &str) -> bool {
-        let dto = self.sessions.get(source);
-        self.parents.contains_key(source)
-            || dto.and_then(|row| row["runtime_session_id"].as_str())
-                .is_some_and(|id| self.parents.contains_key(id))
-            || dto.and_then(|row| row["id"].as_u64())
-                .is_some_and(|id| self.parents.contains_key(&id.to_string()))
-    }
-
     pub fn identity(&self, source: &str, bot: Option<&bots::Bot>) -> kode_memory::mcp_server::AgentIdentity {
         self.identity_with_inheritance(source, bot, bot.is_some() && kode_memory::runtime_context::memory_workspace_inheritance())
     }
@@ -349,6 +340,31 @@ impl Routing {
                 }
             })
             .or_insert(Some(scope));
+    }
+
+    fn canonical_session<'a>(&'a self, key: &'a str) -> &'a str {
+        self.sessions.get(key).and_then(|row| row["runtime_session_id"].as_str()).unwrap_or(key)
+    }
+
+    fn session_parent(&self, key: &str) -> Option<&String> {
+        self.parents.get(key)
+            .or_else(|| self.parents.get(self.canonical_session(key)))
+            .or_else(|| self.sessions.get(key)?["id"].as_u64().and_then(|id| self.parents.get(&id.to_string())))
+    }
+
+    pub fn is_child(&self, key: &str) -> bool {
+        self.session_parent(key).is_some()
+            || matches!(self.sessions.get(key).and_then(|row| row["bot_kind"].as_str()), Some("subtask" | "helper" | "watch"))
+    }
+
+    // Check both before sampling and before enqueueing. This applies only
+    // to automatic digests and does not change the child's recall scopes.
+    pub fn digest_allowed(&self, key: &str, report_sources: &[String]) -> bool {
+        !self.is_child(key)
+            && report_sources.iter().all(|source| {
+                self.session_parent(source).is_some_and(|parent|
+                    self.canonical_session(parent) == self.canonical_session(key))
+            })
     }
 
     pub fn resolve(&self, source: &str) -> (String, Option<String>) {
@@ -594,6 +610,10 @@ mod tests {
             ..Default::default()
         };
         let mut routing = Routing { directory: Arc::new(directory), ..Default::default() };
+        assert!(!routing.digest_allowed("leaf", &[]));
+        assert!(!routing.digest_allowed("child", &["leaf".into()]));
+        assert!(routing.digest_allowed("root", &["child".into()]));
+        assert!(!routing.digest_allowed("root", &["unrelated".into()]));
         routing.projects.lock().extend([
             ("/repos/worktree".into(), Some("child-project".into())),
             ("/repos/Project".into(), Some("Project".into())),

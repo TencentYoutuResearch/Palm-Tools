@@ -1,3 +1,4 @@
+import { readRelayEnvelope } from './message-pages.js'
 import { sampleMetadata } from './native-session-title.js'
 import { memoryEvent } from './memory-prompt.js'
 
@@ -23,13 +24,31 @@ function localPath(value, cwd) {
   return relative
 }
 
+const isChild = header => Boolean(header?.parentSession || header?.origin === 'subagent' || header?.delegationDepth > 0)
+
+// Only let the parent's own assessment of a completed task participate.
+// A direct reply must also pass the server's parent/child relationship check.
+// Never forward peer text, routing IDs, instructions or watch notifications.
+function completedReport(message) {
+  if (message.source?.kind !== 'agent-message' || message.source.form !== 'relay') return
+  const text = message.content.filter(p => p.type === 'text').map(p => p.text).join('\n')
+  if (message.source.reportKind === 'subtask' && /^【任务 · [^\n]+】执行它的会话「[^\n]+」(?:完成了一轮，它说：|已经结束。它最后说：)/.test(text)) {
+    return { report: true }
+  }
+  const relay = readRelayEnvelope(text)
+  if (!relay?.reply || !/^(?:状态：完成|Status: complete)(?:\s|$)/i.test(relay.content.trim())) return
+  if (message.source.senderSessionId !== `kode:${relay.nodeId}:${relay.sessionId}`) return
+  return { report: true, reportSource: relay.sessionId }
+}
+
 export function signals(turn, events) {
   const header = turn.agent?.session?.header
+  if (isChild(header)) return
   const human = turn.messages.filter(m => ['user', 'human'].includes(m.source?.kind))
   const goal = sanitize(human.flatMap(m => m.content.filter(p => p.type === 'text').map(p => p.text)).join('\n'))
   const conclusion = sanitize(turn.conclusion).slice(-750)
-  if (header?.parentSession || header?.origin === 'subagent' || header?.delegationDepth > 0) return
-  if (!conclusion || !goal || /^(?:转发|转述|请转发|forward\b|Kode session message|\/|!)/i.test(goal)) return
+  const report = !human.length && turn.messages.length === 1 && completedReport(turn.messages[0])
+  if (!conclusion || (!goal && !report) || /^(?:转发|转述|请转发|forward\b|Kode session message|\/|!)/i.test(goal)) return
   const paths = [], proposed = []
   const succeeded = new Set(events.filter(e => e.type === 'tool/result' && e.data.message?.isError === false)
     .map(e => e.data.message.toolCallId).filter(Boolean))
@@ -51,9 +70,8 @@ export function signals(turn, events) {
       }
     } catch {}
   }
-  // Never forward the assignment envelope or injected relay instructions.
-  return { goal: goal.slice(0, 400), conclusion,
-    paths: paths.slice(-3), proposed: proposed.slice(-3),
+  return { goal: report ? 'Parent assessment of completed task' : goal.slice(0, 400), conclusion,
+    paths: paths.slice(-3), proposed: proposed.slice(-3), ...report,
     signal: tool || /error|fail|decid|must|always|原因|报错|失败|修复|决定|采用|必须|规范/i.test(goal + conclusion) }
 }
 
@@ -91,7 +109,7 @@ export class DigestQueue {
   schedule(turn) {
     const { agent, profile, config, service, botId, lifetime } = turn
     const model = turn.model === 'default' ? profile?.defaultModel ?? 'default' : turn.model
-    if (!config.enabled || !service?.digest || !profile || !Array.isArray(config.backends)) return this.drop(agent.id)
+    if (isChild(agent.session.header) || !config.enabled || !service?.digest || !profile || !Array.isArray(config.backends)) return this.drop(agent.id)
     if (!['claude', 'codebuddy'].includes(profile.type) || profile.args?.length) {
       void this.log('propose_skip', profile.type, { reason: 'backend_unsupported', trigger_kind: 'turn_end' })
       return this.drop(agent.id)
@@ -113,7 +131,7 @@ export class DigestQueue {
         job.seq = seq
         const start = events.findLastIndex(e => e.type === 'user/message')
         const row = signals(turn, start < 0 ? [] : events.slice(start + 1))
-        if (row) job.turns = [...job.turns.slice(-3), row]
+        if (row && (!row.report || job.turns.some(t => !t.report))) job.turns = [...job.turns.slice(-3), row]
         if (turn.compacted) this.flush(job, 'compact_boundary')
       } catch { this.drop(agent.id) }
     })
@@ -124,7 +142,7 @@ export class DigestQueue {
     if (job.seq <= job.lastDigestedEventSeq || job.lifetime.aborted) return
     job.lastDigestedEventSeq = job.seq
     const turns = job.turns
-    if (turns.length < 2 || !turns.some(t => t.signal)) {
+    if (turns.length < 2 || !turns.some(t => !t.report) || !turns.some(t => t.signal)) {
       void this.log('propose_skip', job.profile.type, { trigger_kind: trigger, reason: 'low_signal' })
       return
     }
@@ -137,7 +155,8 @@ export class DigestQueue {
     const started = Date.now()
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, job.lifetime, AbortSignal.timeout(65000)])
-    const request = { session: id, backend }
+    const request = { session: id, backend, report_sources: turns.map(t => t.reportSource).filter(Boolean) }
+    turns = turns.map(({ reportSource, ...row }) => row)
     let usage = {}
     let timer, input = '', output = '', reason = 'error'
     const watch = async () => {
@@ -159,7 +178,7 @@ export class DigestQueue {
           proposed: t.proposed.slice(-1), paths: t.paths.slice(-1) }))
       }
       if (Buffer.byteLength(JSON.stringify(turns)) > 2400) return reason = 'input_too_large'
-      if (turns.length < 2 || !turns.some(t => t.signal)) return reason = 'low_signal'
+      if (turns.length < 2 || !turns.some(t => !t.report) || !turns.some(t => t.signal)) return reason = 'low_signal'
       const gate = await service.digest(request, signal)
       if (gate.reason !== 'ready') return reason = gate.reason
       await watch()

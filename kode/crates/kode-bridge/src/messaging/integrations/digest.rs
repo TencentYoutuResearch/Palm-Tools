@@ -14,7 +14,7 @@ pub struct Request {
     session: String,
     backend: String,
     #[serde(default)]
-    delegated: bool,
+    report_sources: Vec<String>,
     draft: Option<Draft>,
 }
 
@@ -86,7 +86,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let bot = owner
         .as_ref()
         .or_else(|| routing.session_bot(&input.session));
-    if input.delegated || routing.is_child(&input.session)
+    if !routing.digest_allowed(&input.session, &input.report_sources)
         || !config.allows(bot.map(|b| b.id.as_str()), &input.backend)
         || !bots::memory_policy(bot, settings(hub)?.memory_enabled).enabled
     {
@@ -216,7 +216,7 @@ mod tests {
         let request = || Request {
             session: "test-session".into(),
             backend: "claude".into(),
-            delegated: false,
+            report_sources: vec![],
             draft: Some(Draft {
                 body: concat!(
                     "For concurrent JSON settings writers, lock the complete read-modify-write ",
@@ -237,7 +237,7 @@ mod tests {
         );
         assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
         let mut delegated = request();
-        delegated.delegated = true;
+        delegated.report_sources = vec!["unrelated".into()];
         assert_eq!(
             run_with_config(&hub, delegated, config.clone())
                 .await
