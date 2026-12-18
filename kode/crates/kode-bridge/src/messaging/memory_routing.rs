@@ -430,6 +430,7 @@ impl Routing {
     }
 
     pub fn presentation(&self, key: &str) -> Value {
+        let key = key.strip_prefix("auto_digest:").unwrap_or(key);
         if let Some(id) = key.strip_prefix("bot:") {
             let bot = self.bot(id);
             return json!({"type":"bot", "bot_id": id,
@@ -450,6 +451,14 @@ fn inherited_is_unknown(owner: &str, author: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digest_presentation_preserves_the_underlying_owner() {
+        let routing = Routing::default();
+        for key in ["bot:example", "project:example"] {
+            assert_eq!(routing.presentation(&format!("auto_digest:{key}")), routing.presentation(key));
+        }
+    }
 
     #[test]
     fn resolves_nested_children_and_normalizes_legacy_scopes() {

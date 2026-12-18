@@ -13,6 +13,8 @@ use std::io::BufRead;
 pub struct Request {
     session: String,
     backend: String,
+    #[serde(default)]
+    delegated: bool,
     draft: Option<Draft>,
 }
 
@@ -22,6 +24,8 @@ struct Draft {
     body: String,
     evidence: Vec<String>,
     confidence: f64,
+    #[serde(default)]
+    applies_to: Vec<String>,
 }
 
 fn limit(
@@ -82,7 +86,8 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let bot = owner
         .as_ref()
         .or_else(|| routing.session_bot(&input.session));
-    if !config.allows(bot.map(|b| b.id.as_str()), &input.backend)
+    if (input.delegated && !config.allow_delegated_edits)
+        || !config.allows(bot.map(|b| b.id.as_str()), &input.backend)
         || !bots::memory_policy(bot, settings(hub)?.memory_enabled).enabled
     {
         return Ok(json!({"reason":"disabled"}));
@@ -117,20 +122,36 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     {
         return Ok(json!({"reason":"low_confidence"}));
     }
-    let hits = agent_tool(
+    // Preload is read-only. OR retrieval finds related vocabulary, not
+    // duplicates. The vault checks text_overlap and paths under its lock.
+    agent_tool(
         "memory_search",
-        &json!({"query":draft.body,"top_k":5,"compact":true}),
+        &json!({"query":draft.body,"top_k":5,"preload":true}),
         &memory.store,
         &memory.budget,
         &identity,
     )
     .await?;
-    if hits["hits"].as_array().is_some_and(|hits| !hits.is_empty()) {
-        return Ok(json!({"reason":"duplicate"}));
+    let title: String = draft
+        .body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+    if draft.applies_to.len() > 8
+        || draft.applies_to.iter().any(|path| {
+            path.starts_with('/')
+                || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+                || path.contains([':', '\\', '*', '?', '[', ']', '{', '}'])
+        })
+    {
+        return Ok(json!({"reason":"invalid_path"}));
     }
     let result = agent_tool(
         "memory_propose",
-        &json!({"body":draft.body,"tags":["auto_digest"],
+        &json!({"body":draft.body,"tags":["auto_digest"],"title":title,"applies_to":draft.applies_to,
         "confidence":draft.confidence,"evidence":draft.evidence}),
         &memory.store,
         &memory.budget,
@@ -163,6 +184,24 @@ mod tests {
         )
         .unwrap();
         let root = dir.path().join("memory");
+        // Optional local regression: copy only reviewed Markdown files. Never
+        // open the source database or write to the source directory.
+        if let Some(source) = std::env::var_os("DIGEST_EVAL_FACTS") {
+            let dest = root.join("vault/facts");
+            std::fs::create_dir_all(&dest).unwrap();
+            let mut count = 0;
+            for entry in std::fs::read_dir(source).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file()
+                    && entry.path().extension().is_some_and(|e| e == "md")
+                {
+                    std::fs::copy(entry.path(), dest.join(entry.file_name())).unwrap();
+                    count += 1;
+                }
+            }
+            assert!(count > 0);
+            eprintln!("Reviewed files copied into private test vault: {count}");
+        }
         let mem = Arc::new(crate::MemoryHandle {
             root: root.clone(),
             store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
@@ -177,9 +216,16 @@ mod tests {
         let request = || Request {
             session: "test-session".into(),
             backend: "claude".into(),
+            delegated: false,
             draft: Some(Draft {
-                body: "Restart the device after changing the serial baud rate.".into(),
-                evidence: vec!["Serial fixture passed after restart".into()],
+                body: concat!(
+                    "For concurrent JSON settings writers, lock the complete read-modify-write ",
+                    "cycle including the rename; atomic rename alone lets two writers read the ",
+                    "same snapshot and lose updates."
+                )
+                .into(),
+                evidence: vec!["Concurrent writer fixture passed".into()],
+                applies_to: vec![],
                 confidence: 0.95,
             }),
         };
@@ -190,6 +236,36 @@ mod tests {
             "disabled"
         );
         assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
+        let mut delegated = request();
+        delegated.delegated = true;
+        assert_eq!(
+            run_with_config(&hub, delegated, config.clone())
+                .await
+                .unwrap()["reason"],
+            "disabled"
+        );
+        let query = request().draft.unwrap().body;
+        {
+            let mut store = mem.store.lock().await;
+            let hits = store.search(&query, Some("shared"), 5, false).unwrap();
+            eprintln!("Pre-existing shared matches: {}", hits.len());
+            if std::env::var_os("DIGEST_EVAL_FACTS").is_none() {
+                store
+                    .write_for_test(
+                        "seed",
+                        None,
+                        kode_memory::Scope::Shared,
+                        "JSON translation files use the same locale identifier as the interface.",
+                        vec![],
+                        None,
+                    )
+                    .unwrap();
+            }
+            assert!(!store
+                .search(&query, Some("shared"), 5, false)
+                .unwrap()
+                .is_empty());
+        }
         assert_eq!(
             run_with_config(&hub, request(), config.clone())
                 .await
@@ -199,6 +275,12 @@ mod tests {
         super::super::route_memory(&hub, &mem).await.unwrap();
         let pending = mem.store.lock().await.list_pending().unwrap();
         assert_eq!(pending.len(), 1);
+        assert!(pending[0]
+            .meta
+            .title
+            .as_deref()
+            .unwrap()
+            .starts_with("For concurrent JSON"));
         assert_eq!(pending[0].meta.author, "auto_digest:test-session");
         assert_eq!(mem.budget.lock().await.peek_energy("test-session"), 15.0);
         mem.store
@@ -207,8 +289,25 @@ mod tests {
             .review(&pending[0].meta.id, kode_memory::store::Verdict::Approve)
             .unwrap();
         assert_eq!(
-            run_with_config(&hub, request(), config).await.unwrap()["reason"],
+            run_with_config(&hub, request(), config.clone())
+                .await
+                .unwrap()["reason"],
             "duplicate"
+        );
+        let mut scoped = request();
+        let draft = scoped.draft.as_mut().unwrap();
+        draft.body =
+            "Preserve the original file mode on replacement of managed preferences.".into();
+        draft.applies_to = vec!["src/settings.rs".into()];
+        assert_eq!(
+            run_with_config(&hub, scoped, config).await.unwrap()["reason"],
+            "submitted"
+        );
+        assert_eq!(
+            mem.store.lock().await.list_pending().unwrap()[0]
+                .meta
+                .applies_to,
+            ["src/settings.rs"]
         );
     }
 
