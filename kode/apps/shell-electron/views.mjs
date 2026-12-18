@@ -1,5 +1,5 @@
 import { previewAllowed } from './web-policy.mjs'
-import { BrowserWindow, WebContentsView, app, session, shell } from 'electron'
+import { BrowserWindow, powerMonitor, WebContentsView, app, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -86,7 +86,7 @@ export class Views {
       const embed = (await readFile(this.paths.embed, 'utf8')).replace('__KODE_EMBED_CONFIG__', JSON.stringify(config))
       if (this.pending.get(id) !== generation) return
       const native = new WebContentsView({
-        webPreferences: { preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
+        webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
       })
       // Native children cover the GUI's startup progress. Attach at the target
       // size but keep the view and its overlays hidden until navigation finishes.
@@ -96,6 +96,18 @@ export class Views {
       this.items.set(id, current)
       this.window.contentView.addChildView(native)
       const contents = native.webContents
+      if (config.localDsh) {
+        const updatePower = () => {
+          if (!contents.isDestroyed()) contents.send('kode:power', powerMonitor.isOnBatteryPower())
+        }
+        contents.on('dom-ready', updatePower)
+        powerMonitor.on('on-battery', updatePower)
+        powerMonitor.on('on-ac', updatePower)
+        contents.once('destroyed', () => {
+          powerMonitor.off('on-battery', updatePower)
+          powerMonitor.off('on-ac', updatePower)
+        })
+      }
       this.log('create', current)
       contents.on('render-process-gone', (_event, details) => {
         this.log('render-process-gone', current, { reason: details.reason, exitCode: details.exitCode })
@@ -188,6 +200,13 @@ export class Views {
     this.syncOverlays()
   }
   syncOverlays() {
+    const covered = Boolean(this.get('kode.new-ui', 'dsh')?.visible)
+    const gui = this.window.webContents
+    if (covered !== Boolean(this.covered) && !gui.isDestroyed()) {
+      this.covered = covered
+      gui.setBackgroundThrottling(true)
+      gui.send('kode:coverage', covered)
+    }
     for (const record of this.items.values()) {
       record.blocked = [...this.items.values()].some(child => child.visible && child.parent === record)
       this.browser.restack(record)

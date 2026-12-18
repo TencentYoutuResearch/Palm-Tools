@@ -43,3 +43,8 @@ if (!mark()) {
   const observer = new MutationObserver(() => { if (mark()) observer.disconnect() })
   observer.observe(document, { childList: true })
 }
+
+ipcRenderer.on('kode:power', (_event, battery) => {
+  document.documentElement.toggleAttribute('data-kode-battery', battery)
+  window.dispatchEvent(new Event('kode-power'))
+})

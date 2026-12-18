@@ -1,3 +1,4 @@
+import { visiblePoll } from './visible_poll'
 import { writable, get, derived } from 'svelte/store'
 import { invoke, type UnlistenFn } from './host_bridge.ts'
 import {
@@ -336,13 +337,13 @@ let eventSubscriptions: { controller: AbortController; ready: Promise<void> } | 
 /** Kode is quitting: CLI exits from here on are not tabs closing. */
 let quitting = false
 
-let sharedTimer: ReturnType<typeof setInterval> | null = null
+let sharedTimer: (() => void) | null = null
 /** Polling can publish and select tabs. Wait until setup has selected a mode. */
 export function startSharedSessionPolling(): void {
   if (sharedTimer !== null) return
-  sharedTimer = setInterval(() => {
+  sharedTimer = visiblePoll(() => {
     void refreshSharedSessions().catch(error => console.warn('Shared runtime unavailable:', error))
-  }, 2000)
+  }, 2000, false)
 }
 
 let sharedRefresh: Promise<void> | null = null
@@ -595,7 +596,7 @@ async function registerSessionEvents(signal: AbortSignal) {
 }
 
 export function stopEventSubscriptions() {
-  if (sharedTimer !== null) clearInterval(sharedTimer)
+  sharedTimer?.()
   sharedTimer = null
   const current = eventSubscriptions
   eventSubscriptions = null
