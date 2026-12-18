@@ -616,6 +616,9 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, mut args: Value) -> Resul
     if !policy.auto_recall && name == "memory_search" && args["preload"] == true {
         return Ok(json!({"hits":[]}));
     }
+    if name == "memory_propose" && routing.is_child(source) {
+        bail!("Only the parent session can propose memories")
+    }
     let identity = routing.identity(source, bot);
     if let Some(scope) = args["scope"].as_str() {
         args["scope"] = Value::String(routing.request_scope(source, scope));
@@ -861,9 +864,11 @@ mod tests {
         assert_eq!(budget["scope"], "bot:bot_example");
         assert!((budget["energy"].as_f64().unwrap() - 14.0).abs() < 0.05);
 
+        assert!(tool(&hub, "session-a", "memory_propose", json!({"body":"child"}))
+            .await.unwrap_err().to_string().contains("parent session"));
         let p2 = tool(
             &hub,
-            "session-a",
+            "session-root",
             "memory_propose",
             json!({
                 "scope": "shared",
@@ -1243,3 +1248,4 @@ mod tests {
         assert_eq!(reset.worktree_cleanup_ttl_hours, 720);
     }
 }
+pub(super) mod digest;

@@ -24,6 +24,15 @@
     { key: 'session_max_children', min: 1, max: 64, fallback: 10, label: 'maxChildren' },
     { key: 'session_recent_days', min: 1, max: 3650, fallback: 7, label: 'recentDays' },
   ]
+  type Digest = { enabled: boolean; backends: string[]; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
+  let digest = $state<Digest | null>(null)
+  onMount(() => { void invoke<Digest>('integration_action', { action: 'auto_digest' }).then(value => { digest = value }, () => {}) })
+  async function saveDigest(payload: Digest) {
+    busy = true
+    try { digest = await invoke<Digest>('integration_action', { action: 'auto_digest', payload }) }
+    catch (e) { error = String(e) }
+    finally { busy = false }
+  }
   let settings: Settings | null = $state(null)
   let rootDirDraft = $state('')
   let rootDirDirty = $state(false)
@@ -122,6 +131,19 @@
         <button class="toggle" class:enabled={Boolean(settings[key as 'messaging_enabled' | 'memory_enabled'])} type="button" role="switch" aria-checked={Boolean(settings[key as 'messaging_enabled' | 'memory_enabled'])} aria-labelledby={`integration-${key}`} disabled={busy} onclick={() => toggle(key as 'messaging_enabled' | 'memory_enabled')}><span></span></button>
       </div>
     {/each}
+    {#if digest}
+      <div class="feature">
+        <div>
+          <h3 id="digest">{tr('settings.integrations.digest')}</h3>
+          <p>{tr('settings.integrations.digestDescription')}</p>
+          {#each ['claude', 'codebuddy'] as backend}
+            <label><input type="checkbox" disabled={busy} checked={digest.backends.includes(backend)}
+              onchange={e => digest && saveDigest({ ...digest, backends: e.currentTarget.checked ? [...digest.backends, backend] : digest.backends.filter(b => b !== backend) })} />{backend}</label>
+          {/each}
+        </div>
+        <button class="toggle" class:enabled={digest.enabled} type="button" role="switch" aria-checked={digest.enabled} aria-labelledby="digest" disabled={busy} onclick={() => digest && saveDigest({ ...digest, enabled: !digest.enabled })}><span></span></button>
+      </div>
+    {/if}
     <div class="setup">
       <h3>{tr('settings.integrations.worktreeTitle')}</h3>
       <p class="description">{tr('settings.integrations.worktreeDescription')}</p>

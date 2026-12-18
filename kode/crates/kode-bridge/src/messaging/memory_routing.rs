@@ -276,6 +276,15 @@ impl Routing {
 
     /// A write preference must never change ownership migration or the
     /// project's allowed scopes. Keep resolve() independent of preferences.
+    pub fn is_child(&self, source: &str) -> bool {
+        let dto = self.sessions.get(source);
+        self.parents.contains_key(source)
+            || dto.and_then(|row| row["runtime_session_id"].as_str())
+                .is_some_and(|id| self.parents.contains_key(id))
+            || dto.and_then(|row| row["id"].as_u64())
+                .is_some_and(|id| self.parents.contains_key(&id.to_string()))
+    }
+
     pub fn identity(&self, source: &str, bot: Option<&bots::Bot>) -> kode_memory::mcp_server::AgentIdentity {
         self.identity_with_inheritance(source, bot, bot.is_some() && kode_memory::runtime_context::memory_workspace_inheritance())
     }
@@ -427,6 +436,10 @@ impl Routing {
     }
 
     pub fn rewrite(&self, author: &str, session: Option<&str>, scope: &str) -> (String, String) {
+        // Approval and penalties must stay on the isolated digest account.
+        if author.starts_with("auto_digest:") {
+            return (author.to_owned(), scope.to_owned());
+        }
         let (owner, inherited) = self.resolve(session.unwrap_or(author));
         let normalized = self.scope(scope);
         // Session lineage is not proof of a historical fact's ownership.
@@ -447,6 +460,7 @@ impl Routing {
     }
 
     pub fn presentation(&self, key: &str) -> Value {
+        let key = key.strip_prefix("auto_digest:").unwrap_or(key);
         if let Some(id) = key.strip_prefix("bot:") {
             let bot = self.bot(id);
             return json!({"type":"bot", "bot_id": id,
@@ -549,6 +563,14 @@ mod tests {
             assert_eq!(id.project_scope.as_deref(), Some("project:repo-b"));
             assert_eq!(id.default_scope, id.project_scope);
             assert_eq!(id.scopes().contains(&"project:repo-a".to_string()), enabled);
+        }
+    }
+
+    #[test]
+    fn digest_presentation_preserves_the_underlying_owner() {
+        let routing = Routing::default();
+        for key in ["bot:example", "project:example"] {
+            assert_eq!(routing.presentation(&format!("auto_digest:{key}")), routing.presentation(key));
         }
     }
 

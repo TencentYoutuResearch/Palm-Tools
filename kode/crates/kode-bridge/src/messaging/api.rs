@@ -94,6 +94,8 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/worktrees/sync-primary", post(worktrees_sync_primary))
         .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
         .route("/api/v1/messaging/worktrees/migrate-workspaces", post(worktrees_migrate_workspaces))
+        .route("/api/v1/messaging/memory/auto-digest", get(digest_config).post(save_digest))
+        .route("/api/v1/messaging/memory/auto-digest/run", post(run_digest))
         .route("/api/v1/messaging/memory/git", get(memory_git_status).post(memory_git_configure))
         .route("/api/v1/messaging/memory/git/sync", post(memory_git_sync))
         .route("/api/v1/messaging/memory/tool", post(memory_tool))
@@ -1874,4 +1876,22 @@ async fn pending_cancellations(
         None
     };
     Ok(Json(json!({"cancellations":records,"next":next})))
+}
+
+use kode_memory::runtime_context::AutoDigest;
+
+async fn digest_config(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<AutoDigest>> {
+    admin(&hub, &h)?;
+    Ok(Json(AutoDigest::load()))
+}
+
+async fn save_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<AutoDigest>) -> Result<Json<AutoDigest>> {
+    admin(&hub, &h)?;
+    tokio::task::spawn_blocking(move || input.save()).await.map_err(anyhow::Error::from)??;
+    Ok(Json(AutoDigest::load()))
+}
+
+async fn run_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::integrations::digest::Request>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::integrations::digest::run(&hub, input).await?))
 }

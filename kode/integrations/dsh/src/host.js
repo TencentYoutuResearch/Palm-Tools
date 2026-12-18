@@ -660,7 +660,8 @@ export async function apply(ctx, config = {}) {
         }
       }
     }
-    for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
+    const childSession = agent.session?.header?.parentSession || agent.session?.header?.origin === 'subagent' || agent.session?.header?.delegationDepth > 0
+    for (const tool of memoryTools.filter(tool => !childSession || tool.name !== 'memory_propose')) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
       await linkNativeLineage(signal)
       // Per-call routing state: these must live inside the tool callback, not
       // inside linkNativeLineage (PR #162 left them there, making every
@@ -887,6 +888,8 @@ export async function apply(ctx, config = {}) {
   )
   ctx.provide?.('kodeMessagingTools', {
     readCatalog: readSessionCatalog,
+    digest: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
+    digestSettings: signal => admin.call(PREFIX + 'memory/auto-digest', undefined, signal),
     ensure: async (agent, { signal } = {}) => {
       if (!shouldInstall(agent) || stop.signal.aborted || agent.disposed) return
       if (active.get(agent.id)?.agent === agent) return

@@ -48,6 +48,7 @@ pub async fn integration_action(action: String, payload: Option<Value>) -> Resul
         "status" => Ok(
             json!({"settings":call("/integrations",None).await?,"cloud":call("/cloud/status",None).await?}),
         ),
+        "auto_digest" => call("/memory/auto-digest", payload).await,
         "configure" => call("/integrations", Some(payload.ok_or("Missing settings")?)).await,
         // Shared lifecycle policy (GET = dry-run inventory/tree, POST = apply).
         "session_lifecycle" => call("/session-lifecycle", None).await,
