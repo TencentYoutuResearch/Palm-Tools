@@ -33,6 +33,35 @@ use tokio::time::sleep;
 
 use crate::{BridgeBus, EventEnvelope};
 
+pub(crate) fn strip_task_board_prompt<'a>(role: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
+    const START: &str = "[Kode task board rule for this turn]\n";
+    const END: &str = "\n[/Kode task board rule for this turn]";
+    if role != "user" {
+        return text.into();
+    }
+    let mut rest = text;
+    let mut clean = String::new();
+    while let Some(first) = rest.find(START) {
+        let search = first + START.len() - 1;
+        let Some(offset) = rest[search..].find(END) else { break };
+        let end = search + offset;
+        // A later BEGIN supersedes an unmatched one. Keep the preceding user text.
+        let start = rest[..=end].rfind(START).expect("BEGIN precedes END");
+        let before = &rest[..start];
+        clean.push_str(if before.ends_with(START) {
+            before
+        } else {
+            before.strip_suffix('\n').unwrap_or(before)
+        });
+        rest = &rest[end + END.len()..];
+    }
+    if rest.len() == text.len() {
+        return text.into();
+    }
+    clean.push_str(rest);
+    clean.into()
+}
+
 /// 启动语义 tail。task 在 bus 不再有强引用 / 文件被删 时自然退出。
 ///
 /// `is_resume`:true 时使用带全局搜索兜底的路径解析(cwd 不确定时也能找到文件)。
@@ -269,7 +298,8 @@ fn parse_codebuddy_message(id: SessionId, v: &Value) -> Vec<EventEnvelope> {
         .as_ref()
         .map(crate::session_images::from_content)
         .unwrap_or_default();
-    let trimmed = text.trim();
+    let visible = strip_task_board_prompt(role, &text);
+    let trimmed = visible.trim();
     if trimmed.is_empty() && images.is_empty() {
         return vec![];
     }
@@ -752,12 +782,14 @@ fn parse_claude(id: SessionId, line: &str) -> Vec<EventEnvelope> {
         }
     }
 
-    let merged = text_parts.join("\n").trim().to_string();
+    let merged = text_parts.join("\n");
+    let visible = strip_task_board_prompt(&role, &merged);
+    let merged = visible.trim();
     if !merged.is_empty() || !images.is_empty() {
         let mut payload = json!({
-            "id": format!("{}-{}", id, message_hash(&merged, &images)),
+            "id": format!("{}-{}", id, message_hash(merged, &images)),
             "role": role,
-            "text": cap_text(&merged, 16 * 1024),
+            "text": cap_text(merged, 16 * 1024),
             "tool_calls": tool_call_ids,
             "timestamp_ms": timestamp_ms,
         });
@@ -801,7 +833,8 @@ fn parse_codex_response_item(id: SessionId, v: &Value) -> Vec<EventEnvelope> {
         .get("content")
         .and_then(content_to_text)
         .unwrap_or_default();
-    let trimmed = text.trim();
+    let visible = strip_task_board_prompt(role, &text);
+    let trimmed = visible.trim();
     if is_codex_control_message(role, trimmed) {
         return vec![];
     }
@@ -903,7 +936,7 @@ fn parse_cursor(id: SessionId, line: &str) -> Vec<EventEnvelope> {
     let mut events = Vec::new();
     if let Some(text) = content_to_text(content) {
         let text = if role == "user" {
-            cursor_user_query(&text)
+            cursor_user_query(&strip_task_board_prompt(role, &text))
         } else {
             text.trim().to_string()
         };
@@ -1326,6 +1359,27 @@ pub(crate) fn value_to_preview(v: &Value, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_board_cleanup_keeps_unmatched_markers_and_surrounding_text() {
+        let begin = "[Kode task board rule for this turn]\n";
+        let end = "\n[/Kode task board rule for this turn]";
+        let prompt = format!("{begin}Private task{end}");
+        let orphan = format!("Quoted marker:\n{begin}Keep this user text  ");
+        let user = format!("{orphan}\n{prompt}\nContinue\n{prompt}\n{begin}Unclosed");
+        assert_eq!(
+            strip_task_board_prompt("user", &user),
+            format!("{orphan}\nContinue\n{begin}Unclosed")
+        );
+        let adjacent = format!("{begin}{prompt}");
+        assert_eq!(strip_task_board_prompt("user", &adjacent), begin);
+        assert_eq!(strip_task_board_prompt("user", &orphan), orphan);
+        let empty = format!("{orphan}\n{}{end}", begin.trim_end());
+        assert_eq!(strip_task_board_prompt("user", &empty), orphan);
+        assert_eq!(strip_task_board_prompt("user", end), end);
+        assert_eq!(strip_task_board_prompt("user", &prompt), "");
+        assert_eq!(strip_task_board_prompt("assistant", &user), user);
+    }
 
     #[test]
     fn kimi_wire_turn_maps_to_messages_tools_and_lifecycle() {

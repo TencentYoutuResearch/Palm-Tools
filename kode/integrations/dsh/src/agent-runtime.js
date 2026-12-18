@@ -27,7 +27,7 @@ import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
-import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
+import { delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
 import { memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, rememberToolHits } from './memory-keywords.js'
 
@@ -726,10 +726,11 @@ export class AgentRuntimeAdapter {
       const firstTitle = !command && !edit && firstTaskTitle(agent, messages, options)
       const codex = profile.type === 'codex' || profile.protocol === 'codex'
       const useTriggerRule = !command && shouldReadDelegationTrigger(agent.session, messages, options.tools, options.nativeContinuation)
+      const useTaskBoard = !command && shouldReadTaskBoard(agent.session, incoming, options.tools, options.nativeContinuation)
       const hasMemoryTool = Boolean(options.tools?.some(tool => tool.name === 'memory_search'))
       const mayNeedMemory = !command && !options.nativeContinuation && hasMemoryTool
       const needSettings = Boolean(firstTitle || useTriggerRule || mayNeedMemory)
-      const needCatalog = Boolean(useTriggerRule || mayNeedMemory)
+      const needCatalog = Boolean(useTriggerRule || useTaskBoard || mayNeedMemory)
       const [settings, toolsCatalog] = await Promise.all([
         needSettings ? this.readIntegrationSettings(signal) : Promise.resolve(undefined),
         needCatalog ? this.readSessionCatalog(agent, signal) : Promise.resolve(undefined),
@@ -839,8 +840,10 @@ export class AgentRuntimeAdapter {
         if (recall) input.push(recall)
       }
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, catalog: toolsCatalog })
+      const taskBoard = useTaskBoard && taskBoardInput({ codex, catalog: toolsCatalog })
       // Send through the native protocol only; the DSH transcript retains the original user message.
       if (trigger) input.push(trigger)
+      if (taskBoard) input.push(taskBoard)
       const explicitFast = options.fast ?? fastPreference(this.ctx.sessionProjections?.stateOf(agent.session, 'kodeFast'), options)
       if (requestTool && runtime.tools?.some(tool => tool.name === nameSessionTool.name)) {
         input.push({ type: 'text', annotations: { audience: ['assistant'] }, text: `[Kode session metadata] After analyzing this task, call ${nameSessionTool.name} once. ${namingInstruction(settings)} Continue the user's task normally.` })
@@ -877,8 +880,11 @@ export class AgentRuntimeAdapter {
         text = ''; reasoning = ''; textIndex = undefined; reasoningIndex = undefined; textItemId = undefined
         if (options.onAssistantMessageBoundary) nextIndex = 0
       }
+      runtime.observing = Boolean(options.nativeContinuation)
       for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, modelConfig: options.modelConfig, serviceTier, signal, command, skillNames, observe: options.nativeContinuation })) {
         const { method, params } = event
+        // The original user message is already in the DSH log.
+        if (params?.item?.type === 'userMessage' && params.item.content?.some(part => typeof part.text === 'string' && stripTaskBoardInput(part.text) !== part.text)) continue
         if (compactBoundary(event)) compacted = true
         if (method === 'turn/completed' && params.turn?.status === 'completed') turnCompleted = true
         if (firstTitle && method === 'turn/completed' && params.turn?.status === 'completed' && firstTitle.accepts(true)) {
@@ -979,6 +985,7 @@ export class AgentRuntimeAdapter {
       }
       throw error
     } finally {
+      if (runtime) runtime.observing = false
       this.busy.delete(agent.id)
       this.stepPreparers.delete(agent.id)
       if (completed && runtime?.extensionsStale) await this.closeSession(agent.id)
@@ -1018,13 +1025,17 @@ export class AgentRuntimeAdapter {
     const profile = this.profiles.binding(agent.id)?.profile
     const codex = profile?.type === 'codex' || profile?.protocol === 'codex'
     const input = await nativeInput([message], { codex, signal, attachments: agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments') })
-    if (shouldReadDelegationTrigger(agent.session, [message], runtime.tools)) {
+    const useTriggerRule = shouldReadDelegationTrigger(agent.session, [message], runtime.tools)
+    const useTaskBoard = shouldReadTaskBoard(agent.session, [message], runtime.tools, runtime.observing)
+    if (useTriggerRule || useTaskBoard) {
       const [settings, toolsCatalog] = await Promise.all([
-        this.readIntegrationSettings(signal),
+        useTriggerRule ? this.readIntegrationSettings(signal) : undefined,
         this.readSessionCatalog(agent, signal),
       ])
-      const trigger = delegationTriggerInput(settings, { codex, steering: true, catalog: toolsCatalog })
+      const trigger = useTriggerRule && delegationTriggerInput(settings, { codex, steering: true, catalog: toolsCatalog })
+      const taskBoard = useTaskBoard && taskBoardInput({ codex, steering: true, catalog: toolsCatalog })
       if (trigger) input.push(trigger)
+      if (taskBoard) input.push(taskBoard)
     }
     const text = ['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
     const names = [...text.matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1])

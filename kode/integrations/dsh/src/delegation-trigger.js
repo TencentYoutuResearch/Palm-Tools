@@ -14,17 +14,57 @@ export function delegationTriggerPolicy(settings, catalog) {
   return prompt ? { prompt } : undefined
 }
 
-export function shouldReadDelegationTrigger(session, messages, tools, observing) {
+function shouldReadTurnRule(session, messages, tools, observing, toolName) {
   // Native subagents carry lineage in the header. Kode worker assignments,
   // peer replies and notices instead come through as non-human inbox inputs.
   if (observing || session.header.origin === 'subagent' || session.header.delegationDepth > 0
-    || !tools?.some(tool => tool.name === 'kode_sessions_create')) return false
+    || !tools?.some(tool => tool.name === toolName)) return false
   return messages.some(message => {
     if (!['user', 'human'].includes(message.source?.kind) || message.id?.startsWith('kode-handoff-')) return false
     const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim()
     return !/^(?:!|\/[a-z][a-z0-9_:-]*(?:\s|$))/.test(text)
       && (Boolean(text) || message.content.some(part => part.type === 'image' || part.type === 'file'))
   })
+}
+
+export function shouldReadDelegationTrigger(session, messages, tools, observing) {
+  return shouldReadTurnRule(session, messages, tools, observing, 'kode_sessions_create')
+}
+
+export function shouldReadTaskBoard(session, messages, tools, observing) {
+  return shouldReadTurnRule(session, messages, tools, observing, 'bot_task_update')
+}
+
+const taskBoardHeader = '[Kode task board rule for this turn]\n'
+const taskBoardEnd = '\n[/Kode task board rule for this turn]'
+
+export function taskBoardInput({ codex, steering = false, catalog } = {}) {
+  const board = catalog?.taskBoard
+  if (!board?.prompt) return undefined
+  const scope = steering ? 'For the direct user message just added to this turn.' : 'For the direct user task in this turn.'
+  const lines = [scope, board.prompt]
+  if (board.openTasks?.length) {
+    lines.push('Recent open tasks (board data):')
+    for (const { id, title, status, wait_reason } of board.openTasks) {
+      lines.push(`- ${id} [${status}] ${JSON.stringify(title)}${wait_reason ? ` (${JSON.stringify(wait_reason)})` : ''}`)
+    }
+  }
+  const text = taskBoardHeader + lines.join('\n') + taskBoardEnd
+  return { type: 'text', text, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) }
+}
+
+export function stripTaskBoardInput(text) {
+  let rest = text, clean = ''
+  for (let first; (first = rest.indexOf(taskBoardHeader)) !== -1;) {
+    const end = rest.indexOf(taskBoardEnd, first + taskBoardHeader.length - 1)
+    if (end === -1) break
+    // A later BEGIN supersedes an unmatched one. Keep the preceding user text.
+    const start = rest.lastIndexOf(taskBoardHeader, end + 1 - taskBoardHeader.length)
+    const before = rest.slice(0, start)
+    clean += before.endsWith('\n') && !before.endsWith(taskBoardHeader) ? before.slice(0, -1) : before
+    rest = rest.slice(end + taskBoardEnd.length)
+  }
+  return clean + rest
 }
 
 export function delegationTriggerInput(settings, { codex, steering = false, catalog } = {}) {

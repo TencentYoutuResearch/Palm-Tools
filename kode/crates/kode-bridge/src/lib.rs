@@ -2271,6 +2271,7 @@ fn parse_transcript_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> 
                 _ => continue,
             };
             if let Some(text) = json_content_to_text(&message["content"]) {
+                let text = semantic::strip_task_board_prompt(role, &text);
                 if !is_control_line(role, text.trim()) {
                     messages.push(json!({"role":role,"text":text.trim(),"kind":"text"}));
                 }
@@ -2287,7 +2288,7 @@ fn parse_transcript_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> 
             };
             if let Some(raw) = json_content_to_text(&v["message"]["content"]) {
                 let text = if role == "user" {
-                    semantic::cursor_user_query(&raw)
+                    semantic::cursor_user_query(&semantic::strip_task_board_prompt(role, &raw))
                 } else {
                     raw.trim().to_string()
                 };
@@ -2314,6 +2315,7 @@ fn parse_transcript_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> 
                 let Some(text) = json_content_to_text(content) else {
                     continue;
                 };
+                let text = semantic::strip_task_board_prompt(out_role, &text);
                 let trimmed = text.trim();
                 if is_control_line(out_role, trimmed) {
                     continue;
