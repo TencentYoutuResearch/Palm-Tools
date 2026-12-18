@@ -164,6 +164,10 @@ async fn workbench_configuration_is_durable_versioned_and_not_agent_accessible()
     let s = server("workbench-test", vec![]).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/workbench/documents/ssh-hosts", s.url);
+    let unchanged = client.get(&url).query(&[("if_none_match_rev", 0)]).bearer_auth("admin-test").send().await.unwrap();
+    assert_eq!(unchanged.status(), 304);
+    assert_eq!(unchanged.headers()["etag"], "\"0\"");
+    assert!(unchanged.bytes().await.unwrap().is_empty());
     let absent: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().json().await.unwrap();
     assert_eq!(absent, json!({"revision":0,"value":null}));
     let saved: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"expected_revision":0,"value":[{"id":"build","token":"server-only-secret"}]})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
@@ -2723,4 +2727,24 @@ async fn memory_git_routes_configure_and_sync_the_owner_vault() {
     assert_eq!(status["auto_sync"], false);
     assert_eq!(status["auto_push"], false);
     assert_eq!(status["last_success"]["report"]["pushed"], true);
+}
+
+#[tokio::test]
+async fn runtime_sessions_live_only_composes_with_runtime_and_presence_queries() {
+    let s = server("live-query", vec![]).await;
+    let publication = serde_json::from_value(json!({
+        "runtime":"dsh","boot_id":"test","sessions":[
+            {"session_id":"still-here","dto":{"status":"idle"}},
+            {"session_id":"closed","dto":{"status":"exited"}}
+        ]
+    })).unwrap();
+    s._ctx.runtimes.publish(&s._ctx, publication).unwrap();
+    let client = reqwest::Client::new();
+    for (query, count) in [("", 2), ("live_only=1", 1), ("live_only=true&runtime=dsh", 1),
+        ("live_only=1&runtime=gui", 0), ("live_only=1&runtimes_only=1", 0)] {
+        let result: Value = client.get(format!("{}/api/v1/messaging/runtime/sessions?{query}", s.url))
+            .bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(result["sessions"].as_array().unwrap().len(), count, "{query}");
+        if count == 1 { assert_eq!(result["sessions"][0]["status"], "idle"); }
+    }
 }
