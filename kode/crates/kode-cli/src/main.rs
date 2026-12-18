@@ -371,7 +371,13 @@ fn detect_multicall(argv0: Option<&str>) -> Option<&'static str> {
     }
 }
 
+mod stdio_proxy;
+
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--stdio-mcp-proxy")) {
+        return tokio::runtime::Builder::new_current_thread().enable_all().build()?
+            .block_on(stdio_proxy::run());
+    }
     // A serial stdio helper does not need a worker per logical CPU. Select
     // the runtime before starting any threads, including on multicall installs.
     let alias = detect_multicall(std::env::args().next().as_deref());
