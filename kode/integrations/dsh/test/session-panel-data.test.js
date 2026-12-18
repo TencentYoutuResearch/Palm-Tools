@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import vm from 'node:vm'
 import { relayInput } from '../src/message-pages.js'
 import { reviewReference, sessionPanelProjection } from '../src/session-panel-data.js'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const text = value => [{ type: 'text', text: value }]
 const assistant = value => ({ type: 'assistant/message', surfaceOp: 'append', data: { message: { content: text(value) } } })
@@ -100,6 +102,50 @@ test('review status is keyed by provider URL and survives later mentions', () =>
   assert.equal(project(event,assistant(url.replace('/org/','/other/'))).reviews[0].status,undefined)
 })
 
+test('prefixed gongfeng MCP servers are recognized and MR URL variants deduplicate by reviewKey', () => {
+  const dashed = 'https://git.woa.com/team/repo/-/merge_requests/1507'
+  const plain = 'https://git.woa.com/team/repo/merge_requests/1507'
+  const toolResult = payload => ({ type: 'tool/result', data: { message: { content: text(JSON.stringify(payload)) } } })
+
+  // 1. Plugin-prefixed server (palm-device-toolkit_gongfeng) builds gongfengUrl from project_id + iid and matches both URL variants.
+  const prefixedFallback = toolResult({
+    server: 'palm-device-toolkit_gongfeng',
+    status: 'completed',
+    arguments: { tool_args: { project_id: 'team/repo' } },
+    result: { structuredContent: { iid: 1507, state: 'merged' } },
+  })
+  const deduped = project(prefixedFallback, assistant(plain), assistant(dashed))
+  assert.deepEqual(deduped.reviews, [
+    { url: dashed, repo: 'team/repo', number: '1507', kind: 'MR', status: 'merged' },
+  ])
+
+  // Reverse mention order (/-/merge_requests/ then /merge_requests/ in one or multiple messages) also keeps one row.
+  const reverseDeduped = project(assistant(`${dashed} and ${plain}`), prefixedFallback)
+  assert.deepEqual(reverseDeduped.reviews, [
+    { url: plain, repo: 'team/repo', number: '1507', kind: 'MR', status: 'merged' },
+  ])
+
+  // Hyphen-prefixed server with explicit web_url also works; unseparated suffix or unsafe project_id is ignored.
+  const hyphenEvent = toolResult({
+    server: 'palm-toolkit-gongfeng',
+    status: 'completed',
+    result: { structuredContent: { web_url: dashed, iid: 1507, state: 'opened', draft: true } },
+  })
+  const rejectedServer = toolResult({
+    server: 'notgongfeng',
+    status: 'completed',
+    arguments: { project_id: 'team/repo' },
+    result: { structuredContent: { iid: 1507, state: 'closed' } },
+  })
+  const unsafeProject = toolResult({
+    server: 'palm-device-toolkit_gongfeng',
+    status: 'completed',
+    arguments: { project_id: '../etc/passwd' },
+    result: { structuredContent: { iid: 1507, state: 'closed' } },
+  })
+  assert.equal(project(hyphenEvent, rejectedServer, unsafeProject, assistant(plain)).reviews[0].status, 'draft')
+})
+
 test('delivery evidence keeps the newest peer receipt separate from a reply and the send-time status', () => {
   const target = {node_id:'peer',session_id:'s'}
   const message = {id:'m',target,content:'hello',status:'queued'}
@@ -126,4 +172,211 @@ test('removal survives replay, provider URL variants and later mentions, scoped 
   const native=action=>({type:'plugin:forge-session/binding',data:{url,action}})
   assert.deepEqual(project(mention,native('dismiss'),other).reviews,[])
   assert.equal(project(mention,native('dismiss'),native('track')).reviews.length,1)
+})
+
+test('panelAvatarState downgrades stale running snapshot when live running is false, and PanelAgentRow overlays live status/catalog', async () => {
+  const source = await readAgentClientSource()
+  const panelSlice = source.slice(source.indexOf('  // ── Profile-card child rows'), source.indexOf('  function useSlotEntry('))
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+  const makeScope = ({ directory = { current: 'local', hosts: [] }, roster, statuses = new Map(), catalog = {} } = {}) => {
+    const scope = {
+      h, kodeT, SettingsTag: 'SettingsTag', AgentAvatar: 'AgentAvatar', SessionPanelRow: 'SessionPanelRow',
+      useWorkspaceDirectory: () => directory,
+      useBotsData: () => roster,
+      useSessionStatuses: () => statuses,
+      useSessionCatalog: () => catalog,
+    }
+    vm.runInNewContext(panelSlice, scope)
+    return scope
+  }
+
+  const { panelAvatarState } = makeScope()
+  assert.equal(panelAvatarState('busy', { running: false, unread: false }), 'idle')
+  assert.equal(panelAvatarState('busy', { running: false, unread: true }), 'done')
+  assert.equal(panelAvatarState('running', { running: false }), 'idle')
+  assert.equal(panelAvatarState('starting', { running: false, unread: true }), 'done')
+  assert.equal(panelAvatarState('working', { running: false, unread: false }), 'idle')
+  assert.equal(panelAvatarState('in_progress', { running: false, unread: true }), 'done')
+  // Unspecified running preserves reported running; non-running states stay intact.
+  assert.equal(panelAvatarState('busy', { unread: true }), 'running')
+  assert.equal(panelAvatarState('failed', { running: false, unread: true }), 'failed')
+  assert.equal(panelAvatarState('waiting', { running: false, unread: true }), 'awaiting')
+  assert.equal(panelAvatarState('delegating', { running: false, unread: true }), 'delegating')
+  assert.equal(panelAvatarState('busy', { pending: { kind: 'approval' }, running: false }), 'awaiting')
+
+  // PanelAgentRow: stale row.status='busy' downgrades via live uiSession.sessionStatus.
+  const idleRow = makeScope({
+    statuses: new Map([['c1', { running: false, completionUnread: false }]]),
+  }).PanelAgentRow({ row: { id: 'c1', status: 'busy', kind: 'subtask' }, title: 'Child', kind: '子任务' })
+  assert.equal(idleRow.props.icon.props.status, 'idle')
+
+  const doneRow = makeScope({
+    statuses: new Map([['c1', { running: false, completionUnread: true }]]),
+  }).PanelAgentRow({ row: { id: 'c1', status: 'busy', kind: 'subtask' }, title: 'Child', kind: '子任务' })
+  assert.equal(doneRow.props.icon.props.status, 'done')
+
+  // PanelAgentRow: falls back to live useSessionCatalog() running=false when sessionStatus has no entry.
+  const catalogIdleRow = makeScope({
+    catalog: { c2: { running: false, title: 'Live Title' } },
+  }).PanelAgentRow({ row: { id: 'c2', status: 'busy', kind: 'helper' }, title: 'Live Title', kind: '子会话' })
+  assert.equal(catalogIdleRow.props.icon.props.status, 'idle')
+})
+
+test('BotSessionsSection triggers light-throttled refreshBots on mount (even when initially empty) and overlays live catalog titles', async () => {
+  const source = await readAgentClientSource()
+  const botSessionsSlice = source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  // ── P0: the session tree'))
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+
+  const refreshCalls = []
+  let host = 'local'
+  let roster = { bots: [{ id: 'b1', main_session_id: 'm1', sessions: [{ id: 'm1' }] }] }
+  let catalog = { c1: { title: '最新子任务标题', running: false } }
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT,
+    PanelList: 'PanelList',
+    PanelAgentRow: 'PanelAgentRow',
+    panelKindLabels: { subtask: '子任务', helper: '子会话' },
+    cardKey: id => id,
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: fn => fn(),
+    useWorkspaceDirectory: () => ({ current: host, hosts: [] }),
+    useBotsData: () => roster,
+    useSessionCatalog: () => catalog,
+    botOfSession: (data, id) => data?.bots?.find(b => b.main_session_id === id || b.sessions?.some(s => s.id === id)),
+    avatarContext: { get: () => ({ openSession() {} }) },
+    refreshBots: opts => { refreshCalls.push(opts); return Promise.resolve() },
+    botsCall: async () => roster,
+    publishBots() {},
+  }
+  vm.runInNewContext(`${botSessionsSlice}\nglobalThis.BotSessionsSection = BotSessionsSection`, scope)
+
+  // 1. Mount with initially empty child list still triggers refreshBots({ minIntervalMs: 2000 }).
+  const emptyTree = scope.BotSessionsSection({ sessionId: 'm1' })
+  assert.equal(emptyTree, null)
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls)), [{ minIntervalMs: 2000 }])
+
+  // 2. Remote host does not trigger local refreshBots.
+  host = 'ssh/remote'
+  scope.BotSessionsSection({ sessionId: 'm1' })
+  assert.equal(refreshCalls.length, 1)
+
+  // 3. Local host with child row overlays live catalog title over stale snapshot title.
+  host = 'local'
+  const child = { id: 'c1', kind: 'subtask', status: 'busy', title: '旧标题', adopted: true }
+  roster = { bots: [{ id: 'b1', main_session_id: 'm1', sessions: [{ id: 'm1' }, child] }] }
+  const tree = scope.BotSessionsSection({ sessionId: 'm1' })
+  assert.equal(refreshCalls.length, 2)
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls[1])), { minIntervalMs: 2000 })
+  const rowEl = tree.props.renderRow(child)
+  assert.equal(rowEl.props.title, '最新子任务标题')
+  assert.equal(rowEl.props.remove.label, '移出 最新子任务标题')
+})
+
+test('SessionReviewLinks refreshes immediately on window focus with busy and visibility guards, and cleans up listeners', async () => {
+  const source = await readAgentClientSource()
+  const reviewSlice = source.slice(source.indexOf('  function useRowDismissal('), source.indexOf('  function ForgeReviewLinks('))
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+
+  const url = 'https://git.woa.com/team/repo/-/merge_requests/1507'
+  const reviews = [{ url, repo: 'team/repo', kind: 'MR', number: '1507', status: 'open' }]
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const clearedTimers = []
+  const requests = []
+  let stateCursor = 0
+  let effectCursor = 0
+  const states = []
+  const effects = []
+  let nextResponse = () => Promise.resolve({ ok: true, json: async () => ({ [url]: 'open' }) })
+
+  const document = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) { docListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (docListeners.get(type) === fn) docListeners.delete(type) },
+  }
+  const window = {
+    addEventListener(type, fn) { winListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (winListeners.get(type) === fn) winListeners.delete(type) },
+  }
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT,
+    PanelList: 'PanelList',
+    SessionPanelRow: 'SessionPanelRow',
+    IconBranchOutlineRegular: 'branch',
+    cardKey: id => id,
+    transport: { current: 'local' },
+    AbortController,
+    URLSearchParams,
+    window,
+    document,
+    globalThis: { requestAnimationFrame: fn => fn() },
+    setInterval: () => 42,
+    clearInterval: id => clearedTimers.push(id),
+    fetchHost: (path, options, host) => { requests.push({ path, host, options }); return nextResponse() },
+    useState(initial) {
+      const idx = stateCursor++
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial
+      return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value }]
+    },
+    useEffect(fn, deps) {
+      const idx = effectCursor++
+      const prev = effects[idx]
+      if (!prev || !deps || !prev.deps || deps.some((d, i) => !Object.is(d, prev.deps[i]))) {
+        prev?.cleanup?.()
+        effects[idx] = { deps, cleanup: fn() }
+      }
+    },
+  }
+  vm.runInNewContext(`${reviewSlice}\nglobalThis.SessionReviewLinks = SessionReviewLinks`, scope)
+
+  const render = () => {
+    stateCursor = 0
+    effectCursor = 0
+    return scope.SessionReviewLinks({ sessionId: 's1', useProjection: (_, select) => select({ reviews }) })
+  }
+
+  // Initial mount refreshes once and installs both focus and visibilitychange listeners.
+  render()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.length, 1)
+  assert.equal(typeof winListeners.get('focus'), 'function')
+  assert.equal(typeof docListeners.get('visibilitychange'), 'function')
+
+  // Window focus triggers an immediate refresh; concurrent focus/visibilitychange while busy is deduplicated.
+  let releaseGate
+  nextResponse = () => new Promise(resolve => {
+    releaseGate = () => resolve({ ok: true, json: async () => ({ [url]: 'merged' }) })
+  })
+  winListeners.get('focus')()
+  assert.equal(requests.length, 2)
+  winListeners.get('focus')()
+  docListeners.get('visibilitychange')()
+  assert.equal(requests.length, 2, 'in-flight refresh deduplicates concurrent focus/visibility events')
+
+  releaseGate()
+  await new Promise(resolve => setImmediate(resolve))
+  const updatedTree = render()
+  assert.equal(updatedTree.props.rows[0].status, 'merged')
+
+  // Hidden document suppresses focus refresh until visible again.
+  document.visibilityState = 'hidden'
+  winListeners.get('focus')()
+  assert.equal(requests.length, 2)
+
+  document.visibilityState = 'visible'
+  nextResponse = () => Promise.resolve({ ok: true, json: async () => ({ [url]: 'merged' }) })
+  winListeners.get('focus')()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.length, 3)
+
+  // Cleanup removes window focus listener, document visibilitychange listener, and timer.
+  for (const effect of effects) effect?.cleanup?.()
+  assert.equal(winListeners.has('focus'), false)
+  assert.equal(docListeners.has('visibilitychange'), false)
+  assert.deepEqual(clearedTimers, [42])
 })

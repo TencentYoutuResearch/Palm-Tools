@@ -144,9 +144,22 @@
           state.phase !== 'working' && h('span', { className: 'kode-secondary' }, '想改哪里直接告诉我。')),
       h(Failure, { text: state.error }))
   }
+  function BotPluginChips({ plugins = [], empty = '' }) {
+    if (!plugins.length) return empty ? h('span', { className: 'kode-secondary' }, empty) : null
+    return h('span', { className: 'kode-bot-skill-chips kode-bot-plugin-chips' }, ...plugins.map(plugin =>
+      h('span', {
+        key: plugin.capId || plugin.id || plugin.name,
+        className: `kode-bot-skill-chip kode-bot-plugin-chip${plugin.scope === 'bots' ? ' is-exclusive' : ''}`,
+        title: plugin.scope === 'bots' ? `${plugin.name}（仅限指定伙伴）` : `${plugin.name}（全局继承）`,
+      }, plugin.name)))
+  }
   // Profile card body shared by the roster popover and proposals.
-  function BotNameplate({ bot, library, agentName, live = false, routines, children }) {
+  function BotNameplate({ bot, library, agentName, live = false, routines, plugins = null, children }) {
     const [display] = useBackgroundPreference()
+    const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: live }) : { data: null }
+    const effectivePlugins = Array.isArray(plugins)
+      ? plugins
+      : (bot?.id && typeof botEffectivePlugins === 'function' ? botEffectivePlugins(hubSnap?.data, bot.id).all : [])
     const banner = display !== 'off' ? botBannerStyle(library, bot) : botBannerStyle(library, { ...bot, avatar: null })
     return h('div', { className: `kode-bot-nameplate${banner ? ' has-banner' : ''}`, style: botBannerVars(banner) },
       h('div', { className: 'kode-bot-nameplate-banner' }),
@@ -161,6 +174,7 @@
           h('span', { className: 'kode-agent-tag' }, ceilingLabel(bot.permission_ceiling)),
           bot.outbound === 'draft' && h('span', { className: 'kode-agent-tag' }, '对外消息先起草')),
         bot.persona && h('section', null, h('h4', null, '关于'), h('p', { className: 'kode-bot-nameplate-about' }, bot.persona)),
+        effectivePlugins.length > 0 && h('section', null, h('h4', null, '插件'), h(BotPluginChips, { plugins: effectivePlugins })),
         h('section', null, h('h4', null, '技能'), h(BotSkillChips, { skills: bot.skills })),
         bot.connectors?.length > 0 && h('section', null, h('h4', null, '连接器'), h(BotConnectorChips, { connectors: bot.connectors })),
         routines?.length > 0 && h('section', null, h('h4', null, '日常节奏'), h('ul', { className: 'kode-bot-routine-list' }, ...routines.map(routine => h('li', { key: routine.id }, h('strong', null, routine.name), h('span', { className: 'kode-secondary' }, ` ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''}`))))),
@@ -351,7 +365,7 @@
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !name.trim() || !backendKey }, busy ? '创建中…' : '创建并让它打招呼')))
   }
   /** Directory card for one partner in the unified 940px 我的伙伴 grid. */
-  function BotDirectoryCard({ bot, agents, watchData, selected, busy, onMessage, onSettings, onBoard }) {
+  function BotDirectoryCard({ bot, agents, watchData, hubData = null, selected, busy, onMessage, onSettings, onBoard }) {
     const waiting = inboxItems(watchData).filter(item => item.bot === bot.id).length
     const unread = Math.max(
       typeof botNotificationUnread === 'function' ? botNotificationUnread(bot, watchData) : 0,
@@ -359,11 +373,14 @@
     )
     const openTasks = (watchData?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed && task.status !== 'cancelled').length
     const activeConns = (bot.connectors ?? []).filter(row => row.enabled !== false).length
+    const pluginSummary = typeof botEffectivePlugins === 'function' ? botEffectivePlugins(hubData, bot.id) : { exclusive: [], global: [], all: [] }
+    const pluginCount = pluginSummary.all.length
     const skillCount = bot.skills?.length ?? 0
     const agentName = agents.find(row => row.backend_key === bot.backend_key)?.name ?? bot.agent ?? bot.backend_key
     const canMessage = Boolean(bot.agent || agents.some(row => row.backend_key === bot.backend_key))
     const summaryParts = [
       activeConns > 0 ? kodeT('{n} 连接器', { n: activeConns }) : '',
+      pluginCount > 0 ? `${pluginCount} 插件` : '',
       skillCount > 0 ? kodeT('{n} 技能', { n: skillCount }) : '',
       kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 }),
     ].filter(Boolean)
@@ -398,7 +415,10 @@
       h('div', { className: 'kode-bot-directory-tags' },
         h(SettingsTag, { tone: 'kind' }, agentName || '未绑定 Agent'),
         h(SettingsTag, { tone: 'kind' }, bot.model || '默认模型'),
-        h(SettingsTag, { tone: 'info' }, typeof ceilingLabel === 'function' ? ceilingLabel(bot.permission_ceiling) : bot.permission_ceiling)),
+        h(SettingsTag, { tone: 'info' }, typeof ceilingLabel === 'function' ? ceilingLabel(bot.permission_ceiling) : bot.permission_ceiling),
+        ...pluginSummary.exclusive.slice(0, 2).map(plugin =>
+          h(SettingsTag, { key: plugin.capId, tone: 'info', title: `专属插件：${plugin.name}` }, plugin.name)),
+        pluginSummary.exclusive.length > 2 && h(SettingsTag, { tone: 'kind' }, `+${pluginSummary.exclusive.length - 2}`)),
       h('div', { className: 'kode-bot-directory-foot' },
         h('span', { className: 'kode-config-note kode-bot-directory-stats' }, summaryParts.join(' · ')),
         h('div', { className: 'kode-bot-directory-actions' },
@@ -430,6 +450,7 @@
   }
   function KodeBotsPage({ ui, leave, slots, renderFactorySlot }) {
     const { data, error: loadError } = useBots(), watchState = useWatches()
+    const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: true }) : { data: null }
     const openSession = async id => { leave?.(); await ui()?.openSession(id) }
     const [tab, setTab] = useState(() => (typeof botsSnapshot !== 'undefined' && botsSnapshot.data && !botsSnapshot.data.bots?.length ? 'create' : 'roster'))
     const [selected, setSelected] = useState(null)
@@ -602,6 +623,7 @@
             bot: item,
             agents: data.agents,
             watchData: watchState.data,
+            hubData: hubSnap?.data ?? null,
             selected: selected === item.id,
             busy: Boolean(busy),
             onMessage: () => void message(item),

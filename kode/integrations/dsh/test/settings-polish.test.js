@@ -349,7 +349,7 @@ test('switching from run settings to skills clears a save error', async () => {
     normalizeBotSettingsTab: tab => ({ run: 'runtime', board: 'automation', watches: 'automation', advanced: 'skills' }[tab] ?? tab),
     ceilingLabel: () => '常规',
     Button: 'Button', SelectField: 'SelectField', SettingsTag: 'SettingsTag', BotModelPicker: 'BotModelPicker',
-    BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel',
+    BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel', BotCapabilitiesPanel: 'BotCapabilitiesPanel',
     BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
   }
   vm.runInNewContext(between('  function sortedBotWorkspaces', '  function storedBotFields') +
@@ -368,15 +368,15 @@ test('switching from run settings to skills clears a save error', async () => {
   save()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), error)
-  select('技能')
-  assert.ok(render().some(node => node.type === 'BotSkillsPanel'))
+  select('插件与技能')
+  assert.ok(render().some(node => node.type === scope.BotCapabilitiesPanel || node.type === 'BotCapabilitiesPanel'))
   assert.equal(failure(), '')
 
   select('模型与运行')
   let rejectSave
   pendingSave = new Promise((resolve, reject) => { rejectSave = reject })
   save()
-  select('技能')
+  select('插件与技能')
   rejectSave(new Error(error))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), '')
@@ -452,6 +452,220 @@ test('Agent settings renders read-only native avatars without openAvatarDialog o
   jumpBtn.props.onClick()
   assert.deepEqual(navigated, ['personalization'])
   assert.deepEqual(openedDialogs, [])
+})
+
+test('Agent settings tucks default model and session isolation into each Agent settings panel and preserves requestedProfile deep-link', async () => {
+  const makeHarness = ({ profiles, sessionIsolation = {}, loaded = true, initialRequestedProfile = undefined, operateImpl } = {}) => {
+    const state = []
+    let cursor = 0
+    const effects = []
+    const operations = []
+    const navigated = []
+    const data = loaded ? {
+      profiles,
+      configuredDefaultProfileId: profiles[0]?.id ?? '',
+      types: {
+        codex: { name: 'Codex', executable: 'codex' },
+        claude: { name: 'Claude', executable: 'claude' },
+        custom: { name: 'Custom', executable: '' },
+      },
+      sessionIsolation,
+    } : null
+    const scope = {
+      React: { Fragment: 'fragment' },
+      h, kodeT,
+      useState(initial) {
+        const index = cursor++
+        if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial
+        return [state[index], next => { state[index] = typeof next === 'function' ? next(state[index]) : next }]
+      },
+      useEffect(fn) { effects.push(fn) },
+      useSyncExternalStore: (_sub, read) => read(),
+      directory: () => ({
+        subscribe: () => () => {},
+        getSnapshot: () => ({ data, busy: false, error: '' }),
+        load: async () => {},
+        operate: async body => {
+          operations.push(body)
+          if (operateImpl) return await operateImpl(body)
+          if (body.action === 'set-session-isolation') {
+            data.sessionIsolation = { ...data.sessionIsolation, [body.profileId]: body.isolated }
+            return { sessionIsolation: data.sessionIsolation }
+          }
+          return { profile: body.profile }
+        },
+      }),
+      useAgentVersions: () => ({ versions: {}, outcomes: {} }),
+      useCliAccessStates: () => ({ states: {}, refresh: () => {} }),
+      AgentAvatar: 'AgentAvatar',
+      AgentVersionIdentity: 'AgentVersionIdentity',
+      AgentUpdateButton: 'AgentUpdateButton',
+      AgentUpdateStatus: 'AgentUpdateStatus',
+      CliAccessRowAction: 'CliAccessRowAction',
+      CliAuthorizationDialog: 'CliAuthorizationDialog',
+      AgentModelDefaults: 'AgentModelDefaults',
+      SettingsTitle: 'SettingsTitle',
+      SettingsAddButton: 'SettingsAddButton',
+      SelectField: 'SelectField',
+      AdvancedSection: 'AdvancedSection',
+      FastSwitch: 'FastSwitch',
+      Button: 'Button',
+      Modal: 'Modal',
+      Failure: 'Failure',
+      LoadingStatus: 'LoadingStatus',
+      SkeletonBar: 'SkeletonBar',
+      IconSlidersTwoOutlineRegular: 'sliders',
+      IconAgentPresetOutlineRegular: 'preset',
+      IconPersonalizationOutlineRegular: 'personalization',
+      newDraft: () => ({ name: '', type: 'codex', executable: 'codex', argsText: '[]', envText: '{}' }),
+      openSettings: (_slots, section) => navigated.push(section),
+      saveDefaultAgent: async () => {},
+      transport: { current: 'local' },
+      requestedProfile: initialRequestedProfile,
+    }
+    vm.runInNewContext(between('  function AgentSettingsBody(', '\n  function AvatarChoices('), scope)
+    const render = () => {
+      cursor = 0
+      effects.length = 0
+      const tree = scope.AgentSettingsBody({ sessions: {}, slots: {}, executionHosts: [] })
+      for (const fn of effects.splice(0)) fn()
+      return tree
+    }
+    return { render, operations, navigated, scope }
+  }
+
+  const profiles = [
+    { id: 'codex', name: 'Codex', type: 'codex', origin: 'builtin', args: [], env: {} },
+    { id: 'codex-env', name: 'Env Codex', type: 'codex', origin: 'builtin', args: [], env: { CODEX_HOME: '/custom/codex' } },
+    { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh', origin: 'builtin' },
+    { id: 'tclaude', name: 'TClaude', type: 'claude', origin: 'custom', executable: 'tclaude', args: [], env: {} },
+  ]
+
+  // 1. Skeleton aligns to 设置 + 更新 without outer 默认模型 button
+  {
+    const { render } = makeHarness({ profiles, loaded: false })
+    const all = nodes(render())
+    const skeletonBtns = all.filter(n => n.type === 'Button' && n.props.tabIndex === -1).map(n => text(n))
+    assert.ok(skeletonBtns.includes('设置'))
+    assert.ok(skeletonBtns.includes('更新'))
+    assert.equal(skeletonBtns.includes('默认模型'), false)
+  }
+
+  // 2. Default list keeps 默认模型 & 独立会话存储 hidden; clicking 设置 reveals them inside the panel
+  {
+    const { render, operations, navigated } = makeHarness({ profiles, sessionIsolation: { codex: false, tclaude: true } })
+    let tree = render()
+    let all = nodes(tree)
+    assert.equal(text(tree).includes('独立会话存储'), false, 'main list does not directly expose 独立会话存储')
+    assert.equal(all.some(n => n.type === 'Button' && text(n) === '默认模型'), false, 'main list has no standalone 默认模型 button')
+    assert.equal(all.some(n => n.type === 'Button' && text(n) === '编辑'), false, 'custom Agent row merges 编辑 into 设置')
+    assert.equal(all.some(n => n.type === 'AgentModelDefaults'), false, 'no AgentModelDefaults rendered while collapsed')
+    assert.equal(all.some(n => n.type === 'input' && n.props.type === 'checkbox'), false, 'no native checkbox in Agent settings')
+
+    // DSH retains 模型设置 navigation button and opens its default model inside 设置
+    const dshModelsBtn = all.find(n => n.type === 'Button' && n.props['aria-label'] === '编辑 DeepSeek Harness')
+    assert.ok(dshModelsBtn)
+    assert.equal(text(dshModelsBtn), '模型设置')
+    dshModelsBtn.props.onClick()
+    assert.deepEqual(navigated, ['models'])
+
+    const dshSettingsBtn = all.find(n => n.type === 'Button' && n.props['aria-label'] === '设置 DeepSeek Harness')
+    assert.ok(dshSettingsBtn)
+    dshSettingsBtn.props.onClick()
+    tree = render()
+    const dshPanel = nodes(tree).find(n => n.props?.className === 'kode-agent-settings-panel')
+    assert.ok(dshPanel)
+    assert.equal(nodes(dshPanel).some(n => n.type === 'AgentModelDefaults' && n.props.profile.id === 'dsh'), true)
+    assert.equal(text(dshPanel).includes('独立会话存储'), false, 'DSH does not show session isolation')
+
+    // Built-in Codex: clicking 设置 shows AgentModelDefaults + 独立会话存储 FastSwitch
+    const codexBtn = nodes(tree).find(n => n.type === 'Button' && n.props['aria-label'] === '设置 Codex')
+    assert.equal(text(codexBtn), '设置')
+    codexBtn.props.onClick()
+    tree = render()
+    all = nodes(tree)
+    assert.equal(text(all.find(n => n.type === 'Button' && n.props['aria-label'] === '设置 Codex')), '收起')
+    const codexPanel = all.find(n => n.props?.className === 'kode-agent-settings-panel')
+    assert.ok(codexPanel)
+    assert.equal(codexPanel.props['aria-label'], 'Codex 设置')
+    const modelDefaults = nodes(codexPanel).find(n => n.type === 'AgentModelDefaults')
+    assert.ok(modelDefaults)
+    assert.equal(modelDefaults.props.profile.id, 'codex')
+    assert.equal(modelDefaults.props.note, true)
+    assert.match(text(codexPanel), /独立会话存储/)
+    const isolationSwitch = nodes(codexPanel).find(n => n.type === 'FastSwitch')
+    assert.ok(isolationSwitch)
+    assert.equal(isolationSwitch.props.checked, false)
+    assert.equal(isolationSwitch.props.disabled, false)
+    assert.equal(isolationSwitch.props.label, 'Codex 独立会话存储')
+    isolationSwitch.props.onChange(true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual({ ...operations.at(-1) }, { action: 'set-session-isolation', profileId: 'codex', isolated: true })
+
+    // Built-in with custom CODEX_HOME override disables switch and explains why inside the panel
+    nodes(tree).find(n => n.type === 'Button' && n.props['aria-label'] === '设置 Env Codex').props.onClick()
+    tree = render()
+    const envPanel = nodes(tree).find(n => n.props?.className === 'kode-agent-settings-panel')
+    assert.match(text(envPanel), /已在环境变量中自定义 CODEX_HOME，此开关不生效。/)
+    assert.equal(nodes(envPanel).find(n => n.type === 'FastSwitch').props.disabled, true)
+
+    // Custom Agent TClaude: clicking 设置 shows AgentModelDefaults + 独立会话存储 outside <form> + config form inside .kode-agent-editor
+    nodes(tree).find(n => n.type === 'Button' && n.props['aria-label'] === '设置 TClaude').props.onClick()
+    tree = render()
+    const customPanel = nodes(tree).find(n => n.props?.className === 'kode-agent-settings-panel')
+    assert.ok(customPanel)
+    assert.equal(customPanel.props['aria-label'], 'TClaude 设置')
+    const customModelDefaults = nodes(customPanel).find(n => n.type === 'AgentModelDefaults')
+    assert.ok(customModelDefaults)
+    assert.equal(customModelDefaults.props.profile.id, 'tclaude')
+    assert.equal(customModelDefaults.props.note, false, 'custom Agent avoids repeating the new-session note when form is open')
+    const customSwitch = nodes(customPanel).find(n => n.type === 'FastSwitch')
+    assert.ok(customSwitch)
+    assert.equal(customSwitch.props.checked, true)
+    const form = nodes(customPanel).find(n => n.type === 'form' && n.props.id === 'kode-agent-form')
+    assert.ok(form, 'custom Agent panel renders config form')
+    assert.equal(nodes(form).some(n => n.type === 'AgentModelDefaults' || n.type === 'FastSwitch'), false, 'async model defaults and isolation live outside the form')
+
+    // Form validation error is not swallowed when toggling session isolation
+    const envTextarea = nodes(form).find(n => n.type === 'textarea')
+    envTextarea.props.onChange({ target: { value: '{bad json' } })
+    tree = render()
+    nodes(tree).find(n => n.type === 'form' && n.props.id === 'kode-agent-form').props.onSubmit({ preventDefault() {} })
+    tree = render()
+    assert.match(nodes(tree).find(n => n.type === 'form').children.find(n => n?.type === 'Failure').props.text, /JSON 格式有误/)
+    nodes(tree).find(n => n.type === 'FastSwitch').props.onChange(false)
+    await new Promise(resolve => setImmediate(resolve))
+    tree = render()
+    assert.match(nodes(tree).find(n => n.type === 'form').children.find(n => n?.type === 'Failure').props.text, /JSON 格式有误/, 'toggling isolation keeps form validation error visible')
+
+    // Cancel closes the panel
+    const cancelBtn = nodes(tree).find(n => n.type === 'Button' && text(n) === '取消')
+    cancelBtn.props.onClick()
+    tree = render()
+    assert.equal(nodes(tree).some(n => n.props?.className === 'kode-agent-settings-panel'), false)
+  }
+
+  // 3. requestedProfile deep-link opens the target Agent's settings panel (both custom and builtin)
+  {
+    const { render } = makeHarness({ profiles, initialRequestedProfile: 'tclaude' })
+    render()
+    const afterEffect = render()
+    const panel = nodes(afterEffect).find(n => n.props?.className === 'kode-agent-settings-panel')
+    assert.ok(panel, 'requestedProfile opens custom Agent settings panel')
+    assert.equal(panel.props['aria-label'], 'TClaude 设置')
+    assert.ok(nodes(panel).find(n => n.type === 'AgentModelDefaults' && n.props.profile.id === 'tclaude'))
+    assert.ok(nodes(panel).find(n => n.type === 'form' && n.props.id === 'kode-agent-form'))
+  }
+  {
+    const { render } = makeHarness({ profiles, initialRequestedProfile: 'codex' })
+    render()
+    const afterEffect = render()
+    const panel = nodes(afterEffect).find(n => n.props?.className === 'kode-agent-settings-panel')
+    assert.ok(panel, 'requestedProfile opens builtin Agent settings panel')
+    assert.equal(panel.props['aria-label'], 'Codex 设置')
+    assert.ok(nodes(panel).find(n => n.type === 'AgentModelDefaults' && n.props.profile.id === 'codex'))
+    assert.ok(nodes(panel).find(n => n.type === 'FastSwitch'))
+  }
 })
 
 test('communication rows and RelayToggle render compact 16px peer avatars from partner roster, directory, or avatarRules', () => {

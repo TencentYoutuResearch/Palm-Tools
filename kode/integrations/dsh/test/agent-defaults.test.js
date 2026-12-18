@@ -36,20 +36,25 @@ test('Host defaults resolve installed CLIs and stay separate from custom configu
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('effectiveCliPath preserves user PATH order and appends unified ~/.local/bin and legacy kode node-runtime bins', { skip: process.platform === 'win32' }, async () => {
+test('effectiveCliPath preserves user PATH order and appends managed, Homebrew and nvm bins', { skip: process.platform === 'win32' }, async () => {
   const home = await mkdtemp(join(tmpdir(), 'kode-cli-home-'))
   try {
     const legacyBin = process.platform === 'darwin'
       ? join(home, 'Library', 'Application Support', 'kode', 'extensions', 'data', 'kode.new-ui', 'node-runtime', 'v24.22.3', 'bin')
       : join(home, '.local', 'share', 'kode', 'extensions', 'data', 'kode.new-ui', 'node-runtime', 'v24.22.3', 'bin')
     await mkdir(legacyBin, { recursive: true })
+    const nvmRoot = join(home, '.nvm')
+    const nvmBin = join(nvmRoot, 'versions/node/v24.22.2/bin')
+    await mkdir(nvmBin, { recursive: true })
     const prevXdg = process.env.XDG_DATA_HOME
     const prevPrefix = process.env.KODE_CLI_PREFIX
     const prevPath = process.env.PATH
+    const prevNvm = process.env.NVM_DIR
     try {
       delete process.env.XDG_DATA_HOME
       delete process.env.KODE_CLI_PREFIX
       process.env.PATH = '/user/first:/usr/bin'
+      process.env.NVM_DIR = nvmRoot
       const dirs = defaultCliSearchDirs(home)
       assert.equal(dirs[0], join(home, '.local', 'bin'))
       assert.ok(dirs.includes(legacyBin))
@@ -57,12 +62,17 @@ test('effectiveCliPath preserves user PATH order and appends unified ~/.local/bi
       assert.equal(parts[0], '/user/first')
       assert.ok(parts.indexOf('/user/first') < parts.indexOf(join(home, '.local', 'bin')))
       assert.ok(parts.indexOf(join(home, '.local', 'bin')) < parts.indexOf(legacyBin))
+      assert.ok(parts.indexOf(nvmBin) > parts.indexOf(legacyBin))
+      if (process.platform === 'darwin') {
+        for (const bin of ['/opt/homebrew/bin', '/usr/local/bin']) assert.ok(parts.indexOf(bin) > parts.indexOf(legacyBin))
+      }
       // Explicit PATH stays isolated without host fallbacks.
       assert.equal(effectiveCliPath('/explicit/only', { home }), '/explicit/only')
     } finally {
       if (prevXdg === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = prevXdg
       if (prevPrefix === undefined) delete process.env.KODE_CLI_PREFIX; else process.env.KODE_CLI_PREFIX = prevPrefix
       process.env.PATH = prevPath
+      if (prevNvm === undefined) delete process.env.NVM_DIR; else process.env.NVM_DIR = prevNvm
     }
   } finally { await rm(home, { recursive: true, force: true }) }
 })

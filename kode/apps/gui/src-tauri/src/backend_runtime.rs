@@ -34,6 +34,11 @@ pub async fn shared_runtime_sessions(live_only: Option<bool>) -> Result<Value, S
 }
 
 #[tauri::command]
+pub async fn shared_runtime_runtimes() -> Result<Value, String> {
+    kode_engine::backend_runtime::shared_runtime_runtimes().await
+}
+
+#[tauri::command]
 pub async fn native_transcript_available(
     backend_key: String,
     session_id: String,

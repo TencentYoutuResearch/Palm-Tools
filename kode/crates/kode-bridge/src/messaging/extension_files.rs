@@ -782,15 +782,21 @@ pub fn inspect_release(root: &Path, source: &Value, release_id: &str, revision: 
         let enabled = !disabled.is_some_and(|rows| rows.iter().any(|s| s.as_str() == Some(&key)));
         pkg["key"] = json!(key);
         pkg["enabled"] = json!(enabled);
-        owners.push((path, enabled));
+        owners.push((path, enabled, key));
     }
     // Nested packages independently own their contents.
-    owners.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
-    let enabled = |row: &Value| row["path"].as_str().is_some_and(|p|
-        owners.iter().find(|(dir, _)| Path::new(p).starts_with(dir)).is_none_or(|(_, on)| *on));
-    skills.retain(enabled);
+    owners.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
+    let enabled = |row: &mut Value| {
+        let Some(path) = row["path"].as_str() else { return false };
+        if let Some((_, on, key)) = owners.iter().find(|(dir, ..)| Path::new(path).starts_with(dir)) {
+            row["packageKey"] = json!(key);
+            return *on;
+        }
+        true
+    };
+    skills.retain_mut(enabled);
     for entries in plugins.as_object_mut().unwrap().values_mut() {
-        entries.as_array_mut().unwrap().retain(enabled);
+        entries.as_array_mut().unwrap().retain_mut(enabled);
     }
     for row in &mut packages {
         let path = PathBuf::from(row["path"].as_str().context("package preview path missing")?);
@@ -839,8 +845,21 @@ pub fn plan_links(
             .get(target)
             .context("Agent 的技能目录已变更，请编辑此来源的同步目标。")?;
         let directory = home.join(directory);
-        fs::create_dir_all(&directory)?;
+        if skills.is_empty() && !directory.exists() { continue; }
+        if !skills.is_empty() { fs::create_dir_all(&directory)?; }
         let directory = fs::canonicalize(directory)?;
+        // A restored database may not have the original links inventory.
+        // Recover only links into this exact source's release tree.
+        for row in fs::read_dir(&directory)? {
+            let row = row?;
+            if !row.file_name().to_string_lossy().starts_with(&format!("{source_id}--"))
+                || !row.file_type()?.is_symlink() { continue; }
+            let to = fs::read_link(row.path())?;
+            if is_source_release_target(&to, &releases) {
+                let link = json!({"path":row.path(),"to":to});
+                if !previous.contains(&link) { previous.push(link); }
+            }
+        }
         for skill in skills {
             let name = skill["name"].as_str().context("skill name missing")?;
             // Native agy packages publish their own skills. Only loose skills
@@ -1002,8 +1021,20 @@ pub fn native_sync(
         };
         if let Err(error) = result {
             source["nativeStatus"][cli] = json!(format!("failed: {error}"));
+            if source["stagedPlugins"]["codex"].as_array().is_some_and(|rows| !rows.is_empty()) {
+                return Err(error.context("无法清理全局 Codex 插件"));
+            }
         } else if selected && !plugins.is_empty() {
             source["nativeStatus"][cli] = json!("installed");
+        }
+    }
+    if plugins.is_empty() {
+        // A local marketplace is itself discoverable. Remove only our index,
+        // after both native registries have let it go.
+        let index = root.join("sources").join(&name).join(".agents/plugins/marketplace.json");
+        if source["codexMarketplace"].is_null() && source["tcodexNative"]["codexMarketplace"].is_null()
+            && optional_json(&index).is_some_and(|doc| doc["name"] == format!("kode-{name}")) {
+            fs::remove_file(index)?;
         }
     }
     Ok(())
@@ -1026,16 +1057,7 @@ fn install_codex_plugins(
         .unwrap_or_default();
     for selector in installed {
         if !selectors.contains(&selector) {
-            run(
-                root,
-                cli,
-                &[
-                    "plugin".into(),
-                    "remove".into(),
-                    selector.as_str().unwrap().into(),
-                ],
-                60,
-            )?;
+            remove_codex_entry(root, cli, selector.as_str().context("invalid managed plugin")?, false)?;
             source["codexInstalled"]
                 .as_array_mut()
                 .unwrap()
@@ -1102,21 +1124,58 @@ pub fn native_remove(root: &Path, source: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn remove_codex_plugins(root: &Path, cli: &str, source: &mut Value) -> Result<()> {
+// codex and tcodex can share a symlinked config.toml. Only an exact diagnostic
+// for this entry (or its parent marketplace) proves the second removal is a no-op.
+// A NotFound from run() itself can mean the executable or log is missing.
+fn codex_already_absent(error: &anyhow::Error, cli: &str, entry: &str, marketplace: bool) -> bool {
+    let text = error.to_string();
+    let Some(message) = text.strip_prefix(&format!("{cli} failed: Error: ")) else {
+        return false;
+    };
+    let market = if marketplace {
+        entry
+    } else {
+        if matches!(
+            message.strip_prefix(&format!("plugin `{entry}` ")),
+            Some("is not installed" | "not found" | "was not found")
+        ) {
+            return true;
+        }
+        let Some((_, market)) = entry.rsplit_once('@') else {
+            return false;
+        };
+        market
+    };
+    matches!(
+        message.strip_prefix(&format!("marketplace `{market}` ")),
+        Some("is not configured or installed" | "is not configured" | "not found" | "was not found")
+    )
+}
+
+fn remove_codex_entry(root: &Path, cli: &str, entry: &str, marketplace: bool) -> Result<()> {
+    let mut args = vec!["plugin".into()];
+    if marketplace {
+        args.push("marketplace".into());
+    }
+    args.extend(["remove".into(), entry.into()]);
+    match run(root, cli, &args, 60) {
+        Ok(_) => Ok(()),
+        Err(error) if codex_already_absent(&error, cli, entry, marketplace) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn remove_codex_plugins(root: &Path, cli: &str, source: &mut Value) -> Result<()> {
     let installed = source["codexInstalled"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     for selector in installed {
-        run(
+        remove_codex_entry(
             root,
             cli,
-            &[
-                "plugin".into(),
-                "remove".into(),
-                selector.as_str().context("invalid managed plugin")?.into(),
-            ],
-            60,
+            selector.as_str().context("invalid managed plugin")?,
+            false,
         )?;
         source["codexInstalled"]
             .as_array_mut()
@@ -1124,17 +1183,7 @@ fn remove_codex_plugins(root: &Path, cli: &str, source: &mut Value) -> Result<()
             .retain(|row| row != &selector);
     }
     if let Some(name) = source["codexMarketplace"].as_str() {
-        run(
-            root,
-            cli,
-            &[
-                "plugin".into(),
-                "marketplace".into(),
-                "remove".into(),
-                name.into(),
-            ],
-            60,
-        )?;
+        remove_codex_entry(root, cli, name, true)?;
         source.as_object_mut().unwrap().remove("codexMarketplace");
     }
     Ok(())

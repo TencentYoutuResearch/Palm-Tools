@@ -169,12 +169,13 @@ test('the overlay renders the delegating state and the sidebar dropped the stati
 
 test('the delegating avatar state keeps the three native states intact', () => {
   const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
-  assert.match(styles, /@property --kode-aura-angle\{syntax:"<angle>";initial-value:0deg;inherits:false\}/, 'registers shared @property angle')
-  assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=delegating\]\{--kode-avatar-ring:#7c3aed/, 'light iris violet')
-  assert.match(styles, /body\[data-ds-dark-theme\] \.kode-agent-avatar\[data-avatar-state=delegating\]\{--kode-avatar-ring:#a78bfa/, 'dark iris violet')
-  assert.match(styles, /\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{[^}]*conic-gradient\(from var\(--kode-aura-angle\),[^}]*kode-aura-orbit-delegating/, 'twin-petal feathered iris violet orbit')
+  assert.doesNotMatch(styles, /@property --kode-aura-angle/, 'drops main-thread @property angle repaints in favor of GPU compositor spin')
+  assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=running\]\{[^}]*--kode-avatar-conic:conic-gradient\(from 0deg,rgba\(59,113,232,0\.380\) 0\.0deg,[^}]*180\.0deg,[^}]*360\.0deg\)\}/, 'light cobalt blue 180° point-symmetric conic')
+  assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=delegating\]\{--kode-avatar-ring:#7c3aed[^}]*--kode-avatar-conic:conic-gradient\(from 0deg,rgba\(124,58,237,0\.380\) 0\.0deg,[^}]*180\.0deg,[^}]*360\.0deg\)\}/, 'light iris violet 180° point-symmetric conic')
+  assert.match(styles, /body\[data-ds-dark-theme\] \.kode-agent-avatar\[data-avatar-state=delegating\]\{--kode-avatar-ring:#a78bfa[^}]*--kode-avatar-conic:conic-gradient\(from 0deg,rgba\(167,139,250,0\.380\) 0\.0deg,[^}]*180\.0deg,[^}]*360\.0deg\)\}/, 'dark iris violet 180° point-symmetric conic')
+  assert.match(styles, /\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\]\)>\.kode-agent-avatar-face::before\{background:var\(--kode-avatar-conic\);will-change:transform;animation:kode-aura-gpu-spin 2990ms linear infinite\}/, 'GPU point-symmetric conic spin for running & delegating')
   assert.match(styles, /\[data-avatar-state=delegating\]>\.kode-agent-avatar-dot::before\{[^}]*background:var\(--kode-avatar-core\);animation:kode-avatar-core-pulse/, 'a rhythmic double-core target dot')
-  assert.match(styles, /@media\(prefers-reduced-motion:reduce\)\{[\s\S]*?\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{background:conic-gradient\(from 120deg,var\(--kode-avatar-ring\) 0deg 85deg,transparent 98deg 300deg,var\(--kode-avatar-ring\) 310deg 355deg,transparent 360deg\)\}/, 'reduced motion degrades to static partial arcs')
+  assert.match(styles, /@media\(prefers-reduced-motion:reduce\)\{[\s\S]*?\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\]\)>\.kode-agent-avatar-face::before\{will-change:auto;opacity:\.95\}/, 'reduced motion stops spin and retains crisp static point-symmetric conic ring')
   // All active states notch the face ring and awaiting preserves dashed stroke.
   assert.match(styles, /\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\],\[data-avatar-state=awaiting\],\[data-avatar-state=done\]\)>\.kode-agent-avatar-face\{[^}]*-webkit-mask:var\(--kode-avatar-notch\);mask:var\(--kode-avatar-notch\)\}/)
   assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face\{border-style:dashed\}/)

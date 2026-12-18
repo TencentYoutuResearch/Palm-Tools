@@ -31,7 +31,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bot-watches.js
   // @include bot-connectors.js
   // @include bot-board.js
+  let openHubPage
   // @include bots-page.js
+  // @include capability-hub.js
   // @include wecom-settings.js
   // @include tapd-settings.js
   // @include memory-graph-model.js
@@ -403,6 +405,14 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         return scope.slots.register({ name: 'main', key: 'kode-memory' }, KodeMemoryMainPage)
       })
       scope.slots.inject('main', () => {
+        const KodeHubMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeHubPage, {
+          slots: scope.slots,
+          sessions: scope.sessions,
+          openBot: (bot, tab = 'skills') => { void openBotSettings(bot, tab) },
+        }))
+        return scope.slots.register({ name: 'main', key: 'kode-hub' }, KodeHubMainPage)
+      })
+      scope.slots.inject('main', () => {
         const KodeWorktreesMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeWorktreesPage, {
           slots: scope.slots,
           workspaces: scope.get('workspaces'),
@@ -415,6 +425,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'plugins' }, () => h('span', { className: 'kode-plugins-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => '插件与技能' }, HubNavIcon))
       if (kodeEmbedded()) {
         const KodeMoreItems = ({ onDismiss }) => h(MenuItemButton, {
           icon: glyph(HISTORY_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') },
@@ -469,6 +480,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         if (target && typeof requestMemoryPageTarget === 'function') requestMemoryPageTarget(target)
         scope.layout.selectPanel('kode-memory')
       }
+      openHubPage = target => {
+        if (target && typeof requestHubPageTarget === 'function') requestHubPageTarget(target)
+        scope.layout.selectPanel('kode-hub')
+      }
       openWorktreesPage = () => { scope.layout.selectPanel('kode-worktrees') }
       const onMemoryShortcut = event => {
         if (!devicesSnapshot.activeDeviceId && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {
@@ -481,6 +496,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         closeKodePanel = undefined
         openBotsPage = undefined
         openMemoryPage = undefined
+        openHubPage = undefined
         openWorktreesPage = undefined
         window.removeEventListener?.('keydown', onMemoryShortcut)
       }, 'kode.settings-panel')

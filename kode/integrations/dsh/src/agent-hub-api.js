@@ -16,6 +16,13 @@ const HANDOFF_PATH = '/api/v1/messaging/workbench/handoff'
 const handoffActions = ['handoff', 'handoff-skill', 'handoff-pending', 'handoff-retry']
 const validRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id)
 const terminalActions = ['mcp-terminal-read', 'mcp-terminal-write', 'mcp-terminal-resize', 'mcp-terminal-close']
+const installs = ['sync-source', 'set-package-enabled', 'remove-source', 'set-source-scope', 'set-package-scope', 'resolve-skill-conflict']
+const hubActions = ['mcp-status', 'mcp-login', 'power', 'save-source', ...installs]
+function changedScope(value, input) {
+  const source = value?.sources?.find(row => row.id === (input.id ?? input.sourceId))
+  const pkg = source?.packages?.find(row => row.key === input.packageKey)
+  return pkg?.installScope ?? source?.installScope
+}
 const terminalAssets = {
   js: ['@xterm/xterm', 'lib/xterm.mjs', 'text/javascript; charset=utf-8'],
   fit: ['@xterm/addon-fit', 'lib/addon-fit.mjs', 'text/javascript; charset=utf-8'],
@@ -79,7 +86,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         let body = ''
         for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) return send(res, 413, { error: 'Request too large' }) }
         input = JSON.parse(body)
-        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', 'mcp-status', 'mcp-login', ...terminalActions, 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', ...handoffActions, 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', ...terminalActions, ...hubActions, 'goal', ...handoffActions, 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
         if (terminalActions.includes(input.action)) return send(res, 200, await terminal.action(input))
         if (input.action.startsWith('cli-')) {
           if (!['cli-cancel', 'cli-login-code'].includes(input.action)) await service.profiles.reload?.()
@@ -103,15 +110,34 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
           ])
           return send(res, 200, { ...versionInfo, dshVersion })
         }
-        if (['mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source'].includes(input.action)) {
-          const value = await hub.change(input)
+        if (hubActions.includes(input.action)) {
+          let overlay, value
+          if (input.action.startsWith('mcp-')) {
+            await service.profiles?.reload?.()
+            const profile = service.profiles?.list?.().find(row => row.id === input.profileId)
+            if (profile) overlay = await hub.prepareMcp?.(profile, input)
+          }
+          const scoped = ['set-source-scope', 'set-package-scope'].includes(input.action)
+          const before = scoped ? changedScope(await hub.read(), input) : undefined
+          try { value = await hub.change(input) }
+          finally {
+            if (installs.includes(input.action)) {
+              const after = changedScope(value, input)
+              const owners = input.action === 'resolve-skill-conflict' ? input.botId
+                : before?.mode === 'selected' && after?.mode === 'selected' ? new Set([...before.botIds, ...after.botIds]) : undefined
+              if (service.adapter.invalidateExtensions) await service.adapter.invalidateExtensions(owners)
+              else service.adapter.catalogs.clear()
+            }
+          }
+          if (input.action === 'resolve-skill-conflict') await service.refreshBotOverlays?.(input.botId)
           if (input.action === 'mcp-login' && value.interactive?.plugin) {
             await service.profiles.reload?.()
             const profile = service.profiles.list().find(row => row.id === input.profileId && row.type === 'antigravity')
             if (!profile) throw new Error('Antigravity Agent 配置不存在。')
-            return send(res, 200, { interactive: { plugin: value.interactive.plugin, ...await terminal.open(profile) } })
+            const resolvedOverlay = (value.interactive?.botId && overlay?.overlaysByBot?.get?.(value.interactive.botId)) || overlay
+            const terminalProfile = resolvedOverlay?.geminiDir ? { ...resolvedOverlay, env: { ...resolvedOverlay.env, HOME: dirname(resolvedOverlay.geminiDir) } } : profile
+            return send(res, 200, { interactive: { plugin: value.interactive.plugin, ...(value.interactive.botId ? { botId: value.interactive.botId } : {}), ...await terminal.open(terminalProfile) } })
           }
-          if (['sync-source', 'set-package-enabled', 'remove-source'].includes(input.action)) service.adapter.catalogs.clear()
           return send(res, 200, value)
         }
       } else if (req.method !== 'GET') return send(res, 405, { error: 'GET or POST required' })

@@ -156,6 +156,52 @@ test('wecom, github, and team connectors bind matching Kode watch specs and sync
   assert.equal(buildWatchSpecForConnector({ id: 'c2', type: 'discord', name: 'Discord', config: { channel: '#ops' } }).on.topic, 'webhook/event')
 })
 
+test('environment isolates stalled providers, coalesces probes and keeps successful values on refresh failure', async () => {
+  let attempts = 0
+  const wecom = { status: async () => {
+    attempts++
+    return new Promise(() => {})
+  } }
+  const store = new BotConnectors(mockBackend(), {
+    wecom, readTimeoutMs: 20,
+    tapd: { status: async () => ({ ready: true }) },
+    execFile: async () => ({ stdout: 'Logged in to github.com account fixture' }),
+  })
+  const [first, second] = await Promise.all([store.environment(), store.environment()])
+  assert.equal(attempts, 1)
+  assert.equal(first.partial, true)
+  assert.equal(second.tapd.ready, true)
+  assert.equal(first.github.account, 'fixture')
+  wecom.status = async () => ({ installed: true, authorized: true })
+  assert.equal((await store.environment()).wecom.authorized, true)
+  store.reads.get('wecom').at -= 5000
+  wecom.status = async () => { throw new Error('unavailable') }
+  const result = await store.environment()
+  assert.equal(result.stale, true)
+  assert.equal(result.partial, true)
+  assert.equal(result.wecom.authorized, true)
+})
+
+test('connector view serves stale rows until refresh resolves; writes never use the view fallback', async () => {
+  const backend = mockBackend()
+  const store = new BotConnectors(backend, { readTimeoutMs: 500 })
+  const row = { id: 'one', type: 'wecom', name: 'original', config: {} }
+  backend.docs.set('bot-connectors', { revision: 2, value: { connectors: [row] } })
+  const rows = await store.readAll()
+  rows[0].name = 'caller mutation'
+  let release
+  backend.call = () => new Promise(resolve => { release = resolve })
+  const [stale] = await store.readAll()
+  assert.equal(stale.name, 'original')
+  assert.equal(store.publicView(stale).stale, true)
+  release({ revision: 3, value: { connectors: [{ ...row, name: 'new' }] } })
+  await new Promise(resolve => setImmediate(resolve))
+  backend.call = async () => { throw new Error('offline') }
+  assert.equal((await store.readAll())[0].name, 'new')
+  await assert.rejects(store.toggle('one', false), /offline/)
+  assert.equal(store.doc.revision, 0, 'background reads do not modify the write revision')
+})
+
 test('Orca official MCP app catalog resolves region/host variables and custom MCP URLs', async () => {
   assert.ok(MCP_APP_CATALOG.length >= 19, 'includes Orca official MCP apps')
   assert.equal(resolveMcpAppUrl('datadog', { site: 'datadoghq.eu' }), 'https://mcp.datadoghq.eu/v1/mcp')

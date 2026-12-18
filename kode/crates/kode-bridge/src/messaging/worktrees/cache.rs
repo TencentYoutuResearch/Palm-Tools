@@ -152,12 +152,12 @@ impl Cache {
             }
         }
         let _scan = self.scan.lock();
-        let (epoch, cache) = loop {
+        let (epoch, cache, idle) = loop {
             let dir = self.directory.lock();
             // A scan completed while we waited may itself have been incremental.
             // A force request must always take a new status in every checkout.
             if force {
-                break (dir.epoch, ScanCaches::default());
+                break (dir.epoch, ScanCaches::default(), HashMap::new());
             }
             if let Some((at, rows)) = dir.lookup(repo) {
                 if at.elapsed() < VIEW_TTL {
@@ -180,7 +180,13 @@ impl Cache {
                     .flat_map(|(_, (_, view))| &view.repo.listed)
                     .filter_map(|entry| Some((entry.path.clone(), entry.status.get()?.clone())))
                     .collect();
-                break (dir.epoch, ScanCaches { previous });
+                // Only global polling may defer cold repositories. Keep the
+                // original timestamp so an explicit read still sees expiry.
+                let idle = dir.repos.iter()
+                    .filter(|(_, (at, _))| repo.is_none() && at.elapsed() < VIEW_TTL * 5)
+                    .map(|(key, entry)| (key.clone(), entry.clone()))
+                    .collect();
+                break (dir.epoch, ScanCaches { previous }, idle);
             };
             let epoch = dir.epoch;
             drop(dir);
@@ -206,10 +212,41 @@ impl Cache {
                 }
             }
         };
-        let rows: Vec<_> = read_views(hub, repo, Some(&cache))?
-            .into_iter()
-            .map(Arc::new)
-            .collect();
+        let mut reused = HashMap::new();
+        let mut order = HashMap::new();
+        let fresh = scan_repositories(hub, repo, Some(&cache), &mut vec![], None, |paths, live| {
+            if idle.is_empty() {
+                return;
+            }
+            let mut cold = HashMap::new();
+            for (primary, (at, view)) in &idle {
+                if view.worktrees.iter().any(|w| w.session_online
+                    || live.online(w.owner_session_id.as_deref(), Path::new(&w.path))) {
+                    continue;
+                }
+                for entry in &view.repo.listed {
+                    cold.insert(&entry.path, (primary, *at, view));
+                }
+            }
+            for (i, path) in paths.iter().enumerate() {
+                order.insert(path.clone(), i);
+            }
+            paths.retain(|path| {
+                let Some(&(primary, at, view)) = cold.get(path) else { return true };
+                reused.insert(primary.clone(), (at, view.clone()));
+                false
+            });
+        })?;
+        // A new linked checkout may have rediscovered a cached primary.
+        for view in &fresh {
+            reused.remove(&view.repo.primary_path);
+        }
+        let mut rows: Vec<_> = fresh.into_iter().map(Arc::new).collect();
+        if !reused.is_empty() {
+            rows.extend(reused.values().map(|(_, view)| view.clone()));
+            rows.sort_by_cached_key(|view| view.repo.listed.iter()
+                .filter_map(|entry| order.get(&entry.path)).min().copied());
+        }
         let mut dir = self.directory.lock();
         if epoch == dir.epoch {
             if repo.is_none() {
@@ -220,7 +257,11 @@ impl Cache {
                 ));
             }
             for view in rows.iter() {
-                dir.insert(view.clone());
+                if let Some(entry) = reused.remove(&view.repo.primary_path) {
+                    dir.repos.insert(view.repo.primary_path.clone(), entry);
+                } else {
+                    dir.insert(view.clone());
+                }
             }
         }
         Ok(rows)

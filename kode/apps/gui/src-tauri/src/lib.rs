@@ -164,6 +164,7 @@ pub fn run() {
             backend_runtime::list_bots,
             backend_runtime::mutate_bots,
             backend_runtime::shared_runtime_sessions,
+            backend_runtime::shared_runtime_runtimes,
             backend_runtime::native_transcript_available,
             backend_runtime::shared_runtime_request,
             backend_runtime::shared_runtime_archive,

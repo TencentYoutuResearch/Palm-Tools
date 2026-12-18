@@ -84,7 +84,7 @@ test('the subscription is installed once, tolerates a missing method and ignores
   assert.equal(bare.followBotNotifications(), undefined)
   const absent = pushScope({ bots: [{ id: 'b1' }] })
   assert.equal(absent.followBotNotifications(), undefined)
-  assert.match(source, /useEffect\(\(\) => \{ followBotsFreshness\(\); followBotNotifications\(\); void refreshBots\(\) \}, \[\]\)/)
+  assert.match(source, /useEffect\(\(\) => \{\s*if \(targetHost === 'local'\) \{ followBotsFreshness\(\); followBotNotifications\(\); void refreshBots\(\) \}\s*else void refreshBots\(\{ host: targetHost \}\)\s*\}, \[targetHost\]\)/)
   assert.doesNotMatch(source, /onBotNotificationClick|notification\.onclick/, 'system-notification clicks stay owned by the transport')
 })
 
@@ -176,7 +176,7 @@ test('the 设置 view is registered only while a partner conversation is open an
   assert.match(source, /function BotSessionSettingsView/)
   assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/, 'settings view uses kode-settings-main scroll container')
   assert.match(source, /className: `kode-bot-settings-topbar\$\{dirty \? ' is-dirty-bar' : ''\}\$\{topbarBanner \? ` has-banner is-\$\{topbarBanner\.kind\}` : ''\}`/, 'Plan A sticky topbar with coaxial dirty indicator and banner')
-  assert.match(source, /\['identity', '身份'\][\s\S]*?\['appearance', '外观'\][\s\S]*?\['runtime', '模型与运行'\][\s\S]*?\['delegation', '委派'\][\s\S]*?\['memory', '记忆'\][\s\S]*?\['channels', '连接渠道'\][\s\S]*?\['skills', '技能'\][\s\S]*?\['routines', '关注与定时'\][\s\S]*?\['advanced', '更多'\]/)
+  assert.match(source, /\['identity', '身份'\][\s\S]*?\['appearance', '外观'\][\s\S]*?\['runtime', '模型与运行'\][\s\S]*?\['delegation', '委派'\][\s\S]*?\['memory', '记忆'\][\s\S]*?\['channels', '连接渠道'\][\s\S]*?\['skills', '插件与技能'\][\s\S]*?\['routines', '关注与定时'\][\s\S]*?\['advanced', '更多'\]/)
   assert.doesNotMatch(source, /h\(AdvancedSection,\s*\{[^}]*title:\s*'伙伴设置'/, 'redundant AdvancedSection 伙伴设置 is removed from BotsPage')
   assert.doesNotMatch(source, /kode-bot-settings-foot/, 'legacy bottom footer bar is removed in favor of Plan A sticky topbar')
   assert.match(source, /className: 'kode-bot-pop-top-gear'/, 'BotProfilePopover exposes explicit top-right ⚙ 伙伴设置 capsule')
@@ -561,8 +561,8 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
     },
     get requestedBotStart() { return requestedBotStartVal },
     set requestedBotStart(v) { requestedBotStartVal = v },
-    BOT_SETTINGS_TABS: [['identity', '身份'], ['appearance', '外观'], ['runtime', '模型与运行'], ['delegation', '委派'], ['memory', '记忆'], ['channels', '连接渠道'], ['skills', '技能'], ['routines', '关注与定时'], ['advanced', '更多']],
-    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', delegate: 'delegation', roles: 'delegation', memories: 'memory', connectors: 'channels', automation: 'routines', tasks: 'routines', watches: 'routines', more: 'advanced' },
+    BOT_SETTINGS_TABS: [['identity', '身份'], ['appearance', '外观'], ['runtime', '模型与运行'], ['delegation', '委派'], ['memory', '记忆'], ['channels', '连接渠道'], ['skills', '插件与技能'], ['routines', '关注与定时'], ['advanced', '更多']],
+    BOT_SETTINGS_TAB_IDS: { profile: 'identity', persona: 'identity', run: 'runtime', delegate: 'delegation', roles: 'delegation', memories: 'memory', connectors: 'channels', plugins: 'skills', capabilities: 'skills', automation: 'routines', tasks: 'routines', watches: 'routines', more: 'advanced' },
     BotSettingsPage: props => {
       renderedSettingsPages.push({ botId: props.bot?.id, initialTab: props.initialTab, requestSeq: props.requestSeq })
       return h('BotSettingsPage', props)
@@ -1052,4 +1052,151 @@ test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/e
   // 4. Full Kanban board specificity: .kode-bots-section.kode-kanban outranks single-class .kode-bots-section (gap:0; margin-bottom:2px)
   assert.match(source, /\.kode-kanban,\.kode-bots-section\.kode-kanban\{display:flex;flex-direction:column;gap:12px;margin-bottom:0\}/)
   assert.match(source, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/, 'sidebar partner section keeps 0px gap and 2px bottom margin')
+})
+
+test('followBotsFreshness marks background catalog changes dirty while hidden, bypasses 30s throttle on return, and avoids storms on unrelated ticks', async () => {
+  let now = 1_800_000_000_000
+  let hidden = false
+  let botsCallCount = 0
+  let avatarLoads = 0
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const listListeners = new Set()
+  const timers = []
+  let byId = {
+    m1: { title: 'Main', running: false, updatedAt: 100 },
+    c1: { title: 'Child 1', running: true, updatedAt: 100 },
+    u1: { title: 'Other Session', running: false, updatedAt: 100 },
+  }
+  const initialBots = [{ id: 'b1', main_session_id: 'm1', sessions: [{ id: 'm1' }, { id: 'c1', status: 'busy' }] }]
+  const addListener = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set())
+    map.get(type).add(fn)
+  }
+  const fire = (map, type) => {
+    for (const fn of [...(map.get(type) ?? [])]) fn()
+  }
+  const emitCatalog = () => {
+    for (const fn of [...listListeners]) fn()
+  }
+  const runTimers = () => {
+    const batch = timers.splice(0, timers.length)
+    for (const entry of batch) {
+      if (entry && !entry.cleared) entry.fn()
+    }
+  }
+  const scope = {
+    Date: { now: () => now },
+    window: { addEventListener: (type, fn) => addListener(winListeners, type, fn) },
+    document: {
+      get hidden() { return hidden },
+      addEventListener: (type, fn) => addListener(docListeners, type, fn),
+    },
+    setTimeout: (fn, ms) => {
+      const entry = { fn, ms, cleared: false }
+      timers.push(entry)
+      return entry
+    },
+    clearTimeout: entry => { if (entry) entry.cleared = true },
+    botsCall: async () => {
+      botsCallCount++
+      return { bots: initialBots }
+    },
+    loadAvatars: async () => { avatarLoads++ },
+    avatarContext: {
+      sessions: {
+        list: {
+          subscribe: fn => { listListeners.add(fn); return () => listListeners.delete(fn) },
+          getSnapshot: () => ({ byId }),
+        },
+      },
+    },
+  }
+  const slice = source.slice(source.indexOf('  let botsSnapshot = {'), source.indexOf('  botsListeners.add('))
+  vm.runInNewContext(`${slice}\nObject.assign(globalThis, { publishBots, refreshBots, followBotsFreshness })`, scope)
+
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+
+  // Seed initial roster and record botsLastFetchedAt & botsFocusAt.
+  await scope.refreshBots()
+  assert.equal(botsCallCount, 1)
+  scope.followBotsFreshness()
+  fire(winListeners, 'focus')
+  await flush()
+  assert.equal(botsCallCount, 1, 'initial focus within refreshBots 30s minIntervalMs reuses fresh snapshot')
+  assert.equal(avatarLoads, 1)
+
+  // 1. Background new child session created while document.hidden=true.
+  now += 5_000 // well inside 30s focus throttle!
+  hidden = true
+  byId = { ...byId, c2: { title: 'New Background Child', running: true, parentSessionId: 'm1' } }
+  emitCatalog()
+  assert.equal(botsCallCount, 1, 'hidden tab does not fetch immediately')
+
+  // Return to foreground 2s later (still inside 30s focus throttle): must bypass throttle and catch up immediately.
+  now += 2_000
+  hidden = false
+  fire(docListeners, 'visibilitychange')
+  await flush()
+  assert.equal(botsCallCount, 2, 'returning visible bypasses 30s throttle when dirty while hidden')
+
+  // Subsequent focus right after return stays throttled because dirty flag was cleared.
+  now += 1_000
+  fire(winListeners, 'focus')
+  await flush()
+  assert.equal(botsCallCount, 2, 'cleared dirty flag restores 30s focus throttle')
+
+  // 2. Timer scheduled while visible, then tab becomes hidden before timer fires -> marks dirty and catches up on focus.
+  now += 4_000
+  byId = { ...byId, c3: { title: 'Child 3', running: true } }
+  emitCatalog()
+  assert.equal(timers.length, 1)
+  hidden = true
+  runTimers()
+  assert.equal(botsCallCount, 2, 'timer firing while hidden skips network and sets dirty flag')
+  now += 1_000
+  hidden = false
+  fire(winListeners, 'focus')
+  await flush()
+  assert.equal(botsCallCount, 3, 'focus catches up missed refresh after timer fired while hidden')
+
+  // 3. High-frequency updatedAt streaming ticks & unrelated session changes must NOT trigger refreshBots.
+  now += 5_000
+  byId = {
+    ...byId,
+    c1: { ...byId.c1, updatedAt: 999 },
+    u1: { title: 'Unrelated Renamed', running: true, updatedAt: 999 },
+  }
+  emitCatalog()
+  assert.equal(timers.filter(t => !t.cleared).length, 0, 'unrelated session and updatedAt ticks schedule no refresh')
+  assert.equal(botsCallCount, 3)
+
+  // 4. Tracked bot session running transition (true -> false) triggers debounced refresh when visible.
+  now += 5_000
+  byId = { ...byId, c1: { ...byId.c1, running: false } }
+  emitCatalog()
+  assert.equal(timers.filter(t => !t.cleared).length, 1)
+  runTimers()
+  await flush()
+  assert.equal(botsCallCount, 4, 'tracked bot session running transition refreshes bots snapshot')
+
+  // 5. Tracked bot session title change while hidden marks dirty and catches up on return.
+  now += 1_000
+  hidden = true
+  byId = { ...byId, c1: { ...byId.c1, title: 'Renamed Child 1' } }
+  emitCatalog()
+  now += 1_000
+  hidden = false
+  fire(docListeners, 'visibilitychange')
+  await flush()
+  assert.equal(botsCallCount, 5, 'tracked bot session title change while hidden refreshes immediately on return')
+})
+
+test('Plan A Plugin-Bot Hub contract: kode-hub main panel & sidebar entry, 1140px width, BotDirectoryCard & BotNameplate plugin display', () => {
+  assert.match(source, /name: 'main', key: 'kode-hub'/, 'registers kode-hub main panel slot')
+  assert.match(source, /name: 'sidebar\.panellist', id: 'kode-hub', order: 5\.7, label: \(\) => '插件与技能'/, 'registers 插件与技能 sidebar entry beside 共享记忆')
+  assert.match(source, /openHubPage = target =>/, 'exposes openHubPage navigation helper')
+  assert.match(source, /\.kode-settings-main \.kode-settings-page\.kode-hub-page\{max-width:1140px\}/, 'kode-hub aligns with 1140px memory-page width')
+  assert.match(source, /function BotPluginChips/, 'BotNameplate renders plugin chips')
+  assert.match(source, /pluginCount > 0 \? `\$\{pluginCount\} 插件` : ''/, 'BotDirectoryCard displays partner plugin count')
 })

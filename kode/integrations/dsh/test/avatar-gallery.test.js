@@ -37,6 +37,12 @@ test('bundled gallery serves all states, posters and ranged video without popula
   const root = await mkdtemp(join(tmpdir(), 'kode-bundled-gallery-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const appearance = new SessionAppearance({}, {}, { avatarDirectory: root })
+  const requests = []
+  const deliver = appearance.resolveMediaDelivery.bind(appearance)
+  appearance.resolveMediaDelivery = (path, mime, options) => {
+    requests.push(options)
+    return deliver(path, mime, options)
+  }
   let route
   registerAvatarApi({ webServer: { register(value) { route = value } } }, appearance)
   const server = createServer((req, res) => route.handler(req, res, { principal: { kind: 'owner' } }))
@@ -45,12 +51,14 @@ test('bundled gallery serves all states, posters and ranged video without popula
   const get = (path, options) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
   const { avatars } = await (await get('/api/kode/avatars')).json()
   assert.equal(avatars.length, 11)
+  assert.equal(requests.length, 0, 'catalog reads do not start speculative thumbnail jobs')
   for (const row of avatars) {
     assert.equal(row.readOnly, true)
     for (const state of ['idle', 'running', 'awaiting', 'error']) {
       assert.equal(row.animations[state].length, 4)
       for (const url of row.animations[state]) {
         const response = await get(url)
+        assert.equal(requests.at(-1).firstFrame, url === row.animations[state][0])
         assert.equal(response.headers.get('content-type'), 'image/webp')
         assert.equal(Buffer.from(await response.arrayBuffer()).toString('ascii', 8, 12), 'WEBP')
       }

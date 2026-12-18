@@ -69,16 +69,52 @@
   }
   // Guards live outside the component so re-renders and repeated clicks cannot start a second login for the same pair.
   const mcpLoginsInFlight = new Set(), mcpAuthorizeRuns = new Set(), MCP_STATUS_TIMEOUT = 60000
-  const mcpStatusKey = (sourceId, profileId) => `${sourceId}\0${profileId}`
+  const mcpStatusKey = (sourceId, profileId, botId) => botId ? `${sourceId}\0${profileId}\0${botId}` : `${sourceId}\0${profileId}`
   // Newer services re-read only the MCP just logged in ({partial:true}); older ones still answer with every row.
   function mergeMcpLoginRows(rows = [], result) {
     if (!result?.partial) return result?.rows ?? rows
-    const same = (a, b) => a.packageKey === b.packageKey && a.name === b.name
+    const same = (a, b) => a.packageKey === b.packageKey && a.name === b.name && (a.botId ?? '') === (b.botId ?? '')
     const fresh = result.rows ?? []
     return [...rows.map(row => fresh.find(item => same(item, row)) ?? row), ...fresh.filter(item => !rows.some(row => same(item, row)))]
   }
   const mcpBulkKey = (sourceId, packageKey) => `${sourceId}\0${packageKey ?? ''}`
-  const mcpRowKey = (sourceId, profileId, row) => `${sourceId}\0${profileId}\0${row.packageKey}\0${row.name}`
+  const mcpRowKey = (sourceId, profileId, row, botId) => {
+    const resolvedBotId = botId ?? row?.botId
+    return resolvedBotId
+      ? `${sourceId}\0${profileId}\0${resolvedBotId}\0${row.packageKey}\0${row.name}`
+      : `${sourceId}\0${profileId}\0${row.packageKey}\0${row.name}`
+  }
+  function resolveMcpStatusEntry(mcpStatuses, sourceId, profileId, botId) {
+    const direct = botId ? mcpStatuses?.[mcpStatusKey(sourceId, profileId, botId)] : undefined
+    if (direct) return { state: direct, direct: true }
+    const unscoped = mcpStatuses?.[mcpStatusKey(sourceId, profileId)]
+    return { state: unscoped, direct: false }
+  }
+  function filterMcpStatusRows(rows = [], { packageKey, botId, direct = false } = {}) {
+    return rows.filter(row => {
+      if (packageKey && row.packageKey !== packageKey) return false
+      if (botId) return direct ? (!row.botId || row.botId === botId) : row.botId === botId
+      return !row.botId
+    })
+  }
+  const EMPTY_MCP_STATUSES = Object.freeze({})
+  const mcpStatusCache = new Map()
+  const mcpStatusListeners = new Set()
+  function updateMcpStatusCache(host = 'local', updater) {
+    const key = host || 'local'
+    const prev = mcpStatusCache.get(key) ?? EMPTY_MCP_STATUSES
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    mcpStatusCache.set(key, next)
+    for (const listener of mcpStatusListeners) listener()
+    return next
+  }
+  function useMcpStatuses(host = 'local') {
+    const key = host || 'local'
+    return useSyncExternalStore(
+      fn => { mcpStatusListeners.add(fn); return () => mcpStatusListeners.delete(fn) },
+      () => mcpStatusCache.get(key) ?? EMPTY_MCP_STATUSES,
+    )
+  }
   // Services advertising packageToggle key path-only records by their relative path inside the source.
   const sourcePackageKey = (pkg, packageToggle) => pkg?.key ?? (packageToggle ? pkg?.path : undefined)
   function sourceMcpProfiles(source, data, profiles) {
@@ -92,17 +128,267 @@
     })
   }
   const hubSettingsCache = new Map()
-  function HubSettings({ host, hosts = [], sessions, slots, embedded = false }) {
+  const hubStoreListeners = new Set()
+  const hubPendingReads = new Map()
+  function publishHubData(host, value) {
+    if (value) hubSettingsCache.set(host, value)
+    for (const listener of hubStoreListeners) listener()
+  }
+  function refreshHubData(host = 'local') {
+    const key = host || 'local'
+    if (hubPendingReads.has(key)) return hubPendingReads.get(key)
+    const req = hubCall(undefined, key).then(value => {
+      publishHubData(key, value)
+      return value
+    }).finally(() => { hubPendingReads.delete(key) })
+    hubPendingReads.set(key, req)
+    return req
+  }
+  function useHubData(host = 'local', { load = true, pollMs = 0 } = {}) {
+    const key = host || 'local'
+    const data = useSyncExternalStore(
+      fn => { hubStoreListeners.add(fn); return () => hubStoreListeners.delete(fn) },
+      () => hubSettingsCache.get(key) ?? null,
+    )
+    const [error, setError] = useState('')
+    useEffect(() => {
+      if (!load) return
+      let alive = true
+      const read = () => void refreshHubData(key)
+        .then(() => { if (alive) setError('') })
+        .catch(err => { if (alive) setError(err?.message ?? '无法读取插件与技能配置') })
+      read()
+      const timer = pollMs > 0 ? setInterval(() => { if (typeof document === 'undefined' || !document.hidden) read() }, pollMs) : null
+      return () => { alive = false; if (timer) clearInterval(timer) }
+    }, [key, load, pollMs])
+    return { data, error, refresh: () => refreshHubData(key) }
+  }
+  const rememberedScopeBots = new Map()
+  function rememberScopeBots(capId, botIds) {
+    if (!capId || !Array.isArray(botIds)) return
+    const clean = [...new Set(botIds.filter(id => typeof id === 'string' && id.trim()))]
+    if (clean.length) rememberedScopeBots.set(capId, clean)
+  }
+  function getRememberedScopeBots(capId, fallback = []) {
+    const saved = rememberedScopeBots.get(capId)
+    if (saved?.length) return [...saved]
+    return Array.isArray(fallback) ? [...new Set(fallback.filter(id => typeof id === 'string' && id.trim()))] : []
+  }
+  function supportsBotScopedPlugins(data) {
+    return Boolean(data?.capabilities?.botScopedPlugins)
+  }
+  function normalizePluginScope(pkg, source) {
+    const rawScope = pkg?.scope ?? source?.scope
+    const scope = rawScope === 'global' || rawScope === 'bots' || rawScope === 'disabled'
+      ? rawScope
+      : (pkg?.enabled === false ? 'disabled' : 'global')
+    const rawBots = pkg?.botIds ?? pkg?.bot_ids ?? pkg?.installScope?.botIds ?? source?.botIds ?? source?.bot_ids ?? source?.installScope?.botIds ?? []
+    const cleanBots = Array.isArray(rawBots) ? [...new Set(rawBots.filter(id => typeof id === 'string' && id.trim()))] : []
+    const rawLast = pkg?.lastBotIds ?? pkg?.last_bot_ids ?? source?.lastBotIds ?? source?.last_bot_ids ?? []
+    const lastBotIds = Array.isArray(rawLast) && rawLast.length
+      ? [...new Set(rawLast.filter(id => typeof id === 'string' && id.trim()))]
+      : (cleanBots.length ? [...cleanBots] : [])
+    const inheritToChildren = (pkg?.inheritToChildren ?? pkg?.inherit_to_children ?? pkg?.installScope?.inheritToChildren ?? source?.inheritToChildren ?? source?.inherit_to_children ?? source?.installScope?.inheritToChildren) === true
+    const botSyncStatus = pkg?.botSyncStatus ?? pkg?.bot_sync_status ?? source?.botSyncStatus ?? {}
+    const rawConflicts = Array.isArray(pkg?.conflicts) ? pkg.conflicts : (Array.isArray(source?.conflicts) ? source.conflicts : [])
+    return {
+      scope,
+      botIds: scope === 'bots' ? cleanBots : [],
+      lastBotIds,
+      inheritToChildren,
+      includeNonBot: false,
+      botSyncStatus: botSyncStatus && typeof botSyncStatus === 'object' ? botSyncStatus : {},
+      rawConflicts,
+    }
+  }
+  function computeCapabilityConflicts(pkg, source, bots = []) {
+    const info = normalizePluginScope(pkg, source)
+    const out = []
+    const seen = new Set()
+    for (const row of info.rawConflicts) {
+      const botId = row?.botId ?? row?.bot_id
+      const skillSlug = row?.skillSlug ?? row?.skill_slug
+      if (!botId || !skillSlug) continue
+      const key = `${botId}:${skillSlug}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        id: row.id || key,
+        botId,
+        skillSlug,
+        existingSource: row.existingSource ?? row.existing_source ?? '本地技能',
+        existingPath: row.existingPath ?? row.existing_path ?? row.path ?? '',
+      })
+    }
+    if (info.scope !== 'disabled' && Array.isArray(bots) && bots.length) {
+      const skillNames = new Set((pkg?.skills ?? []).map(item => (typeof item === 'string' ? item : item?.slug ?? item?.name)).filter(Boolean))
+      if (skillNames.size) {
+        const covered = info.scope === 'global' ? bots : bots.filter(b => info.botIds.includes(b.id))
+        for (const bot of covered) {
+          for (const skill of bot.skills ?? []) {
+            if (!skill?.slug || !skillNames.has(skill.slug)) continue
+            const key = `${bot.id}:${skill.slug}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            out.push({
+              id: key,
+              botId: bot.id,
+              skillSlug: skill.slug,
+              existingSource: skill.source === 'local' ? '本地技能' : 'SkillHub',
+              existingPath: skill.path || '',
+            })
+          }
+        }
+      }
+    }
+    return out
+  }
+  function botMatchesProfile(bot, profile, agents = []) {
+    if (!bot || !profile) return false
+    const matchedAgent = Array.isArray(agents) ? agents.find(row => row.backend_key === bot.backend_key) : null
+    if (matchedAgent?.profile_id && matchedAgent.profile_id === profile.id) return true
+    if (bot.backend_key && (bot.backend_key === profile.id || bot.backend_key === `kode-agent-${profile.id}`)) return true
+    const botType = matchedAgent?.type ?? bot.agent_type
+    if (botType && profile.type && botType === profile.type) return true
+    return false
+  }
+  function sourceMcpProfilesForScope(source, pkg, data, profiles, bots = [], agents = []) {
+    const base = sourceMcpProfiles(source, data, profiles)
+    if (!Array.isArray(bots) || !bots.length) return base
+    const info = normalizePluginScope(pkg, source)
+    if (info.scope === 'disabled') return []
+    const activeBots = info.scope === 'bots' ? bots.filter(b => info.botIds.includes(b.id)) : bots
+    if (info.scope === 'bots') {
+      if (!activeBots.length) return []
+      return base.flatMap(entry => {
+        const matchedBots = activeBots.filter(bot => botMatchesProfile(bot, entry.profile, agents))
+        return matchedBots.map(bot => ({ ...entry, bot, botId: bot.id, matchedBots: activeBots.filter(row => row.id === bot.id) }))
+      })
+    }
+    return base.map(entry => {
+      const matchedBots = activeBots.filter(bot => botMatchesProfile(bot, entry.profile, agents))
+      return matchedBots.length ? { ...entry, matchedBots } : entry
+    })
+  }
+  function sourceMcpReadEntries(source, data, profiles, bots = [], agents = []) {
+    const base = sourceMcpProfiles(source, data, profiles).filter(row => !row.syncState)
+    if (!base.length) return []
+    const pkgs = Array.isArray(source.packages) && source.packages.length ? source.packages : [source]
+    const seen = new Set()
+    const entries = []
+    const push = entry => {
+      const key = mcpStatusKey(source.id, entry.profile.id, entry.botId)
+      if (seen.has(key)) return
+      seen.add(key)
+      entries.push(entry)
+    }
+    for (const pkg of pkgs) {
+      if (!(pkg.mcp?.length) && Array.isArray(source.packages) && source.packages.length) continue
+      const info = normalizePluginScope(pkg, source)
+      if (info.scope === 'disabled') continue
+      if (info.scope === 'bots' && Array.isArray(bots) && bots.length) {
+        const scoped = sourceMcpProfilesForScope(source, pkg, data, profiles, bots, agents).filter(row => !row.syncState)
+        for (const entry of scoped) push(entry)
+      } else {
+        for (const entry of base) push(entry)
+      }
+    }
+    return entries
+  }
+  function computePendingMcpCount({ item, hubData, profiles = [], bots = [], agents = [], mcpStatuses = {} }) {
+    if (!item || item.kind !== 'plugin' || item.scope === 'disabled' || !(item.mcp?.length)) return 0
+    const pkgKey = item.packageKey
+    if (!pkgKey) return null
+    const scoped = sourceMcpProfilesForScope(item.source, item.pkg, hubData, profiles, bots, agents)
+    if (!scoped.length) return 0
+    let checked = 0, pending = 0, syncPending = 0
+    for (const entry of scoped) {
+      if (entry.syncState) { syncPending++; continue }
+      const { state, direct } = resolveMcpStatusEntry(mcpStatuses, item.sourceId, entry.profile.id, entry.botId)
+      if (!state || state.busy || state.error || !Array.isArray(state.rows)) continue
+      const matchingRows = filterMcpStatusRows(state.rows, { packageKey: pkgKey, botId: entry.botId, direct })
+      if (!direct && entry.botId && !matchingRows.length) continue
+      checked++
+      for (const spec of item.mcp) {
+        const row = matchingRows.find(r => r.name === spec.name)
+        if (row && (row.status === 'login-required' || row.status === 'interactive')) pending++
+      }
+    }
+    if (pending > 0) return pending
+    if (checked === scoped.length && syncPending === 0) return 0
+    return null
+  }
+  function botEffectivePlugins(hubData, botId) {
+    const exclusive = [], global = [], disabled = [], providedSkillSlugs = new Map()
+    const packageToggle = Boolean(hubData?.capabilities?.packageToggle)
+    for (const source of hubData?.sources ?? []) {
+      const pkgs = Array.isArray(source.packages) && source.packages.length
+        ? source.packages
+        : [{ key: source.id, path: '.', name: source.id, displayName: source.id, skills: (source.skills ?? []).map(name => ({ name })), agents: [], commands: [], hooks: [], rules: [], mcp: [] }]
+      for (const pkg of pkgs) {
+        const pkgKey = sourcePackageKey(pkg, packageToggle) ?? pkg.path ?? pkg.name ?? source.id
+        const info = normalizePluginScope(pkg, source)
+        const name = pkg.displayName || pkg.name || pkg.path || pkg.key || source.id
+        const entry = {
+          capId: `${source.id}:${pkgKey}`,
+          packageKey: pkgKey,
+          source,
+          pkg,
+          name,
+          version: pkg.version || '',
+          description: pkg.description || pkg.longDescription || '',
+          scope: info.scope,
+          botIds: info.botIds,
+          lastBotIds: info.lastBotIds,
+          inheritToChildren: info.inheritToChildren,
+          botSyncStatus: info.botSyncStatus,
+          skills: pkg.skills ?? [],
+          agents: pkg.agents ?? [],
+          hooks: pkg.hooks ?? [],
+          commands: pkg.commands ?? [],
+          rules: pkg.rules ?? [],
+          mcp: pkg.mcp ?? [],
+        }
+        if (info.scope === 'bots' && info.botIds.includes(botId)) {
+          exclusive.push(entry)
+          for (const s of entry.skills) {
+            const slug = typeof s === 'string' ? s : (s?.slug ?? s?.name)
+            if (slug && !providedSkillSlugs.has(slug)) providedSkillSlugs.set(slug, name)
+          }
+        } else if (info.scope === 'global') {
+          global.push(entry)
+          for (const s of entry.skills) {
+            const slug = typeof s === 'string' ? s : (s?.slug ?? s?.name)
+            if (slug && !providedSkillSlugs.has(slug)) providedSkillSlugs.set(slug, name)
+          }
+        } else {
+          disabled.push(entry)
+        }
+      }
+    }
+    return { exclusive, global, disabled, all: [...exclusive, ...global], providedSkillSlugs }
+  }
+  function HubSettings({ host, hosts = [], sessions, slots, embedded = false, bots = null, botAgents = null }) {
     // Mounted per host (keyed by the caller); re-entering the same host starts from its last read.
     const [data, setHubData] = useState(() => hubSettingsCache.get(host) ?? null)
-    const setData = next => setHubData(prior => { const value = typeof next === 'function' ? next(prior) : next; if (value) hubSettingsCache.set(host, value); return value })
+    const setData = next => setHubData(prior => { const value = typeof next === 'function' ? next(prior) : next; if (value) publishHubData(host, value); return value })
     const [error, setError] = useState(''), [busy, setBusy] = useState(false)
-    const [mcpStatuses, setMcpStatuses] = useState({}), [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({}), [mcpBulk, setMcpBulk] = useState({})
+    const [mcpStatuses, setLocalMcpStatuses] = useState(() => mcpStatusCache.get(host) ?? {})
+    const setMcpStatuses = updater => setLocalMcpStatuses(current => {
+      const next = typeof updater === 'function' ? updater(current) : updater
+      updateMcpStatusCache(host, next)
+      return next
+    })
+    const [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({}), [mcpBulk, setMcpBulk] = useState({})
+    const botsFallback = bots == null && typeof useBots === 'function' ? useBots(host) : null
+    const effectiveBots = bots ?? botsFallback?.data?.bots ?? null
+    const effectiveBotAgents = botAgents ?? botsFallback?.data?.agents ?? null
     const [draft, setDraft] = useState(null)
     const [agyTerminal, setAgyTerminal] = useState(null)
     const hubAlive = useRef(true)
     useEffect(() => { hubAlive.current = true; return () => { hubAlive.current = false } }, [])
     const [previewId, setPreviewId] = useState(null), [previewPackagePath, setPreviewPackagePath] = useState(null)
+    const [confirmRemoveId, setConfirmRemoveId] = useState(null)
     const store = directory(undefined, host, true)
     const { data: agents, error: agentError } = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
@@ -131,8 +417,11 @@
     // Only the newest read of a source × Agent may publish, and every read settles: an aborted or
     // superseded request can neither overwrite fresher rows nor leave the tag spinning.
     const mcpReads = useRef(new Map())
-    const readMcpStatus = async (source, profileId, signal) => {
-      const key = mcpStatusKey(source.id, profileId), ticket = {}
+    const readMcpStatus = async (source, profileId, signalOrOpts, maybeBotId) => {
+      const isSignal = Boolean(signalOrOpts && typeof signalOrOpts === 'object' && typeof signalOrOpts.addEventListener === 'function')
+      const signal = isSignal ? signalOrOpts : signalOrOpts?.signal
+      const botId = typeof signalOrOpts === 'string' ? signalOrOpts : (isSignal ? maybeBotId : (signalOrOpts?.botId ?? maybeBotId)) ?? undefined
+      const key = mcpStatusKey(source.id, profileId, botId), ticket = {}
       const stop = new AbortController(), abort = () => stop.abort()
       let timedOut = false
       signal?.addEventListener('abort', abort, { once: true })
@@ -146,10 +435,11 @@
         // Some transports ignore the signal; the race still settles the tag when the read is abandoned.
         const abandoned = new Promise((_, reject) => stop.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
         abandoned.catch(() => {})
-        const result = await Promise.race([hubCall({ action: 'mcp-status', id: source.id, profileId }, host, undefined, stop.signal), abandoned])
+        const result = await Promise.race([hubCall({ action: 'mcp-status', id: source.id, profileId, ...(botId ? { botId } : {}) }, host, undefined, stop.signal), abandoned])
         if (stop.signal.aborted) throw new Error('aborted')
-        settle({ rows: result.rows ?? [], error: '' })
-        return latest() ? result : undefined
+        const normalizedRows = (result.rows ?? []).map(row => (botId && !row.botId ? { ...row, botId } : row))
+        settle({ rows: normalizedRows, error: '' })
+        return latest() ? { ...result, rows: normalizedRows } : undefined
       } catch (error) {
         settle(timedOut ? { error: `读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态` } : stop.signal.aborted ? {} : { error: error.message })
         return undefined
@@ -158,25 +448,39 @@
         if (latest()) mcpReads.current.delete(key)
       }
     }
-    const loginMcp = async (source, profileId, row) => {
-      const statusKey = mcpStatusKey(source.id, profileId), rowKey = mcpRowKey(source.id, profileId, row), flight = host + '\0' + rowKey
+    const loginMcp = async (source, profileId, row, botId) => {
+      const effectiveBotId = botId ?? row?.botId ?? undefined
+      const statusKey = mcpStatusKey(source.id, profileId, effectiveBotId), unscopedKey = mcpStatusKey(source.id, profileId)
+      const rowKey = mcpRowKey(source.id, profileId, row, effectiveBotId), flight = host + '\0' + rowKey
       if (mcpLoginsInFlight.has(flight)) return null
       mcpLoginsInFlight.add(flight)
       setMcpPending(current => ({ ...current, [rowKey]: true }))
       setMcpErrors(current => { const next = { ...current }; delete next[rowKey]; return next })
       try {
-        const result = await hubCall({ action: 'mcp-login', id: source.id, profileId, packageKey: row.packageKey, name: row.name, partial: true }, host)
+        const result = await hubCall({ action: 'mcp-login', id: source.id, profileId, ...(effectiveBotId ? { botId: effectiveBotId } : {}), packageKey: row.packageKey, name: row.name, partial: true }, host)
         if (result.interactive?.id) {
           if (!hubAlive.current) {
             void hubCall({ action: 'mcp-terminal-close', terminalId: result.interactive.id }, host).catch(() => {})
           } else {
-            setAgyTerminal({ ...result.interactive, host, name: row.name, profileId, source,
+            setAgyTerminal({ ...result.interactive, host, name: row.name, profileId, botId: result.interactive.botId ?? effectiveBotId, source,
               hostName: host === 'local' ? '此计算机' : hosts.find(row => row.id === host)?.name ?? host })
           }
           return null
         }
         if (result.interactive) throw new Error('更新目标主机的 Kode 插件后即可打开 agy 授权终端。')
-        setMcpStatuses(current => ({ ...current, [statusKey]: { ...current[statusKey], rows: mergeMcpLoginRows(current[statusKey]?.rows, result), error: '' } }))
+        const normalizedResult = effectiveBotId && Array.isArray(result?.rows)
+          ? { ...result, rows: result.rows.map(item => (item.botId ? item : { ...item, botId: effectiveBotId })) }
+          : result
+        setMcpStatuses(current => {
+          const next = { ...current }
+          if (current[statusKey] || !effectiveBotId || !current[unscopedKey]) {
+            next[statusKey] = { ...current[statusKey], rows: mergeMcpLoginRows(current[statusKey]?.rows, normalizedResult), error: '' }
+          }
+          if (effectiveBotId && current[unscopedKey]) {
+            next[unscopedKey] = { ...current[unscopedKey], rows: mergeMcpLoginRows(current[unscopedKey]?.rows, normalizedResult), error: '' }
+          }
+          return next
+        })
         return true
       } catch (error) {
         setMcpErrors(current => ({ ...current, [rowKey]: error.message }))
@@ -186,7 +490,7 @@
         setMcpPending(current => { const next = { ...current }; delete next[rowKey]; return next })
       }
     }
-    // Logs in every MCP × CLI pair that freshly reports login-required, one at a time; a failure never stops the rest.
+    // Logs in every MCP × CLI (× botId) pair that freshly reports login-required, one at a time; a failure never stops the rest.
     const authorizeMcp = async (source, profiles, packageKey) => {
       const bulkKey = mcpBulkKey(source.id, packageKey), run = host + '\0' + bulkKey
       if (host !== 'local' || mcpAuthorizeRuns.has(run)) return undefined
@@ -195,14 +499,18 @@
       const seen = new Set(), results = []
       report({ running: true })
       try {
-        for (const { profile } of profiles) {
-          const status = await readMcpStatus(source, profile.id)
-          if (!status) { results.push({ profile: profile.name, ok: false, readFailed: true }); continue }
+        for (const { profile, bot, botId } of profiles) {
+          const baseName = bot?.name ? `${profile.name} (${bot.name})` : profile.name
+          const status = await readMcpStatus(source, profile.id, { botId })
+          if (!status) { results.push({ profile: baseName, ok: false, readFailed: true }); continue }
           for (const row of status.rows ?? []) {
-            const key = mcpRowKey(source.id, profile.id, row)
+            const rowBotId = botId ?? row.botId ?? undefined
+            const matchedBot = bot ?? (rowBotId && Array.isArray(effectiveBots) ? effectiveBots.find(b => b.id === rowBotId) : null)
+            const displayName = matchedBot?.name ? `${profile.name} (${matchedBot.name})` : (rowBotId ? `${profile.name} (${rowBotId})` : profile.name)
+            const key = mcpRowKey(source.id, profile.id, row, rowBotId)
             if (row.status !== 'login-required' || (packageKey && row.packageKey !== packageKey) || seen.has(key)) continue
-            seen.add(key); report({ running: true, current: `${profile.name} · ${row.name}` })
-            results.push({ profile: profile.name, name: row.name, ok: await loginMcp(source, profile.id, row) })
+            seen.add(key); report({ running: true, current: `${displayName} · ${row.name}` })
+            results.push({ profile: displayName, name: row.name, ok: await loginMcp(source, profile.id, row, rowBotId) })
           }
         }
       } finally { mcpAuthorizeRuns.delete(run); report({ results }) }
@@ -210,7 +518,12 @@
     }
     const completeMcpLogins = async (next, body) => {
       const source = next.sources?.find(row => row.id === body.id)
-      if (source) await authorizeMcp(source, sourceMcpProfiles(source, next, choices).filter(row => !row.syncState), body.packageKey)
+      if (!source) return
+      const targetPkg = body.packageKey ? (source.packages ?? []).find(pkg => sourcePackageKey(pkg, Boolean(next?.capabilities?.packageToggle)) === body.packageKey || pkg.path === body.packageKey) : null
+      const entries = targetPkg
+        ? sourceMcpProfilesForScope(source, targetPkg, next, choices, effectiveBots ?? [], effectiveBotAgents ?? []).filter(row => !row.syncState)
+        : sourceMcpReadEntries(source, next, choices, effectiveBots ?? [], effectiveBotAgents ?? [])
+      await authorizeMcp(source, entries, body.packageKey)
     }
     const operate = async body => {
       setBusy(true); setError('')
@@ -223,13 +536,13 @@
     }
     // The hub list is polled every 5 seconds; re-read MCP status only when what it depends on changes,
     // so a slow CLI (TClaude starts every server) is not cancelled and restarted on each poll.
-    const mcpPlan = data && agents ? sources.flatMap(source => sourceMcpProfiles(source, data, choices).filter(row => !row.syncState).map(({ profile }) => [source.id, profile.id,
-      source.updatedAt, (source.packages ?? []).map(pkg => [pkg.key ?? pkg.path, pkg.enabled, (pkg.mcp ?? []).map(item => item.name)])])) : null
+    const mcpPlan = data && agents ? sources.flatMap(source => sourceMcpReadEntries(source, data, choices, effectiveBots ?? [], effectiveBotAgents ?? []).map(({ profile, botId }) => [source.id, profile.id, botId ?? '',
+      source.updatedAt, (source.packages ?? []).map(pkg => [pkg.key ?? pkg.path, pkg.enabled, pkg.scope, pkg.botIds, (pkg.mcp ?? []).map(item => item.name)])])) : null
     const mcpPlanKey = mcpPlan && JSON.stringify(mcpPlan)
     useEffect(() => {
       if (!mcpPlanKey) return
       const stop = new AbortController()
-      for (const [sourceId, profileId] of JSON.parse(mcpPlanKey)) void readMcpStatus({ id: sourceId }, profileId, stop.signal)
+      for (const [sourceId, profileId, botId] of JSON.parse(mcpPlanKey)) void readMcpStatus({ id: sourceId }, profileId, { signal: stop.signal, botId: botId || undefined })
       return () => stop.abort()
     }, [host, mcpPlanKey])
     const field = (label, key, placeholder) => h('label', { className: `kode-field kode-source-field-${key}` }, label,
@@ -247,6 +560,17 @@
     const togglePackage = (source, pkg, enabled) => {
       const packageKey = sourcePackageKey(pkg, packageToggle)
       if (!packageKey) { setError('此主机的 Kode 服务版本较旧，更新 Kode 服务后才能逐项启停插件。'); return }
+      const info = normalizePluginScope(pkg, source)
+      if (enabled && pkg.enabled !== false && info.scope === 'disabled' && supportsBotScopedPlugins(data)) {
+        const stableId = `${source.id}:${packageKey}`
+        const restored = getRememberedScopeBots(stableId, info.lastBotIds).filter(id => !effectiveBots?.length || effectiveBots.some(b => b.id === id))
+        if (restored.length) {
+          void operate({ action: 'set-package-scope', id: source.id, packageKey, scope: 'bots', botIds: restored, inheritToChildren: info.inheritToChildren, includeNonBot: false, release: source.release })
+          return
+        }
+        setError('此插件尚未分配给任何伙伴，请在「插件与技能」页选择要安装的伙伴。')
+        return
+      }
       void operate({ action: 'set-package-enabled', id: source.id, packageKey, enabled, release: source.release })
     }
     const updateService = () => {
@@ -313,6 +637,15 @@
             source.updatedAt || packages.length ? `${packages.length} 个插件` : null,
             needsSync ? '待同步' : failed ? '原生插件同步失败' : mcpFailed ? 'MCP 登录失败' : null,
           ].filter(Boolean)
+          const impactedBotNames = Array.isArray(effectiveBots) && effectiveBots.length
+            ? [...new Set(packages.flatMap(pkg => {
+                const info = normalizePluginScope(pkg, source)
+                if (info.scope === 'global') return effectiveBots.map(b => b.name)
+                if (info.scope === 'bots') return info.botIds.map(id => effectiveBots.find(b => b.id === id)?.name).filter(Boolean)
+                return []
+              }))]
+            : []
+          const confirmingRemove = confirmRemoveId === source.id
           return h('li', { className: 'kode-agent-row kode-source-card', key: source.id },
             h('div', { className: 'kode-agent-row-head' },
               h('button', { type: 'button', className: 'kode-source-summary', 'aria-label': '查看 ' + source.id + ' 详情', 'aria-haspopup': 'dialog', 'aria-expanded': previewId === source.id, onClick: () => openPreview(source.id) },
@@ -326,8 +659,19 @@
                   onClick: () => editing ? setDraft(null) : edit(source) }, editing ? '收起' : '编辑'),
                 h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': `更新并同步 ${source.id}`, onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
                 h(Button, { size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': `移除 ${source.id}`,
-                  onClick: () => void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) }) },
+                  onClick: () => {
+                    if (impactedBotNames.length > 0 && !confirmingRemove) { setConfirmRemoveId(source.id); return }
+                    setConfirmRemoveId(null)
+                    void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
+                  } },
                 '移除'))),
+            confirmingRemove && h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
+              h('span', null, `移除后将从「${impactedBotNames.join('、')}」卸载此来源的插件，确认？`),
+              h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmRemoveId(null) }, '取消'),
+              h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy, onClick: () => {
+                setConfirmRemoveId(null)
+                void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
+              } }, '确认移除')),
             h(Failure, { text: source.error }),
             editing && form)
         }))),
@@ -340,17 +684,17 @@
         previewSource && h(Failure, { text: error }),
         previewSource && h(SourcePreview, {
           source: previewSource, packagePath: previewPackagePath, onPackageChange: setPreviewPackagePath, host, targetOptions: options,
-          busy, packageToggle, onTogglePackage: togglePackage, onUpdateService: updateService,
+          busy, packageToggle, botScopedPlugins: supportsBotScopedPlugins(data), bots: effectiveBots, botAgents: effectiveBotAgents, onTogglePackage: togglePackage, onUpdateService: updateService,
           mcpProfiles: previewProfiles, mcpStatuses, mcpErrors, mcpPending, mcpBulk,
           onSyncSource: () => void operate({ action: 'sync-source', id: previewSource.id }),
           syncBusy: busy || Boolean(draft),
-          onAuthorizePackage: (source, packageKey) => authorizeMcp(source, previewProfiles.filter(row => !row.syncState), packageKey),
+          onAuthorizePackage: (source, packageKey, scopedProfiles) => authorizeMcp(source, scopedProfiles ?? previewProfiles.filter(row => !row.syncState), packageKey),
           mcpHostName: hosts.find(row => row.id === host)?.name ?? host,
           onRefreshMcp: readMcpStatus, onRetryMcp: loginMcp,
         })),
       agyTerminal && h(AgyMcpTerminal, { key: agyTerminal.id, target: agyTerminal, onClose: () => {
         setAgyTerminal(null)
-        void readMcpStatus(agyTerminal.source, agyTerminal.profileId)
+        void readMcpStatus(agyTerminal.source, agyTerminal.profileId, { botId: agyTerminal.botId })
       } }))
   }
   function SourceLogo({ source, packageIndex = 0, host, name }) {
@@ -379,30 +723,31 @@
   }
   const MCP_TAG_ACTIONS = { reading: '读取中…', unreported: '未报告', 'not-required': '无需授权', manual: '需手动配置', unknown: '状态未知',
     'pending-sync': '待同步', 'sync-failed': '同步失败' }
-  function McpAgentTag({ source, profile, row, tag, state, failure, pending, host, hostName, onRefreshMcp, onRetryMcp }) {
-    const name = profile.name, base = { className: 'kode-source-target-option kode-mcp-agent', 'data-status': tag }
+  function McpAgentTag({ source, profile, bot, botId, matchedBots, row, tag, state, failure, pending, host, hostName, onRefreshMcp, onRetryMcp }) {
+    const botSuffix = bot?.name ? ` (${bot.name})` : (matchedBots?.length ? ` (${matchedBots.map(b => b.name).join('/')})` : '')
+    const name = profile.name + botSuffix, base = { className: 'kode-source-target-option kode-mcp-agent', 'data-status': tag, ...(botId ? { 'data-bot-id': botId } : {}) }
     if (tag === 'ok') return h('span', { ...base, title: `${name}：${MCP_STATUS_LABELS[row.status]}` },
       h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }), name, h('span', { className: 'kode-sr-only' }, `：${MCP_STATUS_LABELS[row.status]}`))
     if (tag === 'interactive') return h('button', { ...base, type: 'button', disabled: pending, 'aria-busy': pending || undefined,
-      title: '在 agy 原生面板中查看授权状态或登录', 'aria-label': `${name}：在 agy 中授权 ${row.name}`, onClick: () => void onRetryMcp(source, profile.id, row) },
+      title: '在 agy 原生面板中查看授权状态或登录', 'aria-label': `${name}：在 agy 中授权 ${row.name}`, onClick: () => void onRetryMcp?.(source, profile.id, row, botId) },
     h(pending ? IconLoadingOutlineRegular : IconGlobeOutlineRegular, { size: 14, className: pending ? 'kode-spin' : undefined, 'aria-hidden': true }),
     name, h('span', { className: 'kode-mcp-agent-action' }, pending ? '打开中…' : '在 agy 中授权'))
     if (tag === 'login') {
       const action = pending ? '登录中…' : failure ? '重试登录' : '登录'
       return h('button', { ...base, type: 'button', 'data-failed': Boolean(failure), disabled: pending, 'aria-busy': pending || undefined,
         title: `在 ${name} 中登录 ${row.name}`, 'aria-label': `${name}：${row.name} ${pending ? '登录中' : failure ? '登录失败，重试登录' : '需要登录，点击登录'}`,
-        onClick: () => void onRetryMcp(source, profile.id, row) },
+        onClick: () => void onRetryMcp?.(source, profile.id, row, botId) },
       h(pending ? IconLoadingOutlineRegular : failure ? IconWarningOutlineRegular : IconGlobeOutlineRegular, { size: 14, className: pending ? 'kode-spin' : undefined, 'aria-hidden': true }),
       name, h('span', { className: 'kode-mcp-agent-action' }, action))
     }
-    if (tag === 'read-failed') return h('button', { ...base, type: 'button', title: state.error, 'aria-label': `${name}：状态读取失败，重试读取`, onClick: () => void onRefreshMcp(source, profile.id) },
+    if (tag === 'read-failed') return h('button', { ...base, type: 'button', title: state.error, 'aria-label': `${name}：状态读取失败，重试读取`, onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
       h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }), name, h('span', { className: 'kode-mcp-agent-action' }, '重试读取'))
     // Manual and unrecognised states are fixed outside Kode, so the tag itself re-reads the CLI afterwards.
     if (tag === 'manual' || tag === 'unknown') {
       const reading = Boolean(state?.busy), where = `${hostName ?? host ?? '本机'} 的 ${name}`
       const hint = tag === 'manual' ? `请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态` : `${where} 报告了未识别的 ${row.name} 状态，点击刷新状态`
       return h('button', { ...base, type: 'button', disabled: reading, 'aria-busy': reading || undefined, title: hint,
-        'aria-label': `${name}：${row.name} ${MCP_TAG_ACTIONS[tag]}，${reading ? '正在刷新状态' : hint}`, onClick: () => void onRefreshMcp(source, profile.id) },
+        'aria-label': `${name}：${row.name} ${MCP_TAG_ACTIONS[tag]}，${reading ? '正在刷新状态' : hint}`, onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
       reading ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }) : tag === 'manual' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : null,
       name, h('span', { className: 'kode-mcp-agent-action' }, reading ? '刷新中…' : MCP_TAG_ACTIONS[tag]))
     }
@@ -416,19 +761,26 @@
     return [`一键授权完成：成功 ${ok.length} 项`, failed.length && `失败 ${failed.length} 项（${failed.map(label).join('、')}），可单独点击重试`,
       skipped.length && `跳过 ${skipped.length} 项（正在登录）`].filter(Boolean).join('，') + '。'
   }
-  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, onRefreshMcp, onRetryMcp, onAuthorizePackage, onSyncSource, syncBusy }) {
+  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, scopeTrimmedNote = '', onRefreshMcp, onRetryMcp, onAuthorizePackage, onSyncSource, syncBusy }) {
     const declared = current.mcp ?? []
-    const enabled = current.enabled !== false
-    const rowsFor = profile => enabled && packageKey ? (mcpStatuses[mcpStatusKey(source.id, profile.id)]?.rows ?? []).filter(row => row.packageKey === packageKey) : []
-    const names = [...new Set([...declared.map(item => item.name), ...mcpProfiles.flatMap(({ profile }) => rowsFor(profile).map(row => row.name))])]
+    const enabled = current.enabled !== false && current.scope !== 'disabled'
+    const rowsFor = (profile, botId) => {
+      if (!enabled || !packageKey) return []
+      const { state, direct } = resolveMcpStatusEntry(mcpStatuses, source.id, profile.id, botId)
+      return filterMcpStatusRows(state?.rows ?? [], { packageKey, botId, direct })
+    }
+    const names = [...new Set([...declared.map(item => item.name), ...mcpProfiles.flatMap(({ profile, botId }) => rowsFor(profile, botId).map(row => row.name))])]
     const note = !packageKey ? '更新 Kode 服务后可读取各 CLI 的实际授权状态。'
         : !enabled ? '启用此插件后可读取授权状态。'
-        : !mcpProfiles.length ? '将来源同步到可用 Agent 后读取各 CLI 的实际授权状态。' : null
+        : !mcpProfiles.length ? (scopeTrimmedNote || '将来源同步到可用 Agent 后读取各 CLI 的实际授权状态。') : null
     const needsSync = enabled && mcpProfiles.some(profile => profile.syncState)
-    const pairs = enabled && packageKey ? names.flatMap(name => mcpProfiles.map(({ profile, syncState }) => {
-      const state = mcpStatuses[mcpStatusKey(source.id, profile.id)], row = rowsFor(profile).find(item => item.name === name)
-      const rowKey = row && mcpRowKey(source.id, profile.id, row)
-      return { name, profile, row, state, tag: syncState ?? mcpTagState(row, state, host), failure: rowKey && mcpErrors[rowKey], pending: Boolean(rowKey && mcpPending[rowKey]) }
+    const pairs = enabled && packageKey ? names.flatMap(name => mcpProfiles.map(({ profile, bot, botId, matchedBots, syncState }) => {
+      const { state } = resolveMcpStatusEntry(mcpStatuses, source.id, profile.id, botId)
+      const row = rowsFor(profile, botId).find(item => item.name === name)
+      const effectiveBotId = botId ?? row?.botId ?? undefined
+      const rowKey = row && mcpRowKey(source.id, profile.id, row, effectiveBotId)
+      const displayName = bot?.name ? `${profile.name} (${bot.name})` : (effectiveBotId ? `${profile.name} (${effectiveBotId})` : profile.name)
+      return { name, profile, bot, botId: effectiveBotId, displayName, matchedBots, row, state, tag: syncState ?? mcpTagState(row, state, host), failure: rowKey && mcpErrors[rowKey], pending: Boolean(rowKey && mcpPending[rowKey]) }
     })) : []
     const loginable = pairs.filter(pair => pair.tag === 'login' && !pair.pending)
     const bulk = mcpBulk[mcpBulkKey(source.id, packageKey)]
@@ -436,9 +788,10 @@
     return h('section', { className: 'kode-source-preview-section kode-mcp-authorization' },
       h('div', { className: 'kode-mcp-head' },
         h('h3', null, 'MCP', h('span', null, names.length)),
-        host === 'local' && (loginable.length > 0 || bulk?.running) && h(Button, { size: 'sm', variant: 'outline', className: 'kode-mcp-authorize-all',
-          disabled: Boolean(bulk?.running), 'aria-busy': bulk?.running || undefined, onClick: () => void onAuthorizePackage(source, packageKey) },
+        host === 'local' && typeof onAuthorizePackage === 'function' && (loginable.length > 0 || bulk?.running) && h(Button, { size: 'sm', variant: 'outline', className: 'kode-mcp-authorize-all',
+          disabled: Boolean(bulk?.running), 'aria-busy': bulk?.running || undefined, onClick: () => void onAuthorizePackage(source, packageKey, mcpProfiles.filter(row => !row.syncState)) },
         bulk?.running ? '授权中…' : `一键授权 ${loginable.length} 项`)),
+      scopeTrimmedNote && mcpProfiles.length > 0 && h('p', { className: 'kode-config-note' }, scopeTrimmedNote),
       note && h('p', { className: 'kode-config-note' }, note),
       needsSync && onSyncSource && h('div', { className: 'kode-package-sync-note' },
         h('span', { className: 'kode-config-note' }, '同步后即可查看这些 Agent 的授权状态。'),
@@ -452,20 +805,52 @@
         return h('li', { key: name, className: 'kode-mcp-item' },
           h('div', { className: 'kode-mcp-item-head' }, h('strong', null, name), (spec?.description || spec?.type) && h('span', null, spec.description || spec.type)),
           own.length > 0 && h('div', { className: 'kode-mcp-agents', role: 'group', 'aria-label': `${name} 在各 Agent 的授权状态` },
-            ...own.map(pair => h(McpAgentTag, { key: pair.profile.id, ...tagProps, ...pair }))),
-          ...failures.map(pair => h('p', { key: 'login-' + pair.profile.id, className: 'kode-mcp-status-detail', 'data-failed': true }, `${pair.profile.name} 登录失败：${pair.failure}`)),
-          ...readErrors.map(pair => h('p', { key: 'read-' + pair.profile.id, className: 'kode-mcp-status-detail', 'data-failed': true }, `${pair.profile.name} 状态读取失败：${pair.state.error}`)))
+            ...own.map(pair => h(McpAgentTag, { key: `${pair.profile.id}:${pair.botId ?? ''}`, ...tagProps, ...pair }))),
+          ...failures.map(pair => h('p', { key: `login-${pair.profile.id}:${pair.botId ?? ''}`, className: 'kode-mcp-status-detail', 'data-failed': true }, `${pair.displayName} 登录失败：${pair.failure}`)),
+          ...readErrors.map(pair => h('p', { key: `read-${pair.profile.id}:${pair.botId ?? ''}`, className: 'kode-mcp-status-detail', 'data-failed': true }, `${pair.displayName} 状态读取失败：${pair.state.error}`)))
       })))
   }
-  function SourcePreview({ source, packagePath, onPackageChange, host, targetOptions, busy = false, packageToggle = false, onTogglePackage = () => {}, onUpdateService = () => {}, ...mcp }) {
+  function SourcePreview({ source, packagePath, onPackageChange = null, host, targetOptions, busy = false, packageToggle = false, botScopedPlugins = false, bots = null, botAgents = null, onTogglePackage = () => {}, onChangePackageScope = null, onUpdateService = () => {}, ...mcp }) {
+    const [uncontrolledPath, setUncontrolledPath] = typeof useState === 'function' ? useState(null) : [null, () => {}]
+    const activePackagePath = typeof onPackageChange === 'function' ? packagePath : (uncontrolledPath ?? packagePath)
+    const selectPackage = path => {
+      if (typeof onPackageChange === 'function') onPackageChange(path)
+      else setUncontrolledPath(path)
+    }
     const packages = Array.isArray(source.packages) ? source.packages : []
-    const selected = packagePath == null ? -1 : packages.findIndex(row => row.path === packagePath)
-    const selectedIndex = selected >= 0 ? selected : Math.max(0, packages.findIndex(row => row.enabled !== false))
+    const selected = activePackagePath == null ? -1 : packages.findIndex(row => row.path === activePackagePath || (row.key && row.key === activePackagePath))
+    const selectedIndex = selected >= 0 ? selected : Math.max(0, packages.findIndex(row => row.enabled !== false && row.scope !== 'disabled'))
     const current = packages[selectedIndex] ?? {
       name: source.id, displayName: source.id,
       skills: (source.skills ?? []).map(name => ({ name })), agents: [], commands: [], mcp: [],
     }
     const keyOf = pkg => sourcePackageKey(pkg, packageToggle)
+    const currentScope = normalizePluginScope(current, source)
+    const authorizedBots = Array.isArray(bots) && currentScope.scope === 'bots'
+      ? bots.filter(b => currentScope.botIds.includes(b.id))
+      : []
+    const scopedMcpProfiles = (() => {
+      const base = mcp.mcpProfiles ?? []
+      if (!Array.isArray(bots) || !bots.length) return base
+      if (currentScope.scope === 'disabled') return []
+      if (currentScope.scope === 'bots') {
+        if (!authorizedBots.length) return []
+        return base.flatMap(entry => {
+          if (entry.botId) return authorizedBots.some(b => b.id === entry.botId) ? [entry] : []
+          const matchedBots = authorizedBots.filter(bot => botMatchesProfile(bot, entry.profile, botAgents))
+          return matchedBots.map(bot => ({ ...entry, bot, botId: bot.id, matchedBots: [bot] }))
+        })
+      }
+      return base.map(entry => {
+        const matchedBots = bots.filter(bot => botMatchesProfile(bot, entry.profile, botAgents))
+        return matchedBots.length ? { ...entry, matchedBots } : entry
+      })
+    })()
+    const mcpTrimNote = Array.isArray(bots) && currentScope.scope === 'bots'
+      ? (authorizedBots.length
+        ? `已按授权伙伴（${authorizedBots.map(b => b.name).join('、')}）绑定的 Agent CLI 自动裁剪，不打扰未安装此插件的伙伴。`
+        : '当前尚未分配给任何伙伴，跳过 MCP 授权检测。')
+      : ''
     const sync = (source.targets ?? []).map(target => {
       const status = source.nativeStatus?.[target]
       const failed = status?.startsWith('failed:')
@@ -491,13 +876,13 @@
           h('span', { className: 'kode-config-note' }, '此主机的 Kode 服务版本较旧，暂不支持逐项启停插件。'),
           h(Button, { size: 'sm', variant: 'outline', onClick: onUpdateService }, '更新 Kode 服务')),
         h('ul', { className: 'kode-package-list' }, ...packages.map((pkg, index) => {
-          const name = pkg.displayName || pkg.name || pkg.path || pkg.key, enabled = pkg.enabled ?? true, key = keyOf(pkg)
+          const name = pkg.displayName || pkg.name || pkg.path || pkg.key, enabled = pkg.enabled !== false && pkg.scope !== 'disabled', key = keyOf(pkg)
           return h('li', { key: pkg.path ?? pkg.key ?? index, className: 'kode-package-item', 'data-selected': index === selectedIndex ? 'true' : 'false', 'data-enabled': enabled ? 'true' : 'false' },
-            h('button', { type: 'button', className: 'kode-package-select', 'aria-pressed': index === selectedIndex, onClick: () => onPackageChange(pkg.path) },
+            h('button', { type: 'button', className: 'kode-package-select', 'aria-pressed': index === selectedIndex, onClick: () => selectPackage(pkg.path ?? pkg.key) },
               h('strong', { className: 'kode-package-name' }, name,
                 pkg.version && h(SettingsTag, { tone: 'version', 'aria-label': '版本 ' + pkg.version }, /^v/i.test(pkg.version) ? pkg.version : 'v' + pkg.version)),
               (pkg.description || pkg.path) && h('span', null, pkg.description || pkg.path)),
-            h('label', { className: 'kode-package-toggle' },
+            typeof onTogglePackage === 'function' && h('label', { className: 'kode-package-toggle' },
               !key && h('span', null, '需更新服务'),
               h('input', { type: 'checkbox', role: 'switch', checked: enabled, disabled: busy || !key,
                 'aria-label': `${enabled ? '停用' : '启用'} ${name}`, title: key ? undefined : '更新此主机的 Kode 服务后可启停',
@@ -508,8 +893,33 @@
           h(SourceLogo, { source, packageIndex: selectedIndex, host, name: current.displayName || current.name }),
           h('div', null, h('strong', null, current.displayName || current.name || source.id),
             (current.longDescription || current.description) && h('p', null, current.longDescription || current.description))),
+        (botScopedPlugins || currentScope.scope === 'bots') && h('section', { className: 'kode-source-preview-section kode-source-scope-summary' },
+          h('h3', null, '生效边界与子会话继承'),
+          h('div', { className: 'kode-source-scope-box' },
+            h('p', { className: 'kode-config-note' },
+              currentScope.scope === 'global'
+                ? '当前为全局生效：普通工作区与全部伙伴均加载此能力。'
+                : currentScope.scope === 'bots'
+                  ? `当前仅限指定伙伴：${authorizedBots.length ? authorizedBots.map(b => b.name).join('、') : (currentScope.botIds.join('、') || '未分配')}（普通工作区只加载全局能力，不加载伙伴专属插件）。`
+                  : '当前已停用，不向普通工作区或任何伙伴加载。'),
+            currentScope.scope !== 'disabled' && typeof onChangePackageScope === 'function' && h('div', { className: 'kode-inherit-toggle-wrap', 'data-on': currentScope.inheritToChildren ? 'true' : 'false' },
+              h('strong', null, '子会话 / 定时 Watch 继承'),
+              h('span', { className: 'kode-inherit-state-text' }, currentScope.inheritToChildren ? '已开启' : '默认不继承'),
+              h('button', {
+                type: 'button',
+                role: 'switch',
+                className: 'kode-hub-switch',
+                'aria-checked': currentScope.inheritToChildren,
+                'aria-label': `${current.displayName || current.name || source.id} 子会话与定时 Watch 继承开关`,
+                disabled: busy || !botScopedPlugins,
+                onClick: () => onChangePackageScope(source, current, {
+                  scope: currentScope.scope,
+                  botIds: currentScope.botIds,
+                  inheritToChildren: !currentScope.inheritToChildren,
+                }),
+              })))),
         ...contents.filter(row => row.items.length).map(row => h(SourcePreviewSection, { key: row.title, ...row })),
-        (current.mcp ?? []).length > 0 && h(McpList, { source, current, packageKey: keyOf(current), host, ...mcp }),
+        (current.mcp ?? []).length > 0 && h(McpList, { source, current, packageKey: keyOf(current), host, ...mcp, mcpProfiles: scopedMcpProfiles, scopeTrimmedNote: mcpTrimNote }),
         // Declared content lists itself; one line only when there is nothing yet: sync guidance before the first sync, else an empty state.
         (!source.updatedAt || empty) && h('p', { className: 'kode-config-note kode-source-undeclared' },
           !source.updatedAt ? '更新并同步后可查看完整详情。' : '此插件未声明可用内容。'),

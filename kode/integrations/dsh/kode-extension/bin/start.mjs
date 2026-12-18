@@ -182,7 +182,7 @@ try {
       },
     }
     await ensureProfile(launcher)
-    await installPlugin(launcher)
+    launcher.checkUpgrade = await preparePlugin(launcher)
     return launcher
   }, lockOptions)
   // Desktop may have finished booting while the runtime was being installed.
@@ -201,6 +201,7 @@ try {
     await withInstallLock(data, async () => {
       await recoverProfile(result.output)
       await ensurePlugin(dsh)
+      dsh.checkUpgrade = null
     }, lockOptions)
     result = await serve(dsh)
   }
@@ -300,15 +301,48 @@ async function ensureProfile(dsh) {
   await runDsh(dsh, ['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], { quiet: true })
 }
 
+// Only a complete install on the pinned runtime may serve before hashing
+// the vendor archive. Never swap dependencies underneath a running Host.
+async function preparePlugin(dsh) {
+  const stampFile = join(data, 'plugin.stamp')
+  const pending = join(data, 'plugin.pending.tgz')
+  const tgz = join(here, 'vendor/kode-dsh.tgz')
+  const installed = (await readFile(stampFile, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return ''
+  })).trim()
+  if (installed.startsWith(`${dshVersion}:`) && /^[a-f0-9]{64}$/.test(installed.slice(dshVersion.length + 1))
+    && !existsSync(pending) && existsSync(tgz)) {
+    await withProfileLock(recoverPluginOperation)
+    if (await integrationReady(join(profileDirectory, 'node_modules', '@kode', 'dsh', 'package.json'))) {
+      progress(4, '会话插件校验通过，直接使用已安装的版本', 'Verified the installed session plugin and will reuse it')
+      return async () => {
+        const archive = await readFile(tgz, { signal: lifetime.signal })
+        const digest = createHash('sha256').update(archive).digest('hex')
+        if (installed === `${dshVersion}:${digest}`) return
+        await withInstallLock(data, async () => {
+          if ((await readFile(stampFile, 'utf8')).trim() !== installed) return
+          await writeFile(pending + '.tmp', archive, { signal: lifetime.signal })
+          await rename(pending + '.tmp', pending)
+          log('staged vendored integration upgrade for next launch')
+        }, { signal: lifetime.signal, waitMs: 0, log })
+      }
+    }
+  }
+  await installPlugin(dsh)
+}
+
 async function ensurePlugin(dsh) {
   progress(4, '正在校验 Kode 会话插件，检查是否需要更新', 'Checking whether the Kode session plugin needs an update')
   const tgz = join(here, 'vendor/kode-dsh.tgz')
   if (!existsSync(tgz)) throw new Error('vendor/kode-dsh.tgz is missing; run `npm run build:kode-extension (in integrations/dsh)`')
   const stamp = createHash('sha256').update(await readFile(tgz)).digest('hex')
   const stampFile = join(data, 'plugin.stamp')
+  const pending = join(data, 'plugin.pending.tgz')
   const installStamp = `${dshVersion}:${stamp}`
   const pluginManifest = join(dshHome, 'profiles', PROFILE, 'node_modules', '@kode', 'dsh', 'package.json')
   if (existsSync(stampFile) && (await readFile(stampFile, 'utf8')).trim() === installStamp) {
+    await rm(pending, { force: true })
     await withProfileLock(recoverPluginOperation)
     if (await integrationReady(pluginManifest)) {
       progress(4, '会话插件校验通过，直接使用已安装的版本', 'Verified the installed session plugin and will reuse it')
@@ -327,7 +361,14 @@ async function ensurePlugin(dsh) {
   const packages = join(data, 'packages')
   await mkdir(packages, { recursive: true })
   const copy = resolve(packages, `kode-dsh-${stamp.slice(0, 12)}.tgz`)
-  await copyFile(tgz, copy)
+  // The bundle may have changed again since staging; only promote an
+  // archive matching the current vendor digest.
+  if (existsSync(pending) && createHash('sha256').update(await readFile(pending)).digest('hex') === stamp) {
+    await rename(pending, copy)
+  } else {
+    await rm(pending, { force: true })
+    await copyFile(tgz, copy)
+  }
   // Release package.json.lock before dsh takes the same lock for the add.
   await prepareProfile()
   const args = ['plugin', '--profile', PROFILE, 'add', `@kode/dsh@file:${copy}`, '--reporter=append-only']
@@ -396,6 +437,9 @@ async function serve(dsh) {
         if (child.exitCode !== null || child.signalCode !== null || lifetime.signal.aborted) return
         ready = true
         process.stdout.write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: url.href }) + '\n')
+        if (dsh.checkUpgrade) void dsh.checkUpgrade().catch(error => {
+          if (!lifetime.signal.aborted) log('background integration check skipped:', error.message)
+        })
       })().catch(error => {
         // Never log the launch URL or its credential.
         failure = new Error(`DSH startup health check failed: ${error.name === 'AbortError' ? 'timed out' : error.message.replace(/https?:\/\/\S+/g, '[local URL]')}`)

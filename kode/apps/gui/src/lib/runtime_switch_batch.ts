@@ -6,6 +6,21 @@
 export type ViewStep = 'discover' | 'start' | 'connect' | 'sync' | 'ready'
 export type SwitchStep = ViewStep | 'stop' | 'import' | 'open' | 'resume'
 
+export type RuntimeProbeSnapshot = {
+  runtimes?: Record<string, boolean> | null
+}
+
+/**
+ * Probe runtime availability via a lightweight backend RPC, falling back to
+ * the full session snapshot RPC when the probe command is unavailable.
+ */
+export function createRuntimeProbe<T extends RuntimeProbeSnapshot>(
+  probe: () => Promise<T>,
+  fallback: () => Promise<T>,
+): () => Promise<T> {
+  return () => probe().catch(() => fallback())
+}
+
 /**
  * Concurrency semaphore for bounding one heavy phase (such as spawning PTYs or
  * importing large transcripts) inside a wider concurrent fan-out.

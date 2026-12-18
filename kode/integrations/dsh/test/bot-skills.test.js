@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
-import { installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, SKILL_DIRS, skillhub, unzipSkill } from '../src/bot-skills.js'
+import { GLOBAL_SKILL_DIRS, installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, SKILL_DIRS, skillhub, unzipSkill } from '../src/bot-skills.js'
 import { registerBotsApi } from '../src/bots-api.js'
 
 /** A minimal zip writer: `entries` is [name, text, { deflate, mode }]. */
@@ -137,4 +137,169 @@ test('bot skill actions install into the bot folder and keep the roster in step'
   await post({ action: 'skill_remove', id: 'b1', slug: 'code-review' })
   assert.deepEqual(roster.bots[0].skills, [])
   await assert.rejects(readlink(join(root, 'b1/.claude/skills/code-review')))
+})
+
+test('ScopeInstallPopover selects multiple bots with inheritToChildren default OFF and duplicate-plugin warning; BotSkillsPanel guards plugin-provided duplicates', async () => {
+  const vm = await import('node:vm')
+  const { readFileSync } = await import('node:fs')
+  const capSrc = readFileSync(new URL('../src/agent-client/capability-hub.js', import.meta.url), 'utf8')
+  const botProfileSrc = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
+
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+  const findAll = (node, pred, out = []) => {
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out }
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
+  const textOf = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (node && typeof node === 'object') return (node.children ?? []).map(textOf).join('')
+    return ''
+  }
+
+  const slots = []
+  let cursor = 0
+  const hooks = {
+    useState: init => { const i = cursor++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init; return [slots[i], v => { slots[i] = typeof v === 'function' ? v(slots[i]) : v }] },
+    useRef: init => { const i = cursor++; return slots[i] ??= { current: init } },
+    useEffect: () => {},
+  }
+  const confirmed = []
+  const scope = {
+    React: { Fragment: 'fragment', ...hooks },
+    ...hooks,
+    h, kodeT,
+    Button: 'Button', SettingsTag: 'SettingsTag', BotAvatar: 'BotAvatar',
+    IconCheckOutlineRegular: 'IconCheck', IconCloseOutlineRegular: 'IconClose', IconPluginPinwheelOutlineRegular: 'IconPlug',
+    sidebarIconSize: 18,
+  }
+  vm.runInNewContext([
+    capSrc.slice(capSrc.indexOf('  // 36x20 rounded pill switch'), capSrc.indexOf('  function HubScopeBadge(')),
+    capSrc.slice(capSrc.indexOf('  function ScopeInstallPopover('), capSrc.indexOf('  function HubMatrixView(')),
+    'Object.assign(globalThis, { HubSwitch, ScopeInstallPopover })',
+  ].join('\n'), scope)
+
+  const expandSwitch = node => {
+    if (Array.isArray(node)) return node.map(expandSwitch)
+    if (!node || typeof node !== 'object') return node
+    if (node.type === scope.HubSwitch) return expandSwitch(scope.HubSwitch(node.props))
+    return { ...node, children: (node.children ?? []).map(expandSwitch) }
+  }
+
+  const bots = [{ id: 'violet', name: '薇尔莉特' }, { id: 'fern', name: '菲伦' }, { id: 'kanade', name: '小奏' }]
+  const renderPop = () => {
+    cursor = 0
+    return expandSwitch(scope.ScopeInstallPopover({
+      skill: { slug: 'testx-api', name: 'testx-api' },
+      bots,
+      pluginProvidersByBot: { violet: 'test-X' },
+      open: true,
+      onClose() {},
+      onConfirm: draft => confirmed.push(draft),
+    }))
+  }
+  let tree = renderPop()
+  assert.match(textOf(tree), /已有 test-X/, 'warns when bot already gets skill from plugin')
+  const sw = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  assert.equal(sw.props['aria-checked'], false, 'popover inheritToChildren defaults to OFF')
+  // Check fern in addition to violet
+  const fernRow = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-pop-bot-row' && textOf(n).includes('菲伦'))[0]
+  fernRow.props.onClick()
+  tree = renderPop()
+  const installBtn = findAll(tree, n => n.type === 'Button' && textOf(n).includes('确认安装 (2)'))[0]
+  assert.ok(installBtn)
+  installBtn.props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(confirmed[0])), { scope: 'bots', botIds: ['violet', 'fern'], inheritToChildren: false })
+
+  // BotSkillsPanel disables install button when skill is already provided by an active plugin
+  const skillSlots = []
+  let sCur = 0
+  const sHooks = {
+    useState: init => { const i = sCur++; if (!(i in skillSlots)) skillSlots[i] = typeof init === 'function' ? init() : init; return [skillSlots[i], v => { skillSlots[i] = typeof v === 'function' ? v(skillSlots[i]) : v }] },
+    useRef: init => { const i = sCur++; return skillSlots[i] ??= { current: init } },
+    useEffect: () => {},
+  }
+  const sScope = {
+    React: { Fragment: 'fragment', ...sHooks },
+    ...sHooks,
+    h, kodeT,
+    Button: 'Button', SettingsTag: 'SettingsTag', Failure: 'Failure', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
+    IconSearchOutlineRegular: 'IconSearch',
+    botsQuery: async () => ({ categories: [], skills: [] }),
+    botsCall: async () => ({ bots: [] }),
+    publishBots() {},
+  }
+  vm.runInNewContext(`${botProfileSrc.slice(botProfileSrc.indexOf('  function BotSkillsPanel('), botProfileSrc.indexOf('  const TASK_COLUMNS ='))}\nglobalThis.BotSkillsPanel = BotSkillsPanel`, sScope)
+  // Seed tab='skillhub' and results containing testx-api
+  skillSlots[0] = 'skillhub'
+  skillSlots[4] = { skills: [{ slug: 'testx-api', name: 'testx-api', description: 'TestX', stars: 10, downloads: 100 }] }
+  sCur = 0
+  const panelTree = sScope.BotSkillsPanel({ bot: { id: 'violet', name: '薇尔莉特', skills: [] }, providedByPlugin: new Map([['testx-api', 'test-X']]) })
+  const dupBtn = findAll(panelTree, n => n.type === 'Button' && textOf(n) === '已由插件提供')[0]
+  assert.ok(dupBtn, 'duplicate skill button shows 已由插件提供')
+  assert.equal(dupBtn.props.disabled, true, 'duplicate skill install button is disabled')
+})
+
+test('global standalone skill install/remove round-trips in GlobalSkillStore, links global Agent dirs, and projects via bots API', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-global-skill-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const globalHome = join(root, 'home')
+  const storageDir = join(root, 'storage')
+  await mkdir(globalHome, { recursive: true })
+  const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', skills: [] }], homes: { b1: join(root, 'bots/b1') } }
+  let handler
+  const ctx = {
+    get: () => null,
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => { handler = route.handler; return () => {} } },
+  }
+  const backend = {
+    call: async path => {
+      if (path.includes('/documents/')) throw Object.assign(new Error('Unknown workbench document'), { status: 404 })
+      if (path.endsWith('/watches')) return { watches: [], runs: [] }
+      return roster
+    },
+  }
+  const fetcher = async () => response(200, { body: zip([['SKILL.md', skill]]) })
+  registerBotsApi(ctx, backend, { fetcher, storageDir, globalHome })
+  const request = async (method, body) => {
+    const req = { method, url: '/api/kode/bots', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { if (body) yield JSON.stringify(body) } }
+    const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
+    await handler(req, res)
+    return res
+  }
+
+  const installed = await request('POST', {
+    action: 'skill_install', scope: 'global', source: 'skillhub',
+    slug: 'code-review', name: 'Code Review', description: 'Reviews code', inheritToChildren: true,
+  })
+  assert.equal(installed.statusCode, 200)
+  assert.equal(installed.body.global_skills.length, 1)
+  assert.equal(installed.body.global_skills[0].slug, 'code-review')
+  assert.equal(installed.body.global_skills[0].scope, 'global')
+  assert.equal(installed.body.global_skills[0].inheritToChildren, true)
+  assert.equal(await readFile(join(globalHome, '.kode/global-skills/code-review/SKILL.md'), 'utf8'), skill)
+  for (const dir of GLOBAL_SKILL_DIRS) {
+    assert.ok((await lstat(join(globalHome, dir, 'code-review'))).isSymbolicLink(), dir)
+  }
+  // Managed global skill symlinks must not reappear as unmanaged local skills
+  assert.deepEqual(await localSkills({ home: globalHome }), [])
+
+  // GET /api/kode/bots projects the persisted global skill
+  const fetched = await request('GET')
+  assert.equal(fetched.statusCode, 200)
+  assert.equal(fetched.body.global_skills.length, 1)
+  assert.equal(fetched.body.global_skills[0].scope, 'global')
+
+  // Remove global skill cleans links and persisted metadata
+  const removed = await request('POST', { action: 'skill_remove', scope: 'global', slug: 'code-review' })
+  assert.equal(removed.statusCode, 200)
+  assert.deepEqual(removed.body.global_skills, [])
+  for (const dir of GLOBAL_SKILL_DIRS) {
+    await assert.rejects(lstat(join(globalHome, dir, 'code-review')))
+  }
 })

@@ -170,15 +170,21 @@ test('BotsNest mounts Scheme 1 outer aura DOM, data-bot-state, data-selected, an
   }
 })
 
-test('unified CSS declares @property --kode-aura-angle, hollow mask-composite rings, orthogonal selected Chrome bar, and Plan A lifecycle motion (orbit for working, stationary beacon/twinkle for awaiting/done)', () => {
-  assert.match(stylesSource, /@property --kode-aura-angle\{syntax:"<angle>";initial-value:0deg;inherits:false\}/)
+test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU point-symmetric avatar spin, hollow mask-composite rings, orthogonal selected Chrome bar, and untouched Plan A awaiting/done stationary beacon/twinkle', () => {
+  assert.doesNotMatch(stylesSource, /@property --kode-aura-angle|kode-aura-orbit-|kode-aura-breathe-/, 'removes main-thread @property angle repaints and legacy cubic-bezier/ease-in-out orbits')
   assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:var\(--dsw-radius-md,8px\);corner-shape:round\}/)
-  assert.match(stylesSource, /\.kode-bot-outer-aura\{position:absolute;inset:-2\.5px;border-radius:calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\);corner-shape:round;padding:1\.75px;pointer-events:none;-webkit-mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);-webkit-mask-composite:xor;mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude;/)
-  // Working states keep conic starlight orbits
-  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=running\] \.kode-bot-outer-aura\{[^}]*kode-aura-orbit-flow 3600ms/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=delegating\] \.kode-bot-outer-aura\{[^}]*kode-aura-orbit-delegating 4200ms/)
-  assert.match(stylesSource, /\.kode-agent-avatar\[data-avatar-state=running\]>\.kode-agent-avatar-face::before\{[^}]*kode-aura-orbit-flow 3200ms/)
-  assert.match(stylesSource, /\.kode-agent-avatar\[data-avatar-state=delegating\]>\.kode-agent-avatar-face::before\{[^}]*kode-aura-orbit-delegating 3600ms/)
+  assert.match(stylesSource, /\.kode-bot-outer-aura\{position:absolute;inset:-2\.5px;border-radius:calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\);corner-shape:round;padding:1\.75px;overflow:hidden;isolation:isolate;pointer-events:none;-webkit-mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);-webkit-mask-composite:xor;mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude;/)
+  // v6 C1 working states: 17-stop gamma=0.65 flattened-sine dual-half counter-flow + rotate(180deg) + soft wash, and 33-stop 180° point-symmetric GPU avatar spin
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=running\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(59,113,232,0\.369\) 0\.0%,[^}]*rgba\(137,180,251,0\.980\) 50\.0%,[^}]*rgba\(59,113,232,0\.369\) 100\.0%\);--kode-aura-wash:/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=running\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(85,150,255,0\.369\) 0\.0%,[^}]*rgba\(172,211,255,0\.980\) 50\.0%,[^}]*rgba\(85,150,255,0\.369\) 100\.0%\);--kode-aura-wash:/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=delegating\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(124,58,237,0\.369\) 0\.0%,[^}]*rgba\(178,144,250,0\.980\) 50\.0%,[^}]*rgba\(124,58,237,0\.369\) 100\.0%\);--kode-aura-wash:/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=delegating\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(167,139,250,0\.369\) 0\.0%,[^}]*rgba\(213,200,254,0\.980\) 50\.0%,[^}]*rgba\(167,139,250,0\.369\) 100\.0%\);--kode-aura-wash:/)
+  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)>\.kode-bot-aura-glow::before\{[^}]*background-image:var\(--kode-aura-wash\);background-size:100% 100%,260px 100%;[^}]*animation:kode-aura-wash-260 2600ms linear infinite\}/)
+  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::before,\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::after\{[^}]*background-image:var\(--kode-aura-stream\);background-size:260px 100%;background-position:64px 0;background-repeat:repeat-x;--kode-half-feather:linear-gradient\(to bottom,#000 0%,#000 34%,rgba\(0,0,0,\.72\) 50%,rgba\(0,0,0,\.24\) 62%,transparent 74%\);[^}]*animation:kode-aura-stream-260 2600ms linear infinite\}/)
+  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::after\{transform:rotate\(180deg\)\}/)
+  assert.match(stylesSource, /\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\]\)>\.kode-agent-avatar-face::before\{background:var\(--kode-avatar-conic\);will-change:transform;animation:kode-aura-gpu-spin 2990ms linear infinite\}/)
+  assert.match(stylesSource, /@keyframes kode-aura-stream-260\{from\{background-position:64px 0\}to\{background-position:324px 0\}\}/)
+  assert.match(stylesSource, /@keyframes kode-aura-gpu-spin\{from\{transform:rotate\(35deg\) translateZ\(0\)\}to\{transform:rotate\(395deg\) translateZ\(0\)\}\}/)
   // Plan A awaiting: stationary pill-dashed frame + warm echo + 2.0s asymmetric double-beat beacon, ZERO orbit
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\] \.kode-bot-outer-aura\{[^}]*stroke-linecap='round'[^}]*stroke-dasharray='7 5\.5'[^}]*animation:kode-beacon-double 2000ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\]>\.kode-bot-aura-glow::before\{[^}]*animation:kode-beacon-glow-echo 2000ms ease-in-out infinite\}/)
@@ -193,16 +199,27 @@ test('unified CSS declares @property --kode-aura-angle, hollow mask-composite ri
   assert.doesNotMatch(stylesSource, /kode-aura-orbit-serene/)
   assert.doesNotMatch(stylesSource, /\.kode-bot-line\[data-bot-state=done\] \.kode-bot-outer-aura\{[^}]*(?:orbit|--kode-aura-angle)/)
   assert.doesNotMatch(stylesSource, /\.kode-agent-avatar\[data-avatar-state=done\]>\.kode-agent-avatar-face::before\{[^}]*(?:orbit|--kode-aura-angle)/)
-  // Orthogonal Chrome bar, expanded card inner avatar suppression, and focus ring
+  // Orthogonal Chrome bar, expanded card inner avatar ring suppression (while preserving Plan A corner dot motion), and focus ring
   assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{[^}]*left:2px;top:7px;bottom:7px;width:2\.5px;/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar:not\(\[data-avatar-state=idle\]\)>\.kode-agent-avatar-art\{[^}]*radial-gradient/)
-  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-dot\{[^}]*box-shadow:0 0 0 1\.5px [^;]+;animation:none\}/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-dot\{right:-1px;bottom:-1px;box-shadow:0 0 0 1\.5px [^;]+\}/)
+  assert.doesNotMatch(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-dot(?:::before)?\{[^}]*animation:none/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar\[data-avatar-state=awaiting\]>\.kode-agent-avatar-dot\{[^}]*box-shadow:inset 0 0 0 1\.75px var\(--kode-avatar-ring\),0 0 0 1\.5px /)
+  assert.doesNotMatch(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar\[data-avatar-state=awaiting\]>\.kode-agent-avatar-dot\{[^}]*animation:/)
+  // Sidebar workspace & collapsed-partner summary dots align with Plan A motion
+  assert.match(stylesSource, /\.kode-workspace-status\[data-status=ongoing\]\{background:#3b82f6;animation:kode-workspace-status-pulse 2000ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /\.kode-workspace-status\[data-status=awaiting\]\{background:#f0bd55;animation:kode-beacon-double-dot 2000ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /\.kode-workspace-status\[data-status=done\]\{background:#65c799;animation:kode-serene-twinkle-dot 3600ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=ongoing\]\{background:#3b82f6;animation:kode-workspace-status-pulse 2000ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=delegating\]\{--kode-ws-violet:#7c3aed;--kode-ws-violet-core:#ffffff;background:var\(--kode-ws-violet\);animation:kode-workspace-delegating-calm 2800ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=awaiting\]\{background:#f0bd55;animation:kode-beacon-double-dot 2000ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=done\]\{background:#65c799;animation:kode-serene-twinkle-dot 3600ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line:has\(>\.kode-bot-row>\.kode-bot-open:focus-visible\)\{[^}]*outline-offset:4px\}/)
-  // Reduced-motion degrades working states to static directional arcs and awaiting/done to calm stationary frames.
-  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-outer-aura,\.kode-bot-aura-glow::before\{animation:none !important;transition:none\}\.kode-bot-line\[data-bot-state=running\] \.kode-bot-outer-aura\{background:conic-gradient\(from 24deg,var\(--kode-aura-color\) 0deg 86deg,transparent 98deg 360deg\);opacity:\.95\}/)
+  // Motion-paused and reduced-motion pause/halt C1 dual-half layers and GPU avatar spin while preserving awaiting/done stationary rules.
+  assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-outer-aura,\.kode-motion-paused \.kode-bot-outer-aura::before,\.kode-motion-paused \.kode-bot-outer-aura::after,\.kode-motion-paused \.kode-bot-aura-glow::before\{animation-play-state:paused !important\}/)
+  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-outer-aura,\.kode-bot-outer-aura::before,\.kode-bot-outer-aura::after,\.kode-bot-aura-glow::before\{animation:none !important;transition:none\}\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura\{opacity:\.95\}\.kode-bot-line\[data-bot-state=awaiting\] \.kode-bot-outer-aura\{opacity:\.92\}\.kode-bot-line\[data-bot-state=awaiting\]>\.kode-bot-aura-glow::before\{opacity:\.16\}\.kode-bot-line\[data-bot-state=done\] \.kode-bot-outer-aura\{opacity:\.78\}\}/)
 })
 
 const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -338,6 +355,20 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
         <span class="kode-bot-avatar-frame">${avatarHtml('compact-rail-av-run', 28, 'running')}</span>
       </button>
     </div>
+    <div class="kode-unified-workspaces" id="sidebar-summary-dots" style="display:flex;gap:12px;margin-top:8px">
+      <span data-kode-workspace-status="" style="display:inline-block;width:16px;height:16px"><span id="ws-dot-ongoing" class="kode-workspace-status" data-status="ongoing"></span></span>
+      <span data-kode-workspace-status="" style="display:inline-block;width:16px;height:16px"><span id="ws-dot-awaiting" class="kode-workspace-status" data-status="awaiting"></span></span>
+      <span data-kode-workspace-status="" style="display:inline-block;width:16px;height:16px"><span id="ws-dot-done" class="kode-workspace-status" data-status="done"></span></span>
+      <span id="bots-dot-ongoing" class="kode-bots-activity-dot" data-status="ongoing"></span>
+      <span id="bots-dot-delegating" class="kode-bots-activity-dot" data-status="delegating"></span>
+      <span id="bots-dot-awaiting" class="kode-bots-activity-dot" data-status="awaiting"></span>
+      <span id="bots-dot-done" class="kode-bots-activity-dot" data-status="done"></span>
+    </div>
+    <div class="kode-motion-paused" id="paused-sidebar-dots">
+      ${cardHtml('paused-del', 'delegating', false)}
+      <span id="paused-ws-done" class="kode-workspace-status" data-status="done"></span>
+      <span id="paused-bots-del" class="kode-bots-activity-dot" data-status="delegating"></span>
+    </div>
   </div>
   <div class="avatar-rack">
     ${avatarHtml('av-16-run', 16, 'running')}
@@ -414,27 +445,32 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     assert.equal(boxAudit['idle-sel'].afterWidth, 2.5, 'selected + idle card shows orthogonal 2.5px Chrome left bar')
     assert.equal(boxAudit['delegating'].afterContent, 'none', 'unselected card renders no left Chrome bar')
 
-    // 2. Plan A lifecycle motion audit:
-    //    - working states (running, delegating) actively animate @property --kode-aura-angle
-    //    - awaiting & done have ZERO orbit animation, stationary --kode-aura-angle ('0deg') & transform ('none'),
-    //      0px layout shift, and actively modulate opacity per 2.0s beacon / 3.6s firefly twinkle
+    // 2. v6 C1 + Plan A lifecycle motion audit:
+    //    - working partner cards (running, delegating) stream ::before (top L->R) & ::after (rotate(180deg) bottom R->L) via kode-aura-stream-260 + soft wash
+    //    - working circular avatars spin ::before on GPU compositor via kode-aura-gpu-spin while parent face notch mask stays stationary
+    //    - awaiting & done remain strictly stationary (opacity-only 2.0s beacon / 3.6s firefly twinkle, 0px layout shift)
     const sampleMotion = () => evalJs(`(() => {
       const read = (el, pseudo) => {
         const cs = pseudo ? getComputedStyle(el, pseudo) : getComputedStyle(el);
         const r = el.getBoundingClientRect();
         return {
-          angle: cs.getPropertyValue('--kode-aura-angle').trim(),
+          bgPos: cs.backgroundPosition,
           transform: cs.transform,
           opacity: parseFloat(cs.opacity),
           animationName: cs.animationName,
           animationDuration: cs.animationDuration,
+          animationTiming: cs.animationTimingFunction,
           content: pseudo ? cs.content : undefined,
           rect: [Math.round(r.left * 10) / 10, Math.round(r.top * 10) / 10, Math.round(r.width * 10) / 10, Math.round(r.height * 10) / 10],
         };
       };
       return {
-        cardRunning: read(document.getElementById('aura-running-sel')),
-        cardDelegating: read(document.getElementById('aura-delegating')),
+        cardRunningBefore: read(document.getElementById('aura-running-sel'), '::before'),
+        cardRunningAfter: read(document.getElementById('aura-running-sel'), '::after'),
+        cardRunningWash: read(document.querySelector('#line-running-sel > .kode-bot-aura-glow'), '::before'),
+        cardDelegatingBefore: read(document.getElementById('aura-delegating'), '::before'),
+        cardDelegatingAfter: read(document.getElementById('aura-delegating'), '::after'),
+        cardDelegatingWash: read(document.querySelector('#line-delegating > .kode-bot-aura-glow'), '::before'),
         cardAwaiting: read(document.getElementById('aura-awaiting-sel')),
         cardAwaitingEcho: read(document.querySelector('#line-awaiting-sel > .kode-bot-aura-glow'), '::before'),
         cardDone: read(document.getElementById('aura-done')),
@@ -444,7 +480,9 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
         railAwaitingBefore: read(document.querySelector('#rail-av-await > .kode-agent-avatar-face'), '::before'),
         railDone: read(document.querySelector('#rail-av-done > .kode-agent-avatar-face'), '::before'),
         compactRailRunning: read(document.querySelector('#compact-rail-av-run > .kode-agent-avatar-face'), '::before'),
+        avRunningFace: read(document.querySelector('#av-16-run > .kode-agent-avatar-face')),
         avRunning: read(document.querySelector('#av-16-run > .kode-agent-avatar-face'), '::before'),
+        avDelegatingFace: read(document.querySelector('#av-72-del > .kode-agent-avatar-face')),
         avDelegating: read(document.querySelector('#av-72-del > .kode-agent-avatar-face'), '::before'),
         avAwaitingFace: read(document.querySelector('#av-32-await > .kode-agent-avatar-face')),
         avAwaitingBefore: read(document.querySelector('#av-32-await > .kode-agent-avatar-face'), '::before'),
@@ -461,13 +499,39 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     }
     const [m0, , , m3] = samples
 
-    // Working states actively rotate --kode-aura-angle
-    for (const key of ['cardRunning', 'cardDelegating', 'railRunning', 'railDelegating', 'compactRailRunning', 'avRunning', 'avDelegating']) {
-      assert.match(m0[key].animationName, /orbit/, `${key} keeps kinetic orbit animation (${m0[key].animationName})`)
-      assert.notEqual(m0[key].angle, m3[key].angle, `${key} @property --kode-aura-angle must actively animate (${m0[key].angle} -> ${m3[key].angle})`)
+    // C1 partner cards: ::before (top half) and ::after (rotate(180deg) bottom half) stream counter-directionally at 2.6s linear
+    for (const prefix of ['cardRunning', 'cardDelegating']) {
+      const top = m0[`${prefix}Before`]
+      const bot = m0[`${prefix}After`]
+      const wash = m0[`${prefix}Wash`]
+      assert.equal(top.animationName, 'kode-aura-stream-260')
+      assert.equal(bot.animationName, 'kode-aura-stream-260')
+      assert.equal(top.animationDuration, '2.6s')
+      assert.equal(bot.animationDuration, '2.6s')
+      assert.equal(top.animationTiming, 'linear')
+      assert.equal(top.transform, 'none', `${prefix}Before top half stays unrotated`)
+      assert.match(bot.transform, /^matrix\(-1,/, `${prefix}After bottom half rotates 180deg for point-symmetric counter-flow (${bot.transform})`)
+      assert.notEqual(m0[`${prefix}Before`].bgPos, m3[`${prefix}Before`].bgPos, `${prefix}Before background-position streams across frames`)
+      assert.notEqual(m0[`${prefix}After`].bgPos, m3[`${prefix}After`].bgPos, `${prefix}After background-position streams across frames`)
+      assert.equal(wash.animationName, 'kode-aura-wash-260')
+      assert.equal(wash.animationDuration, '2.6s')
     }
 
-    // Awaiting & done strictly forbid ANY orbit/rotation animation and keep --kode-aura-angle / transform / rect stationary
+    // Working circular avatars actively rotate ::before on GPU compositor while parent face notch mask stays stationary
+    for (const key of ['railRunning', 'railDelegating', 'compactRailRunning', 'avRunning', 'avDelegating']) {
+      assert.equal(m0[key].animationName, 'kode-aura-gpu-spin', `${key} runs GPU point-symmetric spin`)
+      assert.equal(m0[key].animationDuration, '2.99s')
+      assert.equal(m0[key].animationTiming, 'linear')
+      assert.notEqual(m0[key].transform, m3[key].transform, `${key} GPU transform rotates across frames`)
+    }
+    for (const faceKey of ['avRunningFace', 'avDelegatingFace']) {
+      for (const s of samples) {
+        assert.equal(s[faceKey].transform, 'none', `${faceKey} parent notch mask stays stationary`)
+        assert.deepEqual(s[faceKey].rect, m0[faceKey].rect, `${faceKey} keeps 0px layout shift`)
+      }
+    }
+
+    // Awaiting & done strictly forbid ANY orbit/rotation/stream animation and keep transform / bgPos / rect stationary
     const stationaryExpectations = [
       ['cardAwaiting', 'kode-beacon-double', '2s'],
       ['cardAwaitingEcho', 'kode-beacon-glow-echo', '2s'],
@@ -480,12 +544,12 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       ['avDoneDot', 'kode-serene-twinkle-dot', '3.6s'],
     ]
     for (const [key, expectedAnim, expectedDur] of stationaryExpectations) {
-      assert.doesNotMatch(m0[key].animationName, /orbit/i, `${key} must never have an orbit animation`)
+      assert.doesNotMatch(m0[key].animationName, /orbit|spin|stream/i, `${key} must never have a rotational or streaming animation`)
       assert.equal(m0[key].animationName, expectedAnim, `${key} uses Plan A stationary keyframe`)
       assert.equal(m0[key].animationDuration, expectedDur, `${key} uses Plan A duration`)
       for (const s of samples) {
-        assert.equal(s[key].angle, '0deg', `${key} --kode-aura-angle stays stationary at 0deg`)
         assert.equal(s[key].transform, 'none', `${key} transform stays stationary (none)`)
+        assert.equal(s[key].bgPos, m0[key].bgPos, `${key} background-position stays stationary`)
         assert.deepEqual(s[key].rect, m0[key].rect, `${key} keeps 0px layout shift across frames`)
       }
       const opacities = new Set(samples.map(s => s[key].opacity.toFixed(3)))
@@ -497,7 +561,7 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       assert.equal(m0[key].animationName, 'none', `${key} has no animation`)
     }
 
-    // 2b. Expanded .kode-bot-row internal avatar suppresses redundant orbit ring while preserving unclipped semantic corner status dot
+    // 2b. Expanded .kode-bot-row internal avatar suppresses redundant inner orbit ring while preserving unclipped corner status dot AND its Plan A motion
     const cardAvatarAudit = await evalJs(`(() => {
       const ids = ['running-sel', 'delegating', 'awaiting-sel', 'done'];
       return Object.fromEntries(ids.map(id => {
@@ -526,8 +590,12 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
           artHasNotch: (acs.maskImage || acs.webkitMaskImage || '').includes('radial-gradient'),
           dotDisplay: dcs.display,
           dotAnim: dcs.animationName,
+          dotDuration: dcs.animationDuration,
+          dotPlayState: dcs.animationPlayState,
           dotBeforeContent: dbcs.content,
           dotBeforeAnim: dbcs.animationName,
+          dotBeforeDuration: dbcs.animationDuration,
+          dotBeforePlayState: dbcs.animationPlayState,
           dotBeforeWidth: parseFloat(dbcs.width) || 0,
           dotWidth: dr.width,
           dotHeight: dr.height,
@@ -539,6 +607,12 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       }));
     })()`)
 
+    const expectedCardDotMotion = {
+      'running-sel': { anim: 'kode-avatar-dot-breathe', dur: '3.2s' },
+      delegating: { anim: 'kode-avatar-dot-breathe', dur: '2.6s' },
+      'awaiting-sel': { anim: 'kode-beacon-double-dot', dur: '2s' },
+      done: { anim: 'kode-serene-twinkle-dot', dur: '3.6s' },
+    }
     for (const id of ['running-sel', 'delegating', 'awaiting-sel', 'done']) {
       const item = cardAvatarAudit[id]
       assert.equal(item.faceDisplay, 'none', `${id} expanded card hides inner .kode-agent-avatar-face ring`)
@@ -550,7 +624,9 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       assert.equal(item.faceRunningAnims, 0, `${id} hidden face has zero active Web Animations`)
       assert.equal(item.artHasNotch, true, `${id} expanded card avatar artwork preserves corner radial notch mask`)
       assert.notEqual(item.dotDisplay, 'none', `${id} expanded card keeps corner status dot visible`)
-      assert.equal(item.dotAnim, 'none', `${id} expanded card corner status dot stays calm without competing motion`)
+      assert.equal(item.dotAnim, expectedCardDotMotion[id].anim, `${id} expanded card corner status dot enables Plan A animation`)
+      assert.equal(item.dotDuration, expectedCardDotMotion[id].dur, `${id} expanded card corner status dot keeps Plan A cadence`)
+      assert.equal(item.dotPlayState, 'running', `${id} expanded card corner status dot is running`)
       assert.equal(item.dotWidth, 9, `${id} expanded card 32px avatar keeps 9px status dot`)
       assert.equal(item.dotHeight, 9, `${id} expanded card 32px avatar keeps 9px status dot`)
       assert.notEqual(item.dotBoxShadow, 'none', `${id} expanded card status dot keeps contrast separation halo`)
@@ -559,9 +635,48 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     }
     assert.equal(cardAvatarAudit['delegating'].dotDisplay, 'grid', 'delegating dot keeps double-core grid layout')
     assert.ok(cardAvatarAudit['delegating'].dotBeforeWidth >= 2, 'delegating dot keeps inner core badge')
-    assert.equal(cardAvatarAudit['delegating'].dotBeforeAnim, 'none', 'delegating dot inner core stays calm inside expanded card')
+    assert.equal(cardAvatarAudit['delegating'].dotBeforeAnim, 'kode-avatar-core-pulse', 'delegating dot inner core enables Plan A pulse inside expanded card')
+    assert.equal(cardAvatarAudit['delegating'].dotBeforeDuration, '2.6s', 'delegating dot inner core keeps 2.6s pulse cadence')
+    assert.equal(cardAvatarAudit['delegating'].dotBeforePlayState, 'running', 'delegating dot inner core is running')
     assert.match(cardAvatarAudit['awaiting-sel'].dotBoxShadow, /inset/, 'awaiting dot preserves hollow amber ring cue')
     assert.notEqual(cardAvatarAudit['running-sel'].dotBg, cardAvatarAudit['done'].dotBg, 'running (blue) and done (green) dots keep distinct colors')
+
+    // 2c. Workspace status dots, collapsed partner activity dots, and .kode-motion-paused guard
+    const sidebarDotAudit = await evalJs(`(() => {
+      const read = (sel, pseudo) => {
+        const el = document.querySelector(sel);
+        const cs = pseudo ? getComputedStyle(el, pseudo) : getComputedStyle(el);
+        return { anim: cs.animationName, dur: cs.animationDuration, playState: cs.animationPlayState, opacity: parseFloat(cs.opacity) };
+      };
+      return {
+        wsOngoing: read('#ws-dot-ongoing'),
+        wsAwaiting: read('#ws-dot-awaiting'),
+        wsDone: read('#ws-dot-done'),
+        botsOngoing: read('#bots-dot-ongoing'),
+        botsDelegating: read('#bots-dot-delegating'),
+        botsAwaiting: read('#bots-dot-awaiting'),
+        botsDone: read('#bots-dot-done'),
+        pausedCardBefore: read('#aura-paused-del', '::before'),
+        pausedCardAfter: read('#aura-paused-del', '::after'),
+        pausedCardWash: read('#line-paused-del > .kode-bot-aura-glow', '::before'),
+        pausedCardDot: read('#card-av-paused-del > .kode-agent-avatar-dot'),
+        pausedCardDotBefore: read('#card-av-paused-del > .kode-agent-avatar-dot', '::before'),
+        pausedWsDone: read('#paused-ws-done'),
+        pausedBotsDel: read('#paused-bots-del'),
+      };
+    })()`)
+    assert.equal(sidebarDotAudit.wsOngoing.anim, 'kode-workspace-status-pulse')
+    assert.equal(sidebarDotAudit.wsAwaiting.anim, 'kode-beacon-double-dot')
+    assert.equal(sidebarDotAudit.wsAwaiting.dur, '2s')
+    assert.equal(sidebarDotAudit.wsDone.anim, 'kode-serene-twinkle-dot')
+    assert.equal(sidebarDotAudit.wsDone.dur, '3.6s')
+    assert.equal(sidebarDotAudit.botsOngoing.anim, 'kode-workspace-status-pulse')
+    assert.equal(sidebarDotAudit.botsDelegating.anim, 'kode-workspace-delegating-calm')
+    assert.equal(sidebarDotAudit.botsAwaiting.anim, 'kode-beacon-double-dot')
+    assert.equal(sidebarDotAudit.botsDone.anim, 'kode-serene-twinkle-dot')
+    for (const k of ['pausedCardBefore', 'pausedCardAfter', 'pausedCardWash', 'pausedCardDot', 'pausedCardDotBefore', 'pausedWsDone', 'pausedBotsDel']) {
+      assert.equal(sidebarDotAudit[k].playState, 'paused', `.kode-motion-paused pauses ${k}`)
+    }
 
     // 3. Avatar sizing & non-clipping check (rail + 16px, 18px compact, 20px, 32px, 72px)
     const avatarAudit = await evalJs(`(() => {
@@ -601,22 +716,53 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
     const reducedAudit = await evalJs(`(() => ({
       cardRunningAnim: getComputedStyle(document.getElementById('aura-running-sel')).animationName,
+      cardRunningBeforeAnim: getComputedStyle(document.getElementById('aura-running-sel'), '::before').animationName,
+      cardRunningAfterAnim: getComputedStyle(document.getElementById('aura-running-sel'), '::after').animationName,
+      cardRunningWashAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-aura-glow'), '::before').animationName,
+      cardRunningOpacity: parseFloat(getComputedStyle(document.getElementById('aura-running-sel')).opacity),
+      cardRunningBeforeBgPos: getComputedStyle(document.getElementById('aura-running-sel'), '::before').backgroundPosition,
       cardDelegatingAnim: getComputedStyle(document.getElementById('aura-delegating')).animationName,
+      cardDelegatingBeforeAnim: getComputedStyle(document.getElementById('aura-delegating'), '::before').animationName,
+      cardDelegatingAfterAnim: getComputedStyle(document.getElementById('aura-delegating'), '::after').animationName,
+      cardDelegatingWashAnim: getComputedStyle(document.querySelector('#line-delegating > .kode-bot-aura-glow'), '::before').animationName,
       cardAwaitingAnim: getComputedStyle(document.getElementById('aura-awaiting-sel')).animationName,
       cardAwaitingOpacity: parseFloat(getComputedStyle(document.getElementById('aura-awaiting-sel')).opacity),
       cardAwaitingEchoAnim: getComputedStyle(document.querySelector('#line-awaiting-sel > .kode-bot-aura-glow'), '::before').animationName,
       cardDoneAnim: getComputedStyle(document.getElementById('aura-done')).animationName,
       cardDoneOpacity: parseFloat(getComputedStyle(document.getElementById('aura-done')).opacity),
+      cardRunningDotAnim: getComputedStyle(document.querySelector('#card-av-running-sel > .kode-agent-avatar-dot')).animationName,
+      cardDelegatingDotAnim: getComputedStyle(document.querySelector('#card-av-delegating > .kode-agent-avatar-dot')).animationName,
+      cardDelegatingDotBeforeAnim: getComputedStyle(document.querySelector('#card-av-delegating > .kode-agent-avatar-dot'), '::before').animationName,
+      cardAwaitingDotAnim: getComputedStyle(document.querySelector('#card-av-awaiting-sel > .kode-agent-avatar-dot')).animationName,
+      cardDoneDotAnim: getComputedStyle(document.querySelector('#card-av-done > .kode-agent-avatar-dot')).animationName,
+      wsAwaitingAnim: getComputedStyle(document.getElementById('ws-dot-awaiting')).animationName,
+      wsDoneAnim: getComputedStyle(document.getElementById('ws-dot-done')).animationName,
+      wsDoneOpacity: parseFloat(getComputedStyle(document.getElementById('ws-dot-done')).opacity),
+      botsDoneAnim: getComputedStyle(document.getElementById('bots-dot-done')).animationName,
+      botsDoneOpacity: parseFloat(getComputedStyle(document.getElementById('bots-dot-done')).opacity),
+      avRunningBeforeAnim: getComputedStyle(document.querySelector('#av-16-run > .kode-agent-avatar-face'), '::before').animationName,
+      avDelegatingBeforeAnim: getComputedStyle(document.querySelector('#av-72-del > .kode-agent-avatar-face'), '::before').animationName,
       avAwaitingFaceAnim: getComputedStyle(document.querySelector('#av-32-await > .kode-agent-avatar-face')).animationName,
       avAwaitingDotAnim: getComputedStyle(document.querySelector('#av-32-await > .kode-agent-avatar-dot')).animationName,
       avDoneBeforeAnim: getComputedStyle(document.querySelector('#av-20-done > .kode-agent-avatar-face'), '::before').animationName,
       avDoneDotAnim: getComputedStyle(document.querySelector('#av-20-done > .kode-agent-avatar-dot')).animationName,
     }))()`)
-    for (const k of ['cardRunningAnim', 'cardDelegatingAnim', 'cardAwaitingAnim', 'cardAwaitingEchoAnim', 'cardDoneAnim', 'avAwaitingFaceAnim', 'avAwaitingDotAnim', 'avDoneBeforeAnim', 'avDoneDotAnim']) {
+    for (const k of [
+      'cardRunningAnim', 'cardRunningBeforeAnim', 'cardRunningAfterAnim', 'cardRunningWashAnim',
+      'cardDelegatingAnim', 'cardDelegatingBeforeAnim', 'cardDelegatingAfterAnim', 'cardDelegatingWashAnim',
+      'cardAwaitingAnim', 'cardAwaitingEchoAnim', 'cardDoneAnim',
+      'cardRunningDotAnim', 'cardDelegatingDotAnim', 'cardDelegatingDotBeforeAnim', 'cardAwaitingDotAnim', 'cardDoneDotAnim',
+      'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim',
+      'avRunningBeforeAnim', 'avDelegatingBeforeAnim', 'avAwaitingFaceAnim', 'avAwaitingDotAnim', 'avDoneBeforeAnim', 'avDoneDotAnim',
+    ]) {
       assert.equal(reducedAudit[k], 'none', `prefers-reduced-motion stops ${k}`)
     }
+    assert.ok(Math.abs(reducedAudit.cardRunningOpacity - 0.95) < 0.02, 'reduced-motion keeps static C1 working rim at 0.95 opacity')
+    assert.equal(reducedAudit.cardRunningBeforeBgPos, '64px 0px', 'reduced-motion rests C1 dual halves at +64px point-symmetric crest offset')
     assert.ok(Math.abs(reducedAudit.cardAwaitingOpacity - 0.92) < 0.02, 'reduced-motion keeps static awaiting dashed frame at 0.92 opacity')
     assert.ok(Math.abs(reducedAudit.cardDoneOpacity - 0.78) < 0.02, 'reduced-motion keeps static done emerald rim at 0.78 opacity')
+    assert.ok(Math.abs(reducedAudit.wsDoneOpacity - 0.85) < 0.02, 'reduced-motion keeps static workspace done dot at 0.85 opacity')
+    assert.ok(Math.abs(reducedAudit.botsDoneOpacity - 0.85) < 0.02, 'reduced-motion keeps static collapsed-partner done dot at 0.85 opacity')
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
 
     // 5. Keyboard focus ring check (WCAG 2.4.7 / F78): Tab triggers :focus-visible on outer .kode-bot-line at outline-offset: 4px

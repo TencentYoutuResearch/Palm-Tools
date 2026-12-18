@@ -140,7 +140,7 @@ export async function mountNativeCommands(agent, service, profile) {
     // Cursor's sessionless model picker cannot advertise commands or modes.
     // The real session publishes both at open, without a second CLI process.
     if (profile.type === 'cursor') { owner.ready.resolve(); return }
-    try { capabilities = await service.adapter.capabilities(profileRoute(profile.id), profile, agent.session.header.cwd, selectedModel(agent)?.model); update(capabilities.commands) }
+    try { capabilities = await service.adapter.capabilities(profileRoute(profile.id), profile, agent.session.header.cwd, selectedModel(agent)?.model, true, false, agent); update(capabilities.commands) }
     catch (error) { ctx.logger.warn('Native command discovery failed: %s', error.message) }
     finally { owner.ready.resolve() }
   }) } catch(error) { owner.ready.resolve(); throw error }

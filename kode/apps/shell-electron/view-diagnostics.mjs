@@ -4,6 +4,110 @@ import { appendFile, rename, stat } from 'node:fs/promises'
 const maximumBytes = 1024 * 1024
 export const diagnosticId = value => createHash('sha256').update(String(value)).digest('hex').slice(0, 16)
 
+export const RENDERER_ERROR_EVENTS = new Set([
+  'js-error',
+  'unhandledrejection',
+  'blank-page',
+  'stylesheet-load-failed',
+  'token-form-cooldown',
+])
+
+export const FIRST_INTERACTION_EVENTS = new Set([
+  'dsh-startup',
+  'first-interaction',
+  'first-paint',
+  'first-contentful-paint',
+  'dsh-hydrated',
+])
+
+export const STARTUP_STAGES = new Set([
+  'session-directory-loaded',
+  'session-directory-complete',
+  'session-opened',
+  'composer-editable',
+  'partners-rendered',
+  'partner-avatars-loaded',
+  'session-agent-metadata-loaded',
+  'default-agent-metadata-loaded',
+  'session-agent-model-loaded',
+  'default-agent-model-loaded',
+  'first-paint',
+  'first-contentful-paint',
+  'first-interaction',
+  'hydrated',
+])
+
+const STARTUP_METRIC_KEYS = new Map([
+  ['page_ms', 'pageMs'],
+  ['pageMs', 'pageMs'],
+  ['elapsed_ms', 'rendererElapsedMs'],
+  ['elapsedMs', 'rendererElapsedMs'],
+  ['duration_ms', 'durationMs'],
+  ['durationMs', 'durationMs'],
+  ['count', 'count'],
+])
+
+/** Hash a fragment or URL route without retaining origins, paths or queries. */
+export function diagnosticRoute(raw) {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed)
+      const hash = url.hash.replace(/^#/, '')
+      return diagnosticId(hash || url.pathname || '/')
+    } catch {
+      return undefined
+    }
+  }
+  const normalized = trimmed.replace(/^#/, '')
+  return normalized ? diagnosticId(normalized) : undefined
+}
+
+/** Extract whitelisted hydration/first-interaction stage & numeric timings only. */
+export function startupDiagnostics(params) {
+  const result = { phase: 'dsh-hydration' }
+  const text = typeof params?.message === 'string' ? params.message.trim().slice(0, 512) : ''
+  const tokens = text ? text.split(/\s+/) : []
+  const rawStage = typeof params?.stage === 'string' ? params.stage.trim() : tokens[0]
+  if (rawStage && STARTUP_STAGES.has(rawStage)) result.stage = rawStage
+  for (const [sourceKey, targetKey] of STARTUP_METRIC_KEYS) {
+    const value = params?.[sourceKey]
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+      result[targetKey] = Math.round(value)
+    }
+  }
+  for (const token of tokens) {
+    const eq = token.indexOf('=')
+    if (eq <= 0) continue
+    const targetKey = STARTUP_METRIC_KEYS.get(token.slice(0, eq))
+    if (!targetKey || targetKey in result) continue
+    const rawValue = token.slice(eq + 1)
+    if (!/^\d+(?:\.\d+)?$/.test(rawValue)) continue
+    const numeric = Number(rawValue)
+    if (Number.isFinite(numeric) && numeric >= 0) result[targetKey] = Math.round(numeric)
+  }
+  return result
+}
+
+/** Main-process elapsed offsets since view creation and Electron load milestones. */
+export function viewTiming(record, now = Date.now()) {
+  const metrics = record?.metrics
+  if (!metrics) return {}
+  const timing = {}
+  const delta = start => (typeof start === 'number' && Number.isFinite(start) ? Math.max(0, Math.round(now - start)) : undefined)
+  const elapsedMs = delta(metrics.createdAt)
+  if (elapsedMs !== undefined) timing.elapsedMs = elapsedMs
+  const loadElapsedMs = delta(metrics.loadStartedAt)
+  if (loadElapsedMs !== undefined) timing.loadElapsedMs = loadElapsedMs
+  const sinceDomReadyMs = delta(metrics.domReadyAt)
+  if (sinceDomReadyMs !== undefined) timing.sinceDomReadyMs = sinceDomReadyMs
+  const sinceFinishLoadMs = delta(metrics.finishLoadAt)
+  if (sinceFinishLoadMs !== undefined) timing.sinceFinishLoadMs = sinceFinishLoadMs
+  return timing
+}
+
 /** Keep only hashed node/session ids; an empty scope clears the stale one. */
 export function remoteScope(record, params) {
   const scope = Object.fromEntries(['nodeId', 'sessionId'].flatMap(field => {

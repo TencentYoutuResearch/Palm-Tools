@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::scan_cache::ScanCache;
 use crate::usage_ledger;
@@ -219,7 +219,7 @@ fn collect_snapshot_with(
     for _ in 0..3 {
         let stamp = ledger.map(|ledger| ledger.stamp()).unwrap_or(0);
         let current = scan(cache, home, sources, period, since_override, until_override, timezone_offset_minutes, ledger)?;
-        let settled = ledger.map(|ledger| ledger.stamp()) == Some(stamp);
+        let settled = ledger.is_none_or(|ledger| ledger.stamp() == stamp);
         snapshot = Some(current);
         if settled {
             break;
@@ -286,7 +286,7 @@ struct UsageFile {
 struct UsageInventory {
     files: Vec<UsageFile>,
     cursor_file: Option<usize>,
-    /// False when the walk stopped at the file limit.
+    /// An incomplete walk must not authorize ledger pruning.
     complete: bool,
     snapshots: ScanCache<(UsageRange, Option<String>, Option<FileFingerprint>, u64), ModelUsageSnapshot>,
 }
@@ -354,11 +354,15 @@ impl UsageInventory {
                     continue;
                 }
                 let mut paths = Vec::new();
-                collect_usage_files(&root, 0, &mut paths, source);
+                complete &= collect_usage_files(&root, 0, &mut paths, source);
                 for path in paths {
                     if seen.insert(path.clone()) {
-                        let fingerprint = file_fingerprint(&path);
-                        files.push(UsageFile { path, source, fingerprint });
+                        let Some(fingerprint) = file_fingerprint(&path) else {
+                            // A cached name may have disappeared or become a symlink.
+                            complete = false;
+                            continue;
+                        };
+                        files.push(UsageFile { path, source, fingerprint: Some(fingerprint) });
                         if files.len() >= MAX_HISTORY_FILES {
                             complete = false;
                             break 'sources;
@@ -592,35 +596,70 @@ fn aggregate_snapshot(
     snapshot
 }
 
-fn collect_usage_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>, source: &dyn backend::UsageSource) {
-    if depth > 8 || out.len() >= MAX_HISTORY_FILES {
-        return;
-    }
-    let Ok(meta) = fs::symlink_metadata(root) else { return };
-    if meta.is_symlink() { return; }
-    if meta.is_file() && source.usage_file_matches(root) { out.push(root.to_owned()); return; }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_symlink() {
-            continue;
+// Share directory *names* between ledger passes and desktop/bridge snapshots.
+// Every child directory is revalidated separately (new nested sessions don't
+// touch the root), and appends still get a fresh fingerprint on every pass.
+struct Listing {
+    entries: Vec<(std::ffi::OsString, bool)>,
+    complete: bool,
+}
+
+fn usage_listing(root: &Path, source: &dyn backend::UsageSource, modified: SystemTime)
+    -> std::io::Result<Arc<Listing>>
+{
+    type Key = (&'static str, PathBuf, SystemTime);
+    static LISTINGS: LazyLock<ScanCache<Key, Listing>> =
+        LazyLock::new(|| ScanCache::new(Duration::from_secs(90), 16_384));
+    let key = source.usage_key();
+    LISTINGS.get_or_try_init((key, root.to_owned(), modified), || {
+        let mut entries = Vec::new();
+        let mut complete = true;
+        for entry in fs::read_dir(root)? {
+            let Ok(entry) = entry else { complete = false; continue };
+            let Ok(kind) = entry.file_type() else { complete = false; continue };
+            let name = entry.file_name();
+            if kind.is_dir() {
+                // Keep .system_generated/logs and older transcript layouts.
+                // A Claude/Codex project named "scratch" is valid history.
+                if key == "antigravity" && matches!(name.to_str(), Some("steps" | "scratch")) {
+                    continue;
+                }
+            } else if !kind.is_file() || !source.usage_file_matches(&entry.path()) {
+                continue;
+            }
+            entries.push((name, kind.is_dir()));
         }
-        if file_type.is_dir() {
-            collect_usage_files(&path, depth + 1, out, source);
-        } else if file_type.is_file()
-            && source.usage_file_matches(&path)
-        {
+        Ok(Listing { entries, complete })
+    })
+}
+
+fn collect_usage_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>, source: &dyn backend::UsageSource) -> bool {
+    if depth > 8 { return true; }
+    if out.len() >= MAX_HISTORY_FILES { return false; }
+    let meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(e) => return depth == 0 && e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !meta.is_dir() {
+        if meta.is_file() && source.usage_file_matches(root) {
+            out.push(root.to_owned());
+        }
+        return true;
+    }
+    let Ok(listing) = usage_listing(root, source, meta.modified().unwrap_or_else(|_| SystemTime::now())) else {
+        return false;
+    };
+    let mut complete = listing.complete;
+    for (name, directory) in &listing.entries {
+        let path = root.join(name);
+        if *directory {
+            complete &= collect_usage_files(&path, depth + 1, out, source);
+        } else {
             out.push(path);
         }
-        if out.len() >= MAX_HISTORY_FILES {
-            break;
-        }
+        if out.len() >= MAX_HISTORY_FILES { return false; }
     }
+    complete
 }
 
 fn file_can_overlap(fingerprint: FileFingerprint, since_ms: Option<i64>) -> bool {
@@ -633,7 +672,8 @@ fn file_can_overlap(fingerprint: FileFingerprint, since_ms: Option<i64>) -> bool
 }
 
 fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
-    let metadata = path.metadata().ok()?;
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() { return None; }
     let companion = if matches!(path.extension().and_then(|s| s.to_str()), Some("db" | "sqlite" | "sqlite3")) {
         let mut wal = path.as_os_str().to_os_string();
         wal.push("-wal");
@@ -1126,6 +1166,37 @@ mod tests {
         assert_eq!(daily.get("2026-10-21"), Some(&7));
         assert_eq!(usage[&("tclaude".into(), "test-model".into())].total, 7);
         assert!(normalize_period("yesterday").is_err());
+    }
+
+    #[test]
+    fn incremental_listings_prune_only_antigravity_artifacts_and_notice_nested_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = dir.path().join("brain");
+        let generated = brain.join("conversation/.system_generated");
+        for sub in ["steps/one", "scratch", "logs"] {
+            let folder = generated.join(sub);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("transcript.jsonl"), "{}").unwrap();
+        }
+        let source = *backend::usage_sources().iter().find(|s| s.usage_key() == "antigravity").unwrap();
+        let listing = || usage_listing(&brain, source, brain.metadata().unwrap().modified().unwrap()).unwrap();
+        let first = listing();
+        let inventory = || UsageInventory::read(vec![("antigravity", vec![brain.clone()])]);
+        let before = inventory();
+        assert_eq!(before.files.len(), 1);
+        let transcript = generated.join("logs/transcript.jsonl");
+        assert_eq!(before.files[0].path, transcript);
+        fs::write(&transcript, "more data").unwrap();
+        let other = generated.join("logs/second");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("transcript.jsonl"), "{}").unwrap();
+        assert!(Arc::ptr_eq(&first, &listing()));
+        let after = inventory();
+        assert_eq!(after.files.len(), 2);
+        let current = after.files.iter().find(|f| f.path == transcript).unwrap();
+        assert_eq!(current.fingerprint.unwrap().len, 9);
+        let claude = UsageInventory::read(vec![("claude", vec![brain])]);
+        assert_eq!(claude.files.len(), 4);
     }
 
     #[test]

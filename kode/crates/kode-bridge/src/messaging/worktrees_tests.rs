@@ -1222,6 +1222,58 @@ async fn expired_views_validate_nested_edits_index_and_missing_watermarks() {
 }
 
 #[tokio::test]
+async fn large_checkout_skips_walk_and_cleanup_rechecks_even_a_warm_clean_view() {
+    let f = Fixture::new();
+    let repo = f.repo("large");
+    for i in 0..300 {
+        write(&repo, &format!("tracked/{i}.txt"), "initial\n");
+    }
+    commit_all(&repo, "large index");
+    let checkout = f.create(&repo, "feat/large");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let read = || views(&f.hub, Some(&checkout)).unwrap();
+    read();
+    trace.take();
+    f.hub.worktree_cache.expire();
+    assert!(!read()[0].find(&checkout).unwrap().dirty);
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2, "one status per large tree");
+    write(&checkout, "tracked/1.txt", "must survive\n");
+    let result = cleanup(&f.hub, CleanupInput {
+        worktree_path: Some(key(&checkout)), ..Default::default()
+    }).unwrap();
+    assert!(result["removed"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["skipped"][0]["reason"], "dirty");
+    assert!(count_subcommand(&trace.take(), "status") >= 2);
+    assert_eq!(std::fs::read_to_string(checkout.join("tracked/1.txt")).unwrap(), "must survive\n");
+}
+
+#[tokio::test]
+async fn expired_inventory_defers_idle_repo_but_preserves_explicit_expiry() {
+    let f = Fixture::new();
+    let repo = f.repo("inactive");
+    let checkout = f.create(&repo, "feat/inactive");
+    let first = views(&f.hub, None).unwrap();
+    write(&checkout, "README.md", "changed\n");
+    f.hub.worktree_cache.expire();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let next = views(&f.hub, None).unwrap();
+    assert!(Arc::ptr_eq(&first[0], &next[0]));
+    assert!(trace.take().is_empty());
+    let fresh = views(&f.hub, Some(&checkout)).unwrap();
+    assert!(fresh[0].find(&checkout).unwrap().dirty);
+    assert!(count_subcommand(&trace.take(), "status") > 0);
+    let publication = serde_json::from_value(json!({
+        "runtime":"dsh","boot_id":"worktree-test",
+        "sessions":[{"session_id":"working","events":[],"dto":{"status":"busy","cwd":key(&checkout)}}]
+    })).unwrap();
+    f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+    f.hub.worktree_cache.expire();
+    let active = views(&f.hub, None).unwrap();
+    assert!(active[0].find(&checkout).unwrap().session_online);
+    assert_eq!(count_subcommand(&trace.take(), "worktree"), 1);
+}
+
+#[tokio::test]
 async fn concurrent_scans_share_views_status_and_config_reads() {
     let f = Fixture::new();
     let repo = f.repo("app");
@@ -1352,7 +1404,8 @@ async fn inventory_refresh_63_checkouts() {
     let trace = GitTraceGuard::start(normal(f.dir.path()));
     let measure = |label, force, expected| {
         let started = Instant::now();
-        let views = f.hub.worktree_cache.read(&f.hub, None, force, None).unwrap();
+        // Explicitly request the repo: global polling defers idle checkouts.
+        let views = f.hub.worktree_cache.read(&f.hub, Some(&repo), force, None).unwrap();
         let elapsed = started.elapsed();
         let cmds = trace.take();
         assert_eq!(views.len(), 1);

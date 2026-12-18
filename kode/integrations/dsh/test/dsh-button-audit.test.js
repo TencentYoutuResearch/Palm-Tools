@@ -784,3 +784,29 @@ test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Work
     await rm(userDataDir, { recursive: true, force: true })
   }
 })
+
+test('Plan A Plugin-Bot Hub audit: zero native <input type="checkbox">, 36x20 role=switch pill, custom bot scope pills, and no secondary left sidebar', () => {
+  const capHubRaw = readFileSync(join(agentClientDir, 'capability-hub.js'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+  const botProfileRaw = readFileSync(join(agentClientDir, 'bot-profile.js'), 'utf8')
+  const botCapSlice = botProfileRaw.slice(
+    botProfileRaw.indexOf('  function BotCapabilitiesPanel('),
+    botProfileRaw.indexOf('  // Single unified partner settings page'),
+  )
+
+  // Zero native <input type="checkbox"> in capability-hub.js and BotCapabilitiesPanel
+  assert.doesNotMatch(capHubRaw, /type:\s*['"]checkbox['"]/, 'capability-hub.js must have ZERO native <input type="checkbox">')
+  assert.doesNotMatch(capHubRaw, /type:\s*['"]radio['"]/, 'capability-hub.js must have ZERO native <input type="radio">')
+  assert.doesNotMatch(botCapSlice, /type:\s*['"]checkbox['"]/, 'BotCapabilitiesPanel must have ZERO native <input type="checkbox">')
+
+  // Uses custom 36x20 role=switch button and custom bot scope pills
+  assert.match(capHubRaw, /role:\s*'switch'[\s\S]*?className:\s*'kode-hub-switch'/)
+  assert.match(capHubRaw, /role:\s*'checkbox'[\s\S]*?className:\s*'kode-bot-scope-pill'/)
+  assert.match(stylesSource, /\.kode-hub-switch\{[^}]*width:36px;min-width:36px;height:20px;min-height:20px;[^}]*border-radius:999px/)
+  assert.match(stylesSource, /\.kode-hub-switch\[aria-checked="true"\]::before\{transform:translateX\(16px\)\}/)
+
+  // No secondary left sidebar or duplicate h2 inside tabs
+  assert.doesNotMatch(capHubRaw, /kode-settings-sidebar|aside/)
+  assert.equal((capHubRaw.match(/h\('h2'/g) ?? []).length, 1, 'KodeHubPage renders only one page h2 header and never duplicates headings inside tabs')
+})

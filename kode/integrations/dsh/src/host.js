@@ -88,6 +88,7 @@ export async function apply(ctx, config = {}) {
   const token = runtimeConfig.tokenFile ? (await readFile(runtimeConfig.tokenFile, 'utf8')).trim() : process.env.KODE_BRIDGE_TOKEN
   if (!token) throw new Error('kode requires tokenFile or KODE_BRIDGE_TOKEN on the dsh Host')
   const admin = new BackendClient(runtimeConfig.url, token)
+  const hub = new ExtensionHub(admin)
   ctx.provide?.('kodeBackend', admin)
   ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
@@ -271,7 +272,7 @@ export async function apply(ctx, config = {}) {
         admit:req => scope.connection.admit(req), append:appendPluginRecord,
       }),
     }), 'kode.review-dismiss'))
-    webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
+    webCtx.effect(() => registerReviewStatusApi(webCtx, { hub }), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
     webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), warmDelayMs: 4500, ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
     webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin }), 'kode.session-notifications')
@@ -909,18 +910,39 @@ export async function apply(ctx, config = {}) {
   // Minimal/headless Hosts may omit the model and Web capabilities entirely.
   if (runtimeConfig.agentRuntime !== false && ctx.inject) ctx.inject(['llm', 'sessionProjections'], async runtimeCtx => {
     const service = await installAgentRuntime(runtimeCtx, { ...runtimeConfig, backendClient: admin, agentProfilesFile: runtimeConfig.agentProfilesFile ?? join(dirname(stateFile), `agents-${node.node_id}.json`), ...(runtimeConfig.sharedBackendState ? { modelCatalogCacheFile: join(stateDir, 'dsh-model-catalog-cache.json') } : {}) }).catch(error => { console.error('Kode Agent runtime initialization failed:', error.stack); throw error })
-    const hub = new ExtensionHub(admin)
     // The hub revision only changes when native plugins are toggled; reading
     // the workbench document on every model-catalog lookup adds a serial
     // dependency to the startup path and churns the catalog cache key.
     let revision = { value: 0, at: 0 }
     service.adapter.extensionRevision = async () => {
       if (Date.now() - revision.at < 5000) return revision.value
-      revision = { value: (await hub.read()).revision, at: Date.now() }
+      const value = (await hub.read()).revision
+      // Direct bridge changes (including migrations) bypass the Host API.
+      // Detect them on reuse without scheduling an idle polling timer.
+      if (revision.at && value !== revision.value) await service.adapter.invalidateExtensions()
+      revision = { value, at: Date.now() }
       return revision.value
     }
     const resolveProfile = service.adapter.resolveProfile
-    service.adapter.resolveProfile = async (profile, agent) => hub.nativeProfile(await resolveProfile(profile, agent))
+    service.adapter.overlayContext = agent => hub.context(agent, service.profiles.binding(agent.id)?.threadId)
+    service.adapter.resolveProfile = async (profile, agent) => {
+      const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
+      return hub.nativeProfile(await resolveProfile(profile, agent), context)
+    }
+    service.adapter.resetExtensionRevision = () => { revision.at = 0 }
+    service.refreshBotOverlays = async botId => {
+      await service.adapter.invalidateExtensions(botId)
+      const roster = await admin.call('/api/v1/messaging/workbench/bots')
+      const bot = roster.bots.find(row => row.id === botId)
+      if (!bot) return
+      const snapshot = await hub.read()
+      for (const profile of service.profiles.list()) {
+        if (!snapshot.profileTargets?.[profile.id]) continue
+        for (const child of [false, true]) {
+          await hub.nativeProfile(profile, { botId, child, home: roster.homes?.[botId], skills: bot.skills }, snapshot)
+        }
+      }
+    }
     runtimeReady = true
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {
