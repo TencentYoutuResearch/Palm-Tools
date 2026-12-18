@@ -1575,3 +1575,18 @@ test('five concurrent streams materialize once per window and flush final chunks
     assert.equal(row.key, `stream:${i}:500`)
   }
 })
+
+test('stream-only publications share one request and map unordered IDs by session', async () => {
+  const bridge = new RuntimeBridge({}, {})
+  const requests = [], done = []
+  bridge.call = async (_, body) => {
+    requests.push(body)
+    return { sessions: body.sessions.map(({ session_id }, id) => ({ session_id, id })).reverse() }
+  }
+  const entries = Array.from({ length: 5 }, (_, i) => ({ row: { sessionId: String(i) }, dto: {}, publication: [{ key: String(i) }] }))
+  await bridge.publishStreams(entries, entry => done.push(entry), assert.fail)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].sessions.length, 5)
+  assert.deepEqual(done, entries)
+  assert.equal(bridge.ids.get('4'), 4)
+})

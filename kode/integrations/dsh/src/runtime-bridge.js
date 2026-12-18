@@ -806,6 +806,17 @@ export class RuntimeBridge {
       }
     }
     const stagedLive = []
+    let streamBatch = [], streamBytes = 0
+    const flushBatch = async () => {
+      if (!streamBatch.length) return
+      const entries = streamBatch
+      streamBatch = []
+      streamBytes = 0
+      await this.publishStreams(entries, finalizeEntry, (entry, error) => {
+        firstError ??= error
+        this.liveState.delete(entry.row.sessionId)
+      })
+    }
     const finalizeEntry = entry => {
       const id = entry.row.sessionId
       this.known.set(id, entry.dto)
@@ -950,6 +961,11 @@ export class RuntimeBridge {
       this.continued.set(row.sessionId, activeContinued)
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
+      if (committed.size) {
+        for (const [attempt, stream] of this.streams) {
+          if (stream.sessionId === row.sessionId && committed.has(stream.id)) this.streams.delete(attempt)
+        }
+      }
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
       const dshActivity = activity ? sessionActivityView(activity) : prepared.dshActivity
       const baseDto = { ...this.projection(row, agent, prepared.observedTitle), preview: prepared.preview, subagents, ...(dshActivity && { dsh_activity: dshActivity }) }
@@ -962,6 +978,11 @@ export class RuntimeBridge {
       const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, oversized, extra, replayId, liveState: nextLiveState }
       if (initial) {
         stagedLive.push(entry)
+      } else if (!replayId && publication.length === 1 && streamSizes.get(publication[0]) <= PUBLISH_EVENT_MAX_BYTES) {
+        const bytes = dtoBytes + streamSizes.get(publication[0]) + 128 + 6 * row.sessionId.length
+        if (streamBytes + bytes > PUBLISH_BATCH_MAX_BYTES) await flushBatch()
+        streamBatch.push(entry)
+        streamBytes += bytes
       } else if (
         (agent || oversized)
         && !publication.length
@@ -994,6 +1015,7 @@ export class RuntimeBridge {
         }
       }
     }
+    await flushBatch()
     mark('cold-history-inspected', cold.length)
     if (initial) {
       // Register every live conversation DTO in the very first publication so
@@ -1404,6 +1426,25 @@ export class RuntimeBridge {
     agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: payload.report_kind, title }, content })
     await agent.ctx.parallel?.('session/flush', agent.session)
     return { accepted: true }
+  }
+  async publishStreams(entries, finalize, fail) {
+    const sessions = entries.map(entry => publicationChunk(entry, entry.publication, true, true))
+    let response
+    try {
+      response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions })
+    } catch (error) {
+      if (this.stop.signal.aborted) throw error
+      // Retry separately so a rejected session cannot starve its peers.
+      if (entries.length === 1) return fail(entries[0], error)
+      for (const entry of entries) await this.publishStreams([entry], finalize, fail)
+      return
+    }
+    const ids = new Map((response?.sessions ?? []).map(row => [row.session_id, row.id]))
+    for (const entry of entries) {
+      const id = ids.get(entry.row.sessionId) ?? (entries.length === 1 ? ids.get(undefined) : undefined)
+      if (id !== undefined) this.ids.set(entry.row.sessionId, id)
+      finalize(entry)
+    }
   }
   queueStream(attemptId, frame) {
     const stream = this.streams.get(attemptId)
