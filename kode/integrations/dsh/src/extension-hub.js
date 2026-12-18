@@ -62,7 +62,7 @@ export class ExtensionHub {
     for (const source of sources) {
       for (const plugin of source.stagedPlugins?.codex ?? []) {
         const pkg = source.packages?.find(row => (row.key ?? row.path) === plugin.packageKey)
-        if (pkg?.enabled === false || !(pkg?.mcp?.some(server => server.name === 'gongfeng') || plugin.name === 'palm-device-toolkit')) continue
+        if (pkg?.enabled === false || !(pkg?.mcp?.some(server => server.name === 'gongfeng' || server.name === 'tapd_taihu') || plugin.name === 'palm-device-toolkit')) continue
         for (const botId of policyFor(source, plugin.packageKey).botIds ?? []) {
           if (/^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(botId) && permitted(source, plugin, { botId })) botIds.add(botId)
         }

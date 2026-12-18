@@ -90,6 +90,9 @@ export async function apply(ctx, config = {}) {
   const admin = new BackendClient(runtimeConfig.url, token)
   const hub = new ExtensionHub(admin)
   ctx.provide?.('kodeBackend', admin)
+  ctx.provide?.('kodeExtensionHub', {
+    reviewCodexHomes: options => hub.reviewCodexHomes(options),
+  })
   ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
