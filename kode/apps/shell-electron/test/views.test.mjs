@@ -47,8 +47,17 @@ function fixture() {
   const engine = { invoke: async command => command === 'extension_list'
     ? [{ id: dsh.extension, dir: '.' }] : { url: 'http://127.0.0.1:8800/', contribution: {} } }
   const overlays = { refresh() {}, restack() {}, hideOwner() {}, closeOwner() {} }
-  const views = new Views({ contentView }, engine, { shell: '.', embed: 'embed.js' }, overlays, overlays)
-  return { views, started: started.promise, load, reveals, attached }
+  const coverage = []
+  const webContents = {
+    isDestroyed: () => false,
+    setBackgroundThrottling: value => assert.equal(value, true),
+    send(channel, covered) {
+      assert.equal(channel, 'kode:coverage')
+      coverage.push(covered)
+    },
+  }
+  const views = new Views({ contentView, webContents }, engine, { shell: '.', embed: 'embed.js' }, overlays, overlays)
+  return { views, coverage, started: started.promise, load, reveals, attached }
 }
 
 test('DSH keeps startup progress uncovered until the latest show can reveal the loaded page', async () => {
@@ -69,7 +78,7 @@ test('DSH keeps startup progress uncovered until the latest show can reveal the 
 })
 
 test('hiding DSH during load cancels its reveal and a later show reuses it', async () => {
-  const { views, started, load, reveals } = fixture()
+  const { views, coverage, started, load, reveals } = fixture()
   const opening = views.show(dsh)
   const native = await started
   views.hide(dsh.extension)
@@ -79,6 +88,9 @@ test('hiding DSH during load cancels its reveal and a later show reuses it', asy
   await views.show(dsh)
   assert.equal(views.get(dsh.extension, dsh.view).view, native)
   assert.deepEqual(reveals, [dsh.rect])
+  assert.deepEqual(coverage, [true])
+  views.hide(dsh.extension)
+  assert.deepEqual(coverage, [true, false])
 })
 
 test('failed DSH navigation removes the hidden native view and propagates the error', async () => {
