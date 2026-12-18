@@ -35,22 +35,20 @@ struct State {
     identity: AgentIdentity,
 }
 
-fn local_state(offline: bool) -> Result<State> {
-    let root = match std::env::var("KODE_MEMORY_ROOT") {
-        Ok(v) => std::path::PathBuf::from(v),
-        Err(_) => dirs::home_dir()
-            .context("no home dir")?
-            .join(".kode-memory"),
-    };
-
+fn standalone_identity(root: &std::path::Path, record_usage: bool) -> Result<AgentIdentity> {
     let cwd = std::env::var_os("KODE_MEMORY_CWD").map(std::path::PathBuf::from);
     let project = cwd.as_deref().and_then(|path| {
-        crate::runtime_context::project_scope(&root, path).unwrap_or_else(|error| {
+        let project = if record_usage {
+            crate::runtime_context::project_scope(root, path)
+        } else {
+            crate::runtime_context::project_identity::registered_scope(root, path)
+        };
+        project.unwrap_or_else(|error| {
             tracing::warn!(%error, "Workspace identity unavailable, using shared memory only");
             None
         })
     });
-    let identity = AgentIdentity {
+    Ok(AgentIdentity {
         author: std::env::var("KODE_BACKEND_KEY")?,
         session: std::env::var("KODE_SESSION_ID")?,
         usage_session: Some(standalone_usage_session(
@@ -59,8 +57,36 @@ fn local_state(offline: bool) -> Result<State> {
         default_scope: project,
         project_scope: None,
         bot_scope: None,
-        record_usage: true,
+        record_usage,
+    })
+}
+
+/// Compare ordered facts and their scopes without a second recall, budget
+/// charge, or metrics search. Do not return local content to the caller.
+pub fn shadow_matches(args: &Value, response: &Value) -> Result<bool> {
+    let root = crate::runtime_context::project_scope_root();
+    let identity = standalone_identity(&root, false)?;
+    let scopes = identity.restrict(args, Some(&root))?;
+    let store = MemoryStore::open_index_only(&root)?;
+    let local = store.scoped_hits(
+        &scopes, args["query"].as_str().context("Missing query")?,
+        args["current_path"].as_str(), args["top_k"].as_u64().unwrap_or(10).clamp(1, 100) as usize,
+    )?;
+    let remote = response["hits"].as_array().context("Missing hits")?;
+    Ok(remote.len() == local.len() && remote.iter().zip(local).all(|(row, hit)| {
+        row["id"] == hit.id && row["scope"] == hit.scope && row["snippet"] == hit.snippet
+    }))
+}
+
+fn local_state(offline: bool) -> Result<State> {
+    let root = match std::env::var("KODE_MEMORY_ROOT") {
+        Ok(v) => std::path::PathBuf::from(v),
+        Err(_) => dirs::home_dir()
+            .context("no home dir")?
+            .join(".kode-memory"),
     };
+
+    let identity = standalone_identity(&root, true)?;
     Ok(State {
         store: Mutex::new(if offline {
             MemoryStore::open_existing_or_init(&root)?

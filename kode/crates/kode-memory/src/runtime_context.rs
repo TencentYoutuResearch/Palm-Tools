@@ -218,9 +218,22 @@ fn runtime_settings() -> serde_json::Value {
         .unwrap_or_default()
 }
 
+pub fn lock_runtime(root: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(root.join("shared-mcp.lock"))?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
 pub fn rollback(root: &std::path::Path, backend: &str) -> anyhow::Result<()> {
+    let _lock = lock_runtime(root)?;
     for (file, field) in [
         ("memory-runtime.json", "shared_services_default"),
+        ("memory-runtime.json", "shared_services_shadow"),
         ("shared-mcp.json", "backends"),
     ] {
         let path = root.join(file);
@@ -247,6 +260,12 @@ pub fn offline_enabled() -> bool {
     runtime_settings()["shared_services_offline_fallback"] != false
 }
 
+pub fn shadow_enabled(backend: &str) -> bool {
+    runtime_settings()["shared_services_shadow"]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|k| k == backend))
+}
+
 pub fn shared_defaults() -> Vec<String> {
     serde_json::from_value(runtime_settings()["shared_services_default"].clone())
         .unwrap_or_default()
@@ -266,7 +285,9 @@ pub fn event(kind: &str, mut fields: serde_json::Value) {
         fields["backend"] = std::env::var("KODE_BACKEND_KEY").unwrap_or_default().into();
     }
     let dir = project_scope_root().join(".kode");
-    if !dir.is_dir() && std::fs::create_dir_all(&dir).is_err() { return; }
+    if !dir.is_dir() && std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -321,10 +342,19 @@ mod runtime_tests {
         let tmp = tempfile::tempdir().unwrap();
         let flags = tmp.path().join("memory-runtime.json");
         let marker = tmp.path().join("shared-mcp.json");
-        std::fs::write(&flags, r#"{"shared_services_default":["a","b"],"other":true}"#).unwrap();
+        std::fs::write(
+            &flags,
+            r#"{"shared_services_default":["a","b"],"other":true}"#,
+        )
+        .unwrap();
         std::fs::write(&marker, r#"{"backends":["a","b"]}"#).unwrap();
-        for _ in 0..2 { rollback(tmp.path(), "a").unwrap(); }
-        assert_eq!(read_settings(&flags), serde_json::json!({"shared_services_default":["b"],"other":true}));
+        for _ in 0..2 {
+            rollback(tmp.path(), "a").unwrap();
+        }
+        assert_eq!(
+            read_settings(&flags),
+            serde_json::json!({"shared_services_default":["b"],"other":true})
+        );
         assert_eq!(read_settings(&marker)["backends"], serde_json::json!(["b"]));
     }
 }

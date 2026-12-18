@@ -179,10 +179,23 @@ fn ensure_codex_session_env(path: &Path, launcher: &Path) -> Result<(), String> 
 }
 
 async fn configure(spec: &McpSetupSpec, launcher: &Path) -> Result<(), String> {
-    let path = crate::memory_mcp::config_check_paths(spec)
+    let path = config_path(spec)?;
+    configure_path(spec, launcher, path).await
+}
+
+fn config_path(spec: &McpSetupSpec) -> Result<PathBuf, String> {
+    if matches!(spec, McpSetupSpec::Codex {cli} if cli == "tcodex") {
+        return dirs::home_dir()
+            .map(|home| home.join(".tcodex/config.toml"))
+            .ok_or("Missing home directory".into());
+    }
+    crate::memory_mcp::config_check_paths(spec)
         .into_iter()
         .next()
-        .ok_or("Missing user configuration path")?;
+        .ok_or("Missing user configuration path".into())
+}
+
+async fn configure_path(spec: &McpSetupSpec, launcher: &Path, path: PathBuf) -> Result<(), String> {
     let parent = path.parent().ok_or("Missing configuration directory")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     if matches!(spec, McpSetupSpec::Codex { .. }) {
@@ -248,27 +261,72 @@ fn atomic_json(path: &Path, data: &Value) -> Result<(), String> {
     tmp.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+// Wrapper profiles opt out of normal global MCP setup. Only synthesize a
+// registration for an explicitly selected rollout backend.
+fn rollout_spec(key: &str) -> Option<McpSetupSpec> {
+    match key {
+        "tcodex" => Some(McpSetupSpec::Codex { cli: key.into() }),
+        "tclaude" | "claude-internal" => Some(McpSetupSpec::Claude { cli: key.into() }),
+        _ => None,
+    }
+}
+
+fn retain_standalone(spec: &McpSetupSpec) -> Result<(), String> {
+    let path = config_path(spec)?;
+    let binary = kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp")
+        .ok_or("Cannot roll out without a standalone recovery binary")?;
+    kode_bridge::headless_mcp::ensure_standalone(
+        &path,
+        &binary,
+        &kode_memory::runtime_context::project_scope_root(),
+        matches!(spec, McpSetupSpec::JsonMerge { .. }),
+    )
+    .map_err(|e| e.to_string())
+}
+
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-async fn setup(backends: HashMap<String, BackendConfig>) -> Result<Vec<Outcome>, String> {
+async fn setup(
+    backends: HashMap<String, BackendConfig>,
+    saved_only: bool,
+) -> Result<Vec<Outcome>, String> {
     let _guard = SETUP.lock().await;
     let launcher = launcher().await?;
-    let marker = root()?.join("shared-mcp.json");
+    let dir = root()?;
+    let _lock = kode_memory::runtime_context::lock_runtime(&dir).map_err(|e| e.to_string())?;
+    let marker = dir.join("shared-mcp.json");
     let mut configured = tokio::fs::read(&marker)
         .await
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value["backends"].as_array().cloned())
         .unwrap_or_default();
+    let defaults = kode_memory::runtime_context::shared_defaults();
     let mut outcomes = vec![];
     for (key, backend) in backends
         .into_iter()
         .filter(|(_, backend)| backend.is_enabled())
     {
-        let Some(spec) = backend.mcp_setup else {
+        let rollout = defaults.contains(&key);
+        if saved_only && !rollout && !configured.contains(&json!(key)) {
+            continue;
+        }
+        let Some(spec) = backend
+            .mcp_setup
+            .or_else(|| if rollout { rollout_spec(&key) } else { None })
+        else {
             continue;
         };
-        let result = configure(&spec, &launcher).await;
+        let result = async {
+            if rollout {
+                retain_standalone(&spec)?;
+            }
+            configure(&spec, &launcher).await
+        }
+        .await;
         if result.is_err() {
+            if rollout {
+                configured.retain(|k| k != &key);
+            }
             kode_memory::runtime_context::event("drift_detected", json!({"backend":key}));
         }
         if result.is_ok() && !configured.contains(&json!(key)) {
@@ -289,17 +347,18 @@ pub async fn setup_shared_services(
     // Ensure the backend is ready before modifying an Agent's MCP launcher.
     crate::backend_runtime::call("/integrations", None).await?;
     let backends = state.ctx.backend_configs.read().clone();
-    setup(backends).await
+    setup(backends, false).await
 }
 pub fn start_saved(backends: HashMap<String, BackendConfig>) {
     crate::runtime::spawn(async move {
-        let saved = kode_memory::runtime_context::registered_backends();
+        let mut saved = kode_memory::runtime_context::registered_backends();
+        saved.extend(kode_memory::runtime_context::shared_defaults());
         let backends: HashMap<_, _> = backends
             .into_iter()
             .filter(|(key, _)| saved.contains(key))
             .collect();
         if !backends.is_empty() {
-            if let Err(error) = setup(backends).await {
+            if let Err(error) = setup(backends, true).await {
                 tracing::warn!(%error,"Shared MCP setup unavailable");
             }
         }
