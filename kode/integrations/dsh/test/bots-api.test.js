@@ -63,7 +63,7 @@ function harness({ owner = true, mainSession, listed = [], archived = [], publis
   }
   registerBotsApi(ctx, { call: async (path, body) => {
     calls.push(body)
-    if (path.endsWith('/runtime/sessions')) return { sessions: published }
+    if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: published }
     if (path.endsWith('/runtime/command')) return { accepted: true }
     if (body?.action === 'set_main_session') roster.bots[0].main_session = body.session
     if (body?.action === 'set_pinned') Object.assign(roster.bots[0], { pinned: body.pinned, pinned_at: body.pinned ? 42 : null })
@@ -916,7 +916,7 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
       'archived-gui': { parent: 'native-main', kind: 'watch', created: 4 },
       'other-agent': { parent: 'local-helper', kind: 'helper', created: 5 },
     } } }
-    if (path.endsWith('/runtime/sessions')) return { sessions: [
+    if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [
       { id: 91, runtime: 'gui', runtime_session_id: 'gui-helper', session_uuid: 'gui-thread', title: 'Rust helper', backend_key: 'codex', model: 'remote-model', status: 'failed' },
     ] }
     if (path.endsWith('/documents/workspaces')) return { value: { global: { archivedSessionIds: ['archived-gui'] } } }

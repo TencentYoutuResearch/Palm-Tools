@@ -102,7 +102,7 @@ export async function savedSessionOperation(client, input) {
     if (!tab.dsh_session_id && tab.transport_kind === 'runtime') {
       // Old GUI snapshots omitted the dsh id. Resolve the actual owner rather
       // than archiving a second synthetic identity for the same conversation.
-      const directory = await client.call('/api/v1/messaging/runtime/sessions')
+      const directory = await client.call('/api/v1/messaging/runtime/sessions?runtime=dsh')
       const owners = directory.sessions.filter(row => row.runtime === 'dsh' && row.backend_key === tab.backend_key
         && (row.runtime_session_id === tab.session_id || row.native_thread_id === tab.session_id))
       if (owners.length > 1) throw new Error('会话存在多个运行时身份，请刷新后重试。')

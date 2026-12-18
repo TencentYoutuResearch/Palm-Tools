@@ -1,3 +1,4 @@
+import { visiblePoll } from './visible_poll'
 import * as react from 'preact/compat'
 import { h, render } from 'preact'
 import { invoke } from './host_bridge.ts'
@@ -127,7 +128,7 @@ type DesktopRuntimeSessionRow = {
 }
 let activitySnapshot: ActivityState = { state: 'idle', label: '全局：所有会话空闲' }
 const activityListeners = new Set<() => void>()
-let activityTimer: number | null = null
+let activityTimer: (() => void) | null = null
 
 function runtimeRowParentId(row: DesktopRuntimeSessionRow): string {
   const raw = row.parent_session_id ?? row.parentSessionId
@@ -215,13 +216,12 @@ const desktopActivityStore = {
   subscribe: (listener: () => void) => {
     activityListeners.add(listener)
     if (activityListeners.size === 1 && typeof window !== 'undefined') {
-      void pollDesktopActivity()
-      activityTimer = window.setInterval(() => void pollDesktopActivity(), 4000)
+      activityTimer = visiblePoll(() => void pollDesktopActivity(), 4000)
     }
     return () => {
       activityListeners.delete(listener)
       if (activityListeners.size === 0 && activityTimer != null) {
-        window.clearInterval(activityTimer)
+        activityTimer()
         activityTimer = null
       }
     }

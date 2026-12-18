@@ -1690,3 +1690,14 @@ fn index_only_never_initializes_or_locks_the_vault() {
     assert!(reader.conn.is_readonly(rusqlite::DatabaseName::Main).unwrap());
     assert_eq!(reader.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i32>(0)).unwrap(), 5000);
 }
+
+#[test]
+fn hourly_recall_rollup_truncates_wal() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path()).unwrap();
+    store.conn.execute_batch("CREATE TABLE checkpoint_probe (id INTEGER)").unwrap();
+    let wal = sqlite_path(dir.path()).with_extension("sqlite-wal");
+    assert!(wal.metadata().unwrap().len() > 0);
+    store.aggregate_recall_30d().unwrap();
+    assert_eq!(wal.metadata().unwrap().len(), 0);
+}

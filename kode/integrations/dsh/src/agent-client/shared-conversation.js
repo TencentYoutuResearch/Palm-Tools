@@ -129,7 +129,7 @@
           }
           if (batch.length) {
             cursor = Math.max(cursor, Math.max(...batch.map(event => event.ts)) + 1)
-            setEvents(previous => [...previous, ...batch].slice(-10000))
+            setEvents(previous => retainConversation([...previous, ...batch]))
           }
           delay = batch.length || Date.now() - started >= 9000 ? 100 : Math.min(8000, delay * 2)
           setError(previous => previous ? '' : previous)
@@ -194,6 +194,29 @@
       ) })),
       h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { ref: composer, value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
     )
+  }
+  // History requests are cursor-based. Keep only the newest cumulative
+  // snapshot per message, and charge each immutable event once.
+  const historySizes = new WeakMap()
+  function retainConversation(events, limit = 1200, budget = 4 * 1024 * 1024) {
+    const kept = [], messages = new Set()
+    for (let index = events.length - 1; index >= 0 && kept.length < limit; index--) {
+      const event = events[index]
+      if (event.type === 'message' && event.payload?.id != null) {
+        const id = event.payload.id
+        if (event.payload.streaming && messages.has(id)) continue
+        messages.add(id)
+      }
+      let size = historySizes.get(event)
+      if (size === undefined) {
+        size = 2 * JSON.stringify(event).length
+        historySizes.set(event, size)
+      }
+      if (kept.length && size > budget) break
+      kept.push(event)
+      budget -= size
+    }
+    return kept.reverse()
   }
   const filePreviewTab = 'kode-file-preview'
   let floatingPreview = null

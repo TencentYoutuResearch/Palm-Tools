@@ -4,7 +4,7 @@
   // tail window by one page. 500 is the largest window we re-read: 3.7-4.7s on
   // the largest measured sessions, while 600 reached 7s and 700 hit a 15s
   // gateway timeout, so the cap keeps a wide margin and four extra clicks.
-  const REMOTE_HISTORY_PAGE = 100, REMOTE_HISTORY_MAX = 500, REMOTE_HISTORY_KEEP = 5000
+  const REMOTE_HISTORY_PAGE = 100, REMOTE_HISTORY_MAX = 500, REMOTE_HISTORY_KEEP = 1200
   const REMOTE_ROW_TYPES = new Set(['message', 'tool_use', 'ask_user_question', 'plan_proposed', 'task_create', 'task_update', 'system'])
   const REMOTE_TERMINAL_LABELS = {
     commandLine: n => `命令第 ${n} 行`,
@@ -547,7 +547,7 @@
   function appendRemoteEvents(prior, incoming) {
     const seen = new Set(prior.map(nodeEventKey))
     const fresh = incoming.filter(event => { if (!validRemoteEvent(event)) return false; const key = nodeEventKey(event); if (seen.has(key)) return false; seen.add(key); return true })
-    return fresh.length ? [...prior, ...fresh].slice(-REMOTE_HISTORY_KEEP) : prior
+    return fresh.length ? retainConversation([...prior, ...fresh], REMOTE_HISTORY_KEEP) : prior
   }
 
   /** A history window spans pages; merge by identity and keep it chronological. */
@@ -561,7 +561,7 @@
       merged.push({ event, index })
     }
     merged.sort((a, b) => (Number(a.event.ts) || 0) - (Number(b.event.ts) || 0) || a.index - b.index)
-    return merged.map(entry => entry.event).slice(-REMOTE_HISTORY_KEEP)
+    return retainConversation(merged.map(entry => entry.event), REMOTE_HISTORY_KEEP)
   }
 
   // TimeoutError from the host's AbortSignal.timeout must never reach an

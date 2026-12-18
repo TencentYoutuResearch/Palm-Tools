@@ -69,7 +69,12 @@ function truncateUtf8(text, maxBytes) {
   return buf.toString('utf8', 0, end) + TRUNCATED_SUFFIX
 }
 
+// Only locally constructed snapshots have a fixed shape. Six bytes per
+// UTF-16 unit covers JSON escapes, including lone surrogates.
+const streamSizes = new WeakMap()
 function capEventForPublish(event) {
+  const upper = streamSizes.get(event)
+  if (upper <= PUBLISH_EVENT_MAX_BYTES) return { event, bytes: upper }
   let bytes = Buffer.byteLength(JSON.stringify(event), 'utf8')
   if (bytes <= PUBLISH_EVENT_MAX_BYTES) return { event, bytes }
   const payload = { ...(event.payload ?? {}) }
@@ -206,6 +211,7 @@ export class RuntimeBridge {
     this.startupDirectory = null
   }
   clearSessionState(sessionId) {
+    for (const [id, stream] of this.streams) if (stream.sessionId === sessionId) this.streams.delete(id)
     this.extra.delete(sessionId)
     this.coldQueue.delete(sessionId)
     this.coldRetries.delete(sessionId)
@@ -800,6 +806,17 @@ export class RuntimeBridge {
       }
     }
     const stagedLive = []
+    let streamBatch = [], streamBytes = 0
+    const flushBatch = async () => {
+      if (!streamBatch.length) return
+      const entries = streamBatch
+      streamBatch = []
+      streamBytes = 0
+      await this.publishStreams(entries, finalizeEntry, (entry, error) => {
+        firstError ??= error
+        this.liveState.delete(entry.row.sessionId)
+      })
+    }
     const finalizeEntry = entry => {
       const id = entry.row.sessionId
       this.known.set(id, entry.dto)
@@ -944,6 +961,11 @@ export class RuntimeBridge {
       this.continued.set(row.sessionId, activeContinued)
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
+      if (committed.size) {
+        for (const [attempt, stream] of this.streams) {
+          if (stream.sessionId === row.sessionId && committed.has(stream.id)) this.streams.delete(attempt)
+        }
+      }
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
       const dshActivity = activity ? sessionActivityView(activity) : prepared.dshActivity
       const baseDto = { ...this.projection(row, agent, prepared.observedTitle), preview: prepared.preview, subagents, ...(dshActivity && { dsh_activity: dshActivity }) }
@@ -956,6 +978,11 @@ export class RuntimeBridge {
       const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, oversized, extra, replayId, liveState: nextLiveState }
       if (initial) {
         stagedLive.push(entry)
+      } else if (!replayId && publication.length === 1 && streamSizes.get(publication[0]) <= PUBLISH_EVENT_MAX_BYTES) {
+        const bytes = dtoBytes + streamSizes.get(publication[0]) + 128 + 6 * row.sessionId.length
+        if (streamBytes + bytes > PUBLISH_BATCH_MAX_BYTES) await flushBatch()
+        streamBatch.push(entry)
+        streamBytes += bytes
       } else if (
         (agent || oversized)
         && !publication.length
@@ -988,6 +1015,7 @@ export class RuntimeBridge {
         }
       }
     }
+    await flushBatch()
     mark('cold-history-inspected', cold.length)
     if (initial) {
       // Register every live conversation DTO in the very first publication so
@@ -1399,6 +1427,46 @@ export class RuntimeBridge {
     await agent.ctx.parallel?.('session/flush', agent.session)
     return { accepted: true }
   }
+  async publishStreams(entries, finalize, fail) {
+    const sessions = entries.map(entry => publicationChunk(entry, entry.publication, true, true))
+    let response
+    try {
+      response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions })
+    } catch (error) {
+      if (this.stop.signal.aborted) throw error
+      // Retry separately so a rejected session cannot starve its peers.
+      if (entries.length === 1) return fail(entries[0], error)
+      for (const entry of entries) await this.publishStreams([entry], finalize, fail)
+      return
+    }
+    const ids = new Map((response?.sessions ?? []).map(row => [row.session_id, row.id]))
+    for (const entry of entries) {
+      const id = ids.get(entry.row.sessionId) ?? (entries.length === 1 ? ids.get(undefined) : undefined)
+      if (id !== undefined) this.ids.set(entry.row.sessionId, id)
+      finalize(entry)
+    }
+  }
+  queueStream(attemptId, frame) {
+    const stream = this.streams.get(attemptId)
+    if (!stream) return
+    stream.assembler.push(frame.chunk)
+    stream.revision = frame.revision
+    stream.pending = true
+    // One wake for all producers. Control events still bypass this timer.
+    this.streamTimer ??= setTimeout(() => {
+      this.streamTimer = null
+      for (const [id, current] of this.streams) this.flushStream(id, current)
+    }, this.streams.size > 1 ? 180 : 90)
+  }
+  flushStream(attemptId, stream) {
+    if (!stream?.pending) return
+    stream.pending = false
+    const text = textOf(stream.assembler.blocks())
+    const key = `stream:${attemptId}:${stream.revision}`
+    const event = { key, kind: 'message', payload: { id: stream.id, role: 'assistant', text, streaming: true } }
+    streamSizes.set(event, 128 + 6 * (key.length + stream.id.length + text.length))
+    this.emit(stream.sessionId, event)
+  }
   emit(sessionId, event) {
     const rows = this.extra.get(sessionId) ?? []
     this.extra.set(sessionId, [...rows.filter(prior => !(event.payload.streaming && prior.payload.streaming && prior.payload.id === event.payload.id)), event])
@@ -1658,6 +1726,8 @@ export class RuntimeBridge {
     return this
   }
   async close() {
+    clearTimeout(this.streamTimer)
+    this.streams.clear()
     clearInterval(this.heartbeat)
     this.stop.abort()
     this.wakePublish()
@@ -1678,14 +1748,15 @@ export function installRuntimeBridge(ctx, backend, options) {
     ctx.on(eventName, payload => bridge.markDirty(eventSessionId(payload), { structural: true }), { global: true })
   }
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    if (frame.type === 'chunk') return bridge.queueStream(frame.attemptId, frame)
     bridge.markDirty(agent?.id)
     if (frame.type === 'start') {
       const index = agent.session.snapshotEvents().filter(event => event.type === 'assistant/message' && event.data.turn === frame.turn && event.data.step === frame.step).length
       bridge.streams.set(frame.attemptId, { sessionId: agent.id, id: `dsh:${agent.id}:${frame.turn}:${frame.step}:${index}`, assembler: new BlockAssembler() })
-    } else if (frame.type === 'chunk') {
-      const stream = bridge.streams.get(frame.attemptId)
-      if (stream) { stream.assembler.push(frame.chunk); bridge.emit(stream.sessionId, { key: `stream:${frame.attemptId}:${frame.revision}`, kind: 'message', payload: { id: stream.id, role: 'assistant', text: textOf(stream.assembler.blocks()), streaming: true } }) }
-    } else if (frame.type === 'end') bridge.streams.delete(frame.attemptId)
+    } else if (frame.type === 'end') {
+      bridge.flushStream(frame.attemptId, bridge.streams.get(frame.attemptId))
+      bridge.streams.delete(frame.attemptId)
+    }
   }, { global: true })
   bridge.start()
   ctx.provide('kodeRuntimeBridge', bridge)

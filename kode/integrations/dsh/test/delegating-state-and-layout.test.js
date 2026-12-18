@@ -67,7 +67,7 @@ test('AgentAvatar drives delegating at 360ms (every 2 ticks) on the single 180ms
   let clearCalls = 0
   const docListeners = new Map()
   const doc = {
-    hidden: false,
+    hidden: false, hasFocus: () => true, documentElement: { hasAttribute: () => false },
     addEventListener(type, fn) {
       if (!docListeners.has(type)) docListeners.set(type, new Set())
       docListeners.get(type).add(fn)
@@ -105,7 +105,7 @@ test('AgentAvatar drives delegating at 360ms (every 2 ticks) on the single 180ms
   }
   const scope = {
     document: doc,
-    window: { matchMedia: () => motionMedia },
+    window: Object.assign(new EventTarget(), { matchMedia: () => motionMedia }), navigator: {},
     IntersectionObserver: MockIntersectionObserver,
     setInterval(fn, ms) {
       assert.equal(ms, 180, 'only the single 180ms shared ticker may be used')

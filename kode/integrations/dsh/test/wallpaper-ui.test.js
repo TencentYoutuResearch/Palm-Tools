@@ -186,6 +186,9 @@ test('useBackgroundPreference syncs with kodeInterface across port changes, focu
 
 test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, and window.focus, and shows immediately when readyState >= 2', async () => {
   const videoSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
     appearanceSource.indexOf('  function BackgroundVideo('),
     appearanceSource.indexOf('  function localArtworkUrl('),
   )
@@ -227,6 +230,8 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
     },
     h: (_type, props) => props,
   }
+  scope.navigator = {}
+  Object.assign(scope.document, { hasFocus: () => true, documentElement: { hasAttribute: () => false } })
   vm.runInNewContext(videoSlice, scope)
 
   const render = () => { hooks.resetCursor(); return scope.BackgroundVideo({ src: '/scene.mp4', poster: '/bg.webp', animate: true }) }
@@ -262,6 +267,8 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
     document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     h: (_type, props) => props,
   }
+  cachedScope.navigator = {}
+  Object.assign(cachedScope.document, { hasFocus: () => true, documentElement: { hasAttribute: () => false } })
   vm.runInNewContext(videoSlice, cachedScope)
   cachedHooks.resetCursor()
   cachedScope.BackgroundVideo({ src: '/cached.mp4', animate: true })
@@ -730,6 +737,9 @@ test('loadAvatars keeps loaded=false on cold-start failure and automatically rec
 
 test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers via onLoadedMetadata, and exposes data-playing and error types', async () => {
   const videoSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
     appearanceSource.indexOf('  function BackgroundVideo('),
     appearanceSource.indexOf('  function localArtworkUrl('),
   )
@@ -770,6 +780,8 @@ test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers
     document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     h: (_type, props) => props,
   }
+  scope.navigator = {}
+  Object.assign(scope.document, { hasFocus: () => true, documentElement: { hasAttribute: () => false } })
   vm.runInNewContext(videoSlice, scope)
 
   const render = (animate = true) => {

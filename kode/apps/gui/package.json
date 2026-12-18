@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json && pnpm test",
     "test": "pnpm test:host-bridge && pnpm test:boot-order && pnpm test:git-graph && pnpm test:terminal-theme && pnpm test:terminal-output && pnpm test:terminal-settings && pnpm test:terminal-mouse && pnpm test:terminal-links && pnpm test:updates && pnpm test:diagnostics && pnpm test:session-input && pnpm test:chooser-history && pnpm test:file-drop && pnpm test:rename-sync && pnpm test:devices && pnpm test:monitor-groups && pnpm test:monitor-new-session && pnpm test:monitor-attachments && pnpm test:message-text && pnpm test:backend-matrix && pnpm test:runtime-switch && pnpm test:extension-view-port && pnpm test:session-lifecycle && pnpm test:bot-notifications && pnpm test:model-usage-island && pnpm test:button-audit",
-    "test:host-bridge": "node --experimental-strip-types --test tests/host_bridge.test.ts",
+    "test:host-bridge": "node --experimental-strip-types --test tests/host_bridge.test.ts tests/visible_poll.test.ts",
     "test:boot-order": "node --experimental-strip-types --test tests/boot_restore_order.test.ts tests/session_subscriptions.test.ts",
     "test:runtime-switch": "node --experimental-strip-types --test tests/runtime_switch_batch.test.ts",
     "test:extension-view-port": "node --experimental-strip-types --test tests/extension_view_port.test.ts",

@@ -26,6 +26,14 @@ test('a failed boot rolls back every listener, shares retries and defers polling
   })
   const timer = t.mock.method(globalThis, 'setInterval', () => 0)
   const clear = t.mock.method(globalThis, 'clearInterval', () => {})
+  Object.assign(globalThis, {
+    window: Object.assign(new EventTarget(), { setInterval, clearInterval }),
+    document: Object.assign(new EventTarget(), { hidden: false, documentElement: { hasAttribute: () => false } }),
+  })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'window')
+    Reflect.deleteProperty(globalThis, 'document')
+  })
   const first = startEventSubscriptions()
   assert.equal(startEventSubscriptions(), first)
   await assert.rejects(first, /bridge unavailable/)

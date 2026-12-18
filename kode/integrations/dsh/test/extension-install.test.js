@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
 import { join, posix } from 'node:path'
+import { stageUpgrade } from '../kode-extension/bin/stage-upgrade.mjs'
 import { damagedPlugin } from '../kode-extension/bin/startup-health.mjs'
 const source = await readFile(new URL('../kode-extension/bin/start.mjs', import.meta.url), 'utf8')
 const prepareBody = source.slice(source.indexOf('async function preparePlugin('), source.indexOf('async function ensurePlugin('))
@@ -50,6 +50,7 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
   if (marker) files.set('/data/runtime/install.complete', 'new\n')
   const installs = [], quarantines = [], messages = []
   const mocks = {
+    env: {}, trimOptionalEngines: async () => {},
     join: posix.join, runtime: '/data/runtime', data: '/data', dshVersion: 'new', pnpmVersion: 'pnpm-new',
     existsSync: p => files.has(p),
     packageReady: async (manifest, version, entry) => {
@@ -73,21 +74,22 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
   const fn = compileFunction(`${installBody}; return ensureDsh`, Object.keys(mocks))(...Object.values(mocks))
   return { fn, installs, quarantines, files, messages }
 }
-test('healthy pinned installs defer hashing and stage an update without touching the running profile', async () => {
+test('healthy pinned installs defer hashing and stage an update without touching the running profile', async t => {
+  const data = await mkdtemp(join(tmpdir(), 'kode-pending-'))
+  t.after(() => rm(data, { recursive: true, force: true }))
   const saved = `new:${'a'.repeat(64)}`
-  const files = new Map([['/data/plugin.stamp', saved], ['/extension/vendor/kode-dsh.tgz', 'new build']])
-  const pending = '/data/plugin.pending.tgz'
+  const stamp = join(data, 'plugin.stamp'), pending = join(data, 'plugin.pending.tgz')
+  await mkdir(join(data, 'vendor'))
+  await writeFile(join(data, 'vendor/kode-dsh.tgz'), 'new build')
+  await writeFile(stamp, saved)
   let reads = 0, installs = 0, healthy = true
   const mocks = {
-    join: posix.join, here: '/extension', data: '/data', profileDirectory: '/profile', dshVersion: 'new',
-    createHash, lifetime: new AbortController(), log() {}, progress() {},
-    existsSync: path => files.has(path),
-    readFile: async path => { if (path.endsWith('.tgz')) reads++; return files.get(path) },
-    writeFile: async (path, value) => files.set(path, value),
-    rename: async (a, b) => { files.set(b, files.get(a)); files.delete(a) },
+    join, here: data, data, profileDirectory: data, dshVersion: 'new',
+    lifetime: new AbortController(), log() {}, progress() {},
+    existsSync: (await import('node:fs')).existsSync, readFile,
+    stageUpgrade: (...args) => { reads++; return stageUpgrade(...args) },
     withProfileLock: fn => fn(), async recoverPluginOperation() {},
     integrationReady: async () => healthy, installPlugin: async () => { installs++ },
-    withInstallLock: (_data, fn) => fn(),
   }
   const prepare = compileFunction(`${prepareBody}; return preparePlugin`, Object.keys(mocks))(...Object.values(mocks))
   const check = await prepare({})
@@ -95,17 +97,17 @@ test('healthy pinned installs defer hashing and stage an update without touching
   assert.equal(installs, 0)
   await check()
   assert.equal(reads, 1)
-  assert.equal(files.get(pending), 'new build')
-  assert.equal(files.get('/data/plugin.stamp'), saved)
+  assert.equal(await readFile(pending, 'utf8'), 'new build')
+  assert.equal(await readFile(stamp, 'utf8'), saved)
   assert.equal(installs, 0)
   await prepare({})
   assert.equal(installs, 1, 'staged update must be installed on next launch')
-  files.delete(pending)
+  await rm(pending)
   healthy = false
   await prepare({})
   assert.equal(installs, 2, 'damaged installation must be repaired before serving')
   healthy = true
-  files.set('/data/plugin.stamp', '')
+  await writeFile(stamp, '')
   await prepare({})
   assert.equal(installs, 3, 'first launch must not defer installation')
 })

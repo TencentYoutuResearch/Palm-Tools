@@ -10,3 +10,8 @@ contextBridge.exposeInMainWorld('kodeShell', {
   onChannel: (id, callback) => subscribe('kode:channel', callback, id),
   filePath: file => webUtils.getPathForFile(file),
 })
+
+ipcRenderer.on('kode:coverage', (_event, covered) => {
+  document.documentElement.toggleAttribute('data-kode-covered', covered)
+  window.dispatchEvent(new Event('kode-coverage'))
+})

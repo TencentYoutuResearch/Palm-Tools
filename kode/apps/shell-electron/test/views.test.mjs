@@ -44,7 +44,8 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
       this.session = extensionSession
     }
     isDestroyed() { return this.destroyed }
-    close() { this.destroyed = true }
+    close() { this.destroyed = true; this.emit('destroyed') }
+    send(channel, value) { calls.push([channel, value]) }
     setWindowOpenHandler(fn) { this.windowOpenHandler = fn }
     async executeJavaScript(script) {
       this.executed.push(script)
@@ -84,6 +85,9 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
       removeChildView(view) { calls.push(['removeChildView', createdViews.indexOf(view)]) },
     },
     webContents: {
+      isDestroyed: () => false,
+      setBackgroundThrottling: value => assert.equal(value, true),
+      send(channel, value) { calls.push([channel, value]) },
       focus() { calls.push(['windowFocus']) },
     },
   }
@@ -121,6 +125,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
   }
 
   const mocks = {
+    powerMonitor: Object.assign(new EventEmitter(), { isOnBatteryPower: () => false }),
     WebContentsView: MockWebContentsView,
     app: { getPath: () => '/tmp', getVersion: () => '0.2.2-test' },
     session: { fromPartition: () => extensionSession },
@@ -465,4 +470,14 @@ test('Views.destroy() during in-flight createView aborts at every async boundary
     assert.equal(h.calls.slice(callsAfterDestroy).some(([op, arg]) => op === 'setVisible' && arg === true), false)
     assert.equal(h.calls.slice(callsAfterDestroy).some(([op]) => op === 'addChildView'), false)
   }
+})
+
+test('GUI polling follows committed DSH coverage and the renderer receives power status', async t => {
+  const h = createHarness()
+  t.after(() => h.views.destroy())
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  h.createdViews[0].webContents.emit('dom-ready')
+  h.views.hide('kode.new-ui', undefined, { immediate: true })
+  assert.deepEqual(h.calls.filter(([name]) => name === 'kode:coverage'), [['kode:coverage', true], ['kode:coverage', false]])
+  assert.ok(h.calls.some(([name, value]) => name === 'kode:power' && value === false))
 })

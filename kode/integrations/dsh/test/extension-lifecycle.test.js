@@ -299,7 +299,10 @@ async function checkProfileUpdate(t, scenario, locale = 'zh-CN') {
   assert.equal(await readFile(join(profile, quarantine, 'node_modules/@kode/dsh/src/host.js'), 'utf8'), 'broken')
 }
 
-test('cold launch serves a complete shared DSH profile offline without bootstrapping pnpm', { skip: process.platform === 'win32' }, async t => {
+for (const handoff of [false, true]) test(handoff
+  ? 'execve keeps the healthy profile running and stages the bundled update after readiness'
+  : 'cold launch serves a complete shared DSH profile offline without bootstrapping pnpm',
+{ skip: process.platform === 'win32' || (handoff && !process.execve) }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-extension-shared-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const home = join(root, 'home'), data = join(root, 'extension'), profile = join(home, '.dsh', 'profiles', 'kode')
@@ -311,7 +314,11 @@ test('cold launch serves a complete shared DSH profile offline without bootstrap
     [join(profile, 'cordis.yml'), '[]'],
     [join(profile, 'node_modules/@kode/dsh/package.json'), '{"name":"@kode/dsh"}'],
     [join(profile, 'node_modules/@kode/dsh/src/host.js'), ''],
-    [join(edition, 'vendor/kode-dsh.tgz'), 'archive'],
+    [join(edition, 'vendor/kode-dsh.tgz'), handoff ? 'updated' : 'archive'],
+    ...(handoff ? [
+      [join(data, 'runtime/node_modules/pnpm/package.json'), JSON.stringify({ version: kodeNewUi.pnpm })],
+      [join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'), ''],
+    ] : []),
     [join(data, 'plugin.stamp'), kodeNewUi.dsh + ':' + (await import('node:crypto')).createHash('sha256').update('archive').digest('hex') + '\n'],
     [join(data, 'runtime/install.complete'), kodeNewUi.dsh],
     [join(data, 'runtime/node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: kodeNewUi.dsh, type: 'module' })],
@@ -319,7 +326,7 @@ test('cold launch serves a complete shared DSH profile offline without bootstrap
       import fs from 'node:fs'
       import http from 'node:http'
       export async function runCli({ packageManager } = {}) {
-        fs.writeFileSync(process.env.KODE_EXTENSION_DATA + '/served.json', JSON.stringify({ home: process.env.DSH_HOME, args: process.argv.slice(2), packageManager }))
+        fs.writeFileSync(process.env.KODE_EXTENSION_DATA + '/served.json', JSON.stringify({ pid: process.pid, home: process.env.DSH_HOME, args: process.argv.slice(2), packageManager }))
         const server = http.createServer((req, res) => {
           if (req.url === '/fixture.css') return res.writeHead(200, { 'content-type': 'text/css' }).end('body{}')
           res.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/fixture.css">')
@@ -351,7 +358,13 @@ test('cold launch serves a complete shared DSH profile offline without bootstrap
   assert.equal(launch.home, join(home, '.dsh'))
   assert.deepEqual(launch.args.slice(0, 2), ['--profile', 'kode'])
   assert.equal(launch.packageManager.args[0], join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'))
-  assert.equal(existsSync(launch.packageManager.args[0]), false)
+  assert.equal(existsSync(launch.packageManager.args[0]), handoff)
+  if (handoff) {
+    assert.equal(launch.pid, child.pid)
+    const pending = join(data, 'plugin.pending.tgz')
+    await waitFor(() => existsSync(pending))
+    assert.equal(await readFile(pending, 'utf8'), 'updated')
+  }
   assert.equal(existsSync(join(data, 'dsh-home')), false)
   const exit = once(child, 'exit', { signal: AbortSignal.timeout(5000) })
   child.stdin.end()

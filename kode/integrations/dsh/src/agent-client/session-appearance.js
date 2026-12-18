@@ -197,13 +197,24 @@
     return Array.isArray(own) && own.length > 0 ? own : idle
   }
   const avatarAnimationListeners = new Set()
-  let avatarAnimationTimer, avatarAnimationVisibility
+  let avatarAnimationTimer, avatarAnimationVisibility, stopWatchingMotion
   // The ticker drives every animated avatar's frame swap, and each swap decodes
   // a new frame. Keep it off while the document is hidden: no visible target can
   // need a frame then, and each avatar already unsubscribes when it leaves the
   // viewport or the user asks for reduced motion.
+  const canAnimate = () => !document.hidden && document.hasFocus()
+    && !document.documentElement.hasAttribute('data-kode-battery') && !navigator.connection?.saveData
+  function watchMotion(update) {
+    const events = ['blur', 'focus', 'kode-power']
+    for (const event of events) window.addEventListener(event, update)
+    navigator.connection?.addEventListener('change', update)
+    return () => {
+      for (const event of events) window.removeEventListener(event, update)
+      navigator.connection?.removeEventListener('change', update)
+    }
+  }
   function syncAvatarAnimationTimer() {
-    if (avatarAnimationListeners.size && !document.hidden) {
+    if (avatarAnimationListeners.size && canAnimate()) {
       avatarAnimationTimer ??= setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)
     } else if (avatarAnimationTimer !== undefined) {
       clearInterval(avatarAnimationTimer)
@@ -213,7 +224,8 @@
   function subscribeAvatarAnimation(listener) {
     avatarAnimationListeners.add(listener)
     if (!avatarAnimationVisibility) {
-      avatarAnimationVisibility = () => syncAvatarAnimationTimer()
+      avatarAnimationVisibility = syncAvatarAnimationTimer
+      stopWatchingMotion = watchMotion(avatarAnimationVisibility)
       document.addEventListener('visibilitychange', avatarAnimationVisibility)
     }
     syncAvatarAnimationTimer()
@@ -222,6 +234,7 @@
       if (!avatarAnimationListeners.size) {
         syncAvatarAnimationTimer()
         document.removeEventListener('visibilitychange', avatarAnimationVisibility)
+        stopWatchingMotion()
         avatarAnimationVisibility = undefined
       }
     }
@@ -503,7 +516,7 @@
       let visible = true
       const update = () => {
         if (!active) return
-        if (animate && visible && !document.hidden && !reduced.matches) {
+        if (animate && visible && canAnimate() && !reduced.matches) {
           try { video.muted = true } catch {}
           try {
             const attempt = video.play?.()
@@ -538,17 +551,17 @@
         visible = entry.isIntersecting
         update()
       })
+      const unwatch = watchMotion(update)
       observer && observer.observe(video)
       document.addEventListener('visibilitychange', update)
-      window.addEventListener?.('focus', update)
       reduced.addEventListener('change', update)
       update()
       return () => {
         active = false
+        unwatch()
         if (syncRef.current === update) syncRef.current = null
         observer && observer.disconnect()
         document.removeEventListener('visibilitychange', update)
-        window.removeEventListener?.('focus', update)
         reduced.removeEventListener('change', update)
         video.pause?.()
       }

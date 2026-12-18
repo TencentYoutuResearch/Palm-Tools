@@ -1748,22 +1748,24 @@ test('avatar and video drafts preview without writing and save only on confirmat
 
 test('background video pauses when hidden or reduced motion is enabled', () => {
  const calls = []
- let visibility, motion, cleanup
- const doc = { hidden: false, addEventListener: (_event, callback) => { visibility = callback }, removeEventListener() {} }
+ let visibility, motion, cleanup, focused = true
+ const doc = { hasFocus: () => focused, documentElement: { hasAttribute: () => false }, hidden: false, addEventListener: (_event, callback) => { visibility = callback }, removeEventListener() {} }
  const reduced = { matches: false, addEventListener: (_event, callback) => { motion = callback }, removeEventListener() {} }
  const video = { play: async () => calls.push('play'), pause: () => calls.push('pause') }
  const scope = {
    React: { useRef: () => ({ current: video }) }, useState: initial => [initial, () => {}],
-   useEffect: effect => { cleanup = effect() }, window: { matchMedia: () => reduced }, document: doc, h: (_type, props) => props,
+   useEffect: effect => { cleanup = effect() }, window: Object.assign(new EventTarget(), { matchMedia: () => reduced }), navigator: {}, document: doc, h: (_type, props) => props,
  }
- vm.runInNewContext(source.slice(source.indexOf('  function BackgroundVideo('), source.indexOf('  function ConversationBackground')), scope)
+ vm.runInNewContext(source.slice(source.indexOf('  const canAnimate ='), source.indexOf('  function syncAvatarAnimationTimer(')) + source.slice(source.indexOf('  function BackgroundVideo('), source.indexOf('  function ConversationBackground')), scope)
  const element = scope.BackgroundVideo({ src: '/scene.mp4', animate: true })
  assert.ok(element.loop && element.muted && element.playsInline)
+ focused = false; scope.window.dispatchEvent(new Event('blur'))
+ focused = true; scope.window.dispatchEvent(new Event('focus'))
  doc.hidden = true; visibility()
  doc.hidden = false; visibility()
  reduced.matches = true; motion()
  cleanup()
- assert.deepEqual(calls, ['play', 'pause', 'play', 'pause', 'pause'])
+ assert.deepEqual(calls, ['play', 'pause', 'play', 'pause', 'play', 'pause', 'pause'])
 })
 
 test('existing session identity remains visible when its runtime is idle or unloaded',()=>{
@@ -4045,7 +4047,11 @@ test('runtime changes re-read the observed Agent directory and leave prior sessi
 test('visible animated avatars share one ticker, pause it while hidden and release it when the last avatar leaves', () => {
   let tick, starts = 0, stops = 0, first = 0, second = 0
   const listeners = new Set(), document = { hidden: false, addEventListener(type, fn) { assert.equal(type, 'visibilitychange'); listeners.add(fn) }, removeEventListener(type, fn) { assert.equal(type, 'visibilitychange'); listeners.delete(fn) } }
-  const scope = { document, setInterval(callback, delay) { assert.equal(delay, 180); tick = callback; starts++; return starts }, clearInterval(id) { assert.ok(id >= 1); stops++ } }
+  let focused = true, battery = false
+  document.hasFocus = () => focused
+  document.documentElement = { hasAttribute: () => battery }
+  const window = new EventTarget()
+  const scope = { document, window, navigator: {}, setInterval(callback, delay) { assert.equal(delay, 180); tick = callback; starts++; return starts }, clearInterval(id) { assert.ok(id >= 1); stops++ } }
   vm.runInNewContext(source.slice(source.indexOf('  const avatarAnimationListeners'), source.indexOf('  function AgentAvatar(')), scope)
   const a = scope.subscribeAvatarAnimation(() => first++), b = scope.subscribeAvatarAnimation(() => second++)
   assert.equal(starts, 1); tick(); assert.deepEqual([first, second], [1, 1])
@@ -4057,8 +4063,14 @@ test('visible animated avatars share one ticker, pause it while hidden and relea
   for (const fn of listeners) fn()
   assert.equal(starts, 2, 'the ticker resumes when the document is visible again')
   tick(); assert.deepEqual([first, second], [2, 2])
-  a(); assert.equal(stops, 1); assert.equal(listeners.size, 1)
-  b(); assert.equal(stops, 2); assert.equal(listeners.size, 0, 'the visibility listener is released with the last avatar')
+  focused = false; window.dispatchEvent(new Event('blur'))
+  assert.equal(stops, 2)
+  battery = true; focused = true; window.dispatchEvent(new Event('focus'))
+  assert.equal(starts, 2)
+  battery = false; window.dispatchEvent(new Event('kode-power'))
+  assert.equal(starts, 3)
+  a(); assert.equal(stops, 2); assert.equal(listeners.size, 1)
+  b(); assert.equal(stops, 3); assert.equal(listeners.size, 0, 'the visibility listener is released with the last avatar')
 })
 
 test('git diff signatures ignore silent status polls but follow real file changes', () => {

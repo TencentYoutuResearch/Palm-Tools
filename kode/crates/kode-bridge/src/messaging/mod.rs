@@ -235,12 +235,15 @@ impl Hub {
         let weak = Arc::downgrade(self);
         let mut stop = self.ext.stop_signal();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut delay = std::time::Duration::ZERO;
+            let Some(dispatch) = weak.upgrade().map(|hub| hub.store.dispatch.clone()) else { return };
+            let Some(mut wake) = weak.upgrade().and_then(|hub| hub.ctx.upgrade()).map(|ctx|ctx.bus.session_wakes()) else { return };
             loop {
                 tokio::select! {
                     _ = stop.changed() => break,
-                    _ = interval.tick() => {}
+                    _ = tokio::time::sleep(delay) => {}
+                    result = wake.changed() => if result.is_err() { break },
+                    _ = dispatch.notified() => {}
                 }
                 let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) else {
                     break;
@@ -248,9 +251,14 @@ impl Hub {
                 if let Err(e) = hub.reconcile_archive_visibility() {
                     tracing::warn!(error=%e,"archive visibility reconciliation failed");
                 }
-                if let Err(e) = hub.tick().await {
-                    tracing::warn!(error=%e,"messaging dispatch failed");
-                }
+                delay = match hub.tick().await {
+                    Ok(false) => std::time::Duration::from_secs(15),
+                    Ok(true) => std::time::Duration::from_millis(250),
+                    Err(e) => {
+                        tracing::warn!(error=%e,"messaging dispatch failed");
+                        std::time::Duration::from_millis(250)
+                    }
+                };
             }
         });
         let weak = Arc::downgrade(self);
@@ -350,7 +358,7 @@ impl Hub {
         if cache.revision == Some(revision) {
             return Ok(cache);
         }
-        let document = self.store.document("workspaces")?;
+        let document = self.store.shared_document("workspaces")?;
         let current = document["revision"].as_u64().unwrap_or_default();
         let ids: HashSet<String> = document["value"]["global"]["archivedSessionIds"]
             .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
@@ -751,10 +759,10 @@ impl Hub {
             kode_protocol::TransitionOutcome::Invalid { reason } => bail!("{reason}"),
         }
     }
-    async fn tick(&self) -> Result<()> {
+    async fn tick(&self) -> Result<bool> {
         let Some(ctx) = self.ctx.upgrade() else {
             self.shutdown();
-            return Ok(());
+            return Ok(false);
         };
         // Existing PTY/ACP sessions stay owned by their original runtime.
         let rows: Vec<_> = ctx
@@ -794,6 +802,7 @@ impl Hub {
         // Polling an idle mailbox need not copy every session's event history
         // or acquire the claim gate. New arrivals are picked up next tick.
         let has_work = self.store.has_open_messages()?;
+        let active = has_work || !dispatch.live.is_empty() || rows.iter().any(|row| !matches!(row.3, kode_core::session::state::Status::Exited(_)));
         for (id, title, uuid, status, backend_key, has_pty, config, profile_id, cwd, model) in rows {
             if let Some(thread_id) = uuid.as_ref() {
                 let key = (backend_key.clone(), thread_id.clone());
@@ -877,7 +886,7 @@ impl Hub {
             }
         }
         if !has_work {
-            return Ok(());
+            return Ok(active);
         }
         let _guard = self.gate.lock();
         for mut m in self.store.open_messages()? {
@@ -909,7 +918,7 @@ impl Hub {
                 }
             }
         }
-        Ok(())
+        Ok(active)
     }
 }
 

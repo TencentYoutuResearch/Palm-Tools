@@ -260,6 +260,39 @@ replace('.hWmORq_body .md-table-wide{--dsh-table-spare:max(0px, calc((100cqw - v
 replace('.hWmORq_body .md-table-wide>table{z-index:1;position:relative}',
   '.hWmORq_body .md-table-wide>table{z-index:1;position:relative;min-width:100%}')
 // Keep adapter styles independent of the upstream plugin's style lifecycle.
+// Limit mounted transcript seats while following live output. Keep the
+// projection intact for turn jumps, paging and restored reading positions.
+replace('const flowContext = (0, react.useMemo)(() => ({ motion: scroll.motion })', `const [historyDepth, setHistoryDepth] = (0, react.useState)(300);
+			const [background, setBackground] = (0, react.useState)(false);
+			(0, react.useEffect)(() => {
+				const list = scroll.listRef.current;
+				if (!list || typeof ResizeObserver === "undefined") return;
+				let timer;
+				const sync = () => {
+					clearTimeout(timer);
+					if (document.hidden || !list.getClientRects().length) timer = setTimeout(() => setBackground(true), 5000);
+					else setBackground(false);
+				};
+				const observer = new ResizeObserver(sync);
+				observer.observe(list);
+				document.addEventListener("visibilitychange", sync);
+				sync();
+				return () => {
+					clearTimeout(timer);
+					observer.disconnect();
+					document.removeEventListener("visibilitychange", sync);
+				};
+			}, [scroll.listRef]);
+			const clipped = scroll.followingTail && entries.length > historyDepth;
+			const flowContext = (0, react.useMemo)(() => ({ motion: scroll.motion })`)
+replace('onNavigate: scroll.navigateToTurn,', `onNavigate: item => {
+							if (!clipped) return scroll.navigateToTurn(item);
+							setHistoryDepth(entries.length);
+							requestAnimationFrame(() => scroll.navigateToTurn(item));
+						},`)
+replace('hasMore && (0, react_jsx_runtime.jsx)("div", {\n', '(hasMore || clipped) && (0, react_jsx_runtime.jsx)("div", {\n')
+replace('onClick: scroll.loadEarlier,', 'onClick: clipped ? () => setHistoryDepth(depth => depth + 300) : scroll.loadEarlier,')
+replace('children: renderSlot("conversation.chat.flow", {\n\t\t\t\t\t\t\t\t\t\t\tentries,', 'children: renderSlot("conversation.chat.flow", {\n\t\t\t\t\t\t\t\t\t\t\tentries: background && scroll.followingTail ? entries.slice(-16) : clipped ? entries.slice(-historyDepth) : entries,')
 source = source.replace(/(const tagId(?:\$\d+)? = "|tag\.dataset\.plugin = ")@deepseek-ai\/dsh-client-ui-chat(?=[/"])/g, '$1@kode/dsh-chat')
 const layoutStyle = /(?<=const css\$16 = )"[^\n]+(?=;\n)/.exec(source)
 if (!layoutStyle) throw new Error('Pinned Chat stylesheet contract changed')

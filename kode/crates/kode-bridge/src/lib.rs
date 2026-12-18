@@ -58,8 +58,11 @@ pub mod quota_usage;
 pub mod net;
 pub mod remote_devices;
 pub mod remote_hosts;
+mod directory_cache;
+pub mod pending_watch;
 pub mod runtime;
 pub mod runtime_retention;
+mod disk_maintenance;
 pub mod usage_ledger;
 mod scan_cache;
 pub mod semantic;
@@ -258,6 +261,7 @@ impl EventEnvelope {
 }
 
 pub struct BridgeBus {
+    session_wake: tokio::sync::watch::Sender<()>,
     tx: broadcast::Sender<EventEnvelope>,
     seq: std::sync::atomic::AtomicU64,
     history: Mutex<HashMap<SessionId, Vec<EventEnvelope>>>,
@@ -269,10 +273,15 @@ impl BridgeBus {
         let (tx, _) = broadcast::channel(256);
         Self {
             tx,
+            session_wake: tokio::sync::watch::channel(()).0,
             seq: std::sync::atomic::AtomicU64::new(0),
             history: Mutex::new(HashMap::new()),
             semantic_tasks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn session_wakes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.session_wake.subscribe()
     }
 
     pub fn latest_seq(&self) -> u64 {
@@ -290,6 +299,9 @@ impl BridgeBus {
     }
 
     pub fn emit(&self, mut env: EventEnvelope) {
+        if matches!(env.r#type.as_str(), "session.created" | "session.exited") {
+            self.session_wake.send_replace(());
+        }
         if env.r#type == "session.exited" {
             if let Some(task) = self.semantic_tasks.lock().remove(&env.session_id) {
                 task.abort();
@@ -1005,8 +1017,13 @@ fn spawn_status_ticker(ctx: Arc<Ctx>) {
     tokio::spawn(async move {
         tracing::info!("status ticker started (200ms interval)");
         let mut last_status: HashMap<SessionId, &'static str> = HashMap::new();
+        let mut wake = ctx.bus.session_wakes();
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if ctx.sessions.lock().values().all(|s| matches!(s.state.status, CoreStatus::Exited(_))) {
+                tokio::select! { _ = wake.changed() => {}, _ = tokio::time::sleep(Duration::from_secs(30)) => {} }
+            } else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
             let mut sessions = ctx.sessions.lock();
             for (id, s) in sessions.iter_mut() {
                 // s.feed() 会在 event_router 里同步把 Starting/Idle 改成 Busy;
@@ -1146,17 +1163,18 @@ fn spawn_turn_hold_from_bus(ctx: Arc<Ctx>) {
 /// GUI 通过 `memory.pending` 事件更新状态栏 badge,再用 HTTP API 拉取/审核详情。
 fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
     tokio::spawn(async move {
-        tracing::info!("memory pending watcher started (1500ms interval)");
+        tracing::info!("memory pending watcher started");
         let mut last: Option<usize> = None;
-        let mut tick = tokio::time::interval(Duration::from_millis(1500));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut watch = None;
         loop {
-            tick.tick().await;
-            // Follow the lazily opened vault instead of forcing it open at
-            // startup: both headless and workbench services share this path.
+            if let Some(watcher) = &watch {
+                crate::pending_watch::PendingWatch::changed(watcher).await;
+            }
             let Some(mem) = ctx.active_memory_if_open() else {
+                tokio::time::sleep(Duration::from_secs(15)).await;
                 continue;
             };
+            watch.get_or_insert_with(|| pending_watch::PendingWatch::new(&mem.root));
             let count = {
                 let store = mem.store.lock().await;
                 match store.count_pending() {
@@ -1346,7 +1364,7 @@ async fn host_status(
     Json(
         json!({"server":"online","cloud":cloud,"active_sessions":sessions,
         "runtimes":{"gui":ctx.runtimes.available("gui"),"dsh":ctx.runtimes.available("dsh")},
-        "direct_viewers":pairings.viewers(),"memory":memory}),
+        "direct_viewers":pairings.viewers(),"memory":memory,"worktree_disk":disk_maintenance::status()}),
     )
 }
 
@@ -1784,6 +1802,7 @@ async fn create_session(
         }
         let dto = session_to_dto(&session);
         ctx.sessions.lock().insert(id, session);
+        ctx.bus.session_wake.send_replace(());
         ctx.acp.insert(id, client.clone());
         if !req.headless {
             ctx.bus.emit(EventEnvelope::new(
@@ -1855,6 +1874,7 @@ async fn create_session(
     }
     let dto = session_to_dto(&session);
     ctx.sessions.lock().insert(id, session);
+    ctx.bus.session_wake.send_replace(());
     if let (Some(sid), Some(backend_kind)) = (
         dto.session_uuid.as_deref(),
         kode_core::session::jsonl_tail::Backend::from_backend_key(
@@ -1956,13 +1976,11 @@ async fn get_session(
 ) -> Result<Json<Value>, ApiError> {
     let dto = if let Some(s) = ctx.sessions.lock().get(&id) {
         serde_json::to_value(session_to_dto(s)).unwrap_or_default()
-    } else if let Some(snap) = ctx
-        .runtimes
-        .snapshots()
-        .into_iter()
-        .find(|snap| snap["local_id"].as_u64() == Some(id))
-    {
-        snap["dto"].clone()
+    } else if let Some(mut dto) = ctx.runtimes.snapshot(id) {
+        if dto["runtime"] == "gui" && dto["status"] == "exited" {
+            dto["owner_alive"] = json!(false);
+        }
+        dto
     } else {
         return Err(ApiError::NotFound(format!("session {id}")));
     };

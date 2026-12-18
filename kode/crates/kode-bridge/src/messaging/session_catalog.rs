@@ -73,8 +73,8 @@ pub(super) fn local_all(hub: &Hub) -> Result<Vec<Value>> {
         .filter(|info| !info.title.is_empty())
         .map(|info| (info.address.session_id, info.title)).collect();
     let mut archived = ArchiveLookup::new(&workspaces);
-    let retired: HashSet<String> = hub.ctx.upgrade().map(|ctx| ctx.runtimes.snapshots())
-        .unwrap_or_default().into_iter()
+    let retired: HashSet<String> = hub.ctx.upgrade().map(|ctx| ctx.runtimes.shared_identities())
+        .unwrap_or_default().iter()
         .filter(|snapshot| snapshot["dto"]["runtime"] == "dsh" && snapshot["dto"]["status"] == "exited")
         .filter_map(|snapshot| snapshot["dto"]["runtime_session_id"].as_str().map(str::to_owned))
         .collect();

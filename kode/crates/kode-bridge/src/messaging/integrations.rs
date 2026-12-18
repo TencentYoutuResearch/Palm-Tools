@@ -57,15 +57,15 @@ pub struct Settings {
     /// archive before deleting them, from the background maintenance pass.
     #[serde(default = "enabled_by_default")]
     pub runtime_events_retention_enabled: bool,
-    #[serde(default = "default_archive_retention_days")]
+    #[serde(default = "default_runtime_retention_days")]
     pub runtime_events_retention_days: u64,
     #[serde(default = "default_runtime_events_archive_max_bytes")]
     pub runtime_events_archive_max_bytes: u64,
-    /// 0 = unlimited; only a warning is emitted when the cap is exceeded.
-    #[serde(default)]
+    /// A saved zero keeps archives unlimited.
+    #[serde(default = "default_runtime_total_cap")]
     pub runtime_events_archive_total_cap_bytes: u64,
-    /// Explicit opt-in to delete the oldest generated archives over the cap.
-    #[serde(default)]
+    /// Prune oldest generated archives over the cap unless disabled.
+    #[serde(default = "enabled_by_default")]
     pub runtime_events_archive_prune_enabled: bool,
 }
 fn enabled_by_default() -> bool {
@@ -75,6 +75,8 @@ fn default_worktree_cleanup_ttl_hours() -> u64 {
     72
 }
 fn default_idle_minutes() -> u64 { 24 * 60 }
+fn default_runtime_retention_days() -> u64 { 14 }
+fn default_runtime_total_cap() -> u64 { 512 * 1024 * 1024 }
 fn default_archive_retention_days() -> u64 { 30 }
 fn default_max_children() -> u64 { 10 }
 fn default_recent_days() -> u64 { 7 }
@@ -99,10 +101,10 @@ impl Default for Settings {
             session_recent_days: default_recent_days(),
             cloud_peers_enabled: true,
             runtime_events_retention_enabled: true,
-            runtime_events_retention_days: default_archive_retention_days(),
+            runtime_events_retention_days: default_runtime_retention_days(),
             runtime_events_archive_max_bytes: default_runtime_events_archive_max_bytes(),
-            runtime_events_archive_total_cap_bytes: 0,
-            runtime_events_archive_prune_enabled: false,
+            runtime_events_archive_total_cap_bytes: default_runtime_total_cap(),
+            runtime_events_archive_prune_enabled: enabled_by_default(),
         }
     }
 }
@@ -988,6 +990,25 @@ mod tests {
         server.abort();
     }
 
+    #[test]
+    fn runtime_retention_defaults_preserve_saved_overrides() {
+        let mut data = json!({"messaging_enabled":true,"memory_enabled":true});
+        let legacy: Settings = serde_json::from_value(data.clone()).unwrap();
+        for settings in [Settings::default(), legacy] {
+            assert_eq!(settings.runtime_events_retention_days, 14);
+            assert_eq!(settings.runtime_events_archive_total_cap_bytes, 512 * 1024 * 1024);
+            assert!(settings.runtime_events_archive_prune_enabled);
+            assert_eq!(settings.session_archive_retention_days, 30);
+        }
+        data["runtime_events_retention_days"] = json!(30);
+        data["runtime_events_archive_total_cap_bytes"] = json!(0);
+        data["runtime_events_archive_prune_enabled"] = json!(false);
+        let saved: Settings = serde_json::from_value(data).unwrap();
+        assert_eq!(saved.runtime_events_retention_days, 30);
+        assert_eq!(saved.runtime_events_archive_total_cap_bytes, 0);
+        assert!(!saved.runtime_events_archive_prune_enabled);
+    }
+
     #[tokio::test]
     async fn lifecycle_settings_defaults_are_editable_and_validated() {
         let def = Settings::default();
@@ -1088,7 +1109,7 @@ mod tests {
         .is_err());
         assert_eq!(
             crate::runtime_retention::Policy::from_settings(&def).retention_days,
-            30
+            14
         );
         assert_eq!(
             settings(&hub).unwrap(),

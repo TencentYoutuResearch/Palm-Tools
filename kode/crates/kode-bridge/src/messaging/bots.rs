@@ -164,6 +164,37 @@ pub struct MainSession {
     pub session_id: String,
 }
 
+/// Prefer the most recent matching row on the original runtime, then any
+/// attached runtime. Reuse the caller's live batch for every bot.
+pub(super) fn live_main<'a>(rows: &'a [Value], main: &MainSession, aliases: &[String]) -> Option<&'a Value> {
+    let matches = |key: &str| !key.is_empty() && (key == main.session_id || aliases.iter().any(|s| s == key));
+    rows.iter().filter(|row| {
+        let dto = &row["dto"];
+        dto["status"] != "exited" && dto["runtime_online"] == true
+            && (dto["native_process_id"].is_null() || dto["owner_alive"] == true)
+            && row["local_id"].as_u64().is_some_and(|id| {
+                matches(&format!("kode:runtime:gui:{id}"))
+                    || ["runtime_session_id", "session_uuid", "native_thread_id"]
+                        .iter().any(|field| dto[*field].as_str().is_some_and(matches))
+            })
+    }).max_by_key(|row| row["dto"]["runtime"] == main.runtime)
+}
+
+#[test]
+fn live_main_prefers_latest_attached_owner_and_skips_exited_aliases() {
+    let main = MainSession { runtime: "dsh".into(), session_id: "old".into() };
+    let rows = [
+        json!({"local_id":1,"dto":{"runtime":"dsh","runtime_online":true,"session_uuid":"thread"}}),
+        json!({"local_id":2,"dto":{"runtime":"dsh","runtime_online":true,"session_uuid":"thread"}}),
+        json!({"local_id":3,"dto":{"runtime":"gui","runtime_online":true,"session_uuid":"thread"}}),
+        json!({"local_id":4,"dto":{"runtime":"dsh","runtime_online":true,"runtime_session_id":"old","status":"exited"}}),
+        json!({"local_id":5,"dto":{"runtime":"dsh","runtime_online":false,"runtime_session_id":"old"}}),
+    ];
+    assert!(live_main(&rows, &main, &[]).is_none());
+    assert_eq!(live_main(&rows, &main, &["thread".into()]).unwrap()["local_id"], 2);
+    assert_eq!(live_main(&rows[2..], &main, &["thread".into()]).unwrap()["local_id"], 3);
+}
+
 fn default_ceiling() -> String {
     "default".into()
 }
@@ -502,8 +533,8 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
     if stale.is_empty() {
         return Ok(vec![]);
     }
-    let graph = super::bot_prompt::session_alias_graph(hub, &ctx.runtimes.identity_snapshots());
-    let snapshots = ctx.runtimes.snapshots();
+    let graph = super::bot_prompt::session_alias_graph(hub, &ctx.runtimes.shared_identities());
+    let snapshots = ctx.runtimes.directory(None, true);
     let tree = hub.store.document(super::session_tree::DOCUMENT).unwrap_or_default();
     let mut links = tree["value"]["links"].as_object().cloned().unwrap_or_default();
     fn cwd(dto: &Value) -> Option<&str> {
@@ -535,8 +566,7 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
             .collect();
         let Some(old) = ctx.runtimes.find(&main.runtime, &main.session_id).and_then(|id| ctx.runtimes.snapshot(id)) else { continue };
         let aliases = super::bot_prompt::expand_session_key(&main.session_id, &graph);
-        let Some(id) = ctx.runtimes.resolve_live(&main.runtime, &main.session_id, &aliases) else { continue };
-        let Some(candidate) = snapshots.iter().find(|snap| snap["local_id"].as_u64() == Some(id)) else { continue };
+        let Some(candidate) = live_main(&snapshots, &main, &aliases) else { continue };
         let dto = &candidate["dto"];
         if dto["status"] == "exited" || !dto["parent_session_id"].is_null() || dto["child_kind"].is_string() {
             continue;

@@ -70,7 +70,7 @@ async function readContext(ctx, client, directoryRead, options = {}) {
     boundedRead(signal => directoryRead ?? (controller?.list && readSessionList(controller, signal, { maxAgeMs: listMaxAgeMs, source })),
       options.directoryTimeoutMs > 0 ? options.directoryTimeoutMs : contextTimeoutMs)
       .catch(() => { partial = true; return getCachedSessionList(controller)?.directory }),
-    boundedRead(signal => client.call('/api/v1/messaging/runtime/sessions', undefined, signal), contextTimeoutMs)
+    boundedRead(signal => client.call('/api/v1/messaging/runtime/sessions?live_only=1', undefined, signal), contextTimeoutMs)
       .catch(() => { partial = true; return null }),
     boundedRead(signal => readAppearance(service?.appearance, client, signal), contextTimeoutMs)
       .catch(() => { partial = true; return {} }),
@@ -139,16 +139,17 @@ export async function readSessionTree(ctx, client, directoryRead, options = {}) 
 async function sessionTreeSnapshot(ctx, client, directoryRead, options) {
   const document = await boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/session-tree', undefined, signal), options.documentTimeoutMs)
   if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return { links: [] }
+  const archived = ctx.get?.('workspaceRegistry')?.archivedSessionIds
   const [context, workspaces] = await Promise.all([
     readContext(ctx, client, directoryRead, { ...options, source: options.source ?? 'messaging:session-tree' }),
     // The runtime snapshot omits archived children; the archive index still has their aliases.
-    boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/workspaces', undefined, signal), options.contextTimeoutMs ?? 750).catch(() => null),
+    archived ? null : boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/workspaces', undefined, signal), options.contextTimeoutMs ?? 750).catch(() => null),
   ])
   const links = sessionTreeLinks(document.value, {
     ...context, runtimeSessions: context.runtimeSessions ?? [],
-    archivedIds: workspaces?.value?.global?.archivedSessionIds ?? [],
+    archivedIds: archived ?? workspaces?.value?.global?.archivedSessionIds ?? [],
   })
-  return context.partial || !workspaces ? { links, partial: true } : { links }
+  return context.partial || (!archived && !workspaces) ? { links, partial: true } : { links }
 }
 
 function nonempty(...values) {

@@ -351,14 +351,78 @@ fn document_key(key: &str) -> Result<()> {
     }
     Ok(())
 }
-async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>) -> Result<Json<serde_json::Value>> {
-    admin(&hub, &h)?; document_key(&key)?;
-    if key == "workspaces" {
-        return Ok(Json(tokio::task::spawn_blocking(move || { let _gate = hub.gate.lock(); super::workspaces::ensure(&hub) }).await.map_err(anyhow::Error::from)??));
+#[derive(Deserialize)]
+struct DocumentQuery {
+    if_none_match_rev: Option<u64>,
+}
+
+fn document_response(h: &HeaderMap, query: Option<u64>, doc: &serde_json::Value) -> Response {
+    let rev = doc["revision"].as_u64().unwrap_or_default();
+    // Remote profiles and local bindings advance independently.
+    let remote = doc.get("authority_node_id").is_some();
+    let tag = if remote {
+        use sha2::Digest;
+        format!("\"{:x}\"", sha2::Sha256::digest(serde_json::to_vec(doc).unwrap()))
+    } else {
+        format!("\"{rev}\"")
+    };
+    let unchanged = (!remote && query == Some(rev)) || h.get_all("if-none-match").iter()
+        .filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim)
+        .any(|v| v == "*" || v.strip_prefix("W/").unwrap_or(v) == tag);
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(doc).into_response()
+    };
+    response.headers_mut().insert("etag", tag.parse().unwrap());
+    response.headers_mut().insert("x-kode-revision", rev.into());
+    response
+}
+
+async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>, Query(q): Query<DocumentQuery>) -> Result<Response> {
+    admin(&hub, &h)?;
+    document_key(&key)?;
+    let respond = |doc: &serde_json::Value| document_response(&h, q.if_none_match_rev, doc);
+    if key == super::delegation_roles::KEY {
+        return Ok(respond(&super::delegation_roles::document(&hub).await?));
     }
-    if key == "agents" { return Ok(Json(super::agent_authority::document(&hub).await?)); }
-    if key == super::delegation_roles::KEY { return Ok(Json(super::delegation_roles::document(&hub).await?)); }
-    Ok(Json(hub.store.document(&key)?))
+    if key == "agents" && super::agent_authority::node(&hub)?.is_some() {
+        return Ok(respond(&super::agent_authority::document(&hub).await?));
+    }
+    let doc = hub.store.shared_document(&key)?;
+    if key == "workspaces" && doc["value"].is_null() {
+        return Ok(respond(&tokio::task::spawn_blocking(move || { let _gate = hub.gate.lock(); super::workspaces::ensure(&hub) }).await.map_err(anyhow::Error::from)??));
+    }
+    if key == "agents" {
+        let rev = doc["revision"].as_u64();
+        let probe = respond(&json!({"revision":rev}));
+        if probe.status() == StatusCode::NOT_MODIFIED { return Ok(probe); }
+        return Ok(respond(&super::agents::local_execution_document(&hub)?));
+    }
+    Ok(respond(&doc))
+}
+
+#[test]
+fn document_validators() {
+    let mut headers = HeaderMap::new();
+    let doc = json!({"revision":7,"value":{}});
+    assert_eq!(document_response(&headers, Some(6), &doc).status(), StatusCode::OK);
+    assert_eq!(document_response(&headers, Some(7), &doc).status(), StatusCode::NOT_MODIFIED);
+    headers.insert("if-none-match", "\"6\", W/\"7\"".parse().unwrap());
+    let response = document_response(&headers, None, &doc);
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()["etag"], "\"7\"");
+    assert_eq!(response.headers()["x-kode-revision"], "7");
+    // An authority can edit profiles without changing this host's binding revision.
+    let mut remote = json!({"revision":7,"authority_node_id":"peer","value":{"profiles":[]}});
+    let first = document_response(&headers, Some(7), &remote);
+    assert_eq!(first.status(), StatusCode::OK);
+    headers.insert("if-none-match", first.headers()["etag"].clone());
+    assert_eq!(document_response(&headers, Some(7), &remote).status(), StatusCode::NOT_MODIFIED);
+    remote["value"]["profiles"] = json!([{"id":"new"}]);
+    assert_eq!(document_response(&headers, Some(7), &remote).status(), StatusCode::OK);
+    remote["revision"] = json!(8);
+    assert_eq!(document_response(&headers, Some(8), &remote).status(), StatusCode::OK);
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -433,8 +497,8 @@ fn desktop_bot_roster(hub: &Hub) -> Result<Json<serde_json::Value>> {
     let effective_prompts: serde_json::Map<String, serde_json::Value> = roster.bots.iter()
         .map(|bot| (bot.id.clone(), json!(super::bot_prompt::effective_prompt_from_docs(bot, &voices, &connectors))))
         .collect();
-    let index_doc = hub.store.document("session-index").unwrap_or_default();
-    let runtime_snaps = hub.ctx.upgrade().map(|ctx| ctx.runtimes.snapshots()).unwrap_or_default();
+    let index_doc = hub.store.shared_document("session-index").unwrap_or_default();
+    let runtime_snaps = hub.ctx.upgrade().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
     let alias_graph = super::bot_prompt::build_session_aliases(&index_doc, &runtime_snaps);
     let (main_aliases, adopted_aliases) = super::bot_prompt::roster_session_maps(&roster, &alias_graph);
     let root = roster.root();
@@ -530,12 +594,12 @@ async fn workbench_catalog(
         // snapshot is replicated. Use that live list when present.
         let endpoints = match state.get("endpoints") {
             Some(rows) => rows.clone(),
-            None => hub.store.document("session-index")?
+            None => hub.store.shared_document("session-index")?
                 .pointer("/value/gui/endpoints").cloned().unwrap_or_default(),
         };
         return Ok(Json(json!({"endpoints": endpoints.as_array().map(Vec::as_slice).unwrap_or_default()})));
     }
-    let document = hub.store.document("session-index")?;
+    let document = hub.store.shared_document("session-index")?;
     if let Some(gui) = document.pointer("/value/gui").and_then(|value| value.as_object()) {
         if let Some(state) = state.as_object_mut() { for (key, value) in gui { state.insert(key.clone(), value.clone()); } }
     }
@@ -558,7 +622,7 @@ async fn workbench_catalog(
             if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
         } else {tabs.push(tab);}
     }
-    let workspace_document=hub.store.document("workspaces")?;
+    let workspace_document=hub.store.shared_document("workspaces")?;
     let mut archived = super::session_catalog::ArchiveLookup::new(&workspace_document);
     let mut native_sessions = std::collections::HashMap::new();
     for row in document.pointer("/value/native_sessions").and_then(serde_json::Value::as_array).into_iter().flatten() {
@@ -975,6 +1039,7 @@ async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut inp
         let mut gui = Vec::new();
         let result = ctx.runtimes.publish_with_titles(&ctx, input, &mut gui)?;
         drop(archives);
+        if !gui.is_empty() { hub.store.dispatch.notify_one(); }
         for (id, title) in gui {
             let sid = format!("kode:runtime:gui:{id}");
             hub.store.sync_native_session(&sid, &title, true)?;
@@ -1592,7 +1657,7 @@ struct NativeResolution { native_id:u64, process_id:u64 }
 async fn resolve_native(State(hub):State<Arc<Hub>>,h:HeaderMap,Json(input):Json<NativeResolution>)->Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
     let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    let id=ctx.runtimes.snapshots().iter().find(|row|row["dto"]["runtime"]=="gui" && row["dto"]["native_runtime_id"]==input.native_id && row["dto"]["native_process_id"]==input.process_id).and_then(|row|row["local_id"].as_u64()).ok_or_else(||Error(StatusCode::NOT_FOUND,"GUI session has not published yet".into()))?;
+    let id=ctx.runtimes.shared_identities().iter().find(|row|row["dto"]["runtime"]=="gui" && row["dto"]["native_runtime_id"]==input.native_id && row["dto"]["native_process_id"]==input.process_id).and_then(|row|row["local_id"].as_u64()).ok_or_else(||Error(StatusCode::NOT_FOUND,"GUI session has not published yet".into()))?;
     native_credential(State(hub),h,Path(id)).await
 }
 

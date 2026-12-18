@@ -60,7 +60,7 @@ function directoryFixture(options) {
       calls.push(path)
       assert.equal(body, undefined)
       if (path === '/api/v1/messaging/sessions') return { sessions: rows.map(row => ({ ...row, token: 'private' })) }
-      if (path.endsWith('/runtime/sessions')) {
+      if (path.endsWith('/runtime/sessions?live_only=1')) {
         if (this.offline) throw new Error('runtime unavailable')
         return { sessions: [
           { runtime: 'dsh', runtime_session_id: 'child', native_thread_id: 'native-child', model: 'old-model' },
@@ -110,7 +110,7 @@ test('messaging directory and delegation tree share rule, saved GUI and partner 
   assert.equal(sessions[5].agent_id, 'team')
   assert.equal(sessions[5].avatar.id, 'gallery/Astra')
   assert.equal(calls.filter(path => path.endsWith('/session-index')).length, 1)
-  assert.equal(calls.filter(path => path.endsWith('/runtime/sessions')).length, 1)
+  assert.equal(calls.filter(path => path.endsWith('/runtime/sessions?live_only=1')).length, 1)
   const { links } = await read('session-tree')
   assert.equal(links[0].child, 'child')
   for (const [link, session] of [[links[0], sessions[0]], [links[1], sessions[2]]]) {
@@ -210,7 +210,7 @@ test('messaging-api passes partnerAvatarId only for bot_kind === main, letting a
   const client = {
     async call(path) {
       if (path === '/api/v1/messaging/sessions') return { sessions: rows }
-      if (path.endsWith('/runtime/sessions')) {
+      if (path.endsWith('/runtime/sessions?live_only=1')) {
         return {
           sessions: [
             { runtime: 'dsh', runtime_session_id: 's-main', runtime_backend_key: 'dsh:tcodex', bot_id: 'bot-kanade', bot_kind: 'main', avatar_id: 'gallery/立华奏', model: 'deepseek-v4.1-flash' },

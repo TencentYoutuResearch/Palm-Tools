@@ -4,17 +4,14 @@
 //!
 //! 1. **共享 root**:默认 `~/.kode-memory`,可被 env `KODE_MEMORY_ROOT` 覆盖。
 //!    与 `kode-memory` CLI / MCP 子进程是同一份数据,所以 agent 在另一个进程
-//!    里 propose,这边 GUI 即时(下次轮询)能看到。
+//!    里 propose,这边 GUI 即时能看到。
 //!
 //! 2. **MemoryStore 串行**:整个 store 塞进 `tokio::sync::Mutex`,所有 review /
 //!    propose / list 命令都拿一次锁。这是 `kode-memory` 当前的并发模型 ——
 //!    `propose` 重复检测 + `commit_to_facts` 内部用 SQLite transaction,本身
 //!    就要求单写者。
 //!
-//! 3. **后台 watcher**:每 1.5s 拍一次 pending 数,变化才 emit `memory-pending`
-//!    事件给前端。为了让 sidebar/状态栏 badge 即时刷新而不必前端忙轮询。
-//!    (后续可改 notify crate 监听 vault/pending 目录,但 1.5s polling 在
-//!    单机本地路径下成本低于 `inotify` watcher 的实现复杂度。)
+//! 3. **后台 watcher**:监听 vault/pending 文件变化并定期校准待审数量。
 //!
 //! 4. **能量账本同步**:review 路径走完(approve / reject / blacklist)后
 //!    同事务给作者扣/加能量,前端读到的 budget 数永远跟 review 状态对齐。
@@ -847,21 +844,22 @@ pub async fn memory_metrics_summary(
     Ok(dto)
 }
 
-/// 后台轮询任务:每 1.5s 比对 pending 数,变化时 emit `memory-pending` 事件。
+/// 后台监听 pending 目录,变化时 emit `memory-pending` 事件。
 /// 这是事件驱动 sidebar/状态栏 badge 的廉价方案。
 pub fn spawn_pending_watcher(handle: Arc<MemoryHandle>, app: AppHandle) {
     crate::runtime::spawn(async move {
         let mut last: Option<usize> = None;
-        let mut tick = tokio::time::interval(tokio::time::Duration::from_millis(1500));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let watch = kode_bridge::pending_watch::PendingWatch::new(&handle.root);
         loop {
-            tick.tick().await;
+            if last.is_some() { watch.changed().await; }
             let count = {
                 let store = handle.store.lock().await;
                 match store.count_pending() {
                     Ok(n) => n,
                     Err(e) => {
                         tracing::warn!("memory.count_pending failed: {}", e);
+                        drop(store);
+                        watch.changed().await;
                         continue;
                     }
                 }

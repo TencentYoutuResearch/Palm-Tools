@@ -143,7 +143,7 @@ fn session_aliases(hub: &Hub, snapshots: &[Value]) -> std::collections::HashMap<
 }
 
 fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> CallerCtx {
-    let snapshots = bridge_ctx.runtimes.snapshots();
+    let snapshots = bridge_ctx.runtimes.shared_identities();
     let aliases = session_aliases(hub, &snapshots);
 
     if let Some(id) = session_id
@@ -223,7 +223,7 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> anyhow::
     if roster.bots.is_empty() {
         return Ok(None);
     }
-    let snapshots = bridge_ctx.runtimes.snapshots();
+    let snapshots = bridge_ctx.runtimes.shared_identities();
     let aliases = session_aliases(hub, &snapshots);
     let (main_map, adopted_map) = bot_prompt::roster_session_maps(&roster, &aliases);
 
@@ -279,7 +279,7 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> anyhow::
 
     // Some runtime sessions and their parents only carry a bot_id on the
     // published DTO, without a main/adopted pointer in the roster.
-    for snapshot in &snapshots {
+    for snapshot in snapshots.iter() {
         let dto = &snapshot["dto"];
         let Some(bot_id) = dto["bot_id"].as_str() else { continue };
         let matches = candidates.iter().any(|key| {
