@@ -332,7 +332,9 @@ mod tests {
         for (index, suffix) in ["sqlite.zst", "sqlite"].iter().enumerate() {
             let path = dir.path().join(format!("workbench.runtime-events-{index}.{suffix}"));
             fs::write(&path, b"data").unwrap();
-            fs::File::open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000 + index as u64)).unwrap();
+            // Windows requires write access to update file timestamps.
+            fs::OpenOptions::new().write(true).open(&path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000 + index as u64)).unwrap();
             fs::write(manifest_path(&path), json!({"generator":ARCHIVE_GENERATOR}).to_string()).unwrap();
         }
         let unknown = dir.path().join("workbench.runtime-events-other.sqlite");
