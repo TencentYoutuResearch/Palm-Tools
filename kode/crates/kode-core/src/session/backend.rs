@@ -351,6 +351,118 @@ fn with_isolated_usage(
 #[path = "extra_usage.rs"]
 mod extra_usage;
 
+const OVERLAY_KIND_FILE: &str = ".kode-overlay-kind";
+const MAX_OVERLAY_KIND_BYTES: usize = 64;
+
+fn usage_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn overlay_kind_matches(entry_path: &Path, target: &str) -> bool {
+    let marker = entry_path.join(OVERLAY_KIND_FILE);
+    if !fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let Ok(file) = File::open(&marker) else {
+        return false;
+    };
+    let mut buf = Vec::with_capacity(MAX_OVERLAY_KIND_BYTES + 1);
+    if file
+        .take((MAX_OVERLAY_KIND_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_OVERLAY_KIND_BYTES
+    {
+        return false;
+    }
+    std::str::from_utf8(&buf).is_ok_and(|kind| kind.trim() == target)
+}
+
+/// Add each bot slot's concrete history roots so the usage walk starts at
+/// the same depth as it does for native history.
+pub fn append_bot_runtime_roots(
+    roots: &mut Vec<PathBuf>,
+    home: &Path,
+    target: &str,
+    suffixes: &[&str],
+) {
+    use std::path::Component;
+
+    let mut components = Path::new(target).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return;
+    }
+    // Checking just the leaf would still traverse a symlink in its parents.
+    let kode = home.join(".kode");
+    let base = kode.join("bots-runtime");
+    if !usage_directory(&kode) || !usage_directory(&base) {
+        return;
+    }
+    let Ok(bots) = fs::read_dir(base) else {
+        return;
+    };
+    let mut overlay_roots = Vec::new();
+    for bot in bots.flatten() {
+        if !bot.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        for slot in ["main", "child"] {
+            let slot = bot.path().join(slot);
+            if !usage_directory(&slot) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&slot) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let entry_path = entry.path();
+                if !usage_directory(&entry_path) {
+                    continue;
+                }
+                let matches_target = match entry_path.file_name().and_then(|s| s.to_str()) {
+                    Some(name) if name == target => true,
+                    Some(name) if name.starts_with("directory-") => {
+                        overlay_kind_matches(&entry_path, target)
+                    }
+                    _ => false,
+                };
+                if !matches_target {
+                    continue;
+                }
+                'suffix: for suffix in suffixes {
+                    let mut path = entry_path.clone();
+                    let mut components = Path::new(suffix).components();
+                    let Some(Component::Normal(leaf)) = components.next_back() else {
+                        continue;
+                    };
+                    for component in components {
+                        let Component::Normal(name) = component else {
+                            continue 'suffix;
+                        };
+                        path.push(name);
+                        if !usage_directory(&path) {
+                            continue 'suffix;
+                        }
+                    }
+                    path.push(leaf);
+                    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() || meta.is_file())
+                    {
+                        overlay_roots.push(path);
+                    }
+                }
+            }
+        }
+    }
+    // Directory order is unspecified, but the inventory cache keys on this list.
+    overlay_roots.sort_unstable();
+    let mut seen: HashSet<_> = roots.iter().cloned().collect();
+    roots.extend(
+        overlay_roots
+            .into_iter()
+            .filter(|path| seen.insert(path.clone())),
+    );
+}
+
 impl BackendProfile for CodebuddyProfile {
     fn kind(&self) -> Backend {
         Backend::Codebuddy
@@ -383,10 +495,12 @@ impl BackendProfile for CodebuddyProfile {
         )
     }
     fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
-        with_isolated_usage(
+        let mut roots = with_isolated_usage(
             extra_usage::roots(home.join(".codebuddy/projects"), "CODEBUDDY_CONFIG_DIR", "projects"),
             home.join(".kode/codebuddy-home"), "KODE_CODEBUDDY_HOME", "projects",
-        )
+        );
+        append_bot_runtime_roots(&mut roots, home, BackendProfile::usage_key(self), &["projects"]);
+        roots
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
         collect_events(|sink| BackendProfile::scan_usage_file(self, path, fallback_ms, None, sink))
@@ -444,14 +558,16 @@ impl BackendProfile for ClaudeProfile {
         )
     }
     fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
-        if self.0 == Backend::Tclaude {
+        let mut roots = if self.0 == Backend::Tclaude {
             vec![home.join(".tclaude/projects")]
         } else {
             with_isolated_usage(
                 extra_usage::roots(home.join(".claude/projects"), "CLAUDE_CONFIG_DIR", "projects"),
                 home.join(".kode/claude-home"), "KODE_CLAUDE_HOME", "projects",
             )
-        }
+        };
+        append_bot_runtime_roots(&mut roots, home, BackendProfile::usage_key(self), &["projects"]);
+        roots
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
         collect_events(|sink| BackendProfile::scan_usage_file(self, path, fallback_ms, None, sink))
@@ -575,16 +691,15 @@ impl BackendProfile for CodexProfile {
         };
         // Archived threads keep their usage, and the thread index covers
         // threads whose rollout file is gone.
-        let roots = vec![
-            codex_home.join("sessions"),
-            codex_home.join("archived_sessions"),
-            codex_home.join(CODEX_STATE_DB),
-        ];
-        if self.0 == Backend::Codex {
+        let suffixes = ["sessions", "archived_sessions", CODEX_STATE_DB];
+        let roots = suffixes.iter().map(|suffix| codex_home.join(suffix)).collect();
+        let mut roots = if self.0 == Backend::Codex {
             with_isolated_usage(roots, home.join(".kode/codex-home"), "KODE_CODEX_HOME", "sessions")
         } else {
             roots
-        }
+        };
+        append_bot_runtime_roots(&mut roots, home, BackendProfile::usage_key(self), &suffixes);
+        roots
     }
     fn usage_file_matches(&self, path: &Path) -> bool {
         matches!(path.file_name().and_then(|s| s.to_str()), Some(name) if name == CODEX_STATE_DB || is_codex_rollout(name))
@@ -991,9 +1106,16 @@ impl UsageSource for AntigravityUsage {
                 roots.push(candidate);
             }
         }
-        with_isolated_usage(
+        let mut roots = with_isolated_usage(
             roots, home.join(".gemini/kode-antigravity"), "KODE_ANTIGRAVITY_HOME", "brain",
-        )
+        );
+        append_bot_runtime_roots(
+            &mut roots,
+            home,
+            self.usage_key(),
+            &[".gemini/antigravity-cli/brain", ".gemini/antigravity/brain"],
+        );
+        roots
     }
 
     fn usage_file_matches(&self, path: &Path) -> bool {
@@ -1779,6 +1901,235 @@ fn json_u64(doc: &Value, key: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_runtime_usage_roots_are_scoped_by_target_and_slot() {
+        let home = std::env::temp_dir().join(format!("kode-bot-usage-{}", uuid::Uuid::new_v4()));
+        let base = home.join(".kode/bots-runtime");
+        let mut expected = Vec::new();
+        for (target, slot, leaf) in [
+            ("codebuddy", "bot_one/main", "projects"),
+            ("claude", "bot_one/child", "projects"),
+            ("tclaude", "bot_two/main", "projects"),
+            ("codex", "bot_one/main", "sessions"),
+            ("codex", "bot_one/main", "archived_sessions"),
+            ("codex", "bot_one/main", CODEX_STATE_DB),
+            ("tcodex", "bot_two/child", "sessions"),
+            ("tcodex", "bot_two/child", "archived_sessions"),
+            ("tcodex", "bot_two/child", CODEX_STATE_DB),
+        ] {
+            let path = base.join(slot).join(target).join(leaf);
+            if leaf == CODEX_STATE_DB {
+                File::create(&path).unwrap();
+            } else {
+                fs::create_dir_all(&path).unwrap();
+            }
+            expected.push((target, path));
+        }
+        for (slot, dir) in [
+            ("bot_one/main", "antigravity-cli"),
+            ("bot_one/child", "antigravity"),
+        ] {
+            let brain = base
+                .join(slot)
+                .join("antigravity/.gemini")
+                .join(dir)
+                .join("brain");
+            let logs = brain.join("conversation/.system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            let transcript = logs.join("transcript.jsonl");
+            fs::write(
+                &transcript,
+                r#"{"model":"gemini-test","input_tokens":10,"output_tokens":2}"#,
+            )
+            .unwrap();
+            let events = AntigravityUsage.parse_usage_file(&transcript, None);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].usage.total, 12);
+            expected.push(("antigravity", brain));
+        }
+        fs::create_dir_all(base.join("bot_one/other/tcodex/sessions")).unwrap();
+        for source in usage_sources() {
+            let mut expected_roots: Vec<_> = expected
+                .iter()
+                .filter(|(target, _)| *target == source.usage_key())
+                .map(|(_, path)| path.clone())
+                .collect();
+            expected_roots.sort_unstable();
+            let actual: Vec<_> = source
+                .usage_roots(&home)
+                .into_iter()
+                .filter(|path| path.starts_with(&base))
+                .collect();
+            assert_eq!(actual, expected_roots, "{}", source.usage_key());
+        }
+        let leaf = base.join("bot_two/child/tcodex/sessions");
+        let mut roots = vec![leaf.clone()];
+        append_bot_runtime_roots(&mut roots, &home, "tcodex", &["sessions", "sessions"]);
+        assert_eq!(roots, vec![leaf]);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bot_runtime_usage_roots_skip_symlinks_at_every_level() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("kode-bot-usage-links-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        let real_kode = root.join("global/.kode");
+        let real_base = real_kode.join("bots-runtime");
+        let real_bot = real_base.join("bot");
+        let real_slot = real_bot.join("main");
+        let real_target = real_slot.join("antigravity");
+        let real_gemini = real_target.join(".gemini");
+        let real_cli = real_gemini.join("antigravity-cli");
+        let real_brain = real_cli.join("brain");
+        fs::create_dir_all(&real_brain).unwrap();
+        let mut destination = home.clone();
+        for source in [
+            real_kode, real_base, real_bot, real_slot, real_target, real_gemini, real_cli, real_brain,
+        ] {
+            fs::create_dir_all(&destination).unwrap();
+            let link = destination.join(source.file_name().unwrap());
+            symlink(&source, &link).unwrap();
+            let mut roots = Vec::new();
+            append_bot_runtime_roots(
+                &mut roots,
+                &home,
+                "antigravity",
+                &[".gemini/antigravity-cli/brain"],
+            );
+            assert!(roots.is_empty(), "followed {}", link.display());
+            fs::remove_file(&link).unwrap();
+            destination = link;
+        }
+        let real_db = root.join(CODEX_STATE_DB);
+        File::create(&real_db).unwrap();
+        let codex = home.join(".kode/bots-runtime/bot/main/codex");
+        fs::create_dir_all(&codex).unwrap();
+        symlink(&real_db, codex.join(CODEX_STATE_DB)).unwrap();
+        let mut roots = Vec::new();
+        append_bot_runtime_roots(&mut roots, &home, "codex", &[CODEX_STATE_DB]);
+        assert!(roots.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bot_runtime_usage_roots_resolve_dynamic_directory_overlays_and_reject_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "kode-bot-dynamic-usage-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home = root.join("home");
+        let base = home.join(".kode/bots-runtime");
+        let mut expected = Vec::new();
+
+        for (kind, marker_text, slot, dir_name, leaves) in [
+            ("codebuddy", "codebuddy", "bot_one/main", "directory-cb111", &["projects"][..]),
+            ("claude", "claude", "bot_one/child", "directory-cl222", &["projects"][..]),
+            ("tclaude", "tclaude\n", "bot_two/main", "directory-tc333", &["projects"][..]),
+            (
+                "codex",
+                "codex",
+                "bot_one/main",
+                "directory-cx444",
+                &["sessions", "archived_sessions", CODEX_STATE_DB][..],
+            ),
+            (
+                "tcodex",
+                " tcodex\n",
+                "bot_two/child",
+                "directory-tx555",
+                &["sessions", "archived_sessions", CODEX_STATE_DB][..],
+            ),
+            (
+                "antigravity",
+                "antigravity",
+                "bot_one/main",
+                "directory-ag666",
+                &[".gemini/antigravity-cli/brain"][..],
+            ),
+            (
+                "antigravity",
+                "antigravity\n",
+                "bot_two/child",
+                "directory-ag777",
+                &[".gemini/antigravity/brain"][..],
+            ),
+        ] {
+            let overlay = base.join(slot).join(dir_name);
+            fs::create_dir_all(&overlay).unwrap();
+            fs::write(overlay.join(OVERLAY_KIND_FILE), marker_text).unwrap();
+            for leaf in leaves {
+                let path = overlay.join(leaf);
+                if *leaf == CODEX_STATE_DB {
+                    File::create(&path).unwrap();
+                } else {
+                    fs::create_dir_all(&path).unwrap();
+                }
+                expected.push((kind, path));
+            }
+        }
+
+        // Unmarked, oversized, directory-typed marker, and non-`directory-*` entries must never match.
+        let unmarked = base.join("bot_one/main/directory-unmarked");
+        fs::create_dir_all(unmarked.join("sessions")).unwrap();
+        fs::create_dir_all(unmarked.join("projects")).unwrap();
+
+        let oversized = base.join("bot_one/main/directory-oversized");
+        fs::create_dir_all(oversized.join("sessions")).unwrap();
+        fs::write(
+            oversized.join(OVERLAY_KIND_FILE),
+            format!("codex{}", " ".repeat(MAX_OVERLAY_KIND_BYTES)),
+        )
+        .unwrap();
+
+        let dir_marker = base.join("bot_one/main/directory-dir-marker");
+        fs::create_dir_all(dir_marker.join("sessions")).unwrap();
+        fs::create_dir_all(dir_marker.join(OVERLAY_KIND_FILE)).unwrap();
+
+        let wrong_prefix = base.join("bot_one/main/custom-codex");
+        fs::create_dir_all(wrong_prefix.join("sessions")).unwrap();
+        fs::write(wrong_prefix.join(OVERLAY_KIND_FILE), "codex").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside_marker = root.join("outside-kind");
+            fs::write(&outside_marker, "codex").unwrap();
+            let linked_marker_overlay = base.join("bot_one/main/directory-linked-marker");
+            fs::create_dir_all(linked_marker_overlay.join("sessions")).unwrap();
+            symlink(&outside_marker, linked_marker_overlay.join(OVERLAY_KIND_FILE)).unwrap();
+
+            let outside_overlay = root.join("outside-directory-overlay");
+            fs::create_dir_all(outside_overlay.join("sessions")).unwrap();
+            fs::write(outside_overlay.join(OVERLAY_KIND_FILE), "tcodex").unwrap();
+            symlink(
+                &outside_overlay,
+                base.join("bot_two/child/directory-linked-dir"),
+            )
+            .unwrap();
+        }
+
+        for source in usage_sources() {
+            let mut expected_roots: Vec<_> = expected
+                .iter()
+                .filter(|(kind, _)| *kind == source.usage_key())
+                .map(|(_, path)| path.clone())
+                .collect();
+            expected_roots.sort_unstable();
+            let actual: Vec<_> = source
+                .usage_roots(&home)
+                .into_iter()
+                .filter(|path| path.starts_with(&base))
+                .collect();
+            assert_eq!(actual, expected_roots, "{}", source.usage_key());
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn page_candidates_sorts_dedupes_and_slices() {

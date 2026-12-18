@@ -36,21 +36,70 @@ function fixture(open = () => {}) {
 }
 const nodes = tree => [tree, ...tree.children.filter(child => child && typeof child === 'object').flatMap(nodes)]
 
-test('only embedded Kode settings offer the terminal switch and dismiss before handing off the active local session', () => {
+test('only embedded Kode account settings render the work-mode card below the section title and dismiss before handing off the active local session', () => {
   const { scope, slots } = fixture()
   const events = []
   const byId = { idle: {}, shown: { retainedBy: { mainView: 1 } } }
   const sessions = { list: { getSnapshot: () => ({ byId }) } }
-  const render = () => nodes(scope.KodeSettings({ slots, sessions, close: () => events.push('closed') }))
-  const switches = () => render().filter(node => node.props['data-kode-switch-mode'] === 'tui')
-  assert.equal(switches().length, 0)
+  const props = () => ({ slots, sessions, close: () => events.push('closed') })
+  const nonAccountComponents = [
+    scope.KodeAgentsSettings,
+    scope.KodeCollabSettings,
+    scope.KodeSessionsSettings,
+    scope.KodePersonalizationSettings,
+  ]
+  for (const component of [scope.KodeSettings, scope.KodeAccountSettings, ...nonAccountComponents]) {
+    const all = nodes(component(props()))
+    assert.equal(all.filter(node => node.props['data-kode-work-mode'] === 'dsh').length, 0)
+    assert.equal(all.filter(node => node.props['data-kode-switch-mode'] === 'tui').length, 0)
+    assert.equal(all.filter(node => node.props['aria-label'] === '工作模式').length, 0)
+  }
+
   scope.kodeEmbedded = () => true
   scope.window.kodeHost = { request: (action, params) => events.push(params ? [action, { ...params }] : action) }
-  const cards = render().filter(node => node.props['data-kode-work-mode'] === 'dsh')
-  assert.equal(cards.length, 1)
-  assert.match(JSON.stringify(cards[0]), /工作模式.*当前为 DSH 对话模式.*切换到 TUI/)
-  const [button] = switches()
-  assert.equal(switches().length, 1)
+
+  let button
+  for (const component of [scope.KodeSettings, scope.KodeAccountSettings]) {
+    const tree = component(props())
+    assert.equal(
+      tree.children.some(child => child && typeof child === 'object' && child.props?.['data-kode-work-mode'] === 'dsh'),
+      false,
+      'work-mode card must not render outside #kode-settings-account above the page heading',
+    )
+    const all = nodes(tree)
+    const cards = all.filter(node => node.props['data-kode-work-mode'] === 'dsh')
+    const switches = all.filter(node => node.props['data-kode-switch-mode'] === 'tui')
+    assert.equal(cards.length, 1)
+    assert.equal(switches.length, 1)
+    assert.match(JSON.stringify(cards[0]), /工作模式.*当前为 DSH 对话模式.*切换到 TUI/)
+
+    const accountSection = all.find(node => node.type === 'section' && node.props.id === 'kode-settings-account')
+    assert.ok(accountSection, 'account section wrapper renders')
+    const sectionNodes = nodes(accountSection)
+    assert.ok(sectionNodes.includes(cards[0]), 'work-mode card lives inside section#kode-settings-account')
+    const heading = sectionNodes.find(node => node.type === 'h2' && node.props.className === 'kode-settings-section-title')
+    const serviceGroup = sectionNodes.find(node => node.type === 'section' && node.props.className === 'kode-settings-group' && node.props['aria-label'] === '服务与电源')
+    const workModeGroup = sectionNodes.find(node => node.type === 'section' && node.props.className === 'kode-settings-group' && node.props['aria-label'] === '工作模式')
+    const ssh = sectionNodes.find(node => node.type === scope.SshSettings)
+    assert.ok(heading && serviceGroup && workModeGroup && ssh)
+    const groupTitle = nodes(workModeGroup).find(node => node.type === 'SettingsTitle')
+    assert.ok(groupTitle?.children.includes('工作模式'))
+    assert.equal(groupTitle.props.icon({ size: 16 }), 'terminal')
+    assert.ok(nodes(workModeGroup).includes(cards[0]), 'work-mode card is wrapped inside the 工作模式 settings group')
+    assert.ok(sectionNodes.indexOf(heading) < sectionNodes.indexOf(serviceGroup), 'heading precedes 服务与电源 group')
+    assert.ok(sectionNodes.indexOf(serviceGroup) < sectionNodes.indexOf(workModeGroup), '服务与电源 group precedes 工作模式 group')
+    assert.ok(sectionNodes.indexOf(workModeGroup) < sectionNodes.indexOf(cards[0]), 'group wrapper precedes work-mode card')
+    assert.ok(sectionNodes.indexOf(cards[0]) < sectionNodes.indexOf(ssh), 'work-mode card precedes SshSettings')
+    button = switches[0]
+  }
+
+  for (const component of nonAccountComponents) {
+    const all = nodes(component(props()))
+    assert.equal(all.filter(node => node.props['data-kode-work-mode'] === 'dsh').length, 0, `${component.name} renders 0 work-mode cards`)
+    assert.equal(all.filter(node => node.props['data-kode-switch-mode'] === 'tui').length, 0, `${component.name} renders 0 switch-mode buttons`)
+    assert.equal(all.filter(node => node.props['aria-label'] === '工作模式').length, 0, `${component.name} renders no 工作模式 group`)
+  }
+
   button.props.onClick()
   assert.deepEqual(events, ['closed', ['switch-view', { to: 'tui', session: 'shown' }]])
   scope.transport.current = 'worker'

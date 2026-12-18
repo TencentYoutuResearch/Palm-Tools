@@ -1,13 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
 import { localSkills } from '../src/bot-skills.js'
 import { botPluginView, materializeBotOverlay } from '../src/bot-runtime-overlay.js'
-import { sessionOverlayContext } from '../src/extension-hub.js'
+import { ExtensionHub, sessionOverlayContext } from '../src/extension-hub.js'
+import { apply as applyHost } from '../src/host.js'
 import { withNativePlugins } from '../src/native-extensions.js'
 import { lookupReviews } from '../src/review-status-api.js'
 import { botIds, converge, withoutManualPlugin } from '../scripts/converge-bot-plugins.mjs'
@@ -87,7 +90,15 @@ test('all seven CLIs and DSH isolate main, child, unselected and ordinary sessio
     const check = (owner, enabled) => {
       const profile = launch(id, owner)
       const root = config(profile)
+      const overlayRoot = variable ? root : dirname(profile.geminiDir)
+      const marker = join(overlayRoot, '.kode-overlay-kind')
       assert.ok(root.startsWith(join(home, '.kode/bots-runtime', owner.botId)))
+      if (id === 'dsh') {
+        assert.ok(!existsSync(marker))
+      } else {
+        assert.ok(lstatSync(marker).isFile() && !lstatSync(marker).isSymbolicLink())
+        assert.equal(readFileSync(marker, 'utf8'), id)
+      }
       assert.ok(existsSync(join(root, 'skills/personal/SKILL.md')))
       assert.ok(existsSync(join(root, 'skills/global/SKILL.md')))
       if (variable) assert.equal(existsSync(join(root, 'skills/palm-device-toolkit--private/SKILL.md')), enabled)
@@ -116,6 +127,67 @@ test('all seven CLIs and DSH isolate main, child, unselected and ordinary sessio
   }
   assert.equal(botPluginView(hub, { id: context.botId, skills: context.skills }, { id: 'claude' }).capabilityCounts.skills, 2)
   assert.deepEqual(botPluginView(hub, { id: 'other' }, { id: 'claude' }).effectivePlugins, [])
+})
+
+test('dynamic directory-<hash> overlays write normalized non-symlink .kode-overlay-kind markers', t => {
+  const { home, context } = fixture(t)
+  const victim = join(home, 'victim-marker')
+  put(victim, 'untouched')
+  const cases = [
+    {
+      id: 'dyn-codex', target: 'directory-codex', expected: 'codex',
+      profile: { id: 'dyn-codex', type: 'codex', env: { CODEX_HOME: join(home, 'custom-codex') } },
+    },
+    {
+      id: 'dyn-tcodex', target: 'directory-tcodex', expected: 'tcodex',
+      profile: { id: 'dyn-tcodex', type: 'codex', executable: '/usr/local/bin/tcodex', env: { CODEX_HOME: join(home, 'custom-tcodex') } },
+    },
+    {
+      id: 'dyn-custom-tcodex', target: 'directory-custom-tcodex', expected: 'tcodex',
+      profile: { id: 'dyn-custom-tcodex', type: 'custom', protocol: 'codex', executable: 'C:\\tools\\tcodex.exe', env: { CODEX_HOME: join(home, 'custom-win-tcodex') } },
+    },
+    {
+      id: 'dyn-claude', target: 'directory-claude', expected: 'claude',
+      skillsDir: join(home, 'custom-claude/skills'),
+      profile: { id: 'dyn-claude', type: 'claude', env: { CLAUDE_CONFIG_DIR: join(home, 'custom-claude') } },
+    },
+    {
+      id: 'dyn-tclaude', target: 'directory-tclaude', expected: 'tclaude',
+      skillsDir: join(home, 'custom-tclaude/skills'),
+      profile: { id: 'dyn-tclaude', type: 'claude', executable: '/opt/bin/tclaude', env: { CLAUDE_CONFIG_DIR: join(home, 'custom-tclaude') } },
+    },
+    {
+      id: 'dyn-codebuddy', target: 'directory-codebuddy', expected: 'codebuddy',
+      skillsDir: join(home, 'custom-codebuddy/skills'),
+      profile: { id: 'dyn-codebuddy', type: 'codebuddy', env: { CODEBUDDY_CONFIG_DIR: join(home, 'custom-codebuddy') } },
+    },
+    {
+      id: 'dyn-antigravity', target: 'directory-antigravity', expected: 'antigravity',
+      profile: { id: 'dyn-antigravity', type: 'antigravity', env: { HOME: join(home, 'custom-agy-home') } },
+    },
+  ]
+  const profileTargets = Object.fromEntries(cases.map(row => [row.id, row.target]))
+  const targets = Object.fromEntries(cases.filter(row => row.skillsDir).map(row => [row.target, row.skillsDir]))
+  const dynamicHub = { sources: [], profileTargets, targets }
+
+  for (const child of [false, true]) {
+    const owner = { ...context, child }
+    for (const row of cases) {
+      const overlayRoot = join(home, '.kode/bots-runtime', owner.botId, child ? 'child' : 'main', row.target)
+      mkdirSync(overlayRoot, { recursive: true })
+      const marker = join(overlayRoot, '.kode-overlay-kind')
+      symlinkSync(victim, marker)
+
+      const materialized = materializeBotOverlay(row.profile, dynamicHub, owner, home)
+      const actualRoot = row.expected === 'antigravity'
+        ? dirname(materialized.geminiDir)
+        : materialized.env.CODEX_HOME ?? materialized.env.CLAUDE_CONFIG_DIR ?? materialized.env.CODEBUDDY_CONFIG_DIR
+      assert.equal(actualRoot, overlayRoot)
+      assert.equal(readFileSync(victim, 'utf8'), 'untouched')
+      assert.ok(lstatSync(marker).isFile() && !lstatSync(marker).isSymbolicLink())
+      assert.equal(readFileSync(marker, 'utf8'), row.expected)
+    }
+  }
 })
 
 test('agent-hub links cannot be copied back via localSkills; stale bot skill links disappear', async t => {
@@ -224,6 +296,136 @@ test('migration refuses old services, backs up and replays with a six-bot + ordi
   assert.equal(result.matrix.length, 13)
   assert.deepEqual(result.matrix.filter(row => row.plugins.length).map(row => row.bot), botIds)
   assert.deepEqual((await converge(backend, home, 'apply')).matrix, result.matrix)
+})
+
+test('reviewCodexHomes and Host kodeExtensionHub expose tapd_taihu-only authorized main homes while excluding unauthorized, disabled, and child homes', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'kode-hub-homes-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  put(join(home, '.codex/config.toml'), '')
+
+  const makeRelease = name => {
+    const dir = join(home, 'releases', name)
+    put(join(dir, '.codex-plugin/plugin.json'), JSON.stringify({ name, version: '1.0.0' }))
+    put(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { tapd_taihu: { command: 'true' } } }))
+    return dir
+  }
+  const tapdRelease = makeRelease('tapd-helper')
+  const disabledPkgRelease = makeRelease('disabled-pkg-helper')
+  const sourceDisabledRelease = makeRelease('source-disabled-helper')
+  const disabledPluginRelease = makeRelease('disabled-plugin-helper')
+  const unrelatedRelease = makeRelease('unrelated-helper')
+
+  for (const id of [
+    'allowed_tapd', 'unauthorized', 'revoked', 'deleted_bot',
+    'disabled_pkg_bot', 'source_disabled_bot', 'disabled_plugin_bot', 'unrelated_mcp_bot',
+  ]) {
+    put(join(home, `.kode/bots-runtime/${id}/main/codex/config.toml`), '')
+  }
+  for (const id of ['allowed_tapd', 'child_only']) {
+    put(join(home, `.kode/bots-runtime/${id}/child/codex/config.toml`), '')
+  }
+
+  const roster = {
+    bots: [
+      'allowed_tapd', 'child_only', 'unauthorized', 'revoked',
+      'disabled_pkg_bot', 'source_disabled_bot', 'disabled_plugin_bot', 'unrelated_mcp_bot',
+    ].map(id => ({ id })),
+  }
+  const hubSnapshot = {
+    sources: [{
+      id: 'tapd-suite',
+      targets: ['codex'],
+      disabledPackages: ['source-disabled-pkg'],
+      installScope: { mode: 'selected', botIds: ['revoked'], inheritToChildren: true },
+      packageScopes: {
+        'tapd-only': { mode: 'selected', botIds: ['allowed_tapd', 'child_only', 'deleted_bot', 'missing_local'], inheritToChildren: true },
+        'disabled-pkg': { mode: 'selected', botIds: ['disabled_pkg_bot'] },
+        'source-disabled-pkg': { mode: 'selected', botIds: ['source_disabled_bot'] },
+        'disabled-plugin-pkg': { mode: 'selected', botIds: ['disabled_plugin_bot'] },
+        'unrelated-pkg': { mode: 'selected', botIds: ['unrelated_mcp_bot'] },
+      },
+      packages: [
+        { key: 'tapd-only', mcp: [{ name: 'tapd_taihu' }] },
+        { key: 'disabled-pkg', enabled: false, mcp: [{ name: 'tapd_taihu' }] },
+        { key: 'source-disabled-pkg', mcp: [{ name: 'tapd_taihu' }] },
+        { key: 'disabled-plugin-pkg', mcp: [{ name: 'tapd_taihu' }] },
+        { key: 'unrelated-pkg', mcp: [{ name: 'other_mcp' }] },
+      ],
+      stagedPlugins: {
+        codex: [
+          { name: 'tapd-helper', packageKey: 'tapd-only', path: tapdRelease },
+          { name: 'disabled-pkg-helper', packageKey: 'disabled-pkg', path: disabledPkgRelease },
+          { name: 'source-disabled-helper', packageKey: 'source-disabled-pkg', path: sourceDisabledRelease },
+          { name: 'disabled-plugin-helper', packageKey: 'disabled-plugin-pkg', enabled: false, path: disabledPluginRelease },
+          { name: 'unrelated-helper', packageKey: 'unrelated-pkg', path: unrelatedRelease },
+        ],
+      },
+    }],
+  }
+
+  const collect = async iterable => {
+    const out = []
+    for await (const item of iterable) out.push(item)
+    return out
+  }
+  const expectedHome = join(home, '.kode/bots-runtime/allowed_tapd/main/codex')
+
+  const directHub = new ExtensionHub({
+    async call(path) {
+      return path.endsWith('/bots') ? roster : hubSnapshot
+    },
+  })
+  assert.deepEqual(await collect(directHub.reviewCodexHomes({ home })), [expectedHome])
+  assert.match(readFileSync(join(expectedHome, 'config.toml'), 'utf8'), /tapd-helper@kode-bot-/)
+  assert.equal(readFileSync(join(home, '.kode/bots-runtime/allowed_tapd/child/codex/config.toml'), 'utf8'), '')
+  assert.equal(readFileSync(join(home, '.kode/bots-runtime/child_only/child/codex/config.toml'), 'utf8'), '')
+
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/api/v1/messaging/node') return res.end(JSON.stringify({ node_id: 'local-test' }))
+    if (req.url === '/api/v1/messaging/workbench/bots') return res.end(JSON.stringify(roster))
+    if (req.url === '/api/v1/messaging/workbench/agent-hub') return res.end(JSON.stringify(hubSnapshot))
+    res.statusCode = 404
+    res.end(JSON.stringify({ error: 'not found' }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+
+  const tokenFile = join(home, 'bridge.token')
+  put(tokenFile, 'fixture-token\n')
+  const provided = new Map()
+  const disposers = []
+  const ctx = {
+    agents: { list: () => [], get: () => undefined },
+    on: () => () => {},
+    effect: fn => { disposers.push(fn()) },
+    provide: (key, value) => { provided.set(key, value) },
+    logger: { info() {}, warn() {} },
+  }
+  try {
+    await applyHost(ctx, {
+      url: `http://127.0.0.1:${server.address().port}`,
+      tokenFile,
+      stateFile: join(home, 'state.json'),
+      autoProvision: false,
+      sharedBackendState: false,
+      publishWorkbenchConnection: false,
+      wecomBridge: false,
+      tapdBridge: false,
+      agentRuntime: false,
+      runtimeBridge: false,
+      resumeInactive: false,
+    })
+    const exposedHub = provided.get('kodeExtensionHub')
+    assert.ok(exposedHub)
+    assert.deepEqual(Object.keys(exposedHub), ['reviewCodexHomes'])
+    assert.equal('prepareMcp' in exposedHub, false)
+    assert.equal('change' in exposedHub, false)
+    assert.deepEqual(await collect(exposedHub.reviewCodexHomes({ home })), [expectedHome])
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose?.()
+  }
 })
 
 test('real agy and Codex detect only authorized native plugins in disposable homes', { skip: !process.env.KODE_TEST_OVERLAY_CLI }, async t => {

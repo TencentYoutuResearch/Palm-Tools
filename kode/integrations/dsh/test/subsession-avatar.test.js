@@ -256,3 +256,174 @@ test('AgentAvatar falls back from broken avatar.url to built-in CLI type icon be
   // Session panel profile only attaches avatar when avatar.id is present
   assert.match(source, /directoryRow\?\.agent\?\.avatar\?\.id \? \{ avatar: directoryRow\.agent\.avatar \} : \{\}/)
 })
+
+test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows prioritize awaiting -> failed -> running/delegating -> done -> idle while preserving in-bucket order', () => {
+  const directory = {
+    current: 'local',
+    hosts: [{
+      id: 'local',
+      sessions: [
+        { id: 'b-run-dir', running: true },
+        { id: 'c-run-dir', running: true },
+      ],
+    }],
+  }
+  const statuses = new Map([
+    ['b-stale-busy', { running: false, completionUnread: false }],
+    ['b-unread-done', { running: false, completionUnread: true }],
+    ['b-await-live', { pendingInteraction: { kind: 'approval' } }],
+    ['c-unread-done', { completionUnread: true }],
+    ['c-await-live', { pendingInteraction: { kind: 'question' } }],
+  ])
+  const catalog = {
+    'b-run-cat': { running: true },
+    'c-run-cat': { running: true },
+  }
+  // First 3 bot subtasks are newer idle rows (plus a stale busy row downgraded by live running=false);
+  // active, failed, delegating and unread-done rows sit further down in updated_at order.
+  const botSessions = [
+    { id: 'partner', kind: 'main' },
+    { id: 'b-idle-1', kind: 'subtask', status: 'idle', title: 'Idle 1', updated_at: 900 },
+    { id: 'b-idle-2', kind: 'subtask', status: 'cancelled', title: 'Idle 2', updated_at: 890 },
+    { id: 'b-idle-3', kind: 'subtask', status: 'planned', title: 'Idle 3', updated_at: 880 },
+    { id: 'b-stale-busy', kind: 'subtask', status: 'busy', title: 'Stale Busy', updated_at: 870 },
+    { id: 'b-unread-done', kind: 'subtask', status: 'idle', title: 'Unread Done', updated_at: 760 },
+    { id: 'b-completed', kind: 'subtask', status: 'completed', title: 'Completed', updated_at: 750 },
+    { id: 'b-delegating', kind: 'subtask', status: 'delegating', title: 'Delegating', updated_at: 660 },
+    { id: 'b-run-dir', kind: 'subtask', status: 'idle', title: 'Run Dir', updated_at: 650 },
+    { id: 'b-run-cat', kind: 'subtask', status: 'idle', title: 'Run Cat', updated_at: 640 },
+    { id: 'b-failed-1', kind: 'subtask', status: 'failed', title: 'Failed 1', updated_at: 550 },
+    { id: 'b-failed-2', kind: 'subtask', status: 'error', title: 'Failed 2', updated_at: 540 },
+    { id: 'b-await-1', kind: 'subtask', status: 'waiting', title: 'Await 1', updated_at: 450 },
+    { id: 'b-await-live', kind: 'subtask', status: 'idle', title: 'Await Live', updated_at: 440 },
+  ]
+  const roster = { bots: [{ id: 'owner', main_session_id: 'partner', sessions: botSessions }] }
+
+  // Nearest 3 direct children are all idle; deeper siblings and grandchildren carry active/failed/done states.
+  const links = [
+    { parent: 'ordinary', child: 'c-idle-1', kind: 'helper', status: 'idle', title: 'Child Idle 1' },
+    { parent: 'ordinary', child: 'c-idle-2', kind: 'helper', status: 'idle', title: 'Child Idle 2' },
+    { parent: 'ordinary', child: 'c-idle-3', kind: 'helper', status: 'cancelled', title: 'Child Idle 3' },
+    { parent: 'ordinary', child: 'c-run-cat', kind: 'helper', status: 'idle', title: 'Child Run Cat' },
+    { parent: 'ordinary', child: 'c-done-1', kind: 'helper', status: 'done', title: 'Child Done 1' },
+    { parent: 'c-idle-1', child: 'c-delegating', kind: 'helper', status: 'delegating', title: 'Grandchild Delegating' },
+    { parent: 'c-idle-1', child: 'c-run-dir', kind: 'helper', status: 'idle', title: 'Grandchild Run Dir' },
+    { parent: 'c-idle-2', child: 'c-unread-done', kind: 'helper', status: 'idle', title: 'Grandchild Unread Done' },
+    { parent: 'c-idle-2', child: 'c-failed-1', kind: 'helper', status: 'failed', title: 'Grandchild Failed 1' },
+    { parent: 'c-idle-3', child: 'c-failed-2', kind: 'helper', status: 'error', title: 'Grandchild Failed 2' },
+    { parent: 'c-idle-3', child: 'c-await-live', kind: 'helper', status: 'idle', title: 'Grandchild Await Live' },
+    { parent: 'c-idle-3', child: 'c-await-2', kind: 'helper', status: 'needs_user', title: 'Grandchild Await 2' },
+    { parent: 'c-idle-3', child: 'c-idle-grand', kind: 'helper', status: 'idle', title: 'Grandchild Idle' },
+  ]
+
+  const scope = panelScope({ directory, roster, statuses })
+  Object.assign(scope, {
+    transport: null,
+    React: { Fragment: 'fragment' },
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    cardKey: id => id,
+    useSessionCatalog: () => catalog,
+    useSessionTreeLinks: () => links,
+    botOfSession: (data, id) => data?.bots?.find(bot => bot.main_session_id === id || bot.sessions.some(row => row.id === id)),
+    avatarContext: { get: () => ({ openSession() {} }) },
+    IconChevronDownOutlineRegular: 'chevron',
+    StateDot: 'StateDot',
+    PanelMarkdown: 'PanelMarkdown',
+  })
+  vm.runInNewContext(source.slice(source.indexOf('  const childStatusLabels ='), source.indexOf('  const deliveryStatusLabels =')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  function PanelList('), source.indexOf('  function relayKind(')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  function sessionTreeChildLinks('), source.indexOf('  function useLinkedSessions(')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  const sessionRowTitle ='), source.indexOf('  function SessionParentSection(')), scope)
+
+  // 1. BotSessionsSection: full priority order + in-bucket updated_at stability + collapsed top-3 visibility
+  const botSection = scope.BotSessionsSection({ sessionId: 'partner', renderFactorySlot: () => 'fold' })
+  assert.deepEqual(Array.from(botSection.props.rows, row => row.id), [
+    'b-await-1', 'b-await-live',
+    'b-failed-1', 'b-failed-2',
+    'b-delegating', 'b-run-dir', 'b-run-cat',
+    'b-unread-done', 'b-completed',
+    'b-idle-1', 'b-idle-2', 'b-idle-3', 'b-stale-busy',
+  ])
+  const collapsedBotList = botSection.type(botSection.props)
+  const visibleBotIds = Array.from(collapsedBotList.children[0], el => el.props.key)
+  assert.deepEqual(visibleBotIds, ['b-await-1', 'b-await-live', 'b-failed-1'])
+
+  // Even a single unread-done subtask jumps ahead of 3 newer idle subtasks into the collapsed top-3 view.
+  const singleDoneRoster = {
+    bots: [{
+      id: 'owner',
+      main_session_id: 'partner',
+      sessions: [
+        { id: 'partner', kind: 'main' },
+        { id: 'b-idle-1', kind: 'subtask', status: 'idle', updated_at: 900 },
+        { id: 'b-idle-2', kind: 'subtask', status: 'idle', updated_at: 890 },
+        { id: 'b-idle-3', kind: 'subtask', status: 'idle', updated_at: 880 },
+        { id: 'b-unread-done', kind: 'subtask', status: 'idle', updated_at: 100 },
+      ],
+    }],
+  }
+  const singleDoneScope = { ...scope, useBotsData: () => singleDoneRoster }
+  vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), singleDoneScope)
+  const singleDoneList = singleDoneScope.BotSessionsSection({ sessionId: 'partner', renderFactorySlot: () => 'fold' })
+  assert.deepEqual(Array.from(singleDoneList.props.rows.slice(0, 3), row => row.id), ['b-unread-done', 'b-idle-1', 'b-idle-2'])
+
+  // 2. SessionChildSessionsSection: full priority order + nearest-first tree stability + collapsed top-3 visibility
+  const childSection = scope.SessionChildSessionsSection({ sessionId: 'ordinary', renderFactorySlot: () => 'fold' })
+  assert.deepEqual(Array.from(childSection.props.rows, row => row.child), [
+    'c-await-live', 'c-await-2',
+    'c-failed-1', 'c-failed-2',
+    'c-run-cat', 'c-delegating', 'c-run-dir',
+    'c-done-1', 'c-unread-done',
+    'c-idle-1', 'c-idle-2', 'c-idle-3', 'c-idle-grand',
+  ])
+  const collapsedChildList = childSection.type(childSection.props)
+  const visibleChildIds = Array.from(collapsedChildList.children[0], el => el.props.key)
+  assert.deepEqual(visibleChildIds, ['c-await-live', 'c-await-2', 'c-failed-1'])
+
+  // Remote host does not leak local statuses/catalog into sortPanelSessionRows.
+  const remoteSorted = scope.sortPanelSessionRows(
+    [{ id: 'b-idle-1', status: 'idle' }, { id: 'b-await-live', status: 'idle' }, { id: 'r-run', status: 'idle' }],
+    { directory: { current: 'ssh/remote', hosts: [{ id: 'ssh/remote', sessions: [{ id: 'r-run', running: true }] }] }, statuses, byId: catalog },
+  )
+  assert.deepEqual(Array.from(remoteSorted, row => row.id), ['r-run', 'b-idle-1', 'b-await-live'])
+
+  // Minimal VM slice without useWorkspaceDirectory / useSessionStatuses / useSessionCatalog / panelAvatarState stays safe.
+  const minimalScope = {
+    h, kodeT, PanelList: 'PanelList', PanelAgentRow: 'PanelAgentRow', panelKindLabels: { subtask: '子任务' },
+    cardKey: id => id, useBotsData: () => singleDoneRoster,
+    botOfSession: (data, id) => data?.bots?.find(b => b.main_session_id === id),
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), minimalScope)
+  assert.equal(minimalScope.BotSessionsSection({ sessionId: 'partner' }).props.rows.length, 4)
+
+  // 3. NativeSubagentRows: awaiting (0) -> failed (1) -> running (2) -> completed (3) -> others (4), keeping newest-first order per bucket
+  const nativeState = {
+    'n-await-older': { id: 'n-await-older', name: 'Await Older', status: 'awaiting' },
+    'n-fail-older': { id: 'n-fail-older', name: 'Fail Older', status: 'failed' },
+    'n-run-older': { id: 'n-run-older', name: 'Run Older', status: 'running' },
+    'n-done-older': { id: 'n-done-older', name: 'Done Older', status: 'completed' },
+    'n-done-newer': { id: 'n-done-newer', name: 'Done Newer', status: 'completed' },
+    'n-run-newer': { id: 'n-run-newer', name: 'Run Newer', status: 'running' },
+    'n-fail-newer': { id: 'n-fail-newer', name: 'Fail Newer', status: 'failed' },
+    'n-await-newer': { id: 'n-await-newer', name: 'Await Newer', status: 'awaiting' },
+    'n-cancelled': { id: 'n-cancelled', name: 'Cancelled', status: 'cancelled' },
+    'n-unknown': { id: 'n-unknown', name: 'Unknown', status: 'unknown' },
+    'n-idle-newest': { id: 'n-idle-newest', name: 'Idle Newest', status: 'idle' },
+  }
+  const nativeSection = scope.NativeSubagentRows({
+    sessionId: 'ordinary',
+    useProjection: key => (key === 'kodeNativeSubagents' ? nativeState : null),
+    renderFactorySlot: () => 'fold',
+  })
+  assert.deepEqual(Array.from(nativeSection.props.rows, row => row.id), [
+    'n-await-newer', 'n-await-older',
+    'n-fail-newer', 'n-fail-older',
+    'n-run-newer', 'n-run-older',
+    'n-done-newer', 'n-done-older',
+    'n-idle-newest', 'n-unknown', 'n-cancelled',
+  ])
+  const disclosureTree = nativeSection.type(nativeSection.props)
+  const collapsedNativeList = disclosureTree.type(disclosureTree.props)
+  assert.deepEqual(Array.from(collapsedNativeList.children[0], el => el.props.key), ['n-await-newer', 'n-await-older', 'n-fail-newer'])
+})

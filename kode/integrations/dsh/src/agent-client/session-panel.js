@@ -70,6 +70,28 @@
     const short = shortModelLabel(model)
     return h(SettingsTag, { tone: short ? 'version' : 'kind' }, short || kind)
   }
+  const panelSessionStateRanks = { awaiting: 0, failed: 1, running: 2, delegating: 2, done: 3 }
+  function sortPanelSessionRows(rows, { directory, statuses, byId, getId = row => row?.id } = {}) {
+    if (!Array.isArray(rows) || rows.length < 2 || typeof panelAvatarState !== 'function') return rows
+    const host = directory?.current ?? 'local'
+    const hostSessions = directory?.hosts?.find?.(item => item.id === host)?.sessions
+    const rankOf = row => {
+      const id = getId(row)
+      const directoryRow = hostSessions?.find?.(item => item.id === id)
+      const catalogRow = host === 'local' ? byId?.[id] : undefined
+      const status = host === 'local' ? statuses?.get?.(id) : undefined
+      const state = panelAvatarState(row?.status, {
+        pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction,
+        running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
+        unread: status?.completionUnread,
+      })
+      return panelSessionStateRanks[state] ?? 4
+    }
+    return rows
+      .map((row, index) => ({ row, rank: rankOf(row), index }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .map(entry => entry.row)
+  }
   /** One profile-card row, shared by 子任务与会话 and 子会话. */
   function PanelAgentRow({ row, title, kind, onOpen, remove }) {
     const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
@@ -315,8 +337,8 @@
   function NativeSubagentRows({ sessionId, useProjection, renderFactorySlot }) {
     const state = useProjection('kodeNativeSubagents')
     if (!Object.keys(state ?? {}).length) return null
-    const rank = { awaiting: 0, running: 1 }
-    const rows = Object.values(state).reverse().sort((a, b) => (rank[a.status] ?? 2) - (rank[b.status] ?? 2))
+    const rank = { awaiting: 0, failed: 1, running: 2, completed: 3 }
+    const rows = Object.values(state).reverse().sort((a, b) => (rank[a.status] ?? 4) - (rank[b.status] ?? 4))
     return h(DisclosurePanelRows, { key: cardKey(sessionId), rows, renderFactorySlot,
       rowProps: child => ({ label: childTitle(child), hint: childStatusLabel(child), detail: child.model, icon: childStateDot(child),
         trailing: h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true }) }),
@@ -580,8 +602,11 @@
   }
   // The bot's subtasks, watch runs and other sessions; the sidebar keeps one row per bot.
   function BotSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
-    const host = useWorkspaceDirectory().current
-    const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const host = directory ? directory.current : 'local'
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
+    const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
     const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     if (typeof useEffect === 'function') {
       useEffect(() => {
@@ -595,6 +620,9 @@
     const current = releaseState.key === sessionId ? releaseState : { key: sessionId, pending: null, error: null }
     const others = (bot?.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.id !== sessionId)
     if (!others.length) return null
+    const rows = typeof sortPanelSessionRows === 'function'
+      ? sortPanelSessionRows(others, { directory, statuses, byId })
+      : others
     const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
     const resolveTitle = row => {
       const live = host === 'local' ? byId?.[row.id] : undefined
@@ -621,7 +649,7 @@
         )
       },
     })
-    return h(PanelList, { key: cardKey(sessionId), rows: others, renderFactorySlot, visibleLimit: 3, renderRow: row => {
+    return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit: 3, renderRow: row => {
       const kind = panelKindLabels[row.kind] ?? '会话'
       const title = resolveTitle(row)
       const agentRow = h(PanelAgentRow, { key: row.id, row, title, kind, onOpen: () => open(row.id),
@@ -653,14 +681,19 @@
   const sessionRowTitle = (id, byId, fallback) => byId?.[id]?.title ?? byId?.[id]?.displayTitle ?? byId?.[id]?.projections?.values?.title ?? fallback ?? '未命名会话'
   /** Ordinary sessions: every descendant the session tree knows, nearest first, deduplicated — not just the recent turns. */
   function SessionChildSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
-    const host = useWorkspaceDirectory().current
-    const roster = useBotsData()
-    const links = useSessionTreeLinks()
-    const byId = useSessionCatalog()
+    const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const host = directory ? directory.current : 'local'
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
+    const links = typeof useSessionTreeLinks === 'function' ? useSessionTreeLinks() : []
+    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     // A bot's own 子任务与会话 block already lists these; never show the same rows twice.
     if (host !== 'local' || botOfSession(roster, sessionId)) return null
     const rows = sessionTreeDescendantLinks(links, sessionId).filter(link => !link.archived)
     if (!rows.length) return null
+    if (typeof sortPanelSessionRows === 'function') {
+      rows.splice(0, rows.length, ...sortPanelSessionRows(rows, { directory, statuses, byId, getId: link => link.child }))
+    }
     const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
     return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit: 3, renderRow: link => {
       const kind = panelKindLabels[link.kind] ?? '子会话'

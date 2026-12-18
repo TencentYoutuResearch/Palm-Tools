@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { defaultIsolatedHomeFor, defaultSourceHomeFor, ensureIsolatedAgentHome, isolationSpecFor, stripManagedMemoryServer } from './agent-session-isolation.js'
 import { permitted, policyFor, targetFor } from './native-extensions.js'
 
@@ -220,10 +220,18 @@ export function materializeBotOverlay(profile, hub, context, home = homedir()) {
     if (existsSync(join(path, 'SKILL.md')) && !skills.has(slug)) skills.set(slug, path)
   }
   const isolatedHome = agy ? directory(join(directory(join(root, '.gemini')), 'antigravity-cli')) : root
-  if (spec.kind !== 'dsh') ensureIsolatedAgentHome(spec.kind, {
-    isolatedHome, sourceHome, aggregateMemoryMcp: true,
-    privateEntries: spec.kind === 'codex' ? ['skills', 'plugins', 'config.toml'] : ['skills'],
-  })
+  if (spec.kind !== 'dsh') {
+    const leaf = typeof profile.executable === 'string' ? profile.executable.replace(/[/\\]+$/, '').split(/[/\\]/).pop() : ''
+    const stem = leaf ? basename(leaf, extname(leaf)) : ''
+    const overlayKind = target === 'tcodex' || (spec.kind === 'codex' && stem === 'tcodex') ? 'tcodex'
+      : target === 'tclaude' || (spec.kind === 'claude' && stem === 'tclaude') ? 'tclaude'
+        : spec.kind
+    write(join(root, '.kode-overlay-kind'), overlayKind)
+    ensureIsolatedAgentHome(spec.kind, {
+      isolatedHome, sourceHome, aggregateMemoryMcp: true,
+      privateEntries: spec.kind === 'codex' ? ['skills', 'plugins', 'config.toml'] : ['skills'],
+    })
+  }
   const result = { ...profile, botRuntime: { botId: context.botId, child: !!context.child, target }, env: { ...profile.env } }
   if (agy) {
     result.geminiDir = antigravity(root, sourceHome, sources, { ...context, target }, skills)
