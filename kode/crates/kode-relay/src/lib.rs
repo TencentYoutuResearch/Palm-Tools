@@ -28,6 +28,7 @@ pub mod identity;
 mod mobile;
 pub mod palm;
 mod peer;
+mod persistence;
 mod qr;
 pub mod palmx;
 pub mod session;
@@ -101,6 +102,7 @@ struct Inner {
     sessions: Option<session::Sessions>,
     timings: RelayTimings,
     qr: Mutex<qr::Handoffs>,
+    state_db: Option<Arc<persistence::StateDb>>,
     tenants: Mutex<HashMap<String, Arc<Mutex<Tenant>>>>,
 }
 
@@ -112,6 +114,25 @@ pub(crate) struct Caller {
     pub(crate) session_id: Option<String>,
     pub(crate) token: String,
     pub(crate) tenant: Arc<Mutex<Tenant>>,
+    state_db: Option<Arc<persistence::StateDb>>,
+}
+
+impl Caller {
+    fn persist_device(
+        &self,
+        id: &str,
+        device: &tenant::Device,
+        expected_epoch: u64,
+    ) -> Result<(), ApiError> {
+        if let Some(db) = &self.state_db {
+            db.save(&self.user_id, id, device, expected_epoch)
+                .map_err(|error| {
+                    tracing::error!(%error, "relay state write failed");
+                    ApiError::Unavailable
+                })?;
+        }
+        Ok(())
+    }
 }
 
 impl RelayState {
@@ -125,9 +146,20 @@ impl RelayState {
                 sessions: None,
                 timings,
                 qr: Default::default(),
+                state_db: None,
                 tenants: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// Enables a durable device registry before the state is shared with the router.
+    pub fn with_state_db(mut self, path: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| anyhow::anyhow!("relay state is already shared"))?;
+        let (db, tenants) = persistence::StateDb::open(path.as_ref())?;
+        inner.state_db = Some(Arc::new(db));
+        inner.tenants = Mutex::new(tenants);
+        Ok(self)
     }
 
     /// Must be called before the state is shared with the router.
@@ -193,6 +225,7 @@ impl RelayState {
             session_id: identity.session_id,
             token,
             tenant,
+            state_db: self.inner.state_db.clone(),
         })
     }
 
@@ -237,35 +270,57 @@ impl RelayState {
         let create_ttl = timings.create_ttl.as_millis() as u64;
         let offline_ttl = timings.offline_device_ttl.as_millis() as u64;
         let mut tenants = self.inner.tenants.lock();
-        tenants.retain(|_, shared| {
+        tenants.retain(|user, shared| {
             // A request that just authenticated holds this Arc and may be
             // about to add a device; dropping the entry now would strand
             // that device in a tenant no later request can reach.
             let in_use = Arc::strong_count(shared) > 1;
             let mut tenant = shared.lock();
-            tenant.devices.retain(|_, device| {
+            tenant.devices.retain(|id, device| {
                 device.apply_stream_gate(now);
-                let bus = device.bus.clone();
-                for receipt in device.commands.values_mut() {
-                    if matches!(receipt.status.as_str(), "dispatched" | "accepted")
-                        && receipt.expires_at < now
-                    {
-                        receipt.status = "expired".into();
-                        receipt.updated_ms = now;
-                        receipt.envelope.ts = now;
-                        receipt.envelope.payload =
-                            json!({"command_id": receipt.envelope.payload["command_id"], "status": "expired", "error": "command expired"});
-                        let _ = bus.send(receipt.envelope.clone());
+                device.creates.retain(|_, receipt| receipt.created_ms + create_ttl > now);
+                let state_db = self.inner.state_db.as_deref();
+                let due = device.commands.values().any(|receipt| {
+                    if receipt.is_pending() {
+                        receipt.expires_at < now
+                    } else {
+                        receipt.updated_ms.saturating_add(receipt_ttl) <= now
+                    }
+                });
+                if due {
+                    let previous = state_db.map(|_| (device.commands.clone(), device.command_keys.clone()));
+                    let mut expired = Vec::new();
+                    device.commands.retain(|_, receipt| {
+                        if !receipt.is_pending() {
+                            return receipt.updated_ms.saturating_add(receipt_ttl) > now;
+                        }
+                        if receipt.expires_at < now {
+                            receipt.status = "expired".into();
+                            receipt.updated_ms = now;
+                            receipt.envelope.ts = now;
+                            receipt.envelope.payload =
+                                json!({"command_id": receipt.envelope.payload["command_id"], "status": "expired", "error": "command expired"});
+                            expired.push(receipt.envelope.clone());
+                        }
+                        true
+                    });
+                    let commands = &device.commands;
+                    device.command_keys.retain(|_, id| commands.contains_key(id));
+                    if let Some((db, (commands, keys))) = state_db.zip(previous) {
+                        if let Err(error) = db.save(user, id, device, device.fencing_epoch) {
+                            device.commands = commands;
+                            device.command_keys = keys;
+                            tracing::error!(%error, "relay receipt expiry write failed");
+                            return true;
+                        }
+                    }
+                    for envelope in expired {
+                        let _ = device.bus.send(envelope);
                     }
                 }
-                device
-                    .commands
-                    .retain(|_, receipt| receipt.updated_ms + receipt_ttl > now);
-                let commands = &device.commands;
-                device.command_keys.retain(|_, id| commands.contains_key(id));
-                device
-                    .creates
-                    .retain(|_, receipt| receipt.created_ms + create_ttl > now);
+                if state_db.is_some() {
+                    return true;
+                }
                 device.agent.is_some()
                     || device.ws_viewers > 0
                     || device.last_seen_ms + offline_ttl > now

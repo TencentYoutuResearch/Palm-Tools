@@ -99,6 +99,8 @@ impl Default for Kind {
 /// frontmatter 里的元数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FactMeta {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_local: bool,
     pub id: String,     // ULID
     pub author: String, // 谁写的(agent 名 / 用户)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,7 +251,7 @@ impl Fact {
     }
 }
 
-fn split_frontmatter(rest: &str) -> Result<(&str, &str)> {
+pub(crate) fn split_frontmatter(rest: &str) -> Result<(&str, &str)> {
     // 找一行只有 "---"(或 "---\r")的位置
     let mut idx = 0;
     for line in rest.split_inclusive('\n') {
@@ -316,6 +318,7 @@ mod tests {
                 supersedes: None,
                 ttl_days: None,
                 deprecated: false,
+                host_local: true,
                 kind: Kind::Gotcha,
                 subsystem: Some("pty".into()),
                 applies_to: vec!["src/pty/**".into()],
@@ -335,6 +338,8 @@ mod tests {
         let md = f.to_markdown().unwrap();
         let parsed = Fact::from_markdown(&md).unwrap();
         assert_eq!(parsed.meta.id, "01HXYZ");
+        assert!(parsed.meta.host_local);
+        assert!(md.contains("host_local: true"));
         assert_eq!(parsed.meta.tags, vec!["pty", "deadlock"]);
         assert_eq!(parsed.meta.title.as_deref(), Some("Pty Kill Deadlock Fix"));
         assert_eq!(parsed.meta.subsystem.as_deref(), Some("pty"));
@@ -412,6 +417,7 @@ deprecated: false
                 supersedes: None,
                 ttl_days: None,
                 deprecated: false,
+                host_local: false,
                 kind: Kind::Gotcha,
                 subsystem: None,
                 applies_to: vec![],
@@ -452,6 +458,7 @@ deprecated: false
                 supersedes: None,
                 ttl_days: None,
                 deprecated: false,
+                host_local: false,
                 kind: Kind::DeadEnd,
                 subsystem: Some("pty".into()),
                 applies_to: vec!["src/pty/**".into()],
@@ -577,6 +584,7 @@ links:
                 supersedes: None,
                 ttl_days: None,
                 deprecated: false,
+                host_local: false,
                 kind: Kind::Gotcha,
                 subsystem: None,
                 applies_to: vec![],

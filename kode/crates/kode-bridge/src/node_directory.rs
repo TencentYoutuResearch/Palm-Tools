@@ -6,7 +6,7 @@ use crate::{
     remote_devices, worker_inventory, Ctx,
 };
 use axum::{
-    extract::{OriginalUri, Path},
+    extract::{OriginalUri, Path, Query},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -52,6 +52,12 @@ pub struct NodeInfo {
     /// Absent means messages cannot be delivered and replies cannot return.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messaging_node_id: Option<String>,
+    #[serde(flatten)]
+    pub profile: kode_relay_protocol::NodeProfile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub last_seen_ms: u64,
 }
 pub(crate) struct ResolvedNode {
     info: NodeInfo,
@@ -76,6 +82,9 @@ impl ResolvedNode {
                 transports: Default::default(),
                 sources: vec![],
                 messaging_node_id: None,
+                profile: Default::default(),
+                capabilities: vec![],
+                last_seen_ms: 0,
             },
             direct: None,
             ssh: None,
@@ -85,6 +94,85 @@ impl ResolvedNode {
             aliases: vec![],
         }
     }
+    fn matches_id(&self, id: &str) -> bool {
+        self.info.node_id == id
+            || self.info.messaging_node_id.as_deref() == Some(id)
+            || self.info.profile.canonical_node_id.as_deref() == Some(id)
+            || self.aliases.iter().any(|alias| alias == id)
+    }
+
+    fn add_alias(&mut self, id: &str) {
+        if !id.is_empty()
+            && id != self.info.node_id
+            && !self.aliases.iter().any(|alias| alias == id)
+        {
+            self.aliases.push(id.to_owned());
+        }
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.add_alias(&other.info.node_id);
+        for alias in other.aliases {
+            self.add_alias(&alias);
+        }
+        if let Some(id) = other.info.messaging_node_id.as_deref() {
+            self.add_alias(id);
+        }
+        if let Some(id) = other.info.profile.canonical_node_id.as_deref() {
+            self.add_alias(id);
+        }
+        for source in other.info.sources {
+            self.source(&source);
+        }
+        self.info.messaging_node_id = self
+            .info
+            .messaging_node_id
+            .take()
+            .or(other.info.messaging_node_id);
+        self.info.profile.canonical_node_id = self
+            .info
+            .profile
+            .canonical_node_id
+            .take()
+            .or(other.info.profile.canonical_node_id);
+        self.info.profile.os_arch = self
+            .info
+            .profile
+            .os_arch
+            .take()
+            .or(other.info.profile.os_arch);
+        self.info.profile.fencing_epoch = self
+            .info
+            .profile
+            .fencing_epoch
+            .or(other.info.profile.fencing_epoch);
+        self.info.profile.repos.extend(other.info.profile.repos);
+        self.info.capabilities.extend(other.info.capabilities);
+        self.info.last_seen_ms = self.info.last_seen_ms.max(other.info.last_seen_ms);
+        if self.direct.is_none() {
+            self.direct = other.direct;
+            self.info.transports.direct = other.info.transports.direct.or(self
+                .info
+                .transports
+                .direct
+                .take());
+        }
+        if self.ssh.is_none() {
+            self.ssh = other.ssh;
+            self.info.transports.ssh = other.info.transports.ssh.or(self
+                .info
+                .transports
+                .ssh
+                .take());
+        }
+        self.legacy_direct = self.legacy_direct.take().or(other.legacy_direct);
+        self.legacy_ssh = self.legacy_ssh.take().or(other.legacy_ssh);
+        if self.info.transports.cloud.is_none() || !self.cloud_online && other.cloud_online {
+            self.info.transports.cloud = other.info.transports.cloud;
+            self.cloud_online = other.cloud_online;
+        }
+    }
+
     fn source(&mut self, src: &str) {
         if !self.info.sources.iter().any(|s| s == src) {
             self.info.sources.push(src.into())
@@ -108,24 +196,19 @@ fn target<'a>(
     name: &str,
     ssh: Option<(&str, u16)>,
 ) -> &'a mut ResolvedNode {
-    let index = nodes
-        .iter()
-        .position(|n| n.info.node_id == id || n.aliases.iter().any(|s| s == id))
-        .or_else(|| {
-            ssh.and_then(|(host, port)| {
-                nodes.iter().position(|n| {
-                    n.info
-                        .transports
-                        .ssh
-                        .as_ref()
-                        .is_some_and(|s| s.port == port && s.host.eq_ignore_ascii_case(host))
-                })
+    let index = nodes.iter().position(|n| n.matches_id(id)).or_else(|| {
+        ssh.and_then(|(host, port)| {
+            nodes.iter().position(|n| {
+                n.info
+                    .transports
+                    .ssh
+                    .as_ref()
+                    .is_some_and(|s| s.port == port && s.host.eq_ignore_ascii_case(host))
             })
-        });
+        })
+    });
     if let Some(i) = index {
-        if nodes[i].info.node_id != id {
-            nodes[i].aliases.push(id.into())
-        }
+        nodes[i].add_alias(id);
         return &mut nodes[i];
     }
     nodes.push(ResolvedNode::new(
@@ -179,6 +262,10 @@ fn configured_nodes(
     let mut local = ResolvedNode::new(&id, &cloud_sync::host_name());
     local.info.messaging_node_id = hub.map(|h| h.node_id().to_owned());
     local.info.is_local = true;
+    local.info.profile.canonical_node_id = Some(cloud.installation_id());
+    local.add_alias(&cloud.installation_id());
+    local.info.profile.os_arch = Some(cloud_sync::node_os_arch());
+    local.info.capabilities = cloud_sync::machine_capabilities();
     local.info.transports.local = true;
     local.source("local");
     let mut nodes = vec![local];
@@ -271,6 +358,7 @@ async fn collect_directory(
 ) -> (Vec<ResolvedNode>, Vec<SourceError>) {
     let cloud = CloudSyncManager::new(ctx.clone());
     let mut nodes = configured_nodes(ctx, hub, &cloud);
+    nodes[0].info.profile.repos = cloud_sync::registered_repo_slugs(ctx).await;
     let status = cloud.status();
     // An account-level directory and the active backend's Worker catalog are
     // independent: `account_viewer` reads the saved account backend, not the
@@ -315,7 +403,44 @@ async fn collect_directory(
             }
         }
     }
+    // An announcement can join previously independent direct, SSH and cloud records.
+    let mut index = 0;
+    while index < nodes.len() {
+        let mut candidate = index + 1;
+        while candidate < nodes.len() {
+            let other = &nodes[candidate];
+            let ids = std::iter::once(other.info.node_id.as_str())
+                .chain(other.aliases.iter().map(String::as_str))
+                .chain(other.info.messaging_node_id.as_deref())
+                .chain(other.info.profile.canonical_node_id.as_deref());
+            if ids.into_iter().any(|id| nodes[index].matches_id(id)) {
+                let other = nodes.remove(candidate);
+                nodes[index].absorb(other);
+                candidate = index + 1;
+            } else {
+                candidate += 1;
+            }
+        }
+        index += 1;
+    }
     for n in &mut nodes {
+        n.info
+            .profile
+            .canonical_node_id
+            .get_or_insert_with(|| n.info.node_id.clone());
+        let canonical = n.info.profile.canonical_node_id.as_deref();
+        n.info.profile.node_aliases = n.aliases.iter().map(String::as_str)
+            .chain(std::iter::once(n.info.node_id.as_str()))
+            .chain(n.info.messaging_node_id.as_deref())
+            .filter(|id| Some(*id) != canonical)
+            .map(str::to_owned)
+            .collect();
+        n.info.profile.node_aliases.sort();
+        n.info.profile.node_aliases.dedup();
+        n.info.profile.repos.sort();
+        n.info.profile.repos.dedup();
+        n.info.capabilities.sort();
+        n.info.capabilities.dedup();
         let transport = if n.info.is_local {
             "local"
         } else if n.direct.is_some() {
@@ -366,17 +491,65 @@ fn merge_cloud_nodes(
         }
         let is_self =
             Some(id) == status.device_id.as_deref() || id == field(value, "self_device_id");
+        let canonical = field(d, "canonical_node_id");
+        let messaging = field(d, "messaging_node_id");
+        let aliases: Vec<_> = d["node_aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         let n = if is_self {
             &mut nodes[0]
+        } else if let Some(index) = nodes.iter().position(|n| {
+            [id, canonical, messaging]
+                .into_iter()
+                .chain(aliases.iter().copied())
+                .any(|id| !id.is_empty() && n.matches_id(id))
+        }) {
+            &mut nodes[index]
         } else {
             target(nodes, id, field(d, "name"), None)
         };
-        n.cloud_online = d["online"] == true;
-        if n.info.transports.cloud.is_none() {
+        for alias in [id, canonical, messaging].into_iter().chain(aliases) {
+            n.add_alias(alias);
+        }
+        if !canonical.is_empty() && n.info.profile.canonical_node_id.is_none() {
+            n.info.profile.canonical_node_id = Some(canonical.into());
+        }
+        let online = d["online"] == true;
+        if n.info.transports.cloud.is_none() || !n.cloud_online && online {
+            n.cloud_online = online;
             n.info.transports.cloud = Some(CloudTransportInfo {
                 kind: kind.into(),
                 device_id: id.into(),
             });
+        }
+        if online
+            && !messaging.is_empty()
+            && d["peer_link"] == true
+            && n.info.messaging_node_id.is_none()
+        {
+            n.info.messaging_node_id = Some(messaging.into());
+        }
+        n.info.last_seen_ms = n
+            .info
+            .last_seen_ms
+            .max(d["last_seen_at"].as_u64().unwrap_or_default());
+        n.info.capabilities.extend(
+            d["capabilities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        if let Ok(profile) = serde_json::from_value::<kode_relay_protocol::NodeProfile>(d.clone()) {
+            n.info.profile.os_arch = n.info.profile.os_arch.take().or(profile.os_arch);
+            n.info.profile.repos.extend(profile.repos);
+            n.info.profile.repos.sort();
+            n.info.profile.repos.dedup();
+            n.info.profile.fencing_epoch = n.info.profile.fencing_epoch.or(profile.fencing_epoch);
         }
         n.source("cloud_worker");
     }
@@ -512,7 +685,7 @@ fn lookup<'a>(nodes: &'a [ResolvedNode], name: &str) -> Option<&'a ResolvedNode>
     }
     nodes
         .iter()
-        .find(|n| n.info.node_id == name || n.aliases.iter().any(|a| a == name))
+        .find(|n| n.matches_id(name))
         .or_else(|| nodes.iter().find(|n| n.info.display_name == name))
 }
 pub(crate) async fn create_remote_session(
@@ -710,7 +883,7 @@ pub async fn list_node_workspaces(
 
 /// Same projection as `messaging::workspaces::local(Command::List)`, without
 /// acquiring the Hub gate: reading a durable document is enough for a listing.
-fn local_workspaces(hub: Option<&Arc<Hub>>) -> (Value, Vec<Value>) {
+pub(crate) fn local_workspaces(hub: Option<&Arc<Hub>>) -> (Value, Vec<Value>) {
     let stored = hub
         .and_then(|h| h.store.document("workspaces").ok())
         .unwrap_or_default();
@@ -1018,10 +1191,83 @@ pub(crate) async fn artifact_request(
     let (_, response) = dispatch(ctx, client, &manager, &target, None, uri, Method::GET, None, None).await?;
     Ok(response)
 }
-async fn list(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
+#[derive(Default, Deserialize)]
+pub(crate) struct NodeQuery {
+    query: Option<String>,
+    #[serde(default, deserialize_with = "query_capabilities")]
+    required_capabilities: Vec<String>,
+    repo: Option<String>,
+}
+
+fn query_capabilities<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        List(Vec<String>),
+        Text(String),
+    }
+    Ok(match Input::deserialize(deserializer)? {
+        Input::List(values) => values,
+        Input::Text(text) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
+/// Match names or aliases and, for scheduling filters, rank eligible online nodes.
+pub(crate) fn filter_nodes(mut nodes: Vec<NodeInfo>, query: &NodeQuery) -> Vec<NodeInfo> {
+    let scheduling = !query.required_capabilities.is_empty() || query.repo.is_some();
+    if let Some(text) = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let text = text.to_lowercase();
+        nodes.retain(|node| {
+            [&node.node_id, &node.display_name]
+                .into_iter()
+                .chain(node.profile.canonical_node_id.iter())
+                .chain(node.messaging_node_id.iter())
+                .chain(node.profile.node_aliases.iter())
+                .any(|value| value.to_lowercase().contains(&text))
+        });
+    }
+    if scheduling {
+        nodes.retain(|node| {
+            node.online
+                && query
+                    .required_capabilities
+                    .iter()
+                    .all(|cap| node.capabilities.contains(cap))
+                && query
+                    .repo
+                    .as_ref()
+                    .is_none_or(|repo| node.profile.repos.contains(repo))
+        });
+        nodes.sort_by_key(|node| {
+            let rank = match node.preferred_transport.as_str() {
+                "local" => 0,
+                "direct" => 1,
+                "ssh" => 2,
+                "cloud" => 3,
+                _ => 4,
+            };
+            (rank, std::cmp::Reverse(node.last_seen_ms))
+        });
+    }
+    nodes
+}
+
+async fn list(Extension(ctx): Extension<Arc<Ctx>>, Query(query): Query<NodeQuery>) -> Json<Value> {
     let hub = ctx.node_hub.lock().upgrade();
     let (nodes, source_errors) = collect_directory(&ctx, hub.as_ref()).await;
-    let nodes: Vec<_> = nodes.into_iter().map(|node| node.info).collect();
+    let nodes = filter_nodes(nodes.into_iter().map(|node| node.info).collect(), &query);
     Json(json!({"nodes": nodes, "source_errors": source_errors}))
 }
 type Error = (StatusCode, String);
@@ -1597,6 +1843,58 @@ mod tests {
         );
         assert_eq!(nodes[3].info.node_id, "worker-a");
         assert!(nodes[3].cloud_online);
+    }
+
+    #[test]
+    fn resolves_cloud_aliases_and_ranks_matching_online_nodes() {
+        let st = status(json!([]), None);
+        let mut direct = ResolvedNode::new("direct", "Direct");
+        direct.info.online = true;
+        direct.info.preferred_transport = "direct".into();
+        direct.info.messaging_node_id = Some("hub-id".into());
+        let mut nodes = vec![direct];
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "account_relay",
+            "devices",
+            "device_id",
+            &json!({
+                "devices": [{
+                    "device_id": "relay-id", "canonical_node_id": "canonical",
+                    "messaging_node_id": "hub-id", "node_aliases": ["old-id"],
+                    "online": true, "capabilities": ["git"], "repos": ["org/repo"],
+                    "os_arch": "macos-arm64", "fencing_epoch": 3
+                }]
+            }),
+        );
+        assert_eq!(nodes.len(), 1);
+        for id in ["direct", "canonical", "hub-id", "relay-id", "old-id"] {
+            assert_eq!(lookup(&nodes, id).unwrap().info.node_id, "direct");
+        }
+        let direct = nodes.pop().unwrap().info;
+        let mut cloud = direct.clone();
+        cloud.node_id = "cloud".into();
+        cloud.preferred_transport = "cloud".into();
+        cloud.last_seen_ms = 1000;
+        let mut offline = direct.clone();
+        offline.online = false;
+        let selected = filter_nodes(
+            vec![cloud, offline, direct],
+            &NodeQuery {
+                query: None,
+                required_capabilities: vec!["git".into()],
+                repo: Some("org/repo".into()),
+            },
+        );
+        assert_eq!(
+            selected
+                .iter()
+                .map(|n| n.node_id.as_str())
+                .collect::<Vec<_>>(),
+            ["direct", "cloud"]
+        );
+        assert_eq!(selected[0].profile.fencing_epoch, Some(3));
     }
 
     #[test]
