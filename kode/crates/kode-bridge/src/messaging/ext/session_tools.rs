@@ -640,7 +640,56 @@ fn delegation_enabled(bot: Option<&bots::Bot>) -> bool {
     bot.and_then(|bot| bot.delegation.as_ref()).and_then(|d| d.enabled) != Some(false)
 }
 
-async fn session_policy(hub: &Arc<Hub>, source: &str, bot: Option<&bots::Bot>, settings: &integrations::Settings) -> Value {
+fn is_child_session(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> bool {
+    if hub.memory.lock().clone().is_some_and(|memory| {
+        crate::messaging::memory_routing::Routing::new(hub, &memory.root).is_child(&caller.session_id)
+    }) {
+        return true;
+    }
+    let mut keys = vec![caller.session_id.clone()];
+    if let Some(id) = caller.runtime_id {
+        keys.push(id.to_string());
+        keys.push(format!("kode:runtime:gui:{id}"));
+        if let Some(dto) = bridge_ctx.runtimes.snapshot(id) {
+            if matches!(dto["bot_kind"].as_str(), Some("subtask" | "helper" | "watch")) {
+                return true;
+            }
+            for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+                if let Some(v) = dto[field].as_str().filter(|s| !s.is_empty()) {
+                    if !keys.iter().any(|existing| existing == v) {
+                        keys.push(v.to_owned());
+                    }
+                }
+            }
+        }
+        if matches!(hub.ext.store.run_by_session(id), Ok(Some(_))) {
+            return true;
+        }
+    }
+    let Ok(tree) = hub.store.document(super::super::session_tree::DOCUMENT) else {
+        return false;
+    };
+    let Some(links) = tree["value"]["links"].as_object() else {
+        return false;
+    };
+    keys.iter().any(|key| {
+        let link = links.get(key).filter(|row| row["child_node_id"].is_null()).or_else(|| {
+            let id = key.strip_prefix("kode:runtime:gui:").unwrap_or(key).parse::<u64>().ok()?;
+            links.values().find(|row| row["child_node_id"].is_null() && row["child_id"].as_u64() == Some(id))
+        });
+        link.and_then(|row| row["parent"].as_str())
+            .map(str::trim)
+            .is_some_and(|parent| !parent.is_empty() && !keys.iter().any(|existing| existing == parent))
+    })
+}
+
+async fn session_policy(
+    hub: &Arc<Hub>,
+    bridge_ctx: &crate::Ctx,
+    caller: &CallerCtx,
+    bot: Option<&bots::Bot>,
+    settings: &integrations::Settings,
+) -> Value {
     let enabled = delegation_enabled(bot);
     let mut value = json!({
         "botId": bot.map(|bot| &bot.id),
@@ -649,9 +698,7 @@ async fn session_policy(hub: &Arc<Hub>, source: &str, bot: Option<&bots::Bot>, s
         "delegationRoles": [],
     });
     let digest = kode_memory::runtime_context::AutoDigest::load();
-    let child = hub.memory.lock().clone().is_some_and(|memory| {
-        crate::messaging::memory_routing::Routing::new(hub, &memory.root).is_child(source)
-    });
+    let child = is_child_session(hub, bridge_ctx, caller);
     if child {
         value["memoryConfig"]["read_only"] = json!(true);
     } else if digest.enabled {
@@ -682,7 +729,7 @@ async fn session_policy(hub: &Arc<Hub>, source: &str, bot: Option<&bots::Bot>, s
     let bot_override = bot.and_then(|b| b.delegation.as_ref()).and_then(|d| d.enabled);
     let (roles, policy) = tokio::join!(delegation_roles::catalog(hub, bot), settings.delegation_policy(hub));
     if let (Ok(roles), Ok(policy)) = (roles, policy) {
-        let auto_trigger = policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
+        let auto_trigger = !child && policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
         value["delegationRoles"] = json!(roles);
         value["delegationAutoScope"] = json!(policy.auto_scope);
         value["delegationAutoTrigger"] = json!(auto_trigger);
@@ -710,7 +757,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let mut tools = tool_definitions(bot.is_some());
     let settings = integrations::settings(&hub)?;
-    let mut value = session_policy(&hub, &caller.session_id, bot.as_ref(), &settings).await;
+    let mut value = session_policy(&hub, &bridge_ctx, &caller, bot.as_ref(), &settings).await;
     if !delegation_enabled(bot.as_ref()) {
         tools.retain(|tool| tool["name"] != "kode_sessions_create");
     } else if let Some(roles) = value["delegationRoles"].as_array().filter(|roles| !roles.is_empty()) {
@@ -731,7 +778,7 @@ pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> 
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let settings = integrations::settings(&hub)?;
-    let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, &caller.session_id, bot.as_ref(), &settings));
+    let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, &bridge_ctx, &caller, bot.as_ref(), &settings));
     value["workspaces"] = json!(workspace_catalog(&hub));
     value["agentConfigurations"] = json!(agents);
     value["sessionNaming"] = json!(crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)));

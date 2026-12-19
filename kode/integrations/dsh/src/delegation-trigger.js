@@ -10,7 +10,7 @@ export function delegationTriggerPolicy(settings, catalog) {
   if (catalog?.delegationAutoTrigger !== true) {
     const scope = catalog?.delegationAutoScope ?? settings?.delegation_auto_scope
     if (scope === 'explicit') return undefined
-    if (scope === 'partners' && catalog && !catalog.botId) return undefined
+    if (scope === 'partners' && !catalog?.botId) return undefined
   }
   const overridePrompt = normalizeTriggerPrompt(catalog?.delegationTrigger)
   if (overridePrompt) return { prompt: overridePrompt }

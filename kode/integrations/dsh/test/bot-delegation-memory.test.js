@@ -1022,7 +1022,14 @@ test('delegationTriggerPolicy, shouldReadDelegationTrigger, and DelegationTrigge
   // Plain session under partners scope gets no auto-trigger rule
   assert.equal(delegationTriggerPolicy(settings, { botId: null, delegationEnabled: true, delegationAutoScope: 'partners', delegationAutoTrigger: false }), undefined)
   assert.equal(delegationTriggerInput(settings, { codex: false, catalog: { botId: null, delegationEnabled: true, delegationAutoScope: 'partners', delegationAutoTrigger: false } }), undefined)
-  // Partner session under partners scope gets trigger rule
+  // Missing catalog under partners scope fails closed (does not leak global rule to plain sessions)
+  assert.equal(delegationTriggerPolicy(settings, undefined), undefined)
+  assert.equal(delegationTriggerInput(settings, { codex: false, catalog: undefined }), undefined)
+  // Partner session under partners scope gets trigger rule (even without explicit delegationAutoTrigger)
+  assert.deepEqual(
+    delegationTriggerPolicy(settings, { botId: 'b1' }),
+    { prompt: 'Global rule.' },
+  )
   assert.deepEqual(
     delegationTriggerPolicy(settings, { botId: 'b1', delegationEnabled: true, delegationAutoScope: 'partners', delegationAutoTrigger: true, delegationTrigger: { prompt: 'Partner rule.' } }),
     { prompt: 'Partner rule.' },

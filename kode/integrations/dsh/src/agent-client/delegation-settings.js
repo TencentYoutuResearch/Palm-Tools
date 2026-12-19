@@ -163,17 +163,17 @@
     return h('label', { className: 'kode-package-toggle' },
       h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) }))
   }
-  const DELEGATION_AUTO_SCOPES = [
-    { value: 'partners', label: '仅伙伴' },
-    { value: 'explicit', label: '仅显式触发' },
-    { value: 'all', label: '全部顶层会话' },
-  ]
-  const DELEGATION_AUTO_SCOPE_NOTES = {
-    partners: '仅伙伴会话自动应用委派触发规则，普通会话默认直接对话；仍可随时手动委派。',
-    explicit: '不自动注入委派触发规则，所有会话默认直接对话；仅在明确要求委派或伙伴独立开启时触发。',
-    all: '所有顶层会话每轮都会自动应用委派触发规则（子会话除外）。',
-  }
   function DelegationTriggerSettings({ slots, embedded = false }) {
+    const DELEGATION_AUTO_SCOPES = [
+      { value: 'partners', label: '仅伙伴' },
+      { value: 'explicit', label: '仅显式触发' },
+      { value: 'all', label: '全部顶层会话' },
+    ]
+    const DELEGATION_AUTO_SCOPE_NOTES = {
+      partners: '仅伙伴会话自动应用委派触发规则，普通会话默认直接对话；仍可随时手动委派。',
+      explicit: '不自动注入委派触发规则，所有会话默认直接对话；仅在明确要求委派或伙伴独立开启时触发。',
+      all: '所有顶层会话每轮都会自动应用委派触发规则（子会话除外）。',
+    }
     const { data, busy, error, recoveryNeeded, update } = useIntegrationSettings('local')
     const prompt = data?.settings.delegation_trigger_prompt
     const defaultPrompt = data?.delegationTrigger?.defaultPrompt
@@ -181,11 +181,11 @@
     const hasAutoScope = typeof rawAutoScope === 'string' && Object.hasOwn(DELEGATION_AUTO_SCOPE_NOTES, rawAutoScope)
     const autoScope = hasAutoScope ? rawAutoScope : 'partners'
     const scopeNote = DELEGATION_AUTO_SCOPE_NOTES[autoScope]
-    const triggerNote = autoScope === 'explicit'
-      ? '当前全局已设为「仅显式触发」；下方规则仅由独立开启委派的伙伴继承，职责列表仍可用于手动委派。'
-      : autoScope === 'partners'
-        ? '决定伙伴会话何时按职责自动委派。普通会话默认直接对话，保存后立即生效。'
-        : '决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。'
+    const triggerNote = !hasAutoScope || autoScope === 'all'
+      ? '决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。'
+      : autoScope === 'explicit'
+        ? '当前全局已设为「仅显式触发」；下方规则仅由独立开启委派的伙伴继承，职责列表仍可用于手动委派。'
+        : '决定伙伴会话何时按职责自动委派。普通会话默认直接对话，保存后立即生效。'
     const parts = [
       !data && !error && h(SkeletonRows, { label: '正在读取委派触发规则', control: 'button', note: true }),
       data && h('div', { className: 'kode-settings-card' },
