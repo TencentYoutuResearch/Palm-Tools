@@ -191,6 +191,7 @@ async fn child_lists_and_executes_only_its_bots_roles_and_obeys_live_disable() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
+    let main_token = register(&s, "main");
     let token = register(&s, "child");
     let work = tempfile::tempdir().unwrap();
     // The mock host accepts creates, but role resolution still checks the Agent registry.
@@ -228,11 +229,16 @@ async fn child_lists_and_executes_only_its_bots_roles_and_obeys_live_disable() {
             json!({"links":{"child":{"parent":"helper"},"helper":{"parent":"main"}}}),
         )
         .unwrap();
+    let main_catalog = get(&s, &main_token, "session-tools/catalog").await;
+    assert_eq!(main_catalog["botId"], bot["id"]);
+    assert_eq!(main_catalog["delegationAutoTrigger"], true);
+    assert_eq!(main_catalog["delegationTrigger"]["prompt"], "local only");
     let tools = get(&s, &token, "session-tools").await;
     let catalog = get(&s, &token, "session-tools/catalog").await;
     assert_eq!(catalog["botId"], bot["id"]);
     assert_eq!(catalog["delegationEnabled"], true);
-    assert_eq!(catalog["delegationTrigger"]["prompt"], "local only");
+    assert_eq!(catalog["delegationAutoTrigger"], false);
+    assert!(catalog.get("delegationTrigger").is_none());
     assert_eq!(catalog["delegationRoles"], tools["delegationRoles"]);
     assert_eq!(catalog["delegationRoles"].as_array().unwrap().len(), 1);
     let create = tools["tools"]
@@ -418,4 +424,189 @@ async fn bot_memory_overrides_global_and_keeps_author_project_and_private_scope(
         .await
         .unwrap()
         .contains("disabled"));
+}
+
+#[tokio::test]
+async fn delegation_auto_scope_composes_with_per_bot_overrides_and_keeps_roles_available() {
+    let s = server().await;
+    s.hub
+        .store
+        .save_document(
+            "delegation-roles",
+            0,
+            json!({"version":1,"roles":[role("qa", true)]}),
+        )
+        .unwrap();
+    let plain = register(&s, "plain-session");
+    let bot_inherit = register(&s, "bot-inherit-main");
+    let bot_force = register(&s, "bot-force-main");
+    let bot_off = register(&s, "bot-off-main");
+
+    let saved_inherit = bots(&s, json!({"action":"upsert","bot":{
+        "name":"Inherit","backend_key":"claude","delegation":{"roles":[role("qa", true)]}
+    }})).await;
+    let saved_force = bots(&s, json!({"action":"upsert","bot":{
+        "name":"Force","backend_key":"claude","delegation":{"enabled":true,"triggerPrompt":"Force rule","roles":[role("qa", true)]}
+    }})).await;
+    let saved_off = bots(&s, json!({"action":"upsert","bot":{
+        "name":"Off","backend_key":"claude","delegation":{"enabled":false,"roles":[role("qa", true)]}
+    }})).await;
+    bots(&s, json!({"action":"adopt","session":"bot-inherit-main","id":saved_inherit["saved_id"]})).await;
+    bots(&s, json!({"action":"adopt","session":"bot-force-main","id":saved_force["saved_id"]})).await;
+    bots(&s, json!({"action":"adopt","session":"bot-off-main","id":saved_off["saved_id"]})).await;
+
+    let set_scope = |scope| {
+        crate::messaging::integrations::change(
+            &s.hub,
+            crate::messaging::integrations::Change {
+                delegation_auto_scope: Some(scope),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+
+    // 1. Default "partners": plain session has roles for manual delegation but no auto-trigger; partners auto-trigger unless disabled.
+    let p_cat = get(&s, &plain, "session-tools/catalog").await;
+    assert_eq!(p_cat["delegationEnabled"], true);
+    assert_eq!(p_cat["delegationAutoScope"], "partners");
+    assert_eq!(p_cat["delegationAutoTrigger"], false);
+    assert!(p_cat.get("delegationTrigger").is_none());
+    assert_eq!(p_cat["delegationRoles"].as_array().unwrap().len(), 1);
+
+    let i_cat = get(&s, &bot_inherit, "session-tools/catalog").await;
+    assert_eq!(i_cat["delegationAutoTrigger"], true);
+    assert!(i_cat["delegationTrigger"]["prompt"].as_str().is_some());
+
+    let f_cat = get(&s, &bot_force, "session-tools/catalog").await;
+    assert_eq!(f_cat["delegationAutoTrigger"], true);
+    assert_eq!(f_cat["delegationTrigger"]["prompt"], "Force rule");
+
+    let o_cat = get(&s, &bot_off, "session-tools/catalog").await;
+    assert_eq!(o_cat["delegationEnabled"], false);
+    assert_eq!(o_cat["delegationAutoTrigger"], false);
+    assert!(o_cat.get("delegationTrigger").is_none());
+
+    // 2. "explicit": plain + inherit partner do not auto-trigger, but force-enabled partner still auto-triggers.
+    set_scope(crate::messaging::integrations::DelegationAutoScope::Explicit);
+    let p_exp = get(&s, &plain, "session-tools/catalog").await;
+    assert_eq!(p_exp["delegationAutoScope"], "explicit");
+    assert_eq!(p_exp["delegationAutoTrigger"], false);
+    assert!(p_exp.get("delegationTrigger").is_none());
+    assert_eq!(p_exp["delegationRoles"].as_array().unwrap().len(), 1);
+
+    let i_exp = get(&s, &bot_inherit, "session-tools/catalog").await;
+    assert_eq!(i_exp["delegationEnabled"], true);
+    assert_eq!(i_exp["delegationAutoTrigger"], false);
+    assert!(i_exp.get("delegationTrigger").is_none());
+    assert_eq!(i_exp["delegationRoles"].as_array().unwrap().len(), 1);
+
+    let f_exp = get(&s, &bot_force, "session-tools/catalog").await;
+    assert_eq!(f_exp["delegationAutoTrigger"], true);
+    assert_eq!(f_exp["delegationTrigger"]["prompt"], "Force rule");
+
+    // 3. "all": plain + inherit + force auto-trigger; disabled partner stays off.
+    set_scope(crate::messaging::integrations::DelegationAutoScope::All);
+    let p_all = get(&s, &plain, "session-tools/catalog").await;
+    assert_eq!(p_all["delegationAutoScope"], "all");
+    assert_eq!(p_all["delegationAutoTrigger"], true);
+    assert!(p_all["delegationTrigger"]["prompt"].as_str().is_some());
+    assert_eq!(get(&s, &bot_off, "session-tools/catalog").await["delegationAutoTrigger"], false);
+}
+
+#[tokio::test]
+async fn child_sessions_never_receive_delegation_auto_trigger_in_catalog_or_tools() {
+    let s = server().await;
+    s.hub
+        .store
+        .save_document(
+            "delegation-roles",
+            0,
+            json!({"version":1,"roles":[role("qa", true)]}),
+        )
+        .unwrap();
+    let plain_parent = register(&s, "plain-parent");
+    let plain_child = register(&s, "plain-child");
+    let bot_parent = register(&s, "bot-force-parent");
+    let bot_child = register(&s, "bot-force-child");
+
+    let saved_bot = bots(&s, json!({"action":"upsert","bot":{
+        "name":"ForceBot","backend_key":"claude","delegation":{"enabled":true,"triggerPrompt":"Force rule","roles":[role("qa", true)]}
+    }})).await;
+    let bot_id = saved_bot["saved_id"].as_str().unwrap().to_owned();
+    bots(&s, json!({"action":"adopt","session":"bot-force-parent","id":bot_id})).await;
+
+    crate::messaging::session_tree::link(
+        &s.hub.store,
+        crate::messaging::session_tree::Link {
+            child: "bot-force-child",
+            child_id: None,
+            child_node_id: None,
+            parent: "bot-force-parent",
+            parent_id: None,
+            kind: "helper",
+            title: "Bot helper",
+            agent: None,
+            model: None,
+        },
+    );
+    crate::messaging::session_tree::link(
+        &s.hub.store,
+        crate::messaging::session_tree::Link {
+            child: "plain-child",
+            child_id: None,
+            child_node_id: None,
+            parent: "plain-parent",
+            parent_id: None,
+            kind: "helper",
+            title: "Plain helper",
+            agent: None,
+            model: None,
+        },
+    );
+
+    let set_scope = |scope| {
+        crate::messaging::integrations::change(
+            &s.hub,
+            crate::messaging::integrations::Change {
+                delegation_auto_scope: Some(scope),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+
+    // Parent partner still gets auto-trigger under default "partners" scope, while its child does not.
+    let parent_cat = get(&s, &bot_parent, "session-tools/catalog").await;
+    assert_eq!(parent_cat["delegationAutoTrigger"], true);
+    assert_eq!(parent_cat["delegationTrigger"]["prompt"], "Force rule");
+
+    for scope in [
+        crate::messaging::integrations::DelegationAutoScope::Partners,
+        crate::messaging::integrations::DelegationAutoScope::Explicit,
+        crate::messaging::integrations::DelegationAutoScope::All,
+    ] {
+        set_scope(scope);
+        for endpoint in ["session-tools/catalog", "session-tools"] {
+            let child_resp = get(&s, &bot_child, endpoint).await;
+            assert_eq!(child_resp["botId"], bot_id);
+            assert_eq!(child_resp["delegationEnabled"], true);
+            assert_eq!(child_resp["delegationAutoTrigger"], false);
+            assert!(child_resp.get("delegationTrigger").is_none());
+            assert_eq!(child_resp["delegationRoles"].as_array().unwrap().len(), 1);
+            assert_eq!(child_resp["memoryConfig"]["read_only"], true);
+        }
+    }
+
+    // Under "all", a plain parent auto-triggers while its child never does.
+    let plain_parent_cat = get(&s, &plain_parent, "session-tools/catalog").await;
+    assert_eq!(plain_parent_cat["delegationAutoScope"], "all");
+    assert_eq!(plain_parent_cat["delegationAutoTrigger"], true);
+    assert!(plain_parent_cat["delegationTrigger"]["prompt"].as_str().is_some());
+
+    let plain_child_cat = get(&s, &plain_child, "session-tools/catalog").await;
+    assert_eq!(plain_child_cat["delegationAutoScope"], "all");
+    assert_eq!(plain_child_cat["delegationAutoTrigger"], false);
+    assert!(plain_child_cat.get("delegationTrigger").is_none());
+    assert_eq!(plain_child_cat["delegationRoles"].as_array().unwrap().len(), 1);
 }

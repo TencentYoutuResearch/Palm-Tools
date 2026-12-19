@@ -1126,30 +1126,40 @@ printf '{"id":2,"result":{"data":[{"id":"%s","isDefault":true}]}}\n' "$KODE_MODE
         assert_eq!(models[2].default_reasoning_effort.as_deref(), Some("low"));
     }
 
-    /// A tclaude stand-in: the wrapper's validation probe and the Agent SDK's
-    /// `initialize` control request. A real launch records its arguments.
+    /// Exercise both the wrapper validation probe and SDK initialize request.
     fn tclaude_fixture(dir: &std::path::Path, sdk: bool) -> std::path::PathBuf {
-        let cli = dir.join("tclaude-fixture");
-        std::fs::write(&cli, format!(r#"#!/bin/sh
+        if sdk {
+            std::fs::write(dir.join("sdk.jsonl"), r#"{"type":"system","subtype":"init"}
+{"type":"control_response","response":{"subtype":"success","request_id":"kode-models","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Use the default model","resolvedModel":"claude-a[1m]","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-a[1m]","displayName":"claude-a[1m]","description":"x0.00 credits","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-b[1m]","displayName":"claude-b[1m]","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"sdk-only[1m]","displayName":"sdk-only[1m]","supportsEffort":true,"supportedEffortLevels":["max"]}]}}}
+"#).unwrap();
+        }
+        let (name, script) = if cfg!(windows) {
+            ("tclaude-fixture.cmd", r#"@echo off
+if "%~1"=="--print" goto sdk
+if not "%~1"=="--model" exit /b 2
+if not "%~2"=="kode-model-discovery" exit /b 2
+echo Available models: claude-a[1m], claude-b[1m], opusplan
+exit /b 1
+:sdk
+set /p request=
+if not exist "%~dp0sdk.jsonl" exit /b 3
+type "%~dp0sdk.jsonl"
+"#)
+        } else {
+            ("tclaude-fixture", r#"#!/bin/sh
 if [ "$1" = --model ] && [ "$2" = kode-model-discovery ]; then
-  printf 'model "%s" is not available.\nAvailable models: claude-a[1m], claude-b[1m], opusplan\n' "$2"
+  echo 'Available models: claude-a[1m], claude-b[1m], opusplan'
   exit 1
 fi
-if [ "$1" = --print ]; then
-  read -r request
-  {}
-  exit 0
-fi
-printf '%s\n' "$@" > "$(dirname "$0")/arguments"
-while read -r line; do :; done
-"#,
-            if sdk {
-                r#"printf '%s\n' '{"type":"system","subtype":"init"}'
-printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"kode-models","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Use the default model","resolvedModel":"claude-a[1m]","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-a[1m]","displayName":"claude-a[1m]","description":"x0.00 credits","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-b[1m]","displayName":"claude-b[1m]","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"sdk-only[1m]","displayName":"sdk-only[1m]","supportsEffort":true,"supportedEffortLevels":["max"]}]}}}'
-exit 0"#
-            } else {
-                "exit 3"
-            })).unwrap();
+[ "$1" = --print ] || exit 2
+read -r request
+response="$(dirname "$0")/sdk.jsonl"
+[ -f "$response" ] || exit 3
+cat "$response"
+"#)
+        };
+        let cli = dir.join(name);
+        std::fs::write(&cli, script).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

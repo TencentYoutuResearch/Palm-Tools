@@ -109,20 +109,96 @@ impl Default for Settings {
     }
 }
 
+pub(super) const DELEGATION_POLICY_KEY: &str = "delegation-policy";
+
+/// Controls which top-level sessions automatically receive per-turn delegation
+/// trigger rules. Stored in its own `"delegation-policy"` document so older
+/// binaries that deserialize `"integrations"` with `#[serde(deny_unknown_fields)]`
+/// remain rollback-compatible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationAutoScope {
+    /// Never inject automatic delegation trigger rules unless a partner explicitly enables delegation.
+    Explicit,
+    /// Inject automatic delegation trigger rules only for partner (bot) sessions.
+    #[default]
+    Partners,
+    /// Inject automatic delegation trigger rules for all top-level sessions.
+    All,
+}
+
+impl DelegationAutoScope {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "explicit" => Some(Self::Explicit),
+            "partners" => Some(Self::Partners),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    pub fn auto_triggers_session(self, has_bot: bool, bot_override: Option<bool>) -> bool {
+        match bot_override {
+            Some(false) => false,
+            Some(true) => true,
+            None => match self {
+                Self::Explicit => false,
+                Self::Partners => has_bot,
+                Self::All => true,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DelegationPolicy {
+    pub prompt: String,
+    pub default_prompt: String,
+    pub auto_scope: DelegationAutoScope,
+}
+
+impl DelegationPolicy {
+    pub(super) fn effective_prompt(&self) -> String {
+        if self.prompt.trim().is_empty() {
+            self.default_prompt.clone()
+        } else {
+            self.prompt.clone()
+        }
+    }
+}
+
+pub fn delegation_auto_scope(hub: &Hub) -> Result<DelegationAutoScope> {
+    let row = hub.store.document(DELEGATION_POLICY_KEY)?;
+    if row["value"].is_null() {
+        return Ok(DelegationAutoScope::default());
+    }
+    Ok(row["value"]["auto_scope"]
+        .as_str()
+        .and_then(DelegationAutoScope::parse)
+        .unwrap_or_default())
+}
+
 impl Settings {
-    pub(super) async fn delegation_policy(&self, hub: &Arc<Hub>) -> Result<(String, String)> {
+    pub(super) async fn delegation_policy(&self, hub: &Arc<Hub>) -> Result<DelegationPolicy> {
         let Some(controller) = super::agent_authority::node(hub)? else {
-            return Ok((self.delegation_trigger_prompt.clone(), DEFAULT_DELEGATION_TRIGGER_PROMPT.into()));
+            return Ok(DelegationPolicy {
+                prompt: self.delegation_trigger_prompt.clone(),
+                default_prompt: DEFAULT_DELEGATION_TRIGGER_PROMPT.into(),
+                auto_scope: delegation_auto_scope(hub)?,
+            });
         };
         let response = super::agent_authority::request_delegation(hub, &controller, None, None).await?;
         let prompt = response["prompt"].as_str().context("invalid delegation policy")?;
         let default = response["default_prompt"].as_str().filter(|s| !s.is_empty()).context("invalid default delegation policy")?;
-        Ok((prompt.into(), default.into()))
-    }
-
-    pub(super) async fn delegation_trigger(&self, hub: &Arc<Hub>) -> Result<String> {
-        let (prompt, default) = self.delegation_policy(hub).await?;
-        Ok(if prompt.trim().is_empty() { default } else { prompt })
+        let auto_scope = response["auto_scope"]
+            .as_str()
+            .and_then(DelegationAutoScope::parse)
+            .unwrap_or_default();
+        Ok(DelegationPolicy {
+            prompt: prompt.into(),
+            default_prompt: default.into(),
+            auto_scope,
+        })
     }
 }
 
@@ -149,6 +225,7 @@ pub struct Change {
     pub auto_archive_delegated_sessions: Option<bool>,
     pub session_naming_prompt: Option<String>,
     pub delegation_trigger_prompt: Option<String>,
+    pub delegation_auto_scope: Option<DelegationAutoScope>,
     pub worktree_root_dir: Option<String>,
     pub worktree_auto_cleanup: Option<bool>,
     pub worktree_cleanup_ttl_hours: Option<u64>,
@@ -198,6 +275,12 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
         }
         value.delegation_trigger_prompt = prompt.to_owned();
     }
+    let next_auto_scope = if let Some(scope) = patch.delegation_auto_scope {
+        super::agent_authority::require_local_owner(hub)?;
+        Some(scope)
+    } else {
+        None
+    };
     if let Some(root_dir) = patch.worktree_root_dir {
         value.worktree_root_dir = validate_worktree_root_dir(&root_dir)?;
     }
@@ -236,11 +319,20 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     crate::messaging::session_lifecycle::Policy::from_settings(&value).validate()?;
     crate::runtime_retention::Policy::from_settings(&value).validate()?;
     let row = hub.store.document("integrations")?;
-    hub.store.save_document(
+    let mut edits = vec![(
         "integrations",
         row["revision"].as_u64().unwrap_or(0),
         serde_json::to_value(&value)?,
-    )?;
+    )];
+    if let Some(scope) = next_auto_scope {
+        let policy_row = hub.store.document(DELEGATION_POLICY_KEY)?;
+        edits.push((
+            DELEGATION_POLICY_KEY,
+            policy_row["revision"].as_u64().unwrap_or(0),
+            json!({ "version": 1, "auto_scope": scope }),
+        ));
+    }
+    hub.store.save_documents(edits)?;
     Ok(value)
 }
 pub fn settings(hub: &Hub) -> Result<Settings> {

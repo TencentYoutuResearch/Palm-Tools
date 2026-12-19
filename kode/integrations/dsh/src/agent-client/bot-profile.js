@@ -1704,7 +1704,7 @@
     const snap = reg ? useSyncExternalStore(reg.subscribe, reg.getSnapshot) : { data: null }
     const profiles = (snap?.data && snap.data.profiles) || []
     const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
-    const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, loading: true, error: '' })
+    const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, autoScope: null, loading: true, error: '' })
     const [syncing, setSyncing] = useState(false)
     const [syncNotice, setSyncNotice] = useState('')
     const [syncError, setSyncError] = useState('')
@@ -1721,6 +1721,7 @@
           roles: Array.isArray(result?.roles) ? result.roles : [],
           triggerPrompt: result?.triggerPrompt ?? null,
           defaultTriggerPrompt: result?.defaultTriggerPrompt ?? null,
+          autoScope: typeof result?.autoScope === 'string' ? result.autoScope : null,
           loading: false,
           error: '',
         })
@@ -1740,6 +1741,7 @@
       || globalState.defaultTriggerPrompt
       || ''
     const globalMessagingEnabled = integration?.data?.settings?.messaging_enabled
+    const globalAutoScope = integration?.data?.settings?.delegation_auto_scope ?? globalState.autoScope ?? 'partners'
     const updateDelegation = patch => {
       setSyncNotice(''); setSyncError('')
       onChange({
@@ -1782,7 +1784,9 @@
         ? '已为该伙伴停用委派，对话中不会注入委派触发规则或自动派发子任务。'
         : globalMessagingEnabled === false
           ? '跟随全局设置（当前全局会话通信已关闭）。'
-          : '跟随全局会话通信设置，使用该伙伴的职责与触发规则。'
+          : globalAutoScope === 'explicit'
+            ? '跟随全局设置（当前全局为仅显式触发，不会自动注入委派规则；可切为「独立开启」强制启用）。'
+            : '跟随全局会话通信设置，使用该伙伴的职责与触发规则。'
     return h(React.Fragment, null,
       inherited && h('div', { className: 'kode-bot-sync-notice kode-bot-delegation-inherit', role: 'status' },
         h('div', { className: 'kode-bot-delegation-inherit-copy' },

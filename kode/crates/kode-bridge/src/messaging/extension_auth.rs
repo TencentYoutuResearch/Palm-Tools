@@ -615,7 +615,7 @@ mod tests {
                     .join(".kode/bots-runtime")
                     .join(id)
                     .join("main/directory-test");
-                assert_eq!(profile["env"][variable], json!(root));
+                assert_eq!(Path::new(profile["env"][variable].as_str().unwrap()), root);
             }
             assert_eq!(
                 request.profile_for(home.path(), None).unwrap(),
