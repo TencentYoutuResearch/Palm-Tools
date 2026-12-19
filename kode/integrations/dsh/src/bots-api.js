@@ -50,7 +50,7 @@ const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', impo
 const BOT_FIELDS = [
   'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
   'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
-  'workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'created_at', 'updated_at',
+  'workspaces', 'auto_workspace_binding', 'dismissed_workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'created_at', 'updated_at',
 ]
 export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => BOT_FIELDS.includes(key)))
 let catalog

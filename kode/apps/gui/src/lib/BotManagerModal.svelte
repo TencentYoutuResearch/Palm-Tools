@@ -59,7 +59,7 @@
   function save(event: SubmitEvent) {
     event.preventDefault()
     if (!draft || busy) return
-    const { inferred_workspaces, inferred_project_scopes, ...stored } = draft
+    const { inferred_workspaces, inferred_project_scopes, notification_unread, avatar_image, ...stored } = draft
     void mutate({ action: 'upsert', bot: {
       ...stored,
       name: draft.name.trim(),

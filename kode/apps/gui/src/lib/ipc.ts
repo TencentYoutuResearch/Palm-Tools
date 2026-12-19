@@ -65,6 +65,7 @@ export interface BotRecord {
   id: string
   name: string
   avatar?: string | null
+  avatar_image?: string | null
   banner?: string | null
   persona?: string
   tagline?: string | null
