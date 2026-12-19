@@ -46,7 +46,6 @@ export function botLaunchOptions(bot: BotRecord, roster: BotRoster) {
   }
 }
 
-
 export function findPartnerTerminal(tabs: readonly TabInfo[], botId: string, aliases: readonly string[]) {
   return tabs.find(tab =>
     !tab.sharedRuntime && !tab.exited && tab.status !== 'exited'

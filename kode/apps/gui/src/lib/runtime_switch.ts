@@ -30,6 +30,7 @@ import {
   protectedBotMainIds,
   reorderAfterBatch,
   runPool,
+  runtimeNativeThread,
   shouldLogMoveBatch,
   SnapshotPoller,
   targetActiveAfterBatch,
@@ -704,11 +705,13 @@ export async function continueInTui(
     const row = snapshot?.sessions.find((item) => item.runtime === 'dsh' && (
       item.id === tab?.id || [item.runtime_session_id, item.native_thread_id, item.session_uuid].some((id) => id && aliases.includes(id))
     ))
-    const native = row?.native_thread_id
-      || (row?.session_uuid !== row?.runtime_session_id ? row?.session_uuid : undefined)
+    const native = runtimeNativeThread(row)
       || tab?.nativeThreadId
+      || (tab?.sessionId !== tab?.dshSessionId ? tab?.sessionId : undefined)
     const resume = native && target?.view.backends.includes(backend) && (!row || row.backend_key === backend) ? native : undefined
-    const local = resume && get(tabs).find((item) => !item.sharedRuntime && !item.exited && item.sessionId === resume && item.backendKey === backend)
+    const local = resume && get(tabs).find((item) =>
+      !item.sharedRuntime && !item.exited && item.status !== 'exited' && item.transportKind !== 'acp'
+      && item.endpointId?.kind !== 'remote' && item.sessionId === resume && item.backendKey === backend)
     if (local) { selectTab(local.id); return local }
     if (resume && row && snapshot?.runtimes.dsh && row.status !== 'exited') {
       const source = get(tabs).find((item) => item.id === row.id)

@@ -337,13 +337,17 @@
       if (bot && botMainSessionTab([tab], botMainAliases(bot))) {
         await openBot(bot)
       } else {
-        await continueInTui(tab, tab.backendKey, {
+        const created = await continueInTui(tab, tab.backendKey, {
           ...(bot ? botLaunchOptions(bot, botRoster) : { permissionMode: tab.permissionMode }),
           cwd: tab.cwd,
           model: tab.model,
           botId: undefined,
           title: tab.title,
         })
+        const session = created.guiRuntimeSessionId ?? created.sessionId
+        if (bot && session) {
+          botRoster = await ipc.mutateBots({ action: 'adopt', session, id: bot.id })
+        }
       }
     } catch (error) {
       migrationFailed(tab, error instanceof Error ? error.message : String(error))
@@ -3532,7 +3536,7 @@
               <span class="parked-spinner" aria-hidden="true"></span>
               <strong>{tr(tab.status === 'idle' ? 'extensions.parked.moving' : 'extensions.parked.busy', { name: dshView?.view.title ?? 'dsh' })}</strong>
             {/if}
-            <button class="btn-ghost" disabled={parkedContinuation !== null || modeMoving} onclick={() => void continueParked(tab)}>
+            <button class="btn-primary" disabled={parkedContinuation !== null || modeMoving} onclick={() => void continueParked(tab)}>
               {tr('extensions.parked.continueTui')}
             </button>
             {#if dshView}

@@ -6,6 +6,18 @@
 export type ViewStep = 'discover' | 'start' | 'connect' | 'sync' | 'ready'
 export type SwitchStep = ViewStep | 'stop' | 'import' | 'open' | 'resume'
 
+/** DSH's provisional session UUID is its conversation id, not a CLI thread. */
+export function runtimeNativeThread(row?: {
+  runtime_session_id?: string
+  native_thread_id?: string | null
+  session_uuid?: string | null
+}): string | undefined {
+  const native = row?.native_thread_id?.trim()
+  if (native) return native
+  const uuid = row?.session_uuid?.trim()
+  return uuid && uuid !== row?.runtime_session_id ? uuid : undefined
+}
+
 export type RuntimeProbeSnapshot = {
   runtimes?: Record<string, boolean> | null
 }
@@ -244,8 +256,8 @@ export interface BotRosterLike {
 
 /**
  * Collect every session identifier (dsh session id or aliased native thread id)
- * belonging to a bot's main conversation so runtime switches and tab alignment
- * never archive or evict a bot's main session.
+ * belonging to a bot's main conversation. Tab cleanup preserves these rows,
+ * while runtime migration uses them to carry the partner's binding forward.
  */
 export function protectedBotMainIds(roster: BotRosterLike): Set<string> {
   const ids = new Set<string>()

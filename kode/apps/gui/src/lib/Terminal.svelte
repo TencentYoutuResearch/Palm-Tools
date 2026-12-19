@@ -1664,11 +1664,6 @@
     disposeCodexMouseSelection?.()
     webglLoadGeneration++
     resizeObserver?.disconnect()
-    if (resizeTimer != null) tasks.cancelTimeout(resizeTimer)
-    if (viewportRepairRaf != null) tasks.cancelFrame(viewportRepairRaf)
-    if (searchDebounceTimer != null) tasks.cancelTimeout(searchDebounceTimer)
-    if (countRafId != null) tasks.cancelFrame(countRafId)
-    if (mlSearchRafId != null) tasks.cancelFrame(mlSearchRafId)
     searchGen++  // 作废所有挂起的 chunk
     pendingViewportStick = false
     if (_onCmdDown) window.removeEventListener('keydown', _onCmdDown)

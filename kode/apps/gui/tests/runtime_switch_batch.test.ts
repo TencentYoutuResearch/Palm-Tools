@@ -11,6 +11,7 @@ import {
   protectedBotMainIds,
   reorderAfterBatch,
   runPool,
+  runtimeNativeThread,
   shouldLogMoveBatch,
   SnapshotPoller,
   targetActiveAfterBatch,
@@ -225,3 +226,11 @@ test('createRuntimeProbe prefers lightweight shared_runtime_runtimes and falls b
   assert.equal(fallbackCalls, 1)
 })
 
+
+
+test('a DSH conversation UUID alone cannot be passed to CLI resume', () => {
+  const logical = { runtime_session_id: 'dsh-conversation', session_uuid: 'dsh-conversation' }
+  assert.equal(runtimeNativeThread(logical), undefined)
+  assert.equal(runtimeNativeThread({ ...logical, native_thread_id: 'cli-thread' }), 'cli-thread')
+  assert.equal(runtimeNativeThread({ ...logical, session_uuid: 'legacy-cli-thread' }), 'legacy-cli-thread')
+})

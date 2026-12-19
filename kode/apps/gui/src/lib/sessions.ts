@@ -1,4 +1,5 @@
 import { visiblePoll } from './visible_poll'
+import { runtimeNativeThread } from './runtime_switch_batch'
 import { writable, get, derived } from 'svelte/store'
 import { invoke, type UnlistenFn } from './host_bridge.ts'
 import {
@@ -376,8 +377,7 @@ async function sharedSessions(): Promise<SharedSession[]> {
   return snapshot.sessions.filter(row => row.runtime === 'dsh')
 }
 function sharedTab(row: SharedSession): TabInfo {
-  // DSH publishes its own conversation ID as session_uuid before binding a CLI thread.
-  const nativeThreadId = row.native_thread_id || (row.session_uuid !== row.runtime_session_id ? row.session_uuid : undefined)
+  const nativeThreadId = runtimeNativeThread(row)
   return {
     id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp',
     backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, nativeThreadId,
