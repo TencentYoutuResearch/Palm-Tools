@@ -23,24 +23,6 @@ export async function botWorkspacePicker({ inDsh, until, seedPartner, profile, s
   const partnerFixture = await seedPartner(profile, backendKey)
   setPartnerFixture(partnerFixture)
   const { paths, read } = partnerFixture
-  const { id: botId } = await read()
-  // Wait for the Fake ACP greeting to reach the session directory before
-  // opening Settings, which binds to that conversation immediately.
-  const sessionId = await inDsh(`(async () => {
-    const response = await fetch('/api/kode/bots', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ action: 'greet', id: ${JSON.stringify(botId)}, idempotency_key: 'walkthrough-partner-greeting' }),
-    })
-    const result = await response.json()
-    if (!response.ok) throw new Error(result.error || 'Fake ACP greeting failed')
-    return result.sessionId
-  })()`)
-  assert.ok(sessionId, 'Fake ACP greeting returned no conversation')
-  await until(() => inDsh(`(async () => {
-    const response = await fetch('/api/kode/bots')
-    const bot = (await response.json()).bots?.find(item => item.id === ${JSON.stringify(botId)})
-    return bot?.main_session_id === ${JSON.stringify(sessionId)} && Boolean(bot.last_message_preview)
-  })()`), 'partner conversation published')
   const pickButton = (selector, text) => inDsh(`(() => {
     const button = [...document.querySelectorAll(${JSON.stringify(selector)})]
       .find(item => item.textContent.trim() === ${JSON.stringify(text)} || item.title === ${JSON.stringify(text)})
@@ -62,9 +44,36 @@ export async function botWorkspacePicker({ inDsh, until, seedPartner, profile, s
   await inDsh(`window.addEventListener('error', event => {
     if (event.message) window.__walkthroughLastError = event.message
   })`)
-  await inDsh(`location.hash = 'kode-open-session=' + encodeURIComponent(${JSON.stringify(sessionId)})`)
-  await until(() => inDsh("document.body.innerText.includes('acp:')"), 'partner greeting rendered')
-  await until(() => pickButton('button, [role=tab]', '设置'), 'partner conversation settings tab')
+  await until(() => pickButton('button', '全部伙伴'), 'partner roster navigation')
+  await until(() => inDsh(`(() => {
+    const button = [...document.querySelectorAll('.kode-bots-page button')]
+      .find(item => item.textContent.trim().startsWith('我的伙伴'))
+    button?.click()
+    return Boolean(button)
+  })()`), 'partner roster tab')
+  assert.equal((await read()).main_session ?? null, null, 'partner already has a main session')
+  await inDsh(`(() => {
+    const fetch = window.fetch
+    window.__walkthroughGreetingRequests = 0
+    window.fetch = function (input, init) {
+      if (String(input).includes('/api/kode/bots') && typeof init?.body === 'string' &&
+          JSON.parse(init.body).action === 'greet') window.__walkthroughGreetingRequests++
+      return fetch.call(window, input, init)
+    }
+    window.__walkthroughRestoreFetch = () => { window.fetch = fetch }
+  })()`)
+  await until(() => inDsh(`(() => {
+    const card = [...document.querySelectorAll('.kode-bot-directory-card')].find(item =>
+      item.textContent.includes('Walkthrough Partner'))
+    const buttons = [...(card?.querySelectorAll('button') ?? [])]
+    const chat = buttons.find(button => button.textContent.trim() === '发消息')
+    const settings = buttons.find(button => button.textContent.trim() === '设置')
+    if (!chat || !settings || chat.disabled || settings.disabled) return false
+    chat.click()
+    settings.click()
+    return true
+  })()`), 'first greeting and settings requested together')
+  const boundSession = await until(async () => (await read())?.main_session?.session_id, 'main session bound')
   await until(() => pickButton('.kode-bot-settings-nav button', '模型与运行'), 'runtime and permissions tab')
   const runtimeAgent = () => inDsh("document.querySelector('.kode-bot-settings-pane')?.textContent.includes('Walkthrough ACP')")
   await until(runtimeAgent, 'Fake ACP selected in runtime settings')
@@ -104,6 +113,9 @@ export async function botWorkspacePicker({ inDsh, until, seedPartner, profile, s
   await until(() => pickButton('.kode-bot-settings-nav button', '插件与技能'), 'skills tab')
   assert.equal(await inDsh("!!document.querySelector('.kode-bot-settings-pane .kode-error')"), false)
   assert.equal(await inDsh('window.__walkthroughLastError ?? null'), null)
+  assert.equal((await read()).main_session?.session_id, boundSession)
+  assert.equal(await inDsh('window.__walkthroughGreetingRequests'), 1)
+  await inDsh('window.__walkthroughRestoreFetch()')
 }
 
 export async function filePreviewPermissions({ partnerFixture, inDsh, until }) {

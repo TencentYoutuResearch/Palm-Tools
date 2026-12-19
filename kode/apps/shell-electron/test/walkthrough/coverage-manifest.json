@@ -172,7 +172,7 @@
         "/api/v1/messaging/workbench/workspaces"
       ],
       "assertions": [
-        "Fake ACP greeting opens",
+        "Concurrent first greeting and settings share the main session and permit workspace save",
         "Internal and missing directories excluded",
         "Regular and narrow viewport",
         "Typed folder persists and skills has no stale errors",

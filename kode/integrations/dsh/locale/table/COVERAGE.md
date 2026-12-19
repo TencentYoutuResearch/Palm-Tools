@@ -45,7 +45,7 @@
 
 ### src/agent-client.js
 
-- `428` 插件与技能
+- `414` 插件与技能
 
 ### src/agent-client/account-devices.js
 
@@ -68,91 +68,91 @@
 
 ### src/agent-client/bot-profile.js
 
-- `716` 无法开启伙伴主对话
-- `720` 伙伴尚未创建主对话，请先编辑设置或发送首条消息
-- `1014` 伙伴头像视图
-- `1358` 已由插件提供
-- `1499` 插件与技能
-- `1519` 主对话还在用旧的 Agent
-- `1520` 主对话还在用旧的模型
-- `1521` 主对话的工作区与伙伴设置不一致
-- `1522` 主对话还没收到最新的角色与连接器说明
-- `1583` 伙伴头像与配套背景
-- `1594` 还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。
-- `1603` 资料卡与侧栏名片横幅（Banner）
-- `1604` 实时作用于本页顶部名片条、侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。
-- `1606` 资料卡横幅风格
-- `1608` 无横幅
-- `1613` 自定义资料卡横幅颜色
-- `1959` 无法打开主机与服务设置
-- `1980` 已更新插件配置。
-- `1982` 更新插件配置失败，请重试。
-- `2044` 清理重复技能失败
-- `2077` 更新插件启停状态失败，请重试。
-- `2089` 已重载当前伙伴主对话进程。
-- `2099` 本伙伴能力概览
-- `2103` 在插件与技能中心管理 →
-- `2107` 专属插件
-- `2110` 全局继承插件
-- `2113` 单体技能
-- `2124` 当前 Kode 服务版本较旧，暂不支持分伙伴安装插件；更新 Kode 服务后即可为本伙伴独立启停专属插件。
-- `2140` 已安装插件
-- `2146` 收起可添加插件
-- `2159` 正在读取插件列表
-- `2163` 暂无已安装插件
-- `2164` 可前往「插件与技能中心」登记 Git 或本地插件来源并分配给本伙伴。
-- `2177` 仅限指定伙伴
-- `2183` 仅本伙伴独享
-- `2187` 子会话 / 定时 Watch 继承：已开启
-- `2187` 子会话 / 定时 Watch 继承：默认不继承
-- `2197` 确认停用
-- `2219` 全局继承
-- `2227` 去中心调整 ↗
-- `2232` 单体技能（SkillHub & 本机）
-- `2233` 与插件包内含技能自动查重；若已被上方插件覆盖将自动提示防重装。
-- `2235` 前往 SkillHub 挑技能 ↗
-- `2241` 插件详情
-- `2323` 默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。
-- `2325` 已保存伙伴设置。
-- `2330` 已把最新配置同步到主对话。
-- `2353` 基本身份
-- `2357` 必填
-- `2358` 在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。
-- `2364` 显示在侧栏伙伴副标题与悬浮资料卡顶部，概括核心分工。
-- `2366` 一句话定位
-- `2366` 例如：逐条审 PR，指出风险
-- `2370` 决定伙伴日常汇报与对话的表达习惯，不影响其技术判断与工具权限。
-- `2375` 角色职责说明
-- `2376` 定义伙伴负责什么、按什么标准做事、何时向你请示；摘要会展示在资料卡「关于」区域。
-- `2380` 修改保存后将自动写入伙伴人设提示词
-- `2385` 头像与对话背景
-- `2386` 点选立即切换
-- `2387` 点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。
-- `2393` 主对话还没跟上这些设置
-- `2396` 一键同步到主对话
-- `2397` 这个伙伴还没有主对话，开始一次对话即可。
-- `2399` 默认工作区已改
-- `2400` 保存后主对话仍留在原目录；要换到新目录请重开对话。
-- `2401` 在新工作区重开对话
-- `2404` 执行引擎与权限
-- `2409` 驱动该伙伴主对话、子任务与定时关注的底层 CLI / Harness。
-- `2415` 留空则跟随所选 Agent 的全局默认模型配置。
-- `2421` 约束该伙伴在所有会话及后台关注任务中可申请的最高权限。
-- `2426` 工作区与代码库范围
-- `2431` 新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。
-- `2438` 对外消息发送策略
-- `2443` 伙伴要发出去的消息会先放进看板「待你处理」，你改好、点发送才会发出。
-- `2460` 专属记忆范围
-- `2461` 该伙伴沉淀的长期偏好与约定隔离在此命名空间下。
-- `2464` 管理记忆
-- `2468` 存放伙伴专属技能、临时脚本与独立产物。
-- `2473` 将过往历史对话重新恢复为该伙伴的当前主对话。
-- `2486` 主对话生命周期
-- `2487` 重新触发伙伴开场问候，或解绑当前主对话以便下次开启全新上下文。
-- `2500` 危险操作
-- `2530` ✓ 已是最新配置
-- `2532` 同步到主对话
-- `2535` 保存更改
+- `733` 无法开启伙伴主对话
+- `739` 伙伴尚未创建主对话，请先编辑设置或发送首条消息
+- `1063` 伙伴头像视图
+- `1407` 已由插件提供
+- `1548` 插件与技能
+- `1568` 主对话还在用旧的 Agent
+- `1569` 主对话还在用旧的模型
+- `1570` 主对话的工作区与伙伴设置不一致
+- `1571` 主对话还没收到最新的角色与连接器说明
+- `1632` 伙伴头像与配套背景
+- `1643` 还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。
+- `1652` 资料卡与侧栏名片横幅（Banner）
+- `1653` 实时作用于本页顶部名片条、侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。
+- `1655` 资料卡横幅风格
+- `1657` 无横幅
+- `1662` 自定义资料卡横幅颜色
+- `2008` 无法打开主机与服务设置
+- `2029` 已更新插件配置。
+- `2031` 更新插件配置失败，请重试。
+- `2093` 清理重复技能失败
+- `2126` 更新插件启停状态失败，请重试。
+- `2138` 已重载当前伙伴主对话进程。
+- `2148` 本伙伴能力概览
+- `2152` 在插件与技能中心管理 →
+- `2156` 专属插件
+- `2159` 全局继承插件
+- `2162` 单体技能
+- `2173` 当前 Kode 服务版本较旧，暂不支持分伙伴安装插件；更新 Kode 服务后即可为本伙伴独立启停专属插件。
+- `2189` 已安装插件
+- `2195` 收起可添加插件
+- `2208` 正在读取插件列表
+- `2212` 暂无已安装插件
+- `2213` 可前往「插件与技能中心」登记 Git 或本地插件来源并分配给本伙伴。
+- `2226` 仅限指定伙伴
+- `2232` 仅本伙伴独享
+- `2236` 子会话 / 定时 Watch 继承：已开启
+- `2236` 子会话 / 定时 Watch 继承：默认不继承
+- `2246` 确认停用
+- `2268` 全局继承
+- `2276` 去中心调整 ↗
+- `2281` 单体技能（SkillHub & 本机）
+- `2282` 与插件包内含技能自动查重；若已被上方插件覆盖将自动提示防重装。
+- `2284` 前往 SkillHub 挑技能 ↗
+- `2290` 插件详情
+- `2372` 默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。
+- `2374` 已保存伙伴设置。
+- `2379` 已把最新配置同步到主对话。
+- `2402` 基本身份
+- `2406` 必填
+- `2407` 在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。
+- `2413` 显示在侧栏伙伴副标题与悬浮资料卡顶部，概括核心分工。
+- `2415` 一句话定位
+- `2415` 例如：逐条审 PR，指出风险
+- `2419` 决定伙伴日常汇报与对话的表达习惯，不影响其技术判断与工具权限。
+- `2424` 角色职责说明
+- `2425` 定义伙伴负责什么、按什么标准做事、何时向你请示；摘要会展示在资料卡「关于」区域。
+- `2429` 修改保存后将自动写入伙伴人设提示词
+- `2434` 头像与对话背景
+- `2435` 点选立即切换
+- `2436` 点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。
+- `2442` 主对话还没跟上这些设置
+- `2445` 一键同步到主对话
+- `2446` 这个伙伴还没有主对话，开始一次对话即可。
+- `2448` 默认工作区已改
+- `2449` 保存后主对话仍留在原目录；要换到新目录请重开对话。
+- `2450` 在新工作区重开对话
+- `2453` 执行引擎与权限
+- `2458` 驱动该伙伴主对话、子任务与定时关注的底层 CLI / Harness。
+- `2464` 留空则跟随所选 Agent 的全局默认模型配置。
+- `2470` 约束该伙伴在所有会话及后台关注任务中可申请的最高权限。
+- `2475` 工作区与代码库范围
+- `2480` 新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。
+- `2487` 对外消息发送策略
+- `2492` 伙伴要发出去的消息会先放进看板「待你处理」，你改好、点发送才会发出。
+- `2509` 专属记忆范围
+- `2510` 该伙伴沉淀的长期偏好与约定隔离在此命名空间下。
+- `2513` 管理记忆
+- `2517` 存放伙伴专属技能、临时脚本与独立产物。
+- `2522` 将过往历史对话重新恢复为该伙伴的当前主对话。
+- `2535` 主对话生命周期
+- `2536` 重新触发伙伴开场问候，或解绑当前主对话以便下次开启全新上下文。
+- `2549` 危险操作
+- `2579` ✓ 已是最新配置
+- `2581` 同步到主对话
+- `2584` 保存更改
 
 ### src/agent-client/bots-page.js
 
@@ -487,7 +487,7 @@
 | --- | --- | --- |
 | src/agent-client/bots-page.js | 180 |  ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''} |
 | src/agent-client/bots-page.js | 257 |  : ''}。你会通过看板管理任务，清晰简洁地向用户汇报进展，并在遇到重要决策或风险时主动询问用户。 |
-| src/agent-client/bot-profile.js | 2118 |  : mcpCount > 0 ? `${mcpCount} 项关联` :  |
+| src/agent-client/bot-profile.js | 2167 |  : mcpCount > 0 ? `${mcpCount} 项关联` :  |
 | src/agent-client/mentions.js | 569 |  ? (isRemote ? `远程伙伴 · ${data.node}` :  |
 | src/agent-client/composer.js | 261 |  ? `${who} 未能接收：${receipt.detail \|\|  |
 | src/agent-client/composer.js | 260 |  ? `已派发给 ${who}（${receipt.detail \|\|  |
@@ -513,8 +513,8 @@
 | src/agent-client/integration-hub.js | 888 | ${enabled ? '停用' : '启用'} ${name} |
 | src/agent-client/capability-hub.js | 688 | ${enabledPkgs.length} 个启用插件 |
 | src/agent-client/remote-device-conversation.js | 420 | ${entry.messageCount} 条消息 |
-| src/agent-client/bot-profile.js | 2190 | ${entry.name} 子会话与定时 Watch 继承 |
-| src/agent-client/bot-profile.js | 2221 | ${entry.skills.length} Skills · 全局生效（普通工作区与全部伙伴共享）；如需对「${bot.name}」单独控制，请前往插件中心切为「仅指定伙伴」。 |
+| src/agent-client/bot-profile.js | 2239 | ${entry.name} 子会话与定时 Watch 继承 |
+| src/agent-client/bot-profile.js | 2270 | ${entry.skills.length} Skills · 全局生效（普通工作区与全部伙伴共享）；如需对「${bot.name}」单独控制，请前往插件中心切为「仅指定伙伴」。 |
 | src/agent-client/remote-device-conversation.js | 419 | ${entry.toolCount} 次工具调用 |
 | src/agent-client/helpers.js | 159 | ${files[0]} 等 ${files.length} 个文件 |
 | src/agent-client/integration-hub.js | 747 | ${hostName ?? host ?? '本机'} 的 ${name} |
@@ -580,14 +580,14 @@
 | src/agent-client/integration-hub.js | 657 | : `查看 ${source.id} 详情`, onClick: () => openPreview(source.id) },  |
 | src/agent-client/integration-hub.js | 658 | : `编辑 ${source.id}`,  |
 | src/agent-client/agent-controls.js | 15 | : agent ? `Agent：${label}` : `模型：${label}`,  |
-| src/agent-client/bot-profile.js | 2116 | MCP 授权（${agentLabel}） |
+| src/agent-client/bot-profile.js | 2165 | MCP 授权（${agentLabel}） |
 | src/agent-client/capability-hub.js | 633 | MCP: ${item.mcp.length} 项待检测 |
 | src/agent-client/capability-hub.js | 630 | MCP: ${pendingMcpCount} 项待授权 |
 | src/agent-client/capability-hub.js | 1354 | ★ ${skill.stars ?? 0} · 下载 ${(skill.downloads ?? 0).toLocaleString()} · SkillHub |
-| src/agent-client/bot-profile.js | 2195 | 「${bot.name}」是最后一个伙伴，移出后将停用「${entry.name}」，确认？ |
+| src/agent-client/bot-profile.js | 2244 | 「${bot.name}」是最后一个伙伴，移出后将停用「${entry.name}」，确认？ |
 | src/agent-client/capability-hub.js | 407 | 「${botName}」操作失败：${msg} |
-| src/agent-client/bot-profile.js | 2032 | 「${entry.name}」已关闭子会话 / 定时 Watch 继承（仅主对话生效）。 |
-| src/agent-client/bot-profile.js | 2031 | 「${entry.name}」已开启子会话 / 定时 Watch 继承。 |
+| src/agent-client/bot-profile.js | 2081 | 「${entry.name}」已关闭子会话 / 定时 Watch 继承（仅主对话生效）。 |
+| src/agent-client/bot-profile.js | 2080 | 「${entry.name}」已开启子会话 / 定时 Watch 继承。 |
 | src/agent-client/capability-hub.js | 887 | 「${item.name}」已停用（已保留上次伙伴勾选记录）。 |
 | src/agent-client/capability-hub.js | 884 | 「${item.name}」已切换为全局生效（普通工作区与全部伙伴共享）。 |
 | src/agent-client/capability-hub.js | 886 | 「${item.name}」已更新为仅指定伙伴生效（普通工作区不加载）。 |
@@ -595,12 +595,12 @@
 | src/agent-client/integration-hub.js | 793 | 一键授权 ${loginable.length} 项 |
 | src/agent-client/integration-hub.js | 761 | 一键授权完成：成功 ${ok.length} 项 |
 | src/agent-client/bots-page.js | 420 | 专属插件：${plugin.name} |
-| src/agent-client/bot-profile.js | 2146 | 为${bot.name}添加插件 |
+| src/agent-client/bot-profile.js | 2195 | 为${bot.name}添加插件 |
 | src/agent-client/helpers.js | 126 | 主机返回了无效响应（HTTP ${response.status ?? '未知'}），请检查连接后重试。 |
 | src/agent-client/capability-hub.js | 816 | 主机：${row.name} |
 | src/agent-client/capability-hub.js | 53 | 仅 ${botCount} 位伙伴 · 普通工作区不加载 |
-| src/agent-client/bot-profile.js | 2101 | 仅对「${bot.name}」生效；普通工作区只加载全局能力，不加载伙伴专属插件。 |
-| src/agent-client/bot-profile.js | 2208 | 从 ${bot.name} 移出 ${entry.name} |
+| src/agent-client/bot-profile.js | 2150 | 仅对「${bot.name}」生效；普通工作区只加载全局能力，不加载伙伴专属插件。 |
+| src/agent-client/bot-profile.js | 2257 | 从 ${bot.name} 移出 ${entry.name} |
 | src/agent-client/mentions.js | 577 | 伙伴: ${data.bots} |
 | src/agent-client/session-appearance.js | 352 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
 | src/agent-client/wecom-settings.js | 119 | 伙伴绑定的机器人（${state.bots.length}） |
@@ -610,21 +610,21 @@
 | src/agent-client/capability-hub.js | 557 | 全局生效中，点击切换为仅面向 ${bot.name} 启用 ${item.name} |
 | src/agent-client/mentions.js | 471 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
 | src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
-| src/agent-client/bot-profile.js | 2142 | 关闭右侧滑块仅将插件从「${bot.name}」移出，不影响其他伙伴；普通工作区不加载伙伴专属插件。 |
+| src/agent-client/bot-profile.js | 2191 | 关闭右侧滑块仅将插件从「${bot.name}」移出，不影响其他伙伴；普通工作区不加载伙伴专属插件。 |
 | src/agent-client/settings-page.js | 710 | 删除 ${draft.name}？ |
-| src/agent-client/bot-profile.js | 2504 | 删除伙伴「${bot.name}」 |
+| src/agent-client/bot-profile.js | 2553 | 删除伙伴「${bot.name}」 |
 | src/agent-client/settings-page.js | 486 | 到 ${outcome.to} |
 | src/agent-client/capability-hub.js | 621 | 单体技能 · ${item.origin \|\| 'SkillHub'} |
 | src/agent-client/remote-device-conversation.js | 946 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/capability-hub.js | 410 | 取消最后一个伙伴后将停用「${item.name}」（不删除来源仓库），确认？ |
 | src/agent-client/settings-page.js | 487 | 可更新到 ${outcome.latest} |
-| src/agent-client/bot-profile.js | 2183 | 同时装于：${others.join('、')} |
+| src/agent-client/bot-profile.js | 2232 | 同时装于：${others.join('、')} |
 | src/agent-client/remote-device-conversation.js | 10 | 命令第 ${n} 行 |
 | src/agent-client/cli-access-ui.js | 259 | 在 ${hostName} 上操作；完成后返回此处验证。 |
 | src/agent-client/integration-hub.js | 738 | 在 ${name} 中登录 ${row.name} |
 | src/agent-client/bot-connectors.js | 405 | 在企微后台「智能机器人」里选 API 模式 → 长连接，复制 Bot ID 和 Secret 填到这里。一个企微机器人对应一个伙伴；它所在的单聊和群都会转给这个伙伴，回复也由它发出。 |
 | src/agent-client/integration-hub.js | 761 | 失败 ${failed.length} 项（${failed.map(label).join('、')}），可单独点击重试 |
-| src/agent-client/bot-profile.js | 2155 | 安装给${bot.name} |
+| src/agent-client/bot-profile.js | 2204 | 安装给${bot.name} |
 | src/agent-client/memory-audit.js | 265 | 审计确认正文重复，保留 ${keep.id} |
 | src/agent-client/host-settings.js | 124 | 将中断 ${warning.length} 个运行中的会话；已保存的对话和排队消息会保留。 |
 | src/agent-client/remote-device-conversation.js | 23 | 展开 ${n} 行 |
@@ -633,35 +633,35 @@
 | src/agent-client/mentions.js | 470 | 展开更多远程会话 (+${hidden}) |
 | src/agent-client/mentions.js | 578 | 工作区: ${data.workspaces} |
 | src/agent-client/capability-hub.js | 1103 | 已为「${ok.map(b => b.name).join('、')}」重载会话进程。 |
-| src/agent-client/bot-profile.js | 2020 | 已仅面向「${bot.name}」安装插件「${item.name}」（普通工作区不加载）。 |
+| src/agent-client/bot-profile.js | 2069 | 已仅面向「${bot.name}」安装插件「${item.name}」（普通工作区不加载）。 |
 | src/agent-client/tapd-settings.js | 76 | 已保存并通过 ${res.verified.channel === 'mcp' ? 'TAPD MCP' : 'TAPD OpenAPI'} 验证（可访问 ${res.verified.workspace_count ?? 0} 个项目） |
-| src/agent-client/bot-profile.js | 2075 | 已停用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（已保留原生效作用域）。 |
+| src/agent-client/bot-profile.js | 2124 | 已停用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（已保留原生效作用域）。 |
 | src/agent-client/capability-hub.js | 1046 | 已停用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（已保留原生效作用域）。 |
 | src/agent-client/capability-hub.js | 1002 | 已停用并移除技能「${name \|\| slug}」。 |
-| src/agent-client/bot-profile.js | 2010 | 已取消最后一个伙伴并停用「${entry.name}」。 |
-| src/agent-client/bot-profile.js | 2074 | 已启用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（保持原生效作用域）。 |
+| src/agent-client/bot-profile.js | 2059 | 已取消最后一个伙伴并停用「${entry.name}」。 |
+| src/agent-client/bot-profile.js | 2123 | 已启用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（保持原生效作用域）。 |
 | src/agent-client/capability-hub.js | 1046 | 已启用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（保持原生效作用域）。 |
 | src/agent-client/settings-page.js | 575 | 已在启动参数中自定义 ${spec.argFlag}，此开关不生效。 |
 | src/agent-client/settings-page.js | 575 | 已在环境变量中自定义 ${spec.envVar}，此开关不生效。 |
 | src/agent-client/capability-hub.js | 1086 | 已完成 ${sources.length} 个插件来源的同步。 |
 | src/agent-client/remote-device-conversation.js | 418 | 已完成，用时 ${formatRemoteDuration(entry.durationMs)} |
-| src/agent-client/bot-profile.js | 1999 | 已将「${entry.name}」从「${bot.name}」移出（不影响其他伙伴）。 |
+| src/agent-client/bot-profile.js | 2048 | 已将「${entry.name}」从「${bot.name}」移出（不影响其他伙伴）。 |
 | src/agent-client/integration-hub.js | 851 | 已按授权伙伴（${authorizedBots.map(b => b.name).join('、')}）绑定的 Agent CLI 自动裁剪，不打扰未安装此插件的伙伴。 |
 | src/agent-client/settings-page.js | 486 | 已更新${outcome.from ?  |
 | src/agent-client/capability-hub.js | 1002 | 已更新技能「${name \|\| slug}」的伙伴分配。 |
 | src/agent-client/capability-hub.js | 476 | 已有 ${provider} |
-| src/agent-client/bot-profile.js | 2042 | 已清理重复技能副本「${conflict.skillSlug}」，统一使用插件版本。 |
+| src/agent-client/bot-profile.js | 2091 | 已清理重复技能副本「${conflict.skillSlug}」，统一使用插件版本。 |
 | src/agent-client/capability-hub.js | 1070 | 已清理重复技能副本「${conflict.skillSlug}」，统一使用插件版本。 |
-| src/agent-client/bot-profile.js | 1342 | 已由插件 ${pluginProvider} 提供 |
-| src/agent-client/bot-profile.js | 1342 | 已由插件 ${pluginProvider} 提供 |
-| src/agent-client/bot-profile.js | 1355 | 已由插件 ${pluginProvider} 提供，无需重复安装 |
+| src/agent-client/bot-profile.js | 1391 | 已由插件 ${pluginProvider} 提供 |
+| src/agent-client/bot-profile.js | 1391 | 已由插件 ${pluginProvider} 提供 |
+| src/agent-client/bot-profile.js | 1404 | 已由插件 ${pluginProvider} 提供，无需重复安装 |
 | src/agent-client/wecom-settings.js | 48 | 已获取 ${(res.sessions ?? []).length} 个企微会话 |
 | src/agent-client/capability-hub.js | 1345 | 已装: ${existing.botIds.length} 伙伴 ▾ |
-| src/agent-client/bot-profile.js | 2064 | 已重新启用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（保持伙伴级作用域）。 |
+| src/agent-client/bot-profile.js | 2113 | 已重新启用「${pkg.displayName \|\| pkg.name \|\| packageKey}」（保持伙伴级作用域）。 |
 | src/agent-client/integration-hub.js | 903 | 当前仅限指定伙伴：${authorizedBots.length ? authorizedBots.map(b => b.name).join('、') : (currentScope.botIds.join('、') \|\| '未分配')}（普通工作区只加载全局能力，不加载伙伴专属插件）。 |
-| src/agent-client/bot-profile.js | 2156 | 所有已登记插件均已对「${bot.name}」生效。 |
-| src/agent-client/bot-profile.js | 961 | 打开 ${row.bot.name} 设置 |
-| src/agent-client/bot-profile.js | 962 | 打开 ${row.bot.name} 设置 |
+| src/agent-client/bot-profile.js | 2205 | 所有已登记插件均已对「${bot.name}」生效。 |
+| src/agent-client/bot-profile.js | 1010 | 打开 ${row.bot.name} 设置 |
+| src/agent-client/bot-profile.js | 1011 | 打开 ${row.bot.name} 设置 |
 | src/agent-client/agent-appearance-and-model.js | 326 | 打开伙伴 ${bot.name} 设置 |
 | src/agent-client/capability-hub.js | 950 | 技能「${name \|\| slug}」已切换为全局生效（普通工作区与全部伙伴共享）。 |
 | src/agent-client/capability-hub.js | 948 | 技能「${name \|\| slug}」已切换为全局生效，但部分伙伴旧副本清理失败，可单独重试。 |

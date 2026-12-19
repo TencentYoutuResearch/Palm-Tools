@@ -26,7 +26,6 @@ are per-checkpoint planning estimates. Cold DSH dependency installation can
 extend the run. Set `KODE_WALKTHROUGH_NPM_CACHE` to a dedicated test cache
 to reuse downloads, and `KODE_WALKTHROUGH_REPORT_DIR` for artifacts.
 
-The partner settings scenario opens an already-published Fake ACP
-conversation. Opening settings while the first greeting is still binding has
-previously produced an unknown-session renderer error and remains a separate
-product issue.
+The partner settings scenario opens Chat and Settings together before a main
+session exists. It checks that the Fake ACP greeting uses one request, retains
+the main session through settings save, and produces no renderer error.

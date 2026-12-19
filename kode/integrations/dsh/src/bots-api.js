@@ -1042,6 +1042,16 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     invalidateDetails()
     return { sessionId }
   }
+  const greetings = new Map()
+  const greetOnce = input => {
+    if (input.force || input.fresh) return withBot(input.id, () => greet(input))
+    const existing = greetings.get(input.id)
+    if (existing) return existing
+    const task = withBot(input.id, () => greet(input))
+      .finally(() => greetings.delete(input.id))
+    greetings.set(input.id, task)
+    return task
+  }
   const disposeWebhooks = ctx.webServer.register({ kind: 'prefix', path: '/api/kode/bot-webhooks', auth: 'anonymous', handler: async (req, res) => {
     await connectorsStore.handleWebhook(req, res)
   } })
@@ -1113,7 +1123,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
         return send(res, 200, await ensureBotHome(ctx, roster, bot))
       }
       if (input?.action === 'start') return send(res, 200, await withBot(input.id, () => start(input)))
-      if (input?.action === 'greet') return send(res, 200, await withBot(input.id, () => greet(input)))
+      if (input?.action === 'greet') return send(res, 200, await greetOnce(input))
       if (input?.action === 'open_for_notification') {
         return send(res, 200, await withBot(input.id, async () => {
           const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.id)
