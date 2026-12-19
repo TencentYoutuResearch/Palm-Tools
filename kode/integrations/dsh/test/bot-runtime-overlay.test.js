@@ -159,18 +159,40 @@ test('MCP manifests resolve local paths and select protocol-compatible transport
   put(join(path, 'run.js'), '')
   put(join(path, '.codex-plugin/plugin.json'), JSON.stringify({ mcpServers: './other.json' }))
   put(join(path, 'other.json'), JSON.stringify({ mcpServers: {
-    script: { command: 'node', args: ['${CODEX_PLUGIN_ROOT}/run.js'] },
-    remote: { type: 'sse', url: 'https://example.org/sse', headers: { Authorization: 'fixture' } },
+    script: {
+      command: 'node',
+      args: ['${CODEX_PLUGIN_ROOT}/run.js', '--config=${CLAUDE_PLUGIN_ROOT}/cache/config.json'],
+      env: { PORT: 9000, ENABLED: true },
+    },
+    remote: { type: 'sse', url: 'https://example.org/sse', headers: { Authorization: 'fixture', 'X-Count': 2 } },
     kode: { command: 'invalid' },
   } }))
   const profile = { botCapabilities: botCapabilities(hub, context) }
+  const original = Object.getOwnPropertyDescriptor(process.versions, 'electron')
+  Object.defineProperty(process.versions, 'electron', { value: 'test', configurable: true })
+  t.after(() => {
+    if (original) Object.defineProperty(process.versions, 'electron', original)
+    else delete process.versions.electron
+  })
   const codex = codexPluginServers(profile)
   assert.equal(codex.script.args[0], join(codex.script.cwd, 'run.js'))
+  assert.equal(codex.script.args[1], '--config=' + join(codex.script.cwd, 'cache/config.json'))
+  assert.deepEqual(codex.script.env, { PORT: '9000', ENABLED: 'true' })
+  assert.equal(codex.remote.env.ELECTRON_RUN_AS_NODE, '1')
   assert.equal(codex.kode, undefined)
   assert.deepEqual(acpPluginServers(profile, { sse: true }).find(server => server.name === 'remote'), {
-    name: 'remote', type: 'sse', url: 'https://example.org/sse', headers: [{ name: 'Authorization', value: 'fixture' }],
+    name: 'remote', type: 'sse', url: 'https://example.org/sse', headers: [{ name: 'Authorization', value: 'fixture' }, { name: 'X-Count', value: '2' }],
   })
-  assert.equal(acpPluginServers(profile).find(server => server.name === 'remote').command, process.execPath)
+  for (const name of ['script', 'remote']) {
+    const server = acpPluginServers(profile).find(server => server.name === name)
+    assert.equal(server.command, process.execPath)
+    assert.ok(server.env.some(row => row.name === 'ELECTRON_RUN_AS_NODE' && row.value === '1'))
+  }
+  symlinkSync(home, join(path, 'cache'))
+  assert.equal(botCapabilities(hub, context).servers.has('script'), false, 'missing leaf through escape link is refused')
+  rmSync(join(path, 'cache'))
+  put(join(path, 'other.json'), JSON.stringify({ traversal: { command: 'node', args: ['--config=${PLUGIN_ROOT}/sub/../file'] } }))
+  assert.equal(botCapabilities(hub, context).servers.has('traversal'), false)
   put(join(home, 'escaped.json'), JSON.stringify({ escaped: { command: 'node' } }))
   rmSync(join(path, 'other.json'))
   symlinkSync(join(home, 'escaped.json'), join(path, 'other.json'))

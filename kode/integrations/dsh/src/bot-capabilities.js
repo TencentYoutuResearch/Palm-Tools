@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
-import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { permitted, policyFor } from './native-extensions.js'
 
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(value)
@@ -22,6 +22,19 @@ function readInside(root, path, limit = 256 * 1024) {
   return readFileSync(file, 'utf8')
 }
 
+// The target may be created later by the MCP server. Existing components,
+// including dangling links, must still resolve inside the release.
+function pluginPath(root, value) {
+  if (value.split(/[/\\]/).includes('..')) throw new Error('Invalid plugin path')
+  const path = resolve(root, value)
+  for (let parent = path; ; parent = dirname(parent)) {
+    if (lstatSync(parent, { throwIfNoEntry: false })) {
+      contained(root, parent)
+      return path
+    }
+  }
+}
+
 function pluginServers(root) {
   const result = new Map()
   const read = path => {
@@ -33,11 +46,13 @@ function pluginServers(root) {
     if (Array.isArray(config)) { for (const row of config) load(row); return }
     for (const [name, row] of Object.entries(config?.mcpServers ?? config?.mcp_servers ?? config ?? {})) {
       if (!id(name) || name === 'kode' || !row || row.enabled === false) continue
-      const expand = value => value.replace(/\$\{(?:CLAUDE_|CODEX_|CURSOR_|CODEBUDDY_)?PLUGIN_ROOT\}/g, root)
+      const expand = value => String(value).replace(/\$\{(?:CLAUDE_|CODEX_|CURSOR_|CODEBUDDY_)?PLUGIN_ROOT\}/g, root)
       const pathValue = value => {
-        const expanded = expand(value)
-        if (expanded !== value || /^\.\.?[/\\]/.test(value)) return contained(root, resolve(root, expanded))
-        return expanded
+        const flag = /^(--[\w-]+=)(.*)$/s.exec(value)
+        const path = flag?.[2] ?? value
+        const expanded = expand(path)
+        if (expanded !== path || /^\.\.?[/\\]/.test(path)) return (flag?.[1] ?? '') + pluginPath(root, expanded)
+        return value
       }
       if (typeof row.command === 'string') {
         const command = row.command.includes('/') && !isAbsolute(row.command) && !row.command.startsWith('${')
@@ -128,10 +143,11 @@ export function readBotSkill(skills, { skill, path = 'SKILL.md' } = {}) {
 
 const pairs = values => Object.entries(values).map(([name, value]) => ({ name, value }))
 
+const relayEnvironment = () => process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}
 const relay = fileURLToPath(new URL('./plugin-mcp-relay.js', import.meta.url))
 
 function remoteEnvironment(server) {
-  return { KODE_PLUGIN_MCP_REMOTE: JSON.stringify({ type: server.type, url: server.url, headers: server.headers }) }
+  return { ...relayEnvironment(), KODE_PLUGIN_MCP_REMOTE: JSON.stringify({ type: server.type, url: server.url, headers: server.headers }) }
 }
 
 export function acpPluginServers(profile, transports) {
@@ -143,7 +159,7 @@ export function acpPluginServers(profile, transports) {
       name,
       command: process.execPath,
       args: [relay, command, cwd, ...args],
-      env: pairs(env),
+      env: pairs({ ...env, ...relayEnvironment() }),
     }
   })
 }

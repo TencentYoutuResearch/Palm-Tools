@@ -5,6 +5,7 @@ import { mkdtemp, readFile, realpath, stat, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { botSkillCommandInput } from '../src/delegation-trigger.js'
 import { AcpSession } from '../src/acp-session.js'
 import { withModelVariantFast } from '../src/model-fast.js'
 const fixture = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
@@ -264,4 +265,17 @@ test('Claude auth launcher is directly executable', { skip: process.platform ===
   assert.equal(await realpath(first.slice(2)), await realpath(process.execPath))
   assert.equal((await stat(cli)).mode & 0o777, 0o700)
   assert.equal(execFileSync(cli, ['auth', 'status', '--json'], { encoding: 'utf8' }).trim(), 'auth status --json')
+})
+
+test('ACP history strips assistant-only partner skill command instructions', async () => {
+  const input = botSkillCommandInput('partner-skill', false)
+  assert.deepEqual(input.annotations, { audience: ['assistant'] })
+  assert.equal(botSkillCommandInput('partner-skill', true).annotations, undefined)
+  const session = new AcpSession({ type: 'custom', executable: process.execPath, args: [fixture],
+    env: { KODE_ACP_REPLAY_ROWS: JSON.stringify([['user', 'original', '/partner-skill do it\n' + input.text]]) } }, tmpdir())
+  try {
+    const result = await session.readHistory('original-thread', AbortSignal.timeout(5000))
+    assert.deepEqual(result.timeline.find(row => row.role === 'user'), { kind: 'text', role: 'user', text: '/partner-skill do it' })
+    assert.doesNotMatch(JSON.stringify(result), /Apply the partner skill/)
+  } finally { await session.close() }
 })

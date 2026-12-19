@@ -29,7 +29,7 @@ import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
-import { botSkillInput, delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
+import { botSkillCommandInput, botSkillInput, delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
 import { autoRecallEvent, memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rememberToolHits } from './memory-keywords.js'
 
@@ -882,7 +882,7 @@ export class AgentRuntimeAdapter {
       if (taskBoard) input.push(taskBoard)
       const partnerSkills = runtime.profile?.botCapabilities?.skills
       if (command && partnerSkills?.has(command.name)) {
-        input.push({ type: 'text', text: `Apply the partner skill "${command.name}" to the user's request. Read it with kode_skill_read first.` })
+        input.push(botSkillCommandInput(command.name, codex))
         command = undefined
       }
       const partnerIndex = !command && !options.nativeContinuation && runtime.partnerSkillThread !== binding.threadId

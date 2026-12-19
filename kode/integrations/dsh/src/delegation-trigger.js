@@ -61,14 +61,22 @@ export function taskBoardInput({ codex, steering = false, catalog } = {}) {
 const botSkillHeader = '[Kode partner skills]\n'
 const botSkillEnd = '\n[/Kode partner skills]'
 
+function botSkillBlock(text, codex) {
+  return {
+    type: 'text',
+    text: botSkillHeader + text + botSkillEnd,
+    ...(!codex ? { annotations: { audience: ['assistant'] } } : {}),
+  }
+}
+
 export function botSkillInput(skills, codex) {
   if (!skills?.size) return
   const index = [...skills].slice(0, 100).map(([name, { description }]) => `- ${name}: ${JSON.stringify(description.replaceAll('[', '(').replaceAll(']', ')'))}`)
-  return {
-    type: 'text',
-    text: botSkillHeader + 'Use kode_skill_read to read a skill before applying it.\n' + index.join('\n') + botSkillEnd,
-    ...(!codex ? { annotations: { audience: ['assistant'] } } : {}),
-  }
+  return botSkillBlock('Use kode_skill_read to read a skill before applying it.\n' + index.join('\n'), codex)
+}
+
+export function botSkillCommandInput(name, codex) {
+  return botSkillBlock(`Apply the partner skill "${name}" to the user's request. Read it with kode_skill_read first.`, codex)
 }
 
 export function stripTaskBoardInput(text) {
