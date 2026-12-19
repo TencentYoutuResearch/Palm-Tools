@@ -224,6 +224,8 @@ pub enum AgentFrame {
         /// lets other devices discover this mapping.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         messaging_node_id: Option<String>,
+        #[serde(flatten)]
+        profile: NodeProfile,
     },
     #[serde(rename = "event")]
     Event {
@@ -291,6 +293,21 @@ fn default_protocol() -> String {
 
 fn default_schema() -> u32 {
     1
+}
+
+/// Additive identity and scheduling metadata carried by an agent hello.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fencing_epoch: Option<u64>,
 }
 
 /// Frames sent by the center to the desktop agent.
@@ -495,11 +512,17 @@ mod tests {
         );
         let declared: AgentFrame = serde_json::from_value(json!({
             "type": "hello", "boot_id": "b", "sessions": [], "kode_version": "x",
-            "capabilities": [FEATURE_PEER_LINK], "messaging_node_id": "node-a"
+            "capabilities": [FEATURE_PEER_LINK], "messaging_node_id": "node-a",
+            "canonical_node_id": "device-a", "node_aliases": ["node-a"],
+            "os_arch": "linux-x86_64", "repos": ["org/repo"], "fencing_epoch": 3
         }))
         .unwrap();
-        assert!(matches!(declared, AgentFrame::Hello { capabilities, messaging_node_id, .. }
-            if capabilities == [FEATURE_PEER_LINK] && messaging_node_id.as_deref() == Some("node-a")));
+        assert!(matches!(declared, AgentFrame::Hello { capabilities, messaging_node_id, profile, .. }
+            if capabilities == [FEATURE_PEER_LINK] && messaging_node_id.as_deref() == Some("node-a")
+                && profile.canonical_node_id.as_deref() == Some("device-a")
+                && profile.node_aliases == ["node-a"]
+                && profile.os_arch.as_deref() == Some("linux-x86_64")
+                && profile.repos == ["org/repo"] && profile.fencing_epoch == Some(3)));
         assert_eq!(
             serde_json::to_value(AgentFrame::PeerFrame {
                 to_device: "d2".into(), channel: "m.1".into(), seq: 3, data: json!("t")

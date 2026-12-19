@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Multi-account in-memory relay between kode desktops and mobile viewers"
 
 [dependencies]
+rusqlite = { version = "0.31", features = ["bundled"] }
 url = "2"
 subtle = "2"
 kode-protocol = { path = "../kode-protocol" }
@@ -27,6 +28,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+tempfile = "3"
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 
 [[bin]]

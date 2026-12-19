@@ -26,9 +26,24 @@ struct Harness {
     verifier: Arc<StaticVerifier>,
     state: RelayState,
     http: reqwest::Client,
+    server: tokio::task::JoinHandle<()>,
+    sweeper: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.server.abort();
+        if let Some(sweeper) = &self.sweeper {
+            sweeper.abort();
+        }
+    }
 }
 
 async fn harness() -> Harness {
+    harness_with_db(None).await
+}
+
+async fn harness_with_db(path: Option<&std::path::Path>) -> Harness {
     let verifier = StaticVerifier::new([
         (ALICE.to_string(), "alice".to_string()),
         (ALICE_PHONE.to_string(), "alice".to_string()),
@@ -42,18 +57,23 @@ async fn harness() -> Harness {
         sweep_interval: Duration::from_millis(50),
         ..RelayTimings::default()
     };
-    let state =
+    let mut state =
         RelayState::new(verifier.clone(), timings).with_issuer("https://issuer.example.com");
-    state.spawn_sweeper();
+    if let Some(path) = path {
+        state = state.with_state_db(path).unwrap();
+    }
+    let sweeper = state.spawn_sweeper();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = build_router(state.clone());
-    tokio::spawn(async move { axum::serve(listener, router).await });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Harness {
         base: format!("http://{addr}"),
         verifier,
         state,
         http: reqwest::Client::new(),
+        server,
+        sweeper: Some(sweeper),
     }
 }
 
@@ -410,6 +430,88 @@ async fn every_device_route_hides_foreign_devices() {
         .connect("/api/v1/agent/ws?device_id=x", "forged")
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn durable_device_and_delivery_receipts_survive_relay_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("relay.sqlite");
+    let (session_id, settled, pending, epoch) = {
+        let relay = harness_with_db(Some(&db)).await;
+        let mut agent = relay.agent(ALICE, "desk").await;
+        let mut phone = relay.phone(ALICE_PHONE, "desk").await;
+        let gate = agent.frame().await;
+        assert_eq!(gate["sync_enabled"], true);
+        agent
+            .send(json!({
+                "type": "hello", "boot_id": "boot-1", "sessions": [session(9, "durable")],
+                "canonical_node_id": "canonical", "messaging_node_id": "hub-node",
+                "node_aliases": ["old-node"], "capabilities": ["git"],
+                "os_arch": "macos-arm64", "repos": ["org/repo"],
+            }))
+            .await;
+        let session_id = next_json(&mut phone).await["session_id"].as_i64().unwrap();
+        let settled = durable_input(&relay, session_id, "settled").await;
+        assert_eq!(agent.frame().await["command_id"], settled["command_id"]);
+        let _ = next_json(&mut phone).await;
+        agent.send(json!({"type": "command.result", "command_id": settled["command_id"], "status": "executed"})).await;
+        assert_eq!(next_json(&mut phone).await["payload"]["status"], "executed");
+        let pending = durable_input(&relay, session_id, "pending").await;
+        assert_eq!(agent.frame().await["command_id"], pending["command_id"]);
+        let epoch = relay.state.tenant_for("alice").lock().devices["desk"].fencing_epoch;
+        agent.socket.close(None).await.unwrap();
+        (session_id, settled, pending, epoch)
+    };
+
+    let relay = harness_with_db(Some(&db)).await;
+    let (_, rows) = relay.get("/api/v1/account/devices", ALICE, "desk").await;
+    let device = &rows["devices"][0];
+    assert_eq!(device["online"], false);
+    assert_eq!(device["fencing_epoch"], epoch + 1);
+    assert_eq!(device["canonical_node_id"], "canonical");
+    assert_eq!(device["messaging_node_id"], "hub-node");
+    assert_eq!(device["node_aliases"], json!(["old-node"]));
+    assert_eq!(device["capabilities"], json!(["git"]));
+    assert_eq!(device["os_arch"], "macos-arm64");
+    assert_eq!(device["repos"], json!(["org/repo"]));
+    let (_, foreign) = relay.get("/api/v1/account/devices", BOB, "desk").await;
+    assert_eq!(foreign["devices"], json!([]));
+
+    {
+        let tenant = relay.state.tenant_for("alice");
+        let tenant = tenant.lock();
+        let recovered = &tenant.devices["desk"];
+        let old = crate::tenant::Device::new("Stale writer".into(), 0);
+        let store = relay.state.inner.state_db.as_ref().unwrap();
+        assert!(store.save("alice", "desk", &old, epoch).is_err());
+        assert_eq!(recovered.commands.len(), 2);
+    }
+    let retry = durable_input(&relay, session_id, "settled").await;
+    assert_eq!(retry["deduplicated"], true);
+    assert_eq!(retry["command_id"], settled["command_id"]);
+    assert_eq!(retry["status"], "executed");
+    let socket = relay.connect("/api/v1/agent/ws?device_id=desk&name=Desk", ALICE).await.unwrap();
+    let mut agent = Agent { socket };
+    assert_eq!(agent.frame().await["type"], "server.hello");
+    agent
+        .send(json!({"type": "hello", "boot_id": "boot-1", "sessions": []}))
+        .await;
+    assert_eq!(agent.frame().await["command_id"], pending["command_id"]);
+}
+
+async fn durable_input(relay: &Harness, session_id: i64, key: &str) -> Value {
+    let response = relay
+        .http
+        .post(format!("{}/api/v1/sessions/{session_id}/input", relay.base))
+        .bearer_auth(ALICE_PHONE)
+        .header(DEVICE_HEADER, "desk")
+        .header("Idempotency-Key", key)
+        .json(&json!({"text": "durable fixture"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
+    response.json().await.unwrap()
 }
 
 #[tokio::test]
@@ -1283,13 +1385,15 @@ async fn session_relay() -> (Harness, std::sync::Arc<crate::palm::fake::FakePalm
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = build_router(state.clone());
-    tokio::spawn(async move { axum::serve(listener, router).await });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (
         Harness {
             base: format!("http://{addr}"),
             verifier,
             state,
             http: reqwest::Client::new(),
+            server,
+            sweeper: None,
         },
         fake,
     )

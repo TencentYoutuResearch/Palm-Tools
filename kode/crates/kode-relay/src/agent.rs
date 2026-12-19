@@ -73,7 +73,7 @@ async fn run(
 ) {
     let connection_id = Uuid::new_v4().to_string();
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerFrame>();
-    {
+    let epoch = {
         let now = now_ms();
         let mut tenant = caller.tenant.lock();
         let device = tenant
@@ -83,8 +83,17 @@ async fn run(
         if device.agent.is_some() {
             return;
         }
+        let previous_epoch = device.fencing_epoch;
+        device.fencing_epoch += 1;
         device.name = name;
         device.last_seen_ms = now;
+        if caller
+            .persist_device(&device_id, device, previous_epoch)
+            .is_err()
+        {
+            device.fencing_epoch = previous_epoch;
+            return;
+        }
         device.agent = Some(AgentConn {
             connection_id: connection_id.clone(),
             tx: tx.clone(),
@@ -95,20 +104,8 @@ async fn run(
             sync_enabled: device.sync_enabled,
             binding_count: device.ws_viewers as u64,
         });
-        // Commands dispatched while the socket was reconnecting are still
-        // live; the agent deduplicates by command id.
-        for (command_id, receipt) in &device.commands {
-            if receipt.status == "dispatched" && receipt.expires_at >= now {
-                let _ = tx.send(ServerFrame::Command {
-                    command_id: command_id.clone(),
-                    local_session_id: receipt.local_session_id,
-                    kind: receipt.kind.clone(),
-                    payload: receipt.payload.clone(),
-                    expires_at: receipt.expires_at,
-                });
-            }
-        }
-    }
+        device.fencing_epoch
+    };
     tracing::info!(user = %caller.user_id, %device_id, "desktop agent connected");
 
     let (mut sink, mut source) = socket.split();
@@ -125,7 +122,7 @@ async fn run(
                 let Some(Ok(inbound)) = inbound else { break; };
                 match inbound {
                     Message::Text(raw) => match serde_json::from_str::<AgentFrame>(&raw) {
-                        Ok(frame) => handle_frame(&caller, &device_id, frame, &tx),
+                        Ok(frame) => handle_frame(&caller, &device_id, epoch, frame, &tx),
                         Err(error) => tracing::warn!(%device_id, %error, "invalid agent frame"),
                     },
                     Message::Ping(value) => { let _ = sink.send(Message::Pong(value)).await; }
@@ -159,6 +156,7 @@ async fn run(
             device.peer_link = false;
             // Waiters learn the desktop is gone instead of timing out.
             device.setup_pending.clear();
+            let _ = caller.persist_device(&device_id, device, epoch);
         }
     }
     crate::peer::announce(&tenant, &device_id, false);
@@ -168,6 +166,7 @@ async fn run(
 fn handle_frame(
     caller: &Caller,
     device_id: &str,
+    epoch: u64,
     frame: AgentFrame,
     tx: &mpsc::UnboundedSender<ServerFrame>,
 ) {
@@ -179,6 +178,9 @@ fn handle_frame(
         let Some(device) = tenant.devices.get_mut(device_id) else {
             return;
         };
+        if device.fencing_epoch != epoch || device.agent.is_none() {
+            return;
+        }
         device.last_seen_ms = now;
     }
     match frame {
@@ -187,17 +189,57 @@ fn handle_frame(
             sessions,
             capabilities,
             messaging_node_id,
+            mut profile,
         } => {
             let newly_declared = {
                 let device = tenant.devices.get_mut(device_id).expect("sender device");
-                device.boot_id = Some(boot_id.clone());
+                let first_hello = device.boot_id.is_none();
+                profile.fencing_epoch = None;
+                profile.canonical_node_id = profile
+                    .canonical_node_id
+                    .filter(|id| crate::peer::valid_messaging_node_id(id))
+                    .or_else(|| device.profile.canonical_node_id.clone())
+                    .or_else(|| Some(device_id.to_owned()));
+                profile
+                    .node_aliases
+                    .retain(|id| crate::peer::valid_messaging_node_id(id));
+                profile.node_aliases.truncate(32);
+                let previous_profile = std::mem::replace(&mut device.profile, profile);
+                let previous_capabilities =
+                    std::mem::replace(&mut device.capabilities, capabilities.clone());
+                let previous_messaging_id = device.messaging_node_id.clone();
                 let declared = capabilities
                     .iter()
                     .any(|feature| feature == kode_relay_protocol::FEATURE_PEER_LINK);
                 let changed = declared != device.peer_link;
-                device.peer_link = declared;
+
                 if let Some(node_id) = messaging_node_id.filter(|id| crate::peer::valid_messaging_node_id(id)) {
                     device.messaging_node_id = Some(node_id);
+                }
+                if caller.persist_device(device_id, device, epoch).is_err() {
+                    device.profile = previous_profile;
+                    device.capabilities = previous_capabilities;
+                    device.messaging_node_id = previous_messaging_id;
+                    return;
+                }
+                device.boot_id = Some(boot_id.clone());
+                device.peer_link = declared;
+                // A local session id is meaningful only within its desktop boot.
+                if first_hello {
+                    for (command_id, receipt) in &device.commands {
+                        if receipt.is_pending()
+                            && receipt.expires_at >= now
+                            && receipt.boot_id.as_deref() == Some(boot_id.as_str())
+                        {
+                            let _ = tx.send(ServerFrame::Command {
+                                command_id: command_id.clone(),
+                                local_session_id: receipt.local_session_id,
+                                kind: receipt.kind.clone(),
+                                payload: receipt.payload.clone(),
+                                expires_at: receipt.expires_at,
+                            });
+                        }
+                    }
                 }
                 changed.then_some(declared)
             };
@@ -267,6 +309,10 @@ fn handle_frame(
             if matches!(receipt.status.as_str(), "executed" | "failed" | "expired") {
                 return;
             }
+            if receipt.boot_id != device.boot_id {
+                return;
+            }
+            let previous = receipt.clone();
             receipt.status = status.clone();
             receipt.updated_ms = now;
             receipt.envelope = CloudEnvelope::new(
@@ -276,6 +322,10 @@ fn handle_frame(
                 now,
             );
             let envelope = receipt.envelope.clone();
+            if caller.persist_device(device_id, device, epoch).is_err() {
+                device.commands.insert(command_id, previous);
+                return;
+            }
             device.publish(envelope);
         }
         AgentFrame::SetupResult {

@@ -1276,6 +1276,7 @@ impl MemoryStore {
                 supersedes: None,
                 ttl_days: None,
                 deprecated: false,
+                host_local: false,
                 kind,
                 subsystem,
                 applies_to,

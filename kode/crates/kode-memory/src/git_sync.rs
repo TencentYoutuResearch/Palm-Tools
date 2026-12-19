@@ -96,6 +96,8 @@ pub struct SyncReport {
     pub pushed: bool,
     pub reconciled: usize,
     pub initialized: bool,
+    #[serde(default)]
+    pub skipped_host_local: usize,
     pub skipped_reason: Option<String>,
 }
 
@@ -107,6 +109,7 @@ impl SyncReport {
             pushed: false,
             reconciled: 0,
             initialized: false,
+            skipped_host_local: 0,
             skipped_reason: Some(reason.into()),
         }
     }
@@ -441,26 +444,108 @@ fn check_merge_state(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn commit_local(root: &Path, cfg: &SyncConfig, message: &str) -> Result<bool> {
+/// Explicit opt-out in fact or proposal frontmatter.
+pub fn is_host_local(markdown: &str) -> bool {
+    let markdown = markdown.trim_start();
+    let Some(rest) = markdown
+        .strip_prefix("---\n")
+        .or_else(|| markdown.strip_prefix("---\r\n"))
+    else {
+        return false;
+    };
+    crate::fact::split_frontmatter(rest)
+        .ok()
+        .and_then(|(yaml, _)| serde_yaml::from_str::<serde_yaml::Value>(yaml).ok())
+        .is_some_and(|meta| meta["host_local"].as_bool() == Some(true))
+}
+
+/// Warns about common absolute home-directory paths without changing sync policy.
+pub fn contains_host_specific_path(markdown: &str) -> bool {
+    for prefix in ["/Users/", "/home/", r"C:\Users\", r"c:\Users\"] {
+        let separator = prefix.chars().last().unwrap();
+        if markdown.match_indices(prefix).any(|(offset, _)| {
+            markdown[offset + prefix.len()..]
+                .split_once(separator)
+                .is_some_and(|(user, _)| {
+                    !user.is_empty()
+                        && user
+                            .chars()
+                            .all(|ch| ch.is_alphanumeric() || "._-".contains(ch))
+                })
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn commit_local(root: &Path, cfg: &SyncConfig, message: &str, skipped: &mut usize) -> Result<bool> {
     let _lock = exclusive_lock(&private_dir(root).join("vault.lock"))?;
     check_merge_state(root)?;
-    std::fs::create_dir_all(vault_dir(root).join("facts"))?;
-    if !git(root, &["status", "--porcelain", "--", "facts"])?
-        .stdout
-        .is_empty()
-    {
-        git(root, &["add", "-A", "--", "facts"])?;
+    let vault = vault_dir(root);
+    std::fs::create_dir_all(vault.join("facts"))?;
+    let listing = git(
+        root,
+        &[
+            "ls-files", "-z", "--cached", "--others", "--", "facts", "pending",
+        ],
+    )?;
+    let mut excluded = std::collections::BTreeSet::new();
+    for path in std::str::from_utf8(&listing.stdout)?.split_terminator('\0') {
+        if !path.ends_with(".md") {
+            continue;
+        }
+        let file = vault.join(path);
+        if file.symlink_metadata().is_ok_and(|meta| !meta.is_file()) {
+            continue;
+        }
+        match std::fs::read_to_string(file) {
+            Ok(markdown) if is_host_local(&markdown) => {
+                excluded.insert(path);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
-    if cfg.sync_pending {
-        std::fs::create_dir_all(vault_dir(root).join("pending"))?;
-        git(root, &["add", "-f", "-A", "--", "pending"])?;
-    } else {
-        // Upgraded vaults may already track proposals. Stop tracking them
-        // without deleting local drafts. Never stage their latest contents.
+    *skipped = excluded.len();
+    for path in &excluded {
+        let literal = format!(":(literal){path}");
         git(
             root,
-            &["rm", "--cached", "-r", "--ignore-unmatch", "--", "pending"],
+            &["rm", "--cached", "--ignore-unmatch", "--", &literal],
         )?;
+    }
+    for directory in ["facts", "pending"] {
+        if directory == "pending" && !cfg.sync_pending {
+            git(
+                root,
+                &["rm", "--cached", "-r", "--ignore-unmatch", "--", "pending"],
+            )?;
+            continue;
+        }
+        std::fs::create_dir_all(vault.join(directory))?;
+        let prefix = format!("{directory}/");
+        let exclusions: Vec<_> = excluded.iter()
+            .filter(|path| path.starts_with(&prefix))
+            .map(|path| format!(":(exclude,literal){path}"))
+            .collect();
+        let mut pathspec = vec!["--", directory];
+        pathspec.extend(exclusions.iter().map(String::as_str));
+        let mut status = vec!["status", "--porcelain"];
+        status.extend(&pathspec);
+        let mut untracked = vec!["ls-files", "--others"];
+        untracked.extend(&pathspec);
+        if !git(root, &status)?.stdout.is_empty()
+            || directory == "pending" && !git(root, &untracked)?.stdout.is_empty()
+        {
+            let mut args = vec!["add", "-A"];
+            if directory == "pending" {
+                args.push("-f");
+            }
+            args.extend(pathspec);
+            git(root, &args)?;
+        }
     }
     let staged = git(
         root,
@@ -502,6 +587,58 @@ fn check_pending_history(root: &Path, upstream: Option<&str>) -> Result<()> {
     )?;
     anyhow::ensure!(changes.stdout.is_empty(),
         "unpublished Git history contains pending memory proposals. Push stopped. Review the local history or explicitly enable pending sync");
+    Ok(())
+}
+
+fn check_host_local_history(root: &Path, upstream: Option<&str>) -> Result<()> {
+    let range = upstream.map_or_else(|| "HEAD".into(), |reference| format!("{reference}..HEAD"));
+    let commits = git(
+        root,
+        &[
+            "log",
+            "--full-history",
+            "-m",
+            "--format=%H",
+            "-Ghost_local",
+            &range,
+            "--",
+            "facts/",
+            "pending/",
+        ],
+    )?;
+    for commit in std::str::from_utf8(&commits.stdout)?
+        .lines()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let paths = git(
+            root,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-m",
+                "-r",
+                "--diff-filter=ACMT",
+                "--name-only",
+                "-z",
+                commit,
+                "--",
+                "facts/",
+                "pending/",
+            ],
+        )?;
+        for path in std::str::from_utf8(&paths.stdout)?
+            .split_terminator('\0')
+            .filter(|path| path.ends_with(".md"))
+        {
+            let object = format!("{commit}:{path}");
+            let markdown = git(root, &["show", &object])?;
+            anyhow::ensure!(
+                !is_host_local(&String::from_utf8_lossy(&markdown.stdout)),
+                "unpublished Git history contains host-local memory. Push stopped. Review the local history"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -610,7 +747,7 @@ fn run_sync(
     check_merge_state(root)?;
     let message = opts.message.as_deref().unwrap_or("kode-memory: auto sync");
     if opts.do_push {
-        report.committed = commit_local(root, &cfg, message)?;
+        report.committed = commit_local(root, &cfg, message, &mut report.skipped_host_local)?;
     }
     let should_push = opts.do_push && (cfg.auto_push || force);
     if cfg.remote.is_none() || (!opts.do_pull && !should_push) {
@@ -662,13 +799,14 @@ fn run_sync(
     if should_push {
         // An upstream created by a previous version may still track pending/.
         if report.pulled && !cfg.sync_pending {
-            report.committed |= commit_local(root, &cfg, message)?;
+            report.committed |= commit_local(root, &cfg, message, &mut report.skipped_host_local)?;
         }
         if upstream.is_none() || !git_ok(root, &["merge-base", "--is-ancestor", "HEAD", &reference])
         {
             if !cfg.sync_pending {
                 check_pending_history(root, upstream)?;
             }
+            check_host_local_history(root, upstream)?;
             push_origin(root, &cfg.branch)?;
             report.pushed = true;
         }
@@ -702,6 +840,46 @@ mod tests {
     /// 全局锁:git bare repo 操作在并发测试下有竞态(两个 test 同时 git init --bare
     /// + git push 到独立 temp dir 也可能冲突)。这把锁把涉及 bare repo 的测试串行化。
     static BARE_REPO_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn host_local_facts_and_proposals_stay_on_disk_and_out_of_git() {
+        if !has_git() {
+            return;
+        }
+        let root = init_test_root();
+        prepare_repo(root.path(), "main").unwrap();
+        std::fs::create_dir_all(private_dir(root.path())).unwrap();
+        let vault = vault_dir(root.path());
+        let private = "---\r\nhost_local: true\r\n---\r\nPrivate fixture\r\n";
+        let shared = "---\nhost_local: false\n---\nShared fixture\n";
+        std::fs::write(vault.join("facts/private.md"), private).unwrap();
+        std::fs::write(vault.join("pending/private.md"), private).unwrap();
+        std::fs::write(vault.join("facts/shared.md"), shared).unwrap();
+        git(root.path(), &["add", "--", "facts/private.md"]).unwrap();
+        let cfg = SyncConfig {
+            sync_pending: true,
+            ..Default::default()
+        };
+        let mut skipped = 0;
+        assert!(commit_local(root.path(), &cfg, "sync facts", &mut skipped).unwrap());
+        assert_eq!(skipped, 2);
+        let tracked = git(root.path(), &["ls-tree", "-r", "--name-only", "HEAD"]).unwrap();
+        let tracked = String::from_utf8(tracked.stdout).unwrap();
+        assert!(tracked.contains("facts/shared.md"));
+        assert!(!tracked.contains("private.md"));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("facts/private.md")).unwrap(),
+            private
+        );
+        assert!(vault.join("pending/private.md").is_file());
+        check_host_local_history(root.path(), None).unwrap();
+        git(root.path(), &["add", "--", "facts/private.md"]).unwrap();
+        git(root.path(), &["commit", "-m", "manual commit"]).unwrap();
+        assert!(check_host_local_history(root.path(), None).is_err());
+        assert!(contains_host_specific_path("see /Users/example/repo"));
+        assert!(contains_host_specific_path(r"see C:\Users\example\repo"));
+        assert!(!contains_host_specific_path("see docs/repo"));
+    }
 
     fn init_test_root() -> TempDir {
         let tmp = TempDir::new().unwrap();

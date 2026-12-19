@@ -1931,6 +1931,9 @@ impl CloudSyncManager {
                 "kode_version": env!("CARGO_PKG_VERSION"),
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
+                "canonical_node_id": self.installation_id(),
+                "os_arch": node_os_arch(),
+                "repos": registered_repo_slugs(&self.inner.ctx).await,
                 "capabilities": self.agent_capabilities(),
                 "messaging_node_id": self.inner.ctx.peer_relay.declaration(),
             }),
@@ -1943,7 +1946,7 @@ impl CloudSyncManager {
     /// while a messaging hub has enabled cloud peers, so a desktop without one
     /// is never offered forwarded frames it cannot route.
     fn agent_capabilities(&self) -> Vec<String> {
-        let mut capabilities = crate::worker_inventory::worker_capabilities();
+        let mut capabilities = machine_capabilities();
         capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
         if self.inner.ctx.peer_relay.declaration().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
@@ -1965,6 +1968,9 @@ impl CloudSyncManager {
                 "kode_version": env!("CARGO_PKG_VERSION"),
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
+                "canonical_node_id": self.installation_id(),
+                "os_arch": node_os_arch(),
+                "repos": registered_repo_slugs(&self.inner.ctx).await,
                 "capabilities": self.agent_capabilities(),
                 "messaging_node_id": self.inner.ctx.peer_relay.declaration(),
             }),
@@ -2481,6 +2487,77 @@ fn idle_state(kind: BackendKind) -> &'static str {
 
 /// The machine's name for the account device list. GUI processes on macOS
 /// usually lack `HOSTNAME`, so ask the OS.
+pub(crate) fn node_os_arch() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+pub(crate) fn machine_capabilities() -> Vec<String> {
+    let mut capabilities = crate::worker_inventory::worker_capabilities();
+    capabilities.extend(
+        ["git", "docker", "xcodebuild", "cargo", "node"]
+            .into_iter()
+            .filter(|tool| crate::backend_probe::which(tool).is_some())
+            .map(str::to_owned),
+    );
+    capabilities
+}
+
+fn repo_slug(remote: &str) -> Option<String> {
+    let path = if remote.contains("://") {
+        let url = url::Url::parse(remote).ok()?;
+        if !matches!(url.scheme(), "http" | "https" | "ssh" | "git") || url.host().is_none() {
+            return None;
+        }
+        url.path().trim_start_matches('/').to_owned()
+    } else {
+        let (host, path) = remote.split_once(':')?;
+        if host.contains(['/', '\\']) || !host.contains('@') {
+            return None;
+        }
+        path.to_owned()
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    let valid = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    (valid(owner) && valid(repo)).then(|| path.to_owned())
+}
+
+pub(crate) async fn registered_repo_slugs(ctx: &Arc<crate::Ctx>) -> Vec<String> {
+    let ctx = ctx.clone();
+    tokio::task::spawn_blocking(move || repo_slugs_from_workspace_catalog(&ctx))
+        .await
+        .unwrap_or_default()
+}
+
+fn repo_slugs_from_workspace_catalog(ctx: &crate::Ctx) -> Vec<String> {
+    let hub = ctx.node_hub.lock().upgrade();
+    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    let mut repos = std::collections::BTreeSet::new();
+    for workspace in workspaces {
+        let Some(path) = workspace["path"].as_str() else {
+            continue;
+        };
+        let output = std::process::Command::new("git")
+            .current_dir(path)
+            .args(["config", "--local", "--get", "remote.origin.url"])
+            .output();
+        if let Some(slug) = output
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| repo_slug(String::from_utf8_lossy(&out.stdout).trim()))
+        {
+            repos.insert(slug);
+        }
+    }
+    repos.into_iter().collect()
+}
+
 pub(crate) fn host_name() -> String {
     if let Ok(name) = std::env::var("KODE_WORKER_NAME") {
         let name = name.trim();
@@ -2904,6 +2981,21 @@ mod tests {
         let refreshed = manager.inner.account.refresh(&session, now_ms()).await.unwrap();
         assert_eq!(refreshed.refresh_token, "kr1.a.1");
         assert_eq!(refreshed.relay, session.relay);
+    }
+
+    #[test]
+    fn registered_repo_slugs_exclude_remote_credentials_and_filesystem_paths() {
+        assert_eq!(
+            repo_slug("https://token@example.com/org/repo.git").as_deref(),
+            Some("org/repo")
+        );
+        assert_eq!(
+            repo_slug("git@example.com:org/repo.git").as_deref(),
+            Some("org/repo")
+        );
+        assert!(repo_slug("file:///Users/example/repo").is_none());
+        assert!(repo_slug("git@example.com:/Users/example/repo").is_none());
+        assert!(repo_slug("https://example.com/org/repo/token").is_none());
     }
 
     #[test]
