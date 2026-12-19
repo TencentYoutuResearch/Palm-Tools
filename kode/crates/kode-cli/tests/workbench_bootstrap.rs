@@ -36,6 +36,7 @@ fn command_from(root: &Path, binary: &Path) -> tokio::process::Command {
             "--link-token",
             "first-pairing-token-with-at-least-32-bytes",
         ])
+        .env("KODE_WORKBENCH_CONNECTION", root.join("workbench-connection.json"))
         .env("HOME", root)
         .env("USERPROFILE", root)
         .env("KODE_MEMORY_ROOT", root.join("memory"))
