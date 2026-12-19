@@ -985,15 +985,19 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       );
       if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
       setState(() {
-        _meta['model'] = selected.model;
-        _meta['reasoning_effort'] = selected.reasoningEffort;
+        _meta = {
+          ..._meta,
+          'model': selected.model,
+          'reasoning_effort': selected.reasoningEffort,
+        };
       });
       ref.read(sessionsProvider.notifier).confirmModel(
         widget.sessionId,
         selected.model,
         selected.reasoningEffort,
       );
-      ref.invalidate(sessionsProvider);
+      // The next desktop event reconciles aliases and defaults. An immediate
+      // list request can still return the pre-command snapshot.
     } catch (error) {
       if (mounted && identical(api, ref.read(apiClientProvider))) {
         ScaffoldMessenger.of(
