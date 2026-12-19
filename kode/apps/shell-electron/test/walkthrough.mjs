@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile, mkdtemp, realpath, rmdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
+import { checkpoints } from './walkthrough/registry.mjs'
 import WebSocket from 'ws'
 
 async function usingTarget(target, callback, onEvent) {
@@ -197,7 +197,8 @@ export async function runWalkthrough(profile, signal) {
     const targets = async () => (await (await fetch('http://127.0.0.1:' + port + '/json/list', {
       signal: AbortSignal.timeout(3000),
     })).json()).filter(item => item.type === 'page')
-    const scan = async (name, action) => {
+    const scan = async (name, context) => {
+      const action = () => checkpoints[name](context)
       const entry = { name, status: 'failed', targets: [] }
       report.checkpoints.push(entry)
       const start = performance.now()
@@ -248,304 +249,33 @@ export async function runWalkthrough(profile, signal) {
       }
     }
     let dsh
-    await scan('cold-start', async () => {
-      dsh = await until(async () => (await targets()).find(target =>
-        target.url.startsWith('http://127.0.0.1:') && /DeepSeek Harness/.test(target.title)), 'built-in DSH', 480000, signal)
-      await until(() => usingTarget(dsh, send => evaluate(send, `(() => {
-        const root = document.querySelector('#app') || document.body
-        const bounds = root?.getBoundingClientRect()
-        return !!window.kodeDesktop && !!window.kodeHost &&
-          document.documentElement.dataset.kodeEmbed === '1' &&
-          root?.childElementCount > 0 && bounds?.width > 0 && bounds.height > 0
-      })()`)), 'built-in DSH viewport attached', 30000, signal)
-    })
+    const setDsh = value => { dsh = value }
+    const getDirectoryVersion = () => directoryVersion
+    await scan('cold-start', { targets, until, usingTarget, evaluate, signal, setDsh })
     const shell = (await targets()).find(target => target.url.startsWith('kode-app://gui/'))
     assert.ok(shell, 'Svelte shell is missing')
     const inShell = expression => usingTarget(shell, send => evaluate(send, expression))
     const inDsh = expression => usingTarget(dsh, send => evaluate(send, expression))
-    await scan('view-restack', async () => {
-      await usingTarget(shell, send => evaluate(send, `(async () => {
-        const port = document.querySelector('.ext-port')
-        if (!port) throw new Error('ExtensionViewPort is missing')
-        const {x,y,width,height} = port.getBoundingClientRect()
-        if (!(width > 0 && height > 0)) throw new Error('ExtensionViewPort has no bounds')
-        await window.kodeShell.invoke('extension_view_show', {
-          extension:'kode.new-ui',view:'dsh',rect:{x,y,width,height},restack:true
-        })
-      })()`))
-      assert.ok((await targets()).some(target => target.id === dsh.id), 'Restack replaced DSH')
-      await until(async () => (await diag()).includes('"event":"restack"'), 'restack diagnostics')
-    })
-    await scan('sidebar-isolation', async () => {
-      const url = 'http://127.0.0.1:' + fixture.address().port
-      await usingTarget(dsh, send => evaluate(send, `(async () => {
-        await window.kodeDesktop.browser.request('create', {id:'walkthrough',url:${JSON.stringify(url)}})
-        await window.kodeDesktop.browser.request('bounds', {id:'walkthrough',rect:{x:420,y:100,width:420,height:500}})
-      })()`))
-      const sidebar = await until(async () => (await targets()).find(target => target.title === 'Walkthrough sidebar'), 'sidebar')
-      assert.equal(await usingTarget(sidebar, send => evaluate(send, `(() => {
-        const checkbox = document.querySelector('input')
-        const before = document.hasFocus()
-        checkbox.click()
-        return !before && !document.hasFocus() && checkbox.checked && !window.kodeShell && !window.kodeDesktop
-      })()`)), true)
-    })
+    await scan('view-restack', { shell, dsh, usingTarget, evaluate, targets, until, diag })
+    await scan('sidebar-isolation', { fixture, dsh, usingTarget, evaluate, until, targets })
     if (process.platform === 'darwin') {
-      await scan('usage-island', async () => {
-        const island = await until(async () => (await targets()).find(target =>
-          target.url === 'about:blank' && /Kode/.test(target.title)), 'native usage island')
-        const pages = await targets()
-        assert.ok(pages.some(target => target.url.startsWith('kode-app://gui/')))
-        assert.ok(pages.some(target => target.id === dsh.id))
-        assert.ok(pages.some(target => target.title === 'Walkthrough sidebar'))
-        assert.equal(await usingTarget(island, send => evaluate(send,
-          '!document.hasFocus() && !window.kodeShell && !window.kodeDesktop')), true)
-      })
+      await scan('usage-island', { until, targets, dsh, usingTarget, evaluate })
     }
-    await scan('modal-occlusion', async () => {
-      const snapshot = () => inShell("window.kodeShell.invoke('walkthrough_view_snapshot')")
-      const visible = async (expected) => {
-        const state = await snapshot()
-        return state.dsh?.visible === expected &&
-          state.sidebar.find(page => page.id === 'walkthrough')?.visible === expected
-      }
-      await until(() => visible(true), 'visible native views before Settings')
-      await inShell("window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, ctrlKey: true }))")
-      await until(() => inShell("!!document.querySelector('[role=dialog][aria-modal=true] .nav-close')"), 'Settings dialog')
-      await until(() => visible(false), 'native views hidden behind Settings')
-      await inShell("document.querySelector('[role=dialog] .nav-close').click()")
-      await until(() => visible(true), 'native views restored after Settings')
-      await inDsh("window.kodeDesktop.browser.request('close', { id: 'walkthrough' })")
-    })
+    await scan('modal-occlusion', { inShell, inDsh, until })
 
-    await scan('shared-memory-panel', async () => {
-      const body = 'The walkthrough memory fixture is visible in the shared memory panel.'
-      await inShell(`window.kodeShell.invoke('memory_propose', { args: { scope: 'shared', body: ${JSON.stringify(body)} } })`)
-      const fact = 'The approved fixture documents Kode renderer diagnostics.'
-      await inShell(`(async () => {
-        const id = await window.kodeShell.invoke('memory_propose', { args: { scope: 'shared', body: ${JSON.stringify(fact)} } })
-        await window.kodeShell.invoke('memory_review', { id, verdict: { kind: 'approve' } })
-      })()`)
-      await inDsh("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, shiftKey: true }))")
-      await until(() => inDsh(`document.querySelector('#kode-memory-pending')?.textContent.includes(${JSON.stringify(body)})`), 'pending memory fixture')
-      const gitSettings = '.kode-memory-git button[aria-controls="kode-memory-git-options"]'
-      await until(() => inDsh(`document.querySelector('${gitSettings}')?.disabled === false`), 'Git sync status loaded')
-      await inDsh(`document.querySelector('${gitSettings}').click()`)
-      await until(() => inDsh(`(() => {
-        const form = document.querySelector('#kode-memory-git-options')
-        return form?.querySelector('input[required]')?.value &&
-          form.querySelectorAll('input[type=checkbox]').length === 3 &&
-          !document.querySelector('.kode-memory-git [role=alert]')
-      })()`), 'Git sync configuration without errors')
-      await inDsh("document.querySelector('#kode-memory-tab-facts').click()")
-      await until(() => inDsh("!!document.querySelector('#kode-memory-facts')"), 'approved memory tab')
-      for (const label of ['列表', '图谱']) {
-        assert.ok(await inDsh(`(() => {
-          const mode = [...document.querySelectorAll('.kode-memory-modes button')]
-            .find(button => button.textContent.trim() === ${JSON.stringify(label)})
-          mode?.click()
-          return Boolean(mode)
-        })()`), label + ' control is missing')
-        await until(() => inDsh(`document.querySelector('.kode-memory-modes [aria-pressed=true]')?.textContent.trim() === ${JSON.stringify(label)}`), label + ' memory mode')
-        const rendered = label === '列表'
-          ? `document.querySelector('#kode-memory-facts .kode-agent-rows')?.textContent.includes(${JSON.stringify(fact)})`
-          : "!!document.querySelector('#kode-memory-facts canvas.kode-memory-sphere')"
-        await until(() => inDsh(rendered), label + ' memory content')
-      }
-    })
+    await scan('shared-memory-panel', { inShell, inDsh, until })
     await inDsh(`(() => {
       const notice = [...document.querySelectorAll('[role=dialog]')].find(dialog => dialog.textContent.includes('预览版说明'))
       const dismiss = [...(notice?.querySelectorAll('button') ?? [])].find(button => button.textContent.trim() === '继续')
       dismiss?.click()
     })()`)
     const businessChecks = []
-    const remoteCheck = scan('remote-device-resilience', async () => {
-      const url = 'http://127.0.0.1:' + fixture.address().port
-      await withRemoteFixture(dsh, url, async run => {
-        assert.equal(await run('document.hasFocus()'), false)
-        const switcher = '.kode-device-switcher-btn'
-        await until(() => directoryVersion > 0 && run(`!!document.querySelector(${JSON.stringify(switcher)})`), 'remote switcher and directory', 30000, signal)
-        const selectDevice = async (label) => {
-          await run(`document.querySelector(${JSON.stringify(switcher)}).click()`)
-          await until(() => run(`(() => {
-            const label = [...document.querySelectorAll('[role=menuitem], [role=menuitemradio], button, .kode-device-switcher-item')]
-              .find(element => element.textContent.trim().startsWith(${JSON.stringify(label)}) &&
-                !element.closest('.kode-device-switcher-btn'))
-            label?.click()
-            return Boolean(label)
-          })()`), 'device menu entry ' + label)
-        }
-        await selectDevice('Walkthrough Remote')
-        await until(() => run("!!document.querySelector('.kode-remote-session-row')"), 'remote conversation row')
-        await run(`[...document.querySelectorAll('.kode-remote-session-row')]
-          .find(row => row.textContent.includes('Walkthrough remote conversation')).click()`)
-        const link = `[...document.querySelectorAll('a[href="https://example.com/docs"]')].some(link => link.textContent === 'Docs')`
-        await until(() => run(link), 'plain Markdown link in remote conversation')
-        const before = directoryVersion
-        await until(async () => directoryVersion > before &&
-          await run(`!document.hasFocus() && (${link})`), 'unfocused remote directory refresh preserving selection', 30000, signal)
-        await scan('remote-conversation-subagents-pill', async () => {
-          await until(() => run("!!document.querySelector('.kode-subagents-pill')"), 'remote subagents pill')
-          await run("document.querySelector('.kode-subagents-pill').click()")
-          const rows = await run(`[...document.querySelectorAll('.kode-subagents-panel .kode-subagents-row')].map(row => row.textContent)`)
-          assert.equal(rows.length, 2)
-          assert.ok(rows[0].includes('Walkthrough running child'))
-          assert.ok(rows[1].includes('Walkthrough recent child'))
-          assert.ok(await run("document.querySelector('.kode-remote-conversation').textContent.includes('Walkthrough question 3')"))
-        })
-        await run(`[...document.querySelectorAll('.kode-remote-conversation header button')]
-          .find(button => button.textContent.trim() === '切回此设备').click()`)
-        await until(() => run("document.querySelector('.kode-device-switcher')?.dataset.remote === 'false'"), 'local device restored')
-        assert.equal(await run(link), false)
-      })
-    })
+    const remoteCheck = scan('remote-device-resilience', { fixture, withRemoteFixture, dsh, until, getDirectoryVersion, signal, scan })
     await remoteCheck.catch(error => businessChecks.push(error))
     let partnerFixture
-    await scan('bot-workspace-picker', async () => {
-      const agent = {
-        id: 'kode-walkthrough-acp', name: 'Walkthrough ACP', type: 'custom', protocol: 'acp',
-        executable: process.execPath, env: { KODE_ACP_FIXTURE_UNIQUE_SESSION: '1' },
-        args: [fileURLToPath(new URL('../../../integrations/dsh/test/fixture-acp-server.js', import.meta.url))],
-      }
-      await inDsh(`(async () => {
-        const response = await fetch('/api/kode/agents', {
-          method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ action:'save', profile:${JSON.stringify(agent)} }),
-        })
-        if (!response.ok) throw new Error('Saving the Fake ACP profile returned HTTP ' + response.status)
-      })()`)
-      const backendKey = await until(() => inDsh(`(async () => {
-        const response = await fetch('/api/kode/bots')
-        return (await response.json()).agents?.find(agent => agent.profile_id === 'kode-walkthrough-acp')?.backend_key
-      })()`), 'Fake ACP backend published to the partner catalog')
-      partnerFixture = await seedPartner(profile, backendKey)
-      const { paths, read } = partnerFixture
-      const { id: botId } = await read()
-      // Wait for the Fake ACP greeting to reach the session directory before
-      // opening Settings, which binds to that conversation immediately.
-      const sessionId = await inDsh(`(async () => {
-        const response = await fetch('/api/kode/bots', {
-          method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ action: 'greet', id: ${JSON.stringify(botId)}, idempotency_key: 'walkthrough-partner-greeting' }),
-        })
-        const result = await response.json()
-        if (!response.ok) throw new Error(result.error || 'Fake ACP greeting failed')
-        return result.sessionId
-      })()`)
-      assert.ok(sessionId, 'Fake ACP greeting returned no conversation')
-      await until(() => inDsh(`(async () => {
-        const response = await fetch('/api/kode/bots')
-        const bot = (await response.json()).bots?.find(item => item.id === ${JSON.stringify(botId)})
-        return bot?.main_session_id === ${JSON.stringify(sessionId)} && Boolean(bot.last_message_preview)
-      })()`), 'partner conversation published')
-      const pickButton = (selector, text) => inDsh(`(() => {
-        const button = [...document.querySelectorAll(${JSON.stringify(selector)})]
-          .find(item => item.textContent.trim() === ${JSON.stringify(text)} || item.title === ${JSON.stringify(text)})
-        if (!button || button.disabled) return false
-        button.click()
-        return true
-      })()`)
-      // Refresh the client roster after the fixture was created through the Host API.
-      const beforeReload = await inDsh('performance.timeOrigin')
-      await usingTarget(dsh, send => send('Page.reload'))
-      await until(async () => {
-        try {
-          return await inDsh(`performance.timeOrigin !== ${beforeReload} && !!window.kodeDesktop && document.readyState === 'complete'`)
-        } catch (error) {
-          if (!/context|navigat/i.test(error.message)) throw error
-          return false
-        }
-      }, 'partner roster reloaded')
-      await inDsh(`window.addEventListener('error', event => {
-        if (event.message) window.__walkthroughLastError = event.message
-      })`)
-      await inDsh(`location.hash = 'kode-open-session=' + encodeURIComponent(${JSON.stringify(sessionId)})`)
-      await until(() => inDsh("document.body.innerText.includes('acp:')"), 'partner greeting rendered')
-      await until(() => pickButton('button, [role=tab]', '设置'), 'partner conversation settings tab')
-      await until(() => pickButton('.kode-bot-settings-nav button', '模型与运行'), 'runtime and permissions tab')
-      const candidates = () => inDsh("[...document.querySelectorAll('.kode-bot-workspace-option')].map(row => row.title)")
-      await until(async () => (await candidates()).includes(paths[0]), 'workspace catalog synchronized')
-      const rows = await candidates()
-      assert.ok(rows.includes(paths[1]))
-      for (const path of paths.slice(2)) assert.ok(!rows.includes(path), 'Excluded workspace appeared: ' + path)
-      assert.ok(await pickButton('.kode-bot-workspaces-path-toggle', '输入路径'))
-      const field = '.kode-bot-workspaces-path input'
-      await until(() => inDsh(`!!document.querySelector(${JSON.stringify(field)})`), 'manual workspace path')
-      await usingTarget(dsh, async send => {
-        const geometry = `(() => {
-          const panel = document.querySelector('.kode-bot-workspaces-field')
-          const input = document.querySelector(${JSON.stringify(field)})
-          const rect = input.getBoundingClientRect()
-          return panel.scrollWidth <= panel.clientWidth + 1 && rect.left >= 0 && rect.right <= innerWidth + 1
-        })()`
-        assert.equal(await evaluate(send, geometry), true, 'Workspace picker overflows the regular viewport')
-        try {
-          await send('Emulation.setDeviceMetricsOverride', { width: 740, height: 820, deviceScaleFactor: 0, mobile: false })
-          await delay(150)
-          assert.equal(await evaluate(send, geometry), true, 'Workspace picker overflows the narrow viewport')
-        } finally {
-          await send('Emulation.clearDeviceMetricsOverride')
-        }
-        await evaluate(send, `document.querySelector(${JSON.stringify(field)}).focus()`)
-        await send('Input.insertText', { text: paths[1] })
-      })
-      assert.ok(await pickButton('.kode-bot-workspaces-path button', '添加'))
-      await until(() => pickButton('.kode-bot-settings button', '保存更改'), 'enabled partner save')
-      await until(async () => (await read())?.workspaces?.includes(paths[1]), 'persisted partner workspace')
-      await until(() => pickButton('.kode-bot-settings-nav button', '插件与技能'), 'skills tab')
-      assert.equal(await inDsh("!!document.querySelector('.kode-bot-settings-pane .kode-error')"), false)
-      assert.equal(await inDsh('window.__walkthroughLastError ?? null'), null)
-    }).catch(error => businessChecks.push(error))
-    if (partnerFixture) await scan('file-preview-permissions', async () => {
-      const workspace = partnerFixture.paths[0]
-      const external = join(dirname(workspace), 'outside', 'outside.txt')
-      const files = {
-        'Fixture code': join(workspace, 'src', 'example.js'),
-        'Fixture image': join(workspace, 'pixel.png'),
-        'Fixture directory': workspace + sep,
-        'Fixture outside': external,
-      }
-      const task = Object.entries(files).map(([label, path]) => `[${label}](${path.replaceAll('\\', '/')})`).join('\n\n')
-      const ordinary = await inDsh(`(async () => {
-        const response = await fetch('/api/kode/session-create', {
-          method:'POST', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify(${JSON.stringify({
-            title: 'Walkthrough File Preview', workspace, task,
-            agent: 'kode-walkthrough-acp', idempotency_key: 'walkthrough-file-preview',
-          })}),
-        })
-        if (!response.ok) throw new Error('Creating the Fake ACP preview session returned HTTP ' + response.status)
-        return (await response.json()).address.session_id
-      })()`)
-      const fsStatus = (sessionId, path) => inDsh(`(async () => {
-        const query = new URLSearchParams(${JSON.stringify({ path, session_id: sessionId })})
-        return (await fetch('/api/kode/fs/download?' + query)).status
-      })()`)
-      const partner = (await partnerFixture.read())?.main_session?.session_id
-      assert.ok(partner, 'Sample partner has no session')
-      assert.equal(await fsStatus(partner, external), 200)
-      assert.equal(await fsStatus(ordinary, external), 403)
-      await inDsh(`location.hash = 'kode-open-session=' + encodeURIComponent(${JSON.stringify(ordinary)})`)
-      const open = label => until(() => inDsh(`(() => {
-        const link = [...document.querySelectorAll('a, button, [role=link], [data-kode-kind]')].find(item =>
-          item.textContent.trim() === ${JSON.stringify(label)})
-        link?.click()
-        return Boolean(link)
-      })()`), label + ' message reference')
-      await open('Fixture code')
-      await until(() => inDsh("document.querySelector('.kode-file-code')?.textContent.includes('export const walkthrough = true')"), 'code preview')
-      await open('Fixture image')
-      await until(() => inDsh("document.querySelector('img.kode-file-media')?.naturalWidth === 1"), 'decoded PNG preview')
-      await open('Fixture directory')
-      await until(() => inDsh("document.querySelector('.kode-dir-list .kode-dir-row')?.title === 'src'"), 'directory-first order')
-      assert.equal(await inDsh(`!!document.querySelector('.kode-dir-row[title=".hidden"]')`), false)
-      await inDsh("document.querySelector('.kode-dir-filter input').click()")
-      await until(() => inDsh(`!!document.querySelector('.kode-dir-row[title=".hidden"]')`), 'hidden file toggle')
-      await inDsh("document.querySelector('.kode-dir-row[title=src]').click()")
-      await until(() => inDsh("!!document.querySelector('.kode-preview-trail button[title]')"), 'parent breadcrumb')
-      await open('Fixture outside')
-      await until(() => inDsh("!!document.querySelector('.kode-file-preview [role=alert]')"), 'controlled forbidden preview')
-    }).catch(error => businessChecks.push(error))
+    const setPartnerFixture = value => { partnerFixture = value }
+    await scan('bot-workspace-picker', { inDsh, until, seedPartner, profile, setPartnerFixture, usingTarget, evaluate, dsh }).catch(error => businessChecks.push(error))
+    if (partnerFixture) await scan('file-preview-permissions', { partnerFixture, inDsh, until }).catch(error => businessChecks.push(error))
     if (businessChecks.length) throw new AggregateError(businessChecks, 'Business walkthrough checkpoints failed')
   } finally {
     fixture.closeAllConnections()
