@@ -325,31 +325,6 @@ fn source_and_profile(hub: &Hub, agents: &Value, input: &Value) -> Result<McpReq
 }
 
 impl McpRequest {
-    fn profile_for(&self, home: &Path, bot: Option<&str>) -> Result<Value> {
-        let mut profile = self.profile.clone();
-        let Some(id) = bot else { return Ok(profile) };
-        let base = extensions::scope::runtime(home, id)?;
-        let main = base.join("main");
-        let root = main.join(&self.target);
-        if base.is_symlink() || main.is_symlink() || root.is_symlink() {
-            bail!("无效的伙伴运行目录");
-        }
-        let variable = match profile["type"].as_str() {
-            Some("antigravity") => "HOME",
-            Some("codex") => "CODEX_HOME",
-            Some("claude") => "CLAUDE_CONFIG_DIR",
-            Some("cursor") => "CURSOR_CONFIG_DIR",
-            Some("codebuddy") => "CODEBUDDY_CONFIG_DIR",
-            Some("dsh") => "DSH_AGENTS_HOME",
-            _ => return Ok(profile),
-        };
-        if !profile["env"].is_null() && !profile["env"].is_object() {
-            bail!("无效的 Agent 环境配置");
-        }
-        profile["env"][variable] = json!(root);
-        Ok(profile)
-    }
-
     async fn rows(
         &self,
         hub: &Hub,
@@ -357,7 +332,7 @@ impl McpRequest {
         bot: Option<String>,
         login: bool,
     ) -> Result<Vec<Value>> {
-        let profile = self.profile_for(&hub.extensions.home, bot.as_deref())?;
+        let profile = &self.profile;
         let mut source = self.source.clone();
         let allowed = |path: Option<&str>| {
             let scope = extensions::scope::effective(&self.source, path);
@@ -372,19 +347,34 @@ impl McpRequest {
                         || p["path"] == input["packageKey"])
             });
         }
-        let mut rows = if profile["type"] == "antigravity" {
+        let kind = profile["type"].as_str().context("Agent 类型缺失")?;
+        let mut rows = if kind == "antigravity" {
+            let mut global = source.clone();
+            if let Some(packages) = global["packages"].as_array_mut() {
+                packages.retain(|pkg| {
+                    extensions::scope::effective(&self.source, pkg["path"].as_str())["mode"]
+                        != "selected"
+                });
+            }
             let home = hub.extensions.home.clone();
+            let profile = profile.clone();
             let target = self.target.clone();
-            tokio::task::spawn_blocking(move || {
-                extension_antigravity::mcp_rows(&profile, &home, &target, &source)
+            let mut rows = tokio::task::spawn_blocking(move || {
+                extension_antigravity::mcp_rows(&profile, &home, &target, &global)
             })
-            .await??
+            .await??;
+            if !login && bot.is_some() {
+                if let Some(packages) = source["packages"].as_array_mut() {
+                    packages.retain(|pkg| {
+                        extensions::scope::effective(&self.source, pkg["path"].as_str())["mode"]
+                            == "selected"
+                    });
+                }
+                rows.extend(query(hub, &source, &self.profile, input, false).await?);
+            }
+            rows
         } else {
-            let kind = profile["type"].as_str().context("Agent 类型缺失")?;
-            let mut plugins = source["plugins"][kind]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let mut plugins = source["plugins"][kind].as_array().cloned().unwrap_or_default();
             plugins.extend(
                 source["stagedPlugins"][kind]
                     .as_array()
@@ -394,7 +384,7 @@ impl McpRequest {
                     .cloned(),
             );
             source["plugins"][kind] = json!(plugins);
-            query(hub, &source, &profile, input, login).await?
+            query(hub, &source, profile, input, login).await?
         };
         if let Some(id) = bot {
             for row in &mut rows {
@@ -565,7 +555,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_profile_uses_effective_package_grants_and_isolated_homes() {
+    fn shared_profile_uses_effective_package_grants() {
         let source = json!({
             "installScope":{"mode":"selected","botIds":["bot_a","bot_b"]},
             "packageScopes":{
@@ -592,35 +582,6 @@ mod tests {
             json!({"action":"mcp-login"}),
         ] {
             assert!(registry_bots(&source, &input).is_err());
-        }
-        let home = tempfile::tempdir().unwrap();
-        for (kind, variable) in [
-            ("codex", "CODEX_HOME"),
-            ("claude", "CLAUDE_CONFIG_DIR"),
-            ("cursor", "CURSOR_CONFIG_DIR"),
-            ("codebuddy", "CODEBUDDY_CONFIG_DIR"),
-            ("antigravity", "HOME"),
-            ("dsh", "DSH_AGENTS_HOME"),
-        ] {
-            let request = McpRequest {
-                source: source.clone(),
-                profile: json!({"type":kind,"env":{(variable):"/original"}}),
-                target: "directory-test".into(),
-                bots: bots.clone(),
-            };
-            for id in ["bot_a", "bot_b"] {
-                let profile = request.profile_for(home.path(), Some(id)).unwrap();
-                let root = home
-                    .path()
-                    .join(".kode/bots-runtime")
-                    .join(id)
-                    .join("main/directory-test");
-                assert_eq!(Path::new(profile["env"][variable].as_str().unwrap()), root);
-            }
-            assert_eq!(
-                request.profile_for(home.path(), None).unwrap(),
-                request.profile
-            );
         }
     }
 
@@ -653,14 +614,8 @@ mod tests {
         };
         let a = add("One");
         let b = add("Two");
-        let overlay = |id: &str| {
-            extensions::scope::runtime(&hub.extensions.home, id)
-                .unwrap()
-                .join("main/claude")
-        };
-        fs::create_dir_all(overlay(&a)).unwrap();
-        fs::create_dir_all(overlay(&b)).unwrap();
-        fs::write(overlay(&a).join("connected"), "").unwrap();
+        let config = root.path().join("original-config");
+        fs::create_dir_all(&config).unwrap();
         let executable = root.path().join("mock-cli");
         fs::write(&executable, r#"#!/bin/sh
 case "$4" in
@@ -672,7 +627,7 @@ esac
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let mut agents = hub.store.document("agents").unwrap();
         agents["value"]["profiles"] =
-            json!([{"id":"shared","type":"claude","executable":executable}]);
+            json!([{"id":"shared","type":"claude","executable":executable,"env":{"CLAUDE_CONFIG_DIR":config}}]);
         hub.store
             .save_document(
                 "agents",
@@ -693,11 +648,14 @@ esac
             )
             .unwrap();
         }
+        let target = extension_targets::for_profile(&json!({
+            "type":"claude","env":{"CLAUDE_CONFIG_DIR":config}
+        })).unwrap().0;
         hub.extensions
             .change(
                 &hub,
                 json!({"action":"save-source","source":{
-                    "id":"team","kind":"local","location":source,"targets":["claude"],
+                    "id":"team","kind":"local","location":source,"targets":[target],
                     "packageScopes":{
                         "both":{"mode":"selected","botIds":[a,b]},
                         "second":{"mode":"selected","botIds":[b]}
@@ -718,10 +676,10 @@ esac
         assert!(rows
             .iter()
             .any(|r| r["packageKey"] == "second" && r["botId"] == b));
-        for (id, status) in [(&a, "connected"), (&b, "login-required")] {
+        for id in [&a, &b] {
             assert!(rows
                 .iter()
-                .any(|r| r["packageKey"] == "both" && r["botId"] == *id && r["status"] == status));
+                .any(|r| r["packageKey"] == "both" && r["botId"] == *id && r["status"] == "login-required"));
         }
         input["packageKey"] = json!("both");
         assert_eq!(
@@ -739,7 +697,7 @@ esac
             .unwrap_err()
             .to_string()
             .contains("botId"));
-        assert!(!overlay(&b).join("connected").exists());
+        assert!(!config.join("connected").exists());
         input["botId"] = json!(b);
         let result = execute(&hub, &input).await.unwrap();
         assert_eq!(
@@ -748,16 +706,16 @@ esac
                 {"packageKey":"both","name":"calendar","botId":b,"status":"connected"}
             ]})
         );
-        assert!(overlay(&b).join("connected").is_file());
+        assert!(config.join("connected").is_file());
         input["botId"] = json!(a);
         input["packageKey"] = json!("second");
         assert!(execute(&hub, &input).await.is_err());
         input["action"] = json!("mcp-status");
         assert!(execute(&hub, &input).await.is_err());
         input["packageKey"] = json!("both");
-        fs::remove_dir_all(overlay(&a)).unwrap();
-        std::os::unix::fs::symlink(overlay(&b), overlay(&a)).unwrap();
-        assert!(execute(&hub, &input).await.is_err());
+        let result = execute(&hub, &input).await.unwrap();
+        assert_eq!(result["rows"][0]["status"], "connected");
+        assert!(!hub.extensions.home.join(".kode/bots-runtime").exists());
     }
 
     #[test]

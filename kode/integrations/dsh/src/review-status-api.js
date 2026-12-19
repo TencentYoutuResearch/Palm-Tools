@@ -67,7 +67,7 @@ function rpcFailure(error, phase) {
   return phase
 }
 
-async function queryGongfeng(mrRefs, statuses, { home, codexHome, path, signal }) {
+async function queryGongfeng(mrRefs, statuses, { home, codexHome = join(home, '.codex'), mcpServers, path, signal }) {
   // A transient read-only MCP client; no model turn or durable conversation.
   let rpc
   try {
@@ -76,7 +76,7 @@ async function queryGongfeng(mrRefs, statuses, { home, codexHome, path, signal }
     const request = { signal, timeoutMs: 8000 }
     await rpc.request('initialize',{clientInfo:{name:'kode-review',version:'1'},capabilities:{experimentalApi:true}}, request)
     rpc.notify('initialized',{})
-    const {thread} = await rpc.request('thread/start',{cwd:home,ephemeral:true,approvalPolicy:'never',sandbox:'read-only'}, request)
+    const {thread} = await rpc.request('thread/start',{cwd:home,ephemeral:true,approvalPolicy:'never',sandbox:'read-only', ...(mcpServers ? { config: { mcp_servers: mcpServers } } : {})}, request)
     const results = await Promise.allSettled(mrRefs.map(async ([url,repo,iid]) => {
       const result = await rpc.request('mcpServer/tool/call',{threadId:thread.id,server:'gongfeng',tool:'search_merge_request',
         arguments:{project_id:repo,iid:Number(iid),per_page:1}}, request)
@@ -105,12 +105,12 @@ async function readGongfeng(mrRefs, statuses, { home, path, hub }) {
   const signal = AbortSignal.timeout(25000)
   if (hub) {
     try {
-      for await (const codexHome of hub.reviewCodexHomes({ home, signal, onUnavailable: () => warnGongfeng('could not refresh local bot Codex home') })) {
-        mrRefs = await queryGongfeng(mrRefs, statuses, { home, codexHome, path, signal })
+      for await (const mcpServers of hub.reviewCodexServers({ signal })) {
+        mrRefs = await queryGongfeng(mrRefs, statuses, { home, mcpServers, path, signal })
         if (!mrRefs.length) return
       }
     } catch (error) {
-      warnGongfeng(rpcFailure(error, 'could not resolve authorized bot Codex homes'))
+      warnGongfeng(rpcFailure(error, 'could not resolve authorized Gongfeng servers'))
     }
   }
   if (!signal.aborted) await queryGongfeng(mrRefs, statuses, { home, codexHome: join(home, '.codex'), path, signal })

@@ -378,14 +378,3 @@ pub(super) fn resolve(hub: &Hub, value: &Value, input: &Value) -> Result<()> {
         Ok(())
     })
 }
-
-pub(crate) fn runtime(home: &Path, id: &str) -> Result<std::path::PathBuf> {
-    if !files::id(id) {
-        bail!("invalid bot id");
-    }
-    let root = home.join(".kode/bots-runtime");
-    if home.join(".kode").is_symlink() || root.is_symlink() {
-        bail!("invalid runtime directory");
-    }
-    Ok(root.join(id))
-}

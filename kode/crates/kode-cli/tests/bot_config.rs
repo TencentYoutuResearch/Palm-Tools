@@ -346,8 +346,11 @@ async fn offline_lifecycle() {
 #[tokio::test]
 async fn bridge_lifecycle_and_conflict_retry() {
     let root = tempfile::tempdir().unwrap();
-    let ctx =
-        kode_bridge::build_runtime_ctx(kode_core::config::Config::default(), TOKEN.to_owned());
+    let ctx = kode_bridge::build_runtime_ctx(
+        kode_core::config::Config::default(),
+        "primary-test-admin-token".to_owned(),
+    );
+    ctx.runtimes.add_admin_token(TOKEN.to_owned());
     let hub = Hub::open(
         messaging::Config {
             node_id: "test-node".into(),

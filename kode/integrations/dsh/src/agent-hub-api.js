@@ -111,12 +111,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
           return send(res, 200, { ...versionInfo, dshVersion })
         }
         if (hubActions.includes(input.action)) {
-          let overlay, value
-          if (input.action.startsWith('mcp-')) {
-            await service.profiles?.reload?.()
-            const profile = service.profiles?.list?.().find(row => row.id === input.profileId)
-            if (profile) overlay = await hub.prepareMcp?.(profile, input)
-          }
+          let value
           const scoped = ['set-source-scope', 'set-package-scope'].includes(input.action)
           const before = scoped ? changedScope(await hub.read(), input) : undefined
           try { value = await hub.change(input) }
@@ -134,9 +129,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
             await service.profiles.reload?.()
             const profile = service.profiles.list().find(row => row.id === input.profileId && row.type === 'antigravity')
             if (!profile) throw new Error('Antigravity Agent 配置不存在。')
-            const resolvedOverlay = (value.interactive?.botId && overlay?.overlaysByBot?.get?.(value.interactive.botId)) || overlay
-            const terminalProfile = resolvedOverlay?.geminiDir ? { ...resolvedOverlay, env: { ...resolvedOverlay.env, HOME: dirname(resolvedOverlay.geminiDir) } } : profile
-            return send(res, 200, { interactive: { plugin: value.interactive.plugin, ...(value.interactive.botId ? { botId: value.interactive.botId } : {}), ...await terminal.open(terminalProfile) } })
+            return send(res, 200, { interactive: { plugin: value.interactive.plugin, ...(value.interactive.botId ? { botId: value.interactive.botId } : {}), ...await terminal.open(profile) } })
           }
           return send(res, 200, value)
         }

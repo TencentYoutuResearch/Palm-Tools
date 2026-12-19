@@ -236,7 +236,7 @@ exec ${quote(process.execPath)} ${quote(hookFixture)} "$@"
   await worker.client.call(`${workbench}/agent-authority`, { node_id: 'controller' })
   await local.client.call(`${workbench}/peers`, { node_id: 'worker', link_token: link, url: worker.url })
   const customPrompt = 'Run verification using the controller roles.'
-  await local.client.call(integrations, { delegation_trigger_prompt: customPrompt })
+  await local.client.call(integrations, { delegation_trigger_prompt: customPrompt, delegation_auto_scope: 'all' })
   const controllerRoles = await writeRoles(local.client, Array.from({ length: 35 }, (_, index) => role(index)))
   assert.deepEqual(await worker.client.call(roleDoc), controllerRoles, 'roles from multiple bounded peer pages survive intact')
   assert.equal((await worker.client.call(integrations)).delegation_trigger_prompt, customPrompt)

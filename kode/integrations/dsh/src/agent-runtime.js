@@ -1,3 +1,4 @@
+import { botSkillCommands, botSkillTool, readBotSkill } from './bot-capabilities.js'
 import { DigestQueue } from './auto-digest.js'
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
@@ -28,7 +29,7 @@ import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
-import { delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
+import { botSkillCommandInput, botSkillInput, delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
 import { autoRecallEvent, memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rememberToolHits } from './memory-keywords.js'
 
@@ -276,7 +277,8 @@ export class AgentRuntimeAdapter {
         const commands = await classifyCommands(entry.nativeCommands, entry.resolvedProfile ?? profile, cwd)
         const discovered = entry.skills ? await entry.skills : undefined
         if (discovered) commands.push(...discovered.skills.map(skill => ({ name: skill.name, description: skill.description, kind: 'skill', input: { hint: '技能参数或任务' } })))
-        return commands
+        const names = new Set(commands.map(row => row.name))
+        return [...commands, ...botSkillCommands(entry.resolvedProfile ?? profile).filter(row => !names.has(row.name))]
       })().catch(error => { entry.commands.delete(cwd); throw error }))
     }
     return entry.commands.get(cwd)
@@ -287,7 +289,7 @@ export class AgentRuntimeAdapter {
     const entry = { models: ready.promise, probe: null, commands: new Map(), nativeCommands: [], skills: undefined }
     const probe = (async () => {
       entry.resolvedProfile = await this.resolveProfile(profile)
-      const session = await createNativeSession(entry.resolvedProfile, cwd)
+      const session = await createNativeSession({ ...entry.resolvedProfile, botCapabilities: undefined }, cwd)
       this.probes.add(session)
       try {
         // Codex shares one initialize handshake for both independent RPCs.
@@ -360,7 +362,7 @@ export class AgentRuntimeAdapter {
     let entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
     if (!entry) {
       // Never restore another process's pending skill/command snapshot for a
-      // partner. Materialize the current overlay before command discovery.
+      // partner. Resolve current grants before command discovery.
       if (this.modelCatalogCacheFile && !overlayContext) {
         await this.loadDiskCatalog()
         entry = this.catalogs.get(detailKey) ?? this.familyCatalog(key)
@@ -475,6 +477,7 @@ export class AgentRuntimeAdapter {
     const callIdentity = (turnId, itemId) => `kode:${epoch}:${callIdPart(turnId)}:${callIdPart(itemId)}`
     const autoCompact = binding.profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact') : undefined
     const resolved = await this.resolveProfile(binding.profile, agent)
+    if (resolved.botCapabilities?.skills.size) tools = [...tools.filter(tool => tool.name !== botSkillTool.name), botSkillTool]
     try { refreshIsolatedAgentHomeIfActive(resolved, { aggregateMemoryMcp: true }) }
     catch (error) { this.ctx.logger?.warn('Isolated Agent home refresh failed: %s', error.message) }
     const knownChildren = new Set((agent.session.snapshotEvents?.() ?? []).filter(event => event.type === 'plugin:kode/subagent-update').map(event => event.data.id))
@@ -516,7 +519,14 @@ export class AgentRuntimeAdapter {
         const row = agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/native-mode')?.data
         return row && row.policy === agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ? row.mode : undefined
       },
-      commands: commands => { void classifyCommands(commands, binding.profile, agent.session.header.cwd ?? process.cwd()).then(rows => { if (!this.stop.signal.aborted) this.onCommands?.(agent, rows) }).catch(error => this.ctx.logger?.warn('Native command classification failed: %s', error.message)) },
+      commands: commands => {
+        void classifyCommands(commands, binding.profile, cwd).then(rows => {
+          const names = new Set(rows.map(row => row.name))
+          if (!this.stop.signal.aborted && !runtime.extensionsStale) {
+            this.onCommands?.(agent, [...rows, ...botSkillCommands(profile).filter(row => !names.has(row.name))])
+          }
+        }).catch(error => this.ctx.logger?.warn('Native command classification failed: %s', error.message))
+      },
       goal: goal => {
         const previous = agent.session.snapshotEvents().findLast(event => event.type === 'plugin:kode/goal-state')?.data.goal
         if (JSON.stringify(previous) === JSON.stringify(goal)) return
@@ -527,6 +537,13 @@ export class AgentRuntimeAdapter {
       collaborationMode: () => agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/collaboration-mode')?.data.enabled,
       tool: async (request, signal) => {
         if (!tools.some(t => t.name === request.tool)) throw new Error('native Agent requested an unadvertised dsh tool')
+        if (request.tool === botSkillTool.name) {
+          if (runtime.extensionsStale) throw new Error('Partner skills have changed')
+          const current = await this.resolveProfile(binding.profile, agent)
+          signal.throwIfAborted()
+          if (runtime.extensionsStale) throw new Error('Partner skills have changed')
+          return { success: true, contentItems: [{ type: 'inputText', text: readBotSkill(current.botCapabilities?.skills, request.arguments) }] }
+        }
         if (request.tool === nameSessionTool.name) {
           await runtime.firstTaskTitle?.save(request.arguments?.title, true)
           return { success: true, contentItems: [{ type: 'inputText', text: 'Session title processed.' }] }
@@ -863,6 +880,14 @@ export class AgentRuntimeAdapter {
       // Send through the native protocol only; the DSH transcript retains the original user message.
       if (trigger) input.push(trigger)
       if (taskBoard) input.push(taskBoard)
+      const partnerSkills = runtime.profile?.botCapabilities?.skills
+      if (command && partnerSkills?.has(command.name)) {
+        input.push(botSkillCommandInput(command.name, codex))
+        command = undefined
+      }
+      const partnerIndex = !command && !options.nativeContinuation && runtime.partnerSkillThread !== binding.threadId
+        && botSkillInput(partnerSkills, codex)
+      if (partnerIndex) input.push(partnerIndex)
       const explicitFast = options.fast ?? fastPreference(this.ctx.sessionProjections?.stateOf(agent.session, 'kodeFast'), options)
       if (requestTool && runtime.tools?.some(tool => tool.name === nameSessionTool.name)) {
         input.push({ type: 'text', annotations: { audience: ['assistant'] }, text: `[Kode session metadata] After analyzing this task, call ${nameSessionTool.name} once. ${namingInstruction(settings)} Continue the user's task normally.` })
@@ -870,6 +895,10 @@ export class AgentRuntimeAdapter {
       const fast = codex ? undefined : explicitFast
       const serviceTier = codex && explicitFast !== undefined ? explicitFast ? options.fastTier ?? 'fast' : 'default' : undefined
       const skillNames = messages.flatMap(message => [...(['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '').matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1]))
+      const nativeSkillNames = skillNames.filter(name => !partnerSkills?.has(name))
+      if (skillNames.length !== nativeSkillNames.length) {
+        input.push(botSkillInput(new Map([...partnerSkills].filter(([name]) => skillNames.includes(name))), codex))
+      }
       // Commit admission before sending. A crash cannot automatically repeat a
       // native turn with potentially irreversible tools; the user may follow up.
       const inputIds = messages.map(m => m.id)
@@ -882,6 +911,7 @@ export class AgentRuntimeAdapter {
         ...(memoryPrompt ? { memoryPromptThreadId: binding.threadId } : {}),
         seenInputs: [...seen, ...inputIds], inFlight: { inputIds, startedAt: Date.now() },
       })
+      if (partnerIndex) runtime.partnerSkillThread = binding.threadId
       if (threadPatch) {
         try { await this.onThread(agent) }
         catch (error) { this.ctx.logger?.warn('Native tab synchronization failed: %s', error.message) }
@@ -902,7 +932,7 @@ export class AgentRuntimeAdapter {
         if (options.onAssistantMessageBoundary) nextIndex = 0
       }
       runtime.observing = Boolean(options.nativeContinuation)
-      for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, modelConfig: options.modelConfig, serviceTier, signal, command, skillNames, observe: options.nativeContinuation })) {
+      for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, modelConfig: options.modelConfig, serviceTier, signal, command, skillNames: nativeSkillNames, observe: options.nativeContinuation })) {
         const { method, params } = event
         // The original user message is already in the DSH log.
         if (params?.item?.type === 'userMessage' && params.item.content?.some(part => typeof part.text === 'string' && stripTaskBoardInput(part.text) !== part.text)) continue
@@ -1037,12 +1067,12 @@ export class AgentRuntimeAdapter {
     this.diskCatalog.clear()
     const closing = []
     for (const [id, runtime] of this.live) {
-      const owner = runtime.profile?.botRuntime?.botId
+      const owner = runtime.profile?.botContext?.botId
       if (botId instanceof Set ? !botId.has(owner) : botId && owner !== botId) continue
       if (this.busy.has(id)) runtime.extensionsStale = true
       else closing.push(this.closeSession(id))
     }
-    await Promise.allSettled(closing)
+    await Promise.allSettled([...closing, this.refreshScopedCommands?.()])
   }
   supportsSteering(agent) {
     const profile = this.profiles.binding(agent.id)?.profile ?? this.profiles.list().find(profile => profileRoute(profile.id) === agent.options?.provider)
@@ -1227,6 +1257,8 @@ export async function installAgentRuntime(ctx, config) {
       }
     },
   }
+  adapter.refreshScopedCommands = () => Promise.allSettled(
+    [...service.commandOwners.values()].map(owner => owner.refreshPartnerSkills?.()))
   adapter.onCommands = (agent, commands) => service.commandOwners.get(agent.id)?.update?.(commands)
   ctx.provide('kodeAgents', service)
   ctx.on('agent/disposed', ({ agent }) => { service.commandOwners.delete(agent.id); void adapter.closeSession(agent.id).catch(error => ctx.logger.warn('Kode Agent cleanup failed: %s', error.message)) })

@@ -1,9 +1,6 @@
 /** Thin adapter to Kode's authoritative backend. */
-import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { permitted, policyFor, usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
-import { materializeBotOverlay } from './bot-runtime-overlay.js'
+import { usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
+import { botCapabilities, codexPluginServers } from './bot-capabilities.js'
 export const HUB_PATH = '/api/v1/messaging/workbench/agent-hub'
 const BOTS = '/api/v1/messaging/workbench/bots'
 const TREE = '/api/v1/messaging/workbench/documents/session-tree'
@@ -53,80 +50,21 @@ export class ExtensionHub {
     if (!context && !usesNativePluginArgs(profile)) return profile
     const hub = snapshot ?? await this.read()
     const native = withNativePlugins(profile, hub.sources, hub.profileTargets, hub.targets, context)
-    return materializeBotOverlay(native, hub, context)
+    return context ? { ...native, botContext: context, botCapabilities: botCapabilities(hub, context) } : native
   }
-  async *reviewCodexHomes({ home = homedir(), signal, onUnavailable } = {}) {
+  async *reviewCodexServers({ signal } = {}) {
     const hub = await this.read(signal)
-    const sources = (hub.sources ?? []).filter(source => (source.syncedTargets ?? source.targets)?.includes('codex'))
-    const botIds = new Set()
-    for (const source of sources) {
-      for (const plugin of source.stagedPlugins?.codex ?? []) {
-        const pkg = source.packages?.find(row => (row.key ?? row.path) === plugin.packageKey)
-        if (pkg?.enabled === false || !(pkg?.mcp?.some(server => server.name === 'gongfeng' || server.name === 'tapd_taihu') || plugin.name === 'palm-device-toolkit')) continue
-        for (const botId of policyFor(source, plugin.packageKey).botIds ?? []) {
-          if (/^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(botId) && permitted(source, plugin, { botId })) botIds.add(botId)
-        }
-      }
-    }
-    // Require an existing local main home and a current roster entry. A stale
-    // directory, removed bot or child home is not evidence of permission.
-    const local = [...botIds].filter(id => existsSync(join(home, '.kode/bots-runtime', id, 'main/codex/config.toml')))
-    if (!local.length) return
     const roster = await this.backend.call(BOTS, undefined, signal)
-    const profile = {
-      id: 'builtin-codex', type: 'codex', env: { CODEX_HOME: join(home, '.codex') },
-    }
-    const snapshot = { ...hub, profileTargets: { ...hub.profileTargets, [profile.id]: 'codex' } }
-    for (const botId of local) {
+    const seen = new Set()
+    for (const bot of roster.bots ?? []) {
       signal?.throwIfAborted()
-      const context = contextOf(roster, botId, false)
-      if (!context) continue
-      let codexHome
-      try {
-        codexHome = materializeBotOverlay(profile, snapshot, context, home).env.CODEX_HOME
-      } catch {
-        onUnavailable?.()
-        continue
+      const capabilities = botCapabilities(hub, contextOf(roster, bot.id, false))
+      const gongfeng = codexPluginServers({ botCapabilities: capabilities }).gongfeng
+      const key = JSON.stringify(gongfeng)
+      if (gongfeng && !seen.has(key)) {
+        seen.add(key)
+        yield { gongfeng }
       }
-      yield codexHome
     }
-  }
-  async prepareMcp(profile, input) {
-    const hub = await this.read()
-    const source = hub.sources?.find(row => row.id === input.id)
-    if (!source) return
-    const pkgs = Array.isArray(source.packages) && source.packages.length ? source.packages : null
-    const targetPkgs = pkgs
-      ? pkgs.filter(pkg => pkg.enabled !== false && !source.disabledPackages?.includes(pkg.key ?? pkg.path) && (input.packageKey == null || pkg.key === input.packageKey || pkg.path === input.packageKey))
-      : []
-    const policies = targetPkgs.length
-      ? targetPkgs.map(pkg => policyFor(source, pkg.key ?? pkg.path))
-      : [policyFor(source, input.packageKey)]
-    const explicitBotId = typeof input.botId === 'string' && input.botId.trim() ? input.botId.trim() : null
-    const botIds = explicitBotId
-      ? [explicitBotId]
-      : [...new Set(policies.filter(scope => scope.mode === 'selected').flatMap(scope => scope.botIds ?? []))]
-    if (!botIds.length) return
-    const roster = await this.backend.call(BOTS)
-    if (explicitBotId) {
-      const context = contextOf(roster, explicitBotId, false)
-      if (!context) throw new Error('伙伴不存在')
-      const resolved = await this.nativeProfile(profile, context, hub)
-      input.botId = explicitBotId
-      return resolved
-    }
-    if (input.action === 'mcp-login' && botIds.length > 1) return
-    const overlaysByBot = new Map()
-    for (const botId of botIds) {
-      const context = contextOf(roster, botId, false)
-      if (!context) continue
-      overlaysByBot.set(botId, await this.nativeProfile(profile, context, hub))
-    }
-    if (!overlaysByBot.size) throw new Error('伙伴不存在')
-    if (overlaysByBot.size === 1) {
-      const [[onlyBotId, resolved]] = overlaysByBot
-      return { ...resolved, botId: onlyBotId, overlaysByBot }
-    }
-    return { overlaysByBot }
   }
 }

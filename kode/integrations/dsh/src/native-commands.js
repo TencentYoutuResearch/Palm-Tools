@@ -1,3 +1,4 @@
+import { botSkillCommands } from './bot-capabilities.js'
 /** Session-scoped commands use dsh's existing slash menu and command lifecycle. */
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -45,7 +46,7 @@ export function enqueueCommand(agent, line, attachments = []) {
   agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: line }, ...attachments] })
 }
 export async function mountNativeCommands(agent, service, profile) {
-  if (!agent.ctx.inject || !profile || profile.type === 'dsh') return
+  if (!agent.ctx.inject || !profile || profile.type === 'dsh' && !service.adapter.overlayContext) return
   const key = profileRevision(profile), previous = service.commandOwners.get(agent.id)
   if (previous?.agent === agent && previous.key === key) return previous.ready.promise
   const owner = { agent, key, ready: Promise.withResolvers() }
@@ -56,7 +57,7 @@ export async function mountNativeCommands(agent, service, profile) {
   try { owner.fork = agent.ctx.inject(['commands'], async ctx => {
     let capabilities = { commands: [], modes: [] }
     const registered = new Map()
-    let descriptors = [], localAutocompact = false
+    let descriptors = [], localAutocompact = false, nativeCommands = [], refresh = 0
     const register = descriptor => ctx.commands.register({
       definitionId: `@kode/dsh/native/${descriptor.kind === 'skill' ? 'skill/' : ''}${descriptor.name}`, ...descriptor,
       handler: async ({ agent: receiving, rawInput, signal, attachments = [] }) => {
@@ -135,12 +136,29 @@ export async function mountNativeCommands(agent, service, profile) {
         if (!registered.has(descriptor.name)) registered.set(descriptor.name, { descriptor, release: register(descriptor) })
       }
     }
-    owner.update = update
+    owner.update = commands => {
+      refresh++
+      nativeCommands = commands.filter(command => !command.partner)
+      update(commands)
+    }
+    owner.refreshPartnerSkills = async () => {
+      const generation = ++refresh
+      update(nativeCommands)
+      try {
+        const resolved = await service.adapter.resolveProfile?.(profile, agent)
+        if (generation !== refresh || service.commandOwners.get(agent.id) !== owner) return
+        const names = new Set(nativeCommands.map(command => command.name))
+        update([...nativeCommands, ...botSkillCommands(resolved ?? {}).filter(command => !names.has(command.name))])
+      } catch (error) { ctx.logger?.warn('Partner skill discovery failed: %s', error.message) }
+    }
     update([])
     // Cursor's sessionless model picker cannot advertise commands or modes.
     // The real session publishes both at open, without a second CLI process.
-    if (profile.type === 'cursor') { owner.ready.resolve(); return }
-    try { capabilities = await service.adapter.capabilities(profileRoute(profile.id), profile, agent.session.header.cwd, selectedModel(agent)?.model, true, false, agent); update(capabilities.commands) }
+    if (profile.type === 'cursor' || profile.type === 'dsh') {
+      try { await owner.refreshPartnerSkills() } finally { owner.ready.resolve() }
+      return
+    }
+    try { capabilities = await service.adapter.capabilities(profileRoute(profile.id), profile, agent.session.header.cwd, selectedModel(agent)?.model, true, false, agent); owner.update(capabilities.commands) }
     catch (error) { ctx.logger.warn('Native command discovery failed: %s', error.message) }
     finally { owner.ready.resolve() }
   }) } catch(error) { owner.ready.resolve(); throw error }

@@ -533,72 +533,18 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   const capabilityHubSrc = readFileSync(new URL('../src/agent-client/capability-hub.js', import.meta.url), 'utf8')
   const botProfileSrc = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
 
-  // Part A: ExtensionHub.prepareMcp materializes overlays for ALL bots sharing a profile when botId omitted, and respects explicit botId
+  // The Bridge receives scope unchanged and owns authorization checks.
   {
-    const materialized = []
-    const backend = {
-      call: async path => {
-        if (path === HUB_PATH) {
-          return {
-            targets: { claude: '/tmp/claude/skills' },
-            profileTargets: { p_claude: 'claude' },
-            sources: [{
-              id: 'shared-src',
-              targets: ['claude'],
-              syncedTargets: ['claude'],
-              packages: [{ key: 'pkg-a', path: 'pkg-a', mcp: [{ name: 'gongfeng', type: 'http' }] }],
-              packageScopes: { 'pkg-a': { mode: 'selected', botIds: ['violet', 'iris'], inheritToChildren: false } },
-              stagedPlugins: { claude: [{ packageKey: 'pkg-a', path: '/tmp/staged/pkg-a' }] },
-            }],
-          }
-        }
-        return {
-          bots: [{ id: 'violet', name: '薇尔莉特', skills: [] }, { id: 'iris', name: '爱丽丝', skills: [] }],
-          homes: { violet: '/tmp/bots/violet', iris: '/tmp/bots/iris' },
-        }
-      },
-    }
-    const hub = new ExtensionHub(backend)
-    hub.nativeProfile = async (profile, context) => {
-      materialized.push(context.botId)
-      return { ...profile, botRuntime: { botId: context.botId }, geminiDir: `/tmp/bots/${context.botId}/.gemini` }
-    }
-    const unscopedInput = { action: 'mcp-status', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a' }
-    const unscopedOverlay = await hub.prepareMcp({ id: 'p_claude', type: 'claude' }, unscopedInput)
-    assert.deepEqual(materialized, ['violet', 'iris'], 'prepareMcp without botId materializes overlays for every authorized bot')
-    assert.equal(unscopedInput.botId, undefined, 'prepareMcp without botId must not rewrite input.botId to only the first bot')
-    assert.equal(unscopedOverlay.overlaysByBot.size, 2)
-
-    materialized.length = 0
-    const unscopedLoginInput = { action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', name: 'gongfeng' }
-    const unscopedLoginOverlay = await hub.prepareMcp({ id: 'p_claude', type: 'claude' }, unscopedLoginInput)
-    assert.equal(unscopedLoginOverlay, undefined, 'multi-bot mcp-login without botId does not auto-select first bot')
-    assert.equal(unscopedLoginInput.botId, undefined, 'multi-bot mcp-login without botId leaves input.botId unset for backend rejection')
-    assert.deepEqual(materialized, [])
-
-    materialized.length = 0
-    const scopedInput = { action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', botId: 'iris' }
-    const scopedOverlay = await hub.prepareMcp({ id: 'p_claude', type: 'claude' }, scopedInput)
-    assert.deepEqual(materialized, ['iris'])
-    assert.equal(scopedInput.botId, 'iris')
-    assert.equal(scopedOverlay.botRuntime.botId, 'iris')
-
-    // End-to-end through registerAgentHubApi: verify forwarded backend payload preserves absent botId on mcp-status & multi-bot mcp-login, and forwards explicit botId
     const forwarded = []
     const apiBackend = {
       call: async (path, input) => {
         if (input) forwarded.push(structuredClone(input))
         if (path === HUB_PATH && input?.action === 'mcp-status') return { rows: [{ packageKey: 'pkg-a', name: 'gongfeng', botId: 'violet', status: 'authorized' }, { packageKey: 'pkg-a', name: 'gongfeng', botId: 'iris', status: 'login-required' }] }
         if (path === HUB_PATH && input?.action === 'mcp-login') return { partial: true, rows: [{ packageKey: 'pkg-a', name: 'gongfeng', botId: input.botId, status: 'authorized' }] }
-        return backend.call(path, input)
+        return {}
       },
     }
     const apiHub = new ExtensionHub(apiBackend)
-    const apiMaterialized = []
-    apiHub.nativeProfile = async (profile, context) => {
-      apiMaterialized.push(context.botId)
-      return { ...profile, botRuntime: { botId: context.botId } }
-    }
     let apiHandler
     registerAgentHubApi(
       {
@@ -618,17 +564,12 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
       return res
     }
     await callApi({ action: 'mcp-status', id: 'shared-src', profileId: 'p_claude' })
-    assert.deepEqual(apiMaterialized, ['violet', 'iris'])
     assert.equal('botId' in forwarded.at(-1), false, 'agent-hub-api forwards unscoped mcp-status without botId')
 
-    apiMaterialized.length = 0
     await callApi({ action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', name: 'gongfeng' })
-    assert.deepEqual(apiMaterialized, [])
     assert.equal('botId' in forwarded.at(-1), false, 'agent-hub-api forwards multi-bot unscoped mcp-login without injecting botIds[0]')
 
-    apiMaterialized.length = 0
     await callApi({ action: 'mcp-login', id: 'shared-src', profileId: 'p_claude', packageKey: 'pkg-a', name: 'gongfeng', botId: 'iris' })
-    assert.deepEqual(apiMaterialized, ['iris'])
     assert.equal(forwarded.at(-1).botId, 'iris', 'agent-hub-api forwards explicit row.botId on mcp-login')
   }
 
@@ -1184,4 +1125,37 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   settingsTree = renderSettings()
   const postLoginTags = findAll(settingsTree, n => String(n.props?.className || '').split(/\s+/).includes('kode-mcp-agent'))
   assert.deepEqual(postLoginTags.map(t => t.props['data-status']), ['ok', 'ok'], 'partial login merges into unscoped status map without clobbering sibling bot')
+})
+
+test('real Bridge releases mount partner capabilities without a native plugin registry', { skip: !process.env.KODE_TEST_BACKEND_URL }, async t => {
+  const { BackendClient } = await import('../src/backend-client.js')
+  const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const root = await mkdtemp(join(tmpdir(), 'kode-scoped-plugin-backend-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const backend = new BackendClient(process.env.KODE_TEST_BACKEND_URL, (await readFile(process.env.KODE_TEST_TOKEN_FILE, 'utf8')).trim())
+  const botsPath = '/api/v1/messaging/workbench/bots'
+  const roster = await backend.call(botsPath, { action: 'upsert', bot: { name: 'Scoped plugin fixture', backend_key: 'claude' } })
+  const bot = roster.bots.find(row => row.name === 'Scoped plugin fixture')
+  t.after(() => backend.call(botsPath, { action: 'delete', id: bot.id }))
+  await mkdir(join(root, '.claude-plugin'))
+  await writeFile(join(root, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'fixture' }))
+  await writeFile(join(root, '.mcp.json'), JSON.stringify({ mcpServers: { private_server: { command: process.execPath } } }))
+  await writeFile(join(root, 'SKILL.md'), '---\nname: fixture\ndescription: Private skill\n---\nFixture')
+  const hub = new ExtensionHub(backend)
+  const id = 'scoped-plugin-fixture'
+  await hub.change({ action: 'save-source', source: { id, kind: 'local', location: root, targets: ['dsh'],
+    installScope: { mode: 'selected', botIds: [bot.id], inheritToChildren: false } } })
+  t.after(() => hub.change({ action: 'remove-source', id }))
+  const snapshot = await hub.change({ action: 'sync-source', id })
+  assert.match(snapshot.sources.find(row => row.id === id).releaseRoot, /releases.*package$/)
+  const profile = { id: 'future-backend', type: 'custom', protocol: 'acp', env: { CLAUDE_CONFIG_DIR: join(root, 'native') } }
+  const main = await hub.nativeProfile(profile, { botId: bot.id })
+  assert.deepEqual(main.env, profile.env)
+  assert.ok(main.botCapabilities.servers.has('private_server'))
+  assert.equal(main.botCapabilities.skills.size, 1)
+  assert.equal((await hub.nativeProfile(profile, { botId: bot.id, child: true })).botCapabilities.servers.size, 0)
+  assert.equal((await hub.nativeProfile(profile)).botCapabilities, undefined)
+  await hub.change({ action: 'set-source-scope', id, mode: 'selected', botIds: [] })
+  assert.equal((await hub.nativeProfile(profile, { botId: bot.id })).botCapabilities.servers.size, 0)
 })

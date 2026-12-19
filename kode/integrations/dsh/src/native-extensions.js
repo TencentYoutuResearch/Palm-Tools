@@ -34,7 +34,7 @@ export function withNativePlugins(profile, sources, profileTargets, targets, con
   const target = targetFor(profile, profileTargets, targets)
   if (!target) return profile
   const paths = [...new Set(sources.filter(source => (source.syncedTargets ?? source.targets)?.includes(target))
-    .flatMap(source => [...(source.plugins?.[profile.type] ?? []), ...(context?.botId ? source.stagedPlugins?.[profile.type] ?? [] : [])]
+    .flatMap(source => (source.plugins?.[profile.type] ?? [])
       .filter(plugin => permitted(source, plugin, context))).map(plugin => plugin.path))]
   if (!paths.length) return profile
   return { ...profile, args: [...(profile.args ?? []), ...paths.flatMap(path => ['--plugin-dir', path])] }
