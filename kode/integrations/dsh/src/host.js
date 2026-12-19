@@ -436,6 +436,7 @@ export async function apply(ctx, config = {}) {
       workspace_id: { type: 'string', description: 'Exact workspace identity returned for the selected Host; never copy one from a different Host.' },
       cwd: { type: 'string', description: 'Existing registered Kode workspace path on the selected Host. Does not create a workspace.' }, idempotency_key: { type: 'string', required: true },
       task_id: { type: 'string', description: 'On the local Host, bind an existing bot task or pass the ID returned by bot_task_update.' },
+      permission_mode: { type: 'string', enum: ['plan', 'default', 'acceptEdits', 'bypassPermissions'], description: 'Optional permission for a delegated role.' },
       runtime: { type: 'string', enum: ['dsh', 'tui'], description: "Target local runtime surface: 'dsh' (default structured chat view) or 'tui' (native Kode terminal tab)." },
       worktree: {
         description: 'Run the new local session in its own Kode-managed git worktree of the target repository (true, or options). Locked to the session and tracked until merged back and cleaned up.',
@@ -459,7 +460,13 @@ export async function apply(ctx, config = {}) {
       const hosts = ctx.get?.('kodeProjectHosts')
       const isRemoteHost = Boolean(args.host && !['local', '此计算机', '本机'].includes(args.host.trim()))
       if (isRemoteHost && args.runtime === 'tui' && (roleId || args.reasoning_effort !== undefined)) throw new Error('Remote delegated sessions require the DSH runtime.')
-      if (!isRemoteHost && (args.runtime === 'tui' || args.runtime === 'gui')) {
+      const catalog = roleId ? await readSessionCatalog(agent.id, signal) : null
+      const selectedRole = catalog?.delegationRoles?.find(role => role.id === roleId)
+      const cappedRole = selectedRole && ['permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren']
+        .some(key => selectedRole[key] !== undefined)
+      const needsPermissionGate = cappedRole || (roleId && args.permission_mode !== undefined)
+      if (isRemoteHost && needsPermissionGate) throw new Error('Select the local Host for a delegation role with capability limits.')
+      if (!isRemoteHost && (needsPermissionGate || args.runtime === 'tui' || args.runtime === 'gui')) {
         if (roleId || args.reasoning_effort !== undefined) {
           const catalog = await client.call(`${PREFIX}session-tools`, undefined, signal)
           const parameters = catalog.tools?.find(tool => tool.name === 'kode_sessions_create')?.inputSchema?.properties
@@ -474,8 +481,8 @@ export async function apply(ctx, config = {}) {
             title: args.title,
             task: args.task,
             idempotency_key: args.idempotency_key,
-            runtime: 'tui',
-            permission_mode: mappedPerm,
+            runtime: args.runtime === 'tui' || args.runtime === 'gui' ? 'tui' : 'dsh',
+            ...(args.permission_mode !== undefined || !roleId ? { permission_mode: args.permission_mode ?? mappedPerm } : {}),
             ...(args.agent ? { agent: args.agent } : {}),
             ...(args.model ? { model: args.model } : {}),
             ...(roleId ? { role_id: roleId } : {}),
@@ -499,7 +506,8 @@ export async function apply(ctx, config = {}) {
           ...(res.profile_id ? { profile_id: res.profile_id } : {}),
           ...(res.model ? { model: res.model } : {}),
           ...(res.reasoning_effort ? { reasoning_effort: res.reasoning_effort } : {}),
-          runtime: 'tui',
+          runtime: res.runtime === 'dsh' ? 'dsh' : 'tui',
+          ...(res.roleReadOnly ? { roleReadOnly: true } : {}),
           status: 'assigned',
           ...(res.worktree ? { worktree: res.worktree } : {}),
           assignment: { id: res.message_id, status: res.delivery_status },
@@ -571,7 +579,7 @@ export async function apply(ctx, config = {}) {
     const params = {
       node_id: { type: 'string', required: true }, session_id: { type: 'string', required: true },
       content: { type: 'string', required: true }, idempotency_key: { type: 'string', required: true, description: 'Stable key for one logical send; reuse only when retrying the same content.' },
-      ...(node.queued_messages === true ? { interrupt: { type: 'boolean', description: 'Set false to queue until the recipient finishes its current turn. Defaults to true.' } } : {}),
+      ...(node.queued_messages === true ? { interrupt: { type: 'boolean', description: 'Set false to queue until the recipient finishes its current turn. Defaults to queued for peers and interrupting for parent or child messages.' } } : {}),
       images: { type: 'array', items: { type: 'string' }, description: 'Local image paths relative to the sending session workspace.' },
       in_reply_to: { type: 'string' },
       ...(node.message_titles === true ? { title: messageTitleParameter } : {}),

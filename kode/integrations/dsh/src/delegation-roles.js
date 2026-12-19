@@ -6,7 +6,7 @@ import { admitHostRequest } from './host-admission.js'
 
 const documentPath = '/api/v1/messaging/workbench/documents/delegation-roles'
 const validId = /^[a-zA-Z0-9._:-]{1,160}$/
-const roleFields = new Set(['id', 'name', 'description', 'profileId', 'model', 'reasoningEffort', 'fast', 'modelConfig', 'enabled'])
+const roleFields = new Set(['id', 'name', 'description', 'profileId', 'model', 'reasoningEffort', 'fast', 'modelConfig', 'enabled', 'permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren'])
 const failure = (status, message) => Object.assign(new Error(message), { status })
 
 function fromDocument(doc) {
@@ -28,13 +28,26 @@ export function catalogDelegationRoles(roles, profiles) {
 }
 
 // The same whitelist applies to saved roles and incoming SSH snapshots.
-export function roleSelection({ model, reasoningEffort, fast, modelConfig }) {
+export function roleSelection({ model, reasoningEffort, fast, modelConfig, permissionCeiling, readOnly, maxDepth, maxChildren }) {
   if (!model && (reasoningEffort !== undefined || fast !== undefined || modelConfig !== undefined)) throw failure(400, '指定模型参数前请选择模型。')
   if (fast !== undefined && typeof fast !== 'boolean') throw failure(400, 'Fast 必须是布尔值。')
   const selection = { ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(fast !== undefined ? { fast } : {}) }
   if (modelConfig !== undefined) {
     try { selection.modelConfig = normalizeModelConfig(modelConfig) }
     catch (error) { throw failure(400, error.message) }
+  }
+  if (permissionCeiling !== undefined) {
+    if (!['plan', 'default', 'acceptEdits', 'bypassPermissions'].includes(permissionCeiling)) throw failure(400, 'Invalid role permissionCeiling')
+    selection.permissionCeiling = permissionCeiling
+  }
+  if (readOnly !== undefined) {
+    if (typeof readOnly !== 'boolean') throw failure(400, 'Invalid role readOnly')
+    selection.readOnly = readOnly
+  }
+  for (const [key, value, limit] of [['maxDepth', maxDepth, 8], ['maxChildren', maxChildren, 64]]) {
+    if (value === undefined) continue
+    if (!Number.isInteger(value) || value < 1 || value > limit) throw failure(400, `Invalid role ${key}`)
+    selection[key] = value
   }
   return selection
 }

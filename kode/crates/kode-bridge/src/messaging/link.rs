@@ -320,6 +320,7 @@ fn requested_version(headers: &HeaderMap) -> Result<u32> {
 const CANCEL_FEATURE: &str = "input_cancellation_v1";
 const DELIVERY_FEATURE: &str = "delivery_observations_v1";
 const QUEUED_MESSAGE_FEATURE: &str = "queued_message_v1";
+const MESSAGE_RELATION_FEATURE: &str = "message_relation_v1";
 const MESSAGE_TITLE_FEATURE: &str = "message_title_v1";
 const AGENT_CONFIGURATION_FEATURE: &str = "agent_configuration_v1";
 const DELEGATION_CONFIGURATION_FEATURE: &str = "delegation_configuration_v1";
@@ -332,6 +333,7 @@ pub(super) struct DeliveryLink {
     cancel_enabled: bool,
     cancel_after: String,
     message_titles: bool,
+    message_relations: bool,
     session_images: bool,
     agent_configuration: bool,
     delegation_configuration: bool,
@@ -348,6 +350,7 @@ impl DeliveryLink {
         self.delegation_configuration = features.iter().any(|feature| feature == DELEGATION_CONFIGURATION_FEATURE);
         self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
         self.session_archive = features.iter().any(|feature| feature == SESSION_ARCHIVE_FEATURE);
+        self.message_relations = features.iter().any(|feature| feature == MESSAGE_RELATION_FEATURE);
         self.message_titles = features.iter().any(|feature| feature == MESSAGE_TITLE_FEATURE);
         self.heartbeat = features
             .iter()
@@ -418,6 +421,13 @@ impl DeliveryLink {
                 }
             }
         }
+        if !self.message_relations {
+            for frame in &mut frames {
+                if let Frame::Message { message } = frame {
+                    message.relation = None;
+                }
+            }
+        }
         if self.enabled {
             let entries = hub.store.delivery_batch(peer)?;
             if let Some(last) = entries.last() {
@@ -443,7 +453,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
+        features: vec![MESSAGE_RELATION_FEATURE.into(), DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -793,7 +803,7 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+            [MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
         );
         let mut negotiated = DeliveryLink::default();
         negotiated.negotiate(&check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap());
@@ -877,6 +887,7 @@ mod protocol_tests {
     async fn reconnect_replays_terminal_receipts_without_redelivering_messages() {
         let (hub, _ctx, _root) = fixture();
         let message = Message {
+            relation: None,
             id: "completed-message".into(),
             source: Address {
                 node_id: "old".into(),
@@ -1075,7 +1086,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+                    [MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

@@ -468,6 +468,18 @@ pub(super) async fn call(
                 return Ok(Some(ticket));
             }
             let op = required(args, "op")?;
+            if op == "mode" {
+                let local = matches!(node, "local" | "self") || node == hub.node_id()
+                    || crate::node_directory::list_public_nodes(bridge_ctx, h).await.first().is_some_and(|info|
+                        info.is_local && (info.display_name == node || info.node_id == node
+                            || info.profile.canonical_node_id.as_deref() == Some(node)));
+                if local {
+                    let raw = serde_json::from_str::<String>(body).unwrap_or_else(|_| body.to_owned());
+                    let keys = super::session_tools::session_keys(hub, sid);
+                    let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+                    super::session_tools::check_role_mode(hub, &keys, &raw)?;
+                }
+            }
             let (info, value) = match op {
                 "mode" => crate::node_directory::set_node_session_mode(bridge_ctx, h, node, sid, body).await,
                 "model" => crate::node_directory::set_node_session_model(bridge_ctx, h, node, sid, body).await,

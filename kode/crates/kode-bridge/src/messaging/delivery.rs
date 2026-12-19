@@ -135,6 +135,7 @@ mod tests {
         let path = root.path().join("delivery.sqlite");
         let store = Store::open(&path, "local").unwrap();
         let message = Message {
+            relation: None,
             id: "message".into(),
             source: Address {
                 node_id: "local".into(),
@@ -361,6 +362,7 @@ mod mirror_tests {
         let store = Store::open(&path, "source").unwrap();
         store
             .insert(Message {
+                relation: None,
                 id: "known".into(),
                 source: Address {
                     node_id: "source".into(),
