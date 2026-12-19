@@ -131,7 +131,7 @@ export async function desktopTui({ inShell, until, profile }) {
     await until(() => inShell("!!document.querySelector('.mode-tab')"), 'desktop work mode settings')
     await inShell("document.querySelector('.mode-tab').click()")
     await until(() => inShell(`(() => {
-      const button = document.querySelector('.mode-switch:not(:disabled)')
+      const button = document.querySelector('button.mode-switch:not(:disabled)')
       if (!button) return false
       button.click()
       return true
