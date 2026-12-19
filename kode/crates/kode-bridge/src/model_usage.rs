@@ -949,12 +949,14 @@ mod tests {
     #[test]
     fn usage_cache_coalesces_snapshots_and_keeps_explicit_end_times_exact() {
         let dir = tempfile::tempdir().unwrap();
-        let roots = vec![("kode-ledger", vec![dir.path().to_owned()])];
+        let first = dir.path().join("first.jsonl");
+        let second = dir.path().join("second.jsonl");
+        let roots = vec![("kode-ledger", vec![first.clone(), second.clone()])];
         let at = chrono::Utc::now().timestamp_millis() - 1000;
         let event = |timestamp, tokens| serde_json::json!({
             "timestamp":timestamp, "backend":"codex", "model":"fixture", "total_tokens":tokens
         }).to_string();
-        fs::write(dir.path().join("first.jsonl"), format!("{}\n{}\n", event(at, 10), event(at + 1, 20))).unwrap();
+        fs::write(first, format!("{}\n{}\n", event(at, 10), event(at + 1, 20))).unwrap();
         let history = Mutex::new(HistoryCache::default());
         let cache = UsageCache::new(SNAPSHOT_TTL);
         let range = UsageRange { period: "all", since_ms: Some(at), until_ms: Some(at), timezone_offset_minutes: Some(0) };
@@ -968,7 +970,7 @@ mod tests {
         });
         assert!(snapshots.iter().all(|snapshot| std::sync::Arc::ptr_eq(snapshot, &snapshots[0])));
         assert_eq!(snapshots[0].totals.total_tokens, 10);
-        fs::write(dir.path().join("second.jsonl"), format!("{}\n", event(at + 1, 40))).unwrap();
+        fs::write(second, format!("{}\n", event(at + 1, 40))).unwrap();
         let later = UsageRange { until_ms: Some(at + 1), ..range };
         let cached = cache.collect(roots.clone(), later, &history, None);
         assert_eq!(cached.until_ms, later.until_ms);
@@ -1190,9 +1192,23 @@ mod tests {
         let transcript = generated.join("logs/transcript.jsonl");
         assert_eq!(before.files[0].path, transcript);
         fs::write(&transcript, "more data").unwrap();
-        let other = generated.join("logs/second");
+        let logs = generated.join("logs");
+        let before_update = logs.metadata().unwrap().modified().unwrap();
+        let other = logs.join("second");
         fs::create_dir(&other).unwrap();
         fs::write(other.join("transcript.jsonl"), "{}").unwrap();
+        // Make the nested listing's cache key change even on filesystems that
+        // coalesce consecutive directory mtime updates.
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+            options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        options.open(logs).unwrap().set_modified(before_update + Duration::from_secs(2)).unwrap();
         assert!(Arc::ptr_eq(&first, &listing()));
         let after = inventory();
         assert_eq!(after.files.len(), 2);
