@@ -395,7 +395,17 @@ export class AcpSession {
       if (!this.info.agentCapabilities?.loadSession && !resume) throw new Error('This ACP Agent cannot restore saved conversations; it will not silently start a new one')
       this.threadId = binding.threadId
       if (this.profile.type === 'cursor') await ensureCursorAcpSession(this.threadId, this.cwd, { ...process.env, ...this.profile.env })
-      this.state = await this.request(resume ? 'session/resume' : 'session/load', { sessionId: this.threadId, cwd: this.cwd, mcpServers, ...settings }, signal) ?? {}
+      const params = { sessionId: this.threadId, cwd: this.cwd, mcpServers, ...settings }
+      try {
+        this.state = await this.request(resume ? 'session/resume' : 'session/load', params, signal) ?? {}
+      } catch (error) {
+        // Antigravity can reject lightweight resume and explicitly request full replay.
+        if (!resume || !this.info.agentCapabilities.loadSession || this.profile.type !== 'antigravity'
+          || !/Failed to read session .*load it with session\/load/i.test(error.message)) throw error
+        signal.throwIfAborted()
+        this.setupUpdates.length = 0
+        this.state = await this.request('session/load', params, signal) ?? {}
+      }
     } else {
       this.state = await this.request('session/new', { cwd: this.cwd, mcpServers, ...settings }, signal)
       this.threadId = this.state.sessionId
@@ -550,7 +560,7 @@ export class AcpSession {
     if (sessionId !== this.threadId && this.children.has(sessionId)) { this.childContent(sessionId, update); return }
 
     const metadata = ['available_commands_update', 'config_option_update', 'current_mode_update'].includes(update.sessionUpdate)
-    if (!this.threadId && this.opening && metadata && this.setupUpdates.length < 32) { this.setupUpdates.push({ sessionId, update }); return }
+    if (!this.state && this.opening && metadata && this.setupUpdates.length < 32) { this.setupUpdates.push({ sessionId, update }); return }
     if (sessionId !== this.threadId) return
     const member = update._meta?.['codebuddy.ai/memberEvent']
     if (typeof member === 'string') {
@@ -564,7 +574,7 @@ export class AcpSession {
     if (update.sessionUpdate === 'available_commands_update') { this.commands = update.availableCommands ?? []; this.commandsReady.resolve(); this.handlers.commands?.(this.commands) }
     if (update.sessionUpdate === 'config_option_update' && this.state) this.state.configOptions = update.configOptions
     if (update.sessionUpdate === 'current_mode_update' && this.state?.modes) this.state.modes.currentModeId = update.currentModeId
-    if (!this.active) return // replay is owned by the persisted dsh log
+    if (!this.active || this.opening) return // replay is owned by the persisted dsh log
     const active = this.active, base = { threadId: this.threadId, turnId: active.turnId }
     if (update.sessionUpdate === 'compaction_update' && update.status === 'completed')
       active.push({ method: 'thread/compacted', params: base })
@@ -632,7 +642,7 @@ export class AcpSession {
     }, error => { if (!active.restarting && active.prompt === prompt) active.end(error) })
     this.requests.add(task); void task.finally(() => this.requests.delete(task))
   }
-  async restartAfterCancel(active, signal) {
+  async reconnectThread(active, signal) {
     const connection = this.connection
     const agentProcess = this.process
     const proxy = this.proxy
@@ -689,7 +699,7 @@ export class AcpSession {
       active.signal.throwIfAborted(); signal.throwIfAborted()
       // CodeBuddy reuses the cancelled prompt's terminal response for the next
       // prompt in the same process, so reconnect and resume the native thread.
-      if (this.profile.type === 'codebuddy') await this.restartAfterCancel(active, signal)
+      if (this.profile.type === 'codebuddy') await this.reconnectThread(active, signal)
       const base = { threadId: this.threadId, turnId: active.turnId }
       for (const item of active.tools.values()) active.push({ method: 'item/completed', params: { ...base, item: { ...item, status: 'failed', aggregatedOutput: 'Operation interrupted by new input; its outcome may be uncertain.' } } })
       active.tools.clear()
@@ -731,8 +741,20 @@ export class AcpSession {
     active.rebind(fused)
     try {
       this.validateInput(input)
-      await this.configure(model === 'default' ? this.profile.defaultModel : model, fused, effort, fast, modelConfig)
-      if (command) await this.waitForCommands(fused)
+      const selected = model === 'default' ? this.profile.defaultModel : model
+      // A failed Antigravity model fetch can leave a valid thread with only modes.
+      // Retry the handshake once, before sending any prompt. Never switch to a default.
+      const missingModels = () => !modelOption(this.state) && !this.state.models?.availableModels?.length
+      if (this.profile.type === 'antigravity' && selected && selected !== 'default' && missingModels()
+        && (this.info.agentCapabilities?.loadSession || this.info.agentCapabilities?.sessionCapabilities?.resume)) {
+        fused.throwIfAborted()
+        active.restarting = true
+        try { await this.reconnectThread(active, fused) }
+        finally { active.restarting = false }
+        if (missingModels()) throw new Error('Antigravity 重连后仍未返回模型列表，请检查网络和登录状态后重试。本轮尚未发送。')
+      }
+      await this.configure(selected, active.signal, effort, fast, modelConfig)
+      if (command) await this.waitForCommands(active.signal)
       if (command && !this.commands.some(row => row.name === command.name)) throw new Error(`此 Agent 未公布 /${command.name}，请使用 /help 查看可用命令。`)
       this.startPrompt(active, input)
       yield { method: 'turn/started', params: { threadId: this.threadId, turn: { id: active.turnId } } }

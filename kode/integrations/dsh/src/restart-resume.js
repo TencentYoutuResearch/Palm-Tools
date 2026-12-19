@@ -7,6 +7,20 @@ import { scheduler } from 'node:timers/promises'
 import { isNativeRoutingFailure } from './native-startup.js'
 import { sessionInspector } from './empty-session.js'
 
+const resumeReminder = '应用重启导致上一轮任务中断。请根据已有会话上下文检查当前执行结果，继续完成尚未完成的任务；已完成的操作不要重复执行。'
+const repairWindowMs = 24 * 60 * 60 * 1000
+
+// Only startup errors known to occur before prompt submission are retryable.
+// Never treat an ordinary user turn, tool failure, or ambiguous transport error as safe to repeat.
+function failedResume(events, start, end) {
+  const error = end?.data?.reason?.error
+  if (!start || end?.data?.reason?.kind !== 'error' || error?.code !== 'NATIVE_AGENT'
+    || !/^(?:Agent RPC thread\/resume: no rollout found for thread id |Failed to read session .*load it with session\/load|This ACP Agent does not advertise model selection$|Antigravity 重连后仍未返回模型列表)/.test(error.message)) return false
+  const inputs = events.filter(event => event.seq > start.seq && event.type === 'user/message')
+  const input = inputs[0]?.data
+  return inputs.length === 1 && input?.source?.kind === 'system' && input.content?.length === 1 && input.content[0]?.text === resumeReminder
+}
+
 async function writeState(file, data) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const temp = `${file}.${process.pid}.tmp`
@@ -20,7 +34,7 @@ export function interruptedByRestart(events) {
   if (events.some(event => event.seq > start.seq && event.type === 'plugin:kode/manual-stop')) return false
   if (!end) return true
   const reason = end.data?.reason
-  if (isNativeRoutingFailure(reason)) return true
+  if (isNativeRoutingFailure(reason) || failedResume(events, start, end)) return true
   if (reason?.kind === 'aborted' && reason.reason?.kind === 'disposed') return true
   return reason?.kind === 'interrupted' && events.some(event => event.type === 'plugin:kode/restart-interrupted' && event.data?.startSeq === start.seq)
 }
@@ -75,31 +89,31 @@ export class RestartResume {
       signal.throwIfAborted()
       try {
         if (archived.has(id)) { delete this.records[id]; return true }
-        const live = get('agents').get(id)
-        if (live && !live.isKodeNativeAgent && live.options?.provider?.startsWith('kode-agent-')) throw new Error('会话仍由旧执行器持有，请重新启动 Desktop 以释放旧实例。')
+        let live = get('agents').get(id)
         if (live?.status === 'running') return true
-        const storedEvents = live?.session.snapshotEvents() ?? events ?? (await inspect(id, signal))?.events
-        // An oversized log keeps its durable intent for a later boot after compaction.
+        // Only journalled work gets an explicit read. Background discovery keeps
+        // its size limit. The journal loop admits one session at a time.
+        const storedEvents = live?.session.snapshotEvents() ?? events ?? (await inspect(id, signal, { priority: true }))?.events
         if (!storedEvents) return true
         if (!interruptedByRestart(storedEvents)) { delete this.records[id]; return true }
         // followup queues work without waiting for the CLI and MCP handshake.
         const delay = nextAdmission - performance.now()
-        if (delay > 0) {
-          await scheduler.wait(delay, { signal })
-          if (get('workspaceRegistry')?.archivedSessionIds?.includes(id)) { delete this.records[id]; return true }
-          const current = get('agents').get(id)
-          if (current !== live || current?.status === 'running') return true
-          if (current && !interruptedByRestart(current.session.snapshotEvents())) { delete this.records[id]; return true }
-        }
+        if (delay > 0) await scheduler.wait(delay, { signal })
         // Re-read policy before every admission: turning off the switch stops the batch.
         if (!await enabled()) return false
         signal.throwIfAborted()
+        // Opening a tab while recovery waits can materialize an idle agent.
+        if (get('workspaceRegistry')?.archivedSessionIds?.includes(id)) { delete this.records[id]; return true }
+        live = get('agents').get(id)
+        if (live?.status === 'running') return true
         const result = live ? { agent: live } : await controller.resolveAgent(id)
         signal.throwIfAborted()
         if (result.error) throw new Error(result.error.message)
         const agent = result.agent
         if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return true
-        agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'system' }, content: [{ type: 'text', text: '应用重启导致上一轮任务中断。请根据已有会话上下文检查当前执行结果，继续完成尚未完成的任务；已完成的操作不要重复执行。' }] })
+        if (!agent.isKodeNativeAgent && agent.options?.provider?.startsWith('kode-agent-')) throw new Error('会话仍由旧执行器持有，请重新启动 Desktop 以释放旧实例。')
+        if (agent.session.snapshotEvents && !interruptedByRestart(agent.session.snapshotEvents())) { delete this.records[id]; return true }
+        agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'system' }, content: [{ type: 'text', text: resumeReminder }] })
         nextAdmission = performance.now() + 1500
         await agent.ctx.parallel('session/flush', agent.session)
       } catch (error) {
@@ -116,7 +130,24 @@ export class RestartResume {
       this.discovery = { recentSince: this.needsBootstrap ? this.bootTime - 120_000 : null, pending: null }
       await this.saveDiscovery()
     }
-    if (!this.discovery || this.discovery.pending?.length === 0) return
+    // Older hosts discarded the intent after a failed automatic resume.
+    // Check recent rows once, without reopening the entire history on every boot.
+    const repairSince = this.bootTime - repairWindowMs
+    if (!this.discovery) return
+    const repair = new Set()
+    if (this.discovery.pending && !this.discovery.checkedResumeFailures && controller.list) {
+      const known = new Set(this.discovery.pending)
+      for (const row of (await readSessionList(controller, signal)).items) {
+        if (!row.blank && row.updatedAt >= repairSince && !known.has(row.sessionId)) repair.add(row.sessionId)
+      }
+    }
+    if (this.discovery.pending?.length === 0 && !repair.size) {
+      if (!this.discovery.checkedResumeFailures && controller.list) {
+        this.discovery.checkedResumeFailures = true
+        await this.saveDiscovery()
+      }
+      return
+    }
     if (this.discovery.pending === null && !controller.list) return
 
     // After the journal, discover once what an earlier installation may have
@@ -127,7 +158,7 @@ export class RestartResume {
     const candidates = this.discovery.pending
       ?? (await readSessionList(controller, signal)).items.filter(row => !row.blank).map(row => row.sessionId)
     const pending = []
-    for (const id of candidates) {
+    for (const id of [...candidates, ...repair]) {
       await scheduler.yield()
       signal.throwIfAborted()
       if (this.previous.has(id) || archived.has(id)) continue
@@ -137,21 +168,24 @@ export class RestartResume {
       try { events = live?.session.snapshotEvents() ?? (await inspect(id, signal))?.events }
       catch (error) {
         signal.throwIfAborted()
-        if (error.code !== 'ENOENT' && error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') pending.push(id)
+        if (!repair.has(id) && error.code !== 'ENOENT' && error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') pending.push(id)
         continue
       }
-      if (!events) { pending.push(id); continue }
+      if (!events) { if (!repair.has(id)) pending.push(id); continue }
       const evidence = events.findLast(event => event.type === 'plugin:kode/restart-interrupted')
       const lastEnd = events.findLast(event => event.type === 'turn/end')
       const at = evidence?.data?.interruptedAt ?? lastEnd?.time ?? events.at(-1)?.time
-      if (!interruptedByRestart(events) || !(isNativeRoutingFailure(lastEnd?.data?.reason) || recentSince !== null && at >= recentSince)) continue
+      if (!interruptedByRestart(events)) continue
+      const retryStartup = lastEnd?.time >= repairSince && failedResume(events, events.findLast(event => event.type === 'turn/start'), lastEnd)
+      const legacy = !repair.has(id) && (isNativeRoutingFailure(lastEnd?.data?.reason) || recentSince !== null && at >= recentSince)
+      if (!retryStartup && !legacy) continue
       this.records[id] = true
       await this.persist()
       if (!await continueSession(id, events)) return
     }
     signal.throwIfAborted()
     await this.persist()
-    this.discovery = { recentSince, pending }
+    this.discovery = { recentSince, pending, checkedResumeFailures: true }
     await this.saveDiscovery()
   }
 }

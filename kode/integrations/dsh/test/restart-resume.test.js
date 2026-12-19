@@ -125,7 +125,7 @@ test('journal work precedes legacy discovery and later boots retry only unreadab
   assert.deepEqual(calls, [], 'completed discovery does no history reads')
 })
 
-test('restart recovery keeps oversized logs pending without opening or resuming them', async t => {
+test('large journalled turns resume while oversized background history remains pending', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-restart-large-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'restart.json')
@@ -135,7 +135,9 @@ test('restart recovery keeps oversized logs pending without opening or resuming 
     agents: { get: () => undefined },
     sessionController: {
       list: async () => ({ items: [{ sessionId: 'journal' }, { sessionId: 'older' }] }),
-      inspect: async id => { checked.push(`inspect:${id}`); throw new Error('must not read oversized history') },
+      inspect: async id => { checked.push(`inspect:${id}`); return { events: [start] } },
+      resolveAgent: async id => ({ agent: { status: 'idle', session: { snapshotEvents: () => [start] },
+        inbox: { nextTurn: [], nextStep: [] }, followup: () => checked.push(`resume:${id}`), ctx: { parallel: async () => {} } } }),
     },
     sessionPersistence: { stat: async id => { checked.push(id); return { sizeBytes: 11 * 1024 * 1024 } } },
     logger: { warn: message => assert.fail(message) },
@@ -143,7 +145,7 @@ test('restart recovery keeps oversized logs pending without opening or resuming 
   const service = new RestartResume(ctx, { call: async () => ({ auto_resume_interrupted: true }) }, file)
   await service.load()
   await service.recover(new AbortController().signal)
-  assert.deepEqual(checked, ['journal', 'older'])
+  assert.deepEqual(checked, ['inspect:journal', 'resume:journal', 'older'])
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { journal: true })
   assert.deepEqual(JSON.parse(await readFile(`${file}.discovery-v1.json`, 'utf8')).pending, ['older'])
 })
@@ -155,11 +157,51 @@ test('restart followups are staggered even when flush returns immediately', asyn
     inbox: { nextTurn: [], nextStep: [] }, followup: () => times.push(performance.now()),
     ctx: { parallel: async () => {} },
   }]))
-  const service = new RestartResume({ agents, sessionController: { inspect: async () => {} } },
+  const second = agents.get('second')
+  agents.delete('second')
+  const service = new RestartResume({ agents, sessionController: { inspect: async () => {
+    // The UI materializes the second tab during admission.
+    agents.set('second', second)
+    return { events: [start] }
+  } } },
     { call: async () => ({ auto_resume_interrupted: true }) }, '')
-  service.previous = new Set(agents.keys())
+  service.previous = new Set(['first', 'second'])
   service.persist = async () => {}
   await service.recover(new AbortController().signal)
   assert.equal(times.length, 2)
   assert.ok(times[1] - times[0] >= 1450)
+})
+
+test('upgrade recovers a dropped automatic pre-prompt failure once, excluding user and stale failures', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-repair-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  await writeFile(file, '{}')
+  await writeFile(file + '.discovery-v1.json', '{"recentSince":1,"pending":[]}')
+  const now = Date.now(), queued = [], lists = []
+  const input = { seq: 2, type: 'user/message', data: { source: { kind: 'system' }, content: [{ type: 'text', text: '应用重启导致上一轮任务中断。请根据已有会话上下文检查当前执行结果，继续完成尚未完成的任务；已完成的操作不要重复执行。' }] } }
+  const failed = { ...end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'Agent RPC thread/resume: no rollout found for thread id saved' } }), time: now }
+  const rows = {
+    auto: [start, input, failed],
+    unrelated: [{ ...start, time: now }],
+    manual: [start, { ...input, data: { ...input.data, source: { kind: 'user' } } }, failed],
+    stale: [start, input, { ...failed, time: now - 48 * 3600000 }],
+    unknown: [start, input, end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'timeout' } })],
+  }
+  const ctx = { agents: new Map(), sessionController: {
+    list: async () => { lists.push(1); return { items: Object.keys(rows).map(sessionId => ({ sessionId, updatedAt: now })) } },
+    inspect: async id => ({ events: rows[id] }),
+    resolveAgent: async id => ({ agent: { status: 'idle', session: { snapshotEvents: () => rows[id] },
+      inbox: { nextTurn: [], nextStep: [] }, followup: () => queued.push(id), ctx: { parallel: async () => {} } } }),
+  }, logger: { warn: message => assert.fail(message) } }
+  for (let i = 0; i < 2; i++) {
+    const service = new RestartResume(ctx, { call: async () => ({ auto_resume_interrupted: true }) }, file)
+    await service.load()
+    await service.recover(new AbortController().signal)
+    await service.status({ id: 'auto', status: 'idle', session: { snapshotEvents: () => rows.auto } })
+    if (!i) assert.equal(service.records.auto, true)
+    rows.auto = [start, end({ kind: 'completed' })]
+  }
+  assert.deepEqual(queued, ['auto'])
+  assert.equal(lists.length, 1)
 })

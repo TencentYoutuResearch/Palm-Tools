@@ -279,3 +279,41 @@ test('ACP history strips assistant-only partner skill command instructions', asy
     assert.doesNotMatch(JSON.stringify(result), /Apply the partner skill/)
   } finally { await session.close() }
 })
+
+test('Antigravity retries a failed lightweight resume via load and retains early model updates', async () => {
+  const session = new AcpSession({ type: 'antigravity' }, tmpdir())
+  session.initialize = async () => { session.info = { agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } } }
+  const calls = []
+  session.request = async (method, params) => {
+    calls.push([method, params.sessionId])
+    if (method === 'session/resume') throw new Error('Failed to read session saved; retry, or load it with session/load')
+    session.update({ sessionId: 'saved', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model' }] } })
+    return {}
+  }
+  await session.open({ threadId: 'saved' }, [])
+  assert.deepEqual(calls, [['session/resume', 'saved'], ['session/load', 'saved']])
+  assert.equal(session.state.configOptions[0].id, 'model')
+})
+
+test('Antigravity reconnects once before prompt when the model fetch fails, without changing thread or model', async () => {
+  for (const restored of [true, false]) {
+    const session = new AcpSession({ type: 'antigravity', policyManagedByHost: true }, tmpdir())
+    const calls = []
+    session.initialize = async () => { session.info = { agentCapabilities: { loadSession: true } } }
+    session.request = async (method, params) => {
+      calls.push([method, params.sessionId, params.modelId])
+      if (method === 'session/load' && calls.length === 2 && restored) {
+        session.update({ sessionId: 'saved', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old' } } })
+        return { models: { availableModels: [{ modelId: 'picked', name: 'picked' }] } }
+      }
+      return method === 'session/prompt' ? { stopReason: 'end_turn' } : {}
+    }
+    await session.open({ threadId: 'saved' }, [])
+    const result = collect(session.turn([{ type: 'text', text: 'continue' }], { model: 'picked' }))
+    if (restored) assert.deepEqual((await result).map(e => e.method), ['turn/started', 'turn/completed'])
+    else await assert.rejects(result, /本轮尚未发送/)
+    assert.deepEqual(calls, [['session/load', 'saved', undefined], ['session/load', 'saved', undefined],
+      ...(restored ? [['session/set_model', 'saved', 'picked'], ['session/prompt', 'saved', undefined]] : [])])
+    await session.close()
+  }
+})
