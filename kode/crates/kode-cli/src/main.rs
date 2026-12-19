@@ -1,3 +1,4 @@
+mod bots;
 mod sessions;
 
 use std::{io::IsTerminal, net::SocketAddr, time::Duration};
@@ -25,6 +26,8 @@ struct Cli {
     /// Remote bridge port: 47870 for `kode headless` (default), 9870 for a GUI-deployed bridge.
     #[arg(long, global = true, default_value_t = 47870)]
     remote_port: u16,
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -81,6 +84,12 @@ enum Command {
         direct: Option<String>,
     },
     Status,
+    /// Manage partner configuration.
+    #[command(visible_aliases = ["partner", "bots"])]
+    Bot {
+        #[command(subcommand)]
+        command: bots::Command,
+    },
     Nodes {
         #[command(subcommand)]
         command: NodesCommand,
@@ -434,9 +443,17 @@ async fn run_cli() -> Result<()> {
         ssh,
         ssh_port,
         remote_port,
+        json,
         command,
     } = Cli::parse();
     let command = match command {
+        Command::Bot { command } => {
+            let remote = host.is_some() || ssh.is_some()
+                || std::env::var("KODE_HOST").is_ok_and(|host| !host.trim().is_empty());
+            anyhow::ensure!(node.is_none(), "use --host or --ssh to select the partner's host");
+            let bridge = Bridge::connect(host, None, ssh, ssh_port, remote_port).await?;
+            return bots::run(bridge, remote, command, json).await;
+        }
         #[cfg(feature = "desktop-engine")]
         Command::DesktopEngine { connection_file, stdio_ready } => {
             let _ = fix_path_env::fix();
@@ -496,7 +513,7 @@ async fn run_cli() -> Result<()> {
     };
     let bridge = Bridge::connect(host, node, ssh, ssh_port, remote_port).await?;
     match command {
-        Command::Headless { .. } | Command::SyncServer { .. } => unreachable!(),
+        Command::Headless { .. } | Command::SyncServer { .. } | Command::Bot { .. } => unreachable!(),
         #[cfg(feature = "desktop-engine")]
         Command::DesktopEngine { .. } => unreachable!(),
         Command::Login { relay, palm } => {

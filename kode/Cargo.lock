@@ -2783,6 +2783,7 @@ dependencies = [
  "kode-core",
  "kode-engine",
  "kode-memory",
+ "kode-relay-protocol",
  "kode-sync-server",
  "qrcode",
  "reqwest 0.12.28",

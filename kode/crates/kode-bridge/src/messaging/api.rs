@@ -23,7 +23,12 @@ impl IntoResponse for Error {
 impl From<anyhow::Error> for Error {
     fn from(e: anyhow::Error) -> Self {
         tracing::debug!(error=%e,"messaging request rejected");
-        Self(StatusCode::BAD_REQUEST, e.to_string())
+        let code = if e.is::<super::bots::RevisionConflict>() {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        Self(code, e.to_string())
     }
 }
 type Result<T> = std::result::Result<T, Error>;
@@ -554,6 +559,20 @@ fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde
 }
 async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
+    if body["action"] == "notify_main" {
+        let id = body["id"].as_str().ok_or_else(|| Error(StatusCode::BAD_REQUEST, "partner ID required".into()))?;
+        let (bot, _) = super::bots::resolve(&hub, id)?;
+        let Some(main) = bot.main_session else { return Ok(Json(json!({"synced":false}))); };
+        let Some(ctx) = hub.ctx.upgrade().filter(|_| main.runtime == "dsh") else {
+            return Ok(Json(json!({"synced":false})));
+        };
+        let reply = ctx.runtimes.request(
+            "dsh", Some(&main.session_id), "bot_config_sync",
+            json!({"bot_id":id,"session_id":main.session_id}),
+            &format!("bot-config-{}", uuid::Uuid::new_v4().simple()),
+        ).await?;
+        return Ok(Json(reply));
+    }
     let change = super::bots::change_request(&hub, body).await?;
     let mut result = json!({"bots":bots_with_unread(&hub, &change.roster)?});
     if let Some(id) = change.saved_id {

@@ -1284,6 +1284,10 @@ export class RuntimeBridge {
         ...(modelConfig ? { model_config: modelConfig } : {}),
         ...(payload.strict_selection ? { profile_id: profile.id, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
     }
+    if (kind === 'bot_config_sync') {
+      const { syncBotConfig } = await import('./bots-api.js')
+      return syncBotConfig(this.backend, payload)
+    }
     if (kind === 'bot_run') {
       const { runBotForWatch } = await import('./bots-api.js')
       const sessionId = await runBotForWatch(this.ctx, this.backend, payload, id, this.stop.signal)

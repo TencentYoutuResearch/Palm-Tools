@@ -520,6 +520,13 @@ export async function builderPrompt({ agents, avatars, workspaces, template, rou
   return `${skill.replace(/^---[\s\S]*?---\s*/, '')}\n\n## 上下文\n\n\`\`\`json\n${JSON.stringify(context, null, 2)}\n\`\`\`\n\n${opening}`
 }
 
+const mainConfigSync = new WeakMap()
+
+export async function syncBotConfig(backend, payload) {
+  const sync = mainConfigSync.get(backend)
+  return sync ? sync(payload) : { synced: false }
+}
+
 export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, tapd = null, execFile, storageDir, globalHome = homedir() } = {}) {
   const send = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
   const connectorsStore = new BotConnectors(backend, {
@@ -899,7 +906,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     })
     return { sessionId: created.address.session_id }
   }
-  const mainConfig = async (bot, roster, { nameChanged = false, ceilingChanged = false, selectionChanged = false, injectPrompt = false, expectedSessionId } = {}) => {
+  const mainConfig = async (bot, roster, { nameChanged = false, ceilingChanged = false, selectionChanged = false, injectPrompt = false, promptOnly = false, expectedSessionId } = {}) => {
     const row = await liveMainRow(ctx, bot, roster)
     if (expectedSessionId !== undefined && row?.sessionId !== expectedSessionId) throw new Error('伙伴的主对话已变更，请刷新后重试。')
     if (!row) {
@@ -923,15 +930,15 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     }
     // The roster write can succeed before a runtime write fails. Also repair
     // observed drift, since a retry may no longer see a changed roster field.
-    if (presets && (ceilingChanged || injectPrompt || currentMode !== mode)) {
+    if (!promptOnly && presets && (ceilingChanged || injectPrompt || currentMode !== mode)) {
       const target = await resolveMain()
       if (presets.current?.(target.session) !== mode) presets.set(target.session, mode)
       await target.ctx.sessions.flush(target.session)
     }
-    if (nameChanged || (row.projections?.values?.title ?? row.title) !== bot.name) {
+    if (!promptOnly && (nameChanged || (row.projections?.values?.title ?? row.title) !== bot.name)) {
       await controller.rename({ sessionId, title: bot.name })
     }
-    if (selectionChanged || wrongAgent || wrongModel || (injectPrompt && !execution.profile)) {
+    if (!promptOnly && (selectionChanged || wrongAgent || wrongModel || (injectPrompt && !execution.profile))) {
       if (!agent || !runtime.selectConversation) throw new Error('此 Agent 暂不可用，请稍后重试。')
       await runtime.selectConversation({
         sessionId, profileId: agent.id, model: bot.model || undefined,
@@ -969,6 +976,14 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     botChanges.set(id, task)
     return task.finally(() => { if (botChanges.get(id) === task) botChanges.delete(id) })
   }
+  const syncConfig = ({ bot_id: id, session_id: expectedSessionId }) => withBot(id, async () => {
+    const roster = await backend.call(BOTS)
+    const bot = roster.bots.find(row => row.id === id)
+    if (bot?.main_session?.runtime !== 'dsh' || bot.main_session.session_id !== expectedSessionId) return { synced: false }
+    const sessionId = await mainConfig(bot, roster, { injectPrompt: true, promptOnly: true, expectedSessionId })
+    return { synced: Boolean(sessionId) }
+  })
+  mainConfigSync.set(backend, syncConfig)
   const saveBot = async input => {
     const incoming = storedBot(input.bot)
     const current = incoming.id ? (await backend.call(BOTS)).bots.find(row => row.id === incoming.id) : null
@@ -1214,5 +1229,9 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       return send(res, 400, { error: error.message })
     }
   } })
-  return () => { disposeBots?.(); disposeWebhooks?.() }
+  return () => {
+    if (mainConfigSync.get(backend) === syncConfig) mainConfigSync.delete(backend)
+    disposeBots?.()
+    disposeWebhooks?.()
+  }
 }

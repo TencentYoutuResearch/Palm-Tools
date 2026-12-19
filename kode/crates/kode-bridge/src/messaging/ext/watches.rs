@@ -970,7 +970,7 @@ pub(crate) fn view(hub: &Hub, bot: Option<&str>) -> anyhow::Result<Value> {
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Change {
+pub(in crate::messaging) enum Change {
     Upsert {
         #[serde(default)]
         id: Option<String>,
@@ -994,7 +994,7 @@ pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(chang
     Ok(Json(apply_change(&hub, change)?))
 }
 
-pub(super) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
+pub(in crate::messaging) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let store = &hub.ext.store;
     let mut saved = None;
     let find = |id: &str| -> Result<WatchRecord> {

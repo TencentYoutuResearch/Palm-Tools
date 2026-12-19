@@ -623,16 +623,32 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
 }
 
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
-    change_with_saved_id(hub, change, None).map(|result| result.roster)
+    change_with_saved_id(hub, change, None, None, None).map(|result| result.roster)
 }
 
-pub(super) struct ChangeResult {
+pub struct ChangeResult {
     pub roster: Roster,
     pub saved_id: Option<String>,
     pub warnings: Vec<Value>,
 }
 
-pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Result<ChangeResult> {
+#[derive(Debug)]
+pub struct RevisionConflict;
+impl std::fmt::Display for RevisionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("configuration changed; reload before saving")
+    }
+}
+impl std::error::Error for RevisionConflict {}
+
+pub async fn change_request(hub: &std::sync::Arc<Hub>, mut body: Value) -> Result<ChangeResult> {
+    let fields = body.as_object_mut().context("expected a bot change object")?;
+    let expected = fields.remove("expected_version").map(serde_json::from_value).transpose()?;
+    let pinned = if fields.get("action").is_some_and(|action| action == "upsert") {
+        fields.remove("pinned").map(serde_json::from_value).transpose()?
+    } else {
+        None
+    };
     let mut change = Change::deserialize(&body)?;
     // A worker's local documents may be stale. Fetch the controller's snapshot
     // before taking the synchronous roster lock; never await with it held.
@@ -645,10 +661,10 @@ pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Re
             bot.delegation = Some(BotDelegation::snapshot(&document, policy.prompt)?);
         }
     }
-    change_with_saved_id(hub, change, Some(&body["bot"]))
+    change_with_saved_id(hub, change, Some(&body["bot"]), expected, pinned)
 }
 
-fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) -> Result<ChangeResult> {
+fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, expected: Option<u64>, pinned: Option<bool>) -> Result<ChangeResult> {
     if let Change::MarkNotificationsRead { id } = change {
         let roster = super::ext::attention::mark_read(hub, &id)?;
         return Ok(ChangeResult { roster, saved_id: None, warnings: vec![] });
@@ -658,6 +674,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) 
     let _extensions = deleted.as_ref().map(|_| hub.extensions.gate.lock());
     let _gate = hub.gate.lock();
     let (revision, mut roster) = roster(hub)?;
+    if expected.is_some_and(|expected| expected != revision) {
+        return Err(RevisionConflict.into());
+    }
     if let Change::Upsert { bot } = &mut change {
         // Merge under the same lock as the write. JSON null deliberately
         // clears an override; an omitted key from an old editor preserves it.
@@ -681,7 +700,14 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) 
             }
         }
     }
+    let prepare_only = matches!(&change, Change::PrepareHome { .. });
     let saved_id = apply(&mut roster, change, crate::now_ms())?;
+    if prepare_only {
+        return Ok(ChangeResult { roster, saved_id, warnings: vec![] });
+    }
+    if let (Some(id), Some(pinned)) = (&saved_id, pinned) {
+        apply(&mut roster, Change::SetPinned { id: id.clone(), pinned }, crate::now_ms())?;
+    }
     let mut edits = vec![(DOCUMENT, revision, serde_json::to_value(&roster)?)];
     let mut runtime = None;
     if let Some(id) = deleted {
@@ -692,7 +718,13 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) 
         let path = super::extensions::scope::runtime(&hub.extensions.home, &id)?;
         runtime = Some((id, path));
     }
-    hub.store.save_documents(edits)?;
+    hub.store.save_documents(edits).map_err(|error| {
+        if error.to_string() == RevisionConflict.to_string() {
+            RevisionConflict.into()
+        } else {
+            error
+        }
+    })?;
     // The roster and grants are committed. Retrying Delete cannot repair a leftover directory.
     let mut warnings = vec![];
     if let Some((id, path)) = runtime {
@@ -1051,5 +1083,15 @@ mod tests {
         let mut huge = bot("Huge");
         huge.banner = Some("x".repeat(300));
         assert!(apply(&mut roster, Change::Upsert { bot: huge }, 3).is_err());
+    }
+}
+
+/// Use the same scheduler configuration as the Workbench watches endpoint.
+pub fn schedule_watches(hub: &Hub, body: Option<Value>) -> Result<Value> {
+    use super::ext::watches;
+    match body {
+        Some(body) => watches::apply_change(hub, serde_json::from_value(body)?)
+            .map_err(|error| anyhow::anyhow!("{}", error.1)),
+        None => watches::view(hub, None),
     }
 }

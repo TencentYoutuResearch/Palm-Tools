@@ -11,6 +11,8 @@ path = "src/main.rs"
 desktop-engine = ["dep:kode-engine", "dep:fix-path-env"]
 
 [dependencies]
+uuid = { version = "1", features = ["v4"] }
+kode-relay-protocol = { path = "../kode-relay-protocol" }
 kode-engine = { path = "../kode-engine", optional = true }
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", optional = true }
 anyhow = "1"
@@ -28,4 +30,3 @@ url = "2"
 [dev-dependencies]
 axum = "0.7"
 tempfile = "3"
-uuid = { version = "1", features = ["v4"] }
