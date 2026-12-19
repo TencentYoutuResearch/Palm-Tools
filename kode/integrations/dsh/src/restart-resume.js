@@ -27,6 +27,14 @@ async function writeState(file, data) {
   await writeFile(temp, data, { mode: 0o600 }); await rename(temp, file)
 }
 
+function persistedEvents(observation) {
+  if (!observation?.events) return undefined
+  const count = observation.persistedEventCount
+  return Number.isInteger(count) && count >= 0 && count < observation.events.length
+    ? observation.events.slice(0, count)
+    : observation.events
+}
+
 export function interruptedByRestart(events) {
   const start = events.findLast(event => event.type === 'turn/start')
   if (!start) return false
@@ -93,7 +101,7 @@ export class RestartResume {
         if (live?.status === 'running') return true
         // Only journalled work gets an explicit read. Background discovery keeps
         // its size limit. The journal loop admits one session at a time.
-        const storedEvents = live?.session.snapshotEvents() ?? events ?? (await inspect(id, signal, { priority: true }))?.events
+        const storedEvents = live?.session.snapshotEvents() ?? events ?? persistedEvents(await inspect(id, signal, { priority: true }))
         if (!storedEvents) return true
         if (!interruptedByRestart(storedEvents)) { delete this.records[id]; return true }
         // followup queues work without waiting for the CLI and MCP handshake.
@@ -165,18 +173,19 @@ export class RestartResume {
       const live = get('agents').get(id)
       if (live?.status === 'running') continue
       let events
-      try { events = live?.session.snapshotEvents() ?? (await inspect(id, signal))?.events }
+      try { events = live?.session.snapshotEvents() ?? persistedEvents(await inspect(id, signal)) }
       catch (error) {
         signal.throwIfAborted()
         if (!repair.has(id) && error.code !== 'ENOENT' && error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') pending.push(id)
         continue
       }
       if (!events) { if (!repair.has(id)) pending.push(id); continue }
-      const evidence = events.findLast(event => event.type === 'plugin:kode/restart-interrupted')
-      const lastEnd = events.findLast(event => event.type === 'turn/end')
+      const lastStart = events.findLast(event => event.type === 'turn/start')
+      const lastEnd = lastStart && events.findLast(event => event.type === 'turn/end' && event.seq > lastStart.seq)
+      const evidence = events.findLast(event => event.type === 'plugin:kode/restart-interrupted' && event.data?.startSeq === lastStart?.seq)
       const at = evidence?.data?.interruptedAt ?? lastEnd?.time ?? events.at(-1)?.time
       if (!interruptedByRestart(events)) continue
-      const retryStartup = lastEnd?.time >= repairSince && failedResume(events, events.findLast(event => event.type === 'turn/start'), lastEnd)
+      const retryStartup = lastEnd?.time >= repairSince && failedResume(events, lastStart, lastEnd)
       const legacy = !repair.has(id) && (isNativeRoutingFailure(lastEnd?.data?.reason) || recentSince !== null && at >= recentSince)
       if (!retryStartup && !legacy) continue
       this.records[id] = true

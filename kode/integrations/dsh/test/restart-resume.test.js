@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { interruptedTurnClosers } from '@deepseek-ai/dsh-session'
 import { interruptedByRestart, RestartResume } from '../src/restart-resume.js'
 const start = { seq: 1, type: 'turn/start' }
 const end = reason => ({ seq: 3, type: 'turn/end', data: { reason } })
@@ -204,4 +205,67 @@ test('upgrade recovers a dropped automatic pre-prompt failure once, excluding us
   }
   assert.deepEqual(queued, ['auto'])
   assert.equal(lists.length, 1)
+})
+
+test('cold observeSession synthetic interrupted closers do not erase crash intent, while persisted manual interruption still clears', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-cold-query-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const now = Date.now(), queued = [], disposed = []
+  const priorStart = { seq: 0, time: now - 3600_000, type: 'turn/start', data: { turn: 1 } }
+  const priorEnd = { seq: 1, time: now - 3600_000, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
+  const crashStart = { seq: 2, time: now - 1000, type: 'turn/start', data: { turn: 2 } }
+  const manualClosed = [
+    { seq: 0, time: now - 1000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: now - 500, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } },
+  ]
+  const stored = {
+    journalled: [priorStart, priorEnd, crashStart],
+    discovered: [priorStart, priorEnd, crashStart],
+    manual: manualClosed,
+  }
+  const file = join(root, 'restart.json')
+  await writeFile(file, JSON.stringify({ journalled: true, manual: true }))
+  const ctx = {
+    agents: { get: () => undefined },
+    sessionController: {
+      list: async () => ({ items: Object.keys(stored).map(sessionId => ({ sessionId, updatedAt: now })) }),
+      resolveAgent: async id => {
+        // Native factory repairs the crash boundary with plugin:kode/restart-interrupted on write open.
+        const raw = stored[id], closers = interruptedTurnClosers(raw)
+        const repaired = closers.length
+          ? [...raw, ...closers, { seq: raw.length + closers.length, time: now, type: 'plugin:kode/restart-interrupted', data: { startSeq: crashStart.seq, interruptedAt: crashStart.time } }]
+          : raw
+        return {
+          agent: {
+            isKodeNativeAgent: true, status: 'idle',
+            session: { snapshotEvents: () => repaired },
+            inbox: { nextTurn: [], nextStep: [] },
+            followup: () => queued.push(id),
+            ctx: { parallel: async () => {} },
+          },
+        }
+      },
+    },
+    sessionQuery: {
+      async observeSession(id) {
+        const raw = stored[id], closers = interruptedTurnClosers(raw)
+        assert.ok(id === 'manual' ? closers.length === 0 : closers.length > 0, 'real dsh-session synthesizes interrupted turn/end on open turns')
+        return {
+          source: 'prepared', header: { id }, inheritedEventCount: 0,
+          persistedEventCount: raw.length,
+          events: [...raw, ...closers],
+          [Symbol.dispose]: () => disposed.push(id),
+        }
+      },
+    },
+    logger: { warn: message => assert.fail(message) },
+  }
+  const service = new RestartResume(ctx, { call: async () => ({ auto_resume_interrupted: true }) }, file)
+  service.needsBootstrap = true
+  await service.load()
+  service.needsBootstrap = true
+  await service.recover(new AbortController().signal)
+  assert.deepEqual(queued, ['journalled', 'discovered'])
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { journalled: true, discovered: true })
+  assert.equal(disposed.length, 3)
 })

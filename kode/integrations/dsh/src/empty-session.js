@@ -170,7 +170,12 @@ export function sessionInspector(controller, query, persistence, projectionCache
         try {
           signal?.throwIfAborted()
           repairProjection(projectionCache, state.repaired, id, observation)
-          return { header: observation.header, inheritedEventCount: observation.inheritedEventCount, events: observation.events }
+          return {
+            header: observation.header,
+            inheritedEventCount: observation.inheritedEventCount,
+            events: observation.events,
+            ...(observation.persistedEventCount !== undefined ? { persistedEventCount: observation.persistedEventCount } : {}),
+          }
         } finally { observation[Symbol.dispose]() }
       } : null
   if (!read) return
