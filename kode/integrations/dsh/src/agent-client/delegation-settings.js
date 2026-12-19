@@ -164,22 +164,61 @@
       h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) }))
   }
   function DelegationTriggerSettings({ slots, embedded = false }) {
+    const DELEGATION_AUTO_SCOPES = [
+      { value: 'partners', label: '仅伙伴' },
+      { value: 'explicit', label: '仅显式触发' },
+      { value: 'all', label: '全部顶层会话' },
+    ]
+    const DELEGATION_AUTO_SCOPE_NOTES = {
+      partners: '仅伙伴会话自动应用委派触发规则，普通会话默认直接对话；仍可随时手动委派。',
+      explicit: '不自动注入委派触发规则，所有会话默认直接对话；仅在明确要求委派或伙伴独立开启时触发。',
+      all: '所有顶层会话每轮都会自动应用委派触发规则（子会话除外）。',
+    }
     const { data, busy, error, recoveryNeeded, update } = useIntegrationSettings('local')
     const prompt = data?.settings.delegation_trigger_prompt
     const defaultPrompt = data?.delegationTrigger?.defaultPrompt
+    const rawAutoScope = data?.settings?.delegation_auto_scope
+    const hasAutoScope = typeof rawAutoScope === 'string' && Object.hasOwn(DELEGATION_AUTO_SCOPE_NOTES, rawAutoScope)
+    const autoScope = hasAutoScope ? rawAutoScope : 'partners'
+    const scopeNote = DELEGATION_AUTO_SCOPE_NOTES[autoScope]
+    const triggerNote = !hasAutoScope || autoScope === 'all'
+      ? '决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。'
+      : autoScope === 'explicit'
+        ? '当前全局已设为「仅显式触发」；下方规则仅由独立开启委派的伙伴继承，职责列表仍可用于手动委派。'
+        : '决定伙伴会话何时按职责自动委派。普通会话默认直接对话，保存后立即生效。'
     const parts = [
       !data && !error && h(SkeletonRows, { label: '正在读取委派触发规则', control: 'button', note: true }),
-      data && h('div', { className: 'kode-settings-card kode-settings-card-padded' },
-        typeof prompt === 'string' && typeof defaultPrompt === 'string'
-          ? h(SessionRuleSettings, { setting: 'delegation_trigger_prompt', labelId: 'kode-delegation-trigger-label',
-            title: '委派触发规则', editTitle: '编辑委派触发规则', prompt, defaultPrompt, busy, update,
-            note: '决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。',
-            editHint: ' ' + kodeT('用自然语言说明何时委派，以及哪些情况由当前会话处理。'),
-          })
-          : h(React.Fragment, null,
-            h('strong', null, '委派触发规则'),
-            h('p', { className: 'kode-config-note' }, '更新 Kode 服务后即可设置。'),
-            h(ServiceRecoveryLink, { host: 'local', slots }))),
+      data && h('div', { className: 'kode-settings-card' },
+        hasAutoScope && h('div', { className: 'kode-integration-row kode-bot-memory-row' },
+          h('span', { className: 'kode-bot-row-copy' },
+            h('strong', null, '自动委派范围'),
+            h('span', { className: 'kode-config-note' }, scopeNote)),
+          h('div', { className: 'kode-segmented kode-bot-segmented', role: 'radiogroup', 'aria-label': '自动委派范围' },
+            ...DELEGATION_AUTO_SCOPES.map(option => {
+              const selected = option.value === autoScope
+              return h('button', {
+                key: option.value,
+                type: 'button',
+                role: 'radio',
+                'aria-checked': selected,
+                'aria-selected': selected,
+                disabled: busy,
+                onClick: () => {
+                  if (!selected) void update({ action: 'configure', settings: { delegation_auto_scope: option.value } })
+                },
+              }, option.label)
+            }))),
+        h('div', { className: 'kode-settings-card-padded' },
+          typeof prompt === 'string' && typeof defaultPrompt === 'string'
+            ? h(SessionRuleSettings, { setting: 'delegation_trigger_prompt', labelId: 'kode-delegation-trigger-label',
+              title: '委派触发规则', editTitle: '编辑委派触发规则', prompt, defaultPrompt, busy, update,
+              note: triggerNote,
+              editHint: ' ' + kodeT('用自然语言说明何时委派，以及哪些情况由当前会话处理。'),
+            })
+            : h(React.Fragment, null,
+              h('strong', null, '委派触发规则'),
+              h('p', { className: 'kode-config-note' }, '更新 Kode 服务后即可设置。'),
+              h(ServiceRecoveryLink, { host: 'local', slots })))),
       h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host: 'local', slots }),
     ]
     if (embedded) return h(React.Fragment, null, ...parts)
@@ -213,6 +252,7 @@
       roles,
       triggerPrompt: rawPrompt || null,
       defaultTriggerPrompt: defaultPrompt || null,
+      autoScope: typeof intData?.settings?.delegation_auto_scope === 'string' ? intData.settings.delegation_auto_scope : undefined,
       messagingEnabled: typeof intData?.settings?.messaging_enabled === 'boolean' ? intData.settings.messaging_enabled : undefined,
     }
   }

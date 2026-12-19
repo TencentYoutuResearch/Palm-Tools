@@ -666,10 +666,8 @@
     return undefined
   }
   const sessionViewOpeners = new Map()
-  const botSettingsSyncListeners = new Set()
   let pendingBotSettings = null, pendingBotSettingsSeq = 0
   function notifyBotSettingsSync() {
-    for (const listener of botSettingsSyncListeners) listener()
     window.dispatchEvent?.(new CustomEvent('kode-bot-settings-tab'))
   }
   function normalizeBotSettingsTab(tab = 'identity') {
@@ -690,6 +688,24 @@
     })
     if (changed) publishBots({ ...botsSnapshot, data: { ...data, bots } })
   }
+  const partnerGreetings = new Map()
+  let settingsIntent = null
+  function greetPartner(botId) {
+    const pending = partnerGreetings.get(botId)
+    if (pending) return pending
+    const result = botsCall({ action: 'greet', id: botId, idempotency_key: 'bot-greet-' + botId + '-' + Date.now() })
+      .then(greeted => {
+        if (greeted?.sessionId) bindBotMainSession(botId, greeted.sessionId)
+        return greeted
+      }).finally(() => partnerGreetings.delete(botId))
+    partnerGreetings.set(botId, result)
+    return result
+  }
+
+  function partnerSettingsPending(botId) {
+    return settingsIntent?.botId === botId || pendingBotSettings?.botId === botId
+  }
+
   /** Unified entry: every partner settings button opens that partner's conversation and switches to its 设置 tab. */
   async function openBotSettings(target, tab = 'identity') {
     const resolvedTab = normalizeBotSettingsTab(tab)
@@ -697,7 +713,8 @@
       ? (botsSnapshot.data?.bots ?? []).find(row => row.id === target)
       : target
     if (!bot?.id) { openBotsPage?.(); return false }
-    closeKodePanel?.()
+    const intent = { botId: bot.id }
+    settingsIntent = intent
     const byId = avatarContext?.sessions?.list?.getSnapshot?.()?.byId ?? {}
     const active = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0)
     const activeOwner = active ? botOfSession(botsSnapshot.data, active.id, byId, typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined) : undefined
@@ -705,7 +722,7 @@
     let greetError = ''
     if (!sessionId) {
       try {
-        const greeted = await botsCall({ action: 'greet', id: bot.id, idempotency_key: `bot-greet-${bot.id}-${Date.now()}` })
+        const greeted = await greetPartner(bot.id)
         sessionId = greeted?.sessionId ?? null
         if (sessionId) {
           bindBotMainSession(bot.id, sessionId)
@@ -716,50 +733,82 @@
         greetError = failure?.message || '无法开启伙伴主对话'
       }
     }
+    if (settingsIntent !== intent) return false
+    settingsIntent = null
     if (!sessionId) {
       openBotStart(bot.id, { tab: resolvedTab, error: greetError || '伙伴尚未创建主对话，请先编辑设置或发送首条消息' })
       return false
     }
     pendingBotSettings = { botId: bot.id, sessionId, tab: resolvedTab, seq: ++pendingBotSettingsSeq }
     notifyBotSettingsSync()
-    const opener = sessionViewOpeners.get(sessionId)
-    if (active?.id === sessionId && typeof opener === 'function') {
-      opener()
-      return true
-    }
+    if (active?.id === sessionId && sessionViewOpeners.has(sessionId)) return true
     if (typeof openBotChat === 'function') await openBotChat(sessionId)
     else await avatarContext?.get?.('uiWorkspace')?.openSession?.(sessionId)
     notifyBotSettingsSync()
-    const readyOpener = sessionViewOpeners.get(sessionId)
-    if (typeof readyOpener === 'function') readyOpener()
     return true
   }
-  function BotSettingsViewBridge({ native, ...props }) {
-    const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)
-    const sessionId = props.sessionId ?? hookSessionId
-    const tabs = props.useConversationViews?.(value => value) ?? []
-    const setView = props.actions?.setView
-    const hasSettingsTab = tabs.some(item => item?.id === 'kode-bot-settings')
-    const [tick, setTick] = useState(0)
+  function usePartnerConversationViews(sessionId, useViews) {
+    const { data } = useBots()
+    const catalog = useSessionCatalog()
+    const links = useSessionTreeLinks()
+    const lastPartner = useRef(null)
+    const matched = sessionId && botOfSession(data, sessionId, catalog, links)
+    const local = (transport?.current ?? 'local') === 'local'
+    const eligible = local && Boolean(sessionId && (matched ||
+      pendingBotSettings?.sessionId === sessionId ||
+      (data?.partial && lastPartner.current === sessionId)))
     useEffect(() => {
-      if (!sessionId || typeof setView !== 'function') return
-      const opener = () => setView('kode-bot-settings')
-      sessionViewOpeners.set(sessionId, opener)
-      return () => { if (sessionViewOpeners.get(sessionId) === opener) sessionViewOpeners.delete(sessionId) }
-    }, [sessionId, setView])
+      if (local && matched) lastPartner.current = sessionId
+      else if (!eligible) lastPartner.current = null
+    }, [local, matched, eligible, sessionId])
+    return useMemo(() => {
+      if (!useViews || eligible) return useViews
+      let previous, filtered
+      return (select, equal) => useViews(views => {
+        if (views !== previous) {
+          previous = views
+          filtered = views.filter(view => view.id !== 'kode-bot-settings')
+        }
+        return select(filtered)
+      }, equal)
+    }, [eligible, useViews])
+  }
+
+  function usePartnerSettingsTick() {
+    const [tick, setTick] = useState(0)
     useEffect(() => {
       const onRequest = () => setTick(value => value + 1)
       window.addEventListener?.('kode-bot-settings-tab', onRequest)
       return () => window.removeEventListener?.('kode-bot-settings-tab', onRequest)
     }, [])
+    return tick
+  }
+
+  function BotSettingsHeader({ native, ...props }) {
+    usePartnerSettingsTick()
+    const useConversationViews = usePartnerConversationViews(props.sessionId, props.useConversationViews)
+    return h(native, { ...props, useConversationViews })
+  }
+
+  function BotSettingsViewBridge({ native, ...props }) {
+    const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)
+    const sessionId = props.sessionId ?? hookSessionId
+    const tick = usePartnerSettingsTick()
+    const useConversationViews = usePartnerConversationViews(sessionId, props.useConversationViews)
+    const tabs = useConversationViews?.(value => value) ?? []
+    const setView = props.actions?.setView
+    const hasSettingsTab = tabs.some(item => item?.id === 'kode-bot-settings')
+    useEffect(() => {
+      if (!sessionId || typeof setView !== 'function') return
+      sessionViewOpeners.set(sessionId, setView)
+      return () => { if (sessionViewOpeners.get(sessionId) === setView) sessionViewOpeners.delete(sessionId) }
+    }, [sessionId, setView])
     useEffect(() => {
       if (!sessionId || !hasSettingsTab || typeof setView !== 'function' || !pendingBotSettings) return
-      const target = pendingBotSettings
-      const owner = botOfSession(botsSnapshot.data, sessionId)
-      if (target.sessionId !== sessionId && owner?.id !== target.botId) return
+      if (pendingBotSettings.sessionId !== sessionId) return
       setView('kode-bot-settings')
     }, [sessionId, hasSettingsTab, setView, tick])
-    return h(native, props)
+    return h(native, { ...props, useConversationViews })
   }
   function botProfile(bot) {
     const type = bot.agent_type ?? 'custom'
@@ -912,11 +961,11 @@
       if (hoverBusy) return
       setHoverBusy(true)
       try {
-        const greeted = await botsCall({ action: 'greet', id: target.id, idempotency_key: `bot-greet-${target.id}-${Date.now()}` })
+        const greeted = await greetPartner(target.id)
         if (greeted?.sessionId) {
           bindBotMainSession(target.id, greeted.sessionId)
           void refreshBots()
-          await openSession(greeted.sessionId)
+          if (!partnerSettingsPending(target.id)) await openSession(greeted.sessionId)
           return
         }
         void refreshBots()
@@ -1655,7 +1704,7 @@
     const snap = reg ? useSyncExternalStore(reg.subscribe, reg.getSnapshot) : { data: null }
     const profiles = (snap?.data && snap.data.profiles) || []
     const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
-    const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, loading: true, error: '' })
+    const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, autoScope: null, loading: true, error: '' })
     const [syncing, setSyncing] = useState(false)
     const [syncNotice, setSyncNotice] = useState('')
     const [syncError, setSyncError] = useState('')
@@ -1672,6 +1721,7 @@
           roles: Array.isArray(result?.roles) ? result.roles : [],
           triggerPrompt: result?.triggerPrompt ?? null,
           defaultTriggerPrompt: result?.defaultTriggerPrompt ?? null,
+          autoScope: typeof result?.autoScope === 'string' ? result.autoScope : null,
           loading: false,
           error: '',
         })
@@ -1691,6 +1741,7 @@
       || globalState.defaultTriggerPrompt
       || ''
     const globalMessagingEnabled = integration?.data?.settings?.messaging_enabled
+    const globalAutoScope = integration?.data?.settings?.delegation_auto_scope ?? globalState.autoScope ?? 'partners'
     const updateDelegation = patch => {
       setSyncNotice(''); setSyncError('')
       onChange({
@@ -1733,7 +1784,9 @@
         ? '已为该伙伴停用委派，对话中不会注入委派触发规则或自动派发子任务。'
         : globalMessagingEnabled === false
           ? '跟随全局设置（当前全局会话通信已关闭）。'
-          : '跟随全局会话通信设置，使用该伙伴的职责与触发规则。'
+          : globalAutoScope === 'explicit'
+            ? '跟随全局设置（当前全局为仅显式触发，不会自动注入委派规则；可切为「独立开启」强制启用）。'
+            : '跟随全局会话通信设置，使用该伙伴的职责与触发规则。'
     return h(React.Fragment, null,
       inherited && h('div', { className: 'kode-bot-sync-notice kode-bot-delegation-inherit', role: 'status' },
         h('div', { className: 'kode-bot-delegation-inherit-copy' },
@@ -2556,12 +2609,12 @@
       ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
       : undefined
     const bot = matchedBot ?? fallbackBot
-    const [route, setRoute] = useState(() => (pendingBotSettings && (pendingBotSettings.sessionId === sessionId || (bot?.id && pendingBotSettings.botId === bot.id)))
+    const [route, setRoute] = useState(() => (pendingBotSettings?.sessionId === sessionId)
       ? { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq } : { tab: 'identity', seq: 0 })
     useEffect(() => {
       const sync = () => {
         if (!pendingBotSettings || !bot?.id) return
-        if (pendingBotSettings.sessionId === sessionId || pendingBotSettings.botId === bot.id) {
+        if (pendingBotSettings.sessionId === sessionId && pendingBotSettings.botId === bot.id) {
           const next = { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq }
           if (matchedBot?.id) pendingBotSettings = null
           setRoute(prev => (prev.tab === next.tab && prev.seq === next.seq) ? prev : next)

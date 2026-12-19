@@ -187,10 +187,10 @@ test('4A: ordinary workspace sessions keep their own completion badge while part
   assert.equal(scope.botNotificationUnread(bot), 0, 'main session completion does not fabricate a numeric notification badge')
 })
 
-test('the 设置 view is registered only while a partner conversation is open and unifies all bot settings entries', () => {
+test('the stable 设置 slot is filtered per conversation and unifies all bot settings entries', () => {
   assert.match(source, /id: 'kode-bot-settings', order: 20, label: \(\) => kodeT\('设置'\)/, 'it follows 轨迹 (order 10)')
-  assert.match(source, /botOfSession\(botsSnapshot\.data, current\.id, byId, sessionTreeStore\?\.links\)/)
-  assert.match(source, /const keepPartial = local && current && Boolean\(dispose\) && lastBotSessionId === current\.id && Boolean\(botsSnapshot\.data\?\.partial\)/, 'cold start partial data preserves an active 设置 view')
+  assert.match(source, /botOfSession\(data, sessionId, catalog, links\)/)
+  assert.match(source, /data\?\.partial && lastPartner\.current === sessionId/, 'partial data preserves the active partner tab')
   assert.match(source, /function BotSettingsViewBridge/)
   assert.match(source, /async function openBotSettings\(target, tab = 'identity'\)/)
   assert.match(source, /function BotSessionSettingsView/)
@@ -569,6 +569,7 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
     AgentAvatar: 'AgentAvatar',
     useAvatarLibrary: () => ({ loaded: true, avatars: [] }),
     useWatches: () => ({ data: { watches: [{ bot: 'b1', enabled: true }], tasks: [{ id: 't1', bot: 'b1', kind: 'task', status: 'needs_user', closed: false, updated: 1 }], runs: [], unseen: { b1: 2 } } }),
+    useMemo: fn => fn(),
     useSessionCatalog: () => avatarContext.sessions.list.getSnapshot().byId,
     useSessionTreeLinks: () => [],
     navigationStrokeWidth: 1.5,
@@ -599,11 +600,6 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
   const botOfSessionToNestCode = source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function BotModelPicker('))
   const popoverCode = source.slice(source.indexOf('  function BotProfilePopover('), source.indexOf('  // Orca-style quick scratch creator'))
   const sessionSettingsViewCode = source.slice(source.indexOf('  function BotSessionSettingsView('), source.indexOf('  // Where bots without a chosen workspace'))
-  const slotSyncCode = source.slice(
-    source.indexOf("    ctx.slots.inject('conversation.view', () => {\n      let dispose, lastBotSessionId"),
-    source.indexOf("    wrapSlot(ctx, 'conversation.session'"),
-  ).replace("    ctx.slots.inject('conversation.view', () => {", '  function installConversationViewSync(ctx) {')
-    .replace(/\n {4}\}\)\s*$/, '\n  }')
 
   vm.runInNewContext([
     botsStoreCode,
@@ -612,12 +608,11 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
     botOfSessionToNestCode,
     popoverCode,
     sessionSettingsViewCode,
-    slotSyncCode,
-    'Object.assign(globalThis, { publishBots, refreshBots, botsStore, botOfSession, bindBotMainSession, openBotSettings, BotSettingsViewBridge, BotsNest, BotProfilePopover, BotSessionSettingsView, installConversationViewSync, getPendingBotSettings: () => pendingBotSettings })',
+    'Object.assign(globalThis, { publishBots, refreshBots, botsStore, botOfSession, bindBotMainSession, greetPartner, partnerSettingsPending, openBotSettings, BotSettingsViewBridge, BotsNest, BotProfilePopover, BotSessionSettingsView, getPendingBotSettings: () => pendingBotSettings })',
   ].join('\n'), scope)
 
   scope.publishBots({ data: { bots, agents: [{ backend_key: 'claude', name: 'Claude' }], workspaces: [] }, error: '' })
-  const disposeSlotSync = scope.installConversationViewSync(avatarContext)
+  const disposeSlot = slots.register({ id: 'kode-bot-settings' }, scope.BotSessionSettingsView)
 
   const bridgeHosts = new Map()
   const settingsViewHosts = new Map()
@@ -687,7 +682,7 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
   }
 
   const unmountAll = () => {
-    disposeSlotSync()
+    disposeSlot()
     for (const hst of bridgeHosts.values()) hst.unmount()
     for (const hst of settingsViewHosts.values()) hst.unmount()
     nestHost.unmount()
@@ -704,7 +699,7 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
     setActiveSession,
     getActiveSession: () => activeSessionId,
     getActiveView: sid => activeViewBySession.get(sid ?? activeSessionId) ?? 'chat',
-    hasSettingsTab: () => registeredViews.has('kode-bot-settings'),
+    hasSettingsTab: () => renderBridge(activeSessionId).props.useConversationViews(views => views.some(view => view.id === 'kode-bot-settings')),
     setViewCalls,
     openViewCalls,
     openSessionCalls,
@@ -758,6 +753,7 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     openViewTrap: () => { throw new Error('openView must not be called for custom conversation.view slot') },
   })
   try {
+    await Promise.resolve()
     // Omit props.sessionId to prove useSession(state => state?.sessionId ?? state?.id) reads real SessionSnapshot.sessionId.
     harness.renderBridge('m1', { omitPropsSessionId: true })
     assert.equal(harness.hasSettingsTab(), true)
@@ -771,6 +767,7 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     await new Promise(resolve => setImmediate(resolve))
 
     assert.equal(harness.openViewCalls.length, 0)
+    harness.renderBridge('m1', { omitPropsSessionId: true })
     assert.equal(harness.getActiveView('m1'), 'kode-bot-settings')
     assert.deepEqual(harness.setViewCalls.at(-1), { sessionId: 'm1', viewId: 'kode-bot-settings' })
     harness.renderActiveSettingsView()
@@ -941,7 +938,40 @@ test('partner without main_session_id greeted into settings stays on kode-bot-se
   }
 })
 
-test('BotSessionSettingsView does not discard pendingBotSettings before botOfSession resolves and falls back via pendingBotSettings.botId', () => {
+test('a pending chat greeting is shared with two settings requests and only the newest opens', async () => {
+  const bot = { id: 'race', name: 'Race', sessions: [] }
+  const greeting = Promise.withResolvers()
+  let requests = 0
+  const harness = createBotSettingsHostHarness({ bots: [bot], initialSessionId: 'plain',
+    onBotsCall: async body => {
+      if (body?.action === 'greet') {
+        requests++
+        return greeting.promise
+      }
+      return { bots: [{ ...bot, main_session_id: 'greeted', sessions: [{ id: 'greeted' }] }] }
+    },
+  })
+  try {
+    const chat = harness.scope.greetPartner(bot.id).then(() => {
+      assert.equal(harness.scope.partnerSettingsPending(bot.id), true)
+    })
+    const first = harness.scope.openBotSettings(bot, 'runtime')
+    const second = harness.scope.openBotSettings(bot, 'skills')
+    assert.equal(requests, 1)
+    assert.deepEqual(harness.openSessionCalls, [])
+    greeting.resolve({ sessionId: 'greeted' })
+    assert.deepEqual(await Promise.all([chat, first, second]), [undefined, false, true])
+    assert.deepEqual(harness.openSessionCalls, ['greeted'])
+    harness.renderBridge('greeted', { omitPropsSessionId: true })
+    harness.renderActiveSettingsView()
+    assert.equal(harness.getActiveView('greeted'), 'kode-bot-settings')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'skills')
+  } finally {
+    harness.unmountAll()
+  }
+})
+
+test('BotSessionSettingsView does not discard pendingBotSettings before botOfSession resolves and falls back via pendingBotSettings.botId', async () => {
   const botNoMain = { id: 'b-race', name: 'Racer', agent: 'claude', main_session_id: null, sessions: [] }
   const harness = createBotSettingsHostHarness({
     bots: [botNoMain],
@@ -949,7 +979,7 @@ test('BotSessionSettingsView does not discard pendingBotSettings before botOfSes
   })
   try {
     // Simulate a direct pendingBotSettings state before refreshBots has bound m-race to b-race
-    harness.scope.openBotSettings({ id: 'b-race', main_session_id: 'm-race' }, 'skills')
+    await harness.scope.openBotSettings({ id: 'b-race', main_session_id: 'm-race' }, 'skills')
     harness.renderBridge('m-race', { omitPropsSessionId: true })
     assert.equal(harness.hasSettingsTab(), true, 'pendingMatch keeps kode-bot-settings tab alive')
     assert.equal(harness.getActiveView('m-race'), 'kode-bot-settings')

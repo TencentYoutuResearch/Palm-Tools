@@ -639,10 +639,10 @@ pub(super) async fn change_request(hub: &std::sync::Arc<Hub>, body: Value) -> Re
     if let Change::Upsert { bot } = &mut change {
         if bot.id.is_empty() && body["bot"].get("delegation").is_none() && super::agent_authority::node(hub)?.is_some() {
             let settings = integrations::settings(hub)?;
-            let (document, (prompt, _)) = tokio::try_join!(
+            let (document, policy) = tokio::try_join!(
                 delegation_roles::document(hub), settings.delegation_policy(hub)
             )?;
-            bot.delegation = Some(BotDelegation::snapshot(&document, prompt)?);
+            bot.delegation = Some(BotDelegation::snapshot(&document, policy.prompt)?);
         }
     }
     change_with_saved_id(hub, change, Some(&body["bot"]))

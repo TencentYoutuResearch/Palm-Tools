@@ -7,10 +7,12 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
+    "walkthrough": "node test/smoke.mjs --walkthrough",
     "smoke": "node test/smoke.mjs",
     "smoke:startup": "node test/startup-smoke.mjs",
     "build": "node build.mjs",
-    "package": "node build.mjs --package"
+    "package": "node build.mjs --package",
+    "walkthrough:delta": "node test/walkthrough-delta.mjs"
   },
   "dependencies": {
     "electron-updater": "6.8.11",

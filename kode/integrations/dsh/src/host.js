@@ -411,11 +411,13 @@ export async function apply(ctx, config = {}) {
         agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
         ...(await getRoles({ callerCatalog: sessionCatalog }).then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
         ...(typeof sessionCatalog?.delegationEnabled === 'boolean' ? { delegationEnabled: sessionCatalog.delegationEnabled } : {}),
+        ...(typeof sessionCatalog?.delegationAutoScope === 'string' ? { delegationAutoScope: sessionCatalog.delegationAutoScope } : {}),
+        ...(typeof sessionCatalog?.delegationAutoTrigger === 'boolean' ? { delegationAutoTrigger: sessionCatalog.delegationAutoTrigger } : {}),
         sessionNaming: sessionNamingPolicy(settings),
         delegationTrigger: delegationTriggerPolicy(settings, sessionCatalog),
       }
     })
-    add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. For direct user tasks, apply the current delegationTrigger rule even if the user did not ask for a new session. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
+    add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. Use when the user asks to delegate or when the active session enables a delegationTrigger rule. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
       title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
       host: { type: 'string', description: 'Saved SSH Host name; omit to create on this Host.' }, agent: { type: 'string', description: 'An existing Agent configuration name, such as tcodex.' },
       role_id: { type: 'string', description: 'Enabled responsibility from delegationRoles. Omit agent, model and reasoning_effort when using a role.' + roleHint },

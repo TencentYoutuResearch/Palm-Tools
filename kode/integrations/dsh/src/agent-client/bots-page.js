@@ -365,7 +365,7 @@
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !name.trim() || !backendKey }, busy ? '创建中…' : '创建并让它打招呼')))
   }
   /** Directory card for one partner in the unified 940px 我的伙伴 grid. */
-  function BotDirectoryCard({ bot, agents, watchData, hubData = null, selected, busy, onMessage, onSettings, onBoard }) {
+  function BotDirectoryCard({ bot, agents, watchData, hubData = null, selected, busy, settingsBusy = busy, onMessage, onSettings, onBoard }) {
     const waiting = inboxItems(watchData).filter(item => item.bot === bot.id).length
     const unread = Math.max(
       typeof botNotificationUnread === 'function' ? botNotificationUnread(bot, watchData) : 0,
@@ -423,7 +423,7 @@
         h('span', { className: 'kode-config-note kode-bot-directory-stats' }, summaryParts.join(' · ')),
         h('div', { className: 'kode-bot-directory-actions' },
           (waiting > 0 || openTasks > 0) && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: onBoard }, '看板'),
-          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: onSettings }, h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }), '设置'),
+          h(Button, { size: 'sm', variant: 'outline', disabled: settingsBusy, onClick: onSettings }, h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }), '设置'),
           h(Button, { size: 'sm', variant: 'primary', disabled: busy || !canMessage, onClick: onMessage }, '发消息'))))
   }
   function BotTemplates({ templates, routines = [], busy, onBuild, onConfigure, onUse }) {
@@ -494,12 +494,12 @@
       if (target.main_session_id) { await openSession(target.main_session_id); return }
       // First chat with a newly configured bot without an active session: let it greet proactively!
       const greeted = await task('greet', async () => {
-        const result = await botsCall({ action: 'greet', id: target.id, idempotency_key: `bot-greet-${target.id}-${Date.now()}` })
+        const result = await greetPartner(target.id)
         if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(target.id, result.sessionId)
         void refreshBots()
         return result
       })
-      if (greeted?.sessionId) { await openSession(greeted.sessionId); return }
+      if (greeted?.sessionId) { if (!partnerSettingsPending(target.id)) await openSession(greeted.sessionId); return }
       selectTab('roster')
       setStarting({ bot: target, message: '', workspace: target.workspace ?? '', key: `bot-${target.id}-${Date.now()}` })
     }
@@ -625,7 +625,7 @@
             watchData: watchState.data,
             hubData: hubSnap?.data ?? null,
             selected: selected === item.id,
-            busy: Boolean(busy),
+            busy: Boolean(busy), settingsBusy: Boolean(busy && busy !== 'greet'),
             onMessage: () => void message(item),
             onSettings: () => void openBotSettings(item, 'identity'),
             onBoard: () => void openBotSettings(item, 'automation'),

@@ -22,6 +22,7 @@ function fixture() {
   const mocks = {
     app: { getPath: () => '.', getVersion: () => 'test' },
     paths: { shell: '.' }, root: '.', join, existsSync: () => false,
+    walkthrough: false,
     process: { env: {}, platform: 'darwin', resourcesPath: '.' },
     protocol: { handle() {} }, daemonEnvironment: () => ({}),
     createBotNotifications() {}, autoUpdater: {}, createUpdater() {},
