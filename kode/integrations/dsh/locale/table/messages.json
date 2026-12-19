@@ -20960,6 +20960,96 @@
       "de": "Nur die übergeordnete Sitzung darf zusammenfassen und Einträge vorschlagen. Untergeordnete Sitzungen können sie nachschlagen. Bei Komprimierung, Inaktivität oder Schließen erstellt ein Hintergrundaufruf des aktuellen Modells einen Entwurf zur Prüfung. Zusätzliche Tokens und Kosten sind möglich. Inhaltsarme Sitzungen werden übersprungen. Jederzeit abschaltbar.",
       "ru": "Только родительский сеанс может обобщать и предлагать записи. Дочерние сеансы могут их искать. При сжатии, простое или закрытии текущая модель одним фоновым запросом готовит черновик на проверку. Возможны дополнительные токены и расходы. Малоинформативные сеансы пропускаются. Можно отключить в любой момент.",
       "pt": "Somente a sessão principal pode resumir e propor memórias. As secundárias podem consultá-las. Ao compactar, ficar inativo ou fechar, uma chamada em segundo plano ao modelo atual prepara uma proposta para revisão. Pode haver consumo extra de tokens e custos. Sessões pouco informativas são ignoradas. Desative quando quiser."
+    },
+    "自动委派范围": {
+      "en": "Auto-delegation scope",
+      "ja": "自動委任の範囲",
+      "es": "Ámbito de delegación automática",
+      "fr": "Portée de la délégation automatique",
+      "de": "Umfang der automatischen Delegation",
+      "ru": "Область автоделегирования",
+      "pt": "Escopo de delegação automática"
+    },
+    "仅伙伴": {
+      "en": "Partners only",
+      "ja": "パートナーのみ",
+      "es": "Solo compañeros",
+      "fr": "Partenaires uniquement",
+      "de": "Nur Partner",
+      "ru": "Только партнёры",
+      "pt": "Apenas parceiros"
+    },
+    "仅显式触发": {
+      "en": "Explicit only",
+      "ja": "明示的のみ",
+      "es": "Solo explícito",
+      "fr": "Explicite uniquement",
+      "de": "Nur explizit",
+      "ru": "Только явно",
+      "pt": "Apenas explícito"
+    },
+    "全部顶层会话": {
+      "en": "All top-level sessions",
+      "ja": "すべてのトップレベルセッション",
+      "es": "Todas las sesiones principales",
+      "fr": "Toutes les sessions principales",
+      "de": "Alle Hauptsitzungen",
+      "ru": "Все верхнеуровневые сессии",
+      "pt": "Todas as sessões principais"
+    },
+    "仅伙伴会话自动应用委派触发规则，普通会话默认直接对话；仍可随时手动委派。": {
+      "en": "Only partner sessions apply automatic delegation rules. Regular sessions stay direct chat, and you can still delegate manually anytime.",
+      "ja": "パートナーセッションのみ自動委任ルールを適用します。通常セッションは直接会話のまま、手動委任はいつでも利用できます。",
+      "es": "Solo las sesiones de compañeros aplican reglas automáticas. Las sesiones normales responden directamente y aún puedes delegar manualmente.",
+      "fr": "Seules les sessions partenaires appliquent les règles automatiques. Les sessions normales restent en chat direct, avec délégation manuelle toujours possible.",
+      "de": "Nur Partnersitzungen wenden automatische Delegationsregeln an. Normale Sitzungen bleiben im Direktchat; manuelle Delegation ist jederzeit möglich.",
+      "ru": "Автоматические правила применяются только к сессиям партнёров. Обычные сессии отвечают напрямую, при этом ручное делегирование всегда доступно.",
+      "pt": "Apenas sessões de parceiros aplicam regras automáticas. Sessões comuns permanecem em chat direto e a delegação manual continua disponível."
+    },
+    "不自动注入委派触发规则，所有会话默认直接对话；仅在明确要求委派或伙伴独立开启时触发。": {
+      "en": "Never inject automatic delegation rules globally. All sessions default to direct chat unless you explicitly ask to delegate or a partner enables delegation independently.",
+      "ja": "自動委任ルールを全体には注入しません。明示的に委任を依頼するか、パートナー側で個別に有効にした場合のみ適用されます。",
+      "es": "No inyecta reglas automáticas de forma global. Todas las sesiones responden directamente salvo solicitud explícita o activación individual de un compañero.",
+      "fr": "N’injecte aucune règle automatique globalement. Toutes les sessions répondent directement sauf demande explicite ou activation dédiée d’un partenaire.",
+      "de": "Fügt global keine automatischen Delegationsregeln hinzu. Alle Sitzungen antworten direkt, außer bei ausdrücklicher Anfrage oder separater Partner-Aktivierung.",
+      "ru": "Глобальные правила автоделегирования не подставляются. Все сессии отвечают напрямую, если вы не попросили делегировать явно или партнёр не включил это отдельно.",
+      "pt": "Não injeta regras automáticas globalmente. Todas as sessões respondem diretamente, salvo solicitação explícita ou ativação individual no parceiro."
+    },
+    "所有顶层会话每轮都会自动应用委派触发规则（子会话除外）。": {
+      "en": "Every top-level session applies the automatic delegation trigger rule on each turn (child sessions are excluded).",
+      "ja": "すべてのトップレベルセッションで毎ターン自動委任トリガールールが適用されます（子セッションを除く）。",
+      "es": "Todas las sesiones principales aplican la regla de delegación automática en cada turno (excluyendo sesiones hijas).",
+      "fr": "Toutes les sessions principales appliquent la règle de délégation automatique à chaque tour (hors sous-sessions).",
+      "de": "Alle Hauptsitzungen wenden die automatische Delegationsregel in jedem Zug an (ausgenommen Untersitzungen).",
+      "ru": "Все верхнеуровневые сессии применяют правило автоделегирования на каждом ходе (кроме дочерних сессий).",
+      "pt": "Todas as sessões principais aplicam a regra automática de delegação a cada turno (exceto sessões filhas)."
+    },
+    "当前全局已设为「仅显式触发」；下方规则仅由独立开启委派的伙伴继承，职责列表仍可用于手动委派。": {
+      "en": "Global auto-delegation is set to Explicit only. The rule below is only inherited by partners that explicitly enable delegation, while roles remain available for manual delegation.",
+      "ja": "グローバル設定は「明示的のみ」です。下のルールは委任を個別有効にしたパートナーのみが継承し、役割一覧は手動委任に引き続き使えます。",
+      "es": "El modo global está en Solo explícito. La regla inferior solo la heredan los compañeros con delegación activada; los roles siguen disponibles para delegación manual.",
+      "fr": "Le mode global est sur Explicite uniquement. La règle ci-dessous n’est héritée que par les partenaires l’ayant activée ; les rôles restent utilisables manuellement.",
+      "de": "Global ist „Nur explizit“ aktiv. Die Regel unten gilt nur für Partner mit eigener Aktivierung; Rollen bleiben für manuelle Delegation verfügbar.",
+      "ru": "Глобально выбран режим «Только явно». Правило ниже наследуют только партнёры с отдельно включённым делегированием, а роли доступны для ручного делегирования.",
+      "pt": "O modo global está em Apenas explícito. A regra abaixo só é herdada por parceiros que ativarem a delegação; os papéis continuam disponíveis para delegação manual."
+    },
+    "决定伙伴会话何时按职责自动委派。普通会话默认直接对话，保存后立即生效。": {
+      "en": "Controls when partner sessions automatically delegate by role. Regular sessions stay direct chat, and changes apply immediately.",
+      "ja": "パートナーセッションが役割に応じて自動委任する条件を決めます。通常セッションは直接会話のまま、保存後すぐ反映されます。",
+      "es": "Define cuándo las sesiones de compañeros delegan automáticamente por rol. Las sesiones normales responden directamente y el cambio aplica al guardar.",
+      "fr": "Définit quand les sessions partenaires délèguent automatiquement selon les rôles. Les sessions normales restent en chat direct ; effet immédiat après sauvegarde.",
+      "de": "Legt fest, wann Partnersitzungen automatisch nach Rollen delegieren. Normale Sitzungen bleiben im Direktchat; Änderungen gelten sofort.",
+      "ru": "Определяет, когда сессии партнёров автоматически делегируют задачи по ролям. Обычные сессии отвечают напрямую; изменения действуют сразу.",
+      "pt": "Define quando sessões de parceiros delegam automaticamente por papel. Sessões comuns mantêm chat direto e as alterações valem ao salvar."
+    },
+    "跟随全局设置（当前全局为仅显式触发，不会自动注入委派规则；可切为「独立开启」强制启用）。": {
+      "en": "Follows global settings (currently Explicit only; no automatic trigger rule is injected. Switch to Enable independently to force it on).",
+      "ja": "グローバル設定に従います（現在は明示的のみのため自動注入されません。強制有効にするには「個別に有効」を選択してください）。",
+      "es": "Sigue el ajuste global (actualmente Solo explícito; no se inyectan reglas automáticas. Cambia a Activar de forma independiente para forzarlo).",
+      "fr": "Suit le réglage global (actuellement Explicite uniquement ; aucune règle automatique injectée. Passez sur Activer indépendamment pour la forcer).",
+      "de": "Folgt den globalen Einstellungen (derzeit Nur explizit; keine automatische Regel. Zum Erzwingen auf „Unabhängig aktivieren“ wechseln).",
+      "ru": "Следует глобальной настройке (сейчас «Только явно», автоправило не подставляется; выберите «Включить отдельно», чтобы включить принудительно).",
+      "pt": "Segue a configuração global (atualmente Apenas explícito; nenhuma regra automática é injetada. Mude para Ativar independentemente para forçar)."
     }
   }
 }

@@ -89,6 +89,7 @@ pub(super) fn serve_delegation(
         None if revision.is_none() => json!({
             "prompt": integrations::settings(hub)?.delegation_trigger_prompt,
             "default_prompt": integrations::DEFAULT_DELEGATION_TRIGGER_PROMPT,
+            "auto_scope": integrations::delegation_auto_scope(hub)?,
         }),
         None => bail!("unexpected delegation policy revision"),
     };
