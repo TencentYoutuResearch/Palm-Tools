@@ -18,6 +18,10 @@ export function runtimeNativeThread(row?: {
   return uuid && uuid !== row?.runtime_session_id ? uuid : undefined
 }
 
+export function transferToTui<Id, Tab>(source: Id, focused: Id | null, start: () => Promise<Tab>, stage: () => Tab): Tab | Promise<Tab> {
+  return source === focused ? start() : stage()
+}
+
 export type RuntimeProbeSnapshot = {
   runtimes?: Record<string, boolean> | null
 }

@@ -15,7 +15,7 @@ import { invoke } from './host_bridge.ts'
 import { diag, diagError } from './diagnostics'
 import { botLaunchOptions } from './bot_sidebar'
 import { ENDPOINT_LOCAL, extensionIpc, ipc, type BotRoster, type ExtensionInfo, type PersistedTab, type SessionId } from './ipc'
-import { activeId, adoptColdTab, closeTab, dshOnline, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
+import { activeId, adoptColdTab, closeTab, dshOnline, fastMigrationExit, stageColdTerminal, schedulePersist, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
 import { initialMode, type StartupMode, type UiMode } from './startup_mode'
 import { effectiveLocale, t } from './i18n'
 import { extensionProgress, extensions, refreshExtensions, sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
@@ -31,6 +31,7 @@ import {
   reorderAfterBatch,
   runPool,
   runtimeNativeThread,
+  transferToTui,
   shouldLogMoveBatch,
   SnapshotPoller,
   targetActiveAfterBatch,
@@ -180,7 +181,11 @@ function restoreOrderAndFocus(
 ) {
   tabs.update((list) => reorderAfterBatch(list, initialOrder, replacements))
   const targetActive = targetActiveAfterBatch(previousActive, replacements, get(tabs))
-  if (targetActive != null) selectTab(targetActive)
+  if (targetActive != null) {
+    if (get(tabs).find(tab => tab.id === targetActive)?.cold) activeId.set(targetActive)
+    else selectTab(targetActive)
+  }
+  schedulePersist()
 }
 
 function createBatchProgress(
@@ -431,7 +436,6 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
   // Should any terminal fail to resume, the roster retries it later.
   rememberAll(toResume)
   const exitPoller = new SnapshotPoller(SNAPSHOT_POLL_MS, runtimeSnapshot)
-  const resumeLimit = createLimiter(TUI_RESUME_CONCURRENCY)
   await Promise.all(toResume.map(async (tab) => {
     const native = tab.sessionId!
     try {
@@ -448,10 +452,16 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
       mountedIds.update((ids) => ids.filter((id) => id !== tab.id))
       if (get(activeId) === tab.id) activeId.set(null)
       const bot = mainOwner(tab)
-      const created = await resumeLimit(() =>
-        newTab(tab.backendKey, { ...(bot ? botLaunchOptions(bot, roster) : {}), cwd: tab.cwd, resumeSessionId: native, dshSessionId: tab.dshSessionId ?? null, endpointId: ENDPOINT_LOCAL }),
+      const options = {
+        ...(bot ? botLaunchOptions(bot, roster) : {}), cwd: tab.cwd, resumeSessionId: native,
+        dshSessionId: tab.dshSessionId ?? null, endpointId: ENDPOINT_LOCAL, migrationResume: true,
+      }
+      const foreground = tab.id === previousActive
+      const created = await transferToTui(tab.id, previousActive,
+        () => newTab(tab.backendKey, options),
+        () => stageColdTerminal(tab, options),
       )
-      if (bot) {
+      if (bot && foreground) {
         await ipc.mutateBots({
           action: 'set_main_session', id: bot.id,
           session: { runtime: 'gui', session_id: created.guiRuntimeSessionId ?? created.sessionId ?? native },
@@ -525,21 +535,13 @@ async function restoreRoster() {
     if (driven || get(migrationFailures)[key]) { kept.push(row); continue }
     toRestore.push(row)
   }
-  if (toRestore.length) {
-    const previous = get(activeId)
-    await runPool(toRestore, TUI_RESUME_CONCURRENCY, async (row) => {
-      if (preparingMode || get(uiMode) !== 'tui') { kept.push(row); return }
-      if (get(tabs).some((tab) => tab.sessionId === row.sessionId)) return
-      const key = `${row.backendKey}:${row.sessionId}`
-      try {
-        await newTab(row.backendKey, { cwd: row.cwd, resumeSessionId: row.sessionId, permissionMode: row.permissionMode, endpointId: ENDPOINT_LOCAL })
-      } catch (error) {
-        kept.push(row)
-        migrationFailures.update((all) => ({ ...all, [key]: error instanceof Error ? error.message : String(error) }))
-      }
-    })
-    // Restoring in the background must not steal focus.
-    if (previous != null && get(tabs).some((tab) => tab.id === previous)) selectTab(previous)
+  for (const row of toRestore) {
+    if (preparingMode || get(uiMode) !== 'tui') { kept.push(row); continue }
+    if (get(tabs).some(tab => tab.backendKey === row.backendKey && tab.sessionId === row.sessionId)) continue
+    stageColdTerminal({
+      id: 0, backendKey: row.backendKey, model: '', title: row.backendKey, cwd: row.cwd,
+      sessionId: row.sessionId, permissionMode: row.permissionMode,
+    }, { migrationResume: true })
   }
   // Keep anything remembered while this pass ran.
   const seen = new Set(rows.map((row) => row.sessionId))
@@ -660,6 +662,14 @@ export function startModeWatch(failure: (tab: TabInfo, message: string) => void)
   onFailure = failure
   if (watching) return
   watching = true
+  fastMigrationExit.subscribe(exit => {
+    if (!exit) return
+    forget(exit.sessionId)
+    migrationFailures.update(all => ({
+      ...all,
+      [`${exit.backendKey}:${exit.sessionId}`]: 'The resumed CLI exited immediately',
+    }))
+  })
   const schedule = () => {
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => { timer = null; void reconcile() }, 400)

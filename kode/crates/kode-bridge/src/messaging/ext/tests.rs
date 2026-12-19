@@ -2823,3 +2823,50 @@ async fn exit_watch_recovers_a_delivered_completion_without_overwriting_final_te
     let exit = super::watches::enrich(&s.hub, id, &final_text, true);
     assert_eq!(exit["final_message"], final_text["final_message"]);
 }
+
+#[tokio::test]
+async fn empty_gui_exit_is_ignored_but_a_started_turn_is_reportable() {
+    let s = server().await;
+    let published = publish(&s.ctx, "exited", json!([]));
+    let id = published["sessions"][0]["id"].as_u64().unwrap();
+    let mut dto = s.ctx.runtimes.snapshot(id).unwrap();
+    s.hub.ext.store.append(id, "session.exited", &json!({})).unwrap();
+    assert!(super::watches::empty_gui_exit(&s.hub, id, &dto));
+    let snapshot = super::progress::snapshot(&s.hub, 0, None, None).await.unwrap();
+    assert!(snapshot["sessions"].as_array().unwrap().is_empty());
+    dto["runtime"] = json!("dsh");
+    assert!(!super::watches::empty_gui_exit(&s.hub, id, &dto));
+    dto["runtime"] = json!("gui");
+    s.hub.ext.store.append(id, "session.turn_started", &json!({})).unwrap();
+    assert!(!super::watches::empty_gui_exit(&s.hub, id, &dto));
+    let snapshot = super::progress::snapshot(&s.hub, 0, None, None).await.unwrap();
+    assert_eq!(snapshot["sessions"][0]["session_id"], id);
+}
+
+#[tokio::test]
+async fn partner_main_overrides_stale_child_link_and_rejects_a_new_link() {
+    let s = server().await;
+    let target = "gui:main";
+    let published = publish_as(&s.ctx, target, "claude", "idle", json!([]));
+    let id = published["sessions"][0]["id"].as_u64().unwrap();
+    let bot = bots(&s, json!({"action":"upsert","bot":{"name":"Main","backend_key":"claude"}})).await;
+    bots(&s, json!({"action":"set_main_session","id":bot["saved_id"],"session":{"runtime":"gui","session_id":target}})).await;
+    s.hub.store.save_document("session-tree", 0, json!({"version":1,"links":{
+        (target): {"child_id":id,"kind":"helper","parent":"stale-parent"}
+    }})).unwrap();
+    let http = reqwest::Client::new();
+    let principal = s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: target.into(), runtime: "gui".into(), title: "Main".into(), owner_token: None,
+    }).unwrap();
+    let catalog: Value = http.get(format!("{}/api/v1/messaging/session-tools/catalog",s.url))
+        .bearer_auth(&principal.owner_token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_ne!(catalog["memoryConfig"]["read_only"], true);
+    let caller = s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: "different-parent".into(), runtime: "dsh".into(), title: "Parent".into(), owner_token: None,
+    }).unwrap();
+    let link = http.post(format!("{}/api/v1/messaging/session-tools/call",s.url))
+        .bearer_auth(&caller.owner_token)
+        .json(&json!({"name":"kode_sessions_link","arguments":{"session_id":id.to_string()}}))
+        .send().await.unwrap();
+    assert_eq!(link.status(), reqwest::StatusCode::BAD_REQUEST);
+}

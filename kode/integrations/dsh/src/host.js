@@ -1,3 +1,4 @@
+import { cleanToolResult } from './tool-result.js'
 import { botWorkspaceCandidates } from './bots-api.js'
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
 import { startupTrace } from './startup-trace.js'
@@ -397,16 +398,17 @@ export async function apply(ctx, config = {}) {
         parameters: { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.entries(parameters).map(([key, value]) => { const { required, ...property } = value; return [key, property] })), required: Object.entries(parameters).filter(([, value]) => value.required).map(([key]) => key) }, output,
         execute: async (args, exec) => {
           if (exec.agent !== agent) throw new Error('foreign agent')
-          if (!name.startsWith('kode_sessions_')) return execute(args, exec.signal)
+          if (!name.startsWith('kode_sessions_')) return cleanToolResult(await execute(args, exec.signal))
           const endpoint = name === 'kode_sessions_list' ? 'integrations' : 'integrations?delegation=false'
           const settings = await client.call(PREFIX + endpoint, undefined, exec.signal)
           if (!settings.messaging_enabled) throw new Error('会话通信已在 Kode 设置中关闭。')
-          return execute(args, exec.signal, settings)
+          return cleanToolResult(await execute(args, exec.signal, settings))
         },
       }))
     }
     add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => {
       const sessionCatalog = await readSessionCatalog(agent.id, signal).catch(() => null)
+      const delegationTrigger = delegationTriggerPolicy(settings, sessionCatalog)
       return {
         ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
         hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
@@ -416,7 +418,7 @@ export async function apply(ctx, config = {}) {
         ...(typeof sessionCatalog?.delegationAutoScope === 'string' ? { delegationAutoScope: sessionCatalog.delegationAutoScope } : {}),
         ...(typeof sessionCatalog?.delegationAutoTrigger === 'boolean' ? { delegationAutoTrigger: sessionCatalog.delegationAutoTrigger } : {}),
         sessionNaming: sessionNamingPolicy(settings),
-        delegationTrigger: delegationTriggerPolicy(settings, sessionCatalog),
+        ...(delegationTrigger === undefined ? {} : { delegationTrigger }),
       }
     })
     add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. Use when the user asks to delegate or when the active session enables a delegationTrigger rule. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {

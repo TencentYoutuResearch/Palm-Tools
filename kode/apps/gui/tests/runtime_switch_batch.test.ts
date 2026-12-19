@@ -12,6 +12,7 @@ import {
   reorderAfterBatch,
   runPool,
   runtimeNativeThread,
+  transferToTui,
   shouldLogMoveBatch,
   SnapshotPoller,
   targetActiveAfterBatch,
@@ -233,4 +234,19 @@ test('a DSH conversation UUID alone cannot be passed to CLI resume', () => {
   assert.equal(runtimeNativeThread(logical), undefined)
   assert.equal(runtimeNativeThread({ ...logical, native_thread_id: 'cli-thread' }), 'cli-thread')
   assert.equal(runtimeNativeThread({ ...logical, session_uuid: 'legacy-cli-thread' }), 'legacy-cli-thread')
+})
+
+
+test('migrating 140 conversations immediately launches only the focused PTY', async () => {
+  const ids = Array.from({ length: 140 }, (_, index) => index + 1)
+  for (const focus of [35, null]) {
+    const started: number[] = []
+    const staged: number[] = []
+    await Promise.all(ids.map(id => transferToTui(id, focus,
+      async () => { started.push(id) },
+      () => { staged.push(id) },
+    )))
+    assert.deepEqual(started, focus === null ? [] : [focus])
+    assert.deepEqual(staged, ids.filter(id => id !== focus))
+  }
 })
