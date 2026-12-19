@@ -24,11 +24,19 @@
     { key: 'session_max_children', min: 1, max: 64, fallback: 10, label: 'maxChildren' },
     { key: 'session_recent_days', min: 1, max: 3650, fallback: 7, label: 'recentDays' },
   ]
-  type Digest = { enabled: boolean; backends: string[]; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
+  type Digest = { enabled: boolean; on_child_report?: boolean; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
+  type DigestNumberField = 'idle_minutes' | 'max_daily_proposals'
+  const DIGEST_CHOICES: { field: DigestNumberField; label: string; options: number[]; unit: string }[] = [
+    { field: 'idle_minutes', label: 'digestIdleMinutes', options: [5, 10, 15, 30], unit: 'm' },
+    { field: 'max_daily_proposals', label: 'digestDailyLimit', options: [2, 4, 8, 12], unit: '' },
+  ]
   let digest = $state<Digest | null>(null)
   onMount(() => { void invoke<Digest>('integration_action', { action: 'auto_digest' }).then(value => { digest = value }, () => {}) })
-  async function saveDigest(payload: Digest) {
+  async function saveDigest(patch: Partial<Digest>) {
+    if (!digest || busy) return
+    const payload = { ...$state.snapshot(digest), ...patch }
     busy = true
+    error = ''
     try { digest = await invoke<Digest>('integration_action', { action: 'auto_digest', payload }) }
     catch (e) { error = String(e) }
     finally { busy = false }
@@ -132,16 +140,36 @@
       </div>
     {/each}
     {#if digest}
-      <div class="feature">
-        <div>
-          <h3 id="digest">{tr('settings.integrations.digest')}</h3>
-          <p>{tr('settings.integrations.digestDescription')}</p>
-          {#each ['claude', 'codebuddy'] as backend}
-            <label><input type="checkbox" disabled={busy} checked={digest.backends.includes(backend)}
-              onchange={e => digest && saveDigest({ ...digest, backends: e.currentTarget.checked ? [...digest.backends, backend] : digest.backends.filter(b => b !== backend) })} />{backend}</label>
-          {/each}
+      <div class="feature stack">
+        <div class="digest-heading">
+          <div>
+            <h3 id="digest">{tr('settings.integrations.digest')}</h3>
+            <p>{tr('settings.integrations.digestDescription')}</p>
+          </div>
+          <button class="toggle" class:enabled={digest.enabled} type="button" role="switch" aria-checked={digest.enabled}
+            aria-labelledby="digest" disabled={busy} onclick={() => digest && saveDigest({ enabled: !digest.enabled })}><span></span></button>
         </div>
-        <button class="toggle" class:enabled={digest.enabled} type="button" role="switch" aria-checked={digest.enabled} aria-labelledby="digest" disabled={busy} onclick={() => digest && saveDigest({ ...digest, enabled: !digest.enabled })}><span></span></button>
+        {#if digest.enabled}
+          <div class="digest-options" role="group" aria-labelledby="digest">
+            <div class="digest-row">
+              <span id="digest-child-report">{tr('settings.integrations.digestChildReport')}</span>
+              <button class="toggle" class:enabled={digest.on_child_report !== false} type="button" role="switch"
+                aria-checked={digest.on_child_report !== false} aria-labelledby="digest-child-report" disabled={busy}
+                onclick={() => digest && saveDigest({ on_child_report: digest.on_child_report === false })}><span></span></button>
+            </div>
+            {#each DIGEST_CHOICES as { field, label, options, unit } (field)}
+              <div class="digest-row">
+                <span id={`digest-${field}`}>{tr(`settings.integrations.${label}`)}</span>
+                <div class="digest-segmented" role="group" aria-labelledby={`digest-${field}`}>
+                  {#each [...new Set([...options, digest[field]])].sort((a, b) => a - b) as value (value)}
+                    <button type="button" disabled={busy} aria-pressed={digest[field] === value}
+                      onclick={() => digest && saveDigest({ [field]: value })}>{value}{unit}</button>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
     <div class="setup">
@@ -259,6 +287,14 @@
   .feature { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--bd-default); }
   .feature.stack { flex-direction: column; align-items: stretch; gap: 12px; }
   .feature > div { min-width: 0; }
+  .digest-heading, .digest-row { display: flex; justify-content: space-between; align-items: center; gap: 12px 24px; }
+  .digest-options { margin-inline-start: 4px; padding: 2px 12px; border-inline-start: 2px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); }
+  .digest-row { flex-wrap: wrap; min-height: 44px; padding: 6px 0; font-size: 13px; }
+  .digest-row + .digest-row { border-top: 1px solid var(--bd-default); }
+  .digest-segmented { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--bd-default); border-radius: 999px; background: var(--bg-base); }
+  .digest-segmented button { min-width: 32px; padding: 4px 8px; border: 1px solid transparent; border-radius: 999px; background: none; color: var(--fg-secondary); font: inherit; cursor: pointer; }
+  .digest-segmented button:hover:not(:disabled) { color: inherit; }
+  .digest-segmented button[aria-pressed="true"] { border-color: var(--bd-default); background: var(--bg-elevated); color: inherit; }
   .path-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .number-row { flex: none; display: flex; gap: 8px; align-items: center; }
   .number-input { width: 82px; padding: 6px 10px; border: 1px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); color: inherit; font-size: 13px; }

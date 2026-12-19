@@ -110,8 +110,51 @@ export class AgentRuntimeAdapter {
         this.titleUpdates.set(session.id, update)
         void update.then(() => { if (this.titleUpdates.get(session.id) === update) this.titleUpdates.delete(session.id) })
       }
+      if (!binding) {
+        if (event.type === 'turn/start') this.digests.active(session.id)
+        if (event.type === 'turn/end' && event.data.reason?.kind === 'completed') {
+          void this.scheduleHarnessDigest(session, event).catch(() => {})
+        }
+        if (event.type === 'compaction/end') this.digests.compact(session.id)
+      }
       if (event.type === 'step/start') this.positions.set(session, { turn: event.data.turn, step: event.data.step })
       if (event.type === 'step/end' || event.type === 'turn/end') this.positions.delete(session)
+    })
+  }
+  async scheduleHarnessDigest(session, event) {
+    const agent = this.ctx.agents?.get?.(session.id)
+    if (!agent || agent.isKodeNativeAgent || session.header.parentSession
+      || session.header.origin === 'subagent' || session.header.delegationDepth > 0) return
+    const lifetime = this.stop.signal
+    const catalog = await this.sessionToolsCatalog(agent, AbortSignal.any([lifetime, AbortSignal.timeout(2500)]))
+    if (!catalog?.memoryConfig?.enabled || !catalog.memoryConfig.auto_digest?.enabled) return this.digests.drop(session.id)
+    if (this.ctx.agents.get(session.id) !== agent || lifetime.aborted) return
+    const events = session.snapshotEvents()
+    const lastTurnEnd = events.findLast(row => row.type === 'turn/end')
+    if (lastTurnEnd?.seq !== event.seq) return
+    const start = events.findLastIndex(row => row.seq < event.seq && row.type === 'turn/end')
+    const rows = events.slice(start + 1).filter(row => row.seq <= event.seq)
+    const messages = rows.filter(row => row.type === 'user/message').map(row => row.data)
+    const conclusion = rows.findLast(row => row.type === 'assistant/message')?.data.message.content
+      .filter(part => part.type === 'text').map(part => part.text).join(' ') ?? ''
+    this.scheduleDigest(agent, { profile: { id: 'dsh', type: 'dsh' }, messages, conclusion, events: rows }, catalog)
+  }
+  scheduleDigest(agent, turn, catalog) {
+    this.digests.schedule({
+      agent, ...turn, config: catalog.memoryConfig.auto_digest, botId: catalog.botId,
+      service: this.ctx.get?.('kodeMessagingTools'), lifetime: this.stop.signal, profiles: this.profiles.list(),
+      record: async data => {
+        appendPluginRecord(agent.session, 'plugin:kode/auto-digest', data)
+        await this.ctx.sessions.flush(agent.session)
+      },
+      readChild: async (id, signal) => {
+        const live = this.ctx.sessions?.get?.(id)
+        if (live) return { events: live.snapshotEvents(), cwd: live.header.cwd }
+        const persistence = this.ctx.get?.('sessionPersistence')
+        const record = await persistence?.stat?.(id, { signal })
+        const events = await readParentEvents(this.ctx, id, signal)
+        if (events) return { events, cwd: record?.header.cwd }
+      },
     })
   }
   profile(provider) {
@@ -1031,19 +1074,7 @@ export class AgentRuntimeAdapter {
       })
       completed = true
       if (checkMemory && !readOnlyMemory && turnCompleted && toolsCatalog?.memoryConfig?.auto_digest?.enabled) {
-        this.digests.schedule({
-          agent, profile: runtime.profile, model: options.model, messages, conclusion, compacted,
-          config: toolsCatalog.memoryConfig.auto_digest, botId: toolsCatalog.botId,
-          service: this.ctx.get?.('kodeMessagingTools'), lifetime: this.stop.signal,
-          readChild: async (id, signal) => {
-            const live = this.ctx.sessions?.get?.(id)
-            if (live) return { events: live.snapshotEvents(), cwd: live.header.cwd }
-            const persistence = this.ctx.get?.('sessionPersistence')
-            const record = await persistence?.stat?.(id, { signal })
-            const events = await readParentEvents(this.ctx, id, signal)
-            if (events) return { events, cwd: record?.header.cwd }
-          },
-        })
+        this.scheduleDigest(agent, { profile: runtime.profile, model: options.model, messages, conclusion, compacted }, toolsCatalog)
       } else if (compacted) this.digests.compact(agent.id)
       else if (command) this.digests.command(agent.id, command.name)
       else this.digests.drop(agent.id)

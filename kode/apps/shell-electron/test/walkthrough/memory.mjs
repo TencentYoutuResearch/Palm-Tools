@@ -10,6 +10,14 @@ export async function sharedMemoryPanel({ inShell, inDsh, until }) {
   })()`)
   await inDsh("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, shiftKey: true }))")
   await until(() => inDsh(`document.querySelector('#kode-memory-pending')?.textContent.includes(${JSON.stringify(body)})`), 'pending memory fixture')
+  await inDsh("document.querySelector('.kode-digest-trigger').click()")
+  await until(() => inDsh(`(() => {
+    const popover = document.querySelector('#kode-digest-popover')
+    return popover?.querySelectorAll('[role=switch]').length === 2 &&
+      popover.querySelectorAll('.kode-segmented').length === 2
+  })()`), 'Auto Digest controls')
+  await inDsh("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+  await until(() => inDsh("!document.querySelector('#kode-digest-popover')"), 'Auto Digest popover closed')
   const gitSettings = '.kode-memory-git button[aria-controls="kode-memory-git-options"]'
   await until(() => inDsh(`document.querySelector('${gitSettings}')?.disabled === false`), 'Git sync status loaded')
   await inDsh(`document.querySelector('${gitSettings}').click()`)

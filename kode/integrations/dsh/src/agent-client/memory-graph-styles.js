@@ -1,6 +1,32 @@
     // Keep graph styles scoped to the memory browser and its zoomed view.
     const memoryGraphStyle = document.createElement('style')
     memoryGraphStyle.textContent = `
+.kode-digest-anchor{position:relative}
+.kode-digest-trigger{display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
+.kode-digest-trigger:hover,.kode-digest-trigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}
+.kode-digest-trigger svg{transition:transform .15s ease}
+.kode-digest-trigger[aria-expanded=true] svg{transform:rotate(180deg)}
+.kode-digest-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary)}
+.kode-digest-dot[data-enabled=true]{background:var(--kode-mem-green,var(--dsw-alias-state-success-primary))}
+.kode-digest-trigger-summary{color:var(--dsw-alias-label-secondary)}
+.kode-scope-popover.kode-digest-popover{box-sizing:border-box;width:min(400px,calc(100vw - 32px));max-height:min(520px,65dvh);overflow:auto}
+.kode-digest-inline,.kode-digest-popover{display:grid;gap:8px}
+.kode-host-memory-children{margin:0 0 12px 4px;padding-inline-start:12px;border-inline-start:2px solid var(--dsw-alias-border-l2)}
+.kode-host-memory-children .kode-digest-inline{padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-module-platform)}
+.kode-digest-inline .kode-config-note{margin:0}
+.kode-digest-inline[data-inactive=true]{opacity:.55}
+.kode-digest-disabled-note{margin:6px 0 0}
+.kode-host-memory-children .kode-integration-row strong{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.kode-host-memory-children .kode-integration-row:last-child{padding-bottom:0}
+.kode-digest-group{display:grid;gap:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l3)}
+.kode-digest-group h4,.kode-digest-group p,.kode-digest-popover p{margin:0}
+.kode-digest-group h4{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.kode-digest-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+.kode-digest-row .kode-fast-switch,.kode-digest-row .kode-segmented{flex:none}
+.kode-digest-row .kode-segmented button[aria-pressed=true]{background:var(--dsw-alias-bg-surface-l1);color:var(--dsw-alias-label-primary)}
+.kode-digest-capsule{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;width:fit-content;max-width:100%;margin:4px auto;padding:4px 10px;border:1px solid var(--dsw-alias-border-l3);border-radius:12px;color:var(--dsw-alias-label-secondary);font-size:12px}
+.kode-digest-preview{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+@media(max-width:600px){.kode-digest-trigger-summary{display:none}}
 /* Card parts inside the audit comparison: flat body text with inline code and diff marks. */
 .kode-audit .kode-memory-body{padding:0;border-radius:0;background:none;line-height:1.65}
 .kode-audit .kode-memory-body[data-clamped]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;max-height:none;overflow:hidden}

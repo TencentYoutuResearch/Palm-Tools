@@ -70,6 +70,7 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     AgentAvatar: 'AgentAvatar',
     IconRefreshOutlineRegular: 'IconRefresh',
     IconCheckOutlineRegular: 'IconCheck',
+    IconChevronDownOutlineRegular: 'IconChevronDown',
     IconSearchOutlineRegular: 'IconSearch',
     sidebarIconSize: 16,
     navIcon: (size, ...paths) => h('svg', { width: size, height: size }, ...paths),
@@ -544,4 +545,54 @@ document.getElementById('out').textContent = JSON.stringify(measurements)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('durable auto digest records render timeline capsules and link proposals to review', () => {
+  const panel = readFileSync(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
+  const opened = []
+  const { definition, render } = vm.runInNewContext(
+    panel.slice(panel.indexOf('  const digestConversationNode'), panel.indexOf('  function RelayTrigger')) +
+      '\n;({ definition: digestConversationNode, render: DigestCapsule })',
+    { h: (type, props, ...children) => ({ type, props, children }), kodeT: key => key, MemoryText: ({ value }) => value, openMemoryPage: target => opened.push(target) },
+  )
+  const event = { type: 'plugin:kode/auto-digest', seq: 42, data: { reason: 'submitted', trigger: 'child_report', preview: 'Serialize writes' } }
+  assert.equal(definition.match[event.type](event).id, '42')
+  const node = definition.buildViewNode({ key: 'digest:42', id: '42', state: definition.start(null, { event }) })
+  assert.equal(node.anchorSeq, 42)
+  const capsule = expand(render({ node }))
+  assert.match(visibleText(capsule), /提炼 1 条待审经验.*Serialize writes/)
+  findAll(capsule, item => item.type === 'button')[0].props.onClick()
+  assert.equal(opened[0].tab, 'pending')
+  const skipped = render({ node: { data: { reason: 'duplicate', trigger: 'child_report' } } })
+  assert.match(visibleText(skipped), /已有相似记忆/)
+  assert.equal(findAll(skipped, item => item.type === 'button').length, 0)
+})
+
+test('inline digest follows the disabled memory setting and partner controls match policy rows', () => {
+  const settings = { enabled: true, on_child_report: true, idle_minutes: 10, max_daily_proposals: 4, bot_overrides: { fixture: [] } }
+  let initial = settings
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    kodeT: (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, name) => values[name]),
+    useState: value => [value === null ? initial : value, () => {}],
+    useEffect() {},
+    useRef: () => ({ current: null }),
+    FastSwitch: 'FastSwitch',
+    BotSegmentedChoice: 'BotSegmentedChoice',
+    BOT_MEMORY_MODES: [{ value: null }, { value: true }, { value: false }],
+  }
+  const render = vm.runInNewContext(memoryPageSrc.slice(memoryPageSrc.indexOf('  function DigestSettings('), memoryPageSrc.indexOf('  function KodeMemoryPage(')) +
+    '\nDigestSettings', scope)
+  const inline = render({ memoryDisabled: true })
+  assert.match(visibleText(inline), /开启共享记忆后生效/)
+  assert.equal(findAll(inline, node => node.type === 'FastSwitch').length, 2)
+  assert.equal(findAll(inline, node => node.type === 'button').length, 8)
+  assert.ok(findAll(inline, node => ['FastSwitch', 'button'].includes(node.type)).every(node => node.props.disabled))
+  const bot = render({ botId: 'fixture' })
+  assert.match(bot.props.className, /kode-bot-memory-row/)
+  assert.match(visibleText(bot), /全局自动总结 · 已开启 · 子会话 \+ 空闲 10m/)
+  assert.equal(findAll(bot, node => node.type === 'BotSegmentedChoice')[0].props.value, false)
+  initial = { ...settings, enabled: false }
+  assert.match(visibleText(render({ botId: 'fixture' })), /全局自动总结 · 已关闭/)
 })

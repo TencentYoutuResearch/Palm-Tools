@@ -65,6 +65,48 @@ export async function modalOcclusion({ inShell, inDsh, until }) {
   await inShell("window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, ctrlKey: true }))")
   await until(() => inShell("!!document.querySelector('[role=dialog][aria-modal=true] .nav-close')"), 'Settings dialog')
   await until(() => visible(false), 'native views hidden behind Settings')
+  await inShell("document.querySelector('#settings-nav-integrations').click()")
+  const digestSwitch = 'button[aria-labelledby="digest"]'
+  const digestEnabled = () => inShell(`document.querySelector(${JSON.stringify(digestSwitch)})?.getAttribute('aria-checked')`)
+  await until(() => inShell(`!!document.querySelector(${JSON.stringify(digestSwitch + ':not(:disabled)')})`), 'Auto Digest integration switch')
+  const initiallyEnabled = await digestEnabled() === 'true'
+  const toggleDigest = () => inShell(`document.querySelector(${JSON.stringify(digestSwitch)}).click()`)
+  try {
+    if (!initiallyEnabled) {
+      assert.equal(await inShell("!!document.querySelector('.digest-options')"), false, 'disabled digest collapses options')
+      await toggleDigest()
+    }
+    const digestOptions = () => inShell(`(() => {
+      const options = document.querySelector('.digest-options')
+      const labels = id => [...(options?.querySelectorAll('[role=group][aria-labelledby="' + id + '"] button') ?? [])]
+        .map(button => button.textContent.replace(/\\s/g, ''))
+      return {
+        childReportReady: !!options?.querySelector('button[aria-labelledby="digest-child-report"]:not(:disabled)'),
+        idle: labels('digest-idle_minutes'),
+        quota: labels('digest-max_daily_proposals'),
+        legacyControls: !!options?.querySelector('input[type=checkbox], select'),
+      }
+    })()`)
+    await until(async () => (await digestOptions()).childReportReady, 'enabled Auto Digest child-report switch')
+    assert.deepEqual(await digestOptions(), {
+      childReportReady: true, idle: ['5m', '10m', '15m', '30m'], quota: ['2', '4', '8', '12'], legacyControls: false,
+    })
+    const idleChoice = '[role=group][aria-labelledby="digest-idle_minutes"] button'
+    const selectIdle = value => inShell(`[...document.querySelectorAll(${JSON.stringify(idleChoice)})]
+      .find(button => button.textContent.trim() === ${JSON.stringify(value)}).click()`)
+    const selectedIdle = () => inShell(`document.querySelector(${JSON.stringify(idleChoice + '[aria-pressed=true]')})?.textContent.trim()`)
+    const initialIdle = await selectedIdle()
+    const changedIdle = initialIdle === '15m' ? '10m' : '15m'
+    await selectIdle(changedIdle)
+    await until(async () => await selectedIdle() === changedIdle, 'saved Auto Digest idle delay')
+    await selectIdle(initialIdle)
+    await until(async () => await selectedIdle() === initialIdle, 'restored Auto Digest idle delay')
+  } finally {
+    if (!initiallyEnabled && await digestEnabled() === 'true') {
+      await toggleDigest()
+      await until(async () => await digestEnabled() === 'false', 'restored Auto Digest setting')
+    }
+  }
   await inShell("document.querySelector('[role=dialog] .nav-close').click()")
   await until(() => visible(true), 'native views restored after Settings')
   assert.deepEqual((await snapshot()).dsh.bounds, before, 'Settings changed restored DSH bounds')

@@ -227,6 +227,8 @@ function buildClientHarness({
     memoryInitialDisplay: () => 'list',
     memorySphereCamera: () => ({}),
     IconRefreshOutlineRegular: 'IconRefreshOutlineRegular',
+    IconChevronDownOutlineRegular: 'IconChevronDownOutlineRegular',
+    FastSwitch: 'FastSwitch',
     MemoryGit: () => null,
     memoryGraphModel: () => ({ nodes: [], byId: new Map() }),
     memoryGraphIcon: () => 'graph-icon',

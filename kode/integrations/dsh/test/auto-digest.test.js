@@ -1,5 +1,5 @@
 import { relayInput } from '../src/message-pages.js'
-import { metadataArgs, metadataResult } from '../src/native-session-title.js'
+import { metadataArgs, metadataResult, sampleDigest, codexMetadataResult } from '../src/native-session-title.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as tick } from 'node:timers/promises'
@@ -7,7 +7,7 @@ import { DigestQueue, sanitize, signals } from '../src/auto-digest.js'
 
 const result = JSON.stringify([{ body: 'Use a lock to serialize writes.', confidence: .91, evidence: ['Concurrent fixture passed'] }])
 function fixture(sample = async () => result) {
-  const config = { enabled: true, backends: ['claude'], idle_minutes: 10 }
+  const config = { enabled: true, idle_minutes: 10 }
   const calls = [], logs = [], samples = []
   let seq = 0
   const queue = new DigestQueue((...args) => { samples.push(args[3]); return sample(...args) }, (_, backend, row) => logs.push(row))
@@ -355,8 +355,9 @@ test('runtime routes /status between successful turns without losing the pending
     list: () => [profile], binding: () => binding, bind: async () => binding,
     patchBinding: async (_, patch) => (binding = { ...binding, ...patch }),
   }
+  let flushed = 0
   const ctx = {
-    agents: { get: () => agent }, sessions: { get: () => session },
+    agents: { get: () => agent }, sessions: { get: () => session, flush: async () => { flushed++ } },
     get: name => name === 'kodeMessagingTools' ? f.turn.service : undefined,
     sessionProjections: { stateOf: (_, key) => key === 'kodeHistoryEdits' ? undefined : ({ lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } }) }, on() {},
   }
@@ -384,6 +385,9 @@ test('runtime routes /status between successful turns without losing the pending
   await tick()
   assert.equal(f.samples.length, 1)
   assert.deepEqual(JSON.parse(f.samples[0]).map(t => t.goal), ['Diagnose failed writes', 'Verify the fix'])
+  const record = session.snapshotEvents().find(event => event.type === 'plugin:kode/auto-digest')
+  assert.deepEqual(record?.data, { trigger: 'close', reason: 'submitted', preview: 'Use a lock to serialize writes.' })
+  assert.equal(flushed, 1)
 })
 
 test('daily CLI accounting separates partially metered days from byte estimates', async () => {
@@ -396,4 +400,87 @@ test('daily CLI accounting separates partially metered days from byte estimates'
   assert.equal(report.metered_samples, 1)
   assert.equal(report.est_tokens, 120)
   for (const [key, value] of Object.entries(rows[0])) assert.equal(report[key], value)
+})
+
+test('native no-persistence sampler selection preserves models and falls back from ACP in priority order', async () => {
+  const signal = AbortSignal.timeout(1000)
+  const calls = []
+  const profiles = [{ type: 'codex', executable: '/fixture/codex', defaultModel: 'fallback-model' }]
+  const sample = async (profile, cwd, model, input) => {
+    calls.push({ type: profile.type, executable: profile.executable, model, cwd, input })
+    if (profile.executable === '/fixture/missing') throw new Error('missing executable')
+    return { text: '[]' }
+  }
+  for (const type of ['codex', 'claude', 'codebuddy']) {
+    await sampleDigest({ type, executable: type }, '/fixture', 'native-model', '[]', 'prompt', signal, profiles, sample)
+    assert.deepEqual(calls.pop(), { type, executable: type, model: 'native-model', cwd: '/fixture', input: '[]' })
+  }
+  for (const profile of [{ type: 'antigravity', executable: 'agy' }, { type: 'cursor', executable: 'cursor' },
+    { type: 'claude', executable: 'claude', args: ['--persist'] }, { type: 'codebuddy', executable: '/fixture/missing' }]) {
+    await sampleDigest(profile, '/fixture', 'native-model', '[]', 'prompt', signal, profiles, sample)
+    assert.deepEqual(calls.pop(), { type: 'codex', executable: '/fixture/codex', model: 'fallback-model', cwd: '/fixture', input: '[]' })
+  }
+  assert.deepEqual(calls.map(call => call.executable), ['/fixture/missing'])
+})
+
+test('Codex JSONL parsing returns the final message and metered usage', () => {
+  const rows = [
+    { type: 'item.completed', item: { type: 'reasoning', text: 'internal' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: '[]' } },
+    { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5, cached_input_tokens: 3 } },
+  ]
+  assert.deepEqual(codexMetadataResult(rows.map(row => JSON.stringify(row)).join('\n')),
+    { text: '[]', usage: { num_turns: 1, input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3 }, failed: false })
+  assert.equal(codexMetadataResult('{"type":"turn.failed"}').failed, true)
+})
+
+test('child-report preference gates immediate sampling and records outcomes for any parent backend', async () => {
+  const f = fixture(async () => '[]')
+  const records = []
+  f.turn.record = data => records.push(data)
+  f.turn.profile.type = 'antigravity'
+  const report = id => relayInput({ id, source: { node_id: 'n', session_id: 'child-id' },
+    content: 'Status: complete\nFixed the race' }, id)
+  f.config.on_child_report = false
+  f.turn.messages = [report('off')]
+  await f.send()
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(records, [])
+  f.config.on_child_report = true
+  f.turn.messages = [report('on')]
+  await f.send()
+  assert.equal(f.calls[0].backend, 'antigravity')
+  assert.equal(f.calls[0].session, 's')
+  assert.deepEqual(records, [{ trigger: 'child_report', reason: 'model_empty' }])
+})
+
+test('Codex CLI sampler runs in a temporary directory with ephemeral read-only options', async () => {
+  const { mkdtemp, writeFile, readFile, rm, access } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { sampleMetadata } = await import('../src/native-session-title.js')
+  if (process.platform === 'win32') return
+  const root = await mkdtemp(join(tmpdir(), 'kode-digest-test-'))
+  try {
+    const executable = join(root, 'codex')
+    const capture = join(root, 'capture.json')
+    await writeFile(executable, `#!/bin/sh
+exec "${process.execPath}" "${join(root, 'fixture.mjs')}" "$@"
+`, { mode: 0o700 })
+    await writeFile(join(root, 'fixture.mjs'), `
+import { writeFileSync, readFileSync } from 'node:fs'
+writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), input: readFileSync(0, 'utf8') }))
+console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '[]' } }))
+console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10 } }))
+`)
+    const reply = await sampleMetadata({ type: 'codex', executable }, root, 'default', 'fixture input', 'fixture instruction', AbortSignal.timeout(5000))
+    const observed = JSON.parse(await readFile(capture, 'utf8'))
+    assert.notEqual(observed.cwd, root)
+    await assert.rejects(access(observed.cwd), { code: 'ENOENT' })
+    for (const arg of ['exec', '--ephemeral', '--skip-git-repo-check', 'read-only', 'mcp_servers={}', 'shell_tool']) assert.ok(observed.args.includes(arg))
+    assert.match(observed.input, /fixture instruction[\s\S]*fixture input/)
+    assert.deepEqual(reply, { text: '[]', usage: { num_turns: 1, input_tokens: 10 }, failed: false })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

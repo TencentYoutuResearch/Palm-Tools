@@ -103,20 +103,72 @@ export function metadataArgs(profile, model, instruction, digest) {
   return args
 }
 
+const digestCliTypes = ['codex', 'claude', 'codebuddy']
+const safeDigestProfile = profile => digestCliTypes.includes(profile.type) && !profile.args?.length
+
+export async function sampleDigest(profile, cwd, model, task, instruction, signal, profiles = [], sample = sampleMetadata) {
+  const candidates = [
+    ...(safeDigestProfile(profile) ? [profile] : []),
+    ...digestCliTypes.flatMap(type => [
+      ...profiles.filter(candidate => candidate.type === type && safeDigestProfile(candidate)),
+      { type, executable: type },
+    ]),
+  ]
+  const seen = new Set()
+  for (const candidate of candidates) {
+    signal.throwIfAborted()
+    const key = JSON.stringify([candidate.type, candidate.executable, candidate.env])
+    if (seen.has(key)) continue
+    seen.add(key)
+    try {
+      const result = await sample(candidate, cwd, candidate === profile ? model : candidate.defaultModel, task, instruction, signal)
+      if (!result.failed) return result
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
+  return { text: '', failed: true }
+}
+
+export function codexMetadataResult(text) {
+  let message = '', usage = {}, completed = false, failed = false
+  for (const line of text.split('\n').filter(Boolean)) {
+    const row = JSON.parse(line)
+    if (row.type === 'item.completed' && row.item?.type === 'agent_message') message = row.item.text
+    if (row.type === 'turn.completed') {
+      completed = true
+      usage = { num_turns: 1 }
+      for (const key of ['input_tokens', 'output_tokens', 'cached_input_tokens']) {
+        const count = row.usage?.[key]
+        if (Number.isSafeInteger(count) && count >= 0) usage[key === 'cached_input_tokens' ? 'cache_read_input_tokens' : key] = count
+      }
+    }
+    if (row.type === 'turn.failed' || row.type === 'error') failed = true
+  }
+  return { text: message, usage, failed: failed || !completed }
+}
+
 export async function sampleMetadata(profile, cwd, model, task, instruction, lifetime, digest = true) {
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(60000)])
   signal.throwIfAborted()
-  const args = metadataArgs(profile, model, instruction, digest)
+  const codex = digest && profile.type === 'codex'
+  const args = codex
+    ? ['exec', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+      '-s', 'read-only', '-c', 'approval_policy="never"', '-c', 'mcp_servers={}', '-c', 'web_search="disabled"',
+      '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'multi_agent',
+      '--disable', 'hooks', '--disable', 'plugins', '--json',
+      ...(model && model !== 'default' ? ['--model', model] : []), '-']
+    : metadataArgs(profile, model, instruction, digest)
   const isolated = digest && await mkdtemp(join(tmpdir(), 'kode-digest-'))
   try {
     signal.throwIfAborted()
     const command = spawnAgent(profile.executable, args, isolated || cwd, profile.env)
-    const { text, status } = await readMetadata(command, task, signal, digest ? 262144 : 4096)
+    const { text, status } = await readMetadata(command, codex ? `${instruction}\n\nInput data:\n${task}` : task, signal, digest ? 262144 : 4096)
     if (!digest) {
       if (status !== 0) throw new Error(`Metadata request exited with code ${status}`)
       return text
     }
-    const envelope = metadataResult(text)
+    const envelope = codex ? codexMetadataResult(text) : metadataResult(text)
     if (status !== 0) envelope.failed = true
     return envelope
   } finally {

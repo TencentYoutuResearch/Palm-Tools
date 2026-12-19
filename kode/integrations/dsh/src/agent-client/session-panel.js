@@ -965,6 +965,33 @@
     if (offset < text.length) rows.push(h('pre', { className: 'kode-native-output', key: offset }, text.slice(offset)))
     return h(React.Fragment, null, ...rows)
   }
+  const digestConversationNode = {
+    kind: 'kode-auto-digest', target: 'chat',
+    match: { 'plugin:kode/auto-digest': event => ({ id: String(event.seq), role: 'start' }) },
+    start: (_context, match) => match.event,
+    update: context => context.state,
+    buildViewNode: ({ key, id, state }) => state ? {
+      key, id, kind: 'kode-auto-digest', target: 'chat', anchorSeq: state.seq,
+      location: { kind: 'session' }, visibility: 'visible', data: state.data,
+    } : null,
+  }
+  function DigestCapsule({ node }) {
+    const { trigger, reason, preview } = node.data
+    const submitted = reason === 'submitted'
+    const text = submitted
+      ? trigger === 'child_report' ? kodeT('已从子会话排障轨迹提炼 1 条待审经验') : kodeT('已提炼 1 条待审经验')
+      : reason === 'duplicate' ? kodeT('已扫描子会话汇报，已有相似记忆')
+        : reason === 'cooldown' ? kodeT('子会话汇报已收到，记忆总结冷却中')
+          : ['daily_limit', 'quota_exceeded'].includes(reason) ? kodeT('子会话汇报已收到，今日额度已满')
+            : ['model_empty', 'low_confidence', 'low_signal'].includes(reason) ? kodeT('已扫描子会话汇报，未发现需新增的高置信排障规则')
+              : kodeT('子会话汇报的记忆检查未完成')
+    return h('div', { className: 'kode-digest-capsule', role: 'status' },
+      h('span', null, h('span', { 'aria-hidden': true }, '✦ '), kodeT('自动总结记忆'), ' · ', text),
+      submitted && preview && h('span', { className: 'kode-digest-preview', title: preview }, h(MemoryText, { value: preview })),
+      submitted && h('button', { type: 'button', className: 'kode-memory-session-link',
+        onClick: () => openMemoryPage?.({ tab: 'pending' }) }, kodeT('打开审批')))
+  }
+
   function RelayTrigger(props) {
     const entries = useSyncExternalStore(fn => props.slots.subscribe('conversation.chat.node', fn), () => props.slots.entries('conversation.chat.node'))
     const nameOf = useNames(props.sessions)
