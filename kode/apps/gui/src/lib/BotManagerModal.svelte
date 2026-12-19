@@ -17,6 +17,17 @@
   let error = $state('')
   let confirmingDelete = $state(false)
 
+  const inferred = $derived(draft?.auto_workspace_binding === false ? [] : (draft?.inferred_workspaces ?? []).filter(row =>
+    !draft?.workspaces?.includes(row.path) && !draft?.dismissed_workspaces?.includes(row.path) && draft?.default_cwd !== row.path))
+  const inferredScope = $derived(inferred.length === 1 && !draft?.default_cwd && !draft?.workspaces?.length &&
+    !draft?.memory?.defaultScope ? inferred[0]?.project_scope?.replace(/^project:/, '') : undefined)
+
+  function retainWorkspace(path: string, ignore: boolean) {
+    if (!draft) return
+    if (ignore) draft.dismissed_workspaces = [...(draft.dismissed_workspaces ?? []), path]
+    else draft.workspaces = [...(draft.workspaces ?? []), path]
+  }
+
   onMount(() => {
     dialog.showModal()
     void ipc.listBots().then((roster) => (bots = roster.bots))
@@ -48,8 +59,9 @@
   function save(event: SubmitEvent) {
     event.preventDefault()
     if (!draft || busy) return
+    const { inferred_workspaces, inferred_project_scopes, notification_unread, avatar_image, ...stored } = draft
     void mutate({ action: 'upsert', bot: {
-      ...draft,
+      ...stored,
       name: draft.name.trim(),
       model: draft.model?.trim() || null,
       default_cwd: draft.default_cwd?.trim() || null,
@@ -86,6 +98,29 @@
           </label>
           <label>{tr('desktopBots.model')}<input bind:value={draft.model} /></label>
           <label>{tr('desktopBots.cwd')}<input bind:value={draft.default_cwd} /></label>
+          {#if draft.workspaces?.length}
+            <ul aria-label={tr('desktopBots.workspaces')}>
+              {#each draft.workspaces as path (path)}<li>{path}</li>{/each}
+            </ul>
+          {/if}
+          <label class="binding-toggle">
+            <input type="checkbox" checked={draft.auto_workspace_binding !== false}
+              onchange={(event) => { if (draft) draft.auto_workspace_binding = event.currentTarget.checked }} />
+            {tr('desktopBots.autoWorkspace')}
+          </label>
+          {#if inferred.length}
+            <fieldset class="inferred">
+              <legend>{tr('desktopBots.inferredWorkspaces')}</legend>
+              {#each inferred as row (row.path)}
+                <div class="inferred-row">
+                  <span>{row.path}</span>
+                  <button type="button" disabled={(draft.workspaces?.length ?? 0) >= 32} onclick={() => retainWorkspace(row.path, false)}>{tr('desktopBots.pinWorkspace')}</button>
+                  <button type="button" disabled={(draft.dismissed_workspaces?.length ?? 0) >= 32} onclick={() => retainWorkspace(row.path, true)}>{tr('desktopBots.dismissWorkspace')}</button>
+                </div>
+              {/each}
+              {#if inferredScope}<small>{tr('desktopBots.inferredMemory', { scope: inferredScope })}</small>{/if}
+            </fieldset>
+          {/if}
           <label>{tr('desktopBots.persona')}<textarea rows="4" bind:value={draft.persona}></textarea></label>
           <footer>
             <button type="submit">{tr('desktopBots.save')}</button>
@@ -115,5 +150,9 @@
   button, input, select, textarea { font: inherit; color: inherit; background: var(--surface, #303030); border: 1px solid var(--border-subtle, #515151); border-radius: 5px; padding: 6px 8px; }
   button { cursor: pointer; }
   button[aria-pressed="true"] { background: var(--surface-active, #454545); }
+  .binding-toggle { display: flex; align-items: center; }
+  .inferred { border: 1px dashed var(--border-subtle, #515151); border-radius: 5px; padding: 8px; }
+  .inferred-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .inferred-row span { flex: 1 1 100%; overflow-wrap: anywhere; }
   .danger { color: var(--error, #ff8989); }
 </style>

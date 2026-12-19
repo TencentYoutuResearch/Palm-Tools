@@ -85,8 +85,8 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     if input.backend.trim().is_empty() {
         return Ok(json!({"reason":"invalid_backend"}));
     }
-    if !config.on_child_report && (!input.report_sources.is_empty() || input.report_task.is_some()) {
-        return Ok(json!({"reason":"disabled"}));
+    if !config.enabled || (!config.on_child_report && (!input.report_sources.is_empty() || input.report_task.is_some())) {
+        return Ok(json!({"reason":"policy_off"}));
     }
     let owner = session_tools::session_owner(hub, &input.session)?;
     let memory = memory_vault(hub)?;
@@ -109,11 +109,11 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let mut remote_task_quota = None;
     if let Some(task) = input.report_task.as_deref() {
         if !sources.is_empty() || input.report_node.as_deref() != Some(hub.node_id()) {
-            return Ok(json!({"reason":"disabled"}));
+            return Ok(json!({"reason":"not_child_report"}));
         }
         let Some((node, session)) = crate::messaging::ext::tasks::remote_digest_source(hub, task)
         else {
-            return Ok(json!({"reason":"disabled"}));
+            return Ok(json!({"reason":"not_child_report"}));
         };
         let qualified = format!("{node}:{session}");
         // Older task links were stored under the bare session ID.
@@ -124,11 +124,14 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         });
         remote_task_quota = Some(qualified);
     }
-    if !routing.digest_allowed(&input.session, &sources)
-        || !config.allows(bot.map(|b| b.id.as_str()), &input.backend)
-        || !bots::memory_policy(bot, settings(hub)?.memory_enabled).enabled
-    {
-        return Ok(json!({"reason":"disabled"}));
+    if !routing.digest_allowed(&input.session, &sources) {
+        return Ok(json!({"reason":"not_child_report"}));
+    }
+    if !config.allows(bot.map(|b| b.id.as_str()), &input.backend) {
+        return Ok(json!({"reason":"bot_disabled"}));
+    }
+    if !bots::memory_policy(bot, settings(hub)?.memory_enabled).enabled {
+        return Ok(json!({"reason":"memory_disabled"}));
     }
     let mut identity = routing.identity(&input.session, bot);
     identity.author = format!("auto_digest:{}", identity.author);
@@ -280,7 +283,7 @@ mod tests {
             run_with_config(&hub, request(), AutoDigest::default())
                 .await
                 .unwrap()["reason"],
-            "disabled"
+            "policy_off"
         );
         assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
         let mut delegated = request();
@@ -289,7 +292,7 @@ mod tests {
             run_with_config(&hub, delegated, config.clone())
                 .await
                 .unwrap()["reason"],
-            "disabled"
+            "not_child_report"
         );
         let query = request().draft.unwrap().body;
         {

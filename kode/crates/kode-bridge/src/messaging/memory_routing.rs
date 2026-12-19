@@ -14,6 +14,7 @@ pub(super) struct Directory {
     store: Weak<super::Store>,
     agents: OnceLock<Value>,
     parents: HashMap<String, String>,
+    local_child_activity: HashMap<String, u64>,
     sessions: HashMap<String, Arc<Value>>,
     worktrees: Vec<(String, String)>,
 }
@@ -28,6 +29,14 @@ pub(super) struct Routing {
     projects: parking_lot::Mutex<HashMap<String, Option<String>>>,
     scopes: OnceLock<Scopes>,
     migration: OnceLock<u64>,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct InferredWorkspace {
+    pub path: String,
+    pub source_count: usize,
+    pub last_active_at: u64,
+    pub project_scope: Option<String>,
 }
 
 impl std::ops::Deref for Routing {
@@ -86,6 +95,7 @@ impl Directory {
             store: Arc::downgrade(&hub.store),
             agents: OnceLock::new(),
             parents: HashMap::new(),
+            local_child_activity: HashMap::new(),
             sessions: HashMap::new(),
             worktrees: super::worktrees::memory_worktree_paths(hub),
         };
@@ -95,7 +105,7 @@ impl Directory {
             let mut snapshots: Vec<_> = ctx.runtimes.shared_identities().iter().map(|row| {
                 let mut dto = json!({});
                 for field in ["id","runtime","runtime_session_id","session_uuid","native_thread_id",
-                    "backend_key","cwd","execution_cwd","status","bot_id","bot_kind","agent_id"] {
+                    "backend_key","cwd","execution_cwd","status","bot_id","bot_kind","agent_id","last_active_at","updated_at","dsh_activity"] {
                     if let Some(value) = row["dto"].get(field) { dto[field] = value.clone(); }
                 }
                 json!({"local_id":row["local_id"],"dto":dto})
@@ -120,7 +130,7 @@ impl Directory {
                 }
                 if let Some(fields) = dto.as_object_mut() {
                     fields.retain(|key, _| matches!(key.as_str(),
-                        "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd"));
+                        "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd" | "status" | "last_active_at" | "updated_at" | "dsh_activity"));
                 }
                 let dto = Arc::new(dto);
                 for alias in aliases {
@@ -143,6 +153,9 @@ impl Directory {
                 })
                 .unwrap_or_else(|| parent.to_owned());
             routing.parents.insert(child.clone(), parent.clone());
+            if row["child_node_id"].is_null() {
+                routing.local_child_activity.insert(child.clone(), row["created"].as_u64().unwrap_or(0));
+            }
             if let Some(id) = row["child_id"]
                 .as_u64()
                 .filter(|_| row["child_node_id"].is_null())
@@ -274,6 +287,96 @@ impl Routing {
         hash.finish()
     }
 
+    pub fn session_workspace(&self, source: &str) -> Option<&str> {
+        self.sessions.get(source)?["cwd"].as_str()
+    }
+
+    fn inferable_path(&self, path: &Path) -> bool {
+        path.to_str().is_some_and(|path| !self.is_bot_home(path))
+            && !path.starts_with("/tmp")
+            && !path.starts_with("/private/tmp")
+            && !path.starts_with("/private/var/folders")
+            && !path.starts_with(std::env::temp_dir())
+            && !path.components().any(|part| {
+                let part = part.as_os_str().to_string_lossy();
+                part == ".builder" || part.starts_with("bot_")
+            })
+    }
+
+    pub fn inferred_workspaces(&self, bot: &bots::Bot) -> Vec<InferredWorkspace> {
+        if !bot.auto_workspace_binding {
+            return Vec::new();
+        }
+        let cutoff = crate::now_ms().saturating_sub(30 * 24 * 60 * 60 * 1000);
+        let excluded: Vec<_> = bot.authorized_workspaces()
+            .chain(bot.dismissed_workspaces.iter().map(String::as_str))
+            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .collect();
+        let mut grouped: HashMap<String, InferredWorkspace> = HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        for (key, created) in &self.local_child_activity {
+            let Some(row) = self.sessions.get(key) else { continue };
+            let active = row["last_active_at"].as_u64().unwrap_or(0)
+                .max(row["dsh_activity"]["last_active_at"].as_u64().unwrap_or(0))
+                .max(row["updated_at"].as_u64().unwrap_or(0)).max(*created);
+            if active < cutoff && !matches!(row["status"].as_str(), Some("idle" | "busy" | "running")) {
+                continue;
+            }
+            // Use persisted local delegation ancestry. A separate owned or
+            // adopted session in the chain is a boundary.
+            let mut current = key.as_str();
+            let mut lineage = std::collections::HashSet::new();
+            let owned = loop {
+                let canonical = self.canonical_session(current);
+                if !lineage.insert(canonical) {
+                    break false;
+                }
+                let roster_owner = self.bot(current).or_else(|| self.bot(canonical));
+                let declared = self.sessions.get(current).and_then(|dto| dto["bot_id"].as_str());
+                if roster_owner.is_some_and(|owner| owner.id != bot.id)
+                    || declared.is_some_and(|id| id != bot.id)
+                {
+                    break false;
+                }
+                match self.session_parent(current) {
+                    Some(parent) => current = parent,
+                    None => break roster_owner.is_some(),
+                }
+            };
+            if !owned || !seen.insert(self.canonical_session(key)) {
+                continue;
+            }
+            let Some(raw) = row["cwd"].as_str() else { continue };
+            if !self.inferable_path(Path::new(raw)) {
+                continue;
+            }
+            if let Some(execution) = row["execution_cwd"].as_str() {
+                if !self.inferable_path(Path::new(execution))
+                    || !std::fs::canonicalize(execution).is_ok_and(|path| path.is_dir() && self.inferable_path(&path))
+                {
+                    continue;
+                }
+            }
+            let Ok(path) = std::fs::canonicalize(raw) else { continue };
+            let Some(name) = path.to_str() else { continue };
+            if !path.is_dir() || excluded.contains(&path) || !self.inferable_path(&path) {
+                continue;
+            }
+            let entry = grouped.entry(name.to_owned()).or_insert_with(|| InferredWorkspace {
+                path: name.into(),
+                source_count: 0,
+                last_active_at: 0,
+                project_scope: kode_memory::runtime_context::project_identity::registered_scope(&self.root, &path)
+                    .ok().flatten().filter(|scope| scope.starts_with("project:")),
+            });
+            entry.source_count += 1;
+            entry.last_active_at = entry.last_active_at.max(active);
+        }
+        let mut workspaces: Vec<_> = grouped.into_values().collect();
+        workspaces.sort_by(|a, b| b.last_active_at.cmp(&a.last_active_at).then_with(|| a.path.cmp(&b.path)));
+        workspaces
+    }
+
     /// A write preference must never change ownership migration or the
     /// project's allowed scopes. Keep resolve() independent of preferences.
     pub fn identity(&self, source: &str, bot: Option<&bots::Bot>) -> kode_memory::mcp_server::AgentIdentity {
@@ -285,11 +388,22 @@ impl Routing {
         let project_scope = inherited.filter(|scope| scope.starts_with("project:"));
         let bot_scope = bot.map(bots::Bot::memory_scope);
         let author = bot_scope.clone().unwrap_or(author);
+        let inferred: std::collections::BTreeSet<_> = bot.into_iter()
+            .flat_map(|bot| self.inferred_workspaces(bot))
+            .filter_map(|workspace| workspace.project_scope)
+            .collect();
+        let inferred_default = bot.filter(|bot| bot.authorized_workspaces().next().is_none())
+            .filter(|_| project_scope.is_none() && inferred.len() == 1)
+            .and_then(|_| inferred.first().cloned());
         let default_scope = match bot.and_then(|b| b.memory.as_ref()?.default_scope.as_deref()) {
             Some("bot") => bot_scope.clone(),
             Some("shared") => None,
-            _ => project_scope.clone().or_else(|| bot_scope.clone()),
+            Some("project") => project_scope.clone().or_else(|| bot_scope.clone()),
+            _ => project_scope.clone().or(inferred_default).or_else(|| bot_scope.clone()),
         };
+        let project_scope = project_scope.or_else(|| {
+            default_scope.clone().filter(|scope| inferred.contains(scope))
+        });
         let mut authorized_scopes = Vec::new();
         if let Some(bot) = bot.filter(|_| enabled) {
             for raw in bot.authorized_workspaces().filter(|p| !self.is_bot_home(p)) {
@@ -302,6 +416,11 @@ impl Routing {
                         authorized_scopes.push(scope);
                     }
                 }
+            }
+        }
+        for scope in inferred {
+            if !authorized_scopes.contains(&scope) {
+                authorized_scopes.push(scope);
             }
         }
         kode_memory::mcp_server::AgentIdentity {
@@ -587,6 +706,67 @@ mod tests {
             assert_eq!(id.default_scope, id.project_scope);
             assert_eq!(id.scopes().contains(&"project:repo-a".to_string()), enabled);
         }
+    }
+
+    #[test]
+    fn infers_only_local_owned_recent_children_and_registered_scopes() {
+        let vault = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let path = workspace.path().join("inferred-repo");
+        let unregistered = workspace.path().join("unregistered-repo");
+        let builder = workspace.path().join(".builder");
+        let home = workspace.path().join("bot_demo");
+        for dir in [&path, &unregistered, &builder, &home] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for repo in [&path, &unregistered] {
+            std::fs::create_dir(repo.join(".git")).unwrap();
+        }
+        let scope = kode_memory::runtime_context::project_scope(vault.path(), &path).unwrap().unwrap();
+        let mut bot: bots::Bot = serde_json::from_value(json!({
+            "id":"bot_demo", "name":"demo", "backend_key":"codex"
+        })).unwrap();
+        let foreign: bots::Bot = serde_json::from_value(json!({
+            "id":"bot_other", "name":"other", "backend_key":"codex"
+        })).unwrap();
+        let now = crate::now_ms();
+        let mut directory = Directory {
+            roster: bots::Roster { bots: vec![bot.clone(), foreign], ..Default::default() },
+            ..Default::default()
+        };
+        for (id, main, cwd, activity) in [
+            ("worker", "bot_demo", &path, now),
+            ("worker-two", "bot_demo", &path, now - 1),
+            ("unregistered", "bot_demo", &unregistered, now),
+            ("builder", "bot_demo", &builder, now),
+            ("home", "bot_demo", &home, now),
+            ("stale", "bot_demo", &unregistered, 1),
+            ("foreign", "bot_other", &path, now),
+        ] {
+            directory.parents.insert(id.into(), main.into());
+            directory.sessions.insert(id.into(), Arc::new(json!({"cwd":cwd, "status":"exited"})));
+            directory.local_child_activity.insert(id.into(), activity);
+        }
+        let routing = Routing { directory: Arc::new(directory), root: vault.path().into(), ..Default::default() };
+        let inferred = routing.inferred_workspaces(&bot);
+        assert_eq!(inferred.len(), 2);
+        assert_eq!(inferred[0].path, path.canonicalize().unwrap().to_string_lossy());
+        assert_eq!(inferred[0].source_count, 2);
+        assert_eq!(inferred[0].last_active_at, now);
+        assert_eq!(inferred[1].project_scope, None);
+        assert_eq!(kode_memory::runtime_context::project_identity::registered_scope(vault.path(), &unregistered).unwrap(), None);
+        let identity = routing.identity_with_inheritance("bot_demo", Some(&bot), false);
+        assert_eq!(identity.authorized_scopes, [scope.clone()]);
+        assert_eq!(identity.default_scope.as_deref(), Some(scope.as_str()));
+        assert_eq!(identity.project_scope.as_deref(), Some(scope.as_str()));
+
+        bot.memory = Some(bots::BotMemoryConfig { default_scope: Some("bot".into()), ..Default::default() });
+        let explicit = routing.identity_with_inheritance("bot_demo", Some(&bot), false);
+        assert_eq!(explicit.default_scope.as_deref(), Some("bot:bot_demo"));
+        bot.dismissed_workspaces.push(path.to_string_lossy().into_owned());
+        assert!(routing.identity_with_inheritance("bot_demo", Some(&bot), false).authorized_scopes.is_empty());
+        bot.auto_workspace_binding = false;
+        assert!(routing.inferred_workspaces(&bot).is_empty());
     }
 
     #[test]

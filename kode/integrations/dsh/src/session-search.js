@@ -13,3 +13,69 @@ export function searchSessions(directory, query) {
   }
   return { ...directory, sessions: directory.sessions.map(session => ({ session, score: score(session) })).filter(row => row.score).sort((a, b) => b.score - a.score).map(row => row.session) }
 }
+
+export const sessionListParameters = {
+  query: { type: 'string', description: 'Session name or partial title.' },
+  active_only: { type: 'boolean', description: 'Exclude offline and empty sessions.' },
+  limit: { type: 'integer', minimum: 1, description: 'Maximum sessions returned after filtering. Returns total and truncated.' },
+  workspace: { type: 'string', description: 'Workspace name or directory path.' },
+  view: { type: 'string', enum: ['full', 'catalog'], description: 'Use catalog for delegation settings without fetching sessions.' },
+}
+
+export function filterSessionDirectory(directory, args) {
+  if (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || args.limit < 1)) {
+    throw new Error('Session limit must be a positive integer')
+  }
+  const result = searchSessions(directory, args.query)
+  if (!args.active_only && !args.workspace && args.limit === undefined) return result
+  const workspace = args.workspace?.trim().replace(/\/+$/, '').toLowerCase()
+  const matching = result.sessions.filter(row => {
+    if (args.active_only && (row.online === false || row.status === 'exited' || !row.title?.trim())) return false
+    if (!workspace) return true
+    const paths = [row.cwd, row.execution_cwd, row.workspace, row.workspace_name]
+    return paths.some(raw => {
+      if (typeof raw !== 'string') return false
+      const path = raw.replace(/\/+$/, '').toLowerCase()
+      return path === workspace || path.startsWith(workspace + '/') || path.split('/').at(-1) === workspace
+    })
+  })
+  const sessions = matching.slice(0, args.limit ?? matching.length)
+  return { ...result, sessions, total: matching.length, truncated: sessions.length < matching.length }
+}
+
+// Keep complete entries and policies together. Full view remains available
+// when a large configuration cannot fit in the compact control plane.
+export function compactSessionCatalog(catalog) {
+  const fits = value => Buffer.byteLength(JSON.stringify(value)) < 10_000
+  if (fits(catalog)) return catalog
+  const { hosts = [], workspaces = [], agentConfigurations = [], delegationRoles = [], ...policy } = catalog
+  const compact = {
+    ...policy,
+    hosts: [],
+    workspaces: [],
+    agentConfigurations: [],
+    delegationRoles: [],
+    catalogTruncated: true,
+  }
+  for (const key of ['delegationTrigger', 'sessionNaming']) {
+    if (!fits(compact)) delete compact[key]
+  }
+  const append = (target, item) => {
+    target.push(item)
+    if (fits(compact)) return true
+    target.pop()
+    return false
+  }
+  const workspaceLists = []
+  for (const { workspaces: rows = [], ...host } of hosts) {
+    const entry = { ...host, workspaces: [] }
+    if (append(compact.hosts, entry)) workspaceLists.push([entry.workspaces, rows])
+  }
+  for (const role of delegationRoles) append(compact.delegationRoles, role)
+  for (const agent of agentConfigurations) append(compact.agentConfigurations, agent)
+  for (const [target, rows] of workspaceLists) {
+    for (const workspace of rows) append(target, workspace)
+  }
+  for (const workspace of workspaces) append(compact.workspaces, workspace)
+  return compact
+}

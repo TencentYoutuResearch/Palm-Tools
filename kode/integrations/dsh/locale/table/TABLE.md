@@ -13,21 +13,26 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2437 / 2437 | 100.0% |
-| en | English | 2437 / 2437 | 100.0% |
-| ja | 日本語 | 2334 / 2437 | 95.8% |
-| es | Español | 2326 / 2437 | 95.4% |
-| fr | Français | 2326 / 2437 | 95.4% |
-| de | Deutsch | 2326 / 2437 | 95.4% |
-| ru | Русский | 2326 / 2437 | 95.4% |
-| pt | Português (Brasil) | 2326 / 2437 | 95.4% |
+| zh | 中文 | 2442 / 2442 | 100.0% |
+| en | English | 2442 / 2442 | 100.0% |
+| ja | 日本語 | 2334 / 2442 | 95.6% |
+| es | Español | 2326 / 2442 | 95.2% |
+| fr | Français | 2326 / 2442 | 95.2% |
+| de | Deutsch | 2326 / 2442 | 95.2% |
+| ru | Русский | 2326 / 2442 | 95.2% |
+| pt | Português (Brasil) | 2326 / 2442 | 95.2% |
 
-源文案 2437 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2442 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 自动关联工作区与项目记忆 | Automatically associate workspaces and project memory | — | — | — | — | — | — |
+| 自动关联（来自近期会话） | Automatically associated from recent sessions | — | — | — | — | — | — |
+| 固定为工作区 | Pin workspace | — | — | — | — | — | — |
+| 忽略自动关联 | Ignore association | — | — | — | — | — | — |
+| 已关联项目记忆「{scope}」 | Associated project memory: {scope} | — | — | — | — | — | — |
 | 允许会话互发消息并接收子会话汇报。 | Let sessions exchange messages and receive child-session reports. | — | — | — | — | — | — |
 | 让会话检索已审批的经验，并提交新记忆供审批。 | Let sessions recall approved lessons and submit new memories for review. | — | — | — | — | — | — |
 | 审批通过的提议会加入共享记忆。 | Approved proposals are added to shared memory. | — | — | — | — | — | — |

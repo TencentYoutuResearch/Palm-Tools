@@ -83,6 +83,10 @@ pub(super) fn memory_policy(bot: Option<&Bot>, global: bool) -> MemoryPolicy<'_>
     }
 }
 
+fn default_auto_workspace_binding() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Bot {
@@ -119,6 +123,10 @@ pub struct Bot {
     pub default_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<String>,
+    #[serde(default = "default_auto_workspace_binding")]
+    pub auto_workspace_binding: bool,
+    #[serde(default)]
+    pub dismissed_workspaces: Vec<String>,
     /// The bot's long-lived conversation ("main session"): the one its
     /// contact entry opens. Set by the front end that runs it.
     #[serde(default)]
@@ -689,6 +697,12 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
                 )?);
             }
         } else if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+            if omitted("auto_workspace_binding") {
+                bot.auto_workspace_binding = existing.auto_workspace_binding;
+            }
+            if omitted("dismissed_workspaces") {
+                bot.dismissed_workspaces.clone_from(&existing.dismissed_workspaces);
+            }
             if omitted("workspaces") {
                 bot.workspaces.clone_from(&existing.workspaces);
             }
@@ -735,6 +749,7 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
             bot.workspaces = normalize_workspaces(bot.workspaces)?;
+            bot.dismissed_workspaces = normalize_workspaces(bot.dismissed_workspaces)?;
             // Validate like associated workspaces, but retain the chosen launch
             // path (including symlink spelling) for terminal and GUI sessions.
             if let Some(cwd) = &mut bot.default_cwd {
