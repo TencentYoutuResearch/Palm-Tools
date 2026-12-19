@@ -109,6 +109,7 @@ async fn workbench_server_exposes_unified_bridge_sessions_reload_and_discovery()
             "--link-token",
             "link-token-with-at-least-32-bytes-abcd",
         ])
+        .env("KODE_WORKBENCH_CONNECTION", &conn_file)
         .env("KODE_GUI_STATE_PATH", &state_file)
         .env("KODE_CLOUD_SYNC_CONFIG", &cloud_file)
         .env("KODE_MEMORY_ROOT", &mem_dir)

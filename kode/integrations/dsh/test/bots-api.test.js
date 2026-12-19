@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
+import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot, syncBotConfig } from '../src/bots-api.js'
 import { tonePrompt } from '../src/bot-voice.js'
 import { botMainPromptProjection } from '../src/bot-main-prompt.js'
 import { invalidateSessionList } from '../src/session-list-read.js'
@@ -692,6 +692,21 @@ test('upsert syncs alias-bound title, permission and model, and sync_main queues
   voice = { tone: 'humorous', tone_note: 'Another voice' }
   const refreshed = await request({ action: 'upsert', bot })
   assert.equal(refreshed.body.bots[0].main_prompt_mismatch, true)
+
+  bot.main_session = { runtime: 'dsh', session_id: id }
+  bot.persona = 'Updated from the CLI'
+  bot.name = 'CLI partner'
+  bot.permission_ceiling = 'default'
+  row.projections.values.modelSelection.next.model = 'running-model'
+  const prior = { prompts: prompted.length, presets: presets.length, picks: picks.length, renames: renames.length }
+  assert.deepEqual(await syncBotConfig(backend, { bot_id: 'b1', session_id: 'stale' }), { synced: false })
+  assert.deepEqual(await syncBotConfig(backend, { bot_id: 'b1', session_id: id }), { synced: true })
+  assert.deepEqual(await syncBotConfig(backend, { bot_id: 'b1', session_id: id }), { synced: true })
+  assert.equal(prompted.length, prior.prompts + 1)
+  assert.match(prompted.at(-1).content[0].text, /Updated from the CLI/)
+  assert.equal(presets.length, prior.presets)
+  assert.equal(picks.length, prior.picks)
+  assert.equal(renames.length, prior.renames)
 })
 
 test('retrying a committed bot profile edit repairs a main session after a runtime failure', async () => {

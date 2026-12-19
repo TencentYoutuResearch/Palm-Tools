@@ -936,7 +936,7 @@ pub(super) struct ListQuery {
     after: Option<u64>,
 }
 pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Query<ListQuery>) -> Result<Json<Value>> {
-    super::admin(&hub, &h)?;
+    crate::messaging::api::admin(&hub, &h).map_err(|error| Error(error.0, error.1))?;
     if let Some(bot) = q.bot.as_deref() {
         crate::messaging::bots::require_explicit_id(bot)?;
     }
@@ -970,7 +970,7 @@ pub(crate) fn view(hub: &Hub, bot: Option<&str>) -> anyhow::Result<Value> {
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Change {
+pub(in crate::messaging) enum Change {
     Upsert {
         #[serde(default)]
         id: Option<String>,
@@ -990,11 +990,11 @@ fn enabled() -> bool {
 }
 
 pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<Change>) -> Result<Json<Value>> {
-    super::admin(&hub, &h)?;
+    crate::messaging::api::admin(&hub, &h).map_err(|error| Error(error.0, error.1))?;
     Ok(Json(apply_change(&hub, change)?))
 }
 
-pub(super) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
+pub(in crate::messaging) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let store = &hub.ext.store;
     let mut saved = None;
     let find = |id: &str| -> Result<WatchRecord> {
