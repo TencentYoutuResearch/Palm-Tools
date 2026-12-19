@@ -40,6 +40,8 @@ mod portable_path_tests {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
     pub id: String,
     pub source: Address,
     pub target: Address,
@@ -71,7 +73,7 @@ pub struct SendRequest {
     pub title: Option<String>,
     pub idempotency_key: String,
     pub in_reply_to: Option<String>,
-    #[serde(default = "interrupt_default", skip_serializing_if = "is_interrupt_default")]
+    #[serde(default = "interrupt_default")]
     pub interrupt: bool,
     #[serde(default = "default_ttl")]
     pub ttl_seconds: u64,

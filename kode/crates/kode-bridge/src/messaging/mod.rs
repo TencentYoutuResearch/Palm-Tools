@@ -126,7 +126,8 @@ fn native_message_input(message: &Message) -> String {
     let hint = if message.in_reply_to.is_none() && !message.source.session_id.starts_with("kode:notice:") {
         format!("\n\nIf this message assigns you work, complete it directly without delegating the same work again. Reply with kode_sessions_send using in_reply_to={}. Start a final completion report with “状态：完成” or “Status: complete”.", message.id)
     } else { String::new() };
-    format!("[Session message {} from {}/{}]\n{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
+    let relation = message.relation.as_deref().map(|value| format!("[Kode message relation: {value}]\n")).unwrap_or_default();
+    format!("[Session message {} from {}/{}]\n{relation}{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
 }
 
 fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
@@ -475,14 +476,38 @@ impl Hub {
         }
         Ok(all)
     }
-    pub(super) fn send(&self, source: &str, req: SendRequest) -> Result<Message> {
-        self.send_with_images(source, req, vec![], false)
-    }
-    pub(super) fn send_assignment(&self, source: &str, req: SendRequest) -> Result<Message> {
-        self.send_with_images(source, req, vec![], true)
+    fn message_relation(&self, source: &str, target: &Address, reply: bool) -> Result<&'static str> {
+        if target.node_id == self.node_id() {
+            let origin_owner = ext::session_tools::session_owner(self, source)?.map(|bot| bot.id);
+            let target_owner = ext::session_tools::session_owner(self, &target.session_id)?.map(|bot| bot.id);
+            if origin_owner == target_owner {
+                let tree = self.store.document(session_tree::DOCUMENT)?;
+                let links = &tree["value"]["links"];
+                let source_keys = ext::session_tools::session_keys(self, source);
+                let target_keys = ext::session_tools::session_keys(self, &target.session_id);
+                let linked = |children: &[String], parents: &[String]| {
+                    children.iter().filter_map(|child| session_tree::local_parent(links, child))
+                        .any(|parent| parents.iter().any(|key| key == parent))
+                };
+                if linked(&target_keys, &source_keys) {
+                    return Ok("child_assignment");
+                }
+                if linked(&source_keys, &target_keys) {
+                    return Ok("child_report");
+                }
+            }
+        }
+        Ok(if reply { "peer_reply" } else { "peer_request" })
     }
 
-    fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>, managed: bool) -> Result<Message> {
+    pub(super) fn send(&self, source: &str, req: SendRequest) -> Result<Message> {
+        self.send_with_images(source, req, vec![], false, false)
+    }
+    pub(super) fn send_assignment(&self, source: &str, req: SendRequest) -> Result<Message> {
+        self.send_with_images(source, req, vec![], true, false)
+    }
+
+    fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>, managed: bool, default_interrupt: bool) -> Result<Message> {
         if !integrations::settings(self)?.messaging_enabled {bail!("Session communication is disabled in Kode settings")}
         let _guard = self.gate.lock();
         if !valid_id(&req.target.node_id)
@@ -541,7 +566,13 @@ impl Hub {
         {
             bail!("unknown target session")
         }
+        let relation = if managed {
+            "child_assignment"
+        } else {
+            self.message_relation(source, &req.target, req.in_reply_to.is_some())?
+        };
         let m = Message {
+            relation: Some(relation.into()),
             id: uuid::Uuid::new_v4().to_string(),
             source: Address {
                 node_id: self.node_id().into(),
@@ -553,7 +584,7 @@ impl Hub {
             title: req.title.map(|title| title.trim().to_owned()),
             idempotency_key: req.idempotency_key,
             in_reply_to: req.in_reply_to,
-            interrupt: req.interrupt,
+            interrupt: if default_interrupt { relation.starts_with("child_") } else { req.interrupt },
             hop_count,
             created_at: now(),
             expires_at: now() + req.ttl_seconds * 1000,
@@ -566,7 +597,7 @@ impl Hub {
         };
         let target_session = m.target.session_id.clone();
         let inserted_id = m.id.clone();
-        let saved = self.store.insert_message(m, managed)?;
+        let saved = self.store.insert_message(m, managed, default_interrupt)?;
         drop(_guard);
         if local && saved.id == inserted_id && saved.status == Status::Received {
             if let Err(error) = session_lifecycle::reactivate(self, &target_session) {
@@ -592,6 +623,8 @@ impl Hub {
                     || !matches!(image["mime"].as_str(), Some("image/png" | "image/jpeg" | "image/gif" | "image/webp"))
                     || image["size"].as_u64().is_none_or(|size| size == 0 || size > kode_relay_protocol::MAX_ATTACHMENT_BYTES)
             })
+            || m.relation.as_deref().is_some_and(|relation| !matches!(relation,
+                "child_assignment" | "child_report" | "peer_request" | "peer_reply"))
             || m.hop_count > 8
             || m.expires_at.saturating_sub(m.created_at) > 86400 * 1000
         {

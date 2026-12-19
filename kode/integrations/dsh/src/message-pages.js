@@ -134,6 +134,7 @@ export function relayImages(text) {
 export function relayInput(message, inputId) {
   const points = Array.from(message.content)
   const attachments = message.images?.length ? '\n[Kode image attachments: ' + JSON.stringify(message.images) + ']' : ''
+  const relation = ['child_assignment', 'child_report', 'peer_request', 'peer_reply'].includes(message.relation) ? `[Kode message relation: ${message.relation}]\n` : ''
   const heading = validMessageTitle(message.title) ? `[Kode message title: ${JSON.stringify(message.title)}]\n` : ''
   const build = (end) => {
     const continuation =

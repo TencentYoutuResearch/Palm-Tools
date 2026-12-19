@@ -73,6 +73,14 @@ fn project(root: &Path, path: &str) -> Option<String> {
 }
 
 impl Directory {
+    fn bind_local_child_alias(&mut self, child: &str, public_id: &str) {
+        // The tree can retain a messaging principal that is absent from the
+        // current runtime's aliases, even though its public ID still resolves.
+        if let Some(dto) = self.sessions.get(public_id).cloned() {
+            self.sessions.entry(child.to_owned()).or_insert(dto);
+        }
+    }
+
     fn agent_catalog(&self) -> &Value {
         self.agents.get_or_init(|| {
             let Some(store) = self.store.upgrade() else { return Value::Null };
@@ -160,7 +168,9 @@ impl Directory {
                 .as_u64()
                 .filter(|_| row["child_node_id"].is_null())
             {
-                routing.parents.entry(id.to_string()).or_insert(parent);
+                let id = id.to_string();
+                routing.bind_local_child_alias(child, &id);
+                routing.parents.entry(id).or_insert(parent);
             }
         }
         let aliases: Vec<_> = routing
@@ -395,15 +405,13 @@ impl Routing {
         let inferred_default = bot.filter(|bot| bot.authorized_workspaces().next().is_none())
             .filter(|_| project_scope.is_none() && inferred.len() == 1)
             .and_then(|_| inferred.first().cloned());
+        let project_scope = project_scope.or(inferred_default);
         let default_scope = match bot.and_then(|b| b.memory.as_ref()?.default_scope.as_deref()) {
             Some("bot") => bot_scope.clone(),
             Some("shared") => None,
             Some("project") => project_scope.clone().or_else(|| bot_scope.clone()),
-            _ => project_scope.clone().or(inferred_default).or_else(|| bot_scope.clone()),
+            _ => project_scope.clone().or_else(|| bot_scope.clone()),
         };
-        let project_scope = project_scope.or_else(|| {
-            default_scope.clone().filter(|scope| inferred.contains(scope))
-        });
         let mut authorized_scopes = Vec::new();
         if let Some(bot) = bot.filter(|_| enabled) {
             for raw in bot.authorized_workspaces().filter(|p| !self.is_bot_home(p)) {
@@ -747,6 +755,11 @@ mod tests {
             directory.sessions.insert(id.into(), Arc::new(json!({"cwd":cwd, "status":"exited"})));
             directory.local_child_activity.insert(id.into(), activity);
         }
+        // Production links can use a retired principal while the published
+        // directory only knows the child's public runtime ID.
+        let worker = directory.sessions.remove("worker").unwrap();
+        directory.sessions.insert("42".into(), worker);
+        directory.bind_local_child_alias("worker", "42");
         let routing = Routing { directory: Arc::new(directory), root: vault.path().into(), ..Default::default() };
         let inferred = routing.inferred_workspaces(&bot);
         assert_eq!(inferred.len(), 2);

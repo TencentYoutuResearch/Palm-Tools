@@ -377,3 +377,51 @@ mod tests {
         assert_eq!(store.document(DOCUMENT).unwrap()["value"]["links"]["node-b:session-remote"]["child_node_id"], "node-b");
     }
 }
+
+pub(super) fn local_parent<'a>(links: &'a Value, child: &str) -> Option<&'a str> {
+    let row = links.get(child).or_else(|| {
+        let id = child.strip_prefix("kode:runtime:gui:").unwrap_or(child).parse::<u64>().ok()?;
+        links.as_object()?.values().find(|row| row["child_id"].as_u64() == Some(id)
+            && row["child_node_id"].is_null())
+    })?;
+    row["child_node_id"].is_null().then(|| row["parent"].as_str()).flatten()
+}
+
+pub(super) fn depth<'a>(links: &'a Value, mut child: &'a str) -> usize {
+    let mut seen = HashSet::new();
+    while let Some(parent) = local_parent(links, child) {
+        if !seen.insert(child) {
+            return usize::MAX;
+        }
+        child = parent;
+    }
+    seen.len()
+}
+
+pub(super) fn active_role_children(
+    hub: &super::Hub,
+    links: &Value,
+    parents: &[String],
+    role: &str,
+    exclude: Option<&str>,
+) -> anyhow::Result<usize> {
+    use super::session_lifecycle::{self, State};
+    let document = hub.store.document(session_lifecycle::DOCUMENT)?;
+    let states = session_lifecycle::state_document(&document["value"]);
+    let mut count = 0;
+    for session in hub.store.sessions()?.into_iter().filter(|session| session.online) {
+        let id = &session.address.session_id;
+        if Some(id.as_str()) == exclude
+            || !local_parent(links, id).is_some_and(|parent| parents.iter().any(|key| key == parent))
+            || states.get(id).is_some_and(|row| matches!(row.state, State::Done | State::Archived | State::Purged))
+        {
+            continue;
+        }
+        if hub.ext.store.state(&format!("role_session:{id}"))?
+            .is_some_and(|metadata| metadata["roleId"] == role)
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
+}

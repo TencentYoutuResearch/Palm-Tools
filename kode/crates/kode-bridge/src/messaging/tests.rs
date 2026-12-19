@@ -2300,7 +2300,7 @@ async fn session_message_images_are_persisted_and_scoped_to_the_receiving_peer()
     let images = ext::session_tools::register_send_images(&sender.hub, "source", json!([file, file])).await
         .map_err(|error| error.1).unwrap();
     assert_eq!(images.len(), 1);
-    let message = sender.hub.send_with_images("source", request("image-receiver", "target", "gif"), images, false).unwrap();
+    let message = sender.hub.send_with_images("source", request("image-receiver", "target", "gif"), images, false, false).unwrap();
     let stored = sender.hub.store.get(&message.id).unwrap().unwrap();
     assert_eq!(stored.images, message.images);
     assert!(native_message_body(&stored).contains("[Kode image attachments:"));
@@ -2605,6 +2605,52 @@ async fn runtime_history_subscription_wakes_for_the_selected_session_and_returns
     let result = tokio::time::timeout(std::time::Duration::from_secs(1), read).await.unwrap().unwrap();
     assert_eq!(result["events"].as_array().unwrap().len(), 1);
     assert_eq!(result["events"][0]["payload"]["text"], "second");
+}
+
+#[tokio::test]
+async fn session_send_defaults_to_queue_for_peers_and_interrupts_for_children() {
+    let s = server("relations", vec![]).await;
+    for id in ["parent", "child", "peer"] {
+        s.hub.store.register(RegisterRequest {
+            session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+        }).unwrap();
+    }
+    s.hub.store.save_document("session-tree", 0, json!({
+        "version":1, "links":{"child":{"parent":"parent","kind":"helper","created":1}}
+    })).unwrap();
+    let omitted = |target, key| {
+        let mut body = json!(request("relations", target, key));
+        body.as_object_mut().unwrap().remove("interrupt");
+        body
+    };
+    let post = |from: &str, mut request: Value| {
+        request["source"] = json!(from);
+        reqwest::Client::new().post(format!("{}/api/v1/messaging/messages", s.url))
+            .bearer_auth("admin-test").json(&request).send()
+    };
+    let assignment: Message = post("parent", omitted("child", "assign"))
+        .await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(assignment.relation.as_deref(), Some("child_assignment"));
+    assert!(assignment.interrupt);
+    let mut reply = omitted("parent", "report");
+    reply["in_reply_to"] = json!(assignment.id);
+    let report: Message = post("child", reply).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(report.relation.as_deref(), Some("child_report"));
+    assert!(report.interrupt);
+
+    let peer: Message = post("parent", omitted("peer", "peer-request"))
+        .await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(peer.relation.as_deref(), Some("peer_request"));
+    assert!(!peer.interrupt);
+    let mut reply = omitted("parent", "peer-reply");
+    reply["in_reply_to"] = json!(peer.id);
+    let queued: Message = post("peer", reply.clone()).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(queued.relation.as_deref(), Some("peer_reply"));
+    assert!(!queued.interrupt);
+    reply["idempotency_key"] = json!("peer-explicit");
+    reply["interrupt"] = json!(true);
+    let explicit: Message = post("peer", reply).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(explicit.interrupt);
 }
 
 /// The `kode_sessions_send` HTTP path turns a "状态：完成" reply into a done

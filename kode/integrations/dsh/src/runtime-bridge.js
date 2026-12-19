@@ -7,6 +7,7 @@ import { ByteBudgetLruCache } from './byte-lru-cache.js'
 import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
 import { creationModelPreference, cursorModelVariant, resolveDefaultSelection } from './model-alias.js'
+import { appendPluginRecord } from './session-store-compat.js'
 import { appendFastPreference } from './model-fast.js'
 import { appendModelConfigPreference } from './model-config.js'
 import { COLD_INSPECTION_RETRY_MS, needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck, sessionTitle, lastSessionTitle, oversizedNegativeCacheHit } from './empty-session.js'
@@ -25,6 +26,10 @@ import { symbols } from '@deepseek-ai/cordis'
 import { installRuntimeInteractions, questionSchema, questionAnswer } from './runtime-interactions.js'
 import { sessionSubagents, subagentToolMeta } from './native-subagents.js'
 import { previewFromHistory } from './session-message-preview.js'
+
+const rolePermissionModes = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' }
+const rolePermissionEvent = 'plugin:kode/role-permission'
+const presetRank = ['read-only', 'workspace-write', 'danger-full-access']
 
 export function permissionSnapshot(service, session, row) {
   if (!service) return {}
@@ -1254,6 +1259,14 @@ export class RuntimeBridge {
       if (typeof payload.title === 'string' && payload.title.trim()) {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
       }
+      const roleCeiling = payload.rolePermissionCeiling
+      if (roleCeiling !== undefined) {
+        const presets = this.service('permissionPresets')
+        const mode = rolePermissionModes[roleCeiling]
+        if (!mode || !presets?.names.includes(mode)) throw new Error('Unsupported delegation role permission')
+        presets.set(agent.session, mode)
+        appendPluginRecord(agent.session, rolePermissionEvent, { permissionCeiling: roleCeiling, roleReadOnly: payload.roleReadOnly === true })
+      }
       await agent.ctx.sessions.flush(agent.session)
       let publicId = this.ids.get(created.sessionId)
       if (!Number.isSafeInteger(publicId) || publicId <= 0) {
@@ -1280,6 +1293,7 @@ export class RuntimeBridge {
         this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
       })
       return { id: publicId, runtime_session_id: created.sessionId, agent: profile.name, model: route.model,
+        ...(roleCeiling !== undefined ? { rolePermissionCeiling: roleCeiling, roleReadOnly: payload.roleReadOnly === true } : {}),
         ...(fast !== undefined ? { fast } : {}),
         ...(modelConfig ? { model_config: modelConfig } : {}),
         ...(payload.strict_selection ? { profile_id: profile.id, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
@@ -1441,6 +1455,10 @@ export class RuntimeBridge {
     if (kind === 'mode') {
       const service = this.service('permissionPresets')
       if (!service?.names.includes(payload.mode)) throw new Error('Unsupported permission preset on this Host')
+      const role = agent.session.snapshotEvents?.().findLast(event => event.type === rolePermissionEvent)?.data
+      if (role && (presetRank.indexOf(payload.mode) < 0 || presetRank.indexOf(payload.mode) > presetRank.indexOf(rolePermissionModes[role.permissionCeiling]))) {
+        throw new Error(`Delegation role permission ceiling is ${role.permissionCeiling}`)
+      }
       service.set(agent.session, payload.mode)
       await agent.ctx.sessions.flush(agent.session)
       return { accepted: true, mode: service.current(agent.session) }

@@ -166,6 +166,7 @@ mod tests {
         let hub = Hub::open(config(), &ctx).unwrap();
         hub.store
             .insert(Message {
+                relation: None,
                 id: "message".into(),
                 source: Address {
                     node_id: "local".into(),

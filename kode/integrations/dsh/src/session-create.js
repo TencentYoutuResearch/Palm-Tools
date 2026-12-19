@@ -74,6 +74,7 @@ function roleRoute(role, roleId) {
   if (!role || role.id !== roleId) throw new Error('Delegation role unavailable; read delegationRoles from kode_sessions_list.')
   const model = role.model === undefined ? undefined : required(role.model, 'model', 256)
   const reasoningEffort = role.reasoningEffort === undefined ? undefined : required(role.reasoningEffort, 'reasoning_effort', 64)
+  if (['permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren'].some(key => role[key] !== undefined)) throw new Error('This delegation role requires the local Kode permission gate.')
   return { id: roleId, profileId: required(role.profileId, 'profileId', 160), ...roleSelection({ ...role, model, reasoningEffort }) }
 }
 

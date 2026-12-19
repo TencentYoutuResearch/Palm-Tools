@@ -91,6 +91,7 @@ mod tests {
         );
         let frame = Frame::Message {
             message: Message {
+                relation: None,
                 id: "message".into(),
                 source: a.clone(),
                 target: a,

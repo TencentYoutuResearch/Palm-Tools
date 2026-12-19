@@ -35,6 +35,14 @@ pub struct Role {
     pub fast: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_config: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_ceiling: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_children: Option<u16>,
     pub enabled: bool,
 }
 
@@ -72,6 +80,9 @@ pub(super) fn validate_roles(roles: &[Role]) -> Result<()> {
     );
     let mut ids = HashSet::new();
     for role in roles {
+        ensure!(role.permission_ceiling.as_deref().is_none_or(|mode| super::bots::PERMISSION_MODES.contains(&mode)), "invalid role permissionCeiling");
+        ensure!(role.max_depth.is_none_or(|depth| (1..=8).contains(&depth)), "role maxDepth must be 1..=8");
+        ensure!(role.max_children.is_none_or(|count| (1..=64).contains(&count)), "role maxChildren must be 1..=64");
         ensure!(
             valid_id(&role.id) && ids.insert(&role.id),
             "invalid or duplicate delegation role ID"
@@ -226,6 +237,23 @@ pub(super) fn summary(roles: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_capabilities_round_trip_and_validate() {
+        let mut row = json!({"id":"review", "name":"Review", "description":"Review changes", "profileId":"builtin-codex", "enabled":true});
+        let parse = |row: &Value| validate(&json!({"version":1, "roles":[row]}));
+        assert_eq!(json!(parse(&row).unwrap()[0]), row);
+        row["permissionCeiling"] = json!("acceptEdits");
+        row["readOnly"] = json!(false);
+        row["maxDepth"] = json!(8);
+        row["maxChildren"] = json!(64);
+        assert_eq!(json!(parse(&row).unwrap()[0]), row);
+        for (key, invalid) in [("permissionCeiling", json!("write")), ("maxDepth", json!(0)), ("maxChildren", json!(65))] {
+            let mut invalid_role = row.clone();
+            invalid_role[key] = invalid;
+            assert!(parse(&invalid_role).is_err(), "{key}");
+        }
+    }
 
     #[test]
     fn delegation_roles_preserve_false_and_validate_dsh_options() {

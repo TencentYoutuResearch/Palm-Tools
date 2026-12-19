@@ -936,6 +936,7 @@ async fn send(
     if managed {
         admin(&hub, &h)?;
     }
+    let default_interrupt = input.get("interrupt").is_none();
     let req: SendRequest = serde_json::from_value(input)
         .map_err(|error| Error(StatusCode::BAD_REQUEST, error.to_string()))?;
     let source = match auth(&hub, &h)? {
@@ -963,7 +964,7 @@ async fn send(
     }
     let reply = req.in_reply_to.clone();
     let content = req.content.clone();
-    let sent = hub.send_with_images(&source, req, images, managed)?;
+    let sent = hub.send_with_images(&source, req, images, managed, default_interrupt)?;
     // A child's "状态：完成" reply is a completion signal: mark it done and
     // let the existing cascade/release chain run immediately.
     let done = super::session_lifecycle::mark_done_on_completion(&hub, &source, &content, reply.as_deref())
