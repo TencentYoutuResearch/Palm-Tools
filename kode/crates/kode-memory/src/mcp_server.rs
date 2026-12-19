@@ -752,10 +752,6 @@ mod tests {
         assert_eq!(meta.applies_to, ["src/**"]);
         assert_eq!(meta.subsystem.as_deref(), Some("serial"));
         assert_eq!(meta.verified_by, ["tests/serial.rs"]);
-        state.store.lock().await.review(&meta.id, crate::store::Verdict::Approve).unwrap();
-        let read = invoke("memory_read", json!({"id":meta.id})).await.unwrap().unwrap();
-        let read: Value = serde_json::from_str(read["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(read["meta"]["verified_by"], json!(["tests/serial.rs"]));
         for name in [
             "memory_search",
             "memory_list_recent",
@@ -770,6 +766,10 @@ mod tests {
             .is_err());
         }
         assert_eq!(state.store.lock().await.list_pending().unwrap().len(), 1);
+        state.store.lock().await.review(&meta.id, crate::store::Verdict::Approve).unwrap();
+        let read = invoke("memory_read", json!({"id":meta.id})).await.unwrap().unwrap();
+        let read: Value = serde_json::from_str(read["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(read["meta"]["verified_by"], json!(["tests/serial.rs"]));
     }
 
     #[tokio::test]
