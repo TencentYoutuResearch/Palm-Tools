@@ -253,11 +253,18 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-      await tester.pump();
+      // The decoder runs outside the widget test's fake clock.
+      Future<void> pumpUntil(bool Function() ready) async {
+        final timeout = Stopwatch()..start();
+        while (!ready() && timeout.elapsed < const Duration(seconds: 3)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      await pumpUntil(() => store.evictCalls > 0);
 
       expect(store.fetchCalls, 1);
       expect(store.evictCalls, greaterThanOrEqualTo(1));
@@ -268,10 +275,7 @@ void main() {
       returnCorrupt = false;
       container.read(syncedImageRetryEpochProvider.notifier).state++;
       await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
+      await pumpUntil(() => find.byType(Image).evaluate().isNotEmpty);
 
       expect(store.fetchCalls, 2);
       expect(find.byType(Image), findsOneWidget);
