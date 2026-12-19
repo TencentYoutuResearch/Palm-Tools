@@ -1009,11 +1009,19 @@ async fn failed_receiver_reconnects_and_drains_durable_outbox_without_duplicates
     .await
     .unwrap();
     wait_status(&remote, &first.id, Status::Received).await;
+    let previous_remote = Arc::downgrade(&remote);
     remote.shutdown();
     task.abort();
     let _ = task.await;
     drop(remote);
-    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    // Background tasks can still hold the hub and its store lock after shutdown.
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while previous_remote.strong_count() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the old bridge should release its messaging store");
     let queued: Message = send(
         &local,
         &alice.owner_token,

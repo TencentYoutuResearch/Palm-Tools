@@ -1,3 +1,4 @@
+import { queueOrigin } from '../src/queue-steering.js'
 import { relayPattern } from '../src/relay-pattern.js'
 import { check, dictionaries, readTable } from './i18n-table.js'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -25,6 +26,7 @@ export async function readAgentClientSource() {
   let index = 0
   return source.replace(includes, () => bodies[index++])
     .replace('/* @localMarkdownFileLinks */', () => localFileLinksBody.trimEnd())
+    .replace('/* @queueOrigin */ null', () => queueOrigin.toString())
     .replace('/* @relayPattern */ null', () => relayPattern.toString())
     .replace('/* @localeTable */ null', () => JSON.stringify(dictionaries(table)))
 }

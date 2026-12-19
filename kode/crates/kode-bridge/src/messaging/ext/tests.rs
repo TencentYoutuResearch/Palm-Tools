@@ -858,28 +858,54 @@ async fn delegation_trigger_settings_are_owner_editable_and_live_in_session_cata
         "messaging_enabled": true, "memory_enabled": false,
     })).unwrap();
     let status = || http.get(format!("{root}/integrations")).bearer_auth(ADMIN);
-    let patch = |token: &str, prompt: &str| http.post(format!("{root}/integrations")).bearer_auth(token)
-        .json(&json!({"delegation_trigger_prompt": prompt}));
+    let patch_body = |token: &str, body: Value| http.post(format!("{root}/integrations")).bearer_auth(token)
+        .json(&body);
+    let patch = |token: &str, prompt: &str| patch_body(token, json!({"delegation_trigger_prompt": prompt}));
     let catalog = || http.get(format!("{root}/session-tools/catalog")).bearer_auth(&session.owner_token);
     let defaults: Value = status().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let default = defaults["default_delegation_trigger_prompt"].as_str().unwrap();
     assert!(default.contains("分析这个 Bug"));
     assert_eq!(defaults["delegation_trigger_prompt"], "");
+    assert_eq!(defaults["delegation_auto_scope"], "partners");
     assert_eq!(patch(&session.owner_token, "not an owner").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(patch_body(&session.owner_token, json!({"delegation_auto_scope": "all"})).send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
     for invalid in ["bad\0prompt".to_owned(), "规".repeat(2001)] {
         assert!(patch(ADMIN, &invalid).send().await.unwrap().status().is_client_error());
     }
+    assert!(patch_body(ADMIN, json!({"delegation_auto_scope": "invalid"})).send().await.unwrap().status().is_client_error());
+    // Default scope ("partners") suppresses automatic trigger rules on plain sessions while keeping manual delegation available.
+    let plain_default: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(plain_default["delegationEnabled"], true);
+    assert_eq!(plain_default["delegationAutoScope"], "partners");
+    assert_eq!(plain_default["delegationAutoTrigger"], false);
+    assert!(plain_default.get("delegationTrigger").is_none());
+    // Switching scope to "all" activates automatic trigger rules on plain sessions without adding unknown fields to "integrations".
+    let scoped: Value = patch_body(ADMIN, json!({"delegation_auto_scope": "all"})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(scoped["delegation_auto_scope"], "all");
+    let raw_integrations = s.hub.store.document("integrations").unwrap()["value"].clone();
+    assert!(raw_integrations.get("delegation_auto_scope").is_none(), "rollback safety: integrations doc must stay deny_unknown_fields-compatible");
     let initial: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(initial["delegationAutoScope"], "all");
+    assert_eq!(initial["delegationAutoTrigger"], true);
     assert_eq!(initial["delegationTrigger"]["prompt"], default);
     let custom = "先委派功能验证。\n简单追问直接回答。";
     let updated: Value = patch(ADMIN, &format!("  {custom} ")).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(updated["delegation_trigger_prompt"], custom);
+    assert_eq!(updated["delegation_auto_scope"], "all");
     assert_eq!(updated["memory_enabled"], false);
     let fresh: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(fresh["delegationTrigger"]["prompt"], custom);
     patch(ADMIN, "").send().await.unwrap().error_for_status().unwrap();
     let restored: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(restored["delegationTrigger"]["prompt"], default);
+    // Switching to "explicit" disables automatic trigger rules on plain sessions too.
+    let explicit: Value = patch_body(ADMIN, json!({"delegation_auto_scope": "explicit"})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(explicit["delegation_auto_scope"], "explicit");
+    let plain_explicit: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(plain_explicit["delegationEnabled"], true);
+    assert_eq!(plain_explicit["delegationAutoScope"], "explicit");
+    assert_eq!(plain_explicit["delegationAutoTrigger"], false);
+    assert!(plain_explicit.get("delegationTrigger").is_none());
 }
 
 #[tokio::test]

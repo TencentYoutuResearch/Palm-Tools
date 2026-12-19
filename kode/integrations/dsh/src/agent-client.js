@@ -125,7 +125,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const install = () => {
         for (const entry of ctx.slots.entries(seat)) {
           if (seat === 'conversation.input.dock' && entry.options.id !== 'queue' || adapted.has(entry)) continue
-          const native = entry.component, steering = props => h(SteeringControls, { ...props, native, seat, slots: ctx.slots })
+          const native = entry.component, steering = props => h(SteeringControls, { ...props, native, seat, queueSessions: ctx.sessions, slots: ctx.slots })
           const wrapper = seat === 'conversation.composer.bar' ? props => h(ComposerRecall, { ...props, native: steering }) : steering
           adapted.set(entry, { native, wrapper }); entry.component = wrapper
         }
@@ -233,39 +233,25 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const unsubscribe=ctx.slots.subscribe('conversation.view',install);install()
       return()=>{unsubscribe();restore()}
     })
-    // The 设置 view exists only while a partner conversation is open: the partner's main
-    // session, its recorded sessions, session-tree descendants, and bot.home children share one settings page.
-    ctx.slots.inject('conversation.view', () => {
-      let dispose, lastBotSessionId
-      const sync = () => {
-        const byId = ctx.sessions?.list?.getSnapshot?.()?.byId ?? {}
-        const current = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0)
-        const local = (transport?.current ?? 'local') === 'local'
-        if (local && current && !botsSnapshot.data && !botsPending) void refreshBots()
-        const matched = local && current ? botOfSession(botsSnapshot.data, current.id, byId, sessionTreeStore?.links) : undefined
-        const keepPartial = local && current && Boolean(dispose) && lastBotSessionId === current.id && Boolean(botsSnapshot.data?.partial)
-        const pendingMatch = local && current && pendingBotSettings?.sessionId === current.id
-        const wanted = Boolean(matched || keepPartial || pendingMatch)
-        if (matched) lastBotSessionId = current.id
-        else if (!wanted) lastBotSessionId = undefined
-        if (wanted === Boolean(dispose)) return
-        dispose?.(); dispose = undefined
-        if (!wanted) return
-        dispose = ctx.slots.register({ name: 'conversation.view', id: 'kode-bot-settings', order: 20, label: () => kodeT('设置'), inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, BotSessionSettingsView)
+    // Slot registration is global. Keep the settings slot stable across session
+    // swaps so DSH does not restore views on conversation bindings being retired.
+    ctx.slots.inject('conversation.view', () => ctx.slots.register({
+      name: 'conversation.view', id: 'kode-bot-settings', order: 20, label: () => kodeT('设置'),
+      inject: sessionId => ({ sessionId, sessions: ctx.sessions }),
+    }, BotSessionSettingsView))
+    ctx.effect(() => {
+      const list = ctx.sessions?.list
+      const loadPartnerRoster = () => {
+        if (botsSnapshot.data || botsPending || (transport?.current ?? 'local') !== 'local') return
+        if (Object.values(list?.getSnapshot?.()?.byId ?? {}).some(row => (row?.retainedBy?.mainView ?? 0) > 0)) {
+          void refreshBots()
+        }
       }
-      const unsubscribeBots = botsStore.subscribe(sync)
-      const unsubscribeSessions = ctx.sessions?.list?.subscribe?.(sync)
-      sessionTreeStore?.listeners?.add?.(sync)
-      botSettingsSyncListeners.add(sync)
-      sync()
-      return () => {
-        unsubscribeBots()
-        unsubscribeSessions?.()
-        sessionTreeStore?.listeners?.delete?.(sync)
-        botSettingsSyncListeners.delete(sync)
-        dispose?.(); dispose = undefined
-      }
-    })
+      loadPartnerRoster()
+      return list?.subscribe?.(loadPartnerRoster)
+    }, 'kode: load partner roster for an open conversation')
+    wrapSlot(ctx, 'conversation.session.header', entry => typeof entry.component === 'function',
+      native => props => h(BotSettingsHeader, { ...props, native }))
     wrapSlot(ctx, 'conversation.session', entry => typeof entry.component === 'function', native => props => h(ConversationSessionHost, { ...props, native, sessions: ctx.sessions }))
     // Keep each native seat's injections, locale, reasoning/image children and
     // actions. This also upgrades already imported history without rewriting it.

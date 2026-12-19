@@ -1,3 +1,11 @@
+export function queueOrigin(row) {
+  const source = row?.source
+  if (source?.kind === 'user' || source?.kind === 'retry') return 'user'
+  if (source?.reportKind || source?.senderSessionId?.includes(':kode:notice:')) return 'notice'
+  if (source?.kind === 'agent-message' && source.form === 'relay') return 'relay'
+  return 'other'
+}
+
 /** Native queue transfer must validate admission before removing the pending input. */
 export function installQueueSteering(ctx, controller) {
   // The gateway registers the decorated controller method during its startup.
@@ -7,7 +15,10 @@ export function installQueueSteering(ctx, controller) {
   const original = commands.updateQueue
   if (typeof original !== 'function') return
   const wrapper = async function(request) {
-    const agent = ctx.agents.get(request.sessionId)
+    const agent = ctx.agents.get(request.sessionId) ?? await commands.resolveAgent(request.sessionId)
+    const row = agent?.inbox?.nextTurn?.find(item => item.id === request.itemId)
+      ?? agent?.inbox?.nextStep?.find(item => item.id === request.itemId)
+    if (['relay', 'notice'].includes(queueOrigin(row))) throw new Error('只读队列消息，无法修改')
     if (request.action.kind !== 'steer' || typeof agent?.assertSteeringAvailable !== 'function') return original.call(this, request)
     const index = agent.inbox.nextTurn.findIndex(row => row.id === request.itemId)
     const message = agent.inbox.nextTurn[index]

@@ -945,9 +945,16 @@ struct ProgressQuery {
 }
 /// Receipt ladder for a sent request: queued → delivered → working → replied.
 /// Terminal failures surface as `failed` with the peer's detail.
-fn progress_state(message: &Message, replied: bool) -> &'static str {
+pub(super) fn progress_state(
+    message: &Message,
+    replied: bool,
+    cancellation: Option<kode_protocol::CancellationState>,
+) -> &'static str {
     if replied {
         return "replied";
+    }
+    if cancellation == Some(kode_protocol::CancellationState::QueuedRemoved) {
+        return "cancelled";
     }
     match message.status {
         Status::Queued => "queued",
@@ -979,7 +986,11 @@ async fn progress(
             }
         }
         let reply = hub.store.reply_to(&id)?.filter(|r| r.source == m.target && r.target == m.source);
-        let state = progress_state(&m, reply.is_some());
+        let state = progress_state(
+            &m,
+            reply.is_some(),
+            hub.cancellation(&id)?.map(|c| c.state),
+        );
         if query.seen.as_deref() != Some(state) || tokio::time::Instant::now() >= deadline {
             return Ok(Json(json!({
                 "id": m.id,
@@ -1374,8 +1385,18 @@ struct IntegrationStatus {
     kode_version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_delegation_trigger_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delegation_auto_scope: Option<super::integrations::DelegationAutoScope>,
     #[serde(rename = "memoryConfig", skip_serializing_if = "Option::is_none")]
     memory_config: Option<serde_json::Value>,
+}
+
+#[derive(serde::Serialize)]
+struct IntegrationConfigured {
+    #[serde(flatten)]
+    settings: super::integrations::Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delegation_auto_scope: Option<super::integrations::DelegationAutoScope>,
 }
 
 #[derive(Deserialize)]
@@ -1412,11 +1433,17 @@ async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(que
             }
         }
     };
-    let (prompt, default_delegation_trigger_prompt) = policy
-        .map(|(prompt, default)| (prompt, Some(default)))
+    let (prompt, default_delegation_trigger_prompt, delegation_auto_scope) = policy
+        .map(|policy| (policy.prompt, Some(policy.default_prompt), Some(policy.auto_scope)))
         .unwrap_or_default();
     settings.delegation_trigger_prompt = prompt;
-    Ok(Json(IntegrationStatus { settings, kode_version: env!("CARGO_PKG_VERSION"), default_delegation_trigger_prompt, memory_config }))
+    Ok(Json(IntegrationStatus {
+        settings,
+        kode_version: env!("CARGO_PKG_VERSION"),
+        default_delegation_trigger_prompt,
+        delegation_auto_scope,
+        memory_config,
+    }))
 }
 // Git runs synchronously, so every worktree call leaves the async executor.
 async fn worktree_call(hub: Arc<Hub>, h: &HeaderMap, call: impl FnOnce(&Hub) -> anyhow::Result<serde_json::Value> + Send + 'static) -> Result<Json<serde_json::Value>> {
@@ -1455,13 +1482,16 @@ async fn worktrees_sync_primary(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(
 async fn worktrees_cleanup(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::CleanupInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::cleanup(hub, input)).await
 }
-async fn integration_configure(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(value):Json<super::integrations::Change>)->Result<Json<super::integrations::Settings>> {
+async fn integration_configure(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(value):Json<super::integrations::Change>)->Result<Json<IntegrationConfigured>> {
     admin(&hub,&h)?;
     let mut settings = super::integrations::change(&hub,value)?;
-    if super::agent_authority::node(&hub)?.is_some() {
+    let delegation_auto_scope = if super::agent_authority::node(&hub)?.is_some() {
         settings.delegation_trigger_prompt.clear();
-    }
-    Ok(Json(settings))
+        None
+    } else {
+        Some(super::integrations::delegation_auto_scope(&hub)?)
+    };
+    Ok(Json(IntegrationConfigured { settings, delegation_auto_scope }))
 }
 
 /// Shared lifecycle view / prune dry-run. `node` proxies the very same engine

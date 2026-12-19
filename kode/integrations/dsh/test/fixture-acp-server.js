@@ -2,7 +2,7 @@
 import { agent, ndJsonStream, RequestError } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { appendFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 // CodeBuddy's discovery transport precedes interactive ACP creation.
@@ -24,7 +24,7 @@ if (process.argv.includes('--print')) {
   process.exit(0)
 }
 const app = agent({ name: 'kode-acp-fixture' })
-let sessionId = 'same-native-session'
+let sessionId = process.env.KODE_ACP_FIXTURE_UNIQUE_SESSION === '1' ? randomUUID() : 'same-native-session'
 const clients = new Map(), pending = new Map()
 const modes = { currentModeId: 'agent', availableModes: [{ id: 'agent', name: 'Agent' }, { id: 'plan', name: 'Plan' }] }
 let configOptions = [{ id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'fixture-fast', options: [{ value: 'fixture-fast', name: 'Fast fixture' }, { value: 'fixture-large', name: 'Large fixture' }] }, { id: 'effort', category: 'thought_level', name: 'Effort', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }, { id: 'fast', category: 'model_config', name: 'Fast', type: 'select', currentValue: 'off', options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] }]

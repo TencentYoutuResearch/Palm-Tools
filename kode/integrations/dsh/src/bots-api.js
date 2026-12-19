@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { controllerOwner, getCachedSessionList, invalidateSessionList, readSessionList, readSessionListSnapshot, sessionListRevision } from './session-list-read.js'
 import { eventLoopLagMs, memoryUsageMb, startupTrace } from './startup-trace.js'
 import { markViewInteractive } from './startup-priority.js'
@@ -94,12 +94,19 @@ const isDirectory = path => {
 }
 
 export function botWorkspaceCandidates(roster, workspaces, worktreeRoot, worktreeParents = {}) {
+  // The catalog canonicalizes existing directories. Compare bot and worktree
+  // roots in the same namespace (e.g. /var and /private/var on macOS).
+  const canonical = path => {
+    try { return realpathSync(path) } catch { return resolve(path) }
+  }
   const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot),
-    roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(root => resolve(root))
+    roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(canonical)
+  const home = canonical(homedir())
   return workspaces.filter(row => {
     if (!row.path || Object.hasOwn(worktreeParents, row.id)) return false
-    const path = resolve(row.path)
-    if (path === resolve(homedir()) || path === dirname(path) || !isDirectory(path)) return false
+    if (!isDirectory(row.path)) return false
+    const path = canonical(row.path)
+    if (path === home || path === dirname(path)) return false
     return !roots.some(root => {
       const child = relative(root, path)
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))
@@ -1035,6 +1042,16 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     invalidateDetails()
     return { sessionId }
   }
+  const greetings = new Map()
+  const greetOnce = input => {
+    if (input.force || input.fresh) return withBot(input.id, () => greet(input))
+    const existing = greetings.get(input.id)
+    if (existing) return existing
+    const task = withBot(input.id, () => greet(input))
+      .finally(() => greetings.delete(input.id))
+    greetings.set(input.id, task)
+    return task
+  }
   const disposeWebhooks = ctx.webServer.register({ kind: 'prefix', path: '/api/kode/bot-webhooks', auth: 'anonymous', handler: async (req, res) => {
     await connectorsStore.handleWebhook(req, res)
   } })
@@ -1106,7 +1123,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
         return send(res, 200, await ensureBotHome(ctx, roster, bot))
       }
       if (input?.action === 'start') return send(res, 200, await withBot(input.id, () => start(input)))
-      if (input?.action === 'greet') return send(res, 200, await withBot(input.id, () => greet(input)))
+      if (input?.action === 'greet') return send(res, 200, await greetOnce(input))
       if (input?.action === 'open_for_notification') {
         return send(res, 200, await withBot(input.id, async () => {
           const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.id)

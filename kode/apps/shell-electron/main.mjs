@@ -38,6 +38,13 @@ async function shutdown(finish) {
 }
 
 if (process.env.KODE_ELECTRON_USER_DATA) app.setPath('userData', process.env.KODE_ELECTRON_USER_DATA)
+const walkthrough = !app.isPackaged && process.env.KODE_ELECTRON_SMOKE === '1' &&
+  process.env.KODE_ELECTRON_WALKTHROUGH === '1' && Boolean(process.env.KODE_ELECTRON_USER_DATA)
+if (walkthrough) {
+  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1')
+  app.commandLine.appendSwitch('remote-debugging-port', '0')
+  app.commandLine.appendSwitch('proxy-server', 'http://127.0.0.1:9')
+}
 const allowMultiple = process.env.KODE_DISABLE_SINGLE_INSTANCE === '1'
 if (!allowMultiple && !app.requestSingleInstanceLock()) app.quit()
 else {
@@ -181,6 +188,14 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
     await engineReady
     if (quitting || !trustedGui(event)) return null
     switch (command) {
+      case 'walkthrough_view_snapshot': {
+        if (!walkthrough) throw new Error('Unsupported desktop RPC')
+        const dsh = views.get('kode.new-ui', 'dsh')
+        return {
+          dsh: dsh ? { visible: dsh.view.getVisible(), bounds: dsh.view.getBounds() } : null,
+          sidebar: dsh ? browser.ownerPages(dsh).map(page => ({ id: page.id, visible: page.view.getVisible() })) : [],
+        }
+      }
       case 'take_bot_notification_clicks': return botNotices.takeClicks()
       case 'extension_view_show':
       case 'extension_view_show_in': return views.show(args)
@@ -237,7 +252,12 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
   await Promise.all([engineReady, contents.insertCSS(style)])
   if (quitting || window.isDestroyed()) return
   guiReady.resolve(desktop)
-  if (process.env.KODE_ELECTRON_SMOKE !== '1') window.show()
+  if (walkthrough) {
+    // Keep the test window out of the foreground. EOF requests normal shutdown.
+    window.showInactive()
+    process.stdin.resume()
+    process.stdin.once('end', () => app.quit())
+  } else if (process.env.KODE_ELECTRON_SMOKE !== '1') window.show()
   else {
     await smoke(contents, browser, desktop)
     app.quit()

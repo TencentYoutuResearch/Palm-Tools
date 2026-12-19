@@ -114,6 +114,20 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
       agent.session.append('turn/end', { turn, reason: { kind: 'completed' } })
     }
     const human = (id, text) => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    // Default scope ("partners") keeps plain top-level sessions quiet while still listing roles for manual delegation.
+    const defaultDirectory = await owner.tools.get('kode_sessions_list').execute({}, { agent: owner })
+    assert.equal(defaultDirectory.delegationAutoScope, 'partners')
+    assert.equal(defaultDirectory.delegationAutoTrigger, false)
+    assert.equal(defaultDirectory.delegationTrigger, undefined)
+    assert.equal(defaultDirectory.delegationRoles.length, 2)
+    await run(owner, human('plain-quiet', '帮我看一下当前目录结构'))
+    const quietTurns = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+      .filter(row => ['turn/start', 'session/prompt'].includes(row.method))
+    assert.equal(quietTurns.length, 1)
+    assert.ok(!(quietTurns[0].params.input ?? quietTurns[0].params.prompt).some(part => part.text?.includes('[Kode delegation rule for this turn]')))
+
+    // Opt plain sessions into automatic delegation ("all") to verify live rule updates and steering.
+    await hub.client.call(integrations, { delegation_auto_scope: 'all' })
     await run(owner, human('first', '分析这个 Bug'))
     const runtime = adapter.live.get(owner.id)
     const child = [...agents.values()].find(agent => agent !== owner)
@@ -167,13 +181,15 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
     const lines = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
     const turns = lines.filter(row => ['turn/start', 'session/prompt'].includes(row.method))
     const inputs = turns.map(row => row.params.input ?? row.params.prompt)
-    assert.match(inputs[0].at(-1).text, /分析这个 Bug.*bug analysis and repair/s)
-    for (const input of inputs.slice(child ? 2 : 1)) {
+    // Turn 0 ran under default "partners" scope with no delegation trigger injected; Turn 1 ran under "all".
+    assert.ok(!inputs[0].some(part => part.text?.includes('[Kode delegation rule for this turn]')))
+    assert.match(inputs[1].at(-1).text, /分析这个 Bug.*bug analysis and repair/s)
+    for (const input of inputs.slice(child ? 3 : 2)) {
       assert.ok(input.at(-1).text.includes(prompt))
       assert.doesNotMatch(input.at(-1).text, /analyze this bug/)
     }
     if (child) {
-      const workerInput = inputs[1].filter(part => !part.text?.startsWith('<kode-memory>\n'))
+      const workerInput = inputs[2].filter(part => !part.text?.startsWith('<kode-memory>\n'))
       assert.equal(workerInput.length, 1, 'a worker relay must contain no turn trigger')
       assert.match(workerInput[0].text, /without delegating the same work again/)
     }

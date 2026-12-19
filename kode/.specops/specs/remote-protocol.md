@@ -748,8 +748,8 @@ archive and unarchive operations retain the original runtime identity.
 
 `GET/POST /api/v1/messaging/integrations` 新增持久化布尔项 `auto_resume_interrupted`，默认 true，旧配置缺失字段时采用默认值。修改仍要求 owner/admin 身份。DSH Host 独立保存上次运行中的会话 ID（非打开的 tab），启动时以冷查询核对最后一轮是否未闭合或因 disposed 中断，忽略已完成、用户停止、错误、归档及已有活动的会话，使用 SessionController 恢复原 Agent/模型/权限并排入一个续接输入。已有待处理输入直接恢复而不重复插入。主动停止用 ignorable plugin record 标识，关闭开关会清除此前候选；不自动接受权限请求。
 
-`GET/POST /api/v1/messaging/integrations` 支持 `delegation_trigger_prompt`：缺省或空白采用内置规则，自定义规则最多 2000 个 Unicode 码点，写入仍需 owner/admin。GET 返回 `default_delegation_trigger_prompt`，供设置页显示默认文案。DSH 在新一轮直接用户任务和用户插入到运行中轮次的指令中读取当前规则；子会话中继任务、回复、内部续跑及命令不触发。DSH 与终端 MCP 的 `kode_sessions_list` 均以 `delegationTrigger.prompt` 返回当前生效规则。
-登记了 Agent 配置控制端的 SSH Host 通过已协商的 `delegation_configuration_v1` 从控制端实时读取此规则和 `delegation-roles`；职责按 revision 分页，不接受在 SSH Host 上改写两项设置。控制端不可达时不使用执行节点的旧规则或职责，其余主机集成设置仍可读取。
+`GET/POST /api/v1/messaging/integrations` 支持 `delegation_trigger_prompt` 与 `delegation_auto_scope`（`explicit` | `partners` | `all`，默认 `partners`）：`delegation_trigger_prompt` 缺省或空白采用内置规则，自定义规则最多 2000 个 Unicode 码点；`delegation_auto_scope` 持久化在独立的 `"delegation-policy"` 工作台文档中（不向 `"integrations"` 写入新字段，以保持旧版 `#[serde(deny_unknown_fields)]` 回滚兼容），两项写入均需 owner/admin。GET 返回 `default_delegation_trigger_prompt` 与 `delegation_auto_scope`，供设置页显示默认文案与自动委派范围。`session-tools/catalog` 与 `kode_sessions_list` 返回 `delegationAutoScope` 与 `delegationAutoTrigger`：仅当当前会话命中自动委派策略（非子会话，且满足全局范围或伙伴独立开启，且未被伙伴停用）时，才返回 `delegationTrigger.prompt` 并在 DSH 新一轮直接用户任务或运行中插入的用户指令中注入；普通会话在默认 `partners` 范围下不自动注入规则，但仍保留 `delegationRoles` 与手动委派能力。
+登记了 Agent 配置控制端的 SSH Host 通过已协商的 `delegation_configuration_v1` 从控制端实时读取此规则、`auto_scope` 和 `delegation-roles`；职责按 revision 分页，不接受在 SSH Host 上改写三项设置。控制端不可达时不使用执行节点的旧规则或职责，其余主机集成设置仍可读取。
 
 
 ### Session 通信的有界模型读取

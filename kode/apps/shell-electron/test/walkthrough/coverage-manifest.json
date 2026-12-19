@@ -1,0 +1,205 @@
+{
+  "baseline_tag": "v0.2.25",
+  "baseline_commit": "c508ccacb54e3ab0bde72e79f5ccd5b7e0b7c0cc",
+  "checkpoints": [
+    {
+      "id": "cold-start",
+      "title": "Isolated desktop and DSH startup",
+      "budget_ms": 150000,
+      "source_globs": [
+        "kode/apps/shell-electron/main.mjs",
+        "kode/apps/shell-electron/engine-client.mjs",
+        "kode/apps/shell-electron/daemon-env.mjs",
+        "kode/apps/gui/src/lib/runtime_switch.ts",
+        "kode/crates/kode-engine/src/extensions/**",
+        "kode/integrations/dsh/src/host.js"
+      ],
+      "ipc_or_routes": [
+        "extension_view_show"
+      ],
+      "assertions": [
+        "Dead proxy loopback startup",
+        "Embedded bridges and nonempty viewport"
+      ]
+    },
+    {
+      "id": "view-restack",
+      "title": "Native DSH view restack",
+      "budget_ms": 2500,
+      "source_globs": [
+        "kode/apps/shell-electron/views.mjs",
+        "kode/apps/shell-electron/main.mjs",
+        "kode/apps/gui/src/lib/ExtensionViewPort.svelte"
+      ],
+      "ipc_or_routes": [
+        "extension_view_show"
+      ],
+      "assertions": [
+        "Retains DSH target",
+        "Restack diagnostic"
+      ]
+    },
+    {
+      "id": "sidebar-isolation",
+      "title": "Sidebar browser isolation",
+      "budget_ms": 3000,
+      "source_globs": [
+        "kode/apps/shell-electron/browser.mjs",
+        "kode/apps/shell-electron/extension-preload.cjs",
+        "kode/integrations/dsh/src/agent-client/desktop-panels.js"
+      ],
+      "ipc_or_routes": [
+        "kode-browser:request"
+      ],
+      "assertions": [
+        "Background browser interaction",
+        "No privileged bridge on sidebar"
+      ]
+    },
+    {
+      "id": "usage-island",
+      "title": "macOS usage island",
+      "budget_ms": 4000,
+      "source_globs": [
+        "kode/apps/shell-electron/native-desktop.mjs",
+        "kode/integrations/dsh/src/model-usage*.js",
+        "kode/apps/gui/src/lib/*usage*"
+      ],
+      "ipc_or_routes": [
+        "kode-desktop:island-size"
+      ],
+      "assertions": [
+        "Four targets present",
+        "Island stays unfocused and unprivileged"
+      ]
+    },
+    {
+      "id": "modal-occlusion",
+      "title": "Native views behind shell dialogs",
+      "budget_ms": 3000,
+      "source_globs": [
+        "kode/apps/shell-electron/views.mjs",
+        "kode/apps/shell-electron/browser.mjs",
+        "kode/apps/gui/src/App.svelte",
+        "kode/apps/gui/src/lib/ExtensionViewPort.svelte"
+      ],
+      "ipc_or_routes": [
+        "extension_view_hide",
+        "walkthrough_view_snapshot"
+      ],
+      "assertions": [
+        "DSH and sidebar hide and restore together",
+        "Native attachment and geometry recover after modal dismissal"
+      ]
+    },
+    {
+      "id": "shared-memory-panel",
+      "title": "DSH shared memory and Git settings",
+      "budget_ms": 4000,
+      "source_globs": [
+        "kode/integrations/dsh/src/memory-api.js",
+        "kode/integrations/dsh/src/agent-client/memory*.js",
+        "kode/crates/kode-memory/src/**",
+        "kode/crates/kode-engine/src/memory*.rs",
+        "kode/crates/kode-bridge/src/messaging/*memory*"
+      ],
+      "ipc_or_routes": [
+        "memory_propose",
+        "memory_review",
+        "/api/kode/memory"
+      ],
+      "assertions": [
+        "Pending proposal and approved fact",
+        "List and graph views",
+        "Git status and branch/configuration controls",
+        "Unsaved Git change is discarded on reopen"
+      ]
+    },
+    {
+      "id": "remote-device-resilience",
+      "title": "Unfocused remote refresh and selection",
+      "budget_ms": 40000,
+      "source_globs": [
+        "kode/integrations/dsh/src/nodes-api.js",
+        "kode/integrations/dsh/src/agent-client/account-devices.js",
+        "kode/integrations/dsh/src/agent-client/remote-device-conversation.js",
+        "kode/crates/kode-bridge/src/node_directory.rs"
+      ],
+      "ipc_or_routes": [
+        "/api/kode/nodes",
+        "/api/kode/nodes/*/sessions"
+      ],
+      "assertions": [
+        "Unfocused natural polling",
+        "Markdown web link renders",
+        "Selection retained and local scope restored"
+      ]
+    },
+    {
+      "id": "remote-conversation-subagents-pill",
+      "title": "Remote child-session filtering",
+      "budget_ms": 4000,
+      "source_globs": [
+        "kode/integrations/dsh/src/agent-client/subagents-pill.js",
+        "kode/integrations/dsh/src/agent-client/remote-device-conversation.js",
+        "kode/integrations/dsh/src/messaging-api.js",
+        "kode/crates/kode-bridge/src/messaging/*session*"
+      ],
+      "ipc_or_routes": [
+        "/api/kode/nodes/*/sessions/*/history"
+      ],
+      "assertions": [
+        "Only active and recent children",
+        "Malformed subagents DTO tolerated"
+      ]
+    },
+    {
+      "id": "bot-workspace-picker",
+      "title": "Partner settings and workspace picker",
+      "budget_ms": 30000,
+      "source_globs": [
+        "kode/integrations/dsh/src/bots-api.js",
+        "kode/integrations/dsh/src/agent-client/bot-profile.js",
+        "kode/integrations/dsh/src/agent-client/agent-appearance-and-model.js",
+        "kode/integrations/dsh/src/workspace-registry.js",
+        "kode/crates/kode-bridge/src/messaging/bots.rs",
+        "kode/crates/kode-bridge/src/messaging/agents.rs",
+        "kode/crates/kode-bridge/src/messaging/workspaces.rs"
+      ],
+      "ipc_or_routes": [
+        "/api/kode/agents",
+        "/api/kode/bots",
+        "/api/v1/messaging/workbench/workspaces"
+      ],
+      "assertions": [
+        "Concurrent first greeting and settings share the main session and permit workspace save",
+        "Internal and missing directories excluded",
+        "Regular and narrow viewport",
+        "Typed folder persists and skills has no stale errors",
+        "Fake ACP remains selected after opening appearance and returning"
+      ]
+    },
+    {
+      "id": "file-preview-permissions",
+      "title": "File previews and access boundary",
+      "budget_ms": 20000,
+      "source_globs": [
+        "kode/integrations/dsh/src/attachment-preview-api.js",
+        "kode/integrations/dsh/src/agent-client/shared-conversation.js",
+        "kode/integrations/dsh/src/agent-client/media-references.js",
+        "kode/crates/kode-bridge/src/file_preview/**",
+        "kode/apps/shell-electron/workspace-file.mjs"
+      ],
+      "ipc_or_routes": [
+        "/api/kode/fs/download",
+        "/api/kode/fs/list",
+        "/api/kode/fs/media"
+      ],
+      "assertions": [
+        "Code and PNG render",
+        "Directory-first ordering, breadcrumbs and hidden toggle",
+        "External path partner 200 and ordinary 403 with controlled error"
+      ]
+    }
+  ]
+}

@@ -1,12 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { agentFor, botAgentTypes, botRoutines, botsView, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
+import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
 import { tonePrompt } from '../src/bot-voice.js'
 import { botMainPromptProjection } from '../src/bot-main-prompt.js'
 import { invalidateSessionList } from '../src/session-list-read.js'
 import { createTestSession } from './session-fixture.js'
+
+test('partner workspace candidates exclude canonical descendants of an aliased internal root', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bot-workspaces-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const bots = join(root, 'bots')
+  const alias = join(root, 'bot-root-alias')
+  const project = join(root, 'project')
+  const builder = join(bots, '.builder')
+  const home = join(bots, 'bot_fixture')
+  await Promise.all([mkdir(builder, { recursive: true }), mkdir(home, { recursive: true }), mkdir(project)])
+  await symlink(bots, alias, 'junction')
+  const rows = [builder, home, join(root, 'deleted-worktree'), project].map(path => ({ path }))
+  assert.deepEqual(botWorkspaceCandidates({ root: alias }, rows), [{ path: project }])
+})
 
 const runtime = {
   hasRuntime: type => type !== 'missing',
@@ -360,7 +375,9 @@ test('a bot never runs on DeepSeek Harness itself, which needs its own model pro
   assert.deepEqual(view.agents.map(row => row.backend_key), ['codex'], 'the picker and the builder see the same list')
 })
 
-test('a bot greets with its permission ceiling and /new keeps the effective prompt', async () => {
+test('a bot greets with its permission ceiling and /new keeps the effective prompt', async t => {
+  const botHome = await mkdtemp(join(tmpdir(), 'kode-greet-home-'))
+  t.after(() => rm(botHome, { recursive: true, force: true }))
   const prompt = greetingPrompt(
     { id: 'b1', name: '大管家', tagline: '盯进度和汇总汇报', tone: 'humorous', tone_note: '叫我老王', skills: [{ slug: 'standup', name: '每日站会' }] },
     {
@@ -383,6 +400,7 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
   assert.equal(stripped.tone_note, undefined, 'view-only tone_note is stripped before saving to Rust Bot')
 
   const created = [], calls = []
+  const greeted = Promise.withResolvers(), releaseGreeting = Promise.withResolvers()
   let mainSession = null
   const sessions = []
   let voiceDoc = { version: 1, voices: {} }
@@ -392,7 +410,7 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
   const roster = () => ({
     bots: [{ id: 'b1', name: '大管家', tagline: '盯进度', backend_key: 'claude', permission_ceiling: ceiling, default_cwd: '/repo', main_session: mainSession }],
     workspaces: { b1: '/repo' },
-    ...(mainSession ? { homes: { b1: '/bots/b1' } } : {}),
+    ...(mainSession ? { homes: { b1: botHome } } : {}),
     persona_prompts: { b1: '你是大管家。' },
   })
   const services = {
@@ -401,7 +419,8 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
       create: async input => {
         created.push(input)
         const sessionId = 'greet-' + created.length
-        sessions.push({ sessionId, cwd: input.workspace, projections: { values: { kodeBotMainPrompt: input.bot_main_prompt } } })
+        if (created.length === 1) { greeted.resolve(); await releaseGreeting.promise }
+        sessions.push({ sessionId, title: '大管家', cwd: input.workspace, projections: { values: { kodeBotMainPrompt: input.bot_main_prompt } } })
         return { address: { session_id: sessionId } }
       },
     },
@@ -454,7 +473,19 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
     assert.ok(saved.body.tone_presets.some(item => item.id === 'humorous'))
   }
 
-  const first = await post({ action: 'greet', id: 'b1' })
+  const firstRequest = post({ action: 'greet', id: 'b1', idempotency_key: 'chat' })
+  await greeted.promise
+  const duplicateRequest = post({ action: 'greet', id: 'b1', idempotency_key: 'settings' })
+  const saving = post({ action: 'upsert', bot: stored })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 1)
+  assert.equal(mainSession, null)
+  releaseGreeting.resolve()
+  const [first, duplicate, savedWhileGreeting] = await Promise.all([firstRequest, duplicateRequest, saving])
+  assert.deepEqual(duplicate.body, first.body)
+  assert.equal(savedWhileGreeting.statusCode, 200, savedWhileGreeting.body.error)
+  assert.equal(mainSession.session_id, 'greet-1')
+  assert.equal(calls.filter(([, body]) => body?.action === 'set_main_session').length, 1)
   assert.deepEqual(first.body, { sessionId: 'greet-1' })
   assert.equal(created.length, 1)
   assert.equal(created[0].permission, 'workspace-write')
@@ -485,9 +516,9 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
   assert.doesNotMatch(created[1].task, /第一次碰面/)
   assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'greet-2' })
 
-  sessions.push({ sessionId: 'old-main', cwd: '/bots/b1' }, { sessionId: 'foreign', cwd: '/unrelated' })
+  sessions.push({ sessionId: 'old-main', cwd: botHome }, { sessionId: 'foreign', cwd: '/unrelated' })
   services.workspaceRegistry.archivedSessionIds.push('archived')
-  sessions.push({ sessionId: 'archived', cwd: '/bots/b1' })
+  sessions.push({ sessionId: 'archived', cwd: botHome })
   for (const session of ['foreign', 'archived']) {
     const rejected = await post({ action: 'restore_main', id: 'b1', session })
     assert.equal(rejected.statusCode, 400)
