@@ -219,13 +219,20 @@ impl SessionIndex {
         let mut present = HashSet::new();
         let mut created = Vec::new();
         let mut updated = Vec::new();
+        let mut pending = Vec::new();
         for session in sessions {
             if session.dto["status"] == "exited" {
                 continue;
             }
-            let (cloud_id, was_created) = self.upsert(boot_id, session.local_id, session.dto);
+            let (cloud_id, was_created) = self.insert_local(boot_id, session.local_id, session.dto);
+            pending.push((cloud_id, was_created));
+        }
+        // Forward references resolve only after every id has been allocated.
+        for (cloud_id, was_created) in pending {
             present.insert(cloud_id);
-            let dto = self.entries[&cloud_id].dto.clone();
+            let mut dto = self.entries[&cloud_id].dto.clone();
+            self.remap(boot_id, &mut dto);
+            self.entries.get_mut(&cloud_id).unwrap().dto = dto.clone();
             if was_created {
                 created.push(CloudEnvelope::new(cloud_id, "session.created", dto, now));
             } else {
@@ -242,8 +249,20 @@ impl SessionIndex {
         out
     }
 
+    fn remap(&self, boot_id: &str, dto: &mut Value) {
+        for field in kode_relay_protocol::session_references(dto) {
+            *field = json!(field.as_u64().and_then(|id| self.cloud_id(boot_id, id))
+                .filter(|id| self.live(*id).is_some()));
+        }
+    }
+
     /// Inserts or refreshes one session and marks it live.
     pub(crate) fn upsert(&mut self, boot_id: &str, local_id: u64, mut dto: Value) -> (i64, bool) {
+        self.remap(boot_id, &mut dto);
+        self.insert_local(boot_id, local_id, dto)
+    }
+
+    fn insert_local(&mut self, boot_id: &str, local_id: u64, mut dto: Value) -> (i64, bool) {
         let key = (scope_for(boot_id, local_id), local_id);
         let (cloud_id, created) = match self.by_key.get(&key) {
             Some(id) => (*id, false),
@@ -332,6 +351,7 @@ impl SessionIndex {
                 return None;
             }
             envelope.payload["id"] = json!(cloud_id);
+            self.remap(boot_id, &mut envelope.payload);
         }
         if let Some(entry) = self.entries.get_mut(&cloud_id) {
             patch_dto(&mut entry.dto, &envelope);
@@ -348,7 +368,7 @@ impl SessionIndex {
     }
 
     /// Maps a desktop history page into phone ids for one session.
-    pub(crate) fn translate_history(&self, cloud_id: i64, events: &[Value]) -> Vec<CloudEnvelope> {
+    pub(crate) fn translate_history(&self, boot_id: &str, cloud_id: i64, events: &[Value]) -> Vec<CloudEnvelope> {
         events
             .iter()
             .filter_map(|raw| {
@@ -377,6 +397,7 @@ impl SessionIndex {
                 ) && envelope.payload.is_object()
                 {
                     envelope.payload["id"] = json!(cloud_id);
+                    self.remap(boot_id, &mut envelope.payload);
                 }
                 envelope
             })
@@ -465,6 +486,33 @@ mod tests {
             patch_dto(&mut dto, &CloudEnvelope::new(1, "meta", payload, 1));
             assert_eq!(dto.get("reasoning_effort"), Some(&expected));
         }
+    }
+
+    #[test]
+    fn forward_references_use_cloud_ids_in_snapshots_and_events() {
+        let mut index = SessionIndex::default();
+        let mut child = session(81, "child");
+        child.dto["parent_session_id"] = json!(92);
+        let mut parent = session(92, "parent");
+        parent.dto["subagents"] = json!([{"child_session_id":81},{"child_session_id":42}]);
+        let events = index.apply_snapshot("boot", vec![child, parent], 1);
+        let parent = index.cloud_id("boot", 92).unwrap();
+        let child = index.cloud_id("boot", 81).unwrap();
+        assert_eq!(events[0].payload["parent_session_id"], parent);
+        let dto = &index.live(parent).unwrap().dto;
+        assert_eq!(dto["subagents"][0]["child_session_id"], child);
+        assert!(dto["subagents"][1]["child_session_id"].is_null());
+        let update = event(81, "session.updated", json!({"id":81,"parent_session_id":92}));
+        let live = index.translate("boot", 81, update).unwrap();
+        assert_eq!(live.payload["parent_session_id"], parent);
+        assert_eq!(index.live(child).unwrap().dto["parent_session_id"], parent);
+
+        // A local id reused after restart cannot point at an old boot.
+        let mut orphan = session(81, "orphan");
+        orphan.dto["parent_session_id"] = json!(92);
+        let next = index.apply_snapshot("next", vec![orphan], 2);
+        let created = next.iter().find(|e| e.kind == "session.created").unwrap();
+        assert!(created.payload["parent_session_id"].is_null());
     }
 
     #[test]
@@ -587,6 +635,7 @@ mod tests {
         index.apply_snapshot("boot", vec![session(4, "old")], 1);
         let id = index.cloud_id("boot", 4).unwrap();
         let events = index.translate_history(
+            "boot",
             id,
             &[
                 json!({"session_id": 4, "ts": 1, "type": "message", "payload": {}, "seq": 95}),

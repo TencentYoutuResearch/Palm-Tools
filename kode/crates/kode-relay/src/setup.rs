@@ -171,7 +171,7 @@ pub(crate) async fn history(
         .devices
         .get(&device_id)
         .ok_or_else(|| ApiError::NotFound("device".into()))?;
-    let mut events = device.sessions.translate_history(session_id, &raw);
+    let mut events = device.sessions.translate_history(device.boot_id.as_deref().unwrap_or_default(), session_id, &raw);
     events.extend(
         device
             .commands

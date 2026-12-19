@@ -1430,6 +1430,8 @@ export class RuntimeBridge {
           reasoning_effort: selection.reasoningEffort ?? profile.defaultReasoningEffort ?? null,
         },
       })
+      this.markDirty(sessionId)
+      if (!deferPublish) await this.publish({ coldLimit: 0, dirtyOnly: true, dirtyIds: [sessionId] })
       return result
     }
     if (kind === 'mode') {
@@ -1630,7 +1632,7 @@ export class RuntimeBridge {
           let result
           try { result = { value: await this.execute(command) } } catch (error) { result = { error: error.message } }
           await this.settleOne(command.id, result)
-          lastPublished = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release' || command.kind === 'create_session'
+          lastPublished = command.kind === 'model' || command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release' || command.kind === 'create_session'
         }
       }
     }

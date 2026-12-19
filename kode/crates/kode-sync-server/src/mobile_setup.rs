@@ -452,7 +452,8 @@ pub(super) fn complete(
         let (cloud_id, created, dto) = {
             let mut db = state.inner.db.lock();
             let tx = db.transaction()?;
-            let result = upsert_session_tx(&tx, device_id, boot_id, local_id, body)?;
+            let mut result = upsert_session_tx(&tx, device_id, boot_id, local_id, body)?;
+            remap_snapshot(&tx, device_id, boot_id, result.0, &mut result.2)?;
             tx.commit()?;
             result
         };

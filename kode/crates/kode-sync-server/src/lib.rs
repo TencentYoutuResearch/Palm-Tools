@@ -1807,6 +1807,9 @@ fn sync_session_snapshot(
                 updated.push((cloud_id, dto));
             }
         }
+        for (id, dto) in created.iter_mut().chain(updated.iter_mut()) {
+            remap_snapshot(&tx, device_id, boot_id, *id, dto)?;
+        }
         vanished.extend(live.into_iter().filter(|id| !present.contains(id)));
         tx.commit()?;
     }
@@ -1869,6 +1872,28 @@ fn expire_worker_sessions(
                 json!({"reason":"worker_offline"}),
             ),
         );
+    }
+    Ok(())
+}
+
+fn remap_links(db: &Connection, device: &str, boot: &str, dto: &mut Value) -> Result<(), ApiError> {
+    for field in kode_relay_protocol::session_references(dto) {
+        let Some(local) = field.as_u64() else { *field = Value::Null; continue };
+        let id = db.prepare_cached(
+            "SELECT id FROM sessions WHERE device_id=?1 AND local_id=?3
+             AND (boot_id=?2 OR local_id>=1099511627776)
+             AND json_extract(dto_json, '$.status') IS NOT 'exited'
+             ORDER BY (boot_id=?2) DESC,id DESC LIMIT 1"
+        )?.query_row(params![device, boot, local as i64], |row| row.get::<_, i64>(0)).optional()?;
+        *field = json!(id);
+    }
+    Ok(())
+}
+
+fn remap_snapshot(tx: &Transaction<'_>, device: &str, boot: &str, id: i64, dto: &mut Value) -> Result<(), ApiError> {
+    if kode_relay_protocol::session_references(dto).next().is_some() {
+        remap_links(tx, device, boot, dto)?;
+        tx.execute("UPDATE sessions SET dto_json=?1 WHERE id=?2", params![dto.to_string(), id])?;
     }
     Ok(())
 }
@@ -2008,7 +2033,10 @@ fn persist_agent_event(
                 "legacy desktop event without seq; upstream_seq omitted"
             );
         }
-        let envelope = translate_agent_event(cloud_id, event)?;
+        let mut envelope = translate_agent_event(cloud_id, event)?;
+        if matches!(envelope.kind.as_str(), "session.created" | "session.updated") {
+            remap_links(&db, device_id, boot_id, &mut envelope.payload)?;
+        }
         // Runtime status is projection state, not conversation history. It can
         // flip thousands of times while a session remains open, so persisting
         // every transition eventually crowds messages out of bounded history
@@ -2262,7 +2290,10 @@ async fn get_history(
                     ) {
                         continue;
                     }
-                    let envelope = translate_agent_event(session_id, event)?;
+                    let mut envelope = translate_agent_event(session_id, event)?;
+                    if matches!(envelope.kind.as_str(), "session.created" | "session.updated") {
+                        remap_links(&tx, &auth.worker_id, &boot_id, &mut envelope.payload)?;
+                    }
                     store_event(&tx, &auth.worker_id, &boot_id, local_id, &envelope, true)?;
                 }
                 tx.commit()?;
@@ -3118,6 +3149,25 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["type"], "message");
         assert_eq!(history[0]["payload"]["text"], "still visible");
+    }
+
+    #[test]
+    fn snapshot_resolves_forward_and_missing_relationships() {
+        let (_dir, state) = state();
+        state.inner.db.lock().execute(
+            "INSERT INTO devices(id,installation_id,name,token_hash,created_at,last_seen_at)
+             VALUES('d','i','desktop','x',1,1)", [],
+        ).unwrap();
+        let mut mobile = state.mobile_bus("d").subscribe();
+        sync_session_snapshot(&state, "d", "boot", vec![
+            AgentSession { local_id: 71, dto: json!({"id":71,"status":"idle","parent_session_id":92}) },
+            AgentSession { local_id: 92, dto: json!({"id":92,"status":"idle","subagents":[{"child_session_id":71},{"child_session_id":88}]}) },
+        ]).unwrap();
+        let mut rows = [mobile.try_recv().unwrap(), mobile.try_recv().unwrap()];
+        rows.sort_by_key(|e| e.payload["parent_session_id"].is_null());
+        assert_eq!(rows[0].payload["parent_session_id"], rows[1].session_id);
+        assert_eq!(rows[1].payload["subagents"][0]["child_session_id"], rows[0].session_id);
+        assert!(rows[1].payload["subagents"][1]["child_session_id"].is_null());
     }
 
     #[test]

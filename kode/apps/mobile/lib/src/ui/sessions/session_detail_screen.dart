@@ -540,7 +540,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     });
     // 消费到新消息后按最新语义 seq 推进 seen(内部 try/catch 静默降级)。
     unawaited(_advanceSeen());
-    if ((changed || before.$4 != _liveStatus) &&
+    if ((changed || before.$5 != _liveStatus) &&
         pinned &&
         _visible &&
         !_liveScrollScheduled) {
@@ -984,8 +984,20 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         reasoningEffort: selected.reasoningEffort,
       );
       if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
-      // Model metadata arrives from the desktop; never replace it with an alias.
-      ref.invalidate(sessionsProvider);
+      setState(() {
+        _meta = {
+          ..._meta,
+          'model': selected.model,
+          'reasoning_effort': selected.reasoningEffort,
+        };
+      });
+      ref.read(sessionsProvider.notifier).confirmModel(
+        widget.sessionId,
+        selected.model,
+        selected.reasoningEffort,
+      );
+      // The next desktop event reconciles aliases and defaults. An immediate
+      // list request can still return the pre-command snapshot.
     } catch (error) {
       if (mounted && identical(api, ref.read(apiClientProvider))) {
         ScaffoldMessenger.of(
@@ -1168,10 +1180,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final summary = related.where((s) => s.id == widget.sessionId).firstOrNull;
     final backendKey =
         summary?.backendKey ?? (_meta['backend_key'] as String?) ?? 'agent';
-    final model = metaModel.isNotEmpty ? metaModel : summary?.model ?? '';
-    final effort = _meta.containsKey('reasoning_effort')
+    // History can contain an older selection. A live summary also owns
+    // explicit effort clears, even when the previous meta had a value.
+    final model = summary?.model.isNotEmpty == true ? summary!.model : metaModel;
+    final effort = summary == null
         ? _meta['reasoning_effort'] as String?
-        : summary?.reasoningEffort;
+        : summary.reasoningEffort;
     final modelLabel = effort == null || effort.isEmpty
         ? model
         : '$model · ${ReasoningEffortOption.displayLabel(effort)}';

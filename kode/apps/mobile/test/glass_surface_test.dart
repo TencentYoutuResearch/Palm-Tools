@@ -164,6 +164,9 @@ void main() {
       await tester.tap(find.text('Apply'));
       await tester.pumpAndSettle();
       expect(api.selections, [(1, 'gpt-test', 'low')]);
+      await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-test · Low'), findsOneWidget);
       events.add(
         Envelope(
           protocolVersion: 'v1',
@@ -171,14 +174,13 @@ void main() {
           sessionId: 1,
           ts: 10,
           type: 'meta',
-          payload: {'reasoning_effort': 'low'},
+          payload: {'reasoning_effort': 'high'},
         ),
       );
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('session-composer-input')));
-      await tester.pumpAndSettle();
-      expect(find.text('gpt-test · Low'), findsOneWidget);
+      expect(find.text('gpt-test · High'), findsOneWidget);
     },
   );
 

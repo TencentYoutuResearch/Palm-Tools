@@ -43,6 +43,7 @@ test('lists model efforts and projects an effort-only switch before the next tur
   await bridge.execute({
     id: 'effort-switch', kind: 'model', session_id: 's', payload: { model: 'm', reasoning_effort: 'high' },
   }, { deferPublish: true })
+  assert.equal(bridge.dirtyIds.has('s'), true)
   assert.equal(flushed, true)
   assert.equal(next.reasoningEffort, 'high')
   assert.deepEqual(bridge.extra.get('s')[0].payload, { model: 'm', reasoning_effort: 'high' })
@@ -66,9 +67,12 @@ test('runtime exposes Fast capabilities and sends Fast-only or combined changes 
   const { models } = await bridge.execute({ kind: 'models', payload: { backend_key: 'dsh:worker' } })
   assert.deepEqual(models[0].fastCapability, fastCapability)
   assert.deepEqual(models[0].modelConfigOptions, model.modelConfigOptions)
+  const publications = []
+  bridge.publish = async options => publications.push(options)
   const select = payload => bridge.execute({ kind: 'model', session_id: 's', id: 'switch', payload: { model: 'grok', ...payload } })
   await select({ fast: false })
   await select({ fast: true, model_config: { context: '256k' }, reasoning_effort: 'high' })
+  assert.deepEqual(publications, Array(2).fill({ coldLimit: 0, dirtyOnly: true, dirtyIds: ['s'] }))
   assert.equal(calls[0].fast, false)
   assert.deepEqual(calls[1], { sessionId: 's', profileId: 'worker', model: 'grok', fast: true, reasoningEffort: 'high', modelConfig: { context: '256k' } })
   await assert.rejects(select({ fast: 'false' }), /Fast/)
