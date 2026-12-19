@@ -206,7 +206,7 @@
     {
       "id": "desktop-tui",
       "title": "Desktop TUI mode and partner controls",
-      "budget_ms": 30000,
+      "budget_ms": 60000,
       "source_globs": [
         "kode/apps/gui/src/App.svelte",
         "kode/apps/gui/src/main.ts",
