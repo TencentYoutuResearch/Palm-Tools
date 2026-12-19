@@ -6,6 +6,7 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProposalDetails {
+    pub verified_by: Vec<String>,
     pub evidence: Vec<String>,
     pub applies_to: Vec<String>,
     pub subsystem: Option<String>,
@@ -82,6 +83,7 @@ impl MemoryStore {
             }
         }
         details.validate()?;
+        crate::fact::validate_verified_by(&details.verified_by)?;
         let _lock = self.lock_vault()?;
         self.validate_replacement(supersedes.as_deref(), &scope_str)?;
         // Verified aliases only participate in duplicate checks. Replacements,
@@ -121,6 +123,11 @@ impl MemoryStore {
                 for item in &details.evidence {
                     if p.meta.evidence.len() < 12 && !p.meta.evidence.contains(item) {
                         p.meta.evidence.push(item.clone());
+                    }
+                }
+                for item in &details.verified_by {
+                    if p.meta.verified_by.len() < 16 && !p.meta.verified_by.contains(item) {
+                        p.meta.verified_by.push(item.clone());
                     }
                 }
                 if restrictions.is_empty() {
@@ -229,6 +236,7 @@ impl MemoryStore {
             evidence: details.evidence,
             contributors: vec![],
             last_verified_at: None,
+            verified_by: details.verified_by,
         };
         let pending = PendingFact {
             meta,

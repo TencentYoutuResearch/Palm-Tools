@@ -2879,3 +2879,24 @@ async fn partner_main_overrides_stale_child_link_and_watch_history_and_rejects_a
         .send().await.unwrap();
     assert_eq!(link.status(), reqwest::StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn role_eval_route_requires_admin_and_filters_repo() {
+    let s = server().await;
+    let client = reqwest::Client::new();
+    let endpoint = format!("{}/api/v1/messaging/evolution/roles", s.url);
+    assert!(!client.get(&endpoint).send().await.unwrap().status().is_success());
+    let get = |url: &str| client.get(url).bearer_auth(ADMIN);
+    let empty: Value = get(&endpoint).send().await.unwrap().json().await.unwrap();
+    assert_eq!(empty, json!([]));
+    s.hub.store.save_document("session-tree", 0, json!({"links":{
+        "child":{"agent":"codex","model":"test","created":1,"repo_slug":"org/repo"}
+    }})).unwrap();
+    s.hub.ext.store.set_state("session_create:fixture", &json!({"status":"completed","result":{
+        "role_id":"review","target":{"node_id":"ext-test","session_id":"child"}
+    }})).unwrap();
+    let roles: Value = get(&format!("{endpoint}?repo=org/repo")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(roles[0]["role_key"], "review");
+    let empty: Value = get(&format!("{endpoint}?repo=org/other")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(empty, json!([]));
+}

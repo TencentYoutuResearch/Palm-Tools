@@ -97,8 +97,29 @@ impl Default for Kind {
 }
 
 /// frontmatter 里的元数据。
+pub(crate) fn validate_verified_by(entries: &[String]) -> Result<()> {
+    anyhow::ensure!(entries.len() <= 16, "verified_by allows up to 16 references");
+    for entry in entries {
+        let valid_component = |part: &str| {
+            !matches!(part, "" | "." | "..")
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        let valid = match entry.strip_prefix("walkthrough:") {
+            Some(id) => valid_component(id),
+            None => entry.split('/').all(valid_component),
+        };
+        anyhow::ensure!(
+            valid && entry.len() <= 256,
+            "verified_by requires relative test paths or walkthrough IDs (up to 256 bytes each)"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FactMeta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_by: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_local: bool,
     pub id: String,     // ULID
@@ -332,6 +353,7 @@ mod tests {
                 evidence: vec![],
                 contributors: vec![],
                 last_verified_at: None,
+                verified_by: vec![],
             },
             body: "PtyHost::kill 必须用 clone_killer()。".into(),
         };
@@ -431,6 +453,7 @@ deprecated: false
                 evidence: vec![],
                 contributors: vec![],
                 last_verified_at: None,
+                verified_by: vec![],
             },
             body: "see related ids".into(),
         };
@@ -472,6 +495,7 @@ deprecated: false
                 evidence: vec![],
                 contributors: vec![],
                 last_verified_at: None,
+                verified_by: vec![],
             },
             body: "记录 PtyHost::kill 走过的弯路。".into(),
         };
@@ -598,6 +622,7 @@ links:
                 evidence: vec![],
                 contributors: vec![],
                 last_verified_at: None,
+                verified_by: vec![],
             },
             body: "test".into(),
         };
@@ -605,5 +630,25 @@ links:
         assert!(md.contains("title: Pty Kill Deadlock Fix"));
         let parsed = Fact::from_markdown(&md).unwrap();
         assert_eq!(parsed.meta.title.as_deref(), Some("Pty Kill Deadlock Fix"));
+    }
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::*;
+
+    #[test]
+    fn verification_frontmatter_roundtrip() {
+        let old = "---\nid: old\nauthor: test\nscope: shared\ncreated: '2026-01-01'\n---\nBody\n";
+        let mut fact = Fact::from_markdown(old).unwrap();
+        assert!(fact.meta.verified_by.is_empty());
+        assert!(!fact.to_markdown().unwrap().contains("verified_by"));
+        fact.meta.verified_by = vec!["tests/example.rs".into(), "walkthrough:settings".into()];
+        validate_verified_by(&fact.meta.verified_by).unwrap();
+        let roundtrip = Fact::from_markdown(&fact.to_markdown().unwrap()).unwrap();
+        assert_eq!(roundtrip.meta.verified_by, fact.meta.verified_by);
+        for invalid in ["../test".into(), "/test".into(), "walkthrough:".into(), "a".repeat(257)] {
+            assert!(validate_verified_by(&[invalid]).is_err());
+        }
     }
 }
