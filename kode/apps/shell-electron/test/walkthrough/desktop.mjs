@@ -130,8 +130,13 @@ export async function desktopTui({ inShell, until, profile }) {
     await inShell("window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, ctrlKey: true }))")
     await until(() => inShell("!!document.querySelector('.mode-tab')"), 'desktop work mode settings')
     await inShell("document.querySelector('.mode-tab').click()")
-    await until(() => inShell("!!document.querySelector('.mode-switch:not(:disabled)')"), 'work mode switch')
-    await inShell("document.querySelector('.mode-switch').click()")
+    await until(() => inShell(`(() => {
+      const button = document.querySelector('.mode-switch:not(:disabled)')
+      if (!button) return false
+      button.click()
+      return true
+    })()`), 'work mode switch')
+    await until(() => inShell("!document.querySelector('.mode-tab')"), 'work mode settings closed')
   }
   const dshVisible = () => inShell("(async () => (await window.kodeShell.invoke('walkthrough_view_snapshot')).dsh?.visible)()")
   await switchMode()
