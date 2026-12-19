@@ -349,6 +349,12 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
         if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.exited") {
             return;
         }
+        if topic == "session.exited" && report.is_none()
+            && hub.ctx.upgrade().and_then(|ctx| ctx.runtimes.snapshot(session))
+                .is_some_and(|dto| empty_gui_exit(hub, session, &dto))
+        {
+            return;
+        }
         enrich(hub, session, payload, topic == "session.exited")
     };
     let workspace = payload["workspace"].as_str().map(str::to_owned);
@@ -376,6 +382,19 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
         }
         batch.events.push((topic.to_owned(), payload.clone()));
     }
+}
+
+pub(super) fn empty_gui_exit(hub: &Hub, id: u64, dto: &Value) -> bool {
+    let store = &hub.ext.store;
+    dto["runtime"] == "gui" && dto["status"] == "exited"
+        && dto["last_final_message"].is_null()
+        && dto["final_message"].is_null()
+        && matches!(store.last_final_message(id), Ok(None))
+        && matches!(store.has_session_turn(id), Ok(false))
+        && matches!(store.run_by_session(id), Ok(None))
+        && matches!(store.tasks_by_session(id), Ok(tasks) if tasks.is_empty())
+        && matches!(store.has_open_session_task(Some(id), dto["runtime_session_id"].as_str().unwrap_or_default()), Ok(false))
+        && matches!(hub.store.last_completion_text(&super::relay::report_source_keys(hub, id)), Ok(None))
 }
 
 pub(super) fn main_owner(hub: &Hub, session: u64) -> Option<String> {

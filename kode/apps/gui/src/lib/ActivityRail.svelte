@@ -21,6 +21,7 @@
     onOpenMemory: () => void
     onOpenPlugins: () => void
     panels: PanelTarget[]
+    showExtensions?: boolean
     /** `panelKey` of the panel in front, null when none is. */
     activePanel: string | null
     panelBadges: Record<string, number>
@@ -43,6 +44,7 @@
     onOpenMemory,
     onOpenPlugins,
     panels,
+    showExtensions = true,
     activePanel,
     panelBadges,
     onOpenPanel,
@@ -112,6 +114,7 @@
     </button>
   </div>
 
+  {#if showExtensions}
   <div class="rail-sep" aria-hidden="true"></div>
 
   <div class="rail-group">
@@ -133,6 +136,8 @@
       <Icon name="layout-grid" size={18} />
     </button>
   </div>
+
+  {/if}
 
   <div class="rail-spacer"></div>
 

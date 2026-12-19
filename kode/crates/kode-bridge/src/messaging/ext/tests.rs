@@ -927,7 +927,7 @@ async fn session_index_round_trips_monitor_interface_options() {
 }
 
 #[tokio::test]
-async fn session_tools_pin_cursor_delegation_role_options_and_reject_tui() {
+async fn session_tools_preserve_cursor_role_options_in_dsh_and_omit_them_in_tui() {
     let s = server().await;
     let register = |id: &str| s.hub.store.register(crate::messaging::model::RegisterRequest {
         session_id: id.into(), runtime: "dsh".into(), title: id.into(), owner_token: None,
@@ -942,11 +942,25 @@ async fn session_tools_pin_cursor_delegation_role_options_and_reject_tui() {
     let create = |runtime: &str| http.post(format!("{}/api/v1/messaging/session-tools/call", s.url))
         .bearer_auth(&caller.owner_token)
         .json(&json!({"name":"kode_sessions_create","arguments":{"title":"Review-Change","task":"Check",
-            "runtime":runtime,"role_id":"review","cwd":work.path(),"idempotency_key":"cursor-review"}}))
+            "runtime":runtime,"role_id":"review","cwd":work.path(),"idempotency_key":format!("cursor-review-{runtime}")}}))
         .send();
-    let rejected = create("tui").await.unwrap();
-    assert!(rejected.status().is_client_error());
-    assert!(rejected.text().await.unwrap().contains("DSH"));
+    let mut agents = s.hub.store.document("agents").unwrap();
+    agents["value"]["desktop_backends"]["cursor"] =
+        json!({"command":"test-cli","protocol":"cursor","enabled":true});
+    s.hub.store.save_document("agents", agents["revision"].as_u64().unwrap(), agents["value"].clone()).unwrap();
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _gui = host(s.ctx.clone(), recorded.clone());
+    for _ in 0..100 {
+        if s.ctx.runtimes.available("gui") { break; }
+        tokio::task::yield_now().await;
+    }
+    let tui: Value = create("tui").await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(tui["runtime"], "tui");
+    let gui_create = recorded.lock().creates[0].clone();
+    assert_eq!(gui_create["backend_key"], "cursor");
+    assert_eq!(gui_create["model"], "grok");
+    assert!(gui_create.get("fast").is_none());
+    assert!(gui_create.get("model_config").is_none());
     let runtime = &s.ctx.runtimes;
     runtime.publish(&s.ctx, serde_json::from_value(json!({
         "runtime":"dsh","boot_id":"dsh-test","sessions":[]
@@ -962,7 +976,7 @@ async fn session_tools_pin_cursor_delegation_role_options_and_reject_tui() {
                 assert_eq!(payload["backend_key"], "dsh:builtin-cursor");
                 assert_eq!(payload["fast"], false);
                 assert_eq!(payload["model_config"], role["modelConfig"]);
-                let digest = super::store::digest("cursor-caller\ncursor-review");
+                let digest = super::store::digest("cursor-caller\ncursor-review-dsh");
                 let state = s.hub.ext.store.state(&format!("session_create:{}", &digest[..48])).unwrap().unwrap();
                 assert_eq!(state["route"], role);
                 assert!(state["route_fingerprint"].is_string());
@@ -2808,4 +2822,60 @@ async fn exit_watch_recovers_a_delivered_completion_without_overwriting_final_te
     let final_text = json!({"final_message":{"text":"Final answer"}});
     let exit = super::watches::enrich(&s.hub, id, &final_text, true);
     assert_eq!(exit["final_message"], final_text["final_message"]);
+}
+
+#[tokio::test]
+async fn empty_gui_exit_is_ignored_but_a_started_turn_is_reportable() {
+    let s = server().await;
+    let published = publish(&s.ctx, "exited", json!([]));
+    let id = published["sessions"][0]["id"].as_u64().unwrap();
+    let mut dto = s.ctx.runtimes.snapshot(id).unwrap();
+    s.hub.ext.store.append(id, "session.exited", &json!({})).unwrap();
+    assert!(super::watches::empty_gui_exit(&s.hub, id, &dto));
+    let snapshot = super::progress::snapshot(&s.hub, 0, None, None).await.unwrap();
+    assert!(snapshot["sessions"].as_array().unwrap().is_empty());
+    dto["runtime"] = json!("dsh");
+    assert!(!super::watches::empty_gui_exit(&s.hub, id, &dto));
+    dto["runtime"] = json!("gui");
+    s.hub.ext.store.append(id, "session.turn_started", &json!({})).unwrap();
+    assert!(!super::watches::empty_gui_exit(&s.hub, id, &dto));
+    let snapshot = super::progress::snapshot(&s.hub, 0, None, None).await.unwrap();
+    assert_eq!(snapshot["sessions"][0]["session_id"], id);
+}
+
+#[tokio::test]
+async fn partner_main_overrides_stale_child_link_and_watch_history_and_rejects_a_new_link() {
+    let s = server().await;
+    let target = "gui:main";
+    let published = publish_as(&s.ctx, target, "claude", "idle", json!([]));
+    let id = published["sessions"][0]["id"].as_u64().unwrap();
+    let bot = bots(&s, json!({"action":"upsert","bot":{"name":"Main","backend_key":"claude"}})).await;
+    bots(&s, json!({"action":"set_main_session","id":bot["saved_id"],"session":{"runtime":"gui","session_id":target}})).await;
+    s.hub.store.save_document("session-tree", 0, json!({"version":1,"links":{
+        (target): {"child_id":id,"kind":"helper","parent":"stale-parent"}
+    }})).unwrap();
+    s.hub.ext.store.insert_run(&super::store::RunRecord {
+        id: "historical-run".into(), watch_id: "historical-watch".into(),
+        bot: bot["saved_id"].as_str().unwrap().into(), status: "queued".into(), trigger: json!({}),
+        session_id: None, session_uuid: None, workspace: None, summary: String::new(),
+        error: None, seen: false, started: crate::now_ms(), finished: None,
+    }).unwrap();
+    s.hub.ext.store.run_started("historical-run", id, Some(target)).unwrap();
+    s.hub.ext.store.finish_run("historical-run", "completed", "Prior report", None).unwrap();
+    let http = reqwest::Client::new();
+    let principal = s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: target.into(), runtime: "gui".into(), title: "Main".into(), owner_token: None,
+    }).unwrap();
+    let catalog: Value = http.get(format!("{}/api/v1/messaging/session-tools/catalog",s.url))
+        .bearer_auth(&principal.owner_token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_ne!(catalog["memoryConfig"]["read_only"], true);
+    assert_eq!(catalog["delegationAutoTrigger"], true);
+    let caller = s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: "different-parent".into(), runtime: "dsh".into(), title: "Parent".into(), owner_token: None,
+    }).unwrap();
+    let link = http.post(format!("{}/api/v1/messaging/session-tools/call",s.url))
+        .bearer_auth(&caller.owner_token)
+        .json(&json!({"name":"kode_sessions_link","arguments":{"session_id":id.to_string()}}))
+        .send().await.unwrap();
+    assert_eq!(link.status(), reqwest::StatusCode::BAD_REQUEST);
 }

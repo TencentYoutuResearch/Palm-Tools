@@ -1,4 +1,5 @@
 import { visiblePoll } from './visible_poll'
+import { runtimeNativeThread } from './runtime_switch_batch'
 import { writable, get, derived } from 'svelte/store'
 import { invoke, type UnlistenFn } from './host_bridge.ts'
 import {
@@ -33,6 +34,12 @@ import { isWindowsUserAgent } from './platform'
 
 export interface TabInfo {
   sharedRuntime?: boolean
+  migratedAt?: number
+  migrationHadTurn?: boolean
+  supersedesSharedId?: string
+  botId?: string
+  guiRuntimeSessionId?: string | null
+  nativeThreadId?: string
   dshSessionId?: string
   transportKind?: 'acp' | 'pty'
   id: SessionId
@@ -125,6 +132,10 @@ export interface NewTabOptions {
   /// Optional bot persona injected onto `--append-system-prompt`.
   systemPrompt?: string | null
   autoName?: boolean
+  migrationResume?: boolean
+  supersedesSharedId?: string
+  botId?: string
+  title?: string
   /// Cold restore: spawn without stealing focus or double-persisting.
   activate?: boolean
   persist?: boolean
@@ -132,6 +143,23 @@ export interface NewTabOptions {
 
 /// 新建 tab。所有 spawn 路径(BackendChooser / restoreTabs / 命令面板 quick pick)都走这里。
 /// `permissionMode` 是用户视角("default" / "bypass"),后端会翻译成子进程实际取值。
+const recentProcessExits = new Map<SessionId, number>()
+export const fastMigrationExit = writable<{ backendKey: string; sessionId: string } | null>(null)
+
+export function stageColdTerminal(tab: TabInfo, options: NewTabOptions = {}): TabInfo {
+  const persisted = sessionTabToPersisted({ ...tab, sharedRuntime: false, transportKind: 'pty' })
+  const cold = coldTabFromStep(persisted, {
+    transportKind: 'pty', cwd: tab.cwd, resumeSessionId: tab.sessionId,
+    endpointId: ENDPOINT_LOCAL, model: tab.model,
+    permissionMode: tab.permissionMode as 'default' | 'bypass' | null,
+    ...options,
+  } as Parameters<typeof coldTabFromStep>[1]) as unknown as TabInfo
+  const staged = { ...cold, botId: options.botId, migratedAt: undefined }
+  tabs.update(list => [...list, staged])
+  schedulePersist()
+  return staged
+}
+
 export async function newTab(
   backendKey: string,
   opts: NewTabOptions = {},
@@ -142,6 +170,7 @@ export async function newTab(
       ? endpointIpc.discoverBackendModels(endpointId.id, backendKey)
       : ipc.discoverBackendModels(backendKey),
   )
+  const startedAt = Date.now()
   const s: SpawnedSession = await ipc.spawnSession(
     backendKey,
     80,
@@ -156,11 +185,19 @@ export async function newTab(
     systemPrompt ?? null,
     opts.autoName ?? false,
   )
+  if (opts.migrationResume && (recentProcessExits.get(s.id) ?? 0) >= startedAt) {
+    if (resumeSessionId) fastMigrationExit.set({ backendKey, sessionId: resumeSessionId })
+    throw new Error('The resumed CLI exited during startup')
+  }
   const t: TabInfo = {
     id: s.id,
     transportKind: s.transport_kind,
     backendKey: s.backend_key,
-    title: s.title,
+    title: opts.title ?? s.title,
+    botId: opts.botId,
+    migratedAt: opts.migrationResume ? startedAt : undefined,
+    supersedesSharedId: opts.supersedesSharedId,
+    guiRuntimeSessionId: s.runtime_session_id,
     model: s.model,
     // 后端 resolve_session_cwd 会兜底(显式 > override > KODE_CWD > current_dir > $HOME),
     // 前端没传 cwd 时也能拿到真实生效路径,所以优先用 s.cwd。
@@ -170,10 +207,13 @@ export async function newTab(
     permissionMode: permissionMode ?? null,
     // 后端返回的 endpoint_id 是权威来源(用户传 null 时后端兜底成 Local)
     endpointId: s.endpoint_id,
-    titlePinned: false,
+    titlePinned: Boolean(opts.title),
     status: sessionStatuses.get(s.id) ?? (s.endpoint_id.kind === 'remote' ? 'idle' : 'starting'),
   }
-  tabs.update((arr) => upsertSessionTab(arr, t, sessionMetadata, true))
+  tabs.update((arr) => upsertSessionTab(
+    opts.supersedesSharedId ? arr.filter(tab => !tab.sharedRuntime || tab.dshSessionId !== opts.supersedesSharedId) : arr,
+    t, sessionMetadata, true,
+  ))
   if (opts.activate !== false) activeId.set(s.id)
   if (opts.activate !== false) ensureMounted(s.id)
   if (opts.persist !== false) schedulePersist()
@@ -255,6 +295,12 @@ export function ensureTabStarted(id: SessionId): Promise<SessionId> | null {
       spawned = await newTab(launch.persisted.backend_key, {
         ...options, transportKind: 'pty', activate: false, persist: false,
       })
+    }
+    const botId = options.botId
+    if (botId && spawned.guiRuntimeSessionId) {
+      await ipc.mutateBots({ action: 'set_main_session', id: botId, session: {
+        runtime: 'gui', session_id: spawned.guiRuntimeSessionId,
+      } }).catch(error => console.warn('[bots] rebinding restored partner', error))
     }
     replaceColdTabId(id, spawned.id)
     return spawned.id
@@ -354,7 +400,7 @@ const sharedPersistSignature = (list: TabInfo[]) =>
     .filter((tab) => tab.sharedRuntime && tab.exited == null && tab.status !== 'exited')
     .map((tab) => `${tab.backendKey}\0${tab.sessionId ?? ''}\0${tab.dshSessionId ?? ''}\0${tab.cwd ?? ''}\0${tab.title}\0${tab.model}`)
     .join('\n')
-type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; tokens?: { total?: number } }
+type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; session_uuid?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; tokens?: { total?: number } }
 // The workbench can list saved sessions while their DSH host is offline.
 export const dshOnline = writable(false)
 async function sharedSessions(): Promise<SharedSession[]> {
@@ -362,7 +408,16 @@ async function sharedSessions(): Promise<SharedSession[]> {
   dshOnline.set(!!snapshot.runtimes?.dsh)
   return snapshot.sessions.filter(row => row.runtime === 'dsh')
 }
-function sharedTab(row: SharedSession): TabInfo { return { id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp', backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, sessionId: row.native_thread_id ?? row.runtime_session_id, tokens: row.tokens?.total, status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle', endpointId: ENDPOINT_LOCAL } }
+function sharedTab(row: SharedSession): TabInfo {
+  const nativeThreadId = runtimeNativeThread(row)
+  return {
+    id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp',
+    backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, nativeThreadId,
+    sessionId: nativeThreadId ?? row.runtime_session_id, tokens: row.tokens?.total,
+    status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle',
+    endpointId: ENDPOINT_LOCAL,
+  }
+}
 /** Pull runtime-hosted (dsh) sessions now instead of waiting for the next poll. */
 export function syncSharedSessions(): Promise<void> { return refreshSharedSessions() }
 async function refreshSharedSessions() {
@@ -445,9 +500,16 @@ async function registerSessionEvents(signal: AbortSignal) {
     // Quitting ends every CLI with Kode: those tabs were not closed and must
     // come back next launch, so leave the list (and its saved copy) alone.
     if (quitting) return
+    const now = Date.now()
+    for (const [id, at] of recentProcessExits) if (now - at >= 3000) recentProcessExits.delete(id)
+    if (!m.closed) recentProcessExits.set(m.id, now)
     const ended = get(tabs).find((t) => t.id === m.id)
     // A phone closing the session is a close like closing the tab here; the
     // open list (and every client reading it) drops it.
+    if (!m.closed && ended?.migratedAt && ended.sessionId && Date.now() - ended.migratedAt < 3000
+      && !ended.migrationHadTurn) {
+      fastMigrationExit.set({ backendKey: ended.backendKey, sessionId: ended.sessionId })
+    }
     if (ended?.sessionId && !ended.sharedRuntime && !m.closed) exitedTabs.set(m.id, sessionTabToPersisted(ended))
     sessionStatuses.delete(m.id)
     sessionMetadata.delete(m.id)
@@ -531,6 +593,7 @@ async function registerSessionEvents(signal: AbortSignal) {
     attentionSince.delete(m.id)
   })
   await subscribe(ipc.onSessionTurnFinished, (m) => {
+    tabs.update(arr => arr.map(tab => tab.id === m.id && tab.migratedAt ? { ...tab, migrationHadTurn: true } : tab))
     tabs.update((arr) =>
       arr.map((t) => (t.id === m.id ? { ...t, attention: null } : t)),
     )
@@ -579,7 +642,7 @@ async function registerSessionEvents(signal: AbortSignal) {
   await subscribe(ipc.onSessionStatus, (m) => {
     sessionStatuses.set(m.id, m.status)
     tabs.update((arr) =>
-      arr.map((t) => (t.id === m.id ? { ...t, status: m.status } : t)),
+      arr.map((t) => (t.id === m.id ? { ...t, status: m.status, migrationHadTurn: t.migrationHadTurn || Boolean(t.migratedAt && m.status === 'busy') } : t)),
     )
   })
   await subscribe(ipc.onSessionFocusRequested, (m) => {

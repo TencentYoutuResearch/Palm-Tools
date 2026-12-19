@@ -3,7 +3,7 @@
 //! permission ceiling. Kode owns the identity; extensions (teams, routines,
 //! IM) only use it. Stored as one versioned workbench document.
 use super::{delegation_roles, integrations, model::valid_id, Hub};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -700,6 +700,11 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
             }
         }
     }
+    if let Change::Adopt { session, id: Some(_) } = &change {
+        if hub.ctx.upgrade().is_some_and(|ctx| super::ext::session_tools::is_partner_main(hub, &ctx, session, None)) {
+            bail!("a partner main conversation cannot be adopted as a child");
+        }
+    }
     let prepare_only = matches!(&change, Change::PrepareHome { .. });
     let saved_id = apply(&mut roster, change, crate::now_ms())?;
     if prepare_only {
@@ -799,6 +804,8 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
             }
             match id {
                 Some(id) if roster.bots.iter().any(|b| b.id == id) => {
+                    ensure!(!roster.bots.iter().any(|bot| bot.main_session.as_ref().is_some_and(|main| main.session_id == session)),
+                        "a partner main conversation cannot be adopted as a child");
                     roster.adopted.insert(session, id);
                 }
                 Some(_) => bail!("unknown bot"),

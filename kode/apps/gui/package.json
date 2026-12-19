@@ -33,7 +33,7 @@
     "test:message-text": "node --experimental-strip-types --test tests/message_text.test.ts",
     "tauri": "tauri",
     "test:monitor-new-session": "node --experimental-strip-types --test tests/monitor_new_session.test.ts",
-    "test:bot-notifications": "node --experimental-strip-types --test tests/bot_notifications.test.ts",
+    "test:bot-notifications": "node --experimental-strip-types --test tests/bot_notifications.test.ts tests/desktop_tui.test.ts",
     "test:model-usage-island": "node --experimental-strip-types --test tests/model_usage_island.test.ts",
     "test:button-audit": "node --experimental-strip-types --test tests/gui_button_audit.test.ts"
   },

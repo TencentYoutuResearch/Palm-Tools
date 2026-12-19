@@ -322,7 +322,8 @@ export class Views {
   commitHide(id, generation, { focusWindow = false } = {}) {
     if (this.destroyed || this.generations.get(id) !== generation || this.intents.get(id) !== 'hide') return
     const record = this.items.get(id)
-    if (record && record.visible) {
+    const wasVisible = Boolean(record?.visible)
+    if (record && wasVisible) {
       this.log('hide', record, { phase: 'electron-load', ...viewTiming(record, this.now()) })
       record.visible = false
       record.view.setVisible(false)
@@ -330,7 +331,7 @@ export class Views {
       this.desktop.hideOwner(record)
       this.syncOverlays()
     }
-    if (focusWindow && ![...this.items.values()].some(item => item.visible)) {
+    if ((focusWindow || wasVisible) && ![...this.items.values()].some(item => item.visible)) {
       this.window.webContents.focus()
     }
   }

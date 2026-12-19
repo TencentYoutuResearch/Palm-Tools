@@ -484,3 +484,13 @@ test('GUI polling follows committed DSH coverage and the renderer receives power
   assert.ok(h.calls.some(([name, value]) => name === 'kode:power' && value === false))
   assert.ok(h.calls.some(([name]) => name === 'kode:system-resume'))
 })
+
+test('hiding the last visible extension restores focus to the shell', async t => {
+  const h = createHarness()
+  t.after(() => h.views.destroy())
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  h.views.hide('kode.new-ui', 'dsh', { immediate: true })
+  assert.equal(h.calls.filter(([name]) => name === 'windowFocus').length, 1)
+  h.views.hide('kode.new-ui', 'dsh', { immediate: true })
+  assert.equal(h.calls.filter(([name]) => name === 'windowFocus').length, 1)
+})

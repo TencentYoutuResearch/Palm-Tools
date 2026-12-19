@@ -484,3 +484,62 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10 }
     await rm(root, { recursive: true, force: true })
   }
 })
+
+const engineeringPath = '/Users/gnoxia/Projects/Palm-Tools/kode/apps/gui/src/lib/Terminal.svelte'
+const prLink = 'https://github.com/TencentYoutuResearch/Palm-Tools/pull/224'
+const revision = 'f5adecb57c4f95b3acab1a8abff5899eff3b0b12'
+const engineeringReport = `状态：完成
+修复 ${engineeringPath} 的 Viewport.syncScrollArea 崩溃。
+Authorization: Bearer secret-value
+复验 ${prLink}，提交 ${revision}。
+Token 消耗 0 tok，owner_token 字段和 CancellationToken 保留。`
+
+test('sanitizing a partner report retains engineering paths, SHA and prose after an authorization line', () => {
+  const clean = sanitize(engineeringReport)
+  for (const value of [engineeringPath, prLink, revision, 'Viewport.syncScrollArea', 'Token 消耗', '0 tok', 'owner_token', 'CancellationToken']) {
+    assert.ok(clean.includes(value), value)
+  }
+  assert.doesNotMatch(clean, /Authorization|secret-value/)
+  assert.equal(sanitize('before\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nprivate-value\n-----END PGP PRIVATE KEY BLOCK-----\nafter'), 'before after')
+  const { turn } = fixture()
+  const events = [
+    { type: 'tool/call', data: { name: 'edit', callId: 'a', arguments: JSON.stringify({ path: 'src/IntegrationSettingsForTokenLedger.svelte' }) } },
+    { type: 'tool/result', data: { message: { toolCallId: 'a', isError: false } } },
+  ]
+  assert.deepEqual(signals(turn, events).paths, ['src/IntegrationSettingsForTokenLedger.svelte'])
+})
+
+test('child digest accepts normalized path and Token evidence', async () => {
+  const draft = { body: 'Guard   Viewport.syncScrollArea in kode/apps/gui/src/lib/Terminal.svelte.', evidence: [' Token 消耗 0 tok\nVerified against ' + revision], confidence: .93 }
+  const f = fixture(async () => JSON.stringify([draft]))
+  f.turn.messages = [relayInput({ id: 'engineering', in_reply_to: 'task', source: { node_id: 'n', session_id: 'child-id' }, content: engineeringReport }, 'engineering-input')]
+  await f.send()
+  assert.equal(f.logs.at(-1).reason, 'submitted')
+  assert.match(f.samples[0], /Viewport.syncScrollArea.*pull\/224.*owner_token/)
+  assert.doesNotMatch(f.samples[0], /secret-value/)
+  assert.equal(f.calls.at(-1).draft.body, 'Guard Viewport.syncScrollArea in kode/apps/gui/src/lib/Terminal.svelte.')
+  assert.equal(f.calls.at(-1).draft.evidence[0], 'Token 消耗 0 tok Verified against ' + revision)
+})
+
+test('a credential-only child report records sanitized_empty without sampling', async () => {
+  const f = fixture()
+  const content = '状态：完成\nAuthorization: Bearer private-value\nAPI_KEY=private-value'
+  f.turn.messages = [relayInput({ id: 'secret-report', in_reply_to: 'task', source: { node_id: 'n', session_id: 'child-id' }, content }, 'secret-input')]
+  await f.send()
+  assert.equal(f.samples.length, 0)
+  assert.equal(f.logs.at(-1).reason, 'sanitized_empty')
+  assert.equal(f.logs.at(-1).raw_chars, content.length)
+})
+
+test('a wholly sensitive ordinary turn records only the raw length', async () => {
+  const f = fixture()
+  const goal = 'Cookie: private-value'
+  const conclusion = 'API_KEY=private-value'
+  f.turn.messages[0].content = [{ type: 'text', text: goal }]
+  f.turn.conclusion = conclusion
+  await f.send()
+  assert.equal(f.samples.length, 0)
+  assert.deepEqual(f.logs[0], {
+    reason: 'sanitized_empty', trigger_kind: 'turn', raw_chars: goal.length + conclusion.length, input_chars: 0,
+  })
+})

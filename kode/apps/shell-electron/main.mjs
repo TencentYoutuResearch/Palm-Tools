@@ -188,6 +188,11 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
     await engineReady
     if (quitting || !trustedGui(event)) return null
     switch (command) {
+      case 'walkthrough_focus_shell': {
+        if (!walkthrough) throw new Error('Unsupported desktop RPC')
+        event.sender.focus()
+        return null
+      }
       case 'walkthrough_view_snapshot': {
         if (!walkthrough) throw new Error('Unsupported desktop RPC')
         const dsh = views.get('kode.new-ui', 'dsh')

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 
-export async function remoteDeviceResilience({ fixture, withRemoteFixture, dsh, until, getDirectoryVersion, signal, scan }) {
+export async function remoteDeviceResilience({ fixture, withRemoteFixture, dsh, until, getDirectoryVersion, signal, scan, inShell }) {
   const url = 'http://127.0.0.1:' + fixture.address().port
   await withRemoteFixture(dsh, url, async run => {
-    assert.equal(await run('document.hasFocus()'), false)
+    // Establish the background-view precondition after the fixture reload.
+    await inShell("window.kodeShell.invoke('walkthrough_focus_shell')")
+    await until(async () => !(await run('document.hasFocus()')), 'background remote view', 5000, signal)
     const switcher = '.kode-device-switcher-btn'
     await until(() => getDirectoryVersion() > 0 && run(`!!document.querySelector(${JSON.stringify(switcher)})`), 'remote switcher and directory', 30000, signal)
     const selectDevice = async (label) => {

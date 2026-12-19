@@ -13,8 +13,9 @@
 import { get, writable } from 'svelte/store'
 import { invoke } from './host_bridge.ts'
 import { diag, diagError } from './diagnostics'
-import { ENDPOINT_LOCAL, extensionIpc, ipc, type ExtensionInfo, type PersistedTab, type SessionId } from './ipc'
-import { activeId, adoptColdTab, closeTab, dshOnline, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
+import { botLaunchOptions } from './bot_sidebar'
+import { ENDPOINT_LOCAL, extensionIpc, ipc, type BotRoster, type ExtensionInfo, type PersistedTab, type SessionId } from './ipc'
+import { activeId, adoptColdTab, closeTab, dshOnline, fastMigrationExit, stageColdTerminal, schedulePersist, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
 import { initialMode, type StartupMode, type UiMode } from './startup_mode'
 import { effectiveLocale, t } from './i18n'
 import { extensionProgress, extensions, refreshExtensions, sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
@@ -29,6 +30,8 @@ import {
   protectedBotMainIds,
   reorderAfterBatch,
   runPool,
+  runtimeNativeThread,
+  transferToTui,
   shouldLogMoveBatch,
   SnapshotPoller,
   targetActiveAfterBatch,
@@ -43,6 +46,8 @@ type RuntimeRow = {
   id: number
   runtime: string
   backend_key: string
+  runtime_session_id?: string
+  cwd?: string
   session_uuid?: string | null
   native_thread_id?: string | null
   status: string
@@ -176,7 +181,11 @@ function restoreOrderAndFocus(
 ) {
   tabs.update((list) => reorderAfterBatch(list, initialOrder, replacements))
   const targetActive = targetActiveAfterBatch(previousActive, replacements, get(tabs))
-  if (targetActive != null) selectTab(targetActive)
+  if (targetActive != null) {
+    if (get(tabs).find(tab => tab.id === targetActive)?.cold) activeId.set(targetActive)
+    else selectTab(targetActive)
+  }
+  schedulePersist()
 }
 
 function createBatchProgress(
@@ -414,18 +423,19 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
  * parallel so dsh settles them in one batch publish, verifies exit via one
  * shared poller, and resumes PTYs with bounded concurrency.
  */
-async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, announce: boolean) {
+async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, announce: boolean, roster: BotRoster) {
   const initialOrder = get(tabs).map((t) => t.id)
   const previousActive = get(activeId)
   const { toResume, toDrop } = partitionTuiTargets(activeDue, get(tabs))
-  if (toDrop.length) await Promise.all(toDrop.map((tab) => dropCopy(tab)))
+  const mains = new Map(roster.bots.map(bot => [bot, protectedBotMainIds({ ...roster, bots: [bot] })]))
+  const mainOwner = (tab: TabInfo) => [...mains].find(([, ids]) => isProtectedBotMain(tab, ids))?.[0]
+  if (toDrop.length) await Promise.all(toDrop.filter(tab => !mainOwner(tab)).map((tab) => dropCopy(tab)))
   if (!toResume.length) return
   const replacements = new Map<SessionId, SessionId>()
   const progress = createBatchProgress('tui', announce, target, toResume, ['stop', 'resume'])
   // Should any terminal fail to resume, the roster retries it later.
   rememberAll(toResume)
   const exitPoller = new SnapshotPoller(SNAPSHOT_POLL_MS, runtimeSnapshot)
-  const resumeLimit = createLimiter(TUI_RESUME_CONCURRENCY)
   await Promise.all(toResume.map(async (tab) => {
     const native = tab.sessionId!
     try {
@@ -441,9 +451,22 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
       tabs.update((list) => list.filter((t) => t.id !== tab.id))
       mountedIds.update((ids) => ids.filter((id) => id !== tab.id))
       if (get(activeId) === tab.id) activeId.set(null)
-      const created = await resumeLimit(() =>
-        newTab(tab.backendKey, { cwd: tab.cwd, resumeSessionId: native, dshSessionId: tab.dshSessionId ?? null, endpointId: ENDPOINT_LOCAL }),
+      const bot = mainOwner(tab)
+      const options = {
+        ...(bot ? botLaunchOptions(bot, roster) : {}), cwd: tab.cwd, resumeSessionId: native,
+        dshSessionId: tab.dshSessionId ?? null, endpointId: ENDPOINT_LOCAL, migrationResume: true,
+      }
+      const foreground = tab.id === previousActive
+      const created = await transferToTui(tab.id, previousActive,
+        () => newTab(tab.backendKey, options),
+        () => stageColdTerminal(tab, options),
       )
+      if (bot && foreground) {
+        await ipc.mutateBots({
+          action: 'set_main_session', id: bot.id,
+          session: { runtime: 'gui', session_id: created.guiRuntimeSessionId ?? created.sessionId ?? native },
+        }).catch(error => diagError('switch', 'could not rebind partner main session', error, { bot: bot.id }))
+      }
       // The terminal holds it now, even before it reports its session id.
       forget(native)
       replacements.set(tab.id, created.id)
@@ -512,21 +535,13 @@ async function restoreRoster() {
     if (driven || get(migrationFailures)[key]) { kept.push(row); continue }
     toRestore.push(row)
   }
-  if (toRestore.length) {
-    const previous = get(activeId)
-    await runPool(toRestore, TUI_RESUME_CONCURRENCY, async (row) => {
-      if (preparingMode || get(uiMode) !== 'tui') { kept.push(row); return }
-      if (get(tabs).some((tab) => tab.sessionId === row.sessionId)) return
-      const key = `${row.backendKey}:${row.sessionId}`
-      try {
-        await newTab(row.backendKey, { cwd: row.cwd, resumeSessionId: row.sessionId, permissionMode: row.permissionMode, endpointId: ENDPOINT_LOCAL })
-      } catch (error) {
-        kept.push(row)
-        migrationFailures.update((all) => ({ ...all, [key]: error instanceof Error ? error.message : String(error) }))
-      }
-    })
-    // Restoring in the background must not steal focus.
-    if (previous != null && get(tabs).some((tab) => tab.id === previous)) selectTab(previous)
+  for (const row of toRestore) {
+    if (preparingMode || get(uiMode) !== 'tui') { kept.push(row); continue }
+    if (get(tabs).some(tab => tab.backendKey === row.backendKey && tab.sessionId === row.sessionId)) continue
+    stageColdTerminal({
+      id: 0, backendKey: row.backendKey, model: '', title: row.backendKey, cwd: row.cwd,
+      sessionId: row.sessionId, permissionMode: row.permissionMode,
+    }, { migrationResume: true })
   }
   // Keep anything remembered while this pass ran.
   const seen = new Set(rows.map((row) => row.sessionId))
@@ -592,6 +607,7 @@ async function openColdInView(target: SessionViewTarget, announce: boolean) {
 }
 
 async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarget) {
+  let roster: BotRoster | null = null
   const failed = get(migrationFailures)
   let due = get(tabs).filter((tab) =>
     (mode === 'view' ? movableToView(tab, target) : movableToTui(tab, target)) && settled(tab) && !failed[nativeKey(tab)],
@@ -604,14 +620,9 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
     const present = await Promise.all(due.map(hasTranscript))
     due = due.filter((_, index) => present[index])
   } else {
-    // Bot ("伙伴") main sessions are DSH-hosted conversations driven by watches
-    // and connectors. Moving them to TUI archives them in DSH and breaks the
-    // bot's main_session binding; skip them (and fail safe if the roster is
-    // temporarily unreachable).
-    const roster = await ipc.listBots().catch(() => null)
+    // Fetch ownership before archiving so a main conversation can be rebound.
+    roster = await ipc.listBots().catch(() => null)
     if (!roster || preparingMode) return
-    const botMains = protectedBotMainIds(roster)
-    due = due.filter((tab) => !isProtectedBotMain(tab, botMains))
   }
   if (shouldLogMoveBatch(due.length, announce)) {
     diag('info', 'switch', 'moving conversations', { to: mode, count: due.length, announce })
@@ -636,7 +647,7 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
     .filter((tab): tab is TabInfo => Boolean(tab && settled(tab)))
   if (!activeDue.length) return
   if (mode === 'view') await moveBatchToView(activeDue, target, announce)
-  else await moveBatchToTui(activeDue, target, announce)
+  else if (roster) await moveBatchToTui(activeDue, target, announce, roster)
 }
 
 let onFailure: ((tab: TabInfo, message: string) => void) | null = null
@@ -651,6 +662,14 @@ export function startModeWatch(failure: (tab: TabInfo, message: string) => void)
   onFailure = failure
   if (watching) return
   watching = true
+  fastMigrationExit.subscribe(exit => {
+    if (!exit) return
+    forget(exit.sessionId)
+    migrationFailures.update(all => ({
+      ...all,
+      [`${exit.backendKey}:${exit.sessionId}`]: 'The resumed CLI exited immediately',
+    }))
+  })
   const schedule = () => {
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => { timer = null; void reconcile() }, 400)
@@ -679,6 +698,53 @@ export async function setUiMode(mode: UiMode): Promise<void> {
   }
   await reconcile(true)
   diag('info', 'switch', 'switched', { to: mode, elapsedMs: Date.now() - started })
+}
+
+/** Reserve the migration slot while an explicit PTY continuation owns a thread. */
+export async function continueInTui(
+  tab: TabInfo | undefined,
+  backend: string,
+  options: Parameters<typeof newTab>[1],
+  aliases: string[] = [],
+): Promise<TabInfo> {
+  while (running) await running
+  if (preparingMode || get(uiMode) !== 'tui') throw new Error('The desktop mode is changing')
+  const continuation = (async () => {
+    const target = dshTarget()
+    const snapshot = tab || aliases.length ? await runtimeSnapshot() : null
+    const row = snapshot?.sessions.find((item) => item.runtime === 'dsh' && (
+      item.id === tab?.id || [item.runtime_session_id, item.native_thread_id, item.session_uuid].some((id) => id && aliases.includes(id))
+    ))
+    const native = runtimeNativeThread(row)
+      || tab?.nativeThreadId
+      || (tab?.sessionId !== tab?.dshSessionId ? tab?.sessionId : undefined)
+    const resume = native && target?.view.backends.includes(backend) && (!row || row.backend_key === backend) ? native : undefined
+    const local = resume && get(tabs).find((item) =>
+      !item.sharedRuntime && !item.exited && item.status !== 'exited' && item.transportKind !== 'acp'
+      && item.endpointId?.kind !== 'remote' && item.sessionId === resume && item.backendKey === backend)
+    if (local) { selectTab(local.id); return local }
+    if (resume && row && snapshot?.runtimes.dsh && row.status !== 'exited') {
+      const source = get(tabs).find((item) => item.id === row.id)
+      if (source ? !settled(source) : row.status !== 'idle') throw new Error('Wait for the DSH conversation to finish its current turn')
+      await extensionIpc.runtimeArchive(row.id)
+      await waitFor('the structured session did not stop', 15_000, async () =>
+        !(await runtimeSnapshot()).sessions.some((item) => item.id === row.id && item.status !== 'exited'))
+    }
+    return newTab(backend, {
+      ...options,
+      cwd: resume ? tab?.cwd ?? row?.cwd ?? options?.cwd : options?.cwd,
+      resumeSessionId: resume,
+      dshSessionId: resume ? tab?.dshSessionId ?? row?.runtime_session_id : undefined,
+      supersedesSharedId: tab?.dshSessionId ?? row?.runtime_session_id,
+    })
+  })()
+  running = continuation.then(() => {}, () => {})
+  try {
+    return await continuation
+  } finally {
+    running = null
+    if (again) void reconcile()
+  }
 }
 
 /** Try one conversation again after a failed move. */

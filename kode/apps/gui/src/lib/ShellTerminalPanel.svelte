@@ -43,6 +43,7 @@
    *           viewport repair(主终端专用,shell 终端不需要)
    */
   import { onDestroy, onMount } from 'svelte'
+  import { guardViewport, terminalTasks } from './terminal_tasks'
   import { handleWindowsClipboard } from './terminal_clipboard'
   import { ENDPOINT_LOCAL, ipc, shellIpc } from './ipc'
   import type { TabInfo } from './sessions'
@@ -147,10 +148,11 @@
   function applyFontSize() {
     for (const { term, syncSize } of termInstances.values()) {
       try { term.options.fontSize = fontSize } catch {}
-      window.setTimeout(syncSize, 0)
+      tasks.timeout(syncSize, 0)
     }
   }
 
+  const tasks = terminalTasks()
   let destroyed = false
 
   function waitForLayout(el: HTMLElement): Promise<void> {
@@ -159,9 +161,9 @@
       const tick = () => {
         if (!el || (el.offsetWidth > 0 && el.offsetHeight > 0)) { resolve(); return }
         if (++tries > 30) { resolve(); return }
-        requestAnimationFrame(tick)
+        tasks.frame(tick, resolve)
       }
-      requestAnimationFrame(tick)
+      tasks.frame(tick, resolve)
     })
   }
 
@@ -179,7 +181,7 @@
   /// 先 fit 再检查会让 xterm 缩到 2 列而 PTY 留在旧宽度,shell 按旧宽度
   /// 输出的提示符就被硬折成一列。
   function safeFit(term: any, fitAddon: any): boolean {
-    if (!term || !fitAddon || !hasHealthyRenderDimensions(term)) return false
+    if (destroyed || !term || !fitAddon || !hasHealthyRenderDimensions(term)) return false
     try {
       const dims = fitAddon.proposeDimensions()
       if (!dims || dims.cols < MIN_COLS || dims.rows < MIN_ROWS) return false
@@ -203,15 +205,15 @@
       try {
         await (document as any).fonts?.load?.(`${fontSize}px ${resolvedFontFamily()}`)
       } catch {}
-      if (containerEls.get(shellId) !== container) return
+      if (destroyed || containerEls.get(shellId) !== container) return
 
       const [{ Terminal }, { FitAddon }] = await Promise.all([
         import('@xterm/xterm'),
         import('@xterm/addon-fit'),
       ])
-      if (containerEls.get(shellId) !== container) return
+      if (destroyed || containerEls.get(shellId) !== container) return
       await import('@xterm/xterm/css/xterm.css')
-      if (containerEls.get(shellId) !== container) return
+      if (destroyed || containerEls.get(shellId) !== container) return
 
       const term = new Terminal({
         fontFamily: resolvedFontFamily(),
@@ -227,12 +229,14 @@
       const fitAddon = new FitAddon()
       term.loadAddon(fitAddon)
       term.open(container)
-      if (containerEls.get(shellId) !== container) { term.dispose(); return }
+      guardViewport(term, () => !destroyed && containerEls.get(shellId) === container && hasHealthyRenderDimensions(term))
+      if (destroyed || containerEls.get(shellId) !== container) { term.dispose(); return }
 
       // WebGL 优先
       try {
         const { WebglAddon } = await import('@xterm/addon-webgl')
-        if (containerEls.get(shellId) !== container || !term) { term?.dispose(); return }
+        if (destroyed || containerEls.get(shellId) !== container || !term) { term?.dispose(); return }
+        if (!hasHealthyRenderDimensions(term)) throw new Error('renderer is not ready')
         const wg = new WebglAddon()
         wg.onContextLoss(() => { try { wg.dispose() } catch {} })
         term.loadAddon(wg)
@@ -344,7 +348,7 @@
       container.addEventListener('keydown', onKeydown)
 
       await waitForLayout(container)
-      if (containerEls.get(shellId) !== container || !term) return
+      if (destroyed || containerEls.get(shellId) !== container) { term.dispose(); return }
       if (container.offsetWidth > 0 && container.offsetHeight > 0) {
         safeFit(term, fitAddon)
       }
@@ -365,7 +369,7 @@
         if (themedBytes.length > 0) term.write(themedBytes)
       })
       // subscribe 期间可能切走了,再检查一次
-      if (containerEls.get(shellId) !== container) {
+      if (destroyed || containerEls.get(shellId) !== container) {
         state.alive = false
         try { term.dispose() } catch {}
         unsub?.().catch(() => {})
@@ -387,12 +391,15 @@
       // ResizeObserver 50ms debounce
       let resizeTimer: number | null = null
       const resizeObs = new ResizeObserver(() => {
-        if (resizeTimer != null) clearTimeout(resizeTimer)
-        resizeTimer = window.setTimeout(syncSize, 50)
+        if (resizeTimer != null) tasks.cancelTimeout(resizeTimer)
+        resizeTimer = tasks.timeout(syncSize, 50)
       })
       resizeObs.observe(container)
 
-      termInstances.set(shellId, { term, fitAddon, unsub, resizeObs, container, markDisposed: () => { state.alive = false }, syncSize })
+      termInstances.set(shellId, { term, fitAddon, unsub, resizeObs, container, markDisposed: () => {
+        state.alive = false
+        if (resizeTimer != null) tasks.cancelTimeout(resizeTimer)
+      }, syncSize })
     } finally {
       initializing.delete(shellId)
     }
@@ -436,7 +443,7 @@
         term.options.theme = buildXtermTheme(isDark, next.themeMode)
         try { term.clearTextureAtlas?.() } catch {}
         term.refresh(0, term.rows - 1)
-        window.setTimeout(syncSize, 0)
+        tasks.timeout(syncSize, 0)
       } catch {}
     }
   }
@@ -497,7 +504,7 @@
     renamingId = id
     renameValue = currentTitle
     // 等 input 渲染后聚焦 + 全选
-    requestAnimationFrame(() => {
+    tasks.frame(() => {
       renameInputEl?.focus()
       renameInputEl?.select()
     })
@@ -564,17 +571,14 @@
 
   onDestroy(() => {
     destroyed = true
+    tasks.dispose()
     if (prevWorkspaceKey != null) {
       shellStateCache.set(prevWorkspaceKey, {
         terminals: [...terminals],
         activeId: activeTerminalId,
       })
     }
-    for (const { unsub, resizeObs, term } of termInstances.values()) {
-      resizeObs?.disconnect()
-      unsub?.().catch(() => {})
-      try { term.dispose() } catch {}
-    }
+    for (const id of termInstances.keys()) disposeShellTerminal(id)
     terminalSettingsUnsubscribe?.()
     termInstances.clear()
   })

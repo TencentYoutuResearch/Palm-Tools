@@ -1,4 +1,4 @@
-import { coldStart, viewRestack, sidebarIsolation, usageIsland, modalOcclusion } from './desktop.mjs'
+import { coldStart, viewRestack, sidebarIsolation, usageIsland, modalOcclusion, desktopTui } from './desktop.mjs'
 import { sharedMemoryPanel } from './memory.mjs'
 import { remoteDeviceResilience, remoteConversationSubagentsPill } from './remote.mjs'
 import { botWorkspacePicker, filePreviewPermissions } from './partner.mjs'
@@ -14,4 +14,5 @@ export const checkpoints = Object.freeze({
   'remote-conversation-subagents-pill': remoteConversationSubagentsPill,
   'bot-workspace-picker': botWorkspacePicker,
   'file-preview-permissions': filePreviewPermissions,
+  'desktop-tui': desktopTui,
 })

@@ -132,6 +132,7 @@ pub(super) async fn snapshot(hub: &Hub, since: u64, workspace: Option<&str>, bot
     let mut active = vec![];
     for (id, mut row) in sessions {
         let Some(dto) = ctx.as_ref().and_then(|ctx| ctx.runtimes.snapshot(id)) else { continue };
+        if super::watches::empty_gui_exit(hub, id, &dto) { continue; }
         let cwd = dto["cwd"].as_str().unwrap_or_default().to_owned();
         if workspace.is_some_and(|w| !inside(&cwd, w)) {
             continue;

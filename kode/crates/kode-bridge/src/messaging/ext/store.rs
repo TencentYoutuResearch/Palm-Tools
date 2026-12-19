@@ -784,6 +784,13 @@ impl Store {
         Ok(self.db.lock().execute("DELETE FROM bot_tasks WHERE id=?1", [id])? > 0)
     }
 
+    pub fn has_session_turn(&self, session: u64) -> Result<bool> {
+        Ok(self.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM ext_events WHERE session_id=?1 AND kind IN ('session.turn_started','session.turn_completed'))",
+            [session], |row| row.get(0),
+        )?)
+    }
+
     pub fn last_session_lifecycle(&self, session: u64) -> Result<Option<(String, Value)>> {
         let row: Option<(String, String)> = self.db.lock().query_row(
             "SELECT kind,payload FROM ext_events WHERE session_id=?1

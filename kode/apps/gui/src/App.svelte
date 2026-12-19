@@ -40,6 +40,8 @@
   import BackendChooser from './lib/BackendChooser.svelte'
   import KodeBrandLockup from './lib/KodeBrandLockup.svelte'
   import PairingDialog from './lib/PairingDialog.svelte'
+  import BotManagerModal from './lib/BotManagerModal.svelte'
+  import { botLaunchOptions, findPartnerTerminal, isBotInternalPath } from './lib/bot_sidebar'
   import ActivityRail from './lib/ActivityRail.svelte'
   import type { Tab as SettingsTab } from './lib/SettingsPanel.svelte'
   import type { AccountDevice, AccountDeviceSession, CloudSyncStatus } from './lib/ipc'
@@ -124,7 +126,7 @@
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
   import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
-  import { alignSharedTabs, dshUnavailable, loadUiMode, saveUiMode, viewProgress, viewStartup, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
+  import { alignSharedTabs, dshUnavailable, loadUiMode, saveUiMode, viewProgress, viewStartup, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, continueInTui, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
   import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
   import { describeError, diag, diagError, diagnosticsContext, exportDiagnostics, formatBytes, registerDiagnosticsContextProvider } from './lib/diagnostics'
@@ -163,7 +165,9 @@
   }
 
   function tabMatchesBot(tab: TabInfo, bot: BotRecord): boolean {
-    const keys = [tab.dshSessionId, tab.sessionId].filter((v): v is string => Boolean(v))
+    if (tab.endpointId?.kind === 'remote') return false
+    if (tab.botId === bot.id) return true
+    const keys = [tab.dshSessionId, tab.sessionId, tab.guiRuntimeSessionId].filter((v): v is string => Boolean(v))
     const mainAliases = botMainAliases(bot)
     if (mainAliases.length > 0 && keys.some((k) => mainAliases.includes(k))) return true
     const adoptedMap = botRoster.adopted_aliases ?? botRoster.adopted
@@ -178,23 +182,6 @@
     return false
   }
 
-  function buildBotPersonaPrompt(bot: BotRecord): string {
-    const fromBackend = botRoster.effective_prompts?.[bot.id] ?? botRoster.persona_prompts?.[bot.id]
-    if (fromBackend && fromBackend.trim().length > 0) {
-      return fromBackend
-    }
-    const safeName = (bot.name || bot.id).replace(/["<>]/g, '')
-    const scope = `bot:${bot.id}`
-    return `<kode-agent-persona name="${safeName}">\nYou are ${safeName}, a long-lived agent the user set up in Kode.\n${(bot.persona ?? '').trim()}\n\nYour own working knowledge belongs to the Kode memory scope \`${scope}\`: search it and propose facts about how you work there; keep project facts in the project scope.\n</kode-agent-persona>`
-  }
-
-  function mapBotCeilingToPermission(ceiling?: string): 'plan' | 'default' | 'acceptEdits' | 'bypass' {
-    if (ceiling === 'plan') return 'plan'
-    if (ceiling === 'acceptEdits') return 'acceptEdits'
-    if (ceiling === 'bypassPermissions' || ceiling === 'bypass') return 'bypass'
-    return 'default'
-  }
-
   function mapTabStatusToAvatar(tab?: TabInfo): AvatarStatus {
     if (!tab) return 'idle'
     if (tab.status === 'busy' || tab.status === 'starting') return 'running'
@@ -207,13 +194,13 @@
       const owned = $tabs.filter((t) => tabMatchesBot(t, bot))
       const mainAliases = botMainAliases(bot)
       const mainTab = mainAliases.length > 0
-        ? owned.find((t) => [t.dshSessionId, t.sessionId].some((k) => Boolean(k) && mainAliases.includes(k!))) ?? owned[0]
+        ? botMainSessionTab(owned, mainAliases) ?? owned.find((tab) => tab.botId === bot.id) ?? owned[0]
         : owned[0]
       const status: AvatarStatus = owned.some((t) => t.status === 'busy' || t.status === 'starting')
         ? 'running'
         : mapTabStatusToAvatar(mainTab)
       const active = !chooserOpen && !deviceView && !panelView && owned.some((t) => t.id === $activeId)
-      return { bot, active, status, sessionCount: owned.length }
+      return { bot, active, status, sessionCount: owned.length, sessions: owned.filter((tab) => tab.id !== mainTab?.id) }
     }),
   )
 
@@ -234,27 +221,23 @@
     )
   })
 
-  // Bot links and notification clicks must not rewrite the user's startup
-  // mode. Complete the requested action only after a switch in Settings.
-  type BotViewAction = 'manage' | { botId: string }
-  let pendingBotAction = $state<BotViewAction | null>(null)
-  let panelBridgeReady = $state(false)
-  function requestBotView(action: BotViewAction) {
-    if (settingsOpen || modeTarget) return
-    pendingBotAction = action
-    openSettings('mode')
+  let botManagerOpen = $state(false)
+  const openingBots = new Map<string, Promise<boolean>>()
+
+  function openBot(bot: BotRecord): Promise<boolean> {
+    const pending = openingBots.get(bot.id)
+    if (pending) return pending
+    const opening = openBotMain(bot).finally(() => openingBots.delete(bot.id))
+    openingBots.set(bot.id, opening)
+    return opening
   }
 
-  async function openBot(bot: BotRecord): Promise<boolean> {
-    // A queued notification may beat the first directory poll. Never replace
-    // a DSH main session with a new PTY or a child in the same directory.
-    const dshMain = bot.main_session?.runtime === 'dsh'
-    const main = botMainSessionTab($tabs, botMainAliases(bot))
-    const existing = main ?? (dshMain ? null : $tabs.find((t) => tabMatchesBot(t, bot)))
-    if ($uiMode === 'tui' && (existing?.sharedRuntime || (dshMain && !existing))) {
-      requestBotView({ botId: bot.id })
-      return false
-    }
+  async function openBotMain(bot: BotRecord): Promise<boolean> {
+    const aliases = botMainAliases(bot)
+    const main = botMainSessionTab($tabs, aliases)
+    const existing = $uiMode === 'tui'
+      ? findPartnerTerminal($tabs, bot.id, aliases)
+      : main
     if (existing) {
       chooserOpen = false
       activateTab(existing.id)
@@ -273,23 +256,15 @@
       if (prepared && Array.isArray(prepared.bots)) {
         botRoster = prepared
       }
-      const perm = mapBotCeilingToPermission(bot.permission_ceiling)
-      const fallbackRoot = botRoster.root?.replace(/\/+$/, '')
-      const botCwd = botRoster.workspaces?.[bot.id]
-        || bot.default_cwd?.trim()
-        || botRoster.homes?.[bot.id]
-        || (fallbackRoot ? `${fallbackRoot}/${bot.id}` : undefined)
-      const created = await newTab(bot.backend_key, {
-        cwd: botCwd,
-        model: bot.model ?? undefined,
-        permissionMode: perm,
-        systemPrompt: buildBotPersonaPrompt(bot),
-      })
+      const options = botLaunchOptions(bot, botRoster)
+      const created = $uiMode === 'tui'
+        ? await continueInTui(main?.sharedRuntime ? main : undefined, bot.backend_key, options, aliases)
+        : await newTab(bot.backend_key, options)
       if (bot.avatar) setTabAvatar(created.id, bot.avatar)
       if (bot.name) renameTab(created.id, bot.name)
-      const sessionId = created.sessionId
+      const sessionId = created.guiRuntimeSessionId ?? created.sessionId
       if (sessionId) {
-        void ipc.mutateBots({
+        await ipc.mutateBots({
           action: 'set_main_session',
           id: bot.id,
           session: {
@@ -299,8 +274,6 @@
         }).then((next) => {
           if (next && Array.isArray(next.bots)) botRoster = next
           else void refreshBots()
-        }).catch((err) => {
-          console.warn('[bots] set_main_session failed:', err)
         })
       }
       void markBotNotificationsRead(bot.id)
@@ -352,9 +325,37 @@
   }
 
   function manageBots() {
-    if ($uiMode === 'tui') requestBotView('manage')
+    if ($uiMode === 'tui') botManagerOpen = true
     else postToHost({ type: 'kode-open-panel', panel: 'kode-bots' })
   }
+  let parkedContinuation = $state<number | null>(null)
+  async function continueParked(tab: TabInfo) {
+    if (parkedContinuation !== null) return
+    parkedContinuation = tab.id
+    try {
+      const bot = (botRoster.bots ?? []).find((candidate) => tabMatchesBot(tab, candidate))
+      if (bot && botMainSessionTab([tab], botMainAliases(bot))) {
+        await openBot(bot)
+      } else {
+        const created = await continueInTui(tab, tab.backendKey, {
+          ...(bot ? botLaunchOptions(bot, botRoster) : { permissionMode: tab.permissionMode }),
+          cwd: tab.cwd,
+          model: tab.model,
+          botId: undefined,
+          title: tab.title,
+        })
+        const session = created.guiRuntimeSessionId ?? created.sessionId
+        if (bot && session) {
+          botRoster = await ipc.mutateBots({ action: 'adopt', session, id: bot.id })
+        }
+      }
+    } catch (error) {
+      migrationFailed(tab, error instanceof Error ? error.message : String(error))
+    } finally {
+      parkedContinuation = null
+    }
+  }
+
   const windowsPlatform = isWindowsUserAgent(navigator.userAgent)
   let bootLoading = $state(true)
   let launchingView = $state(false)
@@ -453,7 +454,6 @@
   }
   function closeSettings() {
     settingsOpen = false
-    pendingBotAction = null
   }
   async function signOutFromMenu() {
     accountMenuOpen = false
@@ -1055,7 +1055,11 @@
   const wsGroups = $derived.by<WsGroup[]>(() => {
     const order: string[] = []
     const map = new Map<string, TabInfo[]>()
+    const homes = Object.values(botRoster.homes ?? {})
     for (const t of $tabs) {
+      if (t.endpointId?.kind !== 'remote' && (
+        (botRoster.bots ?? []).some((bot) => tabMatchesBot(t, bot)) || isBotInternalPath(t.cwd, botRoster.root, homes)
+      )) continue
       const key = wsGroupKey(t)
       let arr = map.get(key)
       if (!arr) {
@@ -1813,7 +1817,6 @@
     }
   }
   async function backToTuiAfterFailure() {
-    pendingBotAction = null
     const failure = switchFailure
     if (recoverLaunch) {
       switchFailure = null
@@ -1871,6 +1874,9 @@
       if (tab) selectTabByUser(tab.id)
     }
     await setUiMode(mode)
+      .then(() => {
+        if (mode === 'tui') return refreshBots()
+      })
       .catch((e) => {
         clearModeCover()
         const message = e instanceof Error ? e.message : String(e)
@@ -1890,7 +1896,6 @@
     if (panel) return onPanelAction(panel, event)
     if (!$sessionViews.some((v) => v.extension === event.extension && v.view.id === event.view)) return
     if (event.action === 'panels') {
-      panelBridgeReady = true
       return postPanels()
     }
     if (event.action === 'panel-show' || event.action === 'panel-hide') return onEmbeddedPanel(event)
@@ -1939,19 +1944,6 @@
   function postToHost(message: Record<string, unknown>) {
     if (dshView) void extensionIpc.postToView(dshView.extension, dshView.view.id, message).catch(() => {})
   }
-  // A new DSH page requests the panel list after attaching its listeners.
-  // A warm page has already done so and can handle the request immediately.
-  $effect(() => {
-    if (!$dshOnline) panelBridgeReady = false
-    const action = pendingBotAction
-    if (action === null || settingsOpen || modeTarget || $uiMode !== 'view' || extPhase !== 'ready') return
-    if (!panelBridgeReady) return
-    // DSH resolves the current main session from the bot id. A numeric tab
-    // id captured before the switch may already belong to another session.
-    if (action === 'manage') postToHost({ type: 'kode-open-panel', panel: 'kode-bots' })
-    else postToHost({ type: 'kode-open-bot', botId: action.botId })
-    pendingBotAction = null
-  })
   function postPanels() {
     const host = dshView
     if (!host) return
@@ -2098,7 +2090,7 @@
   /// Extension views are native webviews above the DOM: hide them while any
   /// modal, dialog or dropdown could sit over the session area.
   let overlayBlocked = $derived(
-    anyModalOpen ||
+    anyModalOpen || botManagerOpen ||
       bootLoading ||
       closeConfirm != null ||
       switchFailure != null ||
@@ -3148,7 +3140,8 @@
     memoryPending={totalMemoryPendingCount}
     onOpenMemory={() => (totalMemoryPendingCount > 0 ? (memoryPanelOpen = true) : (memoryBrowseOpen = true))}
     onOpenPlugins={() => (pluginPanelOpen = true)}
-    panels={$panels}
+    panels={$uiMode === 'tui' && !$dshOnline ? [] : $panels}
+    showExtensions={$uiMode !== 'tui' || $dshOnline}
     activePanel={panelView ? panelKey(panelView) : null}
     panelBadges={$panelBadges}
     onOpenPanel={openPanel}
@@ -3280,7 +3273,8 @@
         <BotRosterSection
           entries={botEntries}
           compact={sidebarMode === 'compact'}
-          canManage={Boolean(dshView)}
+          canManage={$uiMode === 'tui' || Boolean(dshView)}
+          onSelectSession={activateTab}
           onSelect={(bot) => void openBot(bot)}
           onManage={manageBots}
         />
@@ -3545,6 +3539,14 @@
               <span class="parked-spinner" aria-hidden="true"></span>
               <strong>{tr(tab.status === 'idle' ? 'extensions.parked.moving' : 'extensions.parked.busy', { name: dshView?.view.title ?? 'dsh' })}</strong>
             {/if}
+            <button class="btn-primary" disabled={parkedContinuation !== null || modeMoving} onclick={() => void continueParked(tab)}>
+              {tr('extensions.parked.continueTui')}
+            </button>
+            {#if dshView}
+              <button class="btn-ghost" disabled={modeMoving} onclick={() => void switchMode('view')}>
+                {tr('extensions.parked.openDsh')}
+              </button>
+            {/if}
           </div>
         {:else if tab?.cold}
           <!-- No Terminal/StructuredSession here: their onMount would call
@@ -3765,12 +3767,15 @@
   <CommandPalette {commands} onClose={() => (paletteOpen = false)} />
 {/if}
 
+{#if botManagerOpen}
+  <BotManagerModal {backends} onChange={(next) => (botRoster = next)} onClose={() => (botManagerOpen = false)} />
+{/if}
+
 {#if settingsOpen}
   <SettingsPanel
     initialTab={settingsTab}
     mode={$uiMode}
     {dshIssue}
-    botNeedsDsh={pendingBotAction !== null}
     onSwitchMode={(mode) => {
       settingsOpen = false
       void switchMode(mode)

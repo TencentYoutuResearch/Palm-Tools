@@ -128,6 +128,8 @@ export function upsertSessionTab(
 
 /** A successful directory refresh owns shared rows, including removals. */
 export function reconcileSharedSessionTabs(tabs: TabInfo[], incoming: TabInfo[], pending: SessionMetadataBuffer): TabInfo[] {
+  const superseded = new Set(tabs.flatMap(tab => tab.supersedesSharedId && !tab.exited && tab.status !== 'exited' ? [tab.supersedesSharedId] : []))
+  incoming = incoming.filter(tab => !tab.dshSessionId || !superseded.has(tab.dshSessionId))
   const visible = new Set(incoming.map(tab => tab.id))
   let next = tabs.filter(tab => {
     if (!tab.sharedRuntime || visible.has(tab.id)) return true

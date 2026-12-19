@@ -270,12 +270,13 @@ export async function runWalkthrough(profile, signal) {
       dismiss?.click()
     })()`)
     const businessChecks = []
-    const remoteCheck = scan('remote-device-resilience', { fixture, withRemoteFixture, dsh, until, getDirectoryVersion, signal, scan })
+    const remoteCheck = scan('remote-device-resilience', { fixture, withRemoteFixture, dsh, until, getDirectoryVersion, signal, scan, inShell })
     await remoteCheck.catch(error => businessChecks.push(error))
     let partnerFixture
     const setPartnerFixture = value => { partnerFixture = value }
     await scan('bot-workspace-picker', { inDsh, until, seedPartner, profile, setPartnerFixture, usingTarget, evaluate, dsh }).catch(error => businessChecks.push(error))
     if (partnerFixture) await scan('file-preview-permissions', { partnerFixture, inDsh, until }).catch(error => businessChecks.push(error))
+    await scan('desktop-tui', { inShell, until, profile }).catch(error => businessChecks.push(error))
     if (businessChecks.length) throw new AggregateError(businessChecks, 'Business walkthrough checkpoints failed')
   } finally {
     fixture.closeAllConnections()

@@ -96,6 +96,9 @@ export interface BotRoster {
 
 /// `kode-bridge`'s `bots::Change`; unknown fields are rejected there.
 export type BotChange =
+  | { action: 'upsert'; bot: BotRecord }
+  | { action: 'delete'; id: string }
+  | { action: 'adopt'; session: string; id: string }
   | { action: 'prepare_home'; id: string }
   | { action: 'set_main_session'; id: string; session: BotMainSession | null }
   | { action: 'set_pinned'; id: string; pinned: boolean }
@@ -143,6 +146,7 @@ export function endpointRemote(id: string): EndpointId {
 }
 
 export interface SpawnedSession {
+  runtime_session_id?: string | null
   transport_kind?: 'acp' | 'pty'
   id: SessionId
   backend_key: string

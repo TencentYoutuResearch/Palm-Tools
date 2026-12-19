@@ -270,3 +270,13 @@ test('native CLI renames update a pinned tab while prompt fallbacks remain ignor
   pending.receive([], { id: original.id, title: 'First prompt' })
   assert.equal(pending.consume(original).title, '新标题')
 })
+
+
+test('a TUI continuation suppresses its parked source until the PTY ends', () => {
+  const pending = new SessionMetadataBuffer()
+  const pty = tab({ id: 1, supersedesSharedId: 'parked', status: 'idle' })
+  const parked = tab({ id: 2, sharedRuntime: true, dshSessionId: 'parked' })
+  assert.deepEqual(reconcileSharedSessionTabs([pty], [parked], pending), [pty])
+  const exited = { ...pty, status: 'exited' as const }
+  assert.deepEqual(reconcileSharedSessionTabs([exited], [parked], pending), [exited, parked])
+})

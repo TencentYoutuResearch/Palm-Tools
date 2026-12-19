@@ -640,7 +640,19 @@ fn delegation_enabled(bot: Option<&bots::Bot>) -> bool {
     bot.and_then(|bot| bot.delegation.as_ref()).and_then(|d| d.enabled) != Some(false)
 }
 
+pub(in crate::messaging) fn is_partner_main(hub: &Hub, ctx: &crate::Ctx, key: &str, id: Option<u64>) -> bool {
+    let id = id.or_else(|| key.strip_prefix("kode:runtime:gui:").unwrap_or(key).parse().ok())
+        .or_else(|| ctx.runtimes.resolve_any("dsh", key, &[]));
+    id.is_some_and(|id| {
+        ctx.runtimes.snapshot(id).is_some_and(|dto| dto["bot_kind"] == "main")
+            || super::watches::main_owner(hub, id).is_some()
+    }) || bots::roster(hub).ok().is_some_and(|(_, roster)| {
+        roster.bots.iter().any(|bot| bot.main_session.as_ref().is_some_and(|main| main.session_id == key))
+    })
+}
+
 fn is_child_session(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> bool {
+    if is_partner_main(hub, bridge_ctx, &caller.session_id, caller.runtime_id) { return false; }
     if hub.memory.lock().clone().is_some_and(|memory| {
         crate::messaging::memory_routing::Routing::new(hub, &memory.root).is_child(&caller.session_id)
     }) {
@@ -968,6 +980,9 @@ fn exec_sessions_link(hub: &Hub, caller: &CallerCtx, args: &Value) -> Result<Val
         .unwrap_or("helper");
     let title = args["title"].as_str().unwrap_or_default();
     let local = matches!(node_id, "local" | "self") || node_id == hub.node_id();
+    if local && hub.ctx.upgrade().is_some_and(|ctx| is_partner_main(hub, &ctx, session_id, None)) {
+        return Err(bad("a partner main conversation cannot be linked as a child"));
+    }
     let child = if local { session_id.to_owned() } else { format!("{node_id}:{session_id}") };
     crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {
         child: &child,
@@ -1354,9 +1369,6 @@ async fn exec_sessions_create(
         };
         let mut model = role.model.clone();
         let mut effort = role.reasoning_effort.clone();
-        if requested_runtime != "dsh" && (role.fast.is_some() || role.model_config.is_some()) {
-            return Err(bad("Delegation role Fast and modelConfig options require the DSH runtime"));
-        }
         let key = if let Some(key) = saved_role_route.as_ref().and_then(|s| s["backend_key"].as_str()) {
             key.to_owned()
         } else if requested_runtime == "dsh" {
@@ -1366,12 +1378,6 @@ async fn exec_sessions_create(
             let key = agents::desktop_profile_key(&agents["value"], &role.profile_id)?;
             if model.is_none() {
                 let selection = &agents["value"]["modelDefaults"][&role.profile_id];
-                if selection["fast"] == true {
-                    return Err(bad("The selected Agent uses Fast mode; choose the DSH runtime to inherit this default"));
-                }
-                if selection["modelConfig"].as_object().is_some_and(|options| !options.is_empty()) {
-                    return Err(bad("The selected Agent uses modelConfig; choose the DSH runtime to inherit this default"));
-                }
                 model = selection["model"].as_str()
                     .or_else(|| agents["value"]["desktop_backends"][&key]["default_model"].as_str())
                     .map(str::to_owned);
@@ -1386,7 +1392,12 @@ async fn exec_sessions_create(
             route_to_pin = Some(json!({"status":"pending","runtime":requested_runtime,"backend_key":key,"route":snapshot}));
         }
         profile_id = Some(role.profile_id);
-        (key, model, effort, role.fast, role.model_config)
+        let (fast, model_config) = if requested_runtime == "dsh" {
+            (role.fast, role.model_config)
+        } else {
+            (None, None)
+        };
+        (key, model, effort, fast, model_config)
     } else {
         let key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str()).await?;
         (key, args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
