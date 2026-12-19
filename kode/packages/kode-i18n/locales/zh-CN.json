@@ -90,7 +90,7 @@
   "settings.integrations.digest": { "message": "自动总结记忆" },
   "settings.integrations.digestDescription": { "message": "支持全部 Agent 后端。父会话收到子会话汇报，或在空闲、压缩、关闭时提炼可复用工程经验，并送入待审批队列。" },
   "settings.integrations.digestChildReport": { "message": "子会话汇报时立即总结" },
-  "settings.integrations.digestIdleMinutes": { "message": "空闲等待时间（分钟）" },
+  "settings.integrations.digestIdleMinutes": { "message": "对话空闲自动总结" },
   "settings.integrations.digestDailyLimit": { "message": "单日最多提议" },
   "settings.integrations.worktreeTitle": { "message": "Git Worktree" },
   "settings.integrations.worktreeDescription": { "message": "管理隔离 Git Worktree 的默认存放路径与自动回收策略。" },

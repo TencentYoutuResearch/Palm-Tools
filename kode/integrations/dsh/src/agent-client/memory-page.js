@@ -179,14 +179,15 @@
     window.addEventListener?.('focus', reread)
     document.addEventListener?.('visibilitychange', reread)
   }
-  function useMemorySummary() {
+  function useMemorySummary(active = true) {
     const snapshot = useSyncExternalStore(memoryStore.subscribe, memoryStore.getSnapshot)
     useEffect(() => {
+      if (!active) return
       followMemoryFreshness()
       void refreshMemory('local')
       const timer = setInterval(() => { if (!document.hidden) void refreshMemory('local') }, 15000)
       return () => clearInterval(timer)
-    }, [])
+    }, [active])
     return snapshot
   }
   // Lucide Brain / Bookmark-like glyph rendered at sidebar native icon size.
@@ -252,7 +253,7 @@
     pendingMemoryPageTarget = null
     return next
   }
-  function DigestSettings({ host = 'local', botId, variant = 'inline' }) {
+  function DigestSettings({ host = 'local', botId, variant = 'inline', disabled = false, memoryDisabled = false }) {
     const [config, setConfig] = useState(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
@@ -293,19 +294,18 @@
     const title = kodeT('自动总结记忆')
     const childLabel = kodeT('子会话汇报时立即总结')
     const childEnabled = config?.on_child_report !== false
-    const choices = (label, field, values, unit = '') => h('div', { className: 'kode-segmented', role: 'group', 'aria-label': label },
-      ...[...new Set([...values, config[field]])].sort((a, b) => a - b).map(value =>
-        h('button', { key: value, type: 'button', disabled: busy, 'aria-pressed': config[field] === value,
-          onClick: () => save({ [field]: value }) }, value + unit)))
-    const idleLabel = kodeT('对话空闲自动总结')
-    const limitLabel = kodeT('单日最多提议')
-    const content = [
-      h('div', { key: 'head', className: 'kode-scope-popover-head' }, h('strong', null, title),
-        config && !botId && h(FastSwitch, { label: title, checked: config.enabled, disabled: busy, onChange: enabled => save({ enabled }) })),
-      h('p', { key: 'description', className: 'kode-config-note' }, kodeT('支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。')),
-      error && h('p', { key: 'error', role: 'alert' }, error),
-      config && (botId ? h(BotSegmentedChoice, {
-        key: 'override', label: title, options: BOT_MEMORY_MODES, disabled: busy,
+    const inactive = busy || disabled || memoryDisabled
+    const summary = config && (config.enabled
+      ? childEnabled ? kodeT('已开启 · 子会话 + 空闲 {n}m', { n: config.idle_minutes }) : kodeT('已开启 · 空闲 {n}m', { n: config.idle_minutes })
+      : kodeT('已关闭'))
+    if (botId) return h('div', { className: 'kode-integration-row kode-bot-memory-row' },
+      h('span', { className: 'kode-bot-row-copy' },
+        h('strong', null, title),
+        h('span', { className: 'kode-config-note' }, kodeT('控制该伙伴是否按全局规则自动提议记忆。')),
+        summary && h('span', { className: 'kode-config-note' }, kodeT('全局自动总结 · {status}', { status: summary })),
+        error && h('span', { role: 'alert', className: 'kode-config-note' }, error)),
+      h(BotSegmentedChoice, {
+        label: title, options: BOT_MEMORY_MODES, disabled: inactive || !config,
         value: Array.isArray(override) ? override.length > 0 : override ?? null,
         onChange: value => {
           const bot_overrides = { ...config.bot_overrides }
@@ -313,22 +313,34 @@
           else bot_overrides[botId] = value
           void save({ bot_overrides })
         },
-      }) : h(React.Fragment, { key: 'settings' },
+      }))
+    const choices = (label, field, values, unit = '') => h('div', { className: 'kode-segmented', role: 'group', 'aria-label': label },
+      ...[...new Set([...values, config[field]])].sort((a, b) => a - b).map(value =>
+        h('button', { key: value, type: 'button', disabled: inactive, 'aria-pressed': config[field] === value,
+          onClick: () => save({ [field]: value }) }, value + unit)))
+    const idleLabel = kodeT('对话空闲自动总结')
+    const limitLabel = kodeT('单日最多提议')
+    const content = [
+      h('div', { key: 'head', className: 'kode-scope-popover-head' }, h('strong', null, title),
+        config ? h(FastSwitch, { label: title, checked: config.enabled, disabled: inactive, onChange: enabled => save({ enabled }) })
+          : h('span', { className: 'kode-skeleton-control', 'data-control': 'switch', 'aria-hidden': true })),
+      h('p', { key: 'description', className: 'kode-config-note' }, kodeT('支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。')),
+      error && h('p', { key: 'error', role: 'alert' }, error),
+      config && h(React.Fragment, { key: 'settings' },
         h('section', { className: 'kode-digest-group', 'aria-label': kodeT('触发时机') },
           h('h4', null, kodeT('触发时机')),
           h('div', { className: 'kode-digest-row' },
             h('div', null, h('span', null, childLabel),
               h('p', { className: 'kode-config-note' }, kodeT('收到子会话完成、受阻或任务板汇报后，读取其排障轨迹提炼经验并在会话内提示'))),
-            h(FastSwitch, { label: childLabel, checked: childEnabled, disabled: busy, onChange: on_child_report => save({ on_child_report }) })),
+            h(FastSwitch, { label: childLabel, checked: childEnabled, disabled: inactive, onChange: on_child_report => save({ on_child_report }) })),
           h('div', { className: 'kode-digest-row' }, h('span', null, idleLabel), choices(idleLabel, 'idle_minutes', [5, 10, 15, 30], 'm'))),
         h('section', { className: 'kode-digest-group', 'aria-label': kodeT('每日提议上限') },
           h('h4', null, kodeT('每日提议上限')),
-          h('div', { className: 'kode-digest-row' }, h('span', null, limitLabel), choices(limitLabel, 'max_daily_proposals', [2, 4, 8, 12]))))),
+          h('div', { className: 'kode-digest-row' }, h('span', null, limitLabel), choices(limitLabel, 'max_daily_proposals', [2, 4, 8, 12])))),
     ]
-    if (variant === 'inline') return h('div', { className: 'kode-digest-inline' }, ...content)
-    const summary = config && (config.enabled
-      ? childEnabled ? kodeT('已开启 · 子会话 + 空闲 {n}m', { n: config.idle_minutes }) : kodeT('已开启 · 空闲 {n}m', { n: config.idle_minutes })
-      : kodeT('已关闭'))
+    if (variant === 'inline') return h(React.Fragment, null,
+      h('div', { className: 'kode-digest-inline', 'data-inactive': memoryDisabled || undefined }, ...content),
+      memoryDisabled && h('p', { className: 'kode-config-note kode-digest-disabled-note' }, kodeT('开启共享记忆后生效')))
     return h('div', { className: 'kode-digest-anchor', ref: anchor },
       h('button', { type: 'button', className: 'kode-digest-trigger', ref: trigger, 'aria-expanded': open,
         'aria-controls': 'kode-digest-popover', onClick: () => setOpen(value => !value) },

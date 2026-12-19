@@ -65,6 +65,30 @@ export async function modalOcclusion({ inShell, inDsh, until }) {
   await inShell("window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, ctrlKey: true }))")
   await until(() => inShell("!!document.querySelector('[role=dialog][aria-modal=true] .nav-close')"), 'Settings dialog')
   await until(() => visible(false), 'native views hidden behind Settings')
+  await inShell("document.querySelector('#settings-nav-integrations').click()")
+  const digestSwitch = 'button[aria-labelledby="digest"]'
+  const digestEnabled = () => inShell(`document.querySelector(${JSON.stringify(digestSwitch)})?.getAttribute('aria-checked')`)
+  await until(async () => ['true', 'false'].includes(await digestEnabled()), 'Auto Digest integration switch')
+  const initiallyEnabled = await digestEnabled() === 'true'
+  const toggleDigest = () => inShell(`document.querySelector(${JSON.stringify(digestSwitch)}).click()`)
+  try {
+    if (!initiallyEnabled) {
+      assert.equal(await inShell("!!document.querySelector('.digest-options')"), false, 'disabled digest collapses options')
+      await toggleDigest()
+    }
+    await until(() => inShell(`(() => {
+      const options = document.querySelector('.digest-options')
+      if (!options || !options.querySelector('button[aria-labelledby="digest-child-report"]:not(:disabled)')) return false
+      const labels = id => [...options.querySelectorAll('[role=group][aria-labelledby="' + id + '"] button')].map(button => button.textContent.trim()).join(',')
+      return labels('digest-idle_minutes') === '5m,10m,15m,30m' && labels('digest-max_daily_proposals') === '2,4,8,12'
+        && !options.querySelector('input[type=checkbox], select')
+    })()`), 'Auto Digest integration controls')
+  } finally {
+    if (!initiallyEnabled && await digestEnabled() === 'true') {
+      await toggleDigest()
+      await until(async () => await digestEnabled() === 'false', 'restored Auto Digest setting')
+    }
+  }
   await inShell("document.querySelector('[role=dialog] .nav-close').click()")
   await until(() => visible(true), 'native views restored after Settings')
   assert.deepEqual((await snapshot()).dsh.bounds, before, 'Settings changed restored DSH bounds')

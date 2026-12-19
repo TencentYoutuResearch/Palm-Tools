@@ -567,3 +567,32 @@ test('durable auto digest records render timeline capsules and link proposals to
   assert.match(visibleText(skipped), /已有相似记忆/)
   assert.equal(findAll(skipped, item => item.type === 'button').length, 0)
 })
+
+test('inline digest follows the disabled memory setting and partner controls match policy rows', () => {
+  const settings = { enabled: true, on_child_report: true, idle_minutes: 10, max_daily_proposals: 4, bot_overrides: { fixture: [] } }
+  let initial = settings
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    kodeT: (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, name) => values[name]),
+    useState: value => [value === null ? initial : value, () => {}],
+    useEffect() {},
+    useRef: () => ({ current: null }),
+    FastSwitch: 'FastSwitch',
+    BotSegmentedChoice: 'BotSegmentedChoice',
+    BOT_MEMORY_MODES: [{ value: null }, { value: true }, { value: false }],
+  }
+  const render = vm.runInNewContext(memoryPageSrc.slice(memoryPageSrc.indexOf('  function DigestSettings('), memoryPageSrc.indexOf('  function KodeMemoryPage(')) +
+    '\nDigestSettings', scope)
+  const inline = render({ memoryDisabled: true })
+  assert.match(visibleText(inline), /开启共享记忆后生效/)
+  assert.equal(findAll(inline, node => node.type === 'FastSwitch').length, 2)
+  assert.equal(findAll(inline, node => node.type === 'button').length, 8)
+  assert.ok(findAll(inline, node => ['FastSwitch', 'button'].includes(node.type)).every(node => node.props.disabled))
+  const bot = render({ botId: 'fixture' })
+  assert.match(bot.props.className, /kode-bot-memory-row/)
+  assert.match(visibleText(bot), /全局自动总结 · 已开启 · 子会话 \+ 空闲 10m/)
+  assert.equal(findAll(bot, node => node.type === 'BotSegmentedChoice')[0].props.value, false)
+  initial = { ...settings, enabled: false }
+  assert.match(visibleText(render({ botId: 'fixture' })), /全局自动总结 · 已关闭/)
+})

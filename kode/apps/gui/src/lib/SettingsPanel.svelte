@@ -540,7 +540,7 @@
         <span>{tr('settings.backends.title')}</span>
         <span class="nav-badge">{enabledCount}</span>
       </button>
-      <button class="nav-item" class:active={tab === 'integrations'} onclick={() => (tab = 'integrations')}>
+      <button id="settings-nav-integrations" class="nav-item" class:active={tab === 'integrations'} onclick={() => (tab = 'integrations')}>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h8v8H8zM12 3v5m0 8v5M3 12h5m8 0h5" /></svg>
         <span>{tr('settings.integrations.title')}</span>
       </button>

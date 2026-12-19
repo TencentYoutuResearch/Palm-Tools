@@ -2439,7 +2439,7 @@ test('Agent naming is grouped under conversation communication and missing suppo
  let data
  const scope = { ...SETTINGS_UI, kodeT,
   h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-  React: { Fragment: 'fragment' }, Button: 'button', useState: value => [value, () => {}],
+  React: { Fragment: 'fragment' }, Button: 'button', FastSwitch: 'FastSwitch', DigestSettings: () => {}, useState: value => [value, () => {}],
   useIntegrationSettings: () => ({ data, update() {}, busy: false, error: '' }),
   HubSettings: 'HubSettings', Failure: 'Failure', ServiceRecoveryLink: 'ServiceRecoveryLink', useRef: () => ({ current: null }), useEffect: () => {},
  }
@@ -2448,9 +2448,15 @@ test('Agent naming is grouped under conversation communication and missing suppo
  const available = render({ ...shared, session_naming_prompt: 'Example' })
  const communication = findNode(available, node => node.props?.['aria-label'] === '会话通信')
  assert.ok(communication)
- assert.equal(findNode(communication, node => node.props?.role === 'switch').props.checked, false)
+ assert.equal(findNode(communication, node => node.type === 'FastSwitch').props.checked, false)
  assert.equal(findNode(communication, node => node.type?.name === 'SessionNamingSettings').props.prompt, 'Example')
  assert.doesNotMatch(visibleText(communication), /共享记忆/)
+ const memory = findNode(available, node => node.props?.className === 'kode-host-memory-settings')
+ assert.ok(findNode(memory, node => node.type === 'FastSwitch').props.checked)
+ assert.equal(findNode(memory, node => node.type === scope.DigestSettings).props.memoryDisabled, false)
+ const disabled = render({ ...shared, memory_enabled: false })
+ assert.equal(findNode(disabled, node => node.type === scope.DigestSettings).props.memoryDisabled, true)
+ assert.equal(findNode(disabled, node => node.type === 'input' && node.props.type === 'checkbox'), undefined)
  const unsupported = findNode(render(shared), node => node.props?.['aria-label'] === '会话通信')
  assert.match(visibleText(unsupported), /自定义会话命名规则.*更新服务后即可设置/s)
  assert.doesNotMatch(visibleText(available), /允许 Agent 发现|允许 Agent 搜索|全额返还能量/, 'switch labels speak for themselves')

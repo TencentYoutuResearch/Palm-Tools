@@ -13,21 +13,27 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2431 / 2431 | 100.0% |
-| en | English | 2431 / 2431 | 100.0% |
-| ja | 日本語 | 2331 / 2431 | 95.9% |
-| es | Español | 2323 / 2431 | 95.6% |
-| fr | Français | 2323 / 2431 | 95.6% |
-| de | Deutsch | 2323 / 2431 | 95.6% |
-| ru | Русский | 2323 / 2431 | 95.6% |
-| pt | Português (Brasil) | 2323 / 2431 | 95.6% |
+| zh | 中文 | 2437 / 2437 | 100.0% |
+| en | English | 2437 / 2437 | 100.0% |
+| ja | 日本語 | 2334 / 2437 | 95.8% |
+| es | Español | 2326 / 2437 | 95.4% |
+| fr | Français | 2326 / 2437 | 95.4% |
+| de | Deutsch | 2326 / 2437 | 95.4% |
+| ru | Русский | 2326 / 2437 | 95.4% |
+| pt | Português (Brasil) | 2326 / 2437 | 95.4% |
 
-源文案 2431 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2437 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 允许会话互发消息并接收子会话汇报。 | Let sessions exchange messages and receive child-session reports. | — | — | — | — | — | — |
+| 让会话检索已审批的经验，并提交新记忆供审批。 | Let sessions recall approved lessons and submit new memories for review. | — | — | — | — | — | — |
+| 审批通过的提议会加入共享记忆。 | Approved proposals are added to shared memory. | — | — | — | — | — | — |
+| 控制该伙伴是否按全局规则自动提议记忆。 | Choose whether this partner automatically drafts memories using global rules. | このパートナーが全体設定に従ってメモリを自動提案するかを選びます。 | Controla si este compañero propone recuerdos según las reglas globales. | Détermine si ce partenaire propose des mémoires selon les règles globales. | Steuert, ob dieser Partner nach globalen Regeln Erinnerungen vorschlägt. | Определяет, предлагает ли партнёр записи памяти по глобальным правилам. | Define se este parceiro propõe memórias conforme as regras globais. |
+| 全局自动总结 · {status} | Global Auto Digest · {status} | 全体の自動要約 · {status} | Resumen automático global · {status} | Synthèse automatique globale · {status} | Globale Zusammenfassung · {status} | Глобальная автосводка · {status} | Resumo automático global · {status} |
+| 开启共享记忆后生效 | Enable Shared Memory to activate these settings | 共有メモリを有効にすると適用されます | Activa la memoria compartida para aplicar estos ajustes | Activez la mémoire partagée pour appliquer ces réglages | Wird nach Aktivierung des gemeinsamen Speichers wirksam | Включите общую память, чтобы применить эти настройки | Ative a memória compartilhada para aplicar estas opções |
 | 自动总结 | Auto Digest | 自動要約 | Resumen automático | Synthèse automatique | Automatische Zusammenfassung | Автосводка | Resumo automático |
 | 支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。 | Works across all Agent backends. Drafts reusable engineering lessons in parent sessions when child sessions report back (reading troubleshooting traces) or on idle, compaction, and close. Proposals enter the review queue and are never auto-approved. | すべてのエージェントバックエンドに対応します。子セッションの報告時やアイドル、圧縮、終了時に、親セッションで再利用できる知見を抽出します。提案は承認待ちになります。 | Compatible con todos los backends de agentes. Genera propuestas reutilizables en la sesión principal al recibir informes de sesiones secundarias o durante inactividad, compactación y cierre. Las propuestas quedan pendientes de revisión. | Compatible avec tous les backends d’agents. La session parente tire des enseignements des rapports des sessions enfants ou lors de l’inactivité, de la compaction et de la fermeture. Les propositions sont soumises à validation. | Unterstützt alle Agent-Backends. Erstellt in Elternsitzungen wiederverwendbare Erkenntnisse aus Berichten von Untersitzungen oder bei Leerlauf, Komprimierung und Schließen. Vorschläge werden zur Prüfung eingereicht. | Работает со всеми бэкендами агентов. Родительский сеанс извлекает полезные выводы из отчётов дочерних сеансов, а также при простое, сжатии и закрытии. Предложения отправляются на проверку. | Compatível com todos os backends de agentes. A sessão pai extrai lições reutilizáveis de relatórios de sessões filhas ou ao ficar inativa, compactar ou fechar. As propostas aguardam revisão. |
 | 已开启 · 子会话 + 空闲 {n}m | On · child reports + {n}m idle | オン · 子セッション + アイドル {n} 分 | Activo · informes + {n} min de inactividad | Actif · rapports + {n} min d’inactivité | Aktiv · Berichte + {n} Min. Leerlauf | Вкл. · отчёты + {n} мин простоя | Ativo · relatórios + {n} min de inatividade |

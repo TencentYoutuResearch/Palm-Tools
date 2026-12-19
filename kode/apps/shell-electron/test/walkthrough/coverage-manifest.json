@@ -89,6 +89,7 @@
       ],
       "assertions": [
         "DSH and sidebar hide and restore together",
+        "Auto Digest integration reveals child-report, idle and quota controls when enabled",
         "Native attachment and geometry recover after modal dismissal"
       ]
     },
