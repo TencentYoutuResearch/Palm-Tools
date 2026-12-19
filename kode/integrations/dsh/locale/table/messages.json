@@ -22,6 +22,117 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "自动总结": {
+      "en": "Auto Digest",
+      "de": "Automatische Zusammenfassung",
+      "es": "Resumen automático",
+      "fr": "Synthèse automatique",
+      "ja": "自動要約",
+      "pt": "Resumo automático",
+      "ru": "Автосводка"
+    },
+    "支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。": {
+      "en": "Works across all Agent backends. Drafts reusable engineering lessons in parent sessions when child sessions report back (reading troubleshooting traces) or on idle, compaction, and close. Proposals enter the review queue and are never auto-approved.",
+      "de": "Unterstützt alle Agent-Backends. Erstellt in Elternsitzungen wiederverwendbare Erkenntnisse aus Berichten von Untersitzungen oder bei Leerlauf, Komprimierung und Schließen. Vorschläge werden zur Prüfung eingereicht.",
+      "es": "Compatible con todos los backends de agentes. Genera propuestas reutilizables en la sesión principal al recibir informes de sesiones secundarias o durante inactividad, compactación y cierre. Las propuestas quedan pendientes de revisión.",
+      "fr": "Compatible avec tous les backends d’agents. La session parente tire des enseignements des rapports des sessions enfants ou lors de l’inactivité, de la compaction et de la fermeture. Les propositions sont soumises à validation.",
+      "ja": "すべてのエージェントバックエンドに対応します。子セッションの報告時やアイドル、圧縮、終了時に、親セッションで再利用できる知見を抽出します。提案は承認待ちになります。",
+      "pt": "Compatível com todos os backends de agentes. A sessão pai extrai lições reutilizáveis de relatórios de sessões filhas ou ao ficar inativa, compactar ou fechar. As propostas aguardam revisão.",
+      "ru": "Работает со всеми бэкендами агентов. Родительский сеанс извлекает полезные выводы из отчётов дочерних сеансов, а также при простое, сжатии и закрытии. Предложения отправляются на проверку."
+    },
+    "已开启 · 子会话 + 空闲 {n}m": {
+      "en": "On · child reports + {n}m idle",
+      "de": "Aktiv · Berichte + {n} Min. Leerlauf",
+      "es": "Activo · informes + {n} min de inactividad",
+      "fr": "Actif · rapports + {n} min d’inactivité",
+      "ja": "オン · 子セッション + アイドル {n} 分",
+      "pt": "Ativo · relatórios + {n} min de inatividade",
+      "ru": "Вкл. · отчёты + {n} мин простоя"
+    },
+    "已开启 · 空闲 {n}m": {
+      "en": "On · {n}m idle",
+      "de": "Aktiv · {n} Min. Leerlauf",
+      "es": "Activo · {n} min de inactividad",
+      "fr": "Actif · {n} min d’inactivité",
+      "ja": "オン · アイドル {n} 分",
+      "pt": "Ativo · {n} min de inatividade",
+      "ru": "Вкл. · {n} мин простоя"
+    },
+    "触发时机": {
+      "en": "Triggers",
+      "de": "Auslöser",
+      "es": "Desencadenantes",
+      "fr": "Déclencheurs",
+      "ja": "実行のタイミング",
+      "pt": "Gatilhos",
+      "ru": "Условия запуска"
+    },
+    "子会话汇报时立即总结": {
+      "en": "Digest child reports immediately",
+      "de": "Berichte von Untersitzungen sofort zusammenfassen",
+      "es": "Resumir de inmediato los informes de sesiones secundarias",
+      "fr": "Synthétiser immédiatement les rapports des sessions enfants",
+      "ja": "子セッションの報告をすぐに要約",
+      "pt": "Resumir imediatamente os relatórios das sessões filhas",
+      "ru": "Сразу обобщать отчёты дочерних сеансов"
+    },
+    "收到子会话完成、受阻或任务板汇报后，读取其排障轨迹提炼经验并在会话内提示": {
+      "en": "Read troubleshooting traces from child completion, blocker, and task board reports and show the result in the parent session.",
+      "de": "Liest Fehlerbehebungsprotokolle aus Abschluss-, Blockade- und Aufgabenberichten und zeigt das Ergebnis in der Elternsitzung an.",
+      "es": "Lee los registros de resolución de problemas de los informes de finalización, bloqueo y tareas y muestra el resultado en la sesión principal.",
+      "fr": "Lit les traces de dépannage des rapports de fin, de blocage et de tâches et affiche le résultat dans la session parente.",
+      "ja": "完了、ブロック、タスクボードの報告からトラブル対応の記録を読み取り、親セッションに結果を表示します。",
+      "pt": "Lê os registros de solução de problemas dos relatórios de conclusão, bloqueio e tarefas e exibe o resultado na sessão pai.",
+      "ru": "Читает записи об устранении неполадок из отчётов о завершении, блокировке и задачах и показывает результат в родительском сеансе."
+    },
+    "对话空闲自动总结": {
+      "en": "Digest on idle",
+      "de": "Im Leerlauf zusammenfassen",
+      "es": "Resumir tras inactividad",
+      "fr": "Synthétiser après inactivité",
+      "ja": "アイドル時に要約",
+      "pt": "Resumir após inatividade",
+      "ru": "Подводить итоги при простое"
+    },
+    "每日提议上限": {
+      "en": "Daily proposal limit",
+      "de": "Tageslimit für Vorschläge",
+      "es": "Límite diario de propuestas",
+      "fr": "Limite quotidienne de propositions",
+      "ja": "1 日の提案上限",
+      "pt": "Limite diário de propostas",
+      "ru": "Дневной лимит предложений"
+    },
+    "单日最多提议": {
+      "en": "Maximum proposals per day",
+      "de": "Höchstens pro Tag",
+      "es": "Máximo por día",
+      "fr": "Maximum par jour",
+      "ja": "1 日あたりの最大件数",
+      "pt": "Máximo por dia",
+      "ru": "Максимум за день"
+    },
+    "已从子会话排障轨迹提炼 1 条待审经验": {
+      "en": "Drafted 1 proposal from child troubleshooting"
+    },
+    "已提炼 1 条待审经验": {
+      "en": "Drafted 1 proposal for review"
+    },
+    "已扫描子会话汇报，已有相似记忆": {
+      "en": "Scanned child report · similar memory exists"
+    },
+    "子会话汇报已收到，记忆总结冷却中": {
+      "en": "Child report received · digest cooldown active"
+    },
+    "子会话汇报已收到，今日额度已满": {
+      "en": "Child report received · daily limit reached"
+    },
+    "已扫描子会话汇报，未发现需新增的高置信排障规则": {
+      "en": "Scanned child report · no new high-confidence lesson"
+    },
+    "子会话汇报的记忆检查未完成": {
+      "en": "Child report memory check did not complete"
+    },
     "添加路径": {
       "en": "Add path",
       "ja": "パスを追加",

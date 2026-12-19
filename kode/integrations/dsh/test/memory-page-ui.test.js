@@ -70,6 +70,7 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     AgentAvatar: 'AgentAvatar',
     IconRefreshOutlineRegular: 'IconRefresh',
     IconCheckOutlineRegular: 'IconCheck',
+    IconChevronDownOutlineRegular: 'IconChevronDown',
     IconSearchOutlineRegular: 'IconSearch',
     sidebarIconSize: 16,
     navIcon: (size, ...paths) => h('svg', { width: size, height: size }, ...paths),
@@ -544,4 +545,25 @@ document.getElementById('out').textContent = JSON.stringify(measurements)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('durable auto digest records render timeline capsules and link proposals to review', () => {
+  const panel = readFileSync(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
+  const opened = []
+  const { definition, render } = vm.runInNewContext(
+    panel.slice(panel.indexOf('  const digestConversationNode'), panel.indexOf('  function RelayTrigger')) +
+      '\n;({ definition: digestConversationNode, render: DigestCapsule })',
+    { h: (type, props, ...children) => ({ type, props, children }), kodeT: key => key, MemoryText: ({ value }) => value, openMemoryPage: target => opened.push(target) },
+  )
+  const event = { type: 'plugin:kode/auto-digest', seq: 42, data: { reason: 'submitted', trigger: 'child_report', preview: 'Serialize writes' } }
+  assert.equal(definition.match[event.type](event).id, '42')
+  const node = definition.buildViewNode({ key: 'digest:42', id: '42', state: definition.start(null, { event }) })
+  assert.equal(node.anchorSeq, 42)
+  const capsule = expand(render({ node }))
+  assert.match(visibleText(capsule), /提炼 1 条待审经验.*Serialize writes/)
+  findAll(capsule, item => item.type === 'button')[0].props.onClick()
+  assert.equal(opened[0].tab, 'pending')
+  const skipped = render({ node: { data: { reason: 'duplicate', trigger: 'child_report' } } })
+  assert.match(visibleText(skipped), /已有相似记忆/)
+  assert.equal(findAll(skipped, item => item.type === 'button').length, 0)
 })

@@ -82,6 +82,12 @@ pub async fn run(hub: &Hub, input: Request) -> Result<Value> {
 }
 
 async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Result<Value> {
+    if input.backend.trim().is_empty() {
+        return Ok(json!({"reason":"invalid_backend"}));
+    }
+    if !config.on_child_report && (!input.report_sources.is_empty() || input.report_task.is_some()) {
+        return Ok(json!({"reason":"disabled"}));
+    }
     let owner = session_tools::session_owner(hub, &input.session)?;
     let memory = memory_vault(hub)?;
     let routing = Routing::new(hub, &memory.root);
@@ -250,12 +256,11 @@ mod tests {
         *hub.memory.lock() = Some(mem.clone());
         let config = AutoDigest {
             enabled: true,
-            backends: vec!["claude".into()],
             ..Default::default()
         };
         let request = || Request {
             session: "test-session".into(),
-            backend: "claude".into(),
+            backend: "antigravity".into(),
             report_sources: vec![],
             report_node: None,
             report_task: None,

@@ -252,7 +252,7 @@
     pendingMemoryPageTarget = null
     return next
   }
-  function DigestSettings({ host = 'local', botId }) {
+  function DigestSettings({ host = 'local', botId, variant = 'inline' }) {
     const [config, setConfig] = useState(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
@@ -270,31 +270,72 @@
       catch (failure) { setError(memoryErrorText(failure)) }
       finally { setBusy(false) }
     }
+    const [open, setOpen] = useState(false)
+    const anchor = useRef(null)
+    const trigger = useRef(null)
+    useEffect(() => {
+      if (!open) return
+      const onPointerDown = event => { if (!anchor.current?.contains(event.target)) setOpen(false) }
+      const onKeyDown = event => {
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        setOpen(false)
+        trigger.current?.focus()
+      }
+      document.addEventListener('pointerdown', onPointerDown)
+      document.addEventListener('keydown', onKeyDown, true)
+      return () => {
+        document.removeEventListener('pointerdown', onPointerDown)
+        document.removeEventListener('keydown', onKeyDown, true)
+      }
+    }, [open])
     const override = config?.bot_overrides?.[botId]
-    const selected = Array.isArray(override) ? override : config?.backends ?? []
-    return h('div', { className: 'kode-integration-row' },
-      h('div', null, h('strong', null, kodeT('自动总结记忆')),
-        h('p', { className: 'kode-config-note' }, kodeT('仅父会话可根据结论提议记忆，子会话可查询记忆，不参与总结。开启后会在会话压缩、空闲或关闭时，于后台额外调用一次当前模型提炼可沉淀经验并送入待审批队列（不会自动入库）。可能增加额外的模型 Token 消耗与费用；低信号会话会自动跳过，可随时一键关闭。')),
-        error && h('p', { role: 'alert' }, error),
-        config && (botId ? h(BotSegmentedChoice, {
-          label: kodeT('自动总结记忆'), options: BOT_MEMORY_MODES, disabled: busy,
-          value: Array.isArray(override) ? true : override ?? null,
-          onChange: value => {
-            const bot_overrides = { ...config.bot_overrides }
-            if (value === null) delete bot_overrides[botId]
-            else bot_overrides[botId] = value
-            void save({ bot_overrides })
-          },
-        }) : h('label', null, h('input', { type: 'checkbox', checked: config.enabled, disabled: busy,
-          onChange: e => save({ enabled: e.target.checked }) }), kodeT('自动总结记忆'))),
-        config && ['claude', 'codebuddy'].map(b => h('label', { key: b },
-          h('input', { type: 'checkbox', disabled: busy || Boolean(botId && (!config.backends.includes(b) || override === false)),
-            checked: selected.includes(b) && config.backends.includes(b) && override !== false,
-            onChange: e => {
-              const backends = e.target.checked ? [...selected, b] : selected.filter(k => k !== b)
-              void save(botId ? { bot_overrides: { ...config.bot_overrides, [botId]: backends } } : { backends })
-            } }),
-          b === 'claude' ? 'Claude' : 'CodeBuddy'))))
+    const title = kodeT('自动总结记忆')
+    const childLabel = kodeT('子会话汇报时立即总结')
+    const childEnabled = config?.on_child_report !== false
+    const choices = (label, field, values, unit = '') => h('div', { className: 'kode-segmented', role: 'group', 'aria-label': label },
+      ...[...new Set([...values, config[field]])].sort((a, b) => a - b).map(value =>
+        h('button', { key: value, type: 'button', disabled: busy, 'aria-pressed': config[field] === value,
+          onClick: () => save({ [field]: value }) }, value + unit)))
+    const idleLabel = kodeT('对话空闲自动总结')
+    const limitLabel = kodeT('单日最多提议')
+    const content = [
+      h('div', { key: 'head', className: 'kode-scope-popover-head' }, h('strong', null, title),
+        config && !botId && h(FastSwitch, { label: title, checked: config.enabled, disabled: busy, onChange: enabled => save({ enabled }) })),
+      h('p', { key: 'description', className: 'kode-config-note' }, kodeT('支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。')),
+      error && h('p', { key: 'error', role: 'alert' }, error),
+      config && (botId ? h(BotSegmentedChoice, {
+        key: 'override', label: title, options: BOT_MEMORY_MODES, disabled: busy,
+        value: Array.isArray(override) ? override.length > 0 : override ?? null,
+        onChange: value => {
+          const bot_overrides = { ...config.bot_overrides }
+          if (value === null) delete bot_overrides[botId]
+          else bot_overrides[botId] = value
+          void save({ bot_overrides })
+        },
+      }) : h(React.Fragment, { key: 'settings' },
+        h('section', { className: 'kode-digest-group', 'aria-label': kodeT('触发时机') },
+          h('h4', null, kodeT('触发时机')),
+          h('div', { className: 'kode-digest-row' },
+            h('div', null, h('span', null, childLabel),
+              h('p', { className: 'kode-config-note' }, kodeT('收到子会话完成、受阻或任务板汇报后，读取其排障轨迹提炼经验并在会话内提示'))),
+            h(FastSwitch, { label: childLabel, checked: childEnabled, disabled: busy, onChange: on_child_report => save({ on_child_report }) })),
+          h('div', { className: 'kode-digest-row' }, h('span', null, idleLabel), choices(idleLabel, 'idle_minutes', [5, 10, 15, 30], 'm'))),
+        h('section', { className: 'kode-digest-group', 'aria-label': kodeT('每日提议上限') },
+          h('h4', null, kodeT('每日提议上限')),
+          h('div', { className: 'kode-digest-row' }, h('span', null, limitLabel), choices(limitLabel, 'max_daily_proposals', [2, 4, 8, 12]))))),
+    ]
+    if (variant === 'inline') return h('div', { className: 'kode-digest-inline' }, ...content)
+    const summary = config && (config.enabled
+      ? childEnabled ? kodeT('已开启 · 子会话 + 空闲 {n}m', { n: config.idle_minutes }) : kodeT('已开启 · 空闲 {n}m', { n: config.idle_minutes })
+      : kodeT('已关闭'))
+    return h('div', { className: 'kode-digest-anchor', ref: anchor },
+      h('button', { type: 'button', className: 'kode-digest-trigger', ref: trigger, 'aria-expanded': open,
+        'aria-controls': 'kode-digest-popover', onClick: () => setOpen(value => !value) },
+        h('span', { className: 'kode-digest-dot', 'data-enabled': config?.enabled, 'aria-hidden': true }),
+        kodeT('自动总结'), summary && h('span', { className: 'kode-digest-trigger-summary' }, summary),
+        h(IconChevronDownOutlineRegular, { size: 12, 'aria-hidden': true })),
+      open && h('div', { id: 'kode-digest-popover', className: 'kode-scope-popover kode-digest-popover', role: 'region', 'aria-label': title }, ...content))
   }
 
   function KodeMemoryPage({ slots, openSession }) {
@@ -635,7 +676,7 @@
               data ? kodeT('已入库 ({n})', { n: activeFacts }) : '已入库 (—)'),
             h('button', { type: 'button', id: 'kode-memory-tab-audit', 'aria-current': tab === 'audit' ? 'page' : undefined, 'aria-controls': 'kode-memory-audit', onClick: () => chooseTab('audit') }, '整理与审计')),
           h('div', { className: 'kode-memory-header-actions' },
-            h('details', null, h('summary', null, kodeT('自动总结记忆')), h(DigestSettings, { key: host, host })),
+            h(DigestSettings, { key: host, host, variant: 'popover' }),
             tab === 'pending' && pending.length > 1 && h(Button, {
               type: 'button', variant: 'outline', size: 'sm', className: 'kode-memory-select-all',
               onClick: () => setSelectedIds(allSelected ? new Set() : new Set(pending.map(p => p.id))),

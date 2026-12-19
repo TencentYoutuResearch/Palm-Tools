@@ -340,6 +340,13 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       void face.load().then(loaded => { if (active) document.fonts.add(loaded) }).catch(() => {})
       return () => { active = false; document.fonts.delete(face) }
     }, 'kode.terminal-font')
+    ctx.inject(['uiConversation', 'slots'], scope => {
+      if (!scope.uiConversation?.events?.register) return
+      scope.effect(() => scope.uiConversation.events.register(digestConversationNode), 'kode.auto-digest-node')
+      scope.slots.inject('conversation.chat.node', () => scope.slots.register({
+        name: 'conversation.chat.node', key: 'kode-auto-digest',
+      }, DigestCapsule))
+    })
     ctx.inject(['sessions', 'uiWorkspace'], scope => { scope.effect(() => installForkGuard(scope.sessions, scope.uiWorkspace), 'kode.fork-guard') })
     ctx.inject(['workspaces', 'uiWorkspace', 'layout'], scope => {
       scope.slots.inject('conversation.hero.workspace', () => scope.slots.register({ name: 'conversation.hero.workspace', priority: -10, inject: sessionId => ({ sessionId, workspaces: scope.workspaces, slots: scope.slots, remote: scope.remote, uiWorkspace: scope.uiWorkspace }) }, WorkspacePicker))

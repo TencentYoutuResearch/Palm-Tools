@@ -337,7 +337,13 @@ async fn bot_memory_overrides_global_and_keeps_author_project_and_private_scope(
         get(&s, &token, "integrations?delegation=false").await["memory_enabled"],
         true
     );
-    assert_eq!(get(&s, &token, "session-tools/catalog").await["memoryConfig"], memory);
+    let mut catalog = get(&s, &token, "session-tools/catalog").await;
+    let policy = catalog["memoryConfig"].as_object_mut().unwrap();
+    let digest = policy.remove("auto_digest").unwrap();
+    assert!(digest["enabled"].is_boolean());
+    assert!(digest["on_child_report"].is_boolean());
+    assert!(digest["backends"].is_null());
+    assert_eq!(catalog["memoryConfig"], memory);
     let client = reqwest::Client::new();
     let tool = |name: &str, args: Value| {
         client

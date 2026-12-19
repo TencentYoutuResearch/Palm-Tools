@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2414** 条（其中带占位符的模板 key 286 条）
+- 字典收录源文案：**2431** 条（其中带占位符的模板 key 288 条）
 - 尚未收录的 UI 文案：**334** 条（出现 389 次）
 - 需人工判断的中文字符串：**209** 条（出现 215 次）
 - 其中仍是模板串（`${…}`）：**205** 条（出现 211 次）
@@ -45,7 +45,7 @@
 
 ### src/agent-client.js
 
-- `414` 插件与技能
+- `432` 插件与技能
 
 ### src/agent-client/account-devices.js
 
@@ -433,7 +433,7 @@
 
 - `125` SSH 远端主机
 - `125` 使用已有 SSH 密钥部署、连接与管理远端 Kode 服务。
-- `236` 会话生命周期暂不可用
+- `218` 会话生命周期暂不可用
 
 ### src/agent-client/worktrees-page.js
 
@@ -504,7 +504,7 @@
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/capability-hub.js | 66 | ${botName(conflict.botId)} 私有目录已有${conflict.existingSource \|\| '本地技能'}  |
 | src/agent-client/capability-hub.js | 690 | ${botScopedCount} 项按伙伴隔离 |
-| src/agent-client/workspace-sidebar.js | 1661 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 1634 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 187 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 209 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/integration-hub.js | 913 | ${current.displayName \|\| current.name \|\| source.id} 子会话与定时 Watch 继承开关 |
@@ -521,7 +521,7 @@
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/session-panel.js | 64 | ${hours} 小时前 |
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
-| src/agent-client/workspace-sidebar.js | 1660 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 1633 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/capability-hub.js | 540 | ${item.name} 全局生效 |
 | src/agent-client/capability-hub.js | 584 | ${item.name} 子会话与定时 Watch 继承 |
@@ -556,7 +556,7 @@
 | src/agent-client/subagents-pill.js | 187 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 1367 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 66 | ${selected?.name ?? '默认图标'}的背景预览 |
-| src/agent-client/workspace-sidebar.js | 1086 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
+| src/agent-client/workspace-sidebar.js | 1059 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 185 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 186 | ${sessionEntries.length} 子会话 |
 | src/agent-client/worktrees-page.js | 497 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |

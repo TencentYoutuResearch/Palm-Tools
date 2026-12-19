@@ -24,7 +24,7 @@
     { key: 'session_max_children', min: 1, max: 64, fallback: 10, label: 'maxChildren' },
     { key: 'session_recent_days', min: 1, max: 3650, fallback: 7, label: 'recentDays' },
   ]
-  type Digest = { enabled: boolean; backends: string[]; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
+  type Digest = { enabled: boolean; on_child_report?: boolean; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
   let digest = $state<Digest | null>(null)
   onMount(() => { void invoke<Digest>('integration_action', { action: 'auto_digest' }).then(value => { digest = value }, () => {}) })
   async function saveDigest(payload: Digest) {
@@ -136,10 +136,30 @@
         <div>
           <h3 id="digest">{tr('settings.integrations.digest')}</h3>
           <p>{tr('settings.integrations.digestDescription')}</p>
-          {#each ['claude', 'codebuddy'] as backend}
-            <label><input type="checkbox" disabled={busy} checked={digest.backends.includes(backend)}
-              onchange={e => digest && saveDigest({ ...digest, backends: e.currentTarget.checked ? [...digest.backends, backend] : digest.backends.filter(b => b !== backend) })} />{backend}</label>
-          {/each}
+          <div class="feature">
+            <span id="digest-child-report">{tr('settings.integrations.digestChildReport')}</span>
+            <button class="toggle" class:enabled={digest.on_child_report !== false} type="button" role="switch"
+              aria-checked={digest.on_child_report !== false} aria-labelledby="digest-child-report" disabled={busy}
+              onclick={() => digest && saveDigest({ ...digest, on_child_report: digest.on_child_report === false })}><span></span></button>
+          </div>
+          <label>
+            {tr('settings.integrations.digestIdleMinutes')}
+            <select disabled={busy} value={digest.idle_minutes}
+              onchange={e => digest && saveDigest({ ...digest, idle_minutes: Number(e.currentTarget.value) })}>
+              {#each [...new Set([5, 10, 15, 30, digest.idle_minutes])].sort((a, b) => a - b) as minutes (minutes)}
+                <option value={minutes}>{minutes}</option>
+              {/each}
+            </select>
+          </label>
+          <label>
+            {tr('settings.integrations.digestDailyLimit')}
+            <select disabled={busy} value={digest.max_daily_proposals}
+              onchange={e => digest && saveDigest({ ...digest, max_daily_proposals: Number(e.currentTarget.value) })}>
+              {#each [...new Set([2, 4, 8, 12, digest.max_daily_proposals])].sort((a, b) => a - b) as limit (limit)}
+                <option value={limit}>{limit}</option>
+              {/each}
+            </select>
+          </label>
         </div>
         <button class="toggle" class:enabled={digest.enabled} type="button" role="switch" aria-checked={digest.enabled} aria-labelledby="digest" disabled={busy} onclick={() => digest && saveDigest({ ...digest, enabled: !digest.enabled })}><span></span></button>
       </div>

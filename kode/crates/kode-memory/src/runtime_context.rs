@@ -390,36 +390,36 @@ pub enum DigestOverride {
 #[serde(deny_unknown_fields)]
 pub struct AutoDigest {
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub on_child_report: bool,
+    #[serde(default, skip_serializing)]
     pub backends: Vec<String>,
     pub bot_overrides: std::collections::BTreeMap<String, DigestOverride>,
     pub max_daily_proposals: u8,
     pub idle_minutes: u16,
 }
 
+fn default_true() -> bool { true }
+
 impl Default for AutoDigest {
     fn default() -> Self {
-        Self { enabled: false, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 4, idle_minutes: 10 }
+        Self { enabled: false, on_child_report: true, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 4, idle_minutes: 10 }
     }
 }
 
 impl AutoDigest {
-    pub fn allows(&self, bot: Option<&str>, backend: &str) -> bool {
-        self.enabled && self.backends.iter().any(|b| b == backend)
+    pub fn allows(&self, bot: Option<&str>, _backend: &str) -> bool {
+        self.enabled
             && match bot.and_then(|id| self.bot_overrides.get(id)) {
                 Some(DigestOverride::Enabled(value)) => *value,
-                Some(DigestOverride::Backends(list)) => list.iter().any(|b| b == backend),
+                Some(DigestOverride::Backends(list)) => !list.is_empty(),
                 None => true,
             }
     }
 
     fn valid(&self) -> bool {
-        (1..=4).contains(&self.max_daily_proposals)
+        (1..=12).contains(&self.max_daily_proposals)
             && (1..=1440).contains(&self.idle_minutes)
-            && self.backends.iter().all(|b| matches!(b.as_str(), "claude" | "codebuddy"))
-            && self.bot_overrides.values().all(|v| match v {
-                DigestOverride::Enabled(_) => true,
-                DigestOverride::Backends(list) => list.iter().all(|b| matches!(b.as_str(), "claude" | "codebuddy")),
-            })
             && self.bot_overrides.keys().all(|k| !k.is_empty() && k.len() <= 128)
     }
 
@@ -438,7 +438,38 @@ impl AutoDigest {
             serde_json::from_slice(&std::fs::read(&file)?)?
         } else { serde_json::json!({}) };
         anyhow::ensure!(doc.is_object(), "Invalid runtime settings");
-        doc["auto_digest"] = serde_json::to_value(self)?;
+        let mut config = self.clone();
+        for value in config.bot_overrides.values_mut() {
+            if let DigestOverride::Backends(backends) = value {
+                *value = DigestOverride::Enabled(!backends.is_empty());
+            }
+        }
+        doc["auto_digest"] = serde_json::to_value(config)?;
         crate::store::atomic_write(&file.with_extension("digest.tmp"), &file, &serde_json::to_string_pretty(&doc)?)
+    }
+}
+
+#[cfg(test)]
+mod auto_digest_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_backend_lists_become_boolean_overrides_for_every_backend() {
+        let settings: AutoDigest = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "backends": ["claude"],
+            "bot_overrides": {"off": [], "on": ["codebuddy"], "disabled": false},
+            "max_daily_proposals": 12,
+            "idle_minutes": 1440
+        })).unwrap();
+        assert!(settings.valid());
+        assert!(settings.on_child_report);
+        for backend in ["claude", "codebuddy", "codex", "antigravity", "cursor", "dsh", "custom"] {
+            assert!(settings.allows(None, backend));
+            assert!(settings.allows(Some("on"), backend));
+            assert!(!settings.allows(Some("off"), backend));
+            assert!(!settings.allows(Some("disabled"), backend));
+        }
+        assert!(serde_json::to_value(&settings).unwrap().get("backends").is_none());
     }
 }

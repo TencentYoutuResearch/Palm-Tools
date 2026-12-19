@@ -13,21 +13,38 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2414 / 2414 | 100.0% |
-| en | English | 2414 / 2414 | 100.0% |
-| ja | 日本語 | 2321 / 2414 | 96.1% |
-| es | Español | 2313 / 2414 | 95.8% |
-| fr | Français | 2313 / 2414 | 95.8% |
-| de | Deutsch | 2313 / 2414 | 95.8% |
-| ru | Русский | 2313 / 2414 | 95.8% |
-| pt | Português (Brasil) | 2313 / 2414 | 95.8% |
+| zh | 中文 | 2431 / 2431 | 100.0% |
+| en | English | 2431 / 2431 | 100.0% |
+| ja | 日本語 | 2331 / 2431 | 95.9% |
+| es | Español | 2323 / 2431 | 95.6% |
+| fr | Français | 2323 / 2431 | 95.6% |
+| de | Deutsch | 2323 / 2431 | 95.6% |
+| ru | Русский | 2323 / 2431 | 95.6% |
+| pt | Português (Brasil) | 2323 / 2431 | 95.6% |
 
-源文案 2414 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2431 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 自动总结 | Auto Digest | 自動要約 | Resumen automático | Synthèse automatique | Automatische Zusammenfassung | Автосводка | Resumo automático |
+| 支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。 | Works across all Agent backends. Drafts reusable engineering lessons in parent sessions when child sessions report back (reading troubleshooting traces) or on idle, compaction, and close. Proposals enter the review queue and are never auto-approved. | すべてのエージェントバックエンドに対応します。子セッションの報告時やアイドル、圧縮、終了時に、親セッションで再利用できる知見を抽出します。提案は承認待ちになります。 | Compatible con todos los backends de agentes. Genera propuestas reutilizables en la sesión principal al recibir informes de sesiones secundarias o durante inactividad, compactación y cierre. Las propuestas quedan pendientes de revisión. | Compatible avec tous les backends d’agents. La session parente tire des enseignements des rapports des sessions enfants ou lors de l’inactivité, de la compaction et de la fermeture. Les propositions sont soumises à validation. | Unterstützt alle Agent-Backends. Erstellt in Elternsitzungen wiederverwendbare Erkenntnisse aus Berichten von Untersitzungen oder bei Leerlauf, Komprimierung und Schließen. Vorschläge werden zur Prüfung eingereicht. | Работает со всеми бэкендами агентов. Родительский сеанс извлекает полезные выводы из отчётов дочерних сеансов, а также при простое, сжатии и закрытии. Предложения отправляются на проверку. | Compatível com todos os backends de agentes. A sessão pai extrai lições reutilizáveis de relatórios de sessões filhas ou ao ficar inativa, compactar ou fechar. As propostas aguardam revisão. |
+| 已开启 · 子会话 + 空闲 {n}m | On · child reports + {n}m idle | オン · 子セッション + アイドル {n} 分 | Activo · informes + {n} min de inactividad | Actif · rapports + {n} min d’inactivité | Aktiv · Berichte + {n} Min. Leerlauf | Вкл. · отчёты + {n} мин простоя | Ativo · relatórios + {n} min de inatividade |
+| 已开启 · 空闲 {n}m | On · {n}m idle | オン · アイドル {n} 分 | Activo · {n} min de inactividad | Actif · {n} min d’inactivité | Aktiv · {n} Min. Leerlauf | Вкл. · {n} мин простоя | Ativo · {n} min de inatividade |
+| 触发时机 | Triggers | 実行のタイミング | Desencadenantes | Déclencheurs | Auslöser | Условия запуска | Gatilhos |
+| 子会话汇报时立即总结 | Digest child reports immediately | 子セッションの報告をすぐに要約 | Resumir de inmediato los informes de sesiones secundarias | Synthétiser immédiatement les rapports des sessions enfants | Berichte von Untersitzungen sofort zusammenfassen | Сразу обобщать отчёты дочерних сеансов | Resumir imediatamente os relatórios das sessões filhas |
+| 收到子会话完成、受阻或任务板汇报后，读取其排障轨迹提炼经验并在会话内提示 | Read troubleshooting traces from child completion, blocker, and task board reports and show the result in the parent session. | 完了、ブロック、タスクボードの報告からトラブル対応の記録を読み取り、親セッションに結果を表示します。 | Lee los registros de resolución de problemas de los informes de finalización, bloqueo y tareas y muestra el resultado en la sesión principal. | Lit les traces de dépannage des rapports de fin, de blocage et de tâches et affiche le résultat dans la session parente. | Liest Fehlerbehebungsprotokolle aus Abschluss-, Blockade- und Aufgabenberichten und zeigt das Ergebnis in der Elternsitzung an. | Читает записи об устранении неполадок из отчётов о завершении, блокировке и задачах и показывает результат в родительском сеансе. | Lê os registros de solução de problemas dos relatórios de conclusão, bloqueio e tarefas e exibe o resultado na sessão pai. |
+| 对话空闲自动总结 | Digest on idle | アイドル時に要約 | Resumir tras inactividad | Synthétiser après inactivité | Im Leerlauf zusammenfassen | Подводить итоги при простое | Resumir após inatividade |
+| 每日提议上限 | Daily proposal limit | 1 日の提案上限 | Límite diario de propuestas | Limite quotidienne de propositions | Tageslimit für Vorschläge | Дневной лимит предложений | Limite diário de propostas |
+| 单日最多提议 | Maximum proposals per day | 1 日あたりの最大件数 | Máximo por día | Maximum par jour | Höchstens pro Tag | Максимум за день | Máximo por dia |
+| 已从子会话排障轨迹提炼 1 条待审经验 | Drafted 1 proposal from child troubleshooting | — | — | — | — | — | — |
+| 已提炼 1 条待审经验 | Drafted 1 proposal for review | — | — | — | — | — | — |
+| 已扫描子会话汇报，已有相似记忆 | Scanned child report · similar memory exists | — | — | — | — | — | — |
+| 子会话汇报已收到，记忆总结冷却中 | Child report received · digest cooldown active | — | — | — | — | — | — |
+| 子会话汇报已收到，今日额度已满 | Child report received · daily limit reached | — | — | — | — | — | — |
+| 已扫描子会话汇报，未发现需新增的高置信排障规则 | Scanned child report · no new high-confidence lesson | — | — | — | — | — | — |
+| 子会话汇报的记忆检查未完成 | Child report memory check did not complete | — | — | — | — | — | — |
 | 添加路径 | Add path | パスを追加 | Añadir ruta | Ajouter le chemin | Pfad hinzufügen | Добавить путь | Adicionar caminho |
 | 输入路径 | Enter path | パスを入力 | Introducir ruta | Saisir un chemin | Pfad eingeben | Ввести путь | Digitar caminho |
 | 手动输入路径 | Enter a path manually | パスを手入力 | Introducir ruta manualmente | Saisir un chemin manuellement | Pfad manuell eingeben | Ввести путь вручную | Digitar caminho manualmente |

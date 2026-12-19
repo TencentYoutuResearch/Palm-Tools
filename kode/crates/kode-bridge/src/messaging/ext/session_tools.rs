@@ -701,12 +701,12 @@ async fn session_policy(
     let child = is_child_session(hub, bridge_ctx, caller);
     if child {
         value["memoryConfig"]["read_only"] = json!(true);
-    } else if digest.enabled {
-        let backends: Vec<_> = digest.backends.iter()
-            .filter(|b| digest.allows(bot.map(|b| b.id.as_str()), b)).collect();
+    } else {
         value["memoryConfig"]["auto_digest"] = json!({
-            "enabled": !backends.is_empty(),
-            "backends": backends, "idle_minutes": digest.idle_minutes
+            "enabled": digest.allows(bot.map(|b| b.id.as_str()), caller.backend_key.as_deref().unwrap_or_default()),
+            "on_child_report": digest.on_child_report,
+            "idle_minutes": digest.idle_minutes,
+            "max_daily_proposals": digest.max_daily_proposals,
         });
     }
     if let Some(bot) = bot.filter(|_| settings.messaging_enabled) {
