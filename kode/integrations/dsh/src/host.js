@@ -287,6 +287,8 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerBotsApi(webCtx, admin, { wecom, tapd, storageDir: stateDir }), 'kode.bots-api')
     if (wecom) webCtx.effect(() => registerWeComApi(webCtx, wecom), 'kode.wecom-api')
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
+    const { registerDirectoryEvents } = await import('./directory-events.js')
+    webCtx.effect(() => registerDirectoryEvents(webCtx, admin), 'kode.directory-events')
     const { registerProjectHosts } = await import('./project-hosts.js')
     await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin, backendNodeId: node.node_id })
     const { registerMentionsApi } = await import('./mentions-api.js')

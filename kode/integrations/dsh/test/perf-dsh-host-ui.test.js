@@ -362,9 +362,12 @@ this.__action = runWorktreeAction`, context)
   assert.equal(state.fetches[1], '/api/kode/worktrees/ledger?force=1')
 })
 
-test('agent-client background polling intervals are >= 120s and respect visibility/collapse guards', async () => {
+test('directory uses SSE while worktree and name polling retain their visibility guards', async () => {
   const clientSource = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
-  assert.match(clientSource, /DIRECTORY_FALLBACK_POLL_MS\s*=\s*120_000/)
+  assert.doesNotMatch(clientSource, /DIRECTORY_FALLBACK_POLL_MS/)
+  assert.match(clientSource, /directory\.onopen = .*align\(\)/)
+  assert.match(clientSource, /directory\.addEventListener\('directory_changed'/)
+  assert.match(clientSource, /addEventListener\?\.\('online', wake\)/)
   assert.match(clientSource, /WORKTREE_FALLBACK_POLL_MS\s*=\s*120_000/)
   assert.match(clientSource, /NAMES_FALLBACK_POLL_MS\s*=\s*120_000/)
   assert.match(clientSource, /isWorktreeLedgerPollingActive\(\)/)

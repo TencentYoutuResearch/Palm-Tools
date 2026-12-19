@@ -285,7 +285,7 @@ export function noteEmptySessionCheck(controller, query, row, observation, title
   cache.set(row.sessionId, { stamp, blank: setupOnlySession(observation), title })
 }
 
-export async function classifyEmptySessions(controller, items, query, { deferCold = false, persistence, projectionCache, maxCacheBytes } = {}) {
+export async function classifyEmptySessions(controller, items, query, { deferCold = false, persistence, projectionCache, maxCacheBytes, onSettled } = {}) {
   const inspect = sessionInspector(controller, query, persistence, projectionCache)
   if (!inspect) return items
   const cacheOwner = inspectionOwner(controller, query)
@@ -340,7 +340,7 @@ export async function classifyEmptySessions(controller, items, query, { deferCol
             }
             finally { state.jobs.delete(key) }
           }
-        } finally { state.running = false }
+        } finally { state.running = false; onSettled?.() }
       })()
     }
     return result

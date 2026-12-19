@@ -162,6 +162,11 @@ test('an unpaired SSH portal allows history and existing prompts but rejects new
     assert.equal(req.headers.cookie, 'fixture=owner')
     if (req.url === '/api/kode/project-hosts') return res.end(JSON.stringify({ agentAuthorityNodeId: owner }))
     const url = new URL(req.url, 'http://localhost')
+    if (url.pathname === '/api/kode/runtimes') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('event: directory_changed\ndata: {"revision":1}\n\n')
+      return
+    }
     if (url.pathname === NATIVE_SESSIONS_PATH) {
       const sessionId = url.searchParams.get('summary')
       return res.end(JSON.stringify({ summary: { sessionId, blank: sessionId !== 'existing' } }))

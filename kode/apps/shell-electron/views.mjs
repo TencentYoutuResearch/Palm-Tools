@@ -147,12 +147,17 @@ export class Views {
       const updatePower = () => {
         if (!contents.isDestroyed()) contents.send('kode:power', powerMonitor.isOnBatteryPower())
       }
+      const resume = () => {
+        if (!contents.isDestroyed()) contents.send('kode:system-resume')
+      }
       contents.on('dom-ready', updatePower)
+      powerMonitor.on('resume', resume)
       powerMonitor.on('on-battery', updatePower)
       powerMonitor.on('on-ac', updatePower)
       contents.once('destroyed', () => {
         powerMonitor.off('on-battery', updatePower)
         powerMonitor.off('on-ac', updatePower)
+        powerMonitor.off('resume', resume)
       })
     }
     this.log('create', current, { phase: 'electron-load', elapsedMs: 0 })

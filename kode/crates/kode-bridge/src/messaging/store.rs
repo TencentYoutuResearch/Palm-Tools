@@ -126,6 +126,10 @@ impl Store {
         }
         // Process loss after submission is ambiguous: never replay into an external runtime.
         documents::migrate(&mut db)?;
+        super::directory_feed::install(&db, &[
+            ("sessions", "WHEN json_remove(OLD.info, '$.updated_at') IS NOT json_remove(NEW.info, '$.updated_at')"),
+            ("workbench_documents", "WHEN OLD.value IS NOT NEW.value"),
+        ])?;
         let store = Self {
             documents: Default::default(),
             dispatch: Default::default(),
@@ -725,7 +729,7 @@ mod query_tests {
         assert!(!session.online);
         assert_eq!(store.db_token("native").unwrap(), token);
         store.sync_native_session("native", "Updated", false).unwrap();
-        assert_eq!(changes(), first + 2);
+        assert_eq!(changes(), first + 3);
 
         store.sync_native_session("native", "Updated", true).unwrap();
         store.offline("native").unwrap();

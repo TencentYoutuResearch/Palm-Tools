@@ -1,3 +1,4 @@
+import { followDirectoryEvents } from './directory-events.js'
 import { admitHostRequest } from './host-admission.js'
 import { savedSessionTime } from './saved-session-state.js'
 /** Kode owns SSH; the remote dsh Host owns all workspace and execution services. */
@@ -66,7 +67,7 @@ export class ProjectHosts {
   constructor(ctx, config, tunnel = openKodeTunnel) {
     this.ctx = ctx; this.config = config; this.tunnel = tunnel
     this.file = config.projectHostsFile ?? join(homedir(), '.config/kode/dsh-project-hosts.json')
-    this.hosts = []; this.portals = new Map(); this.pending = new Map(); this.saving = Promise.resolve(); this.closed = false; this.directoryCache = new Map(); this.directoryJobs = new Map()
+    this.hosts = []; this.portals = new Map(); this.pending = new Map(); this.saving = Promise.resolve(); this.closed = false; this.directoryCache = new Map(); this.directoryJobs = new Map(); this.dirtyDirectories = new Set()
     this.unified = config.backendClient ? new UnifiedHosts(config.backendClient) : undefined
     this.document = this.unified
     this.saved = new Map()
@@ -118,7 +119,8 @@ export class ProjectHosts {
     for (const host of this.hosts) {
       if (this.directoryJobs.has(host.id)) continue
       const previous = this.directoryCache.get(host.id)
-      if (previous && Date.now() - previous.checkedAt < 10000) continue
+      if (previous && !this.dirtyDirectories.has(host.id)) continue
+      this.dirtyDirectories.delete(host.id)
       const job = (async () => {
         try {
           const portal = await this.connect(host.id), snapshot = await portal.directory()
@@ -126,7 +128,10 @@ export class ProjectHosts {
         } catch {
           this.directoryCache.set(host.id, { ...previous, checkedAt: Date.now(), status: 'offline', error: '连接失败，点击重试' })
         }
-      })().finally(() => this.directoryJobs.delete(host.id))
+      })().finally(() => {
+        this.directoryJobs.delete(host.id)
+        this.ctx.emit?.('kode/directory-invalidated')
+      })
       this.directoryJobs.set(host.id, job)
     }
     const hosts = [{ id: 'local', name: '此计算机', status: 'online', ...local }, ...this.hosts.map(host => ({ id: host.id, name: host.name, status:'connecting', workspaces:[], sessions:[], archivedSessionIds:[], pinnedSessionIds:[], ...this.directoryCache.get(host.id) }))]
@@ -244,6 +249,7 @@ export class ProjectHosts {
         }
         if (input.id === 'local') await hostOperation(this.ctx, input, this.config)
         else { const portal = await this.connect(input.id); const snapshot = await portal.operation(input); this.directoryCache.set(input.id, { ...snapshot, checkedAt: Date.now(), status: 'online' }) }
+        this.ctx.emit?.('kode/directory-invalidated')
         return json(res, 200, { ok: true })
       }
       if (input.action === 'refresh') { this.directoryCache.delete(input.id); return json(res, 200, await this.directory(current)) }
@@ -462,6 +468,7 @@ export class ProjectHosts {
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
       origin = `http://127.0.0.1:${server.address().port}`
       const sockets = new Set(); server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)) })
+      const directoryLifetime = new AbortController()
       const portal = { origin, tickets, forward, upgrade, usage: async query => {
         const response = await fetch(`${tunnel.url}/api/kode/model-usage?${query}`, { headers: { cookie }, redirect: 'error', signal: AbortSignal.timeout(12000) })
         if (!response.ok) throw new Error('Remote usage unavailable')
@@ -485,14 +492,31 @@ export class ProjectHosts {
         const response = await fetch(`${tunnel.url}/api/kode/bots`, { headers: { cookie }, signal: AbortSignal.timeout(3000) })
         if (!response.ok) return { bots: [] }
         return response.json()
-      }, close: async () => { server.close(); for (const socket of [...sockets, ...gatewaySockets]) socket.destroy(); await tunnel.close() } }
+      }, close: async () => { directoryLifetime.abort(); server.close(); for (const socket of [...sockets, ...gatewaySockets]) socket.destroy(); await tunnel.close() } }
       if (this.closed) { await portal.close(); throw new Error('Host is stopping') }
       this.portals.set(id, portal)
-      tunnel.child?.once('exit', () => { if (this.portals.get(id) === portal) { this.portals.delete(id); void portal.close() } })
+      void followDirectoryEvents(async signal => {
+        const response = await fetch(`${tunnel.url}/api/kode/runtimes`, { headers: { cookie }, redirect: 'error', signal })
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+          await response.body?.cancel()
+          throw Object.assign(new Error('Remote directory event stream unavailable'), { status: response.status })
+        }
+        return response.body
+      }, () => {
+        this.dirtyDirectories.add(id)
+        this.ctx.emit?.('kode/directory-invalidated')
+      }, directoryLifetime.signal, this.ctx.logger)
+      tunnel.child?.once('exit', () => { if (this.portals.get(id) === portal) {
+        this.portals.delete(id)
+        const previous = this.directoryCache.get(id)
+        if (previous) this.directoryCache.set(id, { ...previous, status: 'offline' })
+        this.ctx.emit?.('kode/directory-invalidated')
+        void portal.close()
+      } })
       return portal
     } catch (error) { server?.close(); await tunnel.close(); throw error }
   }
-  async disconnect(id) { await this.pending.get(id)?.catch(() => {}); const portal = this.portals.get(id); this.portals.delete(id); await portal?.close(); this.directoryCache.delete(id) }
+  async disconnect(id) { await this.pending.get(id)?.catch(() => {}); const portal = this.portals.get(id); this.portals.delete(id); await portal?.close(); this.directoryCache.delete(id); this.dirtyDirectories.delete(id) }
   async close() { this.closed = true; for (const job of this.deployments.values()) if (job.status === 'running') job.controller.abort(new Error('Host is stopping')); await Promise.allSettled([...this.deployments.values()].map(job => job.promise)); await Promise.allSettled([...this.pending.values()]); await Promise.all([...this.portals.keys()].map(id => this.disconnect(id))); await this.saving }
 }
 export async function registerProjectHosts(ctx, config) {

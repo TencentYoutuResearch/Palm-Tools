@@ -191,18 +191,24 @@ export function registerAgentApi(ctx, service) {
     await applyConversationSelection({ sessionId: agent.id, profileId: profile.id }, { initialDefault: true, configurationLoaded: true })
   })
   const disposeClear = registerSessionClear(ctx,service)
-  const disposeUpdates = ctx.webServer.register({ kind: 'exact', path: `${PATH}/runtimes`, handler: (req, res, peer) => {
+  const runtimeEvents = (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') { json(res, 403, { error: 'Host owner required' }); return }
     if (req.method !== 'GET') { json(res, 405, { error: 'GET required' }); return }
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' })
     streams.add(res)
     const publish = () => res.write(`data: ${JSON.stringify({ types: service.types ?? AGENT_TYPES })}\n\n`)
     const dispose = ctx.on?.('kode/runtimes-changed', publish)
+    const disposeDirectory = ctx.on?.('kode/directory-changed', revision => {
+      res.write(`event: directory_changed\ndata: ${JSON.stringify({ revision })}\n\n`)
+    })
     const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 15000)
-    res.on('close', () => { streams.delete(res); clearInterval(heartbeat); dispose?.() })
+    res.on('close', () => { streams.delete(res); clearInterval(heartbeat); dispose?.(); disposeDirectory?.() })
     publish()
-  } })
+    res.write(`event: directory_changed\ndata: ${JSON.stringify({ revision: 0 })}\n\n`)
+  }
+  const disposeUpdates = ['/api/kode/runtimes', `${PATH}/runtimes`].map(path =>
+    ctx.webServer.register({ kind: 'exact', path, handler: runtimeEvents }))
   const handler = async (req, res, peer, rulesOnly = false) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted) { json(res, admitted.rejection, { error: 'authentication required' }); return }
@@ -406,5 +412,5 @@ export function registerAgentApi(ctx, service) {
   }
   const disposeRules = ctx.webServer.register({ kind: 'exact', path: '/api/kode/agent-profiles', handler: (req, res, peer) => handler(req, res, peer, true) })
   const disposeApi = ctx.webServer.register({ kind: 'exact', path: PATH, handler: (req, res, peer) => handler(req, res, peer) })
-  return () => { for (const res of streams) res.end(); disposeApi(); disposeRules(); disposeUpdates(); disposeClear() }
+  return () => { for (const res of streams) res.end(); disposeApi(); disposeRules(); for (const dispose of disposeUpdates) dispose(); disposeClear() }
 }

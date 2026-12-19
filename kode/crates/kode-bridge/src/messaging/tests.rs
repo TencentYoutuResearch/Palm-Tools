@@ -2772,3 +2772,36 @@ async fn runtime_sessions_live_only_composes_with_runtime_and_presence_queries()
         if count == 1 { assert_eq!(result["sessions"][0]["status"], "idle"); }
     }
 }
+
+#[tokio::test]
+async fn directory_events_follow_commits_from_another_sqlite_connection() {
+    let server = server("directory-events", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/workbench/directory-events", server.url);
+    let session = register(&server, "agent").await;
+    let denied = client.get(&url).bearer_auth(session.owner_token).send().await.unwrap();
+    assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+    let mut feed = client.get(&url).bearer_auth("admin-test").send().await.unwrap();
+    assert!(feed.status().is_success());
+    async fn next(feed: &mut reqwest::Response, revision: u64) {
+        let expected = format!("event: directory_changed\ndata: {revision}\n");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut received = Vec::new();
+            while !String::from_utf8_lossy(&received).contains(&expected) {
+                received.extend(feed.chunk().await.unwrap().expect("directory event stream ended"));
+            }
+        }).await.unwrap_or_else(|_| panic!("directory revision {revision} did not arrive"));
+    }
+    next(&mut feed, 1).await;
+
+    let writer = rusqlite::Connection::open(&server.hub.config.database).unwrap();
+    assert_eq!(writer.execute("UPDATE sessions SET info = json_set(info, '$.title', 'Named') WHERE id = 'agent'", []).unwrap(), 1);
+    next(&mut feed, 2).await;
+
+    let publication = serde_json::from_value(json!({
+        "runtime": "dsh", "boot_id": "test",
+        "sessions": [{"session_id": "new", "dto": {"status": "idle", "cwd": "/project"}}]
+    })).unwrap();
+    server._ctx.runtimes.publish(&server._ctx, publication).unwrap();
+    next(&mut feed, 3).await;
+}

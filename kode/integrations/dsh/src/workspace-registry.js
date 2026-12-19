@@ -25,12 +25,16 @@ export default class KodeWorkspaceRegistry extends WorkspaceRegistry {
       const state = workspaceDomainState.parse(catalog.global)
       const table = this.requireTable()
       const active = new Set(state.workspaceIds)
+      let recordsChanged = false
       for (const id of active) {
-        if (!table.get(id)) await table.put(id, workspaceRecord.parse(catalog.tables.workspaces[id]))
+        const record = workspaceRecord.parse(catalog.tables.workspaces[id])
+        if (isDeepStrictEqual(table.get(id), record)) continue
+        await table.put(id, record)
+        recordsChanged = true
       }
       const removed = [...table.keys()].filter(id => !active.has(id) && !catalog.tables.workspaces[id])
       const previous = this.requireState()
-      if (!isDeepStrictEqual(previous, state)) {
+      if (recordsChanged || !isDeepStrictEqual(previous, state)) {
         this.state = state
         this.rebuildEntities()
         try { await this.setState(state) }
@@ -61,12 +65,6 @@ export default class KodeWorkspaceRegistry extends WorkspaceRegistry {
     this.startupHeaders = headers
     try { await super[Service.init]() }
     finally { this.startupHeaders = undefined }
-    const refresh = () => this.refreshCatalog().catch(error => this.ctx.logger('kode-workspaces').warn(error))
-    this.ctx.effect(() => {
-      const timer = setInterval(refresh, 2000)
-      timer.unref?.()
-      return () => clearInterval(timer)
-    }, 'kode.workspace-catalog-refresh')
   }
   async listStoredHeaders() { return this.startupHeaders ?? super.listStoredHeaders() }
   async replaceHeaderIndex(headers) {

@@ -77,7 +77,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.effect(() => {
         const onRuntimeChange = host => {
           for (const [key, store] of stores) if (key.startsWith(`${host}:`)) store.refreshIfObserved()
-          void refreshWorkspaceDirectory()
         }
         const notifications = ctx.get?.('kodeNotifications') ?? ctx.kodeNotifications
         let events, stopRuntimes
@@ -101,7 +100,20 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           void refreshWorkspaceDirectory(); refreshProjectHostReaders()
         })
         connect()
-        return () => { events?.close(); stopRuntimes?.(); unsubscribe(); transport = undefined }
+        // The local Host relays directory changes from its SSH portals too.
+        const directory = typeof EventSource === 'undefined' ? undefined : new EventSource(transport.path('/api/kode/runtimes', 'local'))
+        let revision = 0
+        const align = () => { void refreshWorkspaceDirectory({ invalidated: true }) }
+        if (directory) {
+          directory.onopen = () => { revision = 0; align() }
+          directory.addEventListener('directory_changed', event => {
+            const next = JSON.parse(event.data).revision
+            if (!Number.isSafeInteger(next) || next <= revision) return
+            revision = next
+            align()
+          })
+        }
+        return () => { directory?.close(); events?.close(); stopRuntimes?.(); unsubscribe(); transport = undefined }
       }, 'kode.transport-binding')
     })
     ctx.slots.inject('conversation.input.activity', () => {
@@ -290,18 +302,17 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       return () => { unsubscribe(); restore() }
     })
       ctx.effect(() => {
-        const DIRECTORY_FALLBACK_POLL_MS = 120_000
-        const DIRECTORY_WAKE_THROTTLE_MS = 15_000
-        const poll = (minIntervalMs = 0) => {
-          if (workspaceListeners.size && !document.hidden) void refreshWorkspaceDirectory({ minIntervalMs })
+        const wake = () => {
+          if (workspaceListeners.size && !document.hidden) void refreshWorkspaceDirectory({ invalidated: true })
         }
-        const wake = () => poll(DIRECTORY_WAKE_THROTTLE_MS)
-        const timer = setInterval(() => poll(DIRECTORY_FALLBACK_POLL_MS - 5000), DIRECTORY_FALLBACK_POLL_MS)
         window.addEventListener?.('focus', wake)
+        window.addEventListener?.('online', wake)
+        window.addEventListener?.('kode-system-resume', wake)
         document.addEventListener?.('visibilitychange', wake)
         return () => {
-          clearInterval(timer)
           window.removeEventListener?.('focus', wake)
+          window.removeEventListener?.('online', wake)
+          window.removeEventListener?.('kode-system-resume', wake)
           document.removeEventListener?.('visibilitychange', wake)
         }
       }, 'kode.workspace-directory')
