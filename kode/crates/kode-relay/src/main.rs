@@ -43,6 +43,9 @@ async fn main() -> anyhow::Result<()> {
 
     let mut state = RelayState::new(JwksVerifier::new(jwks), RelayTimings::default())
         .with_issuer(issuer.trim_end_matches('/'));
+    if let Some(path) = std::env::var_os("KODE_RELAY_STATE_DB").filter(|path| !path.is_empty()) {
+        state = state.with_state_db(path)?;
+    }
     // PalmX OAuth (PalmxApp, the platform-wide palm pool) is not offered:
     // Kode accounts live in Kode's own palm library. `Palmx` still carries
     // the shared CloudBase services.

@@ -74,6 +74,13 @@ pub(crate) async fn devices(
             if let Some(node_id) = &device.messaging_node_id {
                 row["messaging_node_id"] = json!(node_id);
             }
+            row["canonical_node_id"] =
+                json!(device.profile.canonical_node_id.as_deref().unwrap_or(id));
+            row["node_aliases"] = json!(device.profile.node_aliases);
+            row["capabilities"] = json!(device.capabilities);
+            row["os_arch"] = json!(device.profile.os_arch);
+            row["repos"] = json!(device.profile.repos);
+            row["fencing_epoch"] = json!(device.fencing_epoch);
             if device.peer_link {
                 row["peer_link"] = json!(true);
             }
@@ -320,11 +327,6 @@ async fn dispatch(
         payload: payload.clone(),
         expires_at,
     };
-    if agent.tx.send(frame).is_err() {
-        return Err(ApiError::Conflict(
-            "desktop disconnected; message was not queued".into(),
-        ));
-    }
     let envelope = CloudEnvelope::new(
         session_id,
         "command.status",
@@ -334,6 +336,7 @@ async fn dispatch(
     device.commands.insert(
         command_id.clone(),
         CommandReceipt {
+            boot_id: device.boot_id.clone(),
             cloud_session_id: session_id,
             local_session_id,
             kind: kind.into(),
@@ -344,7 +347,19 @@ async fn dispatch(
             envelope: envelope.clone(),
         },
     );
-    device.command_keys.insert(key, command_id.clone());
+    device.command_keys.insert(key.clone(), command_id.clone());
+    if let Err(error) = caller.persist_device(&device_id, device, device.fencing_epoch) {
+        device.commands.remove(&command_id);
+        device.command_keys.remove(&key);
+        return Err(error);
+    }
+    if agent.tx.send(frame).is_err() && caller.state_db.is_none() {
+        device.commands.remove(&command_id);
+        device.command_keys.remove(&key);
+        return Err(ApiError::Conflict(
+            "desktop disconnected; message was not queued".into(),
+        ));
+    }
     device.publish(envelope);
     Ok((
         StatusCode::ACCEPTED,

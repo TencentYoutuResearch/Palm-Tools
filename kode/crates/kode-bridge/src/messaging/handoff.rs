@@ -1146,6 +1146,9 @@ mod tests {
             transports: Default::default(),
             sources: vec![],
             messaging_node_id: None,
+            profile: Default::default(),
+            capabilities: vec![],
+            last_seen_ms: 0,
         };
         let created = json!({"id": 42, "runtime_session_id": "remote-1", "runtime": "dsh"});
         let req = request(json!({"task_id": "task-1"}));

@@ -215,6 +215,7 @@ impl MemoryStore {
             supersedes,
             ttl_days: details.ttl_days,
             deprecated: false,
+            host_local: false,
             kind: kind.unwrap_or_else(|| suggest_kind(body)),
             subsystem: details.subsystem,
             applies_to: details.applies_to,

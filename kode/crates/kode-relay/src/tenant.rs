@@ -25,6 +25,9 @@ pub(crate) struct AgentConn {
 }
 
 pub(crate) struct Device {
+    pub(crate) profile: kode_relay_protocol::NodeProfile,
+    pub(crate) capabilities: Vec<String>,
+    pub(crate) fencing_epoch: u64,
     pub(crate) name: String,
     pub(crate) agent: Option<AgentConn>,
     /// Boot of the connected agent, used to place sessions it creates.
@@ -88,7 +91,9 @@ impl PeerRate {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommandReceipt {
+    pub(crate) boot_id: Option<String>,
     pub(crate) cloud_session_id: i64,
     pub(crate) local_session_id: u64,
     pub(crate) kind: String,
@@ -97,6 +102,12 @@ pub(crate) struct CommandReceipt {
     pub(crate) expires_at: u64,
     pub(crate) updated_ms: u64,
     pub(crate) envelope: CloudEnvelope,
+}
+
+impl CommandReceipt {
+    pub(crate) fn is_pending(&self) -> bool {
+        matches!(self.status.as_str(), "dispatched" | "accepted")
+    }
 }
 
 pub(crate) struct CreateReceipt {
@@ -109,6 +120,9 @@ pub(crate) struct CreateReceipt {
 impl Device {
     pub(crate) fn new(name: String, now: u64) -> Self {
         Self {
+            profile: Default::default(),
+            capabilities: vec![],
+            fencing_epoch: 0,
             name,
             agent: None,
             boot_id: None,
@@ -195,6 +209,17 @@ fn scope_for(boot_id: &str, local_id: u64) -> String {
 }
 
 impl SessionIndex {
+    pub(crate) fn restore_command_target(&mut self, receipt: &CommandReceipt) {
+        self.next_id = self.next_id.max(receipt.cloud_session_id);
+        if let Some(boot) = &receipt.boot_id {
+            let key = (
+                scope_for(boot, receipt.local_session_id),
+                receipt.local_session_id,
+            );
+            self.by_key.insert(key, receipt.cloud_session_id);
+        }
+    }
+
     fn mark_stale(&mut self) {
         for entry in self.entries.values_mut() {
             entry.live = false;

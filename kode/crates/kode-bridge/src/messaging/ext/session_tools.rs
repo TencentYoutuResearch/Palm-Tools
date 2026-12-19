@@ -396,7 +396,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         json!({"name":"kode_node_session_read","description":"Read the transcript of a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":0}},"required":["node_id","session_id"]}}),
         json!({"name":"kode_node_session_send","description":"Send text to a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1},"approval_id":{"type":"string","description":"Approved policy ticket id for step-up replay"}},"required":["node_id","session_id","text"]}}),
         json!({"name":"kode_node_session_interrupt","description":"Interrupt a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1}},"required":["node_id","session_id"]}}),
-        json!({"name":"kode_nodes_list","description":"List local, direct, SSH and cloud nodes available for session dispatch.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"kode_nodes_list","description":"List local, direct, SSH and cloud nodes available for session dispatch.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"required_capabilities":{"type":"array","items":{"type":"string"}},"repo":{"type":"string"}}}}),
         json!({
             "name": "kode_sessions_create",
             "description": "Create and assign a worker session in a target project directory (TUI or DSH). Use when the user asks to delegate work or when the active session enables an automatic delegationTrigger rule in kode_sessions_list. Use role_id for a matching enabled role. Handle peer assignments and replies directly without dispatching the same work again.",
@@ -868,7 +868,12 @@ pub(super) async fn call(
     }
 
     let result = match req.name.as_str() {
-        "kode_nodes_list" => json!({"nodes":crate::node_directory::list_public_nodes(&bridge_ctx, Some(&hub)).await}),
+        "kode_nodes_list" => {
+            use crate::node_directory::{filter_nodes, list_public_nodes, NodeQuery};
+            let query: NodeQuery = serde_json::from_value(args.clone())
+                .map_err(|error| bad(format!("invalid node query: {error}")))?;
+            json!({"nodes": filter_nodes(list_public_nodes(&bridge_ctx, Some(&hub)).await, &query)})
+        }
         name @ ("kode_node_backends"
         | "kode_node_sessions_list"
         | "kode_node_session_read"

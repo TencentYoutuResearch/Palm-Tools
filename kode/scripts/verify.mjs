@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+import { spawnSync, execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const tiers = ['lint', 'unit', 'integration', 'e2e'];
+
+export function rustEnvironment(environment) {
+  const env = { ...environment, KODE_WORKBENCH_CONNECTION: '' };
+  delete env.KODE_GUI_RUNTIME;
+  delete env.KODE_SPECOPS_BIN;
+  return env;
+}
+
+export function planVerification(paths, tier, crateName) {
+  const checks = [];
+  const include = (name) => tier === 'auto' || tier === 'all' || tier === name;
+  const add = (tier, cwd, command, args, environment = 'inherit') => {
+    if (include(tier)) checks.push({ tier, cwd, command, args, environment });
+  };
+  const changed = (prefix) => paths.some((path) => path.startsWith(prefix));
+
+  if (changed('kode/integrations/dsh/')) {
+    add('unit', 'kode/integrations/dsh', 'node', ['--test', 'test']);
+  }
+  if (changed('kode/apps/gui/')) {
+    add('lint', 'kode/apps/gui', 'pnpm', ['check']);
+    add('integration', 'kode/apps/gui', 'pnpm', ['build']);
+  }
+  if (changed('kode/apps/shell-electron/')) {
+    add('unit', 'kode/apps/shell-electron', 'npm', ['test']);
+    if (tier !== 'auto') add('e2e', 'kode/apps/shell-electron', 'npm', ['run', 'walkthrough']);
+  }
+  if (paths.some((path) => /^kode\/scripts\/verify(?:\.test)?\.mjs$/.test(path))) {
+    add('unit', 'kode', 'node', ['--test', 'scripts/verify.test.mjs']);
+  }
+
+  const crates = [...new Set(paths.flatMap((path) =>
+    /^kode\/(crates\/[^/]+|apps\/gui\/src-tauri)\//.exec(path)?.[1] ?? []
+  ))].sort();
+  const workspace = paths.some((path) => /^kode\/(Cargo\.toml|rust-toolchain\.toml)$/.test(path))
+    || (!crates.length && paths.includes("kode/Cargo.lock"));
+  if (workspace || crates.length) {
+    const selection = workspace
+      ? ['--workspace']
+      : [...new Set(crates.map(crateName).filter(Boolean))].flatMap((name) => ['-p', name]);
+    if (selection.length) {
+      add('lint', 'kode', 'cargo', ['check', ...selection], 'rust');
+      add('unit', 'kode', 'cargo', ['test', '--lib', ...selection, '--', '--test-threads=1'], 'rust');
+      if (tier !== 'auto' || paths.some((path) => /^kode\/crates\/[^/]+\/tests\//.test(path))) {
+        add('integration', 'kode', 'cargo', ['test', '--tests', ...selection, '--', '--test-threads=1'], 'rust');
+      }
+    }
+  }
+  return checks.sort((left, right) => tiers.indexOf(left.tier) - tiers.indexOf(right.tier));
+}
+
+function readCrateName(directory) {
+  const manifest = resolve(root, 'kode', directory, 'Cargo.toml');
+  let text;
+  try {
+    text = readFileSync(manifest, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined; // Removed crate.
+  }
+  const packageTable = /^\[package\]\s*\n([^\[]*)/m.exec(text)?.[1];
+  return /^name\s*=\s*["']([^"']+)["']/m.exec(packageTable ?? '')?.[1];
+}
+
+function main() {
+  const { values } = parseArgs({
+    options: {
+      base: { type: 'string', default: 'origin/main' },
+      tier: { type: 'string', default: 'auto' },
+      'dry-run': { type: 'boolean' },
+      json: { type: 'boolean' },
+    },
+  });
+  const { base, tier, 'dry-run': dryRun = false, json = false } = values;
+  if (![...tiers, 'auto', 'all'].includes(tier)) throw new Error(`unknown tier: ${tier}`);
+  if (!base || base.startsWith('-')) throw new Error('invalid base ref');
+  const paths = execFileSync('git', ['diff', '--name-only', '-z', `${base}...HEAD`, '--'], {
+    cwd: root, encoding: 'utf8',
+  }).split('\0').filter(Boolean);
+  const checks = planVerification(paths, tier, readCrateName);
+  const results = [];
+  for (const check of checks) {
+    if (!json) console.log(`[${check.tier}] ${check.cwd} $ ${[check.command, ...check.args].join(' ')}`);
+    if (dryRun) continue;
+    const result = spawnSync(check.command, check.args, {
+      cwd: resolve(root, check.cwd),
+      env: check.environment === 'rust' ? rustEnvironment(process.env) : process.env,
+      stdio: json ? ['inherit', 2, 2] : 'inherit',
+    });
+    results.push({ ...check, status: result.status, signal: result.signal, error: result.error?.message });
+    if (result.status !== 0) process.exitCode = 1;
+  }
+  if (json) console.log(JSON.stringify({ base, tier, dryRun, paths, checks, results }, null, 2));
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
