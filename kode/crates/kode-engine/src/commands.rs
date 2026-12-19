@@ -762,6 +762,7 @@ pub async fn list_all_backends(state: State<AppState>) -> Result<Vec<BackendList
 
 #[derive(Debug, Serialize)]
 pub struct SpawnedSession {
+    pub runtime_session_id: Option<String>,
     pub transport_kind: String,
     pub id: SessionId,
     pub backend_key: String,
@@ -941,6 +942,7 @@ pub async fn spawn_session(
         session.launch_config = backend.clone();
         let result = SpawnedSession {
             transport_kind: "acp".into(),
+            runtime_session_id: Some(format!("gui:{}:{id}", std::process::id())),
             id,
             backend_key: backend_key.clone(),
             model: session.state.model.clone(),
@@ -979,6 +981,8 @@ pub async fn spawn_session(
     let spawned = transport.spawn(spec).await.map_err(String::from)?;
 
     Ok(SpawnedSession {
+        runtime_session_id: matches!(endpoint_id, EndpointId::Local)
+            .then(|| format!("gui:{}:{}", std::process::id(), spawned.id)),
         transport_kind: "pty".into(),
         id: spawned.id,
         backend_key: spawned.backend_key,

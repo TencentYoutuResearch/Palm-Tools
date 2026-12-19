@@ -112,3 +112,44 @@ export async function modalOcclusion({ inShell, inDsh, until }) {
   assert.deepEqual((await snapshot()).dsh.bounds, before, 'Settings changed restored DSH bounds')
   await inDsh("window.kodeDesktop.browser.request('close', { id: 'walkthrough' })")
 }
+
+export async function desktopTui({ inShell, until, partnerFixture }) {
+  const name = 'Walkthrough TUI Partner'
+  const backend = 'walkthrough-pty'
+  await inShell(`(async () => {
+    window.__tuiErrors = []
+    window.addEventListener('error', event => window.__tuiErrors.push(event.message))
+    window.addEventListener('unhandledrejection', event => window.__tuiErrors.push(String(event.reason)))
+    await window.kodeShell.invoke('mutate_bots', {
+      change: { action: 'upsert', bot: { name: ${JSON.stringify(name)}, backend_key: ${JSON.stringify(backend)} } }
+    })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, ctrlKey: true }))
+  })()`)
+  await until(() => inShell("!!document.querySelector('.mode-tab')"), 'desktop work mode settings')
+  await inShell("document.querySelector('.mode-tab').click()")
+  await until(() => inShell("!!document.querySelector('.mode-switch:not(:disabled)')"), 'switch to TUI button')
+  await inShell("document.querySelector('.mode-switch').click()")
+  await until(() => inShell(`[...document.querySelectorAll('.bot-card')].some(card => card.title === ${JSON.stringify(name)})`), 'TUI partner card')
+  await inShell(`[...document.querySelectorAll('.bot-card')].find(card => card.title === ${JSON.stringify(name)}).click()`)
+  await until(() => inShell("!!document.querySelector('.term-wrapper.visible .xterm')"), 'partner PTY')
+  await until(() => inShell(`(async () => {
+    const roster = await window.kodeShell.invoke('list_bots')
+    return roster.bots.some(bot => bot.name === ${JSON.stringify(name)} && bot.main_session?.runtime === 'gui')
+  })()`), 'partner PTY bound as the main conversation')
+  if (partnerFixture) {
+    const internal = partnerFixture.paths.slice(2, 4)
+    for (const cwd of internal) {
+      await inShell(`window.kodeShell.invoke('spawn_session', {
+        backendKey: ${JSON.stringify(backend)}, transportKind: 'pty', cwd: ${JSON.stringify(cwd)}
+      })`)
+    }
+  }
+  await inShell("document.querySelector('.bot-nest-manage').click()")
+  await until(() => inShell("!!document.querySelector('dialog[open] #bot-manager-title')"), 'native partner management')
+  const state = await inShell(`({
+    errors: window.__tuiErrors,
+    fatal: document.body.textContent.includes('[kode-gui boot fatal]'),
+    internal: /bot_[a-f0-9]+|bot_walkthrough|\\.builder/.test(document.querySelector('.sidebar').innerText),
+  })`)
+  assert.deepEqual(state, { errors: [], fatal: false, internal: false })
+}

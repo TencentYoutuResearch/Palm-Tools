@@ -33,6 +33,10 @@ import { isWindowsUserAgent } from './platform'
 
 export interface TabInfo {
   sharedRuntime?: boolean
+  supersedesSharedId?: string
+  botId?: string
+  guiRuntimeSessionId?: string | null
+  nativeThreadId?: string
   dshSessionId?: string
   transportKind?: 'acp' | 'pty'
   id: SessionId
@@ -125,6 +129,9 @@ export interface NewTabOptions {
   /// Optional bot persona injected onto `--append-system-prompt`.
   systemPrompt?: string | null
   autoName?: boolean
+  supersedesSharedId?: string
+  botId?: string
+  title?: string
   /// Cold restore: spawn without stealing focus or double-persisting.
   activate?: boolean
   persist?: boolean
@@ -160,7 +167,10 @@ export async function newTab(
     id: s.id,
     transportKind: s.transport_kind,
     backendKey: s.backend_key,
-    title: s.title,
+    title: opts.title ?? s.title,
+    botId: opts.botId,
+    supersedesSharedId: opts.supersedesSharedId,
+    guiRuntimeSessionId: s.runtime_session_id,
     model: s.model,
     // 后端 resolve_session_cwd 会兜底(显式 > override > KODE_CWD > current_dir > $HOME),
     // 前端没传 cwd 时也能拿到真实生效路径,所以优先用 s.cwd。
@@ -170,10 +180,13 @@ export async function newTab(
     permissionMode: permissionMode ?? null,
     // 后端返回的 endpoint_id 是权威来源(用户传 null 时后端兜底成 Local)
     endpointId: s.endpoint_id,
-    titlePinned: false,
+    titlePinned: Boolean(opts.title),
     status: sessionStatuses.get(s.id) ?? (s.endpoint_id.kind === 'remote' ? 'idle' : 'starting'),
   }
-  tabs.update((arr) => upsertSessionTab(arr, t, sessionMetadata, true))
+  tabs.update((arr) => upsertSessionTab(
+    opts.supersedesSharedId ? arr.filter(tab => !tab.sharedRuntime || tab.dshSessionId !== opts.supersedesSharedId) : arr,
+    t, sessionMetadata, true,
+  ))
   if (opts.activate !== false) activeId.set(s.id)
   if (opts.activate !== false) ensureMounted(s.id)
   if (opts.persist !== false) schedulePersist()
@@ -354,7 +367,7 @@ const sharedPersistSignature = (list: TabInfo[]) =>
     .filter((tab) => tab.sharedRuntime && tab.exited == null && tab.status !== 'exited')
     .map((tab) => `${tab.backendKey}\0${tab.sessionId ?? ''}\0${tab.dshSessionId ?? ''}\0${tab.cwd ?? ''}\0${tab.title}\0${tab.model}`)
     .join('\n')
-type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; tokens?: { total?: number } }
+type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; session_uuid?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; tokens?: { total?: number } }
 // The workbench can list saved sessions while their DSH host is offline.
 export const dshOnline = writable(false)
 async function sharedSessions(): Promise<SharedSession[]> {
@@ -362,7 +375,17 @@ async function sharedSessions(): Promise<SharedSession[]> {
   dshOnline.set(!!snapshot.runtimes?.dsh)
   return snapshot.sessions.filter(row => row.runtime === 'dsh')
 }
-function sharedTab(row: SharedSession): TabInfo { return { id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp', backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, sessionId: row.native_thread_id ?? row.runtime_session_id, tokens: row.tokens?.total, status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle', endpointId: ENDPOINT_LOCAL } }
+function sharedTab(row: SharedSession): TabInfo {
+  // DSH publishes its own conversation ID as session_uuid before binding a CLI thread.
+  const nativeThreadId = row.native_thread_id || (row.session_uuid !== row.runtime_session_id ? row.session_uuid : undefined)
+  return {
+    id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp',
+    backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, nativeThreadId,
+    sessionId: nativeThreadId ?? row.runtime_session_id, tokens: row.tokens?.total,
+    status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle',
+    endpointId: ENDPOINT_LOCAL,
+  }
+}
 /** Pull runtime-hosted (dsh) sessions now instead of waiting for the next poll. */
 export function syncSharedSessions(): Promise<void> { return refreshSharedSessions() }
 async function refreshSharedSessions() {

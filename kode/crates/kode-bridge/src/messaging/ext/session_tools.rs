@@ -1354,9 +1354,6 @@ async fn exec_sessions_create(
         };
         let mut model = role.model.clone();
         let mut effort = role.reasoning_effort.clone();
-        if requested_runtime != "dsh" && (role.fast.is_some() || role.model_config.is_some()) {
-            return Err(bad("Delegation role Fast and modelConfig options require the DSH runtime"));
-        }
         let key = if let Some(key) = saved_role_route.as_ref().and_then(|s| s["backend_key"].as_str()) {
             key.to_owned()
         } else if requested_runtime == "dsh" {
@@ -1366,12 +1363,6 @@ async fn exec_sessions_create(
             let key = agents::desktop_profile_key(&agents["value"], &role.profile_id)?;
             if model.is_none() {
                 let selection = &agents["value"]["modelDefaults"][&role.profile_id];
-                if selection["fast"] == true {
-                    return Err(bad("The selected Agent uses Fast mode; choose the DSH runtime to inherit this default"));
-                }
-                if selection["modelConfig"].as_object().is_some_and(|options| !options.is_empty()) {
-                    return Err(bad("The selected Agent uses modelConfig; choose the DSH runtime to inherit this default"));
-                }
                 model = selection["model"].as_str()
                     .or_else(|| agents["value"]["desktop_backends"][&key]["default_model"].as_str())
                     .map(str::to_owned);
@@ -1386,7 +1377,12 @@ async fn exec_sessions_create(
             route_to_pin = Some(json!({"status":"pending","runtime":requested_runtime,"backend_key":key,"route":snapshot}));
         }
         profile_id = Some(role.profile_id);
-        (key, model, effort, role.fast, role.model_config)
+        let (fast, model_config) = if requested_runtime == "dsh" {
+            (role.fast, role.model_config)
+        } else {
+            (None, None)
+        };
+        (key, model, effort, fast, model_config)
     } else {
         let key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str()).await?;
         (key, args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),

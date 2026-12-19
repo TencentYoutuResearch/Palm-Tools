@@ -2,7 +2,7 @@ import { mount } from 'svelte'
 import App from './App.svelte'
 import ModelUsageIsland from './lib/ModelUsageIsland.svelte'
 
-// 全局兜底:任何未捕获错误都直接渲染到屏幕,避免一片空白看不到原因
+// Keep the fatal screen scoped to startup.
 function showFatal(msg: string) {
   const root = document.getElementById('app')
   if (!root) return
@@ -14,12 +14,14 @@ function showFatal(msg: string) {
   root.appendChild(pre)
 }
 
-window.addEventListener('error', (e) => {
+function bootError(e: ErrorEvent) {
   showFatal(`window.error: ${e.message}\n${e.error?.stack ?? ''}`)
-})
-window.addEventListener('unhandledrejection', (e) => {
+}
+function bootRejection(e: PromiseRejectionEvent) {
   showFatal(`unhandledrejection: ${String(e.reason)}\n${e.reason?.stack ?? ''}`)
-})
+}
+window.addEventListener('error', bootError)
+window.addEventListener('unhandledrejection', bootRejection)
 
 let app: any = null
 try {
@@ -27,6 +29,10 @@ try {
   app = mount(isModelMonitor ? ModelUsageIsland : App, {
     target: document.getElementById('app')!,
   })
+  window.removeEventListener('error', bootError)
+  window.removeEventListener('unhandledrejection', bootRejection)
+  window.addEventListener('error', (e) => console.error('[kode-gui] window.error', e.error ?? e.message))
+  window.addEventListener('unhandledrejection', (e) => console.error('[kode-gui] unhandledrejection', e.reason))
 } catch (e: any) {
   showFatal(`mount(App) threw:\n${e?.stack ?? String(e)}`)
 }

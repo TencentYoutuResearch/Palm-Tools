@@ -46,7 +46,7 @@ test('repeated fixes outrank first appearances and map to all matching checkpoin
     commit('c', 'feat(dsh): new surface', [added], 'A'),
   ], manifest)
   assert.equal(report.status, 'review')
-  assert.deepEqual(report.checkpoint_reinforcements.map(group => group.id), ['modal-occlusion', 'view-restack'])
+  assert.deepEqual(report.checkpoint_reinforcements.map(group => group.id), ['desktop-tui', 'modal-occlusion', 'view-restack'])
   const row = report.checkpoint_reinforcements[0].files[0]
   assert.equal(row.changes, 2)
   assert.equal(row.fixes, 2)

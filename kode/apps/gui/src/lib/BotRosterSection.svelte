@@ -2,6 +2,7 @@
   import AvatarSprite from './AvatarSprite.svelte'
   import Icon from './Icon.svelte'
   import { avatarLibrary, findGalleryAvatar, resolveBannerCss, type AvatarStatus } from './avatars'
+  import type { TabInfo } from './sessions'
   import type { BotRecord } from './ipc'
 
   export type BotEntry = {
@@ -9,6 +10,7 @@
     active: boolean
     status: AvatarStatus
     sessionCount: number
+    sessions: TabInfo[]
   }
 
   type Props = {
@@ -16,14 +18,15 @@
     compact?: boolean
     canManage?: boolean
     onSelect: (bot: BotRecord) => void
+    onSelectSession: (id: number) => void
     onManage?: () => void
   }
 
-  let { entries, compact = false, canManage = false, onSelect, onManage }: Props = $props()
+  let { entries, compact = false, canManage = false, onSelect, onSelectSession, onManage }: Props = $props()
   let collapsed = $state(false)
 </script>
 
-{#if entries.length > 0}
+{#if entries.length > 0 || (canManage && !compact)}
   <section class="bot-nest" class:compact aria-label="伙伴">
     {#if !compact}
       <div class="bot-nest-head">
@@ -120,6 +123,11 @@
               >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
             {/if}
           </button>
+          {#if entry.active && !compact}
+            {#each entry.sessions as session (session.id)}
+              <button type="button" class="bot-child" onclick={() => onSelectSession(session.id)}>{session.title}</button>
+            {/each}
+          {/if}
         {/each}
       </div>
     {/if}
@@ -127,6 +135,9 @@
 {/if}
 
 <style>
+  .bot-child { margin-left: 24px; text-align: left; color: inherit; background: transparent; border: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-child:hover { text-decoration: underline; }
+
   .bot-nest {
     padding: 4px 8px 8px;
     border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.14));

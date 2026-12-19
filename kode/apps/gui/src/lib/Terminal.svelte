@@ -16,6 +16,7 @@
    *   - 字节流走 Channel<Uint8Array>,直接 term.write(Uint8Array)
    */
   import { onMount, onDestroy } from 'svelte'
+  import { guardViewport, terminalTasks } from './terminal_tasks'
   import { handleWindowsClipboard, isRemoteClipboardPaste } from './terminal_clipboard'
   import { remoteAttachmentReferences, remoteUploadCounts, withRemoteUpload, clearRemoteUploads } from './remote_attachments'
   import { pushToast } from './toast'
@@ -98,6 +99,7 @@
   // 达到上限才追平 xterm,切回时立即补齐;实例和 scrollback 始终常驻。
   let webglAddon: any = null
   let webglLoadGeneration = 0
+  const tasks = terminalTasks()
   let destroyed = false
   let uploadCount = $derived($remoteUploadCounts[sessionId] ?? 0)
   let uploadLabel = $derived.by(() => {
@@ -167,7 +169,7 @@
   function cancelConsecutiveCtrlC() {
     ctrlCExitConfirmOpen = false
     ctrlCGuard.reset()
-    requestAnimationFrame(() => term?.focus?.())
+    tasks.frame(() => term?.focus?.())
   }
 
   function confirmConsecutiveCtrlC() {
@@ -201,7 +203,7 @@
   // 非 reactive 内部态(避免无谓 reflow)
   let searchGen = 0
   let matchPositions: { row: number; col: number }[] = []
-  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  let searchDebounceTimer: number | null = null
   let countRafId: number | null = null
   // 多行搜索专用:query 含 \n 时走自定义扫描(绕过 addon-search)
   let mlMatchPositions: { row: number; col: number }[] = []
@@ -226,9 +228,9 @@
           resolve()
           return
         }
-        requestAnimationFrame(tick)
+        tasks.frame(tick, resolve)
       }
-      requestAnimationFrame(tick)
+      tasks.frame(tick, resolve)
     })
   }
 
@@ -311,6 +313,7 @@
     // 修法:open() 先调,renderer 内部 _innerSetRenderer 先把 dimensions 填好,
     // 再异步加 WebglAddon。FitAddon 不读 renderer 内部,放 open 前后都行。
     term.open(containerEl)
+    guardViewport(term, () => !destroyed && !changingRenderer && hasHealthyRenderDimensions())
     if (destroyed || !term) return
     const textarea = (term as any).textarea ?? (term as any)._core?.textarea
     if (windowsPlatform && textarea) {
@@ -350,6 +353,7 @@
     //    否则 WKWebView 达到上限后会随机回收较早 tab 的 context并触发丢色。
     //    必须在 open() **之后**装,理由见上面的注释。
     if (visible) await setWebglActive(true)
+    if (destroyed || !term) return
 
     // IME-fix #5887 —— 豆包 / 搜狗中文输入法**英文模式**连续打字丢第二个字符
     // 上游 issue: https://github.com/xtermjs/xterm.js/issues/5887
@@ -585,7 +589,7 @@
           const s = searchInputEl.selectionStart ?? 0
           const ed = searchInputEl.selectionEnd ?? s
           searchQuery = searchQuery.slice(0, s) + '\n' + searchQuery.slice(ed)
-          requestAnimationFrame(() => {
+          tasks.frame(() => {
             onSearchInput()
             if (searchInputEl) {
               searchInputEl.selectionStart = searchInputEl.selectionEnd = s + 1
@@ -1085,7 +1089,7 @@
   function queueViewportRepair(stickToBottom = false) {
     if (stickToBottom) pendingViewportStick = true
     if (viewportRepairRaf != null) return
-    viewportRepairRaf = requestAnimationFrame(() => {
+    viewportRepairRaf = tasks.frame(() => {
       viewportRepairRaf = null
       const shouldStick = pendingViewportStick
       pendingViewportStick = false
@@ -1094,7 +1098,7 @@
   }
 
   function repairViewport(stickToBottom = false) {
-    if (!term || !containerEl) return
+    if (destroyed || changingRenderer || !term || !containerEl || !hasHealthyRenderDimensions()) return
     // 纯原生重同步:不再手写 .xterm-scroll-area.style.height / viewport.scrollTop /
     // _lastRecorded* 等私有字段(那套手动 patch 会和 xterm 内部模型抢真值,反复造成
     // desync —— 切到无滚动条 tab 再切回有滚动条 tab 时丢滚动条就是它造成的)。
@@ -1123,7 +1127,7 @@
    * syncScrollArea 的无条件 _refresh 通道(见 repairViewport 注释)。
    */
   function forceNativeResync(): boolean {
-    if (!term || !containerEl) return false
+    if (destroyed || changingRenderer || !term || !containerEl || !hasHealthyRenderDimensions()) return false
     // 容器还在 display:none(offsetHeight 0)时重测毫无意义且会写出 0 高度,跳过。
     if (containerEl.offsetWidth === 0 || containerEl.offsetHeight === 0) return false
     try {
@@ -1162,7 +1166,7 @@
   }
 
   function safeFit(): boolean {
-    if (!term || !fitAddon || !hasHealthyRenderDimensions()) return false
+    if (destroyed || changingRenderer || !term || !fitAddon || !hasHealthyRenderDimensions()) return false
     try {
       // 容器过窄时保持 xterm 原尺寸:先 fit 再拦 PTY 会让两边宽度不一致,
       // CLI 按旧宽度输出的内容会被 xterm 折成一两列。返回 true 避免调用方 80ms 轮询。
@@ -1186,8 +1190,8 @@
   function scheduleResize(stickToBottom = false) {
     if (destroyed) return
     if (stickToBottom) pendingStick = true
-    if (resizeTimer != null) clearTimeout(resizeTimer)
-    resizeTimer = window.setTimeout(() => {
+    if (resizeTimer != null) tasks.cancelTimeout(resizeTimer)
+    resizeTimer = tasks.timeout(() => {
       resizeTimer = null
       if (destroyed) return
       const shouldStick = pendingStick
@@ -1211,7 +1215,7 @@
       try {
         if (!safeFit()) {
           if (shouldStick) pendingStick = true
-          window.setTimeout(() => scheduleResize(shouldStick), 80)
+          tasks.timeout(() => scheduleResize(shouldStick), 80)
           return
         }
         if (!term) return
@@ -1220,7 +1224,7 @@
           if (shouldStick) pendingStick = true
           if (containerEl.offsetWidth > 0 && containerEl.offsetHeight > 0) {
             // 容器其实有尺寸但 fit 算错了 —— 再来一次
-            window.setTimeout(() => scheduleResize(shouldStick), 80)
+            tasks.timeout(() => scheduleResize(shouldStick), 80)
           }
           return
         }
@@ -1233,8 +1237,8 @@
         // 切回时如果 cols/rows 没变,xterm 短路 resize,scroll-area 高度
         // 还停留在 display:none 期间算错的值上,scrollbar 看不到。
         if (shouldStick && !cmdHeld) {
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
+          tasks.frame(() => {
+            tasks.frame(() => {
               repairViewport(false)
               // 只有用户当前仍在底部(或从未手动滚动过)才执行 scrollToBottom。
               // 若用户在 tab 切换后向上翻阅了 scrollback,不再抢夺其滚动位置。
@@ -1246,7 +1250,7 @@
             })
           })
         } else {
-          requestAnimationFrame(() => repairViewport(false))
+          tasks.frame(() => repairViewport(false))
         }
       } catch (e) {
         console.warn('[term] fit/resize failed', e)
@@ -1281,8 +1285,8 @@
     appearance = updateTerminalFontSize('pty', next)
     fontSize = appearance.fontSize
     term.options.fontSize = fontSize
-    // setTimeout(0) 让 xterm 先消化 fontSize 变更再 fit,避免用旧字号算列数
-    window.setTimeout(() => scheduleResize(), 0)
+    // tasks.timeout(0) 让 xterm 先消化 fontSize 变更再 fit,避免用旧字号算列数
+    tasks.timeout(() => scheduleResize(), 0)
   }
 
   onMount(() => {
@@ -1311,7 +1315,7 @@
       term.options.theme = transparentBackground ? { ...base, background: '#00000000' } : base
       try { term.clearTextureAtlas?.() } catch {}
       term.refresh(0, term.rows - 1)
-      window.setTimeout(() => scheduleResize(), 0)
+      tasks.timeout(() => scheduleResize(), 0)
     } catch (e) {
       console.warn('[term] appearance update failed', e)
     }
@@ -1358,9 +1362,9 @@
   function closeSearch() {
     searchOpen = false
     searchGen++
-    if (searchDebounceTimer != null) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null }
-    if (countRafId != null) { cancelAnimationFrame(countRafId); countRafId = null }
-    if (mlSearchRafId != null) { cancelAnimationFrame(mlSearchRafId); mlSearchRafId = null }
+    if (searchDebounceTimer != null) { tasks.cancelTimeout(searchDebounceTimer); searchDebounceTimer = null }
+    if (countRafId != null) { tasks.cancelFrame(countRafId); countRafId = null }
+    if (mlSearchRafId != null) { tasks.cancelFrame(mlSearchRafId); mlSearchRafId = null }
     matchPositions = []
     mlMatchPositions = []
     searchSearching = false
@@ -1374,9 +1378,9 @@
   function onSearchInput() {
     // 重置代际 + 取消挂起的计数
     searchGen++
-    if (countRafId != null) { cancelAnimationFrame(countRafId); countRafId = null }
-    if (mlSearchRafId != null) { cancelAnimationFrame(mlSearchRafId); mlSearchRafId = null }
-    if (searchDebounceTimer != null) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null }
+    if (countRafId != null) { tasks.cancelFrame(countRafId); countRafId = null }
+    if (mlSearchRafId != null) { tasks.cancelFrame(mlSearchRafId); mlSearchRafId = null }
+    if (searchDebounceTimer != null) { tasks.cancelTimeout(searchDebounceTimer); searchDebounceTimer = null }
     matchPositions = []
     mlMatchPositions = []
     searchOverCap = false
@@ -1414,7 +1418,7 @@
     searchSearching = true
     searchMatchIdx = 1
     // 防抖后做全量计数(长内容下唯一可能慢的环节)
-    searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = tasks.timeout(() => {
       searchDebounceTimer = null
       runCount()
     }, SEARCH_DEBOUNCE_MS)
@@ -1483,7 +1487,7 @@
       }
       if (i < total) {
         searchMatchTotal = count  // 部分进度
-        countRafId = requestAnimationFrame(chunk)
+        countRafId = tasks.frame(chunk)
       } else {
         if (gen !== searchGen) return
         matchPositions = positions
@@ -1493,7 +1497,7 @@
         updateCurrentIdx()
       }
     }
-    countRafId = requestAnimationFrame(chunk)
+    countRafId = tasks.frame(chunk)
   }
 
   // 根据 xterm 当前选区/光标位置,在 matchPositions 里定位当前命中索引
@@ -1598,7 +1602,7 @@
         }
       }
       if (i < total - subQueries.length + 1) {
-        mlSearchRafId = requestAnimationFrame(chunk)
+        mlSearchRafId = tasks.frame(chunk)
       } else {
         if (gen !== searchGen) return
         mlMatchPositions = positions
@@ -1612,7 +1616,7 @@
         }
       }
     }
-    mlSearchRafId = requestAnimationFrame(chunk)
+    mlSearchRafId = tasks.frame(chunk)
   }
 
   function mlSelectMatch(idx: number) {
@@ -1647,6 +1651,7 @@
 
   onDestroy(() => {
     destroyed = true
+    tasks.dispose()
     clearRemoteUploads(sessionId)
     window.removeEventListener('focus', syncCursorBlink)
     window.removeEventListener('blur', syncCursorBlink)
@@ -1659,11 +1664,11 @@
     disposeCodexMouseSelection?.()
     webglLoadGeneration++
     resizeObserver?.disconnect()
-    if (resizeTimer != null) clearTimeout(resizeTimer)
-    if (viewportRepairRaf != null) cancelAnimationFrame(viewportRepairRaf)
-    if (searchDebounceTimer != null) clearTimeout(searchDebounceTimer)
-    if (countRafId != null) cancelAnimationFrame(countRafId)
-    if (mlSearchRafId != null) cancelAnimationFrame(mlSearchRafId)
+    if (resizeTimer != null) tasks.cancelTimeout(resizeTimer)
+    if (viewportRepairRaf != null) tasks.cancelFrame(viewportRepairRaf)
+    if (searchDebounceTimer != null) tasks.cancelTimeout(searchDebounceTimer)
+    if (countRafId != null) tasks.cancelFrame(countRafId)
+    if (mlSearchRafId != null) tasks.cancelFrame(mlSearchRafId)
     searchGen++  // 作废所有挂起的 chunk
     pendingViewportStick = false
     if (_onCmdDown) window.removeEventListener('keydown', _onCmdDown)
@@ -1680,11 +1685,14 @@
     searchAddon = null
   })
 
+  let changingRenderer = false
+
   function disposeWebgl() {
     const addon = webglAddon
     webglAddon = null
     if (!addon) return
-    try { addon.dispose() } catch {}
+    changingRenderer = true
+    try { addon.dispose() } catch {} finally { changingRenderer = false }
   }
 
   async function setWebglActive(active: boolean) {
@@ -1696,15 +1704,20 @@
     if (destroyed || !term || webglAddon) return
     try {
       const { WebglAddon } = await import('@xterm/addon-webgl')
-      if (destroyed || !term || !visible || generation !== webglLoadGeneration) return
+      if (destroyed || !term || !visible || generation !== webglLoadGeneration || !hasHealthyRenderDimensions()) return
       const addon = new WebglAddon()
       addon.onContextLoss(() => {
         // context loss 后立即释放并回到 xterm 原生 renderer。下一次 tab 激活会
         // 再尝试创建;正常情况下 active-only 策略不会再撞 context 上限。
         if (webglAddon === addon) disposeWebgl()
       })
-      term.loadAddon(addon)
-      webglAddon = addon
+      changingRenderer = true
+      try {
+        term.loadAddon(addon)
+        webglAddon = addon
+      } finally {
+        changingRenderer = false
+      }
       term.refresh(0, term.rows - 1)
     } catch (e) {
       console.warn('[term] WebGL addon failed, falling back:', e)
@@ -1736,7 +1749,7 @@
       if (pending) writeTerminalBytes(pending)
       try { term?.focus?.() } catch {}
       scheduleResize(true)
-      requestAnimationFrame(() => repairViewport(true))
+      tasks.frame(() => repairViewport(true))
     }
   })
 </script>

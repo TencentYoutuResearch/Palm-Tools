@@ -51,6 +51,7 @@ export function applyBotNotificationUi<T extends BotUnreadCarrier>(
 }
 
 export interface BotNotificationTab {
+  guiRuntimeSessionId?: string | null
   id: number
   sessionId?: string | null
   dshSessionId?: string | null
@@ -67,7 +68,7 @@ export function botMainSessionTab<T extends BotNotificationTab>(
   mainSessionIds: readonly string[],
 ): T | null {
   if (mainSessionIds.length === 0) return null
-  return tabs.find((tab) => [tab.dshSessionId, tab.sessionId].some((key) => Boolean(key) && mainSessionIds.includes(key!))) ?? null
+  return tabs.find((tab) => [tab.dshSessionId, tab.sessionId, tab.guiRuntimeSessionId].some((key) => Boolean(key) && mainSessionIds.includes(key!))) ?? null
 }
 
 export interface BotNotificationClickDeps {

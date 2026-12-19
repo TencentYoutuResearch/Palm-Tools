@@ -927,7 +927,7 @@ async fn session_index_round_trips_monitor_interface_options() {
 }
 
 #[tokio::test]
-async fn session_tools_pin_cursor_delegation_role_options_and_reject_tui() {
+async fn session_tools_preserve_cursor_role_options_in_dsh_and_omit_them_in_tui() {
     let s = server().await;
     let register = |id: &str| s.hub.store.register(crate::messaging::model::RegisterRequest {
         session_id: id.into(), runtime: "dsh".into(), title: id.into(), owner_token: None,
@@ -942,11 +942,25 @@ async fn session_tools_pin_cursor_delegation_role_options_and_reject_tui() {
     let create = |runtime: &str| http.post(format!("{}/api/v1/messaging/session-tools/call", s.url))
         .bearer_auth(&caller.owner_token)
         .json(&json!({"name":"kode_sessions_create","arguments":{"title":"Review-Change","task":"Check",
-            "runtime":runtime,"role_id":"review","cwd":work.path(),"idempotency_key":"cursor-review"}}))
+            "runtime":runtime,"role_id":"review","cwd":work.path(),"idempotency_key":format!("cursor-review-{runtime}")}}))
         .send();
-    let rejected = create("tui").await.unwrap();
-    assert!(rejected.status().is_client_error());
-    assert!(rejected.text().await.unwrap().contains("DSH"));
+    let mut agents = s.hub.store.document("agents").unwrap();
+    agents["value"]["desktop_backends"]["cursor"] =
+        json!({"command":"test-cli","protocol":"cursor","enabled":true});
+    s.hub.store.save_document("agents", agents["revision"].as_u64().unwrap(), agents["value"].clone()).unwrap();
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _gui = host(s.ctx.clone(), recorded.clone());
+    for _ in 0..100 {
+        if s.ctx.runtimes.available("gui") { break; }
+        tokio::task::yield_now().await;
+    }
+    let tui: Value = create("tui").await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(tui["runtime"], "tui");
+    let gui_create = recorded.lock().creates[0].clone();
+    assert_eq!(gui_create["backend_key"], "cursor");
+    assert_eq!(gui_create["model"], "grok");
+    assert!(gui_create.get("fast").is_none());
+    assert!(gui_create.get("model_config").is_none());
     let runtime = &s.ctx.runtimes;
     runtime.publish(&s.ctx, serde_json::from_value(json!({
         "runtime":"dsh","boot_id":"dsh-test","sessions":[]
@@ -962,7 +976,7 @@ async fn session_tools_pin_cursor_delegation_role_options_and_reject_tui() {
                 assert_eq!(payload["backend_key"], "dsh:builtin-cursor");
                 assert_eq!(payload["fast"], false);
                 assert_eq!(payload["model_config"], role["modelConfig"]);
-                let digest = super::store::digest("cursor-caller\ncursor-review");
+                let digest = super::store::digest("cursor-caller\ncursor-review-dsh");
                 let state = s.hub.ext.store.state(&format!("session_create:{}", &digest[..48])).unwrap().unwrap();
                 assert_eq!(state["route"], role);
                 assert!(state["route_fingerprint"].is_string());

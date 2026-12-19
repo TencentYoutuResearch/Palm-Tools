@@ -276,6 +276,7 @@ export async function runWalkthrough(profile, signal) {
     const setPartnerFixture = value => { partnerFixture = value }
     await scan('bot-workspace-picker', { inDsh, until, seedPartner, profile, setPartnerFixture, usingTarget, evaluate, dsh }).catch(error => businessChecks.push(error))
     if (partnerFixture) await scan('file-preview-permissions', { partnerFixture, inDsh, until }).catch(error => businessChecks.push(error))
+    await scan('desktop-tui', { inShell, until, partnerFixture }).catch(error => businessChecks.push(error))
     if (businessChecks.length) throw new AggregateError(businessChecks, 'Business walkthrough checkpoints failed')
   } finally {
     fixture.closeAllConnections()

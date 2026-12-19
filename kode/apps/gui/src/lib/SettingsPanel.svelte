@@ -82,7 +82,6 @@
     onClose: () => void
     mode: UiMode
     dshIssue: string
-    botNeedsDsh: boolean
     onSwitchMode: (mode: UiMode) => void
     initialTab?: Tab
     /** A drawer or dialog is open above Settings; it owns Escape. */
@@ -102,7 +101,6 @@
     onClose,
     mode,
     dshIssue,
-    botNeedsDsh,
     onSwitchMode,
     initialTab = 'backends',
     childOpen = false,
@@ -613,7 +611,6 @@
         <div class="content-head">
           <div>
             <h2>{tr('settings.mode.title')}</h2>
-            {#if botNeedsDsh}<p class="mode-context" role="status">{tr('settings.mode.bot')}</p>{/if}
             <p class="sub">{tr('settings.mode.hint')}</p>
           </div>
         </div>
@@ -1291,7 +1288,6 @@
     transition: border-color var(--t-fast), opacity var(--t-fast);
   }
   .item:hover { border-color: var(--bd-strong); }
-  .mode-context { margin: var(--sp-2) 0; }
   .mode-row { padding: var(--sp-4); }
   .mode-row .item-cmd { white-space: normal; line-height: 1.5; }
   .mode-current {

@@ -41,7 +41,12 @@ try {
     ])
   }
   const config = join(dir, 'config.toml')
-  await writeFile(config, '')
+  await writeFile(config, walkthrough ? [
+    '[backends.walkthrough-pty]',
+    'command = ' + JSON.stringify(process.execPath),
+    'args = ["-e", "process.stdin.resume()"]',
+    'enabled = true',
+  ].join('\n') : '')
   await writeFile(join(dir, 'cloud-sync.json'), '{}')
   await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, tabs: [], config_path: config, session_view: walkthrough ? 'view' : 'tui',
     ...(walkthrough ? { cwd_history: { local: [workspace, join(dir, 'project-two')] } } : {}),

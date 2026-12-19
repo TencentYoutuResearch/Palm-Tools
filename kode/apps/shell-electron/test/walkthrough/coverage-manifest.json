@@ -202,6 +202,20 @@
         "Directory-first ordering, breadcrumbs and hidden toggle",
         "External path partner 200 and ordinary 403 with controlled error"
       ]
+    },
+    {
+      "id": "desktop-tui",
+      "title": "Desktop TUI mode and partner controls",
+      "budget_ms": 30000,
+      "source_globs": [
+        "kode/apps/gui/src/App.svelte",
+        "kode/apps/gui/src/main.ts",
+        "kode/apps/gui/src/lib/Terminal.svelte",
+        "kode/apps/gui/src/lib/BotManagerModal.svelte",
+        "kode/apps/shell-electron/views.mjs"
+      ],
+      "ipc_or_routes": ["spawn_session", "mutate_bots"],
+      "assertions": ["DSH to TUI without renderer errors", "Partner PTY and native management", "Internal directories hidden"]
     }
   ]
 }
