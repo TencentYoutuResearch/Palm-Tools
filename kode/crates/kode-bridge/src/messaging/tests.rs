@@ -1555,10 +1555,11 @@ async fn extension_antigravity_real_cli_syncs_native_and_claude_packages() {
     assert!(!installed().iter().any(|r| r["name"] == "fixture-native" || r["name"] == "fixture-converted"));
     assert!(!root.join("skills/test-packages--loose").is_symlink());
     let staged = &private["sources"][0]["stagedPlugins"];
+    let releases = s.hub.extensions.root.join("sources").canonicalize().unwrap();
     for (kind, name) in [("antigravity", "fixture-native"), ("claude", "fixture-converted")] {
         let pkg = &staged[kind][0];
         assert_eq!(pkg["name"], name);
-        assert!(Path::new(pkg["path"].as_str().unwrap()).starts_with(s.hub.extensions.root.join("sources")));
+        assert!(Path::new(pkg["path"].as_str().unwrap()).starts_with(&releases));
     }
     assert!(!s.hub.extensions.root.join("staging").exists());
     success(post(scope("all")).await.unwrap()).await;
