@@ -301,13 +301,24 @@ test('on-demand downsampling caches thumbnails in isolated .cache/media-thumbs, 
     const bannerRes = await get(`/api/kode/avatars/background?avatar=${encodeURIComponent(hero.id)}&variant=banner&v=1`)
     assert.equal(bannerRes.status, 200)
     const bannerBytes = Buffer.from(await bannerRes.arrayBuffer())
-    assert.ok(bannerBytes.length < bgPng.length / 4, `expected compact banner, got ${bannerBytes.length} vs ${bgPng.length}`)
+    const assertBackgroundSize = async (response, bytes, name, width, ratio) => {
+      // The lossless sips fallback can compress synthetic image data less
+      // efficiently than the original PNG. Check dimensions for both encoders.
+      const file = join(root, name)
+      await writeFile(file, bytes)
+      const dimensions = await detectImageFormatAndSize(file)
+      assert.equal(dimensions?.width, width)
+      if (response.headers.get('content-type') === 'image/webp') {
+        assert.ok(bytes.length < bgPng.length * ratio)
+      }
+    }
+    await assertBackgroundSize(bannerRes, bannerBytes, 'test-banner', 480, 1 / 4)
 
     // Static background default downsamples to <= 640px.
     const bgRes = await get(hero.background)
     assert.equal(bgRes.status, 200)
     const bgBytes = Buffer.from(await bgRes.arrayBuffer())
-    assert.ok(bgBytes.length < bgPng.length / 2, `expected compact background poster, got ${bgBytes.length} vs ${bgPng.length}`)
+    await assertBackgroundSize(bgRes, bgBytes, 'test-background', 640, 1 / 2)
 
     // Isolated .cache directory must never appear in gallery() results.
     assert.deepEqual((await appearance.gallery()).map(r => r.id), ['gallery/01-large'])
