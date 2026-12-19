@@ -22,6 +22,21 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "自动关联工作区与项目记忆": {
+      "en": "Automatically associate workspaces and project memory"
+    },
+    "自动关联（来自近期会话）": {
+      "en": "Automatically associated from recent sessions"
+    },
+    "固定为工作区": {
+      "en": "Pin workspace"
+    },
+    "忽略自动关联": {
+      "en": "Ignore association"
+    },
+    "已关联项目记忆「{scope}」": {
+      "en": "Associated project memory: {scope}"
+    },
     "允许会话互发消息并接收子会话汇报。": {
       "en": "Let sessions exchange messages and receive child-session reports."
     },

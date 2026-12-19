@@ -65,6 +65,7 @@ export interface BotRecord {
   id: string
   name: string
   avatar?: string | null
+  avatar_image?: string | null
   banner?: string | null
   persona?: string
   tagline?: string | null
@@ -72,6 +73,12 @@ export interface BotRecord {
   model?: string | null
   permission_ceiling?: string
   default_cwd?: string | null
+  workspaces?: string[]
+  auto_workspace_binding?: boolean
+  dismissed_workspaces?: string[]
+  inferred_workspaces?: { path: string; source_count: number; last_active_at: number; project_scope: string | null }[]
+  inferred_project_scopes?: string[]
+  memory?: { defaultScope?: string | null }
   main_session?: BotMainSession | null
   /** Sidebar pin state; `pinned_at` orders the pinned bots (newest first). */
   pinned?: boolean

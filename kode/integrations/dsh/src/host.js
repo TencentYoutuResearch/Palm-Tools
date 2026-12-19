@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { BackendClient } from './backend-client.js'
 import { connectBackend } from './service-launcher.js'
-import { searchSessions } from './session-search.js'
+import { compactSessionCatalog, filterSessionDirectory, sessionListParameters } from './session-search.js'
 import { installAgentRuntime, profileRoute } from './agent-runtime.js'
 import { prepareRuntimeConfig } from './bundle-runtime.js'
 import { registerIntegrationApi, memoryTools } from './integration-api.js'
@@ -406,11 +406,10 @@ export async function apply(ctx, config = {}) {
         },
       }))
     }
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => {
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', sessionListParameters, async (args, signal, settings) => {
       const sessionCatalog = await readSessionCatalog(agent.id, signal).catch(() => null)
       const delegationTrigger = delegationTriggerPolicy(settings, sessionCatalog)
-      return {
-        ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
+      const catalog = {
         hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
         agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
         ...(await getRoles({ callerCatalog: sessionCatalog }).then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
@@ -420,6 +419,12 @@ export async function apply(ctx, config = {}) {
         sessionNaming: sessionNamingPolicy(settings),
         ...(delegationTrigger === undefined ? {} : { delegationTrigger }),
       }
+      if (args.view === 'catalog') {
+        return compactSessionCatalog({ ...catalog, workspaces: sessionCatalog?.workspaces ?? [] })
+      }
+      const endpoint = args.workspace ? 'sessions?workspace_metadata=true' : 'sessions'
+      const directory = await client.call(PREFIX + endpoint, undefined, signal)
+      return { ...filterSessionDirectory(directory, args), ...catalog }
     })
     add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. Use when the user asks to delegate or when the active session enables a delegationTrigger rule. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
       title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
@@ -668,7 +673,9 @@ export async function apply(ctx, config = {}) {
       }
     }
     const childSession = agent.session?.header?.parentSession || agent.session?.header?.origin === 'subagent' || agent.session?.header?.delegationDepth > 0
-    for (const tool of memoryTools.filter(tool => !childSession || tool.name !== 'memory_propose')) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
+    for (const tool of memoryTools.filter(tool => !childSession || tool.name !== 'memory_propose')) add(tool.name, tool.name === 'memory_propose'
+      ? tool.description + ' Prefer the default scope for project or partner knowledge. Select shared for cross-project knowledge or when explicitly requested by the user.'
+      : tool.description, tool.parameters, async (args, signal) => {
       await linkNativeLineage(signal)
       // Per-call routing state: these must live inside the tool callback, not
       // inside linkNativeLineage (PR #162 left them there, making every

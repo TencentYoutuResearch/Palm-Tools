@@ -314,6 +314,24 @@ test('normalizeBotSettingsTab supports all 9 tabs and legacy aliases', () => {
   assert.equal(scope.normalizeBotSettingsTab('unknown'), 'identity')
 })
 
+test('workspace association settings survive both DSH serialization boundaries', () => {
+  const { scope } = buildClientHarness()
+  const bot = {
+    id: 'b1', name: 'Fixture', backend_key: 'codex',
+    workspaces: ['/srv/pinned'],
+    auto_workspace_binding: false,
+    dismissed_workspaces: ['/srv/dismissed'],
+    inferred_workspaces: [{ path: '/srv/suggested' }],
+    inferred_project_scopes: ['project:suggested'],
+  }
+  const serverStored = storedBot(scope.storedBotFields(bot))
+  assert.equal(serverStored.auto_workspace_binding, false)
+  assert.deepEqual(Array.from(serverStored.dismissed_workspaces), ['/srv/dismissed'])
+  assert.deepEqual(Array.from(serverStored.workspaces), ['/srv/pinned'])
+  assert.equal(serverStored.inferred_workspaces, undefined)
+  assert.equal(serverStored.inferred_project_scopes, undefined)
+})
+
 test('storedBotFields and backend storedBot preserve delegation and memory across other tab saves', () => {
   const { scope } = buildClientHarness()
   const bot = {

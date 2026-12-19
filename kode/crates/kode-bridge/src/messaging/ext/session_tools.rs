@@ -407,7 +407,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "node_id": {"type":"string","description":"Optional target node ID or display name from kode_nodes_list for cross-device session dispatch (omit or 'local' for this machine)"},
                     "task": {"type": "string", "description": "Clear assignment, context, acceptance criteria, and expected deliverable"},
                     "idempotency_key": {"type": "string", "description": "Unique key for safe retry without spawning duplicate sessions"},
-                    "workspace": {"type": "string", "description": "Target workspace id, title, or directory path (call kode_sessions_list to inspect workspaces)"},
+                    "workspace": {"type": "string", "description": "Target workspace id, title, or directory path (call kode_sessions_list with view=catalog to inspect workspaces)"},
                     "cwd": {"type": "string", "description": "Explicit working directory path if not using workspace"},
                     "role_id": {"type":"string","description":"Enabled delegation role ID from kode_sessions_list. Select by responsibility. Omit agent, model, and reasoning_effort when using a role."},
                     "agent": {"type": "string", "description": "Agent backend key or display name (defaults to caller/bot backend)"},
