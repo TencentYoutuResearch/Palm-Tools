@@ -980,13 +980,16 @@ mod tests {
     #[test]
     fn usage_inventory_expires_between_requests() {
         let dir = tempfile::tempdir().unwrap();
-        let roots = vec![("kode-ledger", vec![dir.path().to_owned()])];
+        // Use a file root so the directory listing cache cannot mask inventory
+        // expiry when file creation leaves the directory mtime unchanged.
+        let file = dir.path().join("fixture.jsonl");
+        let roots = vec![("kode-ledger", vec![file.clone()])];
         let at = chrono::Utc::now().timestamp_millis();
         let history = Mutex::new(HistoryCache::default());
         let cache = UsageCache::new(Duration::ZERO);
         let range = UsageRange { period: "all", since_ms: None, until_ms: Some(at), timezone_offset_minutes: Some(0) };
         assert_eq!(cache.collect(roots.clone(), range, &history, None).scanned_files, 0);
-        fs::write(dir.path().join("fixture.jsonl"), "").unwrap();
+        fs::write(file, "").unwrap();
         assert_eq!(cache.collect(roots, range, &history, None).scanned_files, 1);
     }
 
