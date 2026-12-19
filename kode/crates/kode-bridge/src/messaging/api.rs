@@ -552,8 +552,13 @@ pub(crate) fn mobile_bot_roster(hub: &Hub) -> anyhow::Result<serde_json::Value> 
 
 fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde_json::Value>> {
     let unread = super::ext::attention::unread(hub)?;
+    let routing = super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
     Ok(roster.bots.iter().map(|bot| {
         let mut value = json!(bot);
+        let workspaces = routing.inferred_workspaces(bot);
+        let scopes: std::collections::BTreeSet<_> = workspaces.iter().filter_map(|row| row.project_scope.as_deref()).collect();
+        value["inferred_workspaces"] = json!(workspaces);
+        value["inferred_project_scopes"] = json!(scopes);
         value["notification_unread"] = json!(unread.get(&bot.id).copied().unwrap_or(0));
         value
     }).collect())
@@ -791,9 +796,42 @@ async fn native_credential(
         json!({"address":Address{node_id:hub.node_id().into(),session_id:session},"token":token}),
     ))
 }
-async fn directory(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+#[derive(Deserialize)]
+struct DirectoryQuery {
+    #[serde(default)]
+    workspace_metadata: bool,
+}
+
+async fn directory(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Query(query): Query<DirectoryQuery>,
+) -> Result<Json<serde_json::Value>> {
     auth(&hub, &h)?;
-    Ok(Json(json!({"sessions":hub.directory()?})))
+    let sessions = hub.directory()?;
+    if !query.workspace_metadata {
+        return Ok(Json(json!({"sessions":sessions})));
+    }
+    let routing = super::memory_routing::Routing::new(&hub, &crate::resolve_memory_root());
+    let workspaces = hub.store.shared_document("workspaces")?;
+    let rows: Vec<_> = sessions.into_iter().map(|session| {
+        let mut row = json!(session);
+        if session.address.node_id == hub.node_id() {
+            if let Some(cwd) = routing.session_workspace(&session.address.session_id) {
+                row["cwd"] = json!(cwd);
+                if let Some(workspace) = workspaces.pointer("/value/tables/workspaces")
+                    .and_then(serde_json::Value::as_object).into_iter().flat_map(|rows| rows.values())
+                    .filter_map(|workspace| Some((workspace["path"].as_str()?, &workspace["title"])))
+                    .filter(|(path, _)| std::path::Path::new(cwd).starts_with(path))
+                    .max_by_key(|(path, _)| path.len())
+                {
+                    row["workspace_name"] = workspace.1.clone();
+                }
+            }
+        }
+        row
+    }).collect();
+    Ok(Json(json!({"sessions":rows})))
 }
 async fn register(
     State(hub): State<Arc<Hub>>,
@@ -1598,7 +1636,13 @@ async fn session_lifecycle_change(State(hub): State<Arc<Hub>>, h: HeaderMap, Jso
 struct MemoryTool {name:String,arguments:serde_json::Value}
 async fn memory_tool(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(input):Json<MemoryTool>)->Result<Json<serde_json::Value>> {
     let source=match auth(&hub,&h)? {Principal::Admin=>"owner".into(),Principal::Session(source)=>source};
-    Ok(Json(super::integrations::tool(&hub,&source,&input.name,input.arguments).await?))
+    let shared_proposal = input.name == "memory_propose"
+        && input.arguments["scope"] == "shared" && input.arguments["force"] != true;
+    let mut output = super::integrations::tool(&hub, &source, &input.name, input.arguments).await?;
+    if shared_proposal && super::ext::session_tools::session_owner(&hub, &source).ok().flatten().is_some() {
+        output["scope_hint"] = json!("Shared scope was explicitly requested. Prefer project:* for project-specific facts and bot:* for partner-specific facts. Use shared for knowledge that applies across projects.");
+    }
+    Ok(Json(output))
 }
 fn valid_memory_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')

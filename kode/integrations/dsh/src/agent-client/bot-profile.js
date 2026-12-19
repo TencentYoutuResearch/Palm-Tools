@@ -1097,7 +1097,7 @@
   }
   // Fields the dsh view adds to a bot; the roster stores the rest.
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
-  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'pinned_at', 'notification_unread', 'last_active_at', 'last_message_preview', 'home', 'sessions', 'connectors']
+  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'inferred_workspaces', 'inferred_project_scopes', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'pinned_at', 'notification_unread', 'last_active_at', 'last_message_preview', 'home', 'sessions', 'connectors']
   function BotWorkspacePicker({ catalog = [], value = [], missing = [], disabled, onChange, slots, renderFactorySlot }) {
     const selected = Array.isArray(value) ? value : []
     const [sort, setSort] = useState('name')
@@ -1852,6 +1852,10 @@
   }
   function BotMemoryTab({ bot, draft, busy, onChange }) {
     const botScope = `bot:${bot.id}`
+    const associated = (bot.inferred_workspaces ?? []).filter(row => !draft.dismissed_workspaces?.includes(row.path))
+    const associatedScope = draft.auto_workspace_binding !== false && !draft.default_cwd
+      && !draft.workspaces?.length && !draft.memory?.default_scope && associated.length === 1
+      ? associated[0].project_scope : null
     const memorySummary = typeof useMemorySummary === 'function' ? useMemorySummary() : { data: null, error: '' }
     const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
     const [factsState, setFactsState] = useState({ count: null, loading: true, error: '' })
@@ -1954,7 +1958,8 @@
           h('div', { className: 'kode-integration-row kode-bot-memory-row' },
             h('span', { className: 'kode-bot-row-copy' },
               h('strong', null, '默认记忆沉淀作用域'),
-              h('span', { className: 'kode-config-note' }, '该伙伴提议新记忆且未指定作用域时的默认归属范围。')),
+              h('span', { className: 'kode-config-note' }, associatedScope ? kodeT('已关联项目记忆「{scope}」', { scope: associatedScope.replace(/^project:/, '') })
+                : '该伙伴提议新记忆且未指定作用域时的默认归属范围。')),
             h(BotSegmentedChoice, {
               label: '默认记忆沉淀作用域',
               options: BOT_MEMORY_SCOPE_MODES,
@@ -2353,7 +2358,13 @@
     const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: tab === 'skills' }) : { data: null }
     const botPluginCount = typeof botEffectivePlugins === 'function' ? botEffectivePlugins(hubSnap?.data, bot.id).all.length : 0
     const botCapabilityCount = botPluginCount + (bot.skills?.length ?? 0)
-    const dirty = JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces))
+    const inferred = draft.auto_workspace_binding === false ? [] : (bot.inferred_workspaces ?? []).filter(row =>
+      !draft.dismissed_workspaces?.includes(row.path) && !draft.workspaces?.includes(row.path) && draft.default_cwd !== row.path)
+    const inferredScope = inferred.length === 1 && !draft.default_cwd && !draft.workspaces?.length
+      && !draft.memory?.default_scope ? inferred[0].project_scope : null
+    const dirty = (draft.auto_workspace_binding !== false) !== (bot.auto_workspace_binding !== false)
+      || JSON.stringify(draft.dismissed_workspaces ?? []) !== JSON.stringify(bot.dismissed_workspaces ?? [])
+      || JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces))
       || (typeof botDelegationKey === 'function' ? botDelegationKey(draft.delegation) !== botDelegationKey(bot.delegation) : JSON.stringify(draft.delegation ?? null) !== JSON.stringify(bot.delegation ?? null))
       || (typeof botMemoryKey === 'function' ? botMemoryKey(draft.memory) !== botMemoryKey(bot.memory) : JSON.stringify(draft.memory ?? null) !== JSON.stringify(bot.memory ?? null))
       || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
@@ -2485,7 +2496,23 @@
               h('div', { className: 'kode-settings-row-control kode-bot-default-workspace-control' },
                 h(SelectField, { label: '默认工作区', showLabel: false, value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
-              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),
+              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })),
+            h('div', { className: 'kode-integration-row kode-bot-row-block' },
+              h('label', null,
+                h('input', { type: 'checkbox', checked: draft.auto_workspace_binding !== false, disabled: busy,
+                  onChange: event => set({ auto_workspace_binding: event.currentTarget.checked }) }),
+                kodeT('自动关联工作区与项目记忆')),
+              inferred.length > 0 && h('fieldset', { className: 'kode-field', style: { borderStyle: 'dashed' }, disabled: busy },
+                h('legend', null, kodeT('自动关联（来自近期会话）')),
+                ...inferred.map(row => h('div', { key: row.path, className: 'kode-integration-row' },
+                  h('span', { title: row.path }, row.path),
+                  h(Button, { type: 'button', size: 'sm', disabled: (draft.workspaces?.length ?? 0) >= 32,
+                    onClick: () => set({ workspaces: sortedBotWorkspaces([...(draft.workspaces ?? []), row.path]) }) }, kodeT('固定为工作区')),
+                  h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: (draft.dismissed_workspaces?.length ?? 0) >= 32,
+                    onClick: () => set({ dismissed_workspaces: [...(draft.dismissed_workspaces ?? []), row.path] }) }, kodeT('忽略自动关联')))),
+                inferredScope && h('p', { className: 'kode-config-note' },
+                  kodeT('已关联项目记忆「{scope}」', { scope: inferredScope.replace(/^project:/, '') })))))),
+
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '对外消息发送策略')),

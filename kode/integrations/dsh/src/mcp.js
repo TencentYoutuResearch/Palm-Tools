@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { BackendClient } from './backend-client.js'
 import { eventPage, messagePage, messageTitleParameter } from './message-pages.js'
-import { searchSessions } from './session-search.js'
+import { compactSessionCatalog, filterSessionDirectory, sessionListParameters } from './session-search.js'
 const prefix = '/api/v1/messaging/'
 const readToken = async file => (await readFile(file, 'utf8')).trim()
 let client = new BackendClient(process.env.KODE_MESSAGING_URL ?? 'http://127.0.0.1:47870', '')
@@ -23,7 +23,7 @@ await client.call(`${prefix}self`) // Refuse a broad admin token as an agent too
 const capabilities = await client.call(`${prefix}node`)
 const object = (properties, optional = {}) => ({ type: 'object', additionalProperties: false, properties: { ...properties, ...optional }, required: Object.keys(properties) })
 const tools = [
-  { name: 'kode_sessions_list', description: 'Find local and SSH sessions by name or partial title. Inspect matches and disambiguate duplicate names, then send using the returned address; never guess an ID.', inputSchema: { type: 'object', additionalProperties: false, properties: { query: { type: 'string', description: 'Name or keywords from the user; omit to list all.' } } } },
+  { name: 'kode_sessions_list', description: 'Find local and SSH sessions by name or partial title. Inspect matches and disambiguate duplicate names, then send using the returned address; never guess an ID.', inputSchema: { type: 'object', additionalProperties: false, properties: sessionListParameters } },
   { name: 'kode_sessions_send',
     description: (capabilities.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Send to an agent; delivery is not task completion. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reuse idempotency_key only for a retry. Reply with in_reply_to; start a final completion report with “状态：完成” or “Status: complete”.',
     inputSchema: object({
@@ -55,7 +55,16 @@ async function execute(name, args, signal) {
     const suffix = name === 'kode_sessions_delivery_status' ? 'delivery' : 'cancellation'
     return client.call(`${prefix}messages/${encodeURIComponent(args.message_id)}/${suffix}`, name === 'kode_sessions_cancel_input' ? {} : undefined, signal)
   }
-  if (name === 'kode_sessions_list') return searchSessions(await client.call(`${prefix}sessions`, undefined, signal), args.query)
+  if (name === 'kode_sessions_list') {
+    if (args.view === 'catalog') {
+      const catalog = await client.call(prefix + 'session-tools/catalog', undefined, signal)
+      const keys = ['hosts', 'workspaces', 'agentConfigurations', 'delegationRoles', 'delegationTrigger', 'sessionNaming',
+        'delegationEnabled', 'delegationAutoScope', 'delegationAutoTrigger']
+      return compactSessionCatalog(Object.fromEntries(keys.filter(key => catalog[key] !== undefined).map(key => [key, catalog[key]])))
+    }
+    const endpoint = args.workspace ? 'sessions?workspace_metadata=true' : 'sessions'
+    return filterSessionDirectory(await client.call(prefix + endpoint, undefined, signal), args)
+  }
   if (name === 'kode_sessions_archive' && capabilities.session_archive === true) {
     return client.call(prefix + 'session-archive', { node_id: args.node_id, session_id: args.session_id }, signal)
   }

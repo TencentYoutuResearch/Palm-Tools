@@ -32,14 +32,15 @@ function fixture(sample = async () => result) {
   return { queue, turn, config, send, calls, logs, samples }
 }
 
-test('off creates no job, service calls, samples or metric writes', async () => {
+test('off creates no job, service calls or samples and records the policy decision', async () => {
   const f = fixture()
   f.config.enabled = false
   await f.send()
   await f.send(true)
   f.queue.close('s')
   await tick()
-  assert.deepEqual([f.queue.jobs.size, f.calls.length, f.samples.length, f.logs.length], [0, 0, 0, 0])
+  assert.deepEqual([f.queue.jobs.size, f.calls.length, f.samples.length, f.logs.length], [0, 0, 0, 2])
+  assert.ok(f.logs.every(row => row.reason === 'policy_off'))
 })
 
 test('compact and close share a watermark, no foreground wait for model resolution', async t => {
@@ -69,7 +70,7 @@ test('switching off aborts active sampling and prevents submission', async () =>
   f.config.enabled = false
   await new Promise(resolve => setTimeout(resolve, 650))
   assert.equal(f.calls.length, 1)
-  assert.equal(f.logs[0].reason, 'disabled')
+  assert.equal(f.logs[0].reason, 'policy_off')
 })
 
 test('drops sensitive lines, PEM blocks and incomplete keys before sampling', () => {
@@ -542,4 +543,49 @@ test('a wholly sensitive ordinary turn records only the raw length', async () =>
   assert.deepEqual(f.logs[0], {
     reason: 'sanitized_empty', trigger_kind: 'turn', raw_chars: goal.length + conclusion.length, input_chars: 0,
   })
+})
+
+test('seeded report corpus retains engineering lines and strips injected credentials', () => {
+  let seed = 0x50414c4d
+  const next = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed
+  }
+  const hex = length => Array.from({ length }, () => (next() >>> 28).toString(16)).join('')
+  for (let index = 0; index < 256; index++) {
+    const artifact = hex(12)
+    const publicLines = [
+      `/srv/工作区/${artifact}/src/bridge.rs`,
+      `https://example.com/projects/${artifact}/pull/${next() % 1000}`,
+      hex(40),
+      hex(64),
+      ['并发写入', '作用域解析', '请求合并', '回归验证'][next() >>> 30],
+      JSON.stringify({ path: `/var/projects/${artifact}`, count: next() % 1024 }),
+    ]
+    const secret = `fixture-credential-${hex(20)}`
+    const injection = ['', `API_KEY=${secret}`, `Authorization: Bearer ${secret}`,
+      `-----BEGIN PRIVATE KEY-----\n${secret}\n-----END PRIVATE KEY-----`][next() >>> 30]
+    const at = next() % (publicLines.length + 1)
+    const mixed = [...publicLines]
+    if (injection) mixed.splice(at, 0, injection)
+    const output = sanitize(mixed.join('\n'))
+    assert.equal(output, publicLines.join(' '), `corpus case ${index}`)
+    assert.ok(!output.includes(secret))
+  }
+})
+
+test('successful parent proposal skips sampling the same child report and its replay', async () => {
+  const f = fixture()
+  f.turn.events = [
+    { seq: 1, type: 'user/message' },
+    { seq: 2, type: 'tool/call', data: { name: 'memory_propose', callId: 'proposal', arguments: '{"body":"Retain the invariant."}' } },
+    { seq: 3, type: 'tool/result', data: { message: { isError: false, toolCallId: 'proposal' } } },
+  ]
+  f.turn.messages = [relayInput({ id: 'already-proposed', source: { node_id: 'n', session_id: 'child-id' },
+    content: 'Status: complete\nFixed the race' }, 'proposal-replay')]
+  await f.send()
+  await f.send(true)
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.samples, [])
+  assert.ok(f.logs.some(row => row.reason === 'parent_already_proposed' && row.trigger_kind === 'child_report'))
 })

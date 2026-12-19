@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { apply } from '../src/host.js'
+import { compactSessionCatalog, filterSessionDirectory } from '../src/session-search.js'
 import { BackendClient } from '../src/backend-client.js'
 import { deliveryInputId } from '../src/delivery-tracker.js'
 import { RuntimeBridge } from '../src/runtime-bridge.js'
@@ -863,4 +864,38 @@ test('kodeMessagingTools.ensure recovers from transient startup session-registra
     await new Promise(resolve => server.close(resolve))
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('directory filters session presence and workspace before reporting its limit', () => {
+  const directory = { sessions: [
+    { title: 'Review', online: true, cwd: '/srv/code/repo-one', workspace_name: 'Workbench' },
+    { title: 'Review second', online: true, cwd: '/srv/code/repo-one/nested', workspace_name: 'Workbench' },
+    { title: 'Review stale', online: false, cwd: '/srv/code/repo-one' },
+    { title: '', online: true, cwd: '/srv/code/repo-one' },
+    { title: 'Review unrelated', online: true, cwd: '/srv/code/repo-two' },
+  ] }
+  assert.equal(filterSessionDirectory(directory, {}), directory)
+  for (const workspace of ['Workbench', '/srv/code/repo-one/']) {
+    assert.deepEqual(filterSessionDirectory(directory, { query: 'Review', active_only: true, limit: 1, workspace }), {
+      sessions: directory.sessions.slice(0, 1), total: 2, truncated: true,
+    })
+  }
+})
+
+test('catalog retains complete entries within a 10KB response', () => {
+  const catalog = {
+    hosts: [{ name: 'Local', workspaces: [{ name: 'Workspace', path: '/srv/repo' }] }],
+    delegationRoles: [{ id: 'review', description: 'Inspect changes' }],
+    agentConfigurations: [{ name: 'Codex', type: 'codex' }],
+    sessionNaming: { maxWords: 4, prompt: 'Name the session' },
+  }
+  assert.deepEqual(compactSessionCatalog(catalog), catalog)
+  const large = { ...catalog, delegationRoles: Array.from({ length: 200 }, (_, i) => ({
+    id: `role-${i}`, description: '检查变更'.repeat(40),
+  })) }
+  const compact = compactSessionCatalog(large)
+  assert.ok(Buffer.byteLength(JSON.stringify(compact)) < 10_000)
+  assert.equal(compact.catalogTruncated, true)
+  assert.equal(compact.sessions, undefined)
+  assert.deepEqual(compact.delegationRoles, large.delegationRoles.slice(0, compact.delegationRoles.length))
 })

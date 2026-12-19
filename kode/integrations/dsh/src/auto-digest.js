@@ -80,13 +80,16 @@ function toolSignals(events, cwd) {
   const paths = [], proposed = []
   const succeeded = new Set(events.filter(e => e.type === 'tool/result' && e.data.message?.isError === false)
     .map(e => e.data.message.toolCallId).filter(Boolean))
-  let tool = false
+  let tool = false, parentProposed = false
   for (const e of events) {
     if (e.type !== 'tool/call') continue
     try {
       const args = JSON.parse(e.data.arguments)
       const name = args.tool ?? e.data.name
-      if (/memory_propose$/.test(name) && succeeded.has(e.data.callId)) proposed.push(sanitize(args.body ?? args.arguments?.body ?? args.tool_args?.body).slice(0, 100))
+      if (/memory_propose$/.test(name) && succeeded.has(e.data.callId)) {
+        parentProposed = true
+        proposed.push(sanitize(args.body ?? args.arguments?.body ?? args.tool_args?.body).slice(0, 100))
+      }
       else if (!/memory_/.test(name)) {
         tool = true
         if (!succeeded.has(e.data.callId) || !/^(?:edit|write|multiedit|apply_patch|fileChange)$/i.test(name)) continue
@@ -98,7 +101,7 @@ function toolSignals(events, cwd) {
       }
     } catch {}
   }
-  return { paths: [...new Set(paths)].slice(-3), proposed: proposed.slice(-3), tool }
+  return { paths: [...new Set(paths)].slice(-3), proposed: proposed.slice(-3), tool, parentProposed }
 }
 
 const rawGoal = turn => turn.messages.filter(m => ['user', 'human'].includes(m.source?.kind)).map(textOf).join('\n')
@@ -192,7 +195,11 @@ export class DigestQueue {
   schedule(turn) {
     const { agent, profile, config, service, botId, lifetime, profiles, record } = turn
     const model = turn.model === 'default' ? profile?.defaultModel ?? 'default' : turn.model
-    if (isChild(agent.session.header) || !config.enabled || !service?.digest || !profile) return this.drop(agent.id)
+    if (isChild(agent.session.header) || !service?.digest || !profile) return this.drop(agent.id)
+    if (!config.enabled) {
+      void this.log('auto_digest', profile.type, { reason: 'policy_off', trigger_kind: 'turn' })
+      return this.drop(agent.id)
+    }
     let job = this.jobs.get(agent.id)
     if (!job || job.profile.id !== profile.id || job.model !== model || job.botId !== botId) {
       this.drop(agent.id)
@@ -204,22 +211,40 @@ export class DigestQueue {
     clearTimeout(job.timer)
     setImmediate(() => {
       try {
+        const events = turn.events ?? agent.session.snapshotEvents()
+        const seq = events.at(-1)?.seq
+        const start = events.findLastIndex(e => e.type === 'user/message')
+        const turnStart = events.findLastIndex(e => e.type === 'turn/start')
+        const currentEvents = events.slice((turnStart >= 0 ? turnStart : start) + 1)
+          .filter(event => event.seq > job.seq)
+        const { parentProposed } = toolSignals(currentEvents, job.cwd)
         // A report takes its own sampling pass. Do not enqueue it with
         // ordinary turns, whose sequence watermark is independent.
-        for (const report of config.on_child_report === false ? [] : turn.messages.map(completedReport).filter(Boolean)) {
+        for (const report of turn.messages.map(completedReport).filter(Boolean)) {
           if (!report.id) continue
           let seen = this.reports.get(agent.id)
           if (!seen) this.reports.set(agent.id, seen = new Set())
           if (seen.has(report.id)) continue
           seen.add(report.id)
           if (seen.size > 256) seen.delete(seen.values().next().value)
+          if (config.on_child_report === false) {
+            void this.log('auto_digest', profile.type, { reason: 'policy_off', trigger_kind: 'child_report' })
+            continue
+          }
+          if (parentProposed) {
+            void this.log('auto_digest', profile.type, { reason: 'parent_already_proposed', trigger_kind: 'child_report' })
+            continue
+          }
           void this.run(job, [], 'child_report', { ...report, readChild: turn.readChild, conclusion: turn.conclusion,
             context: job.turns.at(-1)?.goal })
         }
-        const events = turn.events ?? agent.session.snapshotEvents()
-        const seq = events.at(-1)?.seq
         if (!(seq > job.seq)) return
-        const start = events.findLastIndex(e => e.type === 'user/message')
+        if (parentProposed) {
+          job.seq = seq
+          job.turns = []
+          void this.log('auto_digest', profile.type, { reason: 'parent_already_proposed', trigger_kind: 'turn' })
+          return
+        }
         const row = signals(turn, start < 0 ? [] : events.slice(start + 1))
         if (row) {
           job.seq = seq
@@ -264,8 +289,8 @@ export class DigestQueue {
       try {
         const config = await service.digestSettings(signal)
         const override = config.bot_overrides?.[botId]
-        if (!config.enabled || (report && config.on_child_report === false) || override === false
-          || Array.isArray(override) && override.length === 0) controller.abort()
+        if (!config.enabled || report && config.on_child_report === false) controller.abort('policy_off')
+        else if (override === false || Array.isArray(override) && override.length === 0) controller.abort('bot_disabled')
       } catch { controller.abort() }
       if (!signal.aborted && !finished) timer = setTimeout(watch, 500)
     }
@@ -324,11 +349,11 @@ export class DigestQueue {
       const applies_to = [...new Set(turns.flatMap(t => t.paths))].slice(-8)
       reason = (await service.digest({ ...request, draft: { ...draft, body: fold(draft.body), evidence: draft.evidence.map(fold), applies_to } }, signal)).reason
       if (reason === 'submitted') preview = draft.body.slice(0, 180)
-    } catch { reason = controller.signal.aborted ? 'disabled' : 'error' }
+    } catch { reason = typeof controller.signal.reason === 'string' ? controller.signal.reason : 'error' }
     finally {
       finished = true
       clearTimeout(timer)
-      if (reason === 'submitted' || report && reason !== 'disabled') {
+      if (reason === 'submitted' || report && !['policy_off', 'bot_disabled', 'memory_disabled', 'not_child_report'].includes(reason)) {
         try { await job.record?.({ trigger, reason, ...(preview ? { preview } : {}) }) } catch {}
       }
       void this.log('auto_digest', backend, { reason, trigger_kind: trigger, input_chars: input.length, ...(rawChars === undefined ? {} : { raw_chars: rawChars }), ...usage,
