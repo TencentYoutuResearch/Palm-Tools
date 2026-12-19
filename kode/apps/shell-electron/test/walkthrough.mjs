@@ -270,7 +270,7 @@ export async function runWalkthrough(profile, signal) {
       dismiss?.click()
     })()`)
     const businessChecks = []
-    const remoteCheck = scan('remote-device-resilience', { fixture, withRemoteFixture, dsh, until, getDirectoryVersion, signal, scan })
+    const remoteCheck = scan('remote-device-resilience', { fixture, withRemoteFixture, dsh, until, getDirectoryVersion, signal, scan, inShell })
     await remoteCheck.catch(error => businessChecks.push(error))
     let partnerFixture
     const setPartnerFixture = value => { partnerFixture = value }
