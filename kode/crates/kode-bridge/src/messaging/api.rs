@@ -1073,6 +1073,7 @@ fn enforce_archive_visibility(input: &mut crate::runtime::Publication, archived:
         if archived.contains(session.session_id.as_str())
             || session.dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
         {
+            session.archived = true;
             session.dto["status"] = json!("exited");
             session.events.clear();
         }
@@ -1095,6 +1096,7 @@ mod archive_visibility_tests {
         enforce_archive_visibility(&mut input, &["archived".to_owned()].into());
         assert_eq!(input.sessions[0].dto["status"], "exited");
         assert!(input.sessions[0].events.is_empty());
+        assert!(input.sessions[0].archived && input.sessions[1].archived && !input.sessions[2].archived);
         assert_eq!(input.sessions[1].dto["status"], "exited");
         assert_eq!(input.sessions[2].dto["status"], "idle");
         enforce_archive_visibility(&mut input, &Default::default());

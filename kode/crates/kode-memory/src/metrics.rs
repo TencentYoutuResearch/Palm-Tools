@@ -220,7 +220,13 @@ impl MetricsLog {
         }
         OpenOptions::new().create(true).append(true).open(&path)?;
         // Stable lock inode across renames, including other MCP processes.
-        let file = OpenOptions::new().create(true).append(true).open(path.with_extension("lock"))?;
+        // Windows byte-range locking requires a handle with read or write access.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
         Ok(Self {
             path,
             file: Mutex::new(file),

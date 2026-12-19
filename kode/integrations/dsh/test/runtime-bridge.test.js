@@ -1615,3 +1615,35 @@ test('coldQueue drops sessions that become live so background backfill does not 
   assert.equal(bridge.coldQueue.has('s-live'), false)
   assert.equal(bridge.hasDueColdBackfill(), false)
 })
+
+test('a live blank child is neither published incrementally nor retired by a full scan', async () => {
+  let scans = 0
+  const agents = new Map()
+  const bridge = new RuntimeBridge({
+    agents, sessionController: { list: async () => { scans++; return { items: [] } } },
+    sessionQuery: { getListMetadata: () => ({ blank: true }) },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }, { call: async (_, body) => {
+    assert.deepEqual(body?.sessions ?? [], [])
+    return { sessions: [] }
+  } })
+  await bridge.publish()
+  agents.set('new', { id: 'new', status: 'running', session: { header: {}, snapshotEvents: () => [] } })
+  await bridge.publish({ dirtyOnly: true, dirtyIds: ['new'] })
+  assert.equal(scans, 1)
+  bridge.known.set('new', { status: 'busy' })
+  await bridge.publish({ listMaxAgeMs: 0 })
+  assert.equal(bridge.known.get('new').status, 'busy')
+})
+
+test('completion release waits for the same running agent to become idle', async () => {
+  const agent = { id: 'child', status: 'running' }, released = []
+  const bridge = new RuntimeBridge({ agents: new Map([[agent.id, agent]]),
+    kodeNativeFactory: { release: id => released.push(id) } }, {})
+  await bridge.execute({ kind: 'release', session_id: agent.id })
+  assert.deepEqual(released, [])
+  agent.status = 'idle'
+  await bridge.releaseOnIdle(agent)
+  await bridge.releaseOnIdle(agent)
+  assert.deepEqual(released, ['child'])
+})

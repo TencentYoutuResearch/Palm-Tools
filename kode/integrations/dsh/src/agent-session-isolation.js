@@ -6,7 +6,7 @@
  * symlinking shared authentication, configuration, skills, and plugins from the
  * user's default config directory.
  */
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -132,7 +132,6 @@ export const ISOLATION_SPECS = Object.freeze({
       'mcp_config.json',
       'antigravity-oauth-token',
       'settings.json',
-      'mcp',
       'builtin',
       'installation_id',
       'bin',
@@ -256,6 +255,23 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
   mkdirSync(isolatedHome, { recursive: true, mode: 0o700 })
   if (sourceHome === isolatedHome) return isolatedHome
 
+  // Keep kode schemas and root locks private. Other servers may supply
+  // pre-generated schemas outside mcp_config.json, so link them individually.
+  if (spec.kind === 'antigravity') {
+    const cache = join(isolatedHome, 'mcp')
+    const shared = join(sourceHome, 'mcp')
+    if (safeLstat(cache)?.isSymbolicLink() && resolve(isolatedHome, readlinkSync(cache)) === shared) {
+      unlinkSync(cache)
+    }
+    mkdirSync(cache, { recursive: true, mode: 0o700 })
+    if (safeLstat(cache)?.isDirectory() && safeLstat(shared)?.isDirectory()) {
+      for (const entry of readdirSync(shared, { withFileTypes: true })) {
+        if (entry.name.startsWith('.') || entry.name.toLowerCase() === 'kode' || !entry.isDirectory()) continue
+        const target = join(cache, entry.name)
+        if (!safeLstat(target)) restoreSymlink(join(shared, entry.name), target, null, entry)
+      }
+    }
+  }
   const aggregate = options.aggregateMemoryMcp === true
   const filteredEntries = MCP_CONFIG_ENTRIES[spec.kind] ?? []
   const marker = filteredMarker(isolatedHome)

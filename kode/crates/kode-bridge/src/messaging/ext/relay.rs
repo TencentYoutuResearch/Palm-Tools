@@ -88,7 +88,7 @@ fn main_principal(hub: &Hub, bot: &Bot) -> Option<String> {
 }
 
 /// Identity keys a session's own `kode_sessions_send` can use as its source.
-fn report_source_keys(hub: &Hub, session: u64) -> Vec<String> {
+pub(super) fn report_source_keys(hub: &Hub, session: u64) -> Vec<String> {
     let mut keys = vec![format!("kode:runtime:gui:{session}")];
     if let Some(ctx) = hub.ctx.upgrade() {
         if let Some(dto) = ctx.runtimes.snapshot(session) {
