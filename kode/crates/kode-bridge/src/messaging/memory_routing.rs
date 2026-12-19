@@ -760,7 +760,7 @@ mod tests {
         assert_eq!(identity.default_scope.as_deref(), Some(scope.as_str()));
         assert_eq!(identity.project_scope.as_deref(), Some(scope.as_str()));
 
-        bot.memory = Some(serde_json::from_value(json!({"default_scope":"bot"})).unwrap());
+        bot.memory = Some(bots::BotMemoryConfig { default_scope: Some("bot".into()), ..Default::default() });
         let explicit = routing.identity_with_inheritance("bot_demo", Some(&bot), false);
         assert_eq!(explicit.default_scope.as_deref(), Some("bot:bot_demo"));
         bot.dismissed_workspaces.push(path.to_string_lossy().into_owned());

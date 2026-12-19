@@ -77,7 +77,7 @@ export interface BotRecord {
   dismissed_workspaces?: string[]
   inferred_workspaces?: { path: string; source_count: number; last_active_at: number; project_scope: string | null }[]
   inferred_project_scopes?: string[]
-  memory?: { default_scope?: string | null }
+  memory?: { defaultScope?: string | null }
   main_session?: BotMainSession | null
   /** Sidebar pin state; `pinned_at` orders the pinned bots (newest first). */
   pinned?: boolean

@@ -20,7 +20,7 @@
   const inferred = $derived(draft?.auto_workspace_binding === false ? [] : (draft?.inferred_workspaces ?? []).filter(row =>
     !draft?.workspaces?.includes(row.path) && !draft?.dismissed_workspaces?.includes(row.path) && draft?.default_cwd !== row.path))
   const inferredScope = $derived(inferred.length === 1 && !draft?.default_cwd && !draft?.workspaces?.length &&
-    !draft?.memory?.default_scope ? inferred[0]?.project_scope?.replace(/^project:/, '') : undefined)
+    !draft?.memory?.defaultScope ? inferred[0]?.project_scope?.replace(/^project:/, '') : undefined)
 
   function retainWorkspace(path: string, ignore: boolean) {
     if (!draft) return

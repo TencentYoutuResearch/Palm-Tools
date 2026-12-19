@@ -1854,7 +1854,7 @@
     const botScope = `bot:${bot.id}`
     const associated = (bot.inferred_workspaces ?? []).filter(row => !draft.dismissed_workspaces?.includes(row.path))
     const associatedScope = draft.auto_workspace_binding !== false && !draft.default_cwd
-      && !draft.workspaces?.length && !draft.memory?.default_scope && associated.length === 1
+      && !draft.workspaces?.length && !draft.memory?.defaultScope && associated.length === 1
       ? associated[0].project_scope : null
     const memorySummary = typeof useMemorySummary === 'function' ? useMemorySummary() : { data: null, error: '' }
     const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
@@ -2361,7 +2361,7 @@
     const inferred = draft.auto_workspace_binding === false ? [] : (bot.inferred_workspaces ?? []).filter(row =>
       !draft.dismissed_workspaces?.includes(row.path) && !draft.workspaces?.includes(row.path) && draft.default_cwd !== row.path)
     const inferredScope = inferred.length === 1 && !draft.default_cwd && !draft.workspaces?.length
-      && !draft.memory?.default_scope ? inferred[0].project_scope : null
+      && !draft.memory?.defaultScope ? inferred[0].project_scope : null
     const dirty = (draft.auto_workspace_binding !== false) !== (bot.auto_workspace_binding !== false)
       || JSON.stringify(draft.dismissed_workspaces ?? []) !== JSON.stringify(bot.dismissed_workspaces ?? [])
       || JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces))
