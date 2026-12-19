@@ -569,3 +569,20 @@ pub const SETUP_KIND_BOT_TASKS_CHANGE: &str = "bot_tasks_change";
 pub const SETUP_KIND_SESSION_CURSOR_GET: &str = "session_cursor_get";
 
 pub const SETUP_KIND_SESSION_CURSOR_ADVANCE: &str = "session_cursor_advance";
+
+/// Local session references in a desktop DTO. Translate only fields present
+/// on the wire so older snapshots retain their original shape.
+pub fn session_references(dto: &mut Value) -> impl Iterator<Item = &mut Value> {
+    dto.as_object_mut().into_iter().flatten().flat_map(|(key, value)| {
+        let mut refs = Vec::new();
+        match key.as_str() {
+            "parent_session_id" => refs.push(value),
+            "subagents" => refs.extend(
+                value.as_array_mut().into_iter().flatten()
+                    .filter_map(|child| child.get_mut("child_session_id")),
+            ),
+            _ => {}
+        }
+        refs
+    })
+}

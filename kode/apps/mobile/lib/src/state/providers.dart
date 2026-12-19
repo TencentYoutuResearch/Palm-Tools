@@ -802,6 +802,7 @@ Object _sessionFields(SessionDto s) => (
   s.backendKey,
   s.title,
   s.model,
+  s.reasoningEffort,
   s.status,
   s.cwd,
   s.sessionUuid,
@@ -826,7 +827,7 @@ Object _sessionFields(SessionDto s) => (
 );
 
 bool sameSessionPresentation(SessionDto a, SessionDto b) =>
-    a.reasoningEffort == b.reasoningEffort && identical(a, b) ||
+    identical(a, b) ||
     (_sessionFields(a) == _sessionFields(b) &&
         protocolValuesEqual(a.permissionModes, b.permissionModes) &&
         protocolValuesEqual(a.attention, b.attention) &&
@@ -1117,6 +1118,17 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
         state = AsyncError(e, st);
       }
     }
+  }
+
+  void confirmModel(int id, String model, String? effort) {
+    _patchSession(
+      id,
+      (session) => session.copyWith(
+        model: model,
+        reasoningEffort: effort,
+        clearReasoningEffort: effort == null,
+      ),
+    );
   }
 
   void removeLocal(int id) {

@@ -127,6 +127,7 @@ List<SubagentItem> subagentItemsFor(
   ];
   final visible = items.where((item) => !item.archived &&
       (item.active || floor <= 0 ||
+          (item.startedAt == null && item.lastActiveAt == null) ||
           math.max(item.startedAt ?? 0, item.lastActiveAt ?? 0) >= floor));
   return [
     ...visible.where((item) => item.active),

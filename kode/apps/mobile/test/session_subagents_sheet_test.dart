@@ -65,6 +65,17 @@ class _FakeApiClient extends ApiClient {
 }
 
 void main() {
+  test('effort-only updates change presentation', () {
+    final session = _session(7, 'Main');
+    expect(sameSessionPresentation(session, session.copyWith(reasoningEffort: 'high')), isFalse);
+  });
+
+  test('a turn floor keeps children with unknown activity', () {
+    final parent = _session(7, 'Main', extra: {'recent_turn_floor': 2000});
+    final child = _session(8, 'Unknown', extra: {'parent_session_id': 7});
+    expect(subagentItemsFor(parent, 7, [parent, child]).single.childSessionId, 8);
+  });
+
   test('session DTOs carry their parent, kind and in-process subagents', () {
     final child = _session(
       8,

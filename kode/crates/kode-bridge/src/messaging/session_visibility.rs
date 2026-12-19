@@ -975,6 +975,28 @@ impl Projection {
     }
 }
 
+// A live event carries only the changed DTO. Use the same winner selection
+// as the directory without loading transcripts or decorating every session.
+fn directory_owners(ctx: &crate::Ctx, bots: &Value, index: &Value, aliases: &Graph) -> HashMap<String, u64> {
+    let rows = ctx.runtimes.shared_identities();
+    let graph = super::bot_prompt::build_session_aliases(index, &rows);
+    let roster: Roster = serde_json::from_value(bots["value"].clone()).unwrap_or_default();
+    let mains = main_conversation_owners(&rows, &roster, aliases, &graph);
+    let mut owners = HashMap::new();
+    for row in rows.iter().filter(|row| row["dto"]["status"] != "exited") {
+        let Some(id) = row["local_id"].as_u64() else { continue };
+        for key in expand_keys(&seed_session_keys(&row["dto"], Some(id)), &graph) {
+            owners.entry(key).or_insert(id);
+        }
+    }
+    for (i, bot) in mains {
+        if let (Some(id), Some(keys)) = (rows[i]["local_id"].as_u64(), aliases.get(&bot)) {
+            owners.extend(keys.iter().cloned().map(|key| (key, id)));
+        }
+    }
+    owners
+}
+
 /// Run workspace + bot + gallery artwork projection against a live `Ctx`
 /// for both Cloud Sync snapshots and direct `/api/v1/sessions` / `/ws` callers.
 pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
@@ -1061,7 +1083,23 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
                 snapshot["dto"]["recent_turn_floor"] = json!(floor);
             }
         }
-        super::session_tree::project(snapshots, &keys, &tree, &main_aliases, &activity, &projection.archived);
+        let single_child = snapshots.len() == 1 && (keys[0].iter().any(|key| rows.contains_key(key))
+            || rows.values().any(|row| row["child_id"].as_u64().is_some_and(|id| ids.contains(&id))));
+        let owners = if single_child {
+            directory_owners(ctx, &bots, &index, &main_aliases)
+        } else {
+            HashMap::new()
+        };
+        super::session_tree::project(snapshots, &keys, &tree, &main_aliases, &activity, &projection.archived, &owners);
+        if single_child {
+            let dto = &mut snapshots[0]["dto"];
+            if let Some(parent) = dto["parent_session_id"].as_u64() {
+                let parent_activity = ctx.runtimes.activity(&[parent]);
+                if let Some(floor) = parent_activity.get(&parent).and_then(|a| a.recent_turn_floor) {
+                    dto["child_recent_floor"] = json!(floor);
+                }
+            }
+        }
     } else {
         crate::session_subagents::project_ctx(ctx, snapshots);
     }
