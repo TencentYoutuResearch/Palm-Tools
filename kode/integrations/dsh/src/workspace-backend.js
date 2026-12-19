@@ -71,7 +71,7 @@ async function readConsistentCatalog(document, revision) {
   return repaired
 }
 export class KodeWorkspaceBackend {
-  constructor(client) { this.client = client; this.units = new Set(); this.stopped = false }
+  constructor(client, changed) { this.client = client; this.changed = changed; this.units = new Set(); this.stopped = false }
   async restoreSessionMembership(groups) {
     if (this.stopped) throw new Error('Kode workspace storage is closed')
     if (!groups.size) return
@@ -135,6 +135,7 @@ export class KodeWorkspaceBackend {
             const merged = mergeWorkspaceEdit(before,next,latest)
             await document.write(repairWorkspaceCatalog(merged) ?? merged)
             snapshot=next
+            this.changed?.()
             return
           }
           catch(error){if(attempt===5 || !/configuration changed/.test(error.message))throw error}
@@ -167,7 +168,7 @@ export class KodeWorkspaceBackend {
   async close() { this.stopped = true; await Promise.all([...this.units].map(unit => unit.close())) }
 }
 export function apply(ctx) {
-  const backend = new KodeWorkspaceBackend(ctx.kodeBackend)
+  const backend = new KodeWorkspaceBackend(ctx.kodeBackend, () => ctx.emit('kode/directory-invalidated'))
   ctx.effect(() => { const unregister = ctx.storage.backend.register('kode-workspaces', backend); return async () => { unregister(); await backend.close() } }, 'kode.workspace-storage')
   ctx.provide(storageBackendServiceKey('kode-workspaces'), backend)
 }

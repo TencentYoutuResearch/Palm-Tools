@@ -311,6 +311,8 @@ impl Registry {
             );
             CREATE TABLE IF NOT EXISTS runtime_commands(id TEXT PRIMARY KEY, runtime TEXT NOT NULL, boot TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, result TEXT);
             CREATE INDEX IF NOT EXISTS runtime_queued ON runtime_commands(runtime,boot) WHERE status='queued';")?;
+        crate::messaging::directory_feed::install(&db, &[("runtime_sessions",
+            "WHEN OLD.dto IS NOT NEW.dto")])?;
         db.execute("INSERT OR IGNORE INTO runtime_sessions(id,runtime,native_id,dto) VALUES(?1,'_reserved','_reserved','null')", [FIRST_RUNTIME_ID])?;
         #[cfg(unix)]
         {

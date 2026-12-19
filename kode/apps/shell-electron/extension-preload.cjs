@@ -49,3 +49,5 @@ ipcRenderer.on('kode:power', (_event, battery) => {
   document.documentElement.toggleAttribute('data-kode-battery', battery)
   window.dispatchEvent(new Event('kode-power'))
 })
+
+ipcRenderer.on('kode:system-resume', () => window.dispatchEvent(new Event('kode-system-resume')))

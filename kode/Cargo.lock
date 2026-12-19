@@ -2744,6 +2744,7 @@ dependencies = [
  "kode-protocol",
  "kode-relay",
  "kode-relay-protocol",
+ "kqueue",
  "libc",
  "nix 0.28.0",
  "notify",

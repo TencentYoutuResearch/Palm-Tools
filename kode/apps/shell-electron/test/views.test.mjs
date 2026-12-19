@@ -174,6 +174,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
 
   return {
     views,
+    powerMonitor: mocks.powerMonitor,
     events,
     calls,
     createdViews,
@@ -472,12 +473,14 @@ test('Views.destroy() during in-flight createView aborts at every async boundary
   }
 })
 
-test('GUI polling follows committed DSH coverage and the renderer receives power status', async t => {
+test('GUI polling follows committed DSH coverage and the renderer receives power status and resume', async t => {
   const h = createHarness()
   t.after(() => h.views.destroy())
   await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
   h.createdViews[0].webContents.emit('dom-ready')
+  h.powerMonitor.emit('resume')
   h.views.hide('kode.new-ui', undefined, { immediate: true })
   assert.deepEqual(h.calls.filter(([name]) => name === 'kode:coverage'), [['kode:coverage', true], ['kode:coverage', false]])
   assert.ok(h.calls.some(([name, value]) => name === 'kode:power' && value === false))
+  assert.ok(h.calls.some(([name]) => name === 'kode:system-resume'))
 })

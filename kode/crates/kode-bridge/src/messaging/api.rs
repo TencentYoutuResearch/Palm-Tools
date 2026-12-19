@@ -152,6 +152,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/agents", get(agent_catalog).post(change_agent))
         .route(kode_relay_protocol::BOT_ROSTER_PATH, get(bot_roster).post(change_bots))
         .route("/api/v1/messaging/workbench/bots/owner", get(bot_session_owner))
+        .route("/api/v1/messaging/workbench/directory-events", get(super::directory_feed::feed))
         .route("/api/v1/messaging/workbench/sessions", get(workbench_sessions))
         .route("/api/v1/messaging/workbench/workspaces", get(workspaces).post(change_workspace))
         .route("/api/v1/messaging/workbench/workspaces/hosts", get(workspace_hosts))

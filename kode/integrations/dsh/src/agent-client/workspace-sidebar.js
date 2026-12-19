@@ -137,10 +137,10 @@
       h(Failure, { text: error || loadError }),
       h(RemoteHostForm, { open: editing, initial, supportsDeployment: data.deploymentSupported, onClose: () => setEditing(false), onSaved: () => setEditing(false) }))
   }
-  let workspaceSnapshot = { current: 'local', hosts: [], error: '' }, workspacePending, workspaceRetry, workspaceRetryCount = 0, workspaceLastFetchedAt = 0
+  let workspaceSnapshot = { current: 'local', hosts: [], error: '' }, workspacePending
   const workspaceListeners = new Set()
   const workspaceDirectoryStore = { subscribe: fn => { workspaceListeners.add(fn); return () => workspaceListeners.delete(fn) }, getSnapshot: () => workspaceSnapshot }
-  // Every poll returns a freshly built object graph, so identity alone cannot
+  // Each read returns a freshly built object graph, so identity alone cannot
   // tell a real catalog change from an idle read. Compare the content instead;
   // `checkedAt` only stamps when a remote Host was last reached, so it stays
   // out of the comparison and is refreshed in place on the published snapshot.
@@ -157,19 +157,12 @@
     }
     return workspaceSnapshot
   }
-  async function refreshWorkspaceDirectory({ minIntervalMs = 0 } = {}) {
+  async function refreshWorkspaceDirectory({ invalidated = false } = {}) {
     const host = transport?.current ?? 'local'
-    if (workspacePending?.host === host) return workspacePending.promise
-    if (
-      minIntervalMs > 0
-      && workspaceSnapshot.settledHost === host
-      && !workspaceSnapshot.error
-      && workspaceLastFetchedAt > 0
-      && (Date.now() - workspaceLastFetchedAt) < minIntervalMs
-    ) {
-      return workspaceSnapshot
+    if (workspacePending?.host === host) {
+      workspacePending.trailing ||= invalidated
+      return workspacePending.promise
     }
-    if (workspaceRetry) { clearTimeout(workspaceRetry); workspaceRetry = undefined }
     const read = { host }
     workspacePending = read
     read.promise = (async () => {
@@ -179,18 +172,11 @@
         if (!response.ok) throw new Error(kodeT('会话目录暂不可用'))
         const value = await parseHostJson(response)
         if (workspacePending === read) {
-          workspaceLastFetchedAt = Date.now()
           const next = settleWorkspaceSnapshot({ ...value, settledHost: host, error: '' })
           changed = next !== workspaceSnapshot
           workspaceSnapshot = next
           if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-loaded')
-          if (value.hosts?.some(row => row.pendingSessionChecks)) {
-            const delay = Math.min(10000, 500 * 2 ** Math.min(workspaceRetryCount++, 4))
-            workspaceRetry = setTimeout(() => { workspaceRetry = undefined; if (typeof document === 'undefined' || !document.hidden) void refreshWorkspaceDirectory() }, delay)
-          } else {
-            workspaceRetryCount = 0
-            if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-complete')
-          }
+          if (!value.hosts?.some(row => row.pendingSessionChecks) && host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-complete')
         }
       } catch (error) {
         if (workspacePending === read) {
@@ -201,20 +187,16 @@
       } finally {
         if (workspacePending === read) {
           workspacePending = undefined
-          // An idle poll keeps the published reference, so the sidebar tree, its
-          // MutationObserver scan and the status portals are not rebuilt.
           if (changed) for (const listener of workspaceListeners) listener()
-          // The lifecycle view is a second backend read. Follow the catalog only
-          // when it actually moved; otherwise wait for the slow safety beat so a
-          // quiet poll cannot stack one lifecycle request on every directory read.
           if (changed || Date.now() - lifecycleRequestedAt >= LIFECYCLE_IDLE_MS) void refreshSessionLifecycle(host)
         }
       }
+      if (read.trailing && !workspacePending && host === (transport?.current ?? 'local')) return refreshWorkspaceDirectory()
     })()
     return read.promise
   }
   function useWorkspaceDirectory() {
-    // The shared catalog subscription loads on startup, membership changes and polling.
+    // The shared catalog subscription receives startup and directory snapshots.
     return useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
   }
   // The shared lifecycle view is host-scoped and read-only here; on older or
@@ -771,15 +753,6 @@
     const savedWorkspaceKeys = props.useStore?.(workspacePreferenceKeys) ?? '[]'
     const workspaceActions = React.useMemo(() => workspacePreferenceActions(props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys),
       [props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys])
-    const liveSessionKey = source.ids.filter(id => !source.byId[id]?.blank).sort().join('\0')
-    const archivedSessionKey = workspaceSource.archivedSessionIds.join('\0')
-    const directoryBooted = React.useRef(false)
-    useEffect(() => {
-      const initial = !directoryBooted.current
-      directoryBooted.current = true
-      if (initial && !liveSessionKey && !archivedSessionKey && (workspacePending || workspaceSnapshot.settledHost === currentHost)) return
-      void refreshWorkspaceDirectory()
-    }, [archivedSessionKey, liveSessionKey])
     const merged = React.useMemo(() => {
       const own = data.hosts.find(host => host.id === currentHost)
       const hidden = new Set(own?.hiddenSessionIds ?? [])

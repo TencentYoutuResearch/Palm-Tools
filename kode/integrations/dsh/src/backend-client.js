@@ -131,7 +131,7 @@ export class BackendClient {
    * an idle stream carries only keep-alive comments.
    */
   async stream(path, signal) {
-    if (path !== '/api/v1/messaging/extensions/ui/stream' && !/^\/api\/v1\/nodes\/[^/?#]+\/sessions\/[^/?#]+\/stream$/.test(path)) throw new Error('unsupported backend path')
+    if (!['/api/v1/messaging/extensions/ui/stream', '/api/v1/messaging/workbench/directory-events'].includes(path) && !/^\/api\/v1\/nodes\/[^/?#]+\/sessions\/[^/?#]+\/stream$/.test(path)) throw new Error('unsupported backend path')
     const response = await this.fetch(`${this.url}${path}`, {
       headers: { authorization: `Bearer ${this.token}`, accept: 'text/event-stream' },
       signal, redirect: 'error',

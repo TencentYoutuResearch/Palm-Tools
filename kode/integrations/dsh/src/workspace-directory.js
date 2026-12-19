@@ -35,7 +35,7 @@ export async function hasTranscript(client, tab) {
   state.seen.set(key, { available, expires })
   return available
 }
-function deferTranscript(client, tab) {
+function deferTranscript(client, tab, onSettled) {
   const state = transcriptState(client), key = transcriptKey(tab), cached = transcriptCached(state, key)
   if (cached !== undefined) return cached
   if (!state.jobs.has(key)) state.jobs.set(key, tab)
@@ -48,7 +48,7 @@ function deferTranscript(client, tab) {
           const [key, next] = state.jobs.entries().next().value
           try { await hasTranscript(client, next) } finally { state.jobs.delete(key) }
         }
-      } finally { state.running = false }
+      } finally { state.running = false; onSettled() }
     })()
   }
   return undefined
@@ -88,9 +88,10 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
   if (!registry) throw new Error('工作区服务尚未就绪。')
   const controller = sessionController(ctx)
   const client = config.backendClient
+  const onSettled = () => ctx.emit?.('kode/directory-invalidated')
   const [items, metadata] = await Promise.all([
     readSessionList(controller, undefined, { maxAgeMs: config.deferCold === true ? 5000 : 1500 }).then(page => classifyEmptySessions(controller, page.items, ctx.get?.('sessionQuery'), {
-      deferCold: config.deferCold === true, persistence: ctx.get?.('sessionPersistence'), projectionCache: ctx.get?.('sessionProjectionCache'),
+      deferCold: config.deferCold === true, onSettled, persistence: ctx.get?.('sessionPersistence'), projectionCache: ctx.get?.('sessionProjectionCache'),
     })),
     client ? Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')]) : null,
   ])
@@ -145,7 +146,7 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
     }
     const candidates = [...saved.values()].filter(tab => !blankIds.has(tab.session_id) && !blankIds.has(tab.dsh_session_id)
       && !represented(tab, tab.dsh_session_id ?? importedSessionId(tab)))
-    const present = config.deferCold ? candidates.map(tab => deferTranscript(client, tab)) : await Promise.all(candidates.map(tab => hasTranscript(client, tab)))
+    const present = config.deferCold ? candidates.map(tab => deferTranscript(client, tab, onSettled)) : await Promise.all(candidates.map(tab => hasTranscript(client, tab)))
     const pendingTranscripts = present.filter(value => value === undefined).length
     if (pendingTranscripts) { result.pendingSessionChecks = true; result.pendingSessionCheckCount = (result.pendingSessionCheckCount ?? 0) + pendingTranscripts }
     for (const [i, tab] of candidates.entries()) {
