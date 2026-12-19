@@ -74,3 +74,91 @@ test('composer delegates attachment intake to the current transport', () => {
     useProjection: () => null, addFiles: files => files[0] })
   assert.equal(view.props.addFiles([file], directories), file)
 })
+
+test('accelerated Enter skips relays and reports without losing later user rows', async () => {
+  const calls = []
+  const queue = [
+    { id: 'relay', source: { kind: 'agent-message', form: 'relay' } },
+    { id: 'one', source: { kind: 'user' } },
+    { id: 'notice', source: { kind: 'agent-message', reportKind: 'system' } },
+    { id: 'two', source: { kind: 'retry' } },
+  ]
+  const session = {
+    projections: { faceOf: () => ({ getSnapshot: () => ({ 'next-turn': queue }) }) },
+    updateQueue: async (id, action) => { calls.push([id, action.kind]); return { ok: true } },
+  }
+  const view = controls()({ native() {}, sessionId: 'sender', keyboard: {}, queueSessions: { binding: () => ({ session }) },
+    useInput: select => select({ queue }), useProjection: () => ({ type: 'codex' }) })
+  assert.deepEqual(view.props.useInput(input => input.queue.map(row => row.id)), ['one', 'two'])
+  await view.props.keyboard.steerQueue()
+  assert.deepEqual(calls, [['one', 'steer'], ['two', 'steer']])
+})
+
+test('mixed queue keeps FIFO and replaces protected row contents and controls', () => {
+  const queue = [
+    { id: 'a', source: { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:node:s' } },
+    { id: 'b', source: { kind: 'user' } },
+    { id: 'c', source: { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:node:kode:notice:watch' } },
+    { id: 'd', source: { kind: 'agent-message', reportKind: 'subtask' } },
+  ]
+  const tree = controls()({ native: () => ({ type: 'ul', props: { children: queue.map(row =>
+    ({ type: 'li', key: row.id, props: { children: 'editable' } })) } }),
+    useProjection: key => key === 'inbox' ? { 'next-turn': queue } : { type: 'codex' }, t: key => key })
+  const rows = tree.props.children.map(row => row.props.children)
+  assert.deepEqual(rows.map(item => item.props?.row.id ?? item), ['a', 'editable', 'c', 'd'])
+  assert.deepEqual(rows.map(item => item.props?.notice), [false, undefined, true, true])
+})
+
+test('queue summaries show peer and notice titles without the transport envelope', async () => {
+  const { relayInput } = await import('../src/message-pages.js')
+  const scope = {
+    h: (_, props, ...children) => children.join(''),
+    useNames: () => () => 'Parent',
+    textContent: content => content[0].text,
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  const kodeRelayPattern'), source.indexOf('  let namesSnapshot'))
+    + source.slice(source.indexOf('  function QueueSummary'), source.indexOf('  function useDirectory')), scope)
+  for (const notice of [true, false]) {
+    const row = relayInput({ id: 'msg', source: { node_id: 'local', session_id: notice ? 'kode:notice:watch' : 'sender' },
+      title: 'Review', content: 'Long body' }, 'item')
+    const display = scope.QueueSummary({ row, notice })
+    assert.match(display, notice ? /关注.*Review/ : /Parent.*Review/)
+    assert.doesNotMatch(display, /Kode session message|Long body/)
+  }
+})
+
+test('withdrawal UI confirms with the user and only reports success after removal', async () => {
+  const calls = []
+  let current = 'loading', effect, confirmed = false
+  const scope = {
+    h: (type, props, label) => ({ type, props, label }),
+    useState: initial => initial === 'loading' ? [current, value => { current = value }] : ['', () => {}],
+    useEffect: fn => { effect = fn },
+    kodeT: key => key, confirm: () => confirmed,
+    fetchHost: async (path, options) => {
+      calls.push([path, JSON.parse(options.body)])
+      return { ok: true, state: calls.length === 1 ? null : 'requested' }
+    },
+    parseHostJson: response => response,
+    clearTimeout, setTimeout,
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  function WithdrawMessage'), source.indexOf('  function MessagingTool(')), scope)
+  const render = () => scope.WithdrawMessage({ id: 'msg', sessionId: 'sender' })
+  render()
+  effect()
+  await new Promise(resolve => setImmediate(resolve))
+  const button = render()
+  button.props.onClick()
+  assert.equal(current, null)
+  confirmed = true
+  button.props.onClick()
+  render()
+  effect()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls[1], ['/api/kode/dispatch/cancellation', { message_id: 'msg', source_session: 'sender', request: true }])
+  assert.equal(render().label, '撤回请求处理中')
+  current = 'cancel_unconfirmed'
+  assert.match(render().label, /未确认/)
+  current = 'queued_removed'
+  assert.equal(render().label, '已撤回')
+})

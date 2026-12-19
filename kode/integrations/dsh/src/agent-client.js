@@ -125,7 +125,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const install = () => {
         for (const entry of ctx.slots.entries(seat)) {
           if (seat === 'conversation.input.dock' && entry.options.id !== 'queue' || adapted.has(entry)) continue
-          const native = entry.component, steering = props => h(SteeringControls, { ...props, native, seat, slots: ctx.slots })
+          const native = entry.component, steering = props => h(SteeringControls, { ...props, native, seat, queueSessions: ctx.sessions, slots: ctx.slots })
           const wrapper = seat === 'conversation.composer.bar' ? props => h(ComposerRecall, { ...props, native: steering }) : steering
           adapted.set(entry, { native, wrapper }); entry.component = wrapper
         }

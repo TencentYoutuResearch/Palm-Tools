@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2393 / 2393 | 100.0% |
-| en | English | 2393 / 2393 | 100.0% |
-| ja | 日本語 | 2300 / 2393 | 96.1% |
-| es | Español | 2292 / 2393 | 95.8% |
-| fr | Français | 2292 / 2393 | 95.8% |
-| de | Deutsch | 2292 / 2393 | 95.8% |
-| ru | Русский | 2292 / 2393 | 95.8% |
-| pt | Português (Brasil) | 2292 / 2393 | 95.8% |
+| zh | 中文 | 2404 / 2404 | 100.0% |
+| en | English | 2404 / 2404 | 100.0% |
+| ja | 日本語 | 2311 / 2404 | 96.1% |
+| es | Español | 2303 / 2404 | 95.8% |
+| fr | Français | 2303 / 2404 | 95.8% |
+| de | Deutsch | 2303 / 2404 | 95.8% |
+| ru | Русский | 2303 / 2404 | 95.8% |
+| pt | Português (Brasil) | 2303 / 2404 | 95.8% |
 
-源文案 2393 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2404 条；Client 源码中尚未收录的中文文案 334 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2421,3 +2421,14 @@
 | 较晚记录新增 | Added in the later entry | 後の記録で追加 | Añadido en la entrada posterior | Ajouté dans l’entrée postérieure | Im späteren Eintrag hinzugefügt | Добавлено в более поздней записи | Adicionado na entrada posterior |
 | 自动总结记忆 | Automatic memory summaries | メモリの自動要約 | Resúmenes de memoria automáticos | Résumés automatiques de mémoire | Automatische Speicherzusammenfassungen | Автосводки памяти | Resumos automáticos de memória |
 | 仅父会话可根据结论提议记忆，子会话可查询记忆，不参与总结。开启后会在会话压缩、空闲或关闭时，于后台额外调用一次当前模型提炼可沉淀经验并送入待审批队列（不会自动入库）。可能增加额外的模型 Token 消耗与费用；低信号会话会自动跳过，可随时一键关闭。 | Only parent sessions may propose memories from conclusions. Child sessions can look up memories but cannot create digests. On compaction, idle or close, one background call to the current model drafts lessons for review only. This may incur extra model token usage and fees. Low-signal sessions are skipped. Turn off anytime. | 子セッションは検索のみで、提案と要約は親セッションが行います。圧縮、待機、終了時に現在のモデルをバックグラウンドで1回呼び出し、承認用の案を作成します。自動保存せず、情報不足ならスキップします。追加トークンと料金が発生する場合があります。いつでも停止できます。 | Solo la sesión principal puede resumir y proponer recuerdos. Las secundarias pueden consultarlos. Al compactar, quedar inactiva o cerrar la sesión, se llama una vez al modelo actual para preparar una propuesta sujeta a revisión. Puede consumir tokens y generar costes adicionales. Se omiten sesiones poco informativas. Desactívalo cuando quieras. | Seule la session parente peut résumer et proposer des souvenirs. Les sessions enfants peuvent les consulter. Lors de la compression, de l’inactivité ou de la fermeture, le modèle actuel prépare une proposition à valider en un appel en arrière-plan. Des jetons et frais supplémentaires sont possibles. Les sessions peu informatives sont ignorées. Désactivation à tout moment. | Nur die übergeordnete Sitzung darf zusammenfassen und Einträge vorschlagen. Untergeordnete Sitzungen können sie nachschlagen. Bei Komprimierung, Inaktivität oder Schließen erstellt ein Hintergrundaufruf des aktuellen Modells einen Entwurf zur Prüfung. Zusätzliche Tokens und Kosten sind möglich. Inhaltsarme Sitzungen werden übersprungen. Jederzeit abschaltbar. | Только родительский сеанс может обобщать и предлагать записи. Дочерние сеансы могут их искать. При сжатии, простое или закрытии текущая модель одним фоновым запросом готовит черновик на проверку. Возможны дополнительные токены и расходы. Малоинформативные сеансы пропускаются. Можно отключить в любой момент. | Somente a sessão principal pode resumir e propor memórias. As secundárias podem consultá-las. Ao compactar, ficar inativo ou fechar, uma chamada em segundo plano ao modelo atual prepara uma proposta para revisão. Pode haver consumo extra de tokens e custos. Sessões pouco informativas são ignoradas. Desative quando quiser. |
+| 关注 / 提醒 | Notification | 通知 | Aviso | Notification | Hinweis | Уведомление | Aviso |
+| 待处理消息 | Pending message | 保留中のメッセージ | Mensaje pendiente | Message en attente | Ausstehende Nachricht | Ожидающее сообщение | Mensagem pendente |
+| 只读 | Read only | 読み取り専用 | Solo lectura | Lecture seule | Schreibgeschützt | Только чтение | Somente leitura |
+| 撤回失败 | Withdrawal failed | 取り消しに失敗しました | No se pudo retirar | Échec du retrait | Zurückziehen fehlgeschlagen | Не удалось отозвать | Falha ao retirar |
+| 无法确认撤回状态，重试 | Withdrawal status unknown. Retry | 取り消し状態が不明です。再試行 | Estado desconocido. Reintentar | État inconnu. Réessayer | Status unbekannt. Erneut versuchen | Статус неизвестен. Повторить | Estado desconhecido. Tentar novamente |
+| 已撤回 | Withdrawn | 取り消し済み | Retirado | Retiré | Zurückgezogen | Отозвано | Retirada |
+| 未确认撤回，请核对执行状态 | Withdrawal unconfirmed. Check task status. | 取り消し未確認。実行状況を確認してください | Retirada sin confirmar. Comprueba la tarea. | Retrait non confirmé. Vérifiez la tâche. | Rücknahme unbestätigt. Aufgabenstatus prüfen. | Отзыв не подтверждён. Проверьте задачу. | Retirada não confirmada. Verifique a tarefa. |
+| 撤回请求处理中 | Withdrawal pending | 取り消し処理中 | Retirada en curso | Retrait en cours | Rücknahme ausstehend | Запрошен отзыв | Retirada pendente |
+| 撤回这条消息？如果对方已经开始处理，可能会中断当前任务。 | Withdraw this message? This may interrupt a task already in progress. | 送信を取り消しますか？進行中のタスクが中断する可能性があります。 | ¿Retirar el mensaje? Puede interrumpir la tarea en curso. | Retirer ce message ? Cela peut interrompre la tâche en cours. | Nachricht zurückziehen? Die laufende Aufgabe könnte unterbrochen werden. | Отозвать сообщение? Это может прервать текущую задачу. | Retirar a mensagem? Isso pode interromper a tarefa em andamento. |
+| 撤回消息 | Withdraw message | 送信を取り消す | Retirar mensaje | Retirer le message | Nachricht zurückziehen | Отозвать сообщение | Retirar mensagem |
+| 已撤回发给 {who} 的消息 | Message to {who} withdrawn | {who} への送信を取り消しました | Mensaje a {who} retirado | Message à {who} retiré | Nachricht an {who} zurückgezogen | Сообщение для {who} отозвано | Mensagem para {who} retirada |

@@ -12,6 +12,7 @@ function serve(nodes) {
     request: async (...args) => { calls.push(['request', ...args]); return { ok: true } },
     call: async (path, body) => {
       calls.push(['call', path, body])
+      if (path.endsWith('/cancellation')) return body ? { state: 'requested' } : { cancellation: { state: 'queued_removed' } }
       if (path === '/api/v1/nodes') return { nodes }
       if (path === `/api/v1/nodes/${NODE}/sessions`) return { sessions: [{ id: 10, messaging_session_id: 'kode:codex:listed' }] }
       if (path === '/api/v1/messaging/messages') return { id: 'msg-1', status: 'queued' }
@@ -22,7 +23,7 @@ function serve(nodes) {
   registerBotDispatchApi({
     connection: { admit: () => ({ peer: { principal: { kind: principalKind } } }) },
     webServer: { register: route => { registered = route; return () => {} } },
-  }, backend)
+  }, backend, id => id === 'sender' ? backend : null)
   const request = async (method, body, url = '/api/kode/dispatch') => {
     const res = { statusCode: 0, writeHead(status) { this.statusCode = status }, end(text) { this.body = JSON.parse(text) } }
     const req = { method, url, async *[Symbol.asyncIterator]() { if (body !== undefined) yield JSON.stringify(body) } }
@@ -99,4 +100,24 @@ test('an older remote Kode receives plain input and the caller is told no report
   assert.match(delivered[3].text, /走查一下 UI/)
   assert.doesNotMatch(delivered[3].text, /in_reply_to/, 'no reply contract the remote cannot honor')
   assert.ok(!calls.some(row => row[1] === '/api/v1/messaging/messages'))
+})
+
+test('withdrawal requires an owner and a sender client and shares the MCP cancellation endpoint', async () => {
+  const { request, calls, setPrincipal } = serve([])
+  const path = '/api/kode/dispatch/cancellation'
+  const body = { source_session: 'sender', message_id: 'msg-1', request: true }
+  assert.equal((await request('POST', { ...body, source_session: 'unknown' }, path)).statusCode, 403)
+  assert.deepEqual((await request('POST', body, path)).body, { state: 'requested' })
+  assert.deepEqual(calls, [['call', '/api/v1/messaging/messages/msg-1/cancellation', {}]])
+  setPrincipal('guest')
+  assert.equal((await request('POST', body, path)).statusCode, 403)
+  assert.equal(calls.length, 1)
+})
+
+test('withdrawal status reads the persisted result without requesting cancellation again', async () => {
+  const { request, calls } = serve([])
+  const body = { source_session: 'sender', message_id: 'msg-1', request: false }
+  const result = await request('POST', body, '/api/kode/dispatch/cancellation')
+  assert.deepEqual(result.body, { state: 'queued_removed' })
+  assert.deepEqual(calls, [['call', '/api/v1/messaging/messages/msg-1/cancellation', undefined]])
 })

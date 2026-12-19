@@ -47,7 +47,7 @@
     const line = payload.text.trim().split('\n').filter(Boolean).at(-1) ?? ''
     return line.length > 80 ? `…${line.slice(-80)}` : line
   }
-  const dispatchFinal = state => state === 'replied' || state === 'failed' || state === 'degraded' || state === 'error'
+  const dispatchFinal = state => state === 'cancelled' || state === 'replied' || state === 'failed' || state === 'degraded' || state === 'error'
 
   /** ↑/↓ recall over the shipped composer keymap; an open trigger menu keeps the arrows. */
   function ComposerRecall({ native, ...props }) {
@@ -257,9 +257,11 @@
               h('span', { key, 'data-done': index <= step ? 'true' : 'false' }, label))),
             receipt.state === 'working' && receipt.snippet && h('span', { className: 'kode-dispatch-snippet' }, receipt.snippet))
           : h('span', null, receipt.state === 'sending' ? `正在派发给 ${who}…`
+            : receipt.state === 'cancelled' ? kodeT('已撤回发给 {who} 的消息', { who })
             : receipt.state === 'degraded' ? `已派发给 ${who}（${receipt.detail || '对方 Kode 版本过旧，无法自动回报'}）`
             : receipt.state === 'failed' ? `${who} 未能接收：${receipt.detail || '投递失败'}`
             : `派发失败：${receipt.error}`),
+        receipt.id && !dispatchFinal(receipt.state) && h(WithdrawMessage, { key: receipt.id, id: receipt.id, sessionId: props.sessionId }),
         receipt.state !== 'sending' && h('button', { type: 'button', 'aria-label': '关闭', onClick: () => { following.current = null; watching.current?.(); watching.current = null; setDispatchReceipt(null) } }, '×')),
       body)
   }
@@ -407,13 +409,29 @@
         (status.text || status.detail) && React.createElement('div', { className: 'kode-voice-preview' }, status.text || status.detail)))
   }
   function SteeringControls({ native, seat, slots, ...props }) {
+    const origin = /* @queueOrigin */ null
     const binding = props.useProjection('kodeAgent')
     const capable = ['codex', 'claude', 'cursor', 'codebuddy', 'antigravity'].includes(binding?.type)
     if (seat === 'conversation.composer.bar' || props.keyboard) {
-      const keyboard = capable || !props.keyboard ? props.keyboard : Object.assign(Object.create(props.keyboard), {
+      const scope = props.sessionId != null ? props.queueSessions?.binding(props.sessionId) : undefined
+      const session = scope?.session
+      const own = row => origin(row) === 'user'
+      const steerQueue = async () => {
+        if (!session) return
+        const rows = session.projections.faceOf('inbox').getSnapshot()?.['next-turn'] ?? []
+        for (const row of rows.filter(own)) {
+          const result = await session.updateQueue(row.id, { kind: 'steer' })
+          if (result.ok || result.error.code === 'session/queue-item-not-found') continue
+          if (result.error.code !== 'session/steer-unavailable') scope.ctx?.get('conversation')?.input.for(scope.ctx).notify('error', props.t('queue.steerFailed'))
+          break
+        }
+      }
+      const keyboard = useMemo(() => capable && props.queueSessions && props.keyboard
+        ? Object.assign(Object.create(props.keyboard), { steerQueue })
+        : capable || !props.keyboard ? props.keyboard : Object.assign(Object.create(props.keyboard), {
         submit: (mode, ...args) => props.keyboard.submit(mode === 'steer' ? 'queue' : mode, ...args),
         steerQueue: () => {},
-      })
+      }), [capable, session, props.keyboard, props.queueSessions, props.t])
       const lifetime = useMemo(() => ({ active: false }), [props.sessionId])
       useEffect(() => {
         lifetime.active = true
@@ -432,22 +450,41 @@
           return props.renderSlot(name, options)
         },
         useBusyEnter: capable ? props.useBusyEnter : select => props.useBusyEnter(() => select('queue')),
-        useInput: capable ? props.useInput : select => props.useInput(input => select(input ? { ...input, queue: [] } : input)),
+        useInput: capable && !props.queueSessions ? props.useInput : select => {
+          const input = props.useInput(value => value)
+          return select(input ? { ...input, queue: capable && session ? input.queue.filter(own) : [] } : input)
+        },
       })
     }
     // QueueDock is a pinned function component; retain its hooks and existing controls.
+    const rows = props.useProjection('inbox')?.['next-turn'] ?? []
+    const protectedRows = new Map(rows.filter(row => ['notice', 'relay'].includes(origin(row))).map(row => [row.id, row]))
     const tree = native(props)
-    const disableSteering = node => {
+    const adaptQueue = node => {
       if (!node || typeof node !== 'object') return node
-      if (Array.isArray(node)) return node.map(disableSteering)
+      if (Array.isArray(node)) return node.map(adaptQueue)
       if (!React.isValidElement(node)) return node
       const children = node.props.children
+      const row = node.type === 'li' && protectedRows.get(node.key)
+      if (row) return React.cloneElement(node, {}, h(QueueSummary, { row, sessions: props.queueSessions, notice: origin(row) === 'notice' }))
       const steering = node.props['aria-label'] === props.t('queue.steer')
       return React.cloneElement(node, {
         ...(!capable && steering ? { disabled: true, title: '当前 Agent 不支持中途插话，请保留排队发送。', onClick: undefined } : {}),
-      }, disableSteering(children))
+      }, adaptQueue(children))
     }
-    return capable ? tree : disableSteering(tree)
+    return capable && !protectedRows.size ? tree : adaptQueue(tree)
+  }
+  function QueueSummary({ row, sessions, notice }) {
+    const nameOf = useNames(sessions)
+    const relay = parseRelay(row)
+    const from = notice ? '关注 / 提醒' : relay ? nameOf(...relay.address.split('/')) : '会话消息'
+    // Notices have a different instruction footer from peer messages.
+    const body = notice && !relay ? textContent(row.content)
+      .replace(/^Kode session message [^\n]*:\n/, '').split('\n\nThis is a Kode notice')[0] : ''
+    const report = relayTitlePrefix(body)
+    const summary = relay?.title || row.source.title || relay?.content || report.title || report.content || '待处理消息'
+    return h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+      h('small', { className: 'kode-secondary' }, from, ' · ', '只读', '　'), summary.trim().slice(0, 120))
   }
   function useDirectory(sessionId, sessions, host = transport?.current ?? 'local') {
     const id = useSyncExternalStore(sessionId ? emptyAvatarSubscribe : sessions.list.subscribe, () =>

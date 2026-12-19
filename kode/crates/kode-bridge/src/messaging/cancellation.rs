@@ -51,6 +51,23 @@ impl Hub {
         if let Some(old) = self.cancellation(id)? {
             return Ok(old);
         }
+        // Claiming takes the same gate. Commit the terminal receipt and the
+        // cancellation together so a restart cannot resurrect this input.
+        if m.target.node_id == self.node_id() && m.status == Status::Received {
+            let mut withdrawn = m;
+            withdrawn.status = Status::Rejected;
+            withdrawn.detail = Some("withdrawn_by_sender".into());
+            let record = Record {
+                message_id: id.into(),
+                session_id: withdrawn.target.session_id.clone(),
+                input_id: String::new(),
+                state: State::QueuedRemoved,
+                reason: Some("before_claim".into()),
+                updated_at: now(),
+            };
+            self.persist_cancellation(&record, Some(&withdrawn))?;
+            return Ok(record);
+        }
         let binding = (if m.target.node_id == self.node_id() {
             self.store.delivery(id)?
         } else {
@@ -108,6 +125,9 @@ impl Hub {
         Ok(record)
     }
     fn save_cancellation(&self, record: &Record) -> Result<()> {
+        self.persist_cancellation(record, None)
+    }
+    fn persist_cancellation(&self, record: &Record, withdrawn: Option<&Message>) -> Result<()> {
         let mut db = self.store.db.lock();
         let tx = db.transaction()?;
         let body = serde_json::to_string(record)?;
@@ -116,7 +136,16 @@ impl Hub {
             "INSERT INTO input_cancellation_events(message_id,body) VALUES (?1,?2)",
             params![record.message_id, body],
         )?;
+        if let Some(message) = withdrawn {
+            let text = serde_json::to_string(message)?;
+            tx.execute(
+                "UPDATE messages SET body=?2 WHERE id=?1",
+                params![message.id, text],
+            )?;
+            tx.execute("INSERT INTO events(message) VALUES (?1)", [&text])?;
+        }
         tx.commit()?;
+        self.store.changed.send_modify(|n| *n += 1);
         Ok(())
     }
 }
@@ -159,16 +188,38 @@ mod tests {
                 detail: None,
             })
             .unwrap();
-        hub.observe_delivery(
-            "message",
-            super::super::delivery::Observation {
-                session_id: "worker".into(),
-                input_id: "input".into(),
-                phase: super::super::delivery::Phase::Prepared,
-                event_seq: None,
-            },
-        )
-        .unwrap();
+        let mut early = hub.store.get("message").unwrap().unwrap();
+        early.id = "early".into();
+        early.idempotency_key = "early".into();
+        early.status = Status::Received;
+        hub.store.insert(early).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                hub.request_cancellation("early").unwrap().state,
+                State::QueuedRemoved
+            );
+        }
+        assert!(hub.claim_received("worker", true).unwrap().is_empty());
+        assert!(hub.pending_cancellations("worker", "").unwrap().is_empty());
+        use super::super::delivery::{Observation, Phase};
+        for phase in [Phase::Prepared, Phase::Queued] {
+            hub.observe_delivery(
+                "message",
+                Observation {
+                    session_id: "worker".into(),
+                    input_id: "input".into(),
+                    phase,
+                    event_seq: None,
+                },
+            )
+            .unwrap();
+        }
+        let accepted = hub.store.get("message").unwrap().unwrap();
+        assert_eq!(accepted.status, Status::Accepted);
+        assert_eq!(
+            super::super::api::progress_state(&accepted, false, None),
+            "working"
+        );
         hub.request_cancellation("message").unwrap();
         drop(hub);
         let hub = Hub::open(config(), &ctx).unwrap();
@@ -191,6 +242,11 @@ mod tests {
         assert_eq!(
             hub.request_cancellation("message").unwrap().state,
             State::QueuedRemoved
+        );
+        let state = hub.cancellation("message").unwrap().unwrap().state;
+        assert_eq!(
+            super::super::api::progress_state(&accepted, false, Some(state)),
+            "cancelled"
         );
         let mut remote = hub.store.get("message").unwrap().unwrap();
         remote.id = "remote-message".into();
