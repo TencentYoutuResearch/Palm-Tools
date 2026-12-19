@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { matchesGlob } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { analyze } from './walkthrough-delta.mjs'
 import { checkpoints } from './walkthrough/registry.mjs'
 
@@ -67,7 +68,7 @@ test('tracks repeated non-conventional churn without promoting a lone refactor',
 test('empty ranges are clean in the analyzer and CLI', () => {
   assert.equal(analyze([], manifest).status, 'clean')
   const report = JSON.parse(execFileSync(process.execPath, [
-    new URL('./walkthrough-delta.mjs', import.meta.url).pathname, '--range', 'HEAD..HEAD',
+    fileURLToPath(new URL('./walkthrough-delta.mjs', import.meta.url)), '--range', 'HEAD..HEAD',
   ], { encoding: 'utf8' }))
   assert.deepEqual([report.status, report.scanned_commits, report.relevant_files], ['clean', 0, 0])
 })
