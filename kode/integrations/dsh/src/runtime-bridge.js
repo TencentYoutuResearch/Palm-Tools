@@ -184,6 +184,15 @@ async function assertExistingDirectory(cwd, message = 'Choose an existing absolu
 }
 
 export class RuntimeBridge {
+  pendingRelease = new WeakSet()
+
+  async releaseOnIdle(agent) {
+    if (!agent || agent.status !== 'idle' || !this.pendingRelease.delete(agent)) return
+    if (this.service('agents')?.get?.(agent.id) !== agent || agent.inbox?.hasPending
+      || agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length) return
+    await this.service('kodeNativeFactory')?.release?.(agent.id)
+  }
+
   constructor(ctx, backend, {
     runtime = 'dsh',
     intervalMs = 500,
@@ -454,6 +463,8 @@ export class RuntimeBridge {
       && coldOnly
       && directoryFresh
     )
+    const liveBlank = agent => this.service('sessionQuery')?.getListMetadata?.(agent.session)?.blank
+      ?? !hasConversationActivity(agent)
     let items, listed, exited = []
     if (canIncremental) {
       items = []
@@ -464,7 +475,7 @@ export class RuntimeBridge {
           sessionId: id,
           cwd: liveAgent?.session?.header?.cwd,
           running: liveAgent?.status === 'running',
-          blank: false,
+          blank: liveBlank(liveAgent),
         }
         if (!row.blank || isPublishedDraft(row.sessionId)) items.push(row)
       }
@@ -551,6 +562,8 @@ export class RuntimeBridge {
       for (const id of [...this.historyCache.keys()]) if (!listed.has(id)) this.historyCache.delete(id)
       for (const [id] of [...this.extra]) if (!listed.has(id) && archived.has(id)) this.extra.delete(id)
       for (const [sessionId, dto] of this.known) if (!listed.has(sessionId) && dto.status !== 'exited') {
+        const live = agentsService?.get?.(sessionId)
+        if (live && !archived.has(sessionId) && liveBlank(live)) continue
         exited.push({ session_id: sessionId, dto: { ...dto, status: 'exited' }, events: [] })
       }
       if (!initial && exited.length) {
@@ -1344,6 +1357,11 @@ export class RuntimeBridge {
       return result
     }
     if (kind === 'release') {
+      const live = this.service('agents')?.get?.(sessionId)
+      if (live?.status === 'running') {
+        this.pendingRelease.add(live)
+        return { accepted: true }
+      }
       // Release the idle native CLI process without archiving the conversation
       // so the session stays visible and resumable on its next turn.
       await this.service('kodeNativeFactory')?.release?.(sessionId)
@@ -1750,7 +1768,11 @@ export function installRuntimeBridge(ctx, backend, options) {
   const bridge = new RuntimeBridge(ctx, backend, options)
   const eventSessionId = payload => payload?.agent?.id ?? payload?.session?.id ?? payload?.id ?? payload?.header?.id ?? null
   for (const eventName of ['session/event', 'agent/status']) {
-    ctx.on(eventName, payload => bridge.markDirty(eventSessionId(payload)), { global: true })
+    ctx.on(eventName, payload => {
+      bridge.markDirty(eventSessionId(payload))
+      if (eventName === 'agent/status') void bridge.releaseOnIdle(payload.agent)
+        .catch(error => ctx.logger?.warn?.('Deferred release failed: %s', error.message))
+    }, { global: true })
   }
   for (const eventName of ['session/created', 'session/disposed', 'agent/created', 'agent/disposed']) {
     ctx.on(eventName, payload => bridge.markDirty(eventSessionId(payload), { structural: true }), { global: true })

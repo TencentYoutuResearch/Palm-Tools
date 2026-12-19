@@ -373,6 +373,21 @@ impl Store {
         let rows = q.query_map(params![self.node_id, peer], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
+    pub(super) fn last_completion_text(&self, sources: &[String]) -> Result<Option<String>> {
+        if sources.is_empty() { return Ok(None); }
+        let slots = vec!["?"; sources.len()].join(",");
+        Ok(self.db.lock().query_row(&format!(
+            "SELECT substr(json_extract(body,'$.content'),1,600) FROM messages
+             WHERE source_node=? AND source_session IN ({slots})
+             AND json_extract(body,'$.status') IN ('accepted','received')
+             AND (trim(json_extract(body,'$.content')) LIKE '状态：完成%'
+               OR trim(json_extract(body,'$.content')) LIKE '状态:完成%'
+               OR trim(json_extract(body,'$.content')) LIKE 'Status: complete%')
+             ORDER BY json_extract(body,'$.created_at') DESC LIMIT 1"),
+            rusqlite::params_from_iter(std::iter::once(&self.node_id).chain(sources)), |row| row.get(0),
+        ).optional()?)
+    }
+
     /// When any of `sources` last wrote to any of `targets` *on its own*.
     /// Session principals are aliased across restarts, so a "did it report?"
     /// check has to look at the whole identity set without a query per pair.
@@ -741,6 +756,19 @@ mod query_tests {
             expires_at: now() + 60_000,
             status,
             detail: None,
+        }
+    }
+
+    #[test]
+    fn exit_report_uses_only_delivered_local_completions() {
+        let store = Store::init(Connection::open_in_memory().unwrap(), "local", None).unwrap();
+        for (id, node, status) in [("peer", "other", Status::Accepted), ("failed", "local", Status::Rejected),
+            ("ok", "local", Status::Received)] {
+            let mut m = message(id, node, "local", "parent", status);
+            m.content = format!("状态：完成\n{id}");
+            store.insert(m).unwrap();
+            let text = store.last_completion_text(&["alias".into(), "sender".into()]).unwrap();
+            assert_eq!(text, (id == "ok").then(|| "状态：完成\nok".to_string()));
         }
     }
 
