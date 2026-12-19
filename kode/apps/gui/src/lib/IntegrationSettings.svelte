@@ -32,8 +32,11 @@
   ]
   let digest = $state<Digest | null>(null)
   onMount(() => { void invoke<Digest>('integration_action', { action: 'auto_digest' }).then(value => { digest = value }, () => {}) })
-  async function saveDigest(payload: Digest) {
+  async function saveDigest(patch: Partial<Digest>) {
+    if (!digest || busy) return
+    const payload = { ...$state.snapshot(digest), ...patch }
     busy = true
+    error = ''
     try { digest = await invoke<Digest>('integration_action', { action: 'auto_digest', payload }) }
     catch (e) { error = String(e) }
     finally { busy = false }
@@ -137,14 +140,14 @@
       </div>
     {/each}
     {#if digest}
-      <div class="feature stack digest-card">
+      <div class="feature stack">
         <div class="digest-heading">
           <div>
             <h3 id="digest">{tr('settings.integrations.digest')}</h3>
             <p>{tr('settings.integrations.digestDescription')}</p>
           </div>
           <button class="toggle" class:enabled={digest.enabled} type="button" role="switch" aria-checked={digest.enabled}
-            aria-labelledby="digest" disabled={busy} onclick={() => digest && saveDigest({ ...digest, enabled: !digest.enabled })}><span></span></button>
+            aria-labelledby="digest" disabled={busy} onclick={() => digest && saveDigest({ enabled: !digest.enabled })}><span></span></button>
         </div>
         {#if digest.enabled}
           <div class="digest-options" role="group" aria-labelledby="digest">
@@ -152,7 +155,7 @@
               <span id="digest-child-report">{tr('settings.integrations.digestChildReport')}</span>
               <button class="toggle" class:enabled={digest.on_child_report !== false} type="button" role="switch"
                 aria-checked={digest.on_child_report !== false} aria-labelledby="digest-child-report" disabled={busy}
-                onclick={() => digest && saveDigest({ ...digest, on_child_report: digest.on_child_report === false })}><span></span></button>
+                onclick={() => digest && saveDigest({ on_child_report: digest.on_child_report === false })}><span></span></button>
             </div>
             {#each DIGEST_CHOICES as { field, label, options, unit } (field)}
               <div class="digest-row">
@@ -160,7 +163,7 @@
                 <div class="digest-segmented" role="group" aria-labelledby={`digest-${field}`}>
                   {#each [...new Set([...options, digest[field]])].sort((a, b) => a - b) as value (value)}
                     <button type="button" disabled={busy} aria-pressed={digest[field] === value}
-                      onclick={() => digest && saveDigest({ ...digest, [field]: value })}>{value}{unit}</button>
+                      onclick={() => digest && saveDigest({ [field]: value })}>{value}{unit}</button>
                   {/each}
                 </div>
               </div>

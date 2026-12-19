@@ -68,7 +68,7 @@ export async function modalOcclusion({ inShell, inDsh, until }) {
   await inShell("document.querySelector('#settings-nav-integrations').click()")
   const digestSwitch = 'button[aria-labelledby="digest"]'
   const digestEnabled = () => inShell(`document.querySelector(${JSON.stringify(digestSwitch)})?.getAttribute('aria-checked')`)
-  await until(async () => ['true', 'false'].includes(await digestEnabled()), 'Auto Digest integration switch')
+  await until(() => inShell(`!!document.querySelector(${JSON.stringify(digestSwitch + ':not(:disabled)')})`), 'Auto Digest integration switch')
   const initiallyEnabled = await digestEnabled() === 'true'
   const toggleDigest = () => inShell(`document.querySelector(${JSON.stringify(digestSwitch)}).click()`)
   try {
@@ -76,13 +76,31 @@ export async function modalOcclusion({ inShell, inDsh, until }) {
       assert.equal(await inShell("!!document.querySelector('.digest-options')"), false, 'disabled digest collapses options')
       await toggleDigest()
     }
-    await until(() => inShell(`(() => {
+    const digestOptions = () => inShell(`(() => {
       const options = document.querySelector('.digest-options')
-      if (!options || !options.querySelector('button[aria-labelledby="digest-child-report"]:not(:disabled)')) return false
-      const labels = id => [...options.querySelectorAll('[role=group][aria-labelledby="' + id + '"] button')].map(button => button.textContent.trim()).join(',')
-      return labels('digest-idle_minutes') === '5m,10m,15m,30m' && labels('digest-max_daily_proposals') === '2,4,8,12'
-        && !options.querySelector('input[type=checkbox], select')
-    })()`), 'Auto Digest integration controls')
+      const labels = id => [...(options?.querySelectorAll('[role=group][aria-labelledby="' + id + '"] button') ?? [])]
+        .map(button => button.textContent.replace(/\\s/g, ''))
+      return {
+        childReportReady: !!options?.querySelector('button[aria-labelledby="digest-child-report"]:not(:disabled)'),
+        idle: labels('digest-idle_minutes'),
+        quota: labels('digest-max_daily_proposals'),
+        legacyControls: !!options?.querySelector('input[type=checkbox], select'),
+      }
+    })()`)
+    await until(async () => (await digestOptions()).childReportReady, 'enabled Auto Digest child-report switch')
+    assert.deepEqual(await digestOptions(), {
+      childReportReady: true, idle: ['5m', '10m', '15m', '30m'], quota: ['2', '4', '8', '12'], legacyControls: false,
+    })
+    const idleChoice = '[role=group][aria-labelledby="digest-idle_minutes"] button'
+    const selectIdle = value => inShell(`[...document.querySelectorAll(${JSON.stringify(idleChoice)})]
+      .find(button => button.textContent.trim() === ${JSON.stringify(value)}).click()`)
+    const selectedIdle = () => inShell(`document.querySelector(${JSON.stringify(idleChoice + '[aria-pressed=true]')})?.textContent.trim()`)
+    const initialIdle = await selectedIdle()
+    const changedIdle = initialIdle === '15m' ? '10m' : '15m'
+    await selectIdle(changedIdle)
+    await until(async () => await selectedIdle() === changedIdle, 'saved Auto Digest idle delay')
+    await selectIdle(initialIdle)
+    await until(async () => await selectedIdle() === initialIdle, 'restored Auto Digest idle delay')
   } finally {
     if (!initiallyEnabled && await digestEnabled() === 'true') {
       await toggleDigest()
