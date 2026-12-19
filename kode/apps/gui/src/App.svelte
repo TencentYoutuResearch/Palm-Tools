@@ -1874,6 +1874,9 @@
       if (tab) selectTabByUser(tab.id)
     }
     await setUiMode(mode)
+      .then(() => {
+        if (mode === 'tui') return refreshBots()
+      })
       .catch((e) => {
         clearModeCover()
         const message = e instanceof Error ? e.message : String(e)
