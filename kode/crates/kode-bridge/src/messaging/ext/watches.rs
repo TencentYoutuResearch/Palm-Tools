@@ -394,6 +394,7 @@ pub(super) fn empty_gui_exit(hub: &Hub, id: u64, dto: &Value) -> bool {
         && matches!(store.run_by_session(id), Ok(None))
         && matches!(store.tasks_by_session(id), Ok(tasks) if tasks.is_empty())
         && matches!(store.has_open_session_task(Some(id), dto["runtime_session_id"].as_str().unwrap_or_default()), Ok(false))
+        && matches!(hub.store.last_completion_text(&super::relay::report_source_keys(hub, id)), Ok(None))
 }
 
 pub(super) fn main_owner(hub: &Hub, session: u64) -> Option<String> {
