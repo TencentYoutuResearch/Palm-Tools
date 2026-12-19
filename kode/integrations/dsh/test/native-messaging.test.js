@@ -77,3 +77,12 @@ for (const type of ['codex', 'cursor', 'custom']) test(`${type} native tools sen
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('loop agent cancellation flushes only a successful queued removal', async () => {
+  const { cancelQueuedInput } = await import('../src/host.js')
+  const calls = []
+  const agent = { session: {}, ctx: { parallel: async (...args) => calls.push(args) }, inbox: { remove: id => id === 'pending' } }
+  assert.equal((await cancelQueuedInput(agent, 'pending')).state, 'queued_removed')
+  assert.equal((await cancelQueuedInput(agent, 'active')).state, 'cancel_unconfirmed')
+  assert.deepEqual(calls, [['session/flush', agent.session]])
+})

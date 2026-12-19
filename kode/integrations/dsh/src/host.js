@@ -212,7 +212,8 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
-    webCtx.effect(() => registerBotDispatchApi(webCtx, admin), 'kode.bot-dispatch-api')
+    webCtx.effect(() => registerBotDispatchApi(webCtx, admin, id =>
+      active.get(id)?.client ?? (tokens[id] ? admin.forSession(tokens[id]) : null)), 'kode.bot-dispatch-api')
     const previewRuntimeSession = id => /^\d+$/.test(id)
       ? admin.call('/api/v1/sessions/' + id).catch(() => null)
       : null
@@ -757,7 +758,7 @@ export async function apply(ctx, config = {}) {
           for (const control of page.cancellations) {
             const result = typeof agent.cancelInput === 'function'
               ? await agent.cancelInput(control.input_id)
-              : { state: 'cancel_unconfirmed', reason: 'runtime_unsupported' }
+              : await cancelQueuedInput(agent, control.input_id)
             await client.call(`${PREFIX}messages/${encodeURIComponent(control.message_id)}/cancellation/result`, {
               session_id: String(agent.id), input_id: control.input_id, ...result,
             }, signal)
@@ -1046,4 +1047,12 @@ export async function apply(ctx, config = {}) {
       await sleep(runtimeConfig.resumePollMs ?? 2000, stop.signal)
     }
   }
+}
+
+export async function cancelQueuedInput(agent, inputId) {
+  if (inputId && agent.session && agent.ctx?.parallel && agent.inbox?.remove?.(inputId)) {
+    await agent.ctx.parallel('session/flush', agent.session)
+    return { state: 'queued_removed' }
+  }
+  return { state: 'cancel_unconfirmed', reason: 'runtime_unsupported' }
 }

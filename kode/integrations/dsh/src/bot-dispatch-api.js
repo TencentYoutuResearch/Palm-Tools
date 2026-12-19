@@ -18,7 +18,7 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/
 const MESSAGE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 const MAX_CONTENT = 32 * 1024
 const PROGRESS_WAIT_SECONDS = 20
-const PROGRESS_STATES = new Set(['queued', 'delivered', 'working', 'replied', 'failed'])
+const PROGRESS_STATES = new Set(['queued', 'delivered', 'working', 'replied', 'failed', 'cancelled'])
 export const LEGACY_PEER_NOTICE = '对方 Kode 版本过旧，无法自动回报'
 
 function attribute(body, name) {
@@ -124,7 +124,7 @@ async function progress(backend, url) {
   return [200, value]
 }
 
-export function registerBotDispatchApi(ctx, backend) {
+export function registerBotDispatchApi(ctx, backend, sessionClient) {
   return ctx.webServer.register({
     kind: 'prefix',
     path: '/api/kode/dispatch',
@@ -133,6 +133,20 @@ export function registerBotDispatchApi(ctx, backend) {
       if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
       const url = new URL(req.url ?? '/api/kode/dispatch', 'http://localhost')
       try {
+        if (url.pathname === '/api/kode/dispatch/cancellation') {
+          if (req.method !== 'POST') return send(res, 405, { error: 'POST required' })
+          const { source_session, message_id, request } = await readBody(req)
+          if (typeof source_session !== 'string' || !SESSION_ID.test(source_session)
+            || typeof message_id !== 'string' || !MESSAGE_ID.test(message_id) || typeof request !== 'boolean') {
+            return send(res, 400, { error: 'Invalid cancellation' })
+          }
+          const client = sessionClient(source_session)
+          if (!client) return send(res, 403, { error: 'Sender unavailable' })
+          // Same sender-bound bridge operation as kode_sessions_cancel_input.
+          const path = `/api/v1/messaging/messages/${encodeURIComponent(message_id)}/cancellation`
+          const value = await client.call(path, request ? {} : undefined)
+          return send(res, 200, { state: (request ? value : value.cancellation)?.state ?? null })
+        }
         if (url.pathname === '/api/kode/dispatch/progress') {
           if (req.method !== 'GET') return send(res, 405, { error: 'GET required' })
           return send(res, ...await progress(backend, url))

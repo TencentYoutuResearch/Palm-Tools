@@ -945,9 +945,16 @@ struct ProgressQuery {
 }
 /// Receipt ladder for a sent request: queued → delivered → working → replied.
 /// Terminal failures surface as `failed` with the peer's detail.
-fn progress_state(message: &Message, replied: bool) -> &'static str {
+pub(super) fn progress_state(
+    message: &Message,
+    replied: bool,
+    cancellation: Option<kode_protocol::CancellationState>,
+) -> &'static str {
     if replied {
         return "replied";
+    }
+    if cancellation == Some(kode_protocol::CancellationState::QueuedRemoved) {
+        return "cancelled";
     }
     match message.status {
         Status::Queued => "queued",
@@ -979,7 +986,11 @@ async fn progress(
             }
         }
         let reply = hub.store.reply_to(&id)?.filter(|r| r.source == m.target && r.target == m.source);
-        let state = progress_state(&m, reply.is_some());
+        let state = progress_state(
+            &m,
+            reply.is_some(),
+            hub.cancellation(&id)?.map(|c| c.state),
+        );
         if query.seen.as_deref() != Some(state) || tokio::time::Instant::now() >= deadline {
             return Ok(Json(json!({
                 "id": m.id,

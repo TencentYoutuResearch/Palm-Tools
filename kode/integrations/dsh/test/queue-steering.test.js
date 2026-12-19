@@ -71,3 +71,35 @@ test('hooks controller.commands.updateQueue so gateway-captured remote methods s
   assert.deepEqual(await captured(f.request), { upstream: true })
   assert.equal(commands.calls, 1)
 })
+
+test('relay and notice inputs are immutable in either queue, including restored agents', async () => {
+  for (const source of [
+    { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:node:session' },
+    { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:node:kode:notice:watch' },
+    ...['watch', 'subtask', 'system'].map(reportKind => ({ kind: 'agent-message', form: 'relay', reportKind })),
+  ]) {
+    const f = fixture()
+    f.message.source = source
+    f.agent.assertSteeringAvailable = undefined
+    for (const kind of ['edit', 'remove', 'steer']) {
+      await assert.rejects(f.controller.updateQueue({ ...f.request, action: { kind } }), /只读/)
+    }
+    assert.equal(f.controller.calls, 0)
+    f.agent.inbox.nextStep.push(f.agent.inbox.nextTurn.pop())
+    f.dispose()
+    f.controller.resolveAgent = async () => f.agent
+    installQueueSteering({ agents: { get: () => undefined } }, f.controller)
+    await assert.rejects(f.controller.updateQueue({ ...f.request, action: { kind: 'remove' } }), /只读/)
+  }
+})
+
+test('user and retry rows keep edit, remove and native steering', async () => {
+  for (const kind of ['user', 'retry']) {
+    const f = fixture()
+    f.message.source = { kind }
+    for (const action of ['edit', 'remove']) await f.controller.updateQueue({ ...f.request, action: { kind: action } })
+    assert.equal(f.controller.calls, 2)
+    await f.controller.updateQueue(f.request)
+    assert.deepEqual(f.agent.inbox.nextStep, [f.message])
+  }
+})
