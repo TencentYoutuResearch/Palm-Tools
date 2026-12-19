@@ -1290,6 +1290,7 @@ impl MemoryStore {
                 evidence: vec![],
                 contributors: vec![],
                 last_verified_at: None,
+                verified_by: vec![],
             },
             body: body.to_string(),
         };

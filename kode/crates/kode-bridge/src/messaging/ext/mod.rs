@@ -11,6 +11,7 @@ mod ui;
 pub(super) mod attention;
 mod progress;
 mod relay;
+mod role_eval;
 mod schedule;
 mod scheduler;
 mod remote_watch;
@@ -263,6 +264,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/ext/v1/events/publish", post(watches::publish))
         .route("/api/v1/messaging/workbench/watches", get(watches::list).post(watches::change))
         .route("/api/v1/messaging/workbench/bot-tasks", get(tasks::list).post(tasks::change))
+        .route("/api/v1/messaging/evolution/roles", get(role_eval::list))
         .route("/api/v1/messaging/workbench/progress", get(progress::progress))
         .route("/api/v1/messaging/workbench/events", post(watches::workbench_publish))
         .with_state(hub)

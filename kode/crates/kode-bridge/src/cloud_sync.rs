@@ -2502,7 +2502,7 @@ pub(crate) fn machine_capabilities() -> Vec<String> {
     capabilities
 }
 
-fn repo_slug(remote: &str) -> Option<String> {
+pub(crate) fn repo_slug(remote: &str) -> Option<String> {
     let path = if remote.contains("://") {
         let url = url::Url::parse(remote).ok()?;
         if !matches!(url.scheme(), "http" | "https" | "ssh" | "git") || url.host().is_none() {
