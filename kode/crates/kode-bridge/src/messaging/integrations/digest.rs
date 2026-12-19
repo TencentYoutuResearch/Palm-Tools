@@ -15,6 +15,8 @@ pub struct Request {
     backend: String,
     #[serde(default)]
     report_sources: Vec<String>,
+    report_node: Option<String>,
+    report_task: Option<String>,
     draft: Option<Draft>,
 }
 
@@ -86,7 +88,37 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let bot = owner
         .as_ref()
         .or_else(|| routing.session_bot(&input.session));
-    if !routing.digest_allowed(&input.session, &input.report_sources)
+    let remote_node = input
+        .report_node
+        .as_deref()
+        .filter(|node| *node != hub.node_id());
+    let mut sources: Vec<_> = input
+        .report_sources
+        .iter()
+        .map(|source| match remote_node {
+            Some(node) => format!("{node}:{source}"),
+            None => source.clone(),
+        })
+        .collect();
+    let mut remote_task_quota = None;
+    if let Some(task) = input.report_task.as_deref() {
+        if !sources.is_empty() || input.report_node.as_deref() != Some(hub.node_id()) {
+            return Ok(json!({"reason":"disabled"}));
+        }
+        let Some((node, session)) = crate::messaging::ext::tasks::remote_digest_source(hub, task)
+        else {
+            return Ok(json!({"reason":"disabled"}));
+        };
+        let qualified = format!("{node}:{session}");
+        // Older task links were stored under the bare session ID.
+        sources.push(if routing.digest_allowed(&input.session, std::slice::from_ref(&qualified)) {
+            qualified.clone()
+        } else {
+            session
+        });
+        remote_task_quota = Some(qualified);
+    }
+    if !routing.digest_allowed(&input.session, &sources)
         || !config.allows(bot.map(|b| b.id.as_str()), &input.backend)
         || !bots::memory_policy(bot, settings(hub)?.memory_enabled).enabled
     {
@@ -95,9 +127,13 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let mut identity = routing.identity(&input.session, bot);
     identity.author = format!("auto_digest:{}", identity.author);
     identity.record_usage = false;
+    // Attribute proposal metrics to the validated child when present. Review
+    // cooldown and the daily quota still follow the digest author.
+    identity.session = remote_task_quota
+        .unwrap_or_else(|| routing.digest_quota_session(&input.session, &sources));
     let path = memory.root.join(".kode/metrics.jsonl");
     let author = identity.author.clone();
-    let session = input.session;
+    let session = identity.session.clone();
     let reason = tokio::task::spawn_blocking(move || {
         let rows = std::io::BufReader::new(std::fs::File::open(path)?);
         limit(
@@ -113,7 +149,11 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         return Ok(json!({"reason":reason}));
     }
     let Some(draft) = input.draft else {
-        return Ok(json!({"reason":"ready"}));
+        return Ok(json!({
+            "reason": "ready",
+            "local_node_id": hub.node_id(),
+            "local_report_session": (input.report_task.is_none() && remote_node.is_none() && sources.len() == 1).then_some(&identity.session),
+        }));
     };
     if !(0.8..=1.0).contains(&draft.confidence)
         || draft.body.trim().is_empty()
@@ -217,6 +257,8 @@ mod tests {
             session: "test-session".into(),
             backend: "claude".into(),
             report_sources: vec![],
+            report_node: None,
+            report_task: None,
             draft: Some(Draft {
                 body: concat!(
                     "For concurrent JSON settings writers, lock the complete read-modify-write ",
@@ -261,10 +303,12 @@ mod tests {
                     )
                     .unwrap();
             }
-            assert!(!store
-                .search(&query, Some("shared"), 5, false)
-                .unwrap()
-                .is_empty());
+            assert!(
+                !store
+                    .search(&query, Some("shared"), 5, false)
+                    .unwrap()
+                    .is_empty()
+            );
         }
         assert_eq!(
             run_with_config(&hub, request(), config.clone())
@@ -275,12 +319,14 @@ mod tests {
         super::super::route_memory(&hub, &mem).await.unwrap();
         let pending = mem.store.lock().await.list_pending().unwrap();
         assert_eq!(pending.len(), 1);
-        assert!(pending[0]
-            .meta
-            .title
-            .as_deref()
-            .unwrap()
-            .starts_with("For concurrent JSON"));
+        assert!(
+            pending[0]
+                .meta
+                .title
+                .as_deref()
+                .unwrap()
+                .starts_with("For concurrent JSON")
+        );
         assert_eq!(pending[0].meta.author, "auto_digest:test-session");
         assert_eq!(mem.budget.lock().await.peek_energy("test-session"), 15.0);
         mem.store
@@ -300,7 +346,7 @@ mod tests {
             "Preserve the original file mode on replacement of managed preferences.".into();
         draft.applies_to = vec!["src/settings.rs".into()];
         assert_eq!(
-            run_with_config(&hub, scoped, config).await.unwrap()["reason"],
+            run_with_config(&hub, scoped, config.clone()).await.unwrap()["reason"],
             "submitted"
         );
         assert_eq!(
@@ -308,6 +354,75 @@ mod tests {
                 .meta
                 .applies_to,
             ["src/settings.rs"]
+        );
+
+        // The parent has already used its two ordinary proposals.
+        for (child, node, body) in [
+            (
+                "child-one",
+                None,
+                "Validate the schema version before deserializing cached configuration.",
+            ),
+            (
+                "node-b:child-two",
+                Some("node-b"),
+                "Close the database connection before removing temporary fixtures on Windows.",
+            ),
+        ] {
+            crate::messaging::session_tree::link(
+                &hub.store,
+                crate::messaging::session_tree::Link {
+                    child,
+                    child_id: None,
+                    child_node_id: node,
+                    parent: "test-session",
+                    parent_id: None,
+                    kind: "subtask",
+                    title: "Digest fixture",
+                    agent: None,
+                    model: None,
+                },
+            );
+            let child_request = |body: &str| {
+                let mut input = request();
+                input.report_sources = vec![child.rsplit(':').next().unwrap().into()];
+                input.report_node = node.map(str::to_owned);
+                input.draft.as_mut().unwrap().body = body.into();
+                input
+            };
+            assert_eq!(
+                run_with_config(&hub, child_request(&query), config.clone())
+                    .await
+                    .unwrap()["reason"],
+                "duplicate"
+            );
+            let mut submission = child_request(body);
+            if let Some(node) = node {
+                hub.ext.store.save_task(&serde_json::from_value(json!({
+                    "id": "task-remote", "bot": "test", "kind": "task",
+                    "title": "Remote fixture", "detail": "", "status": "in_progress", "reason": "",
+                    "session_uuid": "child-two", "payload": {"session_node_id": node},
+                    "nudged": 0, "last_activity": 0, "created": 0, "updated": 0,
+                })).unwrap()).unwrap();
+                submission.report_sources.clear();
+                submission.report_task = Some("task-remote".into());
+                submission.report_node = Some(hub.node_id().into());
+            }
+            assert_eq!(
+                run_with_config(&hub, submission, config.clone())
+                    .await
+                    .unwrap()["reason"],
+                "submitted"
+            );
+        }
+        let mut over_daily_quota = request();
+        over_daily_quota.report_sources = vec!["child-one".into()];
+        over_daily_quota.draft = None;
+        assert_eq!(
+            run_with_config(&hub, over_daily_quota, config)
+                .await
+                .unwrap()["reason"],
+            "quota_exceeded"
         );
     }
 

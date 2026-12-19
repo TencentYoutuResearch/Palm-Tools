@@ -306,13 +306,13 @@ pub(super) async fn tick(hub: &Arc<Hub>) {
         }
         for (key, kind, event) in reports.into_iter().take(MAX_REPORTS_PER_TICK) {
             let (_, _, message) = report(kind, &task, &event, &title);
-            attention::post_to_main(
-                hub,
-                &task.bot,
-                message,
-                format!("task.{}.remote.{}", task.id, key.replace([':', '/'], "-")),
-                None,
-            );
+            let notice_key = format!("task.{}.remote.{}", task.id, key.replace([':', '/'], "-"));
+            if kind == RemoteEvent::TurnFinished
+                && super::relay::post_remote_task_report(hub, &task.bot, &task.id, &message, &notice_key).is_some()
+            {
+                continue;
+            }
+            attention::post_to_main(hub, &task.bot, message, notice_key, None);
         }
     }
 }

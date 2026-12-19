@@ -414,9 +414,10 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         }
         // The conversation doing a board task works for the bot's main one.
         if let Some(main) = crate::messaging::bots::roster(hub).ok().and_then(|(_, roster)| roster.bots.into_iter().find(|b| b.id == task.bot)).and_then(|bot| bot.main_session) {
+            let child = remote.map_or_else(|| session.session_id.clone(), |node| format!("{node}:{}", session.session_id));
             crate::messaging::session_tree::link(
                 &hub.store,
-                crate::messaging::session_tree::Link { child: &session.session_id, child_id: task.session_id, child_node_id: None, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title, agent: None, model: None },
+                crate::messaging::session_tree::Link { child: &child, child_id: task.session_id, child_node_id: remote, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title, agent: None, model: None },
             );
         }
         task.session_uuid = Some(session.session_id);
@@ -758,6 +759,18 @@ pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(chang
         crate::messaging::session_lifecycle::settle_after_completion(&hub).await;
     }
     Ok(Json(applied))
+}
+
+pub(in crate::messaging) fn remote_digest_source(hub: &Hub, task: &str) -> Option<(String, String)> {
+    let task = hub.ext.store.task(task).ok().flatten()?;
+    if task.kind != BotTaskKind::Task.as_str() {
+        return None;
+    }
+    let node = task.payload["session_node_id"].as_str()?;
+    if node.is_empty() || matches!(node, "local" | "self") || node == hub.node_id() {
+        return None;
+    }
+    Some((node.to_owned(), task.session_uuid?))
 }
 
 #[cfg(test)]

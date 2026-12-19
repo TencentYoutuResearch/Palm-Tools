@@ -367,6 +367,13 @@ impl Routing {
             })
     }
 
+    pub fn digest_quota_session(&self, parent: &str, sources: &[String]) -> String {
+        match sources {
+            [source] => self.canonical_session(source).into(),
+            _ => self.canonical_session(parent).into(),
+        }
+    }
+
     pub fn resolve(&self, source: &str) -> (String, Option<String>) {
         if source.starts_with("project:") {
             let scope = self.scope(source);
@@ -596,6 +603,7 @@ mod tests {
             parents: HashMap::from([
                 ("leaf".into(), "child".into()),
                 ("child".into(), "root".into()),
+                ("other-child".into(), "root".into()),
             ]),
             sessions: HashMap::from([
                 (
@@ -613,6 +621,11 @@ mod tests {
         assert!(!routing.digest_allowed("leaf", &[]));
         assert!(!routing.digest_allowed("child", &["leaf".into()]));
         assert!(routing.digest_allowed("root", &["child".into()]));
+        assert!(routing.digest_allowed("root", &["other-child".into()]));
+        assert_ne!(
+            routing.digest_quota_session("root", &["child".into()]),
+            routing.digest_quota_session("root", &["other-child".into()])
+        );
         assert!(!routing.digest_allowed("root", &["unrelated".into()]));
         routing.projects.lock().extend([
             ("/repos/worktree".into(), Some("child-project".into())),

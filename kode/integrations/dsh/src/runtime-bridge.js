@@ -1455,7 +1455,8 @@ export class RuntimeBridge {
     const { agent, error } = await controller.resolveAgent(sessionId)
     if (error) throw new Error(error.message)
     const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'
-    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: payload.report_kind, title }, content })
+    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: payload.report_kind, title,
+      ...(typeof payload.report_session === 'string' ? { reportSource: payload.report_session } : {}) }, content })
     await agent.ctx.parallel?.('session/flush', agent.session)
     return { accepted: true }
   }
