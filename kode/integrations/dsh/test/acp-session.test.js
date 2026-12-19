@@ -221,13 +221,36 @@ test('ACP discovers all workspaces and pages only when listing and restoration a
   } finally { await Promise.all([supported.close(), unsupported.close(), noRestore.close()]); await rm(root, { recursive: true, force: true }) }
 })
 
-test('missing bot transcript fails before ACP initialization', async t => {
-  const cwd = await mkdtemp(join(tmpdir(), 'missing-claude-'))
+test('ACP starts, loads, resumes and forks with selected MCP alongside the Kode proxy', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'partner-acp-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
-  const session = new AcpSession({ type: 'claude', botRuntime: { claudeSource: join(cwd, 'source') },
-    env: { CLAUDE_CONFIG_DIR: join(cwd, 'overlay') } }, cwd)
-  session.initialize = () => assert.fail('must not start ACP')
-  await assert.rejects(session.open({ threadId: 'missing' }, []), { code: -32002, data: { uri: 'missing' } })
+  const log = join(cwd, 'requests.jsonl')
+  const program = `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line)
+      if (id === undefined) return
+      const result = method === 'initialize'
+        ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+        : { tools: [] }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+  `
+  const partner = { name: 'private', command: process.execPath, args: ['-e', program], cwd, env: {} }
+  const profile = { type: 'custom', executable: process.execPath, args: [fixture],
+    env: { KODE_ACP_FIXTURE_LOG: log, KODE_ACP_FORK_AT: '1', CLAUDE_CONFIG_DIR: join(cwd, 'original') },
+    botCapabilities: { servers: new Map([['private', partner]]) } }
+  const start = new AcpSession(profile, cwd), loaded = new AcpSession(profile, cwd), forked = new AcpSession(profile, cwd)
+  const resumed = new AcpSession({ ...profile, env: { ...profile.env, KODE_ACP_RESUME: '1' } }, cwd)
+  try {
+    const id = await start.open({}, tools)
+    assert.equal(await loaded.open({ threadId: id }, tools), id)
+    assert.equal(await resumed.open({ threadId: id }, tools), id)
+    assert.ok(await forked.forkBranch(id, { canUseLatest: true }, tools))
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    for (const method of ['session/new', 'session/load', 'session/resume', 'session/fork']) {
+      assert.deepEqual(rows.find(row => row.method === method).params.mcpServers.map(server => server.name), ['private', 'kode'])
+    }
+  } finally { await Promise.all([start.close(), loaded.close(), resumed.close(), forked.close()]) }
 })
 
 test('Claude auth launcher is directly executable', { skip: process.platform === 'win32' }, async t => {

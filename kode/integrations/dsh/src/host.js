@@ -91,7 +91,7 @@ export async function apply(ctx, config = {}) {
   const hub = new ExtensionHub(admin)
   ctx.provide?.('kodeBackend', admin)
   ctx.provide?.('kodeExtensionHub', {
-    reviewCodexHomes: options => hub.reviewCodexHomes(options),
+    reviewCodexServers: options => hub.reviewCodexServers(options),
   })
   ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
@@ -939,19 +939,7 @@ export async function apply(ctx, config = {}) {
       return hub.nativeProfile(await resolveProfile(profile, agent), context)
     }
     service.adapter.resetExtensionRevision = () => { revision.at = 0 }
-    service.refreshBotOverlays = async botId => {
-      await service.adapter.invalidateExtensions(botId)
-      const roster = await admin.call('/api/v1/messaging/workbench/bots')
-      const bot = roster.bots.find(row => row.id === botId)
-      if (!bot) return
-      const snapshot = await hub.read()
-      for (const profile of service.profiles.list()) {
-        if (!snapshot.profileTargets?.[profile.id]) continue
-        for (const child of [false, true]) {
-          await hub.nativeProfile(profile, { botId, child, home: roster.homes?.[botId], skills: bot.skills }, snapshot)
-        }
-      }
-    }
+    service.refreshBotOverlays = botId => service.adapter.invalidateExtensions(botId)
     runtimeReady = true
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {

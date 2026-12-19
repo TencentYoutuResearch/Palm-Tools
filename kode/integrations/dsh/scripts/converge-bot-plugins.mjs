@@ -1,27 +1,22 @@
 #!/usr/bin/env node
 // Dry run by default. --rehearse simulates the old catalog in a temporary HOME.
 // Drain sessions, deploy the matching bridge and DSH Host, then run --apply.
-// Restart the Host before --verify (includes real agy and Codex registry probes).
+// Restart the Host before --verify to load the session capability resolver.
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { BackendClient } from '../src/backend-client.js'
-import { effectiveCliPath } from '../src/agent-defaults.js'
 import { HUB_PATH } from '../src/extension-hub.js'
-import { materializeBotOverlay } from '../src/bot-runtime-overlay.js'
-import { withNativePlugins } from '../src/native-extensions.js'
+import { botCapabilities } from '../src/bot-capabilities.js'
 
 export const botIds = ['bot_33eb8a3c9ddb49b7', 'bot_eeff39c26eeb41d7']
 const names = ['palm-device-toolkit', 'testx-api']
 const installScope = { mode: 'selected', botIds, inheritToChildren: false, includeNonBot: false }
 const dirs = ['.agents', '.claude', '.codex', '.codebuddy', '.cursor', '.tcodex', '.tclaude', '.gemini/config']
 const stat = path => lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
-const exec = promisify(execFile)
 
 // Remove just this selector. The palm-device-team marketplace and unrelated
 // plugins (including workflow-builder) are not owned by Kode.
@@ -70,7 +65,7 @@ async function inventory(home) {
   return paths
 }
 
-async function verify(home, hub, roster, config, probe = false) {
+async function verify(home, hub, roster, config) {
   const sources = select(hub)
   assert.deepEqual(await inventory(home), [], 'Global skill links or agy installs remain')
   assert.equal(withoutManualPlugin(config) === config, true, 'Manual plugin still enabled')
@@ -86,68 +81,24 @@ async function verify(home, hub, roster, config, probe = false) {
     assert.ok(Object.values(source.plugins ?? {}).every(rows => !rows.length))
     assert.ok(source.stagedSkills?.length || Object.values(source.stagedPlugins ?? {}).some(rows => rows.length))
   }
-  const targets = new Set(sources.flatMap(s => s.syncedTargets ?? s.targets))
   const rows = []
   for (const bot of [...roster.bots, null]) {
     for (const child of bot ? [false, true] : [false]) {
-      const context = bot && { botId: bot.id, child, skills: bot.skills, home: roster.homes[bot.id] }
-      const expected = !child && botIds.includes(bot?.id)
-      const observed = new Set(), checked = new Set()
-      for (const [id, target] of Object.entries(hub.profileTargets)) {
-        if (!targets.has(target) || !dirs.includes(`.${target}`) && !['antigravity', 'dsh'].includes(target)) continue
-        const type = target === 'tcodex' ? 'codex' : target === 'tclaude' ? 'claude' : target
-        const native = withNativePlugins({ id, type }, hub.sources, hub.profileTargets, hub.targets, context)
-        const profile = materializeBotOverlay(native, hub, context, home)
-        const root = profile.geminiDir ? join(profile.geminiDir, 'config') :
-          profile.env?.CODEX_HOME ?? profile.env?.CLAUDE_CONFIG_DIR ?? profile.env?.CODEBUDDY_CONFIG_DIR ?? profile.env?.CURSOR_CONFIG_DIR ?? profile.env?.DSH_AGENTS_HOME
-        if (probe && !checked.has(target) && ['codex', 'antigravity'].includes(target)) {
-          const agy = type === 'antigravity'
-          const env = { PATH: effectiveCliPath(), HOME: agy && root ? resolve(root, '../..') : home, CODEX_HOME: profile.env?.CODEX_HOME ?? join(home, '.codex') }
-          const cliOptions = { env, cwd: home, timeout: 20000 }
-          const { stdout } = await exec(agy ? 'agy' : 'codex', ['plugin', 'list', '--json'], cliOptions)
-          const list = JSON.parse(stdout)
-          assert.equal((agy ? list : list.installed).some(p => p.name === names[0] && p.enabled), expected, `${bot?.id ?? 'ordinary'} ${target}`)
-          if (!agy) {
-            const label = `${bot?.id ?? 'ordinary'} ${target}`
-            const mcp = await exec('codex', ['mcp', 'list', '--json'], cliOptions).catch(() => {
-              throw new Error(`${label}: Codex MCP registry probe failed`)
-            })
-            const servers = JSON.parse(mcp.stdout)
-            for (const name of ['gongfeng', 'tapd_taihu']) {
-              assert.equal(servers.some(server => server.name === name && server.enabled), expected, `${label}: ${name} MCP loaded`)
-            }
-          }
-          checked.add(target)
-        }
-        for (const source of sources) {
-          if (!(source.syncedTargets ?? source.targets).includes(target)) continue
-          for (const skill of source.stagedSkills ?? []) {
-            const agy = type === 'antigravity' && source.stagedAntigravity?.find(p => p.target === target && p.packageKey === skill.packageKey)
-            const path = agy ? join(root ?? join(home, '.gemini/config'), 'plugins', agy.name)
-              : join(root ?? join(home, type === 'antigravity' ? '.gemini/config' : type === 'dsh' ? '.agents' : `.${target}`), 'skills', `${source.id}--${skill.name}`)
-            assert.equal(Boolean(await stat(path)), expected, path)
-            if (expected) observed.add(source.id)
-          }
-          for (const plugin of source.stagedPlugins?.[type] ?? []) {
-            if (type === 'antigravity') continue
-            const present = type === 'codex'
-              ? (root ? await readFile(join(root, 'config.toml'), 'utf8') : config).includes(`${plugin.name}@kode-bot-${source.id}`)
-              : Boolean(profile.args?.includes(plugin.path))
-            assert.equal(present, expected, `${id} ${plugin.name}`)
-            if (expected) observed.add(source.id)
-          }
-        }
+      const context = bot && { botId: bot.id, child }
+      const observed = new Set()
+      for (const source of sources) {
+        const { skills, servers } = botCapabilities({ sources: [source] }, context)
+        const visible = skills.size > 0 || servers.size > 0
+        assert.equal(visible, !child && botIds.includes(bot?.id), `${bot?.id ?? 'ordinary'} ${source.id}`)
+        if (visible) observed.add(source.id)
       }
-      assert.deepEqual([...observed].sort(), expected ? names : [])
-      if (probe) assert.equal(checked.size, 2, 'Missing Codex or Antigravity profile')
-      rows.push({ bot: bot?.id ?? 'ordinary', child, plugins: [...observed] })
+      rows.push({ bot: bot?.id ?? 'ordinary', child, plugins: [...observed].sort() })
     }
   }
   return rows
 }
 
-// Rehearse against the installed, pre-scope catalog. The two CLI list commands
-// run only inside a disposable HOME: no login, chat, real uninstall or edit.
+// Rehearse against the installed, pre-scope catalog in a disposable directory.
 async function rehearse(home, current, roster) {
   const sandbox = await mkdtemp(join(tmpdir(), 'kode-scope-rehearsal-'))
   try {
@@ -158,25 +109,16 @@ async function rehearse(home, current, roster) {
       for (const pkg of source.packages ?? []) pkg.installScope = installScope
       source.stagedPlugins = source.plugins
       source.plugins = {}
-      source.stagedAntigravity = []
-      for (const p of [...source.stagedPlugins.antigravity ?? [], ...source.stagedPlugins.claude ?? []]) {
-        const path = join(home, '.gemini/config/plugins', p.name)
-        if (!await stat(path) || source.stagedAntigravity.some(row => row.path === path)) continue
-        const marker = JSON.parse(await readFile(join(path, '.kode-managed-plugin.json'), 'utf8'))
-        assert.equal(marker.source, source.id)
-        source.stagedAntigravity.push({ name: p.name, path, target: 'antigravity', packageKey: marker.package })
-      }
       source.stagedSkills = (source.skills ?? []).map(name => {
         const link = source.links.find(row => row.path.endsWith(`/${source.id}--${name}`))
         assert.ok(link, `Missing legacy link for ${name}`)
-        const owner = source.stagedAntigravity.find(row => name.startsWith(`${row.packageKey.replaceAll('/', '--')}--`))
-        return { name, path: link.to, packageKey: owner?.packageKey }
+        return { name, path: link.to }
       })
       source.links = []
       for (const key of ['codexInstalled', 'codexMarketplace', 'tcodexNative']) delete source[key]
     }
     await mkdir(join(sandbox, '.codex'))
-    return await verify(sandbox, { ...current, sources }, roster, '', true)
+    return await verify(sandbox, { ...current, sources }, roster, '')
   } finally { await rm(sandbox, { recursive: true, force: true }) }
 }
 
@@ -235,7 +177,7 @@ export async function converge(backend, home, mode = 'dry-run') {
     hub = await backend.call(HUB_PATH)
   }
   const fresh = await backend.call('/api/v1/messaging/workbench/bots')
-  summary.matrix = await verify(home, hub, fresh, await readFile(path, 'utf8'), mode === 'verify')
+  summary.matrix = await verify(home, hub, fresh, await readFile(path, 'utf8'))
   return summary
 }
 

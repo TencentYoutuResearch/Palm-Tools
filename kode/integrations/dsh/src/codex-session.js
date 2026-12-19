@@ -1,3 +1,4 @@
+import { codexPluginServers } from './bot-capabilities.js'
 /** One persistent Codex app-server connection per dsh Session and profile snapshot. */
 import { codexSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
 import { deduplicateSkillCopies } from './codex-skills.js'
@@ -149,18 +150,21 @@ export class CodexSession {
   async open(binding, tools, signal) {
     await this.initialize(signal)
     const params = { config: { 'features.goals': true }, cwd: this.cwd, sandbox: this.handlers.policy?.().mode ?? 'read-only', approvalPolicy: this.handlers.approvalPolicy?.() === 'never' ? 'never' : 'on-request', ...(this.profile.defaultModel ? { model: this.profile.defaultModel } : {}) }
+    const pluginServers = codexPluginServers(this.profile)
+    if (Object.keys(pluginServers).length) params.config.mcp_servers = pluginServers
     const dynamicTools = tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters }))
     this.nativeToolSchema = createHash('sha256').update(JSON.stringify(dynamicTools)).digest('hex')
-    if (binding.threadId && tools.length && binding.nativeToolSchema !== this.nativeToolSchema) {
+    if (tools.length && (this.profile.botCapabilities?.skills?.size || Object.keys(pluginServers).length || binding.threadId && binding.nativeToolSchema !== this.nativeToolSchema)) {
       // Resumed threads retain their original tools. An MCP mount exposes the
       // current schemas, including new parameters on tools with the same name.
       const mounted = await this.mountToolProxy(tools)
-      params.config = { ...params.config, mcp_servers: mounted.mcp_servers }
+      params.config = { ...params.config, mcp_servers: { ...params.config.mcp_servers, ...mounted.mcp_servers } }
       params.developerInstructions = mounted.developerInstructions
+      this.nativeToolSchema = binding.nativeToolSchema ?? 'proxy'
     }
     const result = binding.threadId
       ? await this.resumeThread({ ...params, threadId: binding.threadId }, signal)
-      : await this.rpc.request('thread/start', { ...params, dynamicTools, developerInstructions: sessionToolInstructions }, { signal })
+      : await this.rpc.request('thread/start', { ...params, dynamicTools: this.proxy ? [] : dynamicTools, developerInstructions: sessionToolInstructions }, { signal })
     this.threadId = result.thread.id
     this.historyMode = result.thread.historyMode
     try { const { goal } = await this.rpc.request('thread/goal/get', { threadId: this.threadId }, { signal }); this.handlers.goal?.(goal) } catch (error) { if (signal?.aborted) throw error }
@@ -178,6 +182,8 @@ export class CodexSession {
       excludeTurns: true,
       ...(this.profile.defaultModel ? { model: this.profile.defaultModel } : {}),
     }
+    const pluginServers = codexPluginServers(this.profile)
+    if (Object.keys(pluginServers).length) params.config.mcp_servers = pluginServers
     const callFork = async forkParams => {
       try { return await this.rpc.request('thread/fork', forkParams, { signal }) }
       catch (error) {
@@ -197,7 +203,7 @@ export class CodexSession {
     try {
       if (tools.length) {
         const mounted = await this.mountToolProxy(tools)
-        params.config = { ...params.config, mcp_servers: mounted.mcp_servers }
+        params.config = { ...params.config, mcp_servers: { ...params.config.mcp_servers, ...mounted.mcp_servers } }
         params.developerInstructions = mounted.developerInstructions
       }
       let result

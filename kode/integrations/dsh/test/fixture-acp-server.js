@@ -54,7 +54,7 @@ function selectCursorModel(value) {
 }
 if (cursorFixture) selectCursorModel()
 const record = async (method, params) => { if (process.env.KODE_ACP_FIXTURE_LOG) await appendFile(process.env.KODE_ACP_FIXTURE_LOG, JSON.stringify({ method, params, label: process.env.KODE_ACP_FIXTURE_LABEL }) + '\n') }
-app.onRequest('initialize', async ({ params }) => { await record('initialize', params); return { protocolVersion: 1, _meta: { steering: { supported: process.env.KODE_ACP_STEERING === '1' } }, agentCapabilities: { ...(process.env.KODE_ACP_FORK_AT === '1' ? { sessionCapabilities: { fork: {} } } : process.env.KODE_ACP_LIST === '1' ? { sessionCapabilities: { list: {} } } : {}), loadSession: process.env.KODE_ACP_NO_RESUME !== '1', promptCapabilities: { image: process.env.KODE_ACP_IMAGES === '1' } }, agentInfo: { name: 'Fixture', version: '1' }, authMethods: [] } })
+app.onRequest('initialize', async ({ params }) => { await record('initialize', params); return { protocolVersion: 1, _meta: { steering: { supported: process.env.KODE_ACP_STEERING === '1' } }, agentCapabilities: { ...(process.env.KODE_ACP_FORK_AT === '1' ? { sessionCapabilities: { fork: {}, ...(process.env.KODE_ACP_RESUME === '1' ? { resume: {} } : {}) } } : process.env.KODE_ACP_LIST === '1' ? { sessionCapabilities: { list: {} } } : {}), loadSession: process.env.KODE_ACP_NO_RESUME !== '1', promptCapabilities: { image: process.env.KODE_ACP_IMAGES === '1' } }, agentInfo: { name: 'Fixture', version: '1' }, authMethods: [] } })
 if (cursorFixture === 'extension') app.onRequest('cursor/list_available_models', { parse: value => value }, async ({ params }) => {
   await record('cursor/list_available_models', params)
   return { models: cursorModels }
@@ -89,6 +89,13 @@ app.onRequest('session/load', async ({ params, client }) => {
     ]) await client.notify('session/update', { sessionId, update: { sessionUpdate: role + '_message_chunk', messageId: id, content: { type: 'text', text } } })
   }
   await client.notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAY MUST NOT REAPPEAR' } } })
+  await announceCommands(client)
+  return { modes, configOptions }
+})
+app.onRequest('session/resume', { parse: value => value }, async ({ params, client }) => {
+  await record('session/resume', params)
+  await configureServers(params)
+  sessionId = params.sessionId
   await announceCommands(client)
   return { modes, configOptions }
 })
@@ -175,7 +182,8 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   }
   const target = text.match(/KODE_TEST_SEND ([A-Za-z0-9_.:-]+)\/([A-Za-z0-9_.:-]+)/)
   if (text.includes('TOOL') || target) {
-    const action = text.includes('BROWSER_TOOL') ? { name: 'kode_browser', arguments: { action: 'screenshot' } }
+    const action = text.includes('PARTNER_SKILL_TOOL') ? { name: 'kode_skill_read', arguments: { skill: 'partner-skill' } }
+      : text.includes('BROWSER_TOOL') ? { name: 'kode_browser', arguments: { action: 'screenshot' } }
       : target ? { name: 'kode_sessions_send', arguments: { node_id: target[1], session_id: target[2], content: 'KODE_TEST_REQUEST Confirm this native ACP message.', idempotency_key: 'native-acp-fixture-' + createHash('sha256').update(text).digest('hex').slice(0, 32) } } : { name: 'kode_sessions_list', arguments: {} }
     const result = await clients.get('kode').callTool(action)
     await record('tool-result', result)

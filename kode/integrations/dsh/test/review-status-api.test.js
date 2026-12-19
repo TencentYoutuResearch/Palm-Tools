@@ -61,15 +61,13 @@ function setEnv(t, values) {
   }
 }
 
-test('uses an authorized materialized Codex home and finds codex and gh outside the desktop PATH', { skip: process.platform === 'win32' }, async t => {
+test('mounts an authorized Gongfeng server with the unchanged Codex home and finds codex and gh outside the desktop PATH', { skip: process.platform === 'win32' }, async t => {
   const { home, put } = tempHome(t)
-  const main = id => `.kode/bots-runtime/${id}/main/codex`
-  for (const id of ['revoked', 'deleted', 'allowed']) put(`${main(id)}/config.toml`, '')
   put('.codex/config.toml', '# No Gongfeng plugin in the global home\n')
   const packageKey = 'plugins/palm-device-toolkit'
   const release = `release/${packageKey}`
   put(`${release}/.codex-plugin/plugin.json`, JSON.stringify({ name: 'palm-device-toolkit', version: '1.0.0' }))
-  put(`${release}/.mcp.json`, '{}')
+  put(`${release}/.mcp.json`, JSON.stringify({ mcpServers: { gongfeng: { url: 'https://example.org/mcp' } } }))
   const hub = new ExtensionHub({
     async call(path) {
       if (path.endsWith('/bots')) return { bots: [{ id: 'revoked' }, { id: 'allowed' }] }
@@ -82,7 +80,7 @@ test('uses an authorized materialized Codex home and finds codex and gh outside 
       }] }
     },
   })
-  const allowed = join(home, main('allowed'))
+  const allowed = join(home, '.codex')
   const codexBin = join(home, '.local/bin')
   const verifyEnv = `
     const assert = require('node:assert/strict')
@@ -96,7 +94,7 @@ test('uses an authorized materialized Codex home and finds codex and gh outside 
   putCli(put, 'codex', `${verifyEnv}
     const fs = require('node:fs')
     assert.equal(process.env.CODEX_HOME, ${JSON.stringify(allowed)})
-    assert.ok(fs.readFileSync(process.env.CODEX_HOME + '/config.toml', 'utf8').includes('palm-device-toolkit@kode-bot-'))
+    assert.ok(fs.readFileSync(process.env.CODEX_HOME + '/config.toml', 'utf8').includes('No Gongfeng plugin'))
     assert.deepEqual(process.argv.slice(2), ['app-server', '--listen', 'stdio://'])
     require('node:readline').createInterface({input:process.stdin}).on('line', line => {
       const {id,method,params} = JSON.parse(line)
@@ -105,6 +103,7 @@ test('uses an authorized materialized Codex home and finds codex and gh outside 
       if (method === 'thread/start') {
         assert.equal(params.sandbox, 'read-only')
         assert.equal(params.ephemeral, true)
+        assert.equal(params.config.mcp_servers.gongfeng.url, 'https://example.org/mcp')
         result = {thread:{id:'fixture'}}
       }
       if (method === 'mcpServer/tool/call') {
@@ -149,7 +148,7 @@ test('Gongfeng failures are throttled, redact provider data, and preserve succes
     ['[kode.review-status] Gongfeng: search_merge_request returned an MCP error'],
   ])
   assert.deepEqual(await lookupReviews([mrUrl], {
-    home, hub: { async *reviewCodexHomes() { throw new Error('fixture-secret-token') } },
+    home, hub: { async *reviewCodexServers() { throw new Error('fixture-secret-token') } },
   }), {})
-  assert.deepEqual(warn.mock.calls.at(-1).arguments, ['[kode.review-status] Gongfeng: could not resolve authorized bot Codex homes'])
+  assert.deepEqual(warn.mock.calls.at(-1).arguments, ['[kode.review-status] Gongfeng: could not resolve authorized Gongfeng servers'])
 })

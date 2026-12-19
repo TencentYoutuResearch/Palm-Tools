@@ -129,6 +129,10 @@ impl Extensions {
         // Expose that durable identity immediately, without re-cloning or reinstalling.
         for source in value["sources"].as_array_mut().into_iter().flatten() {
             source.as_object_mut().unwrap().remove("antigravityInstalls");
+            let release_root = source["id"].as_str().filter(|id| files::id(id))
+                .zip(source["release"].as_str().filter(|release| uuid::Uuid::parse_str(release).is_ok()))
+                .map(|(id, release)| self.root.join("sources").join(id).join("releases").join(release).join("package"));
+            source["releaseRoot"] = json!(release_root);
             let disabled = source["disabledPackages"].as_array().cloned().unwrap_or_default();
             for package in source["packages"].as_array_mut().into_iter().flatten() {
                 if package["path"].is_string() {
@@ -265,7 +269,7 @@ impl Extensions {
                     };
                     scope::split(&mut config, &mut skills, &mut plugins);
                     config["release"] = json!(release);
-                    extension_antigravity::stage_scoped(&self.root, &mut config, &catalog.antigravity)?;
+                    config.as_object_mut().unwrap().remove("stagedAntigravity");
                     let (previous, next) = files::plan_links(
                         &self.root, &self.home, &config, &skills, &catalog.paths, &catalog.antigravity, &plugins,
                     )?;

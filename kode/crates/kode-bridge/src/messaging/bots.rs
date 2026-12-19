@@ -683,30 +683,14 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>) 
     }
     let saved_id = apply(&mut roster, change, crate::now_ms())?;
     let mut edits = vec![(DOCUMENT, revision, serde_json::to_value(&roster)?)];
-    let mut runtime = None;
     if let Some(id) = deleted {
         let mut doc = hub.store.document("agent-hub")?;
         if super::extensions::scope::prune(&mut doc["value"], &id) {
             edits.push(("agent-hub", doc["revision"].as_u64().unwrap(), doc["value"].take()));
         }
-        let path = super::extensions::scope::runtime(&hub.extensions.home, &id)?;
-        runtime = Some((id, path));
     }
     hub.store.save_documents(edits)?;
-    // The roster and grants are committed. Retrying Delete cannot repair a leftover directory.
-    let mut warnings = vec![];
-    if let Some((id, path)) = runtime {
-        if let Err(error) = std::fs::remove_dir_all(&path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(bot_id = %id, path = %path.display(), %error, "deleted bot runtime cleanup failed");
-                warnings.push(json!({
-                    "code":"bot_runtime_cleanup_failed", "botId":id,
-                    "message":"伙伴已删除，但运行目录清理失败"
-                }));
-            }
-        }
-    }
-    Ok(ChangeResult { roster, saved_id, warnings })
+    Ok(ChangeResult { roster, saved_id, warnings: vec![] })
 }
 
 fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {

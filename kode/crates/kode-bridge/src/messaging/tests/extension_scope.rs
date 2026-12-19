@@ -100,7 +100,7 @@ async fn extension_scope_reconciles_links_launch_watch_conflicts_and_deletion() 
     let runtime = ext.home.join(".kode/bots-runtime").join(id);
     fs::create_dir_all(&runtime).unwrap();
     bots::change(hub, bots::Change::Delete { id: id.clone() }).unwrap();
-    assert!(!runtime.exists());
+    assert!(runtime.exists());
     let view = ext.view(hub).unwrap();
     let row = &view["sources"][0];
     assert_eq!(row["installScope"]["botIds"], json!([]));
@@ -271,55 +271,4 @@ fn remove_codex_plugins_only_accepts_the_expected_missing_entry() {
         source,
         json!({"codexInstalled":[],"codexMarketplace":"kode-team"})
     );
-}
-
-#[tokio::test]
-async fn bots_delete_warns_only_for_failed_cleanup_after_committing_roster_and_scope() {
-    let s = server("bots-cleanup", vec![]).await;
-    let client = reqwest::Client::new();
-    let delete = |id: &str| {
-        client
-            .post(format!("{}/api/v1/messaging/workbench/bots", s.url))
-            .bearer_auth("admin-test")
-            .json(&json!({"action":"delete","id":id}))
-            .send()
-    };
-    for obstructed in [true, false] {
-        let bot = serde_json::from_value(json!({"name":"Partner","backend_key":"claude"})).unwrap();
-        let roster = bots::change(&s.hub, bots::Change::Upsert { bot }).unwrap();
-        let id = &roster.bots[0].id;
-        let ext = &s.hub.extensions;
-        ext.change(&s.hub, json!({"action":"save-source","source":{"id":"team","kind":"local",
-            "location":s._root.path(),"targets":["claude"],"installScope":{"mode":"selected","botIds":[id]}}})).unwrap();
-        let runtime = extensions::scope::runtime(&ext.home, id).unwrap();
-        if obstructed {
-            fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-            fs::write(&runtime, "not a directory").unwrap();
-        }
-        let response: Value = delete(id)
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(response["bots"], json!([]));
-        assert!(bots::roster(&s.hub).unwrap().1.bots.is_empty());
-        assert_eq!(
-            ext.view(&s.hub).unwrap()["sources"][0]["installScope"]["botIds"],
-            json!([])
-        );
-        if obstructed {
-            assert_eq!(
-                response["warnings"][0]["code"],
-                "bot_runtime_cleanup_failed"
-            );
-            assert_eq!(response["warnings"][0]["botId"], *id);
-            assert!(runtime.is_file());
-        } else {
-            assert!(response.get("warnings").is_none());
-        }
-        assert_eq!(delete(id).await.unwrap().status(), 400);
-    }
 }

@@ -248,3 +248,24 @@ test('Codex explicit permissions show the requested scope and grant only for the
     assert.deepEqual(reply, { permissions: allowed ? permissions : {}, scope: 'turn' })
   }
 })
+
+test('Codex starts, resumes and forks with selected MCP alongside the Kode proxy', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-codex-partner-')), log = join(root, 'rpc.jsonl')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const server = { name: 'private', type: 'http', url: 'https://example.org/mcp', headers: {} }
+  const profile = { executable: process.execPath, args: [fixture], env: { KODE_FIXTURE_RPC_LOG: log, CODEX_HOME: join(root, 'original') },
+    botCapabilities: { servers: new Map([[server.name, server]]), skills: new Map([['private', {}]]) } }
+  const tools = [{ name: 'kode_skill_read', description: 'Read skill', parameters: { type: 'object' } }]
+  const start = new CodexSession(profile, root), resumed = new CodexSession(profile, root), forked = new CodexSession(profile, root)
+  try {
+    const id = await start.open({}, tools)
+    assert.equal(await resumed.open({ threadId: id, nativeToolSchema: start.nativeToolSchema }, tools), id)
+    assert.ok(await forked.forkThread(id, { canUseLatest: true }, tools))
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      const { mcp_servers: scoped } = rows.find(row => row.method === method).params.config
+      assert.equal(scoped.private.url, server.url)
+      assert.ok(scoped.kode.command)
+    }
+  } finally { await Promise.all([start.close(), resumed.close(), forked.close()]) }
+})

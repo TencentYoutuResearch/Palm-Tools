@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -455,4 +455,47 @@ test('DSH recalls only additions to the startup snapshot and resets dedupe with 
     }
     assert.doesNotMatch(prompts[1], /fixture-\d|kode-memory/)
   } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('partner skills reach the model through the session proxy and disappear after scope invalidation', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'kode-partner-skill-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const log = join(root, 'wire.jsonl')
+  await writeFile(join(root, 'SKILL.md'), 'Private skill instructions')
+  const acp = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'partner', name: 'Partner', type: 'custom', protocol: 'acp', executable: process.execPath,
+      args: [acp], env: { KODE_ACP_FIXTURE_LOG: log } },
+  ])
+  const events = []
+  const session = { header: { cwd: root }, snapshotEvents: () => events, append: (type, data) => {
+    const event = { type, data, seq: events.length }
+    events.push(event)
+    return event
+  } }
+  const agent = { id: 'partner-session', session, ctx: { parallel: async () => {}, get: () => undefined } }
+  const sessionProjections = { stateOf: (_session, key) => key === 'kodeTurnBoundary'
+    ? { lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } } : undefined }
+  const adapter = new AgentRuntimeAdapter({ agents: { get: () => agent }, sessionProjections }, profiles, { recordNative: () => {} })
+  let authorized = true
+  adapter.resolveProfile = async profile => ({ ...profile, botContext: { botId: 'owner' },
+    botCapabilities: { skills: new Map(authorized ? [['partner-skill', { root, description: 'Partner only' }]] : []), servers: new Map() } })
+  const request = (id, text) => consume(adapter.stream({
+    sessionId: agent.id, provider: profileRoute('partner'), model: 'fixture-fast',
+    messages: [{ id, role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text }] }],
+    tools: [], signal: AbortSignal.timeout(5000),
+  }))
+  try {
+    await request('first', 'PARTNER_SKILL_TOOL')
+    await request('second', 'Another turn')
+    authorized = false
+    await adapter.invalidateExtensions('owner')
+    await request('third', 'After revocation')
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    const prompts = rows.filter(row => row.method === 'session/prompt')
+    assert.deepEqual(prompts.map(row => row.params.prompt.some(part => part.text.includes('[Kode partner skills]'))), [true, false, false])
+    assert.match(JSON.stringify(rows.find(row => row.method === 'tool-result')), /Private skill instructions/)
+    assert.equal(rows.find(row => row.method === 'session/load').params.mcpServers.length, 0)
+    assert.doesNotMatch(JSON.stringify(events), /\[Kode partner skills\]/)
+  } finally { await adapter.close() }
 })
