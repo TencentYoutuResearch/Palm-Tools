@@ -213,6 +213,16 @@ pub(super) fn post_to_main(hub: &Hub, bot: &Bot, text: &str, key: &str, from: Op
     send(hub, &source, &main, title_of(text, "Kode 通知"), text, key, in_reply_to)
 }
 
+/// Send a remote task's completion with a stable task principal so the
+/// digest gate can recover the linked remote session from the board.
+pub(super) fn post_remote_task_report(hub: &Hub, bot_id: &str, task: &str, text: &str, key: &str) -> Option<Message> {
+    let (_, roster) = super::super::bots::roster(hub).ok()?;
+    let bot = roster.bots.iter().find(|bot| bot.id == bot_id)?;
+    let main = main_principal(hub, bot)?;
+    let source = notice_principal(hub, &format!("task:{task}"), "Kode 通知")?;
+    send(hub, &source, &main, title_of(text, "Kode 通知"), text, key, None)
+}
+
 /// A watch run for the bot, sent to its main conversation from the watch's
 /// notice principal.
 pub(super) fn post_run(hub: &Hub, bot: &Bot, watch: &str, name: &str, text: &str, run: &str) -> Option<Message> {

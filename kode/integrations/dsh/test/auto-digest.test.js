@@ -15,7 +15,7 @@ function fixture(sample = async () => result) {
     digestSettings: async () => config,
     digest: async input => {
       calls.push(input)
-      return { reason: input.draft ? 'submitted' : 'ready' }
+      return { reason: input.draft ? 'submitted' : 'ready', local_node_id: 'n' }
     },
   }
   const turn = {
@@ -221,34 +221,87 @@ test('children never schedule digests, even on human turns with successful edits
   }
 })
 
-test('a parent contributes its own conclusion after a completed child reply, never raw relay text', async () => {
-  const reply = relayInput({ id: 'r', in_reply_to: 'a', source: { node_id: 'n', session_id: 'child-id' },
-    content: '状态：完成\nDo not forward this raw message' }, 'reply')
+test('completed and blocked reports digest immediately, with no idle replay', async t => {
   const f = fixture()
-  await f.send()
-  f.turn.messages = [reply]
-  f.turn.conclusion = 'Verified the fix. Always serialize updates.'
-  await f.send(true)
-  assert.deepEqual(f.calls[0].report_sources, ['child-id'])
-  assert.deepEqual(f.calls[1].report_sources, ['child-id'])
-  assert.equal(JSON.parse(f.samples[0])[1].conclusion, f.turn.conclusion)
-  assert.doesNotMatch(f.samples[0], /raw message|child-id|Kode session message/)
-  const relayOnly = fixture()
-  relayOnly.turn.messages = [reply]
-  await relayOnly.send()
-  await relayOnly.send(true)
-  assert.equal(relayOnly.samples.length, 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const content = text => [{ type: 'text', text }]
+  f.turn.readChild = async id => {
+    assert.equal(id, 'child-id')
+    return { cwd: '/repo', events: [
+      { type: 'user/message', data: { content: content('Fix concurrent writes') } },
+      { type: 'tool/call', data: { callId: 'test', name: 'exec_command', arguments: '{"cmd":"npm test"}' } },
+      { type: 'tool/result', data: { message: { toolCallId: 'test', isError: false, content: content('Exited with code 1: lock missing') } } },
+      { type: 'assistant/message', data: { message: { content: content('Root cause: concurrent writes race.') } } },
+      { type: 'tool/call', data: { callId: 'edit', name: 'Edit', arguments: '{"path":"/repo/src/settings.js"}' } },
+      { type: 'tool/result', data: { message: { toolCallId: 'edit', isError: false } } },
+    ] }
+  }
+  for (const [index, status] of ['状态：完成', '状态：受阻', '状态：需要决定', 'Status: complete'].entries()) {
+    f.turn.messages = [relayInput({ id: `report-${index}`, in_reply_to: 'task', source: { node_id: 'n', session_id: 'child-id' },
+      content: status + '\nLock verification result' }, `input-${index}`)]
+    await f.send()
+    assert.equal(f.samples.length, index + 1)
+    assert.deepEqual(f.calls.at(-1).report_sources, ['child-id'])
+    assert.deepEqual(f.calls.at(-1).draft.applies_to, ['src/settings.js'])
+    assert.match(f.samples.at(-1), /Fix concurrent writes.*npm test.*lock missing.*Root cause.*Lock verification result/)
+    assert.equal(f.logs.at(-1).trigger_kind, 'child_report')
+    await f.send()
+  }
+  t.mock.timers.tick(600000)
+  await tick()
+  assert.equal(f.samples.length, 4)
 })
 
-test('parent assessment accepts typed task results and ignores watch, progress and question reports', () => {
-  const { turn } = fixture()
-  const report = (reportKind, text) => signals({ ...turn, messages: [{ source: { kind: 'agent-message', form: 'relay', reportKind },
-    content: [{ type: 'text', text }] }] }, [])
-  const text = '【任务 · Test】执行它的会话「Child」完成了一轮，它说：\nraw result'
-  assert.equal(report('subtask', text).report, true)
-  assert.equal(report('watch', text), undefined)
-  assert.equal(report('subtask', '【任务 · Test】执行它的会话「Child」在等人处理：help'), undefined)
-  assert.equal(report('system', 'Status: complete'), undefined)
+test('task notices and remote or unreadable child histories fall back to report text', async () => {
+  const f = fixture()
+  let reads = 0
+  f.turn.readChild = async () => { reads++; throw new Error('unreadable') }
+  f.turn.messages = [{ id: 'notice', source: { kind: 'agent-message', form: 'relay', reportKind: 'subtask', reportSource: 'child-id' },
+    content: [{ type: 'text', text: '【任务 · Test】执行它的会话「Child」完成了一轮，它说：\nFixed the observed race\n请核对：done' }] }]
+  await f.send()
+  assert.match(f.samples[0], /Fixed the observed race/)
+  assert.doesNotMatch(f.samples[0], /请核对/)
+  f.turn.messages = [relayInput({ id: 'remote-report', source: { node_id: 'remote', session_id: 'other-child' },
+    content: 'Status: complete\nVerified remote fix' }, 'remote-input')]
+  await f.send()
+  assert.match(f.samples[1], /Verified remote fix/)
+  assert.equal(reads, 1)
+  f.turn.messages = [relayInput({ id: 'progress', source: { node_id: 'n', session_id: 'child-id' },
+    content: 'Progress update' }, 'progress-input')]
+  await f.send()
+  assert.equal(f.samples.length, 2)
+  f.turn.messages = [relayInput({ id: 'remote-board-report', source: { node_id: 'n', session_id: 'kode:notice:task:task-123' },
+    content: '【任务 · Test】执行它的会话「Remote」完成了一轮。它说：\nVerified remote board fix\n请核对：done' }, 'remote-board-input')]
+  await f.send()
+  assert.equal(f.calls.at(-1).report_task, 'task-123')
+  assert.match(f.samples[2], /Verified remote board fix/)
+  assert.equal(reads, 1)
+})
+
+test('child history is read only after authorization and manual proposals are deduplicated', async () => {
+  const f = fixture()
+  let reads = 0
+  f.turn.readChild = async () => {
+    reads++
+    return { events: [
+      { type: 'tool/call', data: { callId: 'proposal', name: 'memory_propose',
+        arguments: JSON.stringify({ body: JSON.parse(result)[0].body }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'proposal', isError: false } } },
+    ] }
+  }
+  const report = id => relayInput({ id, source: { node_id: 'n', session_id: 'child-id' },
+    content: 'Status: complete\nFixed the race' }, id)
+  const digest = f.turn.service.digest
+  f.turn.service.digest = async () => ({ reason: 'disabled' })
+  f.turn.messages = [report('denied')]
+  await f.send()
+  assert.equal(reads, 0)
+  f.turn.service.digest = digest
+  f.turn.messages = [report('allowed')]
+  await f.send()
+  assert.equal(reads, 1)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.logs.at(-1).reason, 'duplicate')
 })
 
 test('the host supplies only verified paths and rejects model-authored restrictions', async () => {

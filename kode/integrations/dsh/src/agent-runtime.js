@@ -1,4 +1,5 @@
 import { botSkillCommands, botSkillTool, readBotSkill } from './bot-capabilities.js'
+import { readParentEvents } from './session-fork.js'
 import { DigestQueue } from './auto-digest.js'
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
@@ -1034,6 +1035,14 @@ export class AgentRuntimeAdapter {
           agent, profile: runtime.profile, model: options.model, messages, conclusion, compacted,
           config: toolsCatalog.memoryConfig.auto_digest, botId: toolsCatalog.botId,
           service: this.ctx.get?.('kodeMessagingTools'), lifetime: this.stop.signal,
+          readChild: async (id, signal) => {
+            const live = this.ctx.sessions?.get?.(id)
+            if (live) return { events: live.snapshotEvents(), cwd: live.header.cwd }
+            const persistence = this.ctx.get?.('sessionPersistence')
+            const record = await persistence?.stat?.(id, { signal })
+            const events = await readParentEvents(this.ctx, id, signal)
+            if (events) return { events, cwd: record?.header.cwd }
+          },
         })
       } else if (compacted) this.digests.compact(agent.id)
       else if (command) this.digests.command(agent.id, command.name)

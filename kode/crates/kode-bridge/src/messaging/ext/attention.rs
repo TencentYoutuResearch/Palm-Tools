@@ -169,6 +169,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
     // Typed-in text is still Kode's, not the user's: runtimes that keep
     // message sources record it as a report.
     let (report_kind, report_title) = report_source(&text);
+    let report_session = except_uuid.clone().or_else(|| (except_id != 0).then(|| except_id.to_string()));
 
     let snapshots = ctx.runtimes.shared_identities();
     let index = hub
@@ -191,7 +192,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         .filter(|id| *id != except_id)
     {
         tokio::spawn(async move {
-            if let Err(e) = ctx.runtimes.command(id, "input", json!({"text": text, "report_kind": report_kind, "report_title": report_title}), &rid).await {
+            if let Err(e) = ctx.runtimes.command(id, "input", json!({"text": text, "report_kind": report_kind, "report_title": report_title, "report_session": report_session}), &rid).await {
                 tracing::warn!(error=%e, "message not posted to the bot's main conversation");
             }
         });
@@ -208,7 +209,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         tokio::spawn(async move {
             if let Err(e) = ctx
                 .runtimes
-                .request("dsh", None, "bot_report", json!({"session_id": session_id, "text": text, "report_kind": report_kind, "report_title": report_title}), &rid)
+                .request("dsh", None, "bot_report", json!({"session_id": session_id, "text": text, "report_kind": report_kind, "report_title": report_title, "report_session": report_session}), &rid)
                 .await
             {
                 tracing::warn!(error=%e, "message not delivered to the bot's unloaded dsh conversation");
