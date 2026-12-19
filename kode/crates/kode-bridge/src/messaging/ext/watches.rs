@@ -936,7 +936,7 @@ pub(super) struct ListQuery {
     after: Option<u64>,
 }
 pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Query<ListQuery>) -> Result<Json<Value>> {
-    super::admin(&hub, &h)?;
+    crate::messaging::api::admin(&hub, &h).map_err(|error| Error(error.0, error.1))?;
     if let Some(bot) = q.bot.as_deref() {
         crate::messaging::bots::require_explicit_id(bot)?;
     }
@@ -990,7 +990,7 @@ fn enabled() -> bool {
 }
 
 pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<Change>) -> Result<Json<Value>> {
-    super::admin(&hub, &h)?;
+    crate::messaging::api::admin(&hub, &h).map_err(|error| Error(error.0, error.1))?;
     Ok(Json(apply_change(&hub, change)?))
 }
 
