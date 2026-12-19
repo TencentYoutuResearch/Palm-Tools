@@ -2844,7 +2844,7 @@ async fn empty_gui_exit_is_ignored_but_a_started_turn_is_reportable() {
 }
 
 #[tokio::test]
-async fn partner_main_overrides_stale_child_link_and_rejects_a_new_link() {
+async fn partner_main_overrides_stale_child_link_and_watch_history_and_rejects_a_new_link() {
     let s = server().await;
     let target = "gui:main";
     let published = publish_as(&s.ctx, target, "claude", "idle", json!([]));
@@ -2854,6 +2854,14 @@ async fn partner_main_overrides_stale_child_link_and_rejects_a_new_link() {
     s.hub.store.save_document("session-tree", 0, json!({"version":1,"links":{
         (target): {"child_id":id,"kind":"helper","parent":"stale-parent"}
     }})).unwrap();
+    s.hub.ext.store.insert_run(&super::store::RunRecord {
+        id: "historical-run".into(), watch_id: "historical-watch".into(),
+        bot: bot["saved_id"].as_str().unwrap().into(), status: "queued".into(), trigger: json!({}),
+        session_id: None, session_uuid: None, workspace: None, summary: String::new(),
+        error: None, seen: false, started: crate::now_ms(), finished: None,
+    }).unwrap();
+    s.hub.ext.store.run_started("historical-run", id, Some(target)).unwrap();
+    s.hub.ext.store.finish_run("historical-run", "completed", "Prior report", None).unwrap();
     let http = reqwest::Client::new();
     let principal = s.hub.store.register(crate::messaging::model::RegisterRequest {
         session_id: target.into(), runtime: "gui".into(), title: "Main".into(), owner_token: None,
@@ -2861,6 +2869,7 @@ async fn partner_main_overrides_stale_child_link_and_rejects_a_new_link() {
     let catalog: Value = http.get(format!("{}/api/v1/messaging/session-tools/catalog",s.url))
         .bearer_auth(&principal.owner_token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_ne!(catalog["memoryConfig"]["read_only"], true);
+    assert_eq!(catalog["delegationAutoTrigger"], true);
     let caller = s.hub.store.register(crate::messaging::model::RegisterRequest {
         session_id: "different-parent".into(), runtime: "dsh".into(), title: "Parent".into(), owner_token: None,
     }).unwrap();
