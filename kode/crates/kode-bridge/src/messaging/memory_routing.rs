@@ -314,13 +314,24 @@ impl Routing {
     }
 
     pub fn inferred_workspaces(&self, bot: &bots::Bot) -> Vec<InferredWorkspace> {
+        self.observed_workspaces(bot, false)
+    }
+
+    fn observed_workspaces(&self, bot: &bots::Bot, include_configured: bool) -> Vec<InferredWorkspace> {
+        use kode_memory::runtime_context::project_identity::registered_boundary;
+
         if !bot.auto_workspace_binding {
             return Vec::new();
         }
         let cutoff = crate::now_ms().saturating_sub(30 * 24 * 60 * 60 * 1000);
-        let excluded: Vec<_> = bot.authorized_workspaces()
+        let configured = bot.authorized_workspaces().filter(|_| !include_configured);
+        let excluded: Vec<_> = configured
             .chain(bot.dismissed_workspaces.iter().map(String::as_str))
             .filter_map(|path| std::fs::canonicalize(path).ok())
+            .collect();
+        let excluded_boundaries: Vec<_> = excluded.iter()
+            .filter_map(|path| registered_boundary(&self.root, path).ok().flatten())
+            .map(|(anchor, _)| anchor)
             .collect();
         let mut grouped: HashMap<String, InferredWorkspace> = HashMap::new();
         let mut seen = std::collections::HashSet::new();
@@ -372,12 +383,17 @@ impl Routing {
             if !path.is_dir() || excluded.contains(&path) || !self.inferable_path(&path) {
                 continue;
             }
+            let boundary = registered_boundary(&self.root, &path).ok().flatten();
+            if boundary.as_ref().is_some_and(|(anchor, _)| {
+                excluded_boundaries.contains(anchor) || !self.inferable_path(anchor)
+            }) {
+                continue;
+            }
             let entry = grouped.entry(name.to_owned()).or_insert_with(|| InferredWorkspace {
                 path: name.into(),
                 source_count: 0,
                 last_active_at: 0,
-                project_scope: kode_memory::runtime_context::project_identity::registered_scope(&self.root, &path)
-                    .ok().flatten().filter(|scope| scope.starts_with("project:")),
+                project_scope: boundary.map(|(_, scope)| scope).filter(|scope| scope.starts_with("project:")),
             });
             entry.source_count += 1;
             entry.last_active_at = entry.last_active_at.max(active);
@@ -398,13 +414,15 @@ impl Routing {
         let project_scope = inherited.filter(|scope| scope.starts_with("project:"));
         let bot_scope = bot.map(bots::Bot::memory_scope);
         let author = bot_scope.clone().unwrap_or(author);
+        // Recent local use is independent of the preference to inherit
+        // every configured workspace, including ones the bot has never used.
         let inferred: std::collections::BTreeSet<_> = bot.into_iter()
-            .flat_map(|bot| self.inferred_workspaces(bot))
+            .flat_map(|bot| self.observed_workspaces(bot, true))
             .filter_map(|workspace| workspace.project_scope)
             .collect();
-        let inferred_default = bot.filter(|bot| bot.authorized_workspaces().next().is_none())
+        let inferred_default = inferred.first()
             .filter(|_| project_scope.is_none() && inferred.len() == 1)
-            .and_then(|_| inferred.first().cloned());
+            .cloned();
         let project_scope = project_scope.or(inferred_default);
         let default_scope = match bot.and_then(|b| b.memory.as_ref()?.default_scope.as_deref()) {
             Some("bot") => bot_scope.clone(),
@@ -780,6 +798,72 @@ mod tests {
         assert!(routing.identity_with_inheritance("bot_demo", Some(&bot), false).authorized_scopes.is_empty());
         bot.auto_workspace_binding = false;
         assert!(routing.inferred_workspaces(&bot).is_empty());
+    }
+
+    #[test]
+    fn main_home_uses_registered_project_from_recent_worktree_with_inheritance_off() {
+        let vault = tempfile::tempdir().unwrap();
+        let fixture = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let repo = fixture.path().join("Projects/Palm-Tools");
+        let unopened = fixture.path().join("Projects/NX2Apple");
+        let group = fixture.path().join("kode/worktrees/Palm-Tools");
+        let checkout = group.join("kode-repair-abcdef");
+        let nested = checkout.join("kode");
+        let impostor = group.join("kode-other-123abc");
+        let home = fixture.path().join("bots/bot_demo");
+        let admin = repo.join(".git/worktrees/repair");
+        for path in [&admin, &nested, &impostor, &home, &unopened.join(".git"), &fixture.path().join(".git")] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        std::fs::write(checkout.join(".git"), format!("gitdir: {}", admin.display())).unwrap();
+        std::fs::write(admin.join("commondir"), "../..").unwrap();
+        std::fs::write(admin.join("gitdir"), checkout.join(".git").to_str().unwrap()).unwrap();
+        let scope = kode_memory::runtime_context::project_scope(vault.path(), &repo).unwrap().unwrap();
+        let other = kode_memory::runtime_context::project_scope(vault.path(), &unopened).unwrap().unwrap();
+
+        let mut bot: bots::Bot = serde_json::from_value(json!({
+            "id":"bot_demo", "name":"demo", "backend_key":"codex",
+            "main_session":{"runtime":"dsh","session_id":"session-main"},
+            "workspaces":[repo, unopened]
+        })).unwrap();
+        let mut directory = Directory {
+            roster: bots::Roster { root: Some(fixture.path().join("bots").display().to_string()), bots: vec![bot.clone()], ..Default::default() },
+            sessions: HashMap::from([
+                ("session-main".into(), Arc::new(json!({"cwd":home}))),
+            ]),
+            ..Default::default()
+        };
+        for (id, cwd) in [("session-worker", nested), ("session-unregistered", impostor)] {
+            directory.parents.insert(id.into(), "session-main".into());
+            directory.local_child_activity.insert(id.into(), crate::now_ms());
+            directory.sessions.insert(id.into(), Arc::new(json!({"cwd":cwd,"status":"idle"})));
+        }
+        let mut routing = Routing {
+            directory: Arc::new(directory),
+            root: vault.path().into(),
+            ..Default::default()
+        };
+        let identity = routing.identity_with_inheritance("session-main", Some(&bot), false);
+        assert_eq!(identity.authorized_scopes, [scope.clone()]);
+        assert_eq!(identity.project_scope.as_deref(), Some(scope.as_str()));
+        assert_eq!(identity.default_scope, identity.project_scope);
+        assert!(!identity.scopes().contains(&other));
+        assert!(routing.inferred_workspaces(&bot).iter().all(|row| row.project_scope.is_none()));
+
+        // DSH often projects a linked checkout onto the configured main
+        // workspace while retaining its actual execution directory.
+        Arc::get_mut(&mut routing.directory).unwrap().sessions.insert(
+            "session-worker".into(),
+            Arc::new(json!({"cwd":repo,"execution_cwd":checkout,"status":"idle"})),
+        );
+        let projected = routing.identity_with_inheritance("session-main", Some(&bot), false);
+        assert_eq!(projected.authorized_scopes, [scope.clone()]);
+        assert_eq!(projected.project_scope.as_deref(), Some(scope.as_str()));
+
+        bot.dismissed_workspaces.push(repo.to_string_lossy().into_owned());
+        let dismissed = routing.identity_with_inheritance("session-main", Some(&bot), false);
+        assert!(dismissed.authorized_scopes.is_empty());
+        assert!(dismissed.project_scope.is_none());
     }
 
     #[test]
