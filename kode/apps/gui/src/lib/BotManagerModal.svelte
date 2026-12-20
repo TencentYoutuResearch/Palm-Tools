@@ -140,7 +140,7 @@
 </dialog>
 
 <style>
-  dialog { width: min(660px, 90vw); max-height: 80vh; color: var(--fg, #ddd); background: var(--bg, #242424); border: 1px solid var(--border-subtle, #484848); border-radius: 12px; padding: 20px; }
+  dialog { width: min(660px, 90vw); max-height: 80vh; overflow-y: auto; color: var(--fg, #ddd); background: var(--bg, #242424); border: 1px solid var(--border-subtle, #484848); border-radius: 12px; padding: 20px; }
   dialog::backdrop { background: #0008; }
   header, footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   h2 { margin: 0; font-size: 17px; }
