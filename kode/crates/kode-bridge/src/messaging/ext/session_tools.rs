@@ -1526,7 +1526,7 @@ async fn exec_sessions_create(
     // shape `kode_dispatch_task` writes, so the existing bot task board and
     // `scheduler::tick` retry it — no second scheduler is introduced.
     let (policy, admission) = crate::messaging::session_lifecycle::admission_for_parent(hub, &caller.session_id);
-    if admission == crate::messaging::session_lifecycle::Admission::Queue && role_limits.is_some() {
+    if admission == crate::messaging::session_lifecycle::Admission::Queue && (role_limits.is_some() || task_id.is_some()) {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "parent session reached its child concurrency limit".into()));
     }
     if admission == crate::messaging::session_lifecycle::Admission::Queue {
