@@ -14,6 +14,8 @@
    * Phase 3 mounted xterm 实例保持常驻,避免 LRU evict 丢 scrollback。
    */
   import { onMount, onDestroy, tick, untrack } from 'svelte'
+  import { updates, startUpdateChecks } from './lib/app_updates'
+  import { dshUpdateMessage, handleDshUpdateAction } from './lib/dsh_updates'
   import WindowsWindowControls from './lib/WindowsWindowControls.svelte'
   const isWindows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)
   import {
@@ -1892,6 +1894,9 @@
     pushToast({ severity: 'error', title: tr('extensions.switch.moveFailed', { title: tab.title || tab.backendKey }), detail: message, durationMs: 8000 })
   }
   function onExtensionViewAction(event: ExtensionViewAction) {
+    if (handleDshUpdateAction(event, postToHost, (detail) => {
+      pushToast({ severity: 'error', title: tr('update.failed'), detail, durationMs: 8000 })
+    })) return
     const panel = $panels.find((p) => p.extension === event.extension && p.view.id === event.view)
     if (panel) return onPanelAction(panel, event)
     if (!$sessionViews.some((v) => v.extension === event.extension && v.view.id === event.view)) return
@@ -1944,6 +1949,9 @@
   function postToHost(message: Record<string, unknown>) {
     if (dshView) void extensionIpc.postToView(dshView.extension, dshView.view.id, message).catch(() => {})
   }
+  $effect(() => {
+    postToHost(dshUpdateMessage($updates))
+  })
   function postPanels() {
     const host = dshView
     if (!host) return
@@ -2273,6 +2281,8 @@
       // 无持久化或失败 — 静默,Browse 自带空默认
     }
   }
+
+  onMount(startUpdateChecks)
 
   onMount(async () => {
     try {

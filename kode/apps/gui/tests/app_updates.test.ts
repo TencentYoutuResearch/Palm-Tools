@@ -165,3 +165,35 @@ test('Electron installs signed updates and leaves portable downloads available f
     delete window.kodeShell
   }
 })
+
+test('DSH bridge posts serializable state and only accepts actions from the DSH view', async () => {
+  const { handleDshUpdateAction } = await import('../src/lib/dsh_updates.ts')
+  let attempts = 0
+  mockIPC(cmd => {
+    if (cmd === 'plugin:app|version') return '0.3.0'
+    if (cmd === 'check_app_update') { attempts++; return { update: metadata(7, '0.4.0') } }
+    if (cmd === 'plugin:updater|download_and_install') throw new Error('download failed')
+    throw new Error(cmd)
+  })
+  const messages: unknown[] = []
+  const errors: string[] = []
+  const send = (action: string, view = 'dsh') => handleDshUpdateAction(
+    { extension: 'kode.new-ui', view, action },
+    message => messages.push(message), error => errors.push(error),
+  )
+  assert.equal(send('app-update-check', 'other'), false)
+  assert.equal(send('app-update-restart'), true)
+  assert.equal(send('app-update-check'), true)
+  await flush()
+  assert.equal(attempts, 1)
+  assert.deepEqual(errors, [])
+  send('app-update-state')
+  assert.deepEqual(messages, [{
+    type: 'kode-app-update', update: { version: '0.4.0', manual: false },
+    currentVersion: '0.3.0', phase: 'idle', downloaded: 0, contentLength: null, error: '',
+  }])
+  send('app-update-install')
+  await flush()
+  assert.match(errors[0], /download failed/)
+  assert.equal(get(updates).phase, 'idle')
+})

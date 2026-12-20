@@ -1514,10 +1514,10 @@ input[data-pending],[data-pending]>input{opacity:.55}
 @media(hover:hover) and (prefers-reduced-motion:no-preference){.kode-settings-page .kode-settings-nav button:active,.kode-background-mode>button:active,.kode-avatar-choice:active:not(:disabled),.kode-source-target-option:active:not(:disabled){transform:scale(.97)}.kode-settings-page .kode-settings-nav button,.kode-background-mode>button,.kode-avatar-choice,.kode-source-target-option{transition:background-color 120ms ease,color 120ms ease,border-color 120ms ease,transform 120ms ease}}
 @media(pointer:coarse){.kode-settings-page .kode-settings-nav button{min-height:40px}}
 [data-slot="settings.launcher"]:has(.kode-account-launcher){flex:1;min-width:0}
-.kode-account-launcher{box-sizing:border-box;width:100%}
+.kode-account-launcher{box-sizing:border-box;width:100%;display:flex;align-items:center;gap:4px}
 .kode-account-launcher[data-collapsed="false"]{padding-inline:calc(var(--dsh-sidebar-paint-inset,3px) + 1px)}
 .kode-dsh-native-host{position:fixed;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none}
-.kode-account-trigger{box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;padding:7px 9px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;transition:background-color 120ms ease,border-color 120ms ease}
+.kode-account-trigger{box-sizing:border-box;display:flex;align-items:center;gap:10px;flex:1;min-width:0;width:100%;padding:7px 9px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;transition:background-color 120ms ease,border-color 120ms ease}
 .kode-account-trigger:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .kode-account-trigger[data-collapsed="true"]{justify-content:center;padding:6px}
 .kode-account-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5b8def) 22%,var(--dsw-alias-bg-layer2));color:var(--dsw-alias-label-primary);font-size:12px;font-weight:700;flex:none;overflow:visible}
@@ -1577,7 +1577,17 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-success-note{color:var(--dsw-alias-state-success-primary,#22c55e)}
 .kode-sidebar-session-actions{display:flex;flex:1;min-width:0;flex-direction:column;gap:6px}
 .kode-sidebar-session-actions[data-collapsed="true"]{flex:none;width:36px}
-.kode-account-launcher>span,.kode-device-switcher>span{width:100%}
+.kode-account-launcher>span{flex:1;min-width:0}
+.kode-device-switcher>span{width:100%}
+.kode-account-update{position:relative;display:grid;place-items:center;flex:none;width:28px;height:28px;padding:0;border:1px solid currentColor;border-radius:7px;color:var(--dsw-alias-brand-primary,#5b8def);background:transparent;cursor:pointer}
+.kode-account-update:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.kode-account-update:disabled{cursor:default}
+.kode-account-update::after{content:"";position:absolute;bottom:1px;left:0;width:var(--kode-update-progress,0%);height:2px;background:currentColor;border-radius:2px}
+/* The collapsed rail can leave only 36px between its side paddings.
+   Center the 28px avatar and 18px control together within the rail. */
+.kode-account-launcher[data-collapsed="true"]:has(.kode-account-update){gap:0;width:max(100%,46px);margin-inline:min(0px,calc((100% - 46px) / 2))}
+.kode-account-launcher[data-collapsed="true"]:has(.kode-account-update) .kode-account-trigger{padding-inline:0;border-inline:0}
+.kode-account-launcher[data-collapsed="true"] .kode-account-update{width:18px;height:24px}
 .kode-device-switcher-btn{box-sizing:border-box;display:flex;align-items:center;gap:7px;width:100%;padding:6px 10px;border-radius:9px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;cursor:pointer;text-align:left}
 .kode-device-switcher[data-collapsed="true"] .kode-device-switcher-btn{justify-content:center;height:36px;padding:0}
 [data-windows-titlebar] .kode-device-switcher[data-collapsed="true"][data-remote="false"]{display:none}

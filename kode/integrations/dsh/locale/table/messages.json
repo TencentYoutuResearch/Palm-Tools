@@ -22,6 +22,27 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "升级 Kode 至 {version}": {
+      "en": "Update Kode to {version}"
+    },
+    "正在下载更新…": {
+      "en": "Downloading update…"
+    },
+    "正在下载更新… {progress}%": {
+      "en": "Downloading update… {progress}%"
+    },
+    "正在安装更新…": {
+      "en": "Installing update…"
+    },
+    "重启 Kode 以完成更新": {
+      "en": "Restart Kode to finish updating"
+    },
+    "下载 Kode {version}": {
+      "en": "Download Kode {version}"
+    },
+    "Kode 更新失败：{error}": {
+      "en": "Kode update failed: {error}"
+    },
     "自动关联工作区与项目记忆": {
       "en": "Automatically associate workspaces and project memory"
     },
