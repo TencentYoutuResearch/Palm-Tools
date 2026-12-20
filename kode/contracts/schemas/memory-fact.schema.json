@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "created": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "title": {
+      "type": "string"
+    },
+    "host_local": {
+      "type": "boolean",
+      "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+    },
+    "verified_by": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^(?:walkthrough:(?!\\.{1,2}$)[A-Za-z0-9._-]+|(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*(?!\\.{1,2}$)[A-Za-z0-9._-]+)$"
+      },
+      "maxItems": 16
+    }
+  },
+  "required": [
+    "id",
+    "author",
+    "scope",
+    "created"
+  ]
+}

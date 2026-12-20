@@ -1,3 +1,4 @@
+import { validate } from '../../../contracts/validate.mjs'
 /** Test the host against a real Rust backend: KODE_TEST_BACKEND_URL / KODE_TEST_TOKEN_FILE. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -26,7 +27,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     parallel: async () => { flushed = true },
   } }
-  agent.inbox = { remove: id => { const index = received.findIndex(message => message.id === id); if (index >= 0) received.splice(index, 1) } }
+  // This fixture models an agent that cannot retract accepted inputs.
   const ctx = { agents: { list: () => [agent], get: target => target === id ? agent : undefined },
     logger: { warn() {} }, on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
     effect: callback => { const dispose = callback(); disposers.push(dispose) }, inject() {},
@@ -48,6 +49,8 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     assert.match(creationSchema.properties.title.description, /kode_sessions_list/)
     const directory = await tools.get('kode_sessions_list').execute({}, { agent })
     assert.deepEqual(directory.delegationRoles, roles)
+    const catalog = await tools.get('kode_sessions_list').execute({ view: 'catalog' }, { agent })
+    assert.deepEqual(validate('sessions-list-catalog', catalog), { ok: true, errors: [] })
     roles = []
     assert.deepEqual((await tools.get('kode_sessions_list').execute({}, { agent })).delegationRoles, [])
     const own = directory.sessions.find(s => s.address.session_id === id)
@@ -126,6 +129,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     BackendClient.prototype.call = originalCall
     releaseRecovery()
     const reply = await tools.get('kode_sessions_send').execute({ ...other.session.address, content: 'Review completed', idempotency_key: randomUUID(), in_reply_to: message.id }, { agent })
+    assert.deepEqual(validate('sessions-send', reply), { ok: true, errors: [] })
     assert.equal(reply.message.source.session_id, id)
     assert.equal(reply.message.in_reply_to, message.id)
     const cursor = (await tools.get('kode_sessions_read').execute({ after: 0 }, { agent })).cursor
@@ -296,7 +300,7 @@ test('incoming session messages steer a ready native turn without losing durable
     const peer = admin.forSession(other.owner_token)
     const send = (content, title, interrupt) => peer.call('/api/v1/messaging/messages', { target: own.address, content, title, interrupt, idempotency_key: randomUUID() })
 
-    const active = await send('Adjust the running work using this review', 'Review feedback')
+    const active = await send('Adjust the running work using this review', 'Review feedback', true)
     await waitForGate(flushStarted, 'runtime never flushed queued message')
     const expectedId = deliveryInputId(active.id)
     const pending = await delivery(active)

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "role_key": {
+        "type": "string"
+      },
+      "agent": {
+        "type": "string"
+      },
+      "model": {
+        "type": "string"
+      },
+      "repo_slug": {
+        "type": "string"
+      },
+      "last_outcome": {
+        "type": "string"
+      },
+      "total_runs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "completed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "blocked_or_failed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "active": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "rework_count": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "last_updated_ms": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "avg_duration_ms": {
+        "type": "number",
+        "minimum": 0
+      },
+      "median_duration_ms": {
+        "type": "number",
+        "minimum": 0
+      },
+      "success_rate": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "health_status": {
+        "enum": [
+          "cold",
+          "healthy",
+          "degraded"
+        ]
+      }
+    },
+    "required": [
+      "role_key",
+      "agent",
+      "model",
+      "repo_slug",
+      "last_outcome",
+      "total_runs",
+      "completed",
+      "blocked_or_failed",
+      "active",
+      "rework_count",
+      "last_updated_ms",
+      "avg_duration_ms",
+      "median_duration_ms",
+      "success_rate",
+      "health_status"
+    ]
+  }
+}

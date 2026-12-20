@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "message": {
+      "type": "object",
+      "properties": {
+        "relation": {
+          "enum": [
+            "child_assignment",
+            "child_report",
+            "peer_request",
+            "peer_reply"
+          ]
+        },
+        "interrupt": {
+          "type": "boolean",
+          "description": "Resolved wire policy: false is explicit; true may be omitted by the serializer. For send requests, absent interrupt defaults to false for peers and true for parent/child messages."
+        },
+        "id": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "content"
+      ]
+    }
+  },
+  "required": [
+    "message"
+  ]
+}

@@ -12,7 +12,8 @@
         "kode/apps/shell-electron/daemon-env.mjs",
         "kode/apps/gui/src/lib/runtime_switch.ts",
         "kode/crates/kode-engine/src/extensions/**",
-        "kode/integrations/dsh/src/host.js"
+        "kode/integrations/dsh/src/host.js",
+        "kode/integrations/dsh/src/session-search.js"
       ],
       "ipc_or_routes": [
         "extension_view_show"
@@ -20,6 +21,10 @@
       "assertions": [
         "Dead proxy loopback startup",
         "Embedded bridges and nonempty viewport"
+      ],
+      "linked_invariants": [
+        "host-lossless-json",
+        "sessions-catalog-budget"
       ]
     },
     {
@@ -125,6 +130,7 @@
         "kode/integrations/dsh/src/nodes-api.js",
         "kode/integrations/dsh/src/agent-client/account-devices.js",
         "kode/integrations/dsh/src/agent-client/remote-device-conversation.js",
+        "kode/crates/kode-bridge/src/node_directory.rs",
         "kode/crates/kode-bridge/src/node_directory.rs"
       ],
       "ipc_or_routes": [
@@ -166,7 +172,13 @@
         "kode/integrations/dsh/src/workspace-registry.js",
         "kode/crates/kode-bridge/src/messaging/bots.rs",
         "kode/crates/kode-bridge/src/messaging/agents.rs",
-        "kode/crates/kode-bridge/src/messaging/workspaces.rs"
+        "kode/crates/kode-bridge/src/messaging/workspaces.rs",
+        "kode/crates/kode-bridge/src/messaging/memory_routing.rs",
+        "kode/apps/gui/src/lib/BotManagerModal.svelte",
+        "kode/integrations/dsh/src/delegation-roles.js",
+        "kode/integrations/dsh/src/agent-client/delegation-settings.js",
+        "kode/crates/kode-bridge/src/messaging/delegation_roles.rs",
+        "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs"
       ],
       "ipc_or_routes": [
         "/api/kode/agents",
@@ -179,6 +191,12 @@
         "Regular and narrow viewport",
         "Typed folder persists and skills has no stale errors",
         "Fake ACP remains selected after opening appearance and returning"
+      ],
+      "linked_invariants": [
+        "memory-routing-registered-project",
+        "memory-routing-legacy-session-id",
+        "memory-routing-observed-worktree",
+        "delegation-role-hard-caps"
       ]
     },
     {
@@ -214,8 +232,15 @@
         "kode/apps/gui/src/lib/BotManagerModal.svelte",
         "kode/apps/shell-electron/views.mjs"
       ],
-      "ipc_or_routes": ["spawn_session", "mutate_bots"],
-      "assertions": ["DSH to TUI without renderer errors", "Partner PTY and native management", "Internal directories hidden"]
+      "ipc_or_routes": [
+        "spawn_session",
+        "mutate_bots"
+      ],
+      "assertions": [
+        "DSH to TUI without renderer errors",
+        "Partner PTY and native management",
+        "Internal directories hidden"
+      ]
     }
   ]
 }
