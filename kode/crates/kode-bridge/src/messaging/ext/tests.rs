@@ -1014,7 +1014,7 @@ async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_surviv
     state["value"]["desktop_backends"]["custom-review"] = conf;
     s.hub.store.save_document("agents", state["revision"].as_u64().unwrap(), state["value"].clone()).unwrap();
 
-    let on = json!({"id":"review","name":"评审","description":"检查提交","profileId":"review-agent","model":"test-model","reasoningEffort":"high","enabled":true});
+    let on = json!({"id":"review","name":"评审","description":"检查提交","profileId":"review-agent","model":"test-model","reasoningEffort":"high","enabled":true,"readOnly":true,"permissionCeiling":"acceptEdits","maxDepth":1,"maxChildren":1});
     let off = json!({"id":"off","enabled":false,"name":"off","description":"paused","profileId":"review-agent"});
     let removed = json!({"id":"removed","enabled":true,"name":"old","description":"deleted agent","profileId":"no-longer-exists"});
     let document = format!("{root}/workbench/documents/delegation-roles");
@@ -1031,6 +1031,8 @@ async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_surviv
     assert_eq!(published.len(), 1);
     assert_eq!(published[0]["agent"], "Reviewer");
     assert_eq!(published[0]["reasoningEffort"], "high");
+    assert_eq!(published[0]["readOnly"], true);
+    assert_eq!(published[0]["maxChildren"], 1);
     assert!(!directory.to_string().contains("never-publish"));
     let args = json!({"title":"Review-Change","task":"Inspect changes","runtime":"tui","cwd":work.path(),
         "idempotency_key":"one-review","role_id":"review"});
@@ -1039,6 +1041,9 @@ async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_surviv
     let mut conflict = args.clone();
     conflict["agent"] = json!("other");
     assert!(create(&conflict).send().await.unwrap().status().is_client_error());
+    let mut escalation = args.clone();
+    escalation["permission_mode"] = json!("acceptEdits");
+    assert_eq!(create(&escalation).send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
     let result: Value = create(&args).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(result["profile_id"], "review-agent");
     assert_eq!(result["reasoning_effort"], "high");
@@ -1048,6 +1053,18 @@ async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_surviv
     assert_eq!(first["model"], "test-model");
     assert_eq!(first["reasoning_effort"], "high");
     assert_eq!(first["strict_selection"], true);
+    assert_eq!(first["permission_mode"], "plan");
+    assert_eq!(result["roleReadOnly"], true);
+    let child = result["target"]["session_id"].as_str().unwrap();
+    assert_eq!(s.hub.ext.store.state(&format!("role_session:{child}")).unwrap().unwrap()["permissionCeiling"], "plan");
+    let mut second = args.clone();
+    second["idempotency_key"] = json!("second-review");
+    assert_eq!(create(&second).send().await.unwrap().status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    let depth_response = http.post(format!("{root}/session-tools/call")).bearer_auth(ADMIN)
+        .json(&json!({"caller_session":child, "name":"kode_sessions_create","arguments":second}))
+        .send().await.unwrap();
+    assert_eq!(depth_response.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(depth_response.text().await.unwrap().contains("maxDepth"));
     save(1, json!([])).send().await.unwrap().error_for_status().unwrap();
     let retry: Value = create(&args).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(result, retry);

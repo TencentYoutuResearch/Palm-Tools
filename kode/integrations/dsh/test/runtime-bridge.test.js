@@ -374,7 +374,10 @@ test('mobile session creation applies the shared default model, effort and Fast'
     profiles: { list: () => [profile], defaultModelFor: () => ({ model: 'fast-model', reasoningEffort: 'high', fast: true }), bind: async () => {}, binding: () => ({ profile }) },
     hasRuntime: () => true, recordBinding() {}, adapter: { listModels: async (...args) => { probes.push(args); return [{ id: 'fast-model', ...(args[2] === 'fast-model' ? { reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high', fastCapability: { transport: 'service-tier', tier: 'priority', defaultEnabled: false } } : {}) }] } },
   }
+  let preset = 'workspace-write'
   const services = {
+    permissionPresets: { names: ['read-only', 'workspace-write', 'danger-full-access'],
+      set: (_session, mode) => { preset = mode }, current: () => preset, catalog: () => ({ options: [] }) },
     kodeAgents: runtime, agents: { get: () => undefined },
     workspaceRegistry: { resolveByPath: async path => ({ id: 'workspace', path, title: 'Workspace' }) },
     sessionController: { create: async request => { agent.id = request.sessionId; rows.push({ sessionId: request.sessionId, cwd: '/tmp', blank: true }); return { sessionId: request.sessionId } }, resolveAgent: async () => ({ agent }), list: async () => ({ items: rows }) },
@@ -389,6 +392,16 @@ test('mobile session creation applies the shared default model, effort and Fast'
   const override = await bridge.execute({ id: 'create-fast-off', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: '/tmp', fast: false } })
   assert.equal(override.fast, false)
   assert.equal(session.snapshotEvents().findLast(event => event.type === 'plugin:kode/model-fast').data.fast, false)
+  const capped = await bridge.execute({ id: 'read-only-role', kind: 'create_session',
+    payload: { backend_key: 'dsh:worker', cwd: '/tmp', rolePermissionCeiling: 'plan', roleReadOnly: true } })
+  assert.equal(preset, 'read-only')
+  assert.equal(capped.roleReadOnly, true)
+  assert.equal(capped.rolePermissionCeiling, 'plan')
+  assert.deepEqual(session.snapshotEvents().findLast(event => event.type === 'plugin:kode/role-permission').data,
+    { permissionCeiling: 'plan', roleReadOnly: true })
+  await assert.rejects(bridge.execute({ id: 'raise-role-mode', kind: 'mode', session_id: capped.runtime_session_id,
+    payload: { mode: 'workspace-write' } }), /permission ceiling is plan/)
+  assert.equal(preset, 'read-only')
   runtime.adapter.listModels = async () => [{ id: 'fast-model' }]
   await assert.rejects(bridge.execute({ id: 'unsupported', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: '/tmp', fast: true } }), /Fast/)
 })

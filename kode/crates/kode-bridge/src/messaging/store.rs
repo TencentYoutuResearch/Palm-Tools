@@ -441,9 +441,9 @@ impl Store {
     }
     /// Insert or deduplicate under one database lock. Changed payloads never reuse an id/key.
     pub fn insert(&self, m: Message) -> Result<Message> {
-        self.insert_message(m, false)
+        self.insert_message(m, false, false)
     }
-    pub(super) fn insert_message(&self, m: Message, managed: bool) -> Result<Message> {
+    pub(super) fn insert_message(&self, m: Message, managed: bool, default_interrupt: bool) -> Result<Message> {
         let mut db = self.db.lock();
         let previous: Option<String> = db.query_row("SELECT body FROM messages WHERE id=?1 OR (source_node=?2 AND source_session=?3 AND idem=?4)", params![m.id,m.source.node_id,m.source.session_id,m.idempotency_key], |r| r.get(0)).optional()?;
         if let Some(body) = previous {
@@ -468,7 +468,7 @@ impl Store {
                 || p.images != m.images
                 || p.idempotency_key != m.idempotency_key
                 || p.in_reply_to != m.in_reply_to
-                || p.interrupt != m.interrupt
+                || (!default_interrupt && p.interrupt != m.interrupt)
                 || p.hop_count != m.hop_count
                 || p.expires_at.saturating_sub(p.created_at)
                     != m.expires_at.saturating_sub(m.created_at)
@@ -740,6 +740,7 @@ mod query_tests {
     }
     fn message(id: &str, source: &str, target: &str, session: &str, status: Status) -> Message {
         Message {
+            relation: None,
             id: id.into(),
             source: Address {
                 node_id: source.into(),

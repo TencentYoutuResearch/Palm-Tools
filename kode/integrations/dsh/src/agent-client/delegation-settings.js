@@ -58,6 +58,10 @@
         reasoningEffort: normalized.reasoningEffort,
         fast: normalized.fast,
         modelConfig: normalized.modelConfig,
+        permissionCeiling: role.permissionCeiling ?? '',
+        readOnly: role.readOnly === undefined ? '' : String(role.readOnly),
+        maxDepth: role.maxDepth ?? '',
+        maxChildren: role.maxChildren ?? '',
       }
     })
     const store = directory(undefined, 'local', true, draft.profileId, draft.model || undefined)
@@ -94,6 +98,11 @@
     const submit = (e) => {
       e.preventDefault()
       const out = { id: role.id, enabled: role.enabled, profileId: draft.profileId, name: draft.name.trim(), description: draft.description.trim() }
+      if (draft.permissionCeiling) out.permissionCeiling = draft.permissionCeiling
+      if (draft.readOnly !== '') out.readOnly = draft.readOnly === 'true'
+      for (const key of ['maxDepth', 'maxChildren']) {
+        if (draft[key] !== '') out[key] = Number(draft[key])
+      }
       if (draft.model) {
         out.model = draft.model
         if (draft.reasoningEffort) out.reasoningEffort = draft.reasoningEffort
@@ -133,6 +142,16 @@
           h('textarea', { value: draft.description, maxLength: 1000, rows: 3, required: true, disabled: busy, 'aria-label': '职责描述', onChange: (e) => set({ description: e.target.value }) })),
         h(SelectField, { label: 'Agent', value: draft.profileId, options: profileOptions, disabled: busy, onChange: (v) => set({ profileId: v, model: '', reasoningEffort: '', fast: undefined, modelConfig: {} }) }),
         h(SelectField, { label: '模型', value: draft.model, options: modelOptions, disabled: busy || loading, onChange: (v) => set({ model: v, reasoningEffort: '', fast: undefined, modelConfig: {} }) }),
+        h(SelectField, { label: '权限上限', value: draft.permissionCeiling, disabled: busy,
+          options: [{ value: '', label: '继承上限' }, ...['plan', 'default', 'acceptEdits', 'bypassPermissions'].map(value => ({ value, label: value }))],
+          onChange: permissionCeiling => set({ permissionCeiling }) }),
+        h(SelectField, { label: '只读', value: draft.readOnly, disabled: busy,
+          options: [{ value: '', label: '未设置' }, { value: 'true', label: '开启' }, { value: 'false', label: '关闭' }],
+          onChange: readOnly => set({ readOnly }) }),
+        ...[['maxDepth', '最大嵌套深度', 8], ['maxChildren', '同职责最大活跃子会话数', 64]].map(([key, label, max]) =>
+          h('label', { key, className: 'kode-field' }, h('span', null, label),
+            h('input', { type: 'number', min: 1, max, step: 1, value: draft[key], disabled: busy,
+              onChange: event => set({ [key]: event.target.value }) }))),
         showEffort ? h(SelectField, { label: '推理强度', value: draft.reasoningEffort, options: effortOptions, disabled: busy, onChange: (v) => set({ reasoningEffort: v }) }) : null,
         fastCap ? h('div', { className: 'kode-default-fast' }, h('span', null, 'Fast'), h(FastSwitch, { checked: Boolean(draft.fast ?? fastCap.defaultEnabled), disabled: busy, onChange: (fast) => set({ fast }) })) : null,
         ...configOptions.map((parameter) => {

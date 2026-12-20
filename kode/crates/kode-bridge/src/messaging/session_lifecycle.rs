@@ -1402,6 +1402,7 @@ mod tests {
         }).is_err());
         hub.archiving.lock().remove(&addr("archived-child"));
         let expired_inbound = super::super::model::Message {
+            relation: None,
             id: uuid::Uuid::new_v4().to_string(),
             source: super::super::model::Address { node_id: "peer-node".into(), session_id: "peer-session".into() },
             target: addr("remote-target"),
@@ -1456,6 +1457,7 @@ mod tests {
 
         let now = crate::now_ms();
         let live_inbound = super::super::model::Message {
+            relation: None,
             id: uuid::Uuid::new_v4().to_string(),
             source: super::super::model::Address { node_id: "peer-node".into(), session_id: "peer-session".into() },
             target: addr("remote-target"),

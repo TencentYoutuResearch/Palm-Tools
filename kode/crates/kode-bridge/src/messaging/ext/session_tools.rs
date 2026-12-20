@@ -142,6 +142,12 @@ fn session_aliases(hub: &Hub, snapshots: &[Value]) -> std::collections::HashMap<
     aliases
 }
 
+pub(in crate::messaging) fn session_keys(hub: &Hub, session: &str) -> Vec<String> {
+    let Some(ctx) = hub.ctx.upgrade() else { return vec![session.to_owned()] };
+    let aliases = session_aliases(hub, &ctx.runtimes.shared_identities());
+    bot_prompt::expand_session_key(session, &aliases)
+}
+
 fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> CallerCtx {
     let snapshots = bridge_ctx.runtimes.shared_identities();
     let aliases = session_aliases(hub, &snapshots);
@@ -803,18 +809,38 @@ pub(super) async fn call(
     headers: HeaderMap,
     Json(req): Json<CallReq>,
 ) -> Result<Json<Value>> {
-    let caller = resolve_caller(&hub, &headers, req.caller_session.as_deref())?;
+    let mut caller = resolve_caller(&hub, &headers, req.caller_session.as_deref())?;
+    if let Some(role) = hub.ext.store.state(&format!("role_session:{}", caller.session_id))? {
+        if let Some(ceiling) = role["permissionCeiling"].as_str() {
+            if caller.permission_mode.as_deref().is_none_or(|mode| permission_rank(mode) > permission_rank(ceiling)) {
+                caller.permission_mode = Some(ceiling.to_owned());
+            }
+        }
+    }
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     if req.name == "kode_sessions_create" && !delegation_enabled(bot.as_ref()) {
         return Err(forbidden("Session delegation is disabled for this bot"));
     }
-    let mut args = if req.arguments.is_null() {
+    let args = if req.arguments.is_null() {
         json!({})
     } else {
         req.arguments
     };
 
+    if req.name == "kode_sessions_create" && args["permission_mode"].as_str()
+        .is_some_and(|mode| !mode.trim().is_empty() && normalize_permission_alias(mode) != "plan")
+    {
+        if let Some(id) = args["role_id"].as_str() {
+            if delegation_roles::enabled(&hub, bot.as_ref()).await?.iter()
+                .any(|role| role.id == id && role.read_only == Some(true))
+            {
+                return Err(forbidden("read-only delegation role requires permission_mode plan"));
+            }
+        }
+    }
+
+    let mut policy_ceiling = None;
     // P2.2: device × workspace × action gate runs before any mutating tool.
     if matches!(req.name.as_str(), "kode_sessions_create" | "kode_node_session_send") {
         let node = args["node_id"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
@@ -835,21 +861,7 @@ pub(super) async fn call(
             super::orchestration_tools::GateOutcome::Allow {
                 effective_permission: Some(eff),
             } if req.name == "kode_sessions_create" => {
-                let explicit = args["permission_mode"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(req_mode) = explicit {
-                    let req_norm = normalize_permission_alias(req_mode);
-                    let eff_norm = normalize_permission_alias(&eff);
-                    if permission_rank(req_norm) > permission_rank(eff_norm) {
-                        return Err(forbidden(format!(
-                            "permission escalation refused: requested {req_mode} exceeds policy ceiling {eff}"
-                        )));
-                    }
-                } else if let Some(map) = args.as_object_mut() {
-                    map.insert("permission_mode".into(), json!(eff));
-                }
+                policy_ceiling = Some(eff);
             }
             super::orchestration_tools::GateOutcome::Allow { .. } => {}
         }
@@ -921,7 +933,7 @@ pub(super) async fn call(
             result
         }
         "kode_sessions_create" => {
-            exec_sessions_create(&hub, &bridge_ctx, &caller, bot.as_ref(), &args).await?
+            exec_sessions_create(&hub, &bridge_ctx, &caller, bot.as_ref(), &args, policy_ceiling.as_deref()).await?
         }
         "kode_sessions_link" => exec_sessions_link(&hub, &caller, &args)?,
         "kode_worktrees_list" => exec_worktrees_list(&hub, &caller, &args).await?,
@@ -1156,6 +1168,18 @@ fn worktree_option(raw: &Value) -> Result<Option<Value>> {
     Ok(Some(raw.clone()))
 }
 
+pub(super) fn check_role_mode(hub: &Hub, sessions: &[&str], mode: &str) -> Result<()> {
+    for session in sessions {
+        let Some(role) = hub.ext.store.state(&format!("role_session:{session}"))? else { continue };
+        let ceiling = role["permissionCeiling"].as_str().unwrap_or("plan");
+        let normalized = normalize_permission_alias(mode);
+        if !bots::PERMISSION_MODES.contains(&normalized) || permission_rank(normalized) > permission_rank(ceiling) {
+            return Err(forbidden(format!("delegation role permission ceiling is {ceiling}")));
+        }
+    }
+    Ok(())
+}
+
 fn resolve_permission_mode(
     caller: &CallerCtx,
     bot: Option<&bots::Bot>,
@@ -1201,6 +1225,7 @@ async fn exec_sessions_create(
     caller: &CallerCtx,
     bot: Option<&bots::Bot>,
     args: &Value,
+    policy_ceiling: Option<&str>,
 ) -> Result<Value> {
     let title = validate_session_title(args["title"].as_str().unwrap_or_default())?;
     let task_text = args["task"].as_str().unwrap_or_default().trim();
@@ -1219,7 +1244,8 @@ async fn exec_sessions_create(
     // Keep an initial creation and its concurrent retries in order, including
     // when two requests use the same key but choose different routing styles.
     static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
-    let bucket = u8::from_str_radix(&digest[..2], 16).expect("hex digest") as usize % LOCKS.len();
+    let parent_digest = store::digest(&caller.session_id);
+    let bucket = u8::from_str_radix(&parent_digest[..2], 16).expect("hex digest") as usize % LOCKS.len();
     let _guard = LOCKS[bucket].lock().await;
 
     let role_request = if let Some(raw) = args.get("role_id") {
@@ -1260,11 +1286,16 @@ async fn exec_sessions_create(
         let text = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
         let backend = resolve_backend_key(hub, bridge_ctx, caller, bot, text("agent")).await?;
         let mut payload = json!({"backend_key":backend,"title":title,"prompt":task_text,"idempotency_key":idempotency_key});
+        if let (Some(mode), Some(ceiling)) = (text("permission_mode"), policy_ceiling) {
+            if permission_rank(mode) > permission_rank(ceiling) {
+                return Err(forbidden(format!("permission escalation refused: requested {mode} exceeds policy ceiling {ceiling}")));
+            }
+        }
         if text("permission_mode").is_some() || bot.is_some() || caller.permission_mode.is_some() {
             payload["permission_mode"] = json!(resolve_permission_mode(
                 caller,
                 bot,
-                text("permission_mode")
+                text("permission_mode").or(policy_ceiling)
             )?);
         }
         // A workspace name/id is resolved against the *target node's* registry
@@ -1362,6 +1393,7 @@ async fn exec_sessions_create(
     let worktree_options = worktree_option(&args["worktree"])?;
     let mut profile_id = None;
     let mut route_to_pin = None;
+    let mut role_limits = None;
     let (mut backend_key, mut model, mut effort, fast, model_config) = if let Some((id, _)) = &role_request {
         // Persist the route before issuing a runtime request. A lost reply or
         // an interrupted assignment may need the same payload after an edit.
@@ -1372,6 +1404,7 @@ async fn exec_sessions_create(
             delegation_roles::enabled(hub, bot).await?.into_iter().find(|role| role.id == *id)
                 .ok_or_else(|| bad("delegation role is disabled or no longer exists"))?
         };
+        role_limits = Some(role.clone());
         let mut model = role.model.clone();
         let mut effort = role.reasoning_effort.clone();
         let key = if let Some(key) = saved_role_route.as_ref().and_then(|s| s["backend_key"].as_str()) {
@@ -1427,8 +1460,48 @@ async fn exec_sessions_create(
             profile_id = Some(id.to_owned());
         }
     }
-    let permission_mode =
-        resolve_permission_mode(caller, bot, args["permission_mode"].as_str())?;
+    let explicit = args["permission_mode"].as_str().map(str::trim).filter(|mode| !mode.is_empty());
+    let role_read_only = role_limits.as_ref().is_some_and(|role| role.read_only == Some(true));
+    if role_read_only && explicit.is_some_and(|mode| normalize_permission_alias(mode) != "plan") {
+        return Err(forbidden("read-only delegation role requires permission_mode plan"));
+    }
+    let permission_mode = if let Some(role) = &role_limits {
+        if explicit.is_some_and(|mode| !bots::PERMISSION_MODES.contains(&normalize_permission_alias(mode))) {
+            return Err(bad("invalid permission_mode"));
+        }
+        let ceiling = if role_read_only { Some("plan") } else { role.permission_ceiling.as_deref() };
+        [
+            explicit.map(normalize_permission_alias).or(policy_ceiling).or(Some("default")),
+            bot.map(|bot| bot.permission_ceiling.as_str()),
+            caller.permission_mode.as_deref(),
+            ceiling,
+            policy_ceiling,
+        ].into_iter().flatten().map(normalize_permission_alias)
+            .min_by_key(|mode| permission_rank(mode)).unwrap_or("plan").to_owned()
+    } else {
+        let requested = explicit.or(policy_ceiling);
+        if let (Some(mode), Some(ceiling)) = (explicit, policy_ceiling) {
+            if permission_rank(mode) > permission_rank(ceiling) {
+                return Err(forbidden(format!("permission escalation refused: requested {mode} exceeds policy ceiling {ceiling}")));
+            }
+        }
+        resolve_permission_mode(caller, bot, requested)?
+    };
+    if let Some(role) = &role_limits {
+        use crate::messaging::session_tree;
+        let tree = hub.store.document(session_tree::DOCUMENT)?;
+        let links = &tree["value"]["links"];
+        let parent_keys = session_keys(hub, &caller.session_id);
+        if role.max_depth.is_some_and(|max| parent_keys.iter().any(|key| session_tree::depth(links, key) >= usize::from(max))) {
+            return Err(forbidden(format!("delegation role {} exceeds maxDepth", role.id)));
+        }
+        if let Some(max) = role.max_children {
+            let resume = saved_role_route.as_ref().and_then(|row| row["target_session_id"].as_str());
+            if session_tree::active_role_children(hub, links, &parent_keys, &role.id, resume)? >= usize::from(max) {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, format!("delegation role {} reached maxChildren ({max})", role.id)));
+            }
+        }
+    }
     let task_id = args["task_id"]
         .as_str()
         .map(str::trim)
@@ -1453,6 +1526,9 @@ async fn exec_sessions_create(
     // shape `kode_dispatch_task` writes, so the existing bot task board and
     // `scheduler::tick` retry it — no second scheduler is introduced.
     let (policy, admission) = crate::messaging::session_lifecycle::admission_for_parent(hub, &caller.session_id);
+    if admission == crate::messaging::session_lifecycle::Admission::Queue && role_limits.is_some() {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "parent session reached its child concurrency limit".into()));
+    }
     if admission == crate::messaging::session_lifecycle::Admission::Queue {
         let trace_id = tasks::new_trace_id();
         let request = json!({
@@ -1570,6 +1646,12 @@ async fn exec_sessions_create(
         "permission_mode": permission_mode,
         "title": title,
     });
+    if role_limits.is_some() {
+        create_payload["rolePermissionCeiling"] = json!(permission_mode);
+        if role_read_only {
+            create_payload["roleReadOnly"] = json!(true);
+        }
+    }
     if let Some(m) = &model {
         create_payload["model"] = json!(m);
     }
@@ -1594,6 +1676,11 @@ async fn exec_sessions_create(
         if profile_id.is_some() {
             model = dto["model"].as_str().map(str::to_owned);
             effort = dto["reasoning_effort"].as_str().map(str::to_owned);
+        }
+        if role_limits.as_ref().is_some_and(|role| role.read_only == Some(true) || role.permission_ceiling.is_some())
+            && dto["rolePermissionCeiling"] != permission_mode
+        {
+            return Err(forbidden("target DSH runtime did not enforce the delegation role permission; update DSH"));
         }
         let dsh_sid = dto["runtime_session_id"]
             .as_str()
@@ -1671,6 +1758,24 @@ async fn exec_sessions_create(
         (sid, adopt_id, None, "gui", dto)
     };
 
+    if let Some(role) = &role_limits {
+        let metadata = json!({
+            "roleId": role.id,
+            "roleReadOnly": role_read_only,
+            "permissionCeiling": permission_mode,
+        });
+        for alias in [&target_session_id, &adopt_key] {
+            hub.ext.store.set_state(&format!("role_session:{alias}"), &metadata)?;
+        }
+        if let Some(id) = runtime_public_id.or_else(|| dto["id"].as_u64()) {
+            hub.ext.store.set_state(&format!("role_session:{id}"), &metadata)?;
+        }
+        if let Some(mut pending) = hub.ext.store.state(&state_key)? {
+            pending["target_session_id"] = json!(target_session_id);
+            hub.ext.store.set_state(&state_key, &pending)?;
+        }
+    }
+
     if let Some(bot_owner) = bot {
         let _ = bots::change(
             hub,
@@ -1724,6 +1829,21 @@ async fn exec_sessions_create(
         caller.session_id,
     );
     let msg_key = format!("create-{}", &store::digest(&state_key)[..32]);
+    crate::messaging::session_tree::link(
+        &hub.store,
+        crate::messaging::session_tree::Link {
+            child: &target_session_id,
+            child_id: runtime_public_id,
+            child_node_id: None,
+            parent: &caller.session_id,
+            parent_id: None,
+            kind: if task_id.is_some() { "subtask" } else { "helper" },
+            title: &title,
+            agent: dto["agent"].as_str().filter(|s| !s.is_empty()).or_else(|| dto["backend_key"].as_str()).or(Some(backend_key.as_str())),
+            model: dto["model"].as_str().filter(|s| !s.is_empty()).or(model.as_deref()),
+        },
+    );
+
     let message = hub.send_assignment(
         &caller.session_id,
         SendRequest {
@@ -1740,21 +1860,6 @@ async fn exec_sessions_create(
             ttl_seconds: 86_400,
         },
     )?;
-
-    crate::messaging::session_tree::link(
-        &hub.store,
-        crate::messaging::session_tree::Link {
-            child: &target_session_id,
-            child_id: runtime_public_id,
-            child_node_id: None,
-            parent: &caller.session_id,
-            parent_id: None,
-            kind: if task_id.is_some() { "subtask" } else { "helper" },
-            title: &title,
-            agent: dto["agent"].as_str().filter(|s| !s.is_empty()).or_else(|| dto["backend_key"].as_str()).or(Some(backend_key.as_str())),
-            model: dto["model"].as_str().filter(|s| !s.is_empty()).or(model.as_deref()),
-        },
-    );
 
     // A bot hears back from its helper when the helper's turn ends, whether or
     // not it remembers to reply.
@@ -1805,6 +1910,7 @@ async fn exec_sessions_create(
     });
     if let Some((id, _)) = &role_request {
         response["role_id"] = json!(id);
+        if role_read_only { response["roleReadOnly"] = json!(true); }
     }
     if let Some(id) = profile_id { response["profile_id"] = json!(id); }
     if let Some(model) = model { response["model"] = json!(model); }
