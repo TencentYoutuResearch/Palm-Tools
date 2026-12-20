@@ -461,8 +461,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
               idempotency_key: `bot-greet-${message.botId}-${Date.now()}`,
             }).then(res => {
               if (res?.sessionId) void openBotSession(res.sessionId)
-              else openBotStart(message.botId)
-            }).catch(() => openBotStart(message.botId))
+              else if (!res?.guiSessionId) openBotStart(message.botId)
+            }).catch(error => openBotStart(message.botId, { error: error.message }))
           }
         }
         window.addEventListener('kode-host', onHost)

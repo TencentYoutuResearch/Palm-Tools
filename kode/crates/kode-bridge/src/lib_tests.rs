@@ -1088,7 +1088,7 @@ async fn restore_matrix_spawns_representative_backends_with_correct_resume_args(
     let _env_guard = GuiRuntimeEnvGuard::unset();
 
     let mut config = Config::default();
-    for key in ["codebuddy", "claude", "codex", "opencode"] {
+    for key in ["codebuddy", "claude", "codex", "opencode", "antigravity"] {
         let backend = config.backends.get_mut(key).unwrap();
         // ResumeStyle::SessionFlag 的别名含 `-c`(--continue),不能用
         // `/bin/sh -c "sleep 30"` 做 fixture,否则 inject_resume_flag 会误判
@@ -1114,6 +1114,7 @@ async fn restore_matrix_spawns_representative_backends_with_correct_resume_args(
         ("claude", "--resume"),
         ("codex", "resume"),
         ("opencode", "--session"),
+        ("antigravity", "--resume"),
     ] {
         let req = CreateSessionReq {
             agent_authority_node_id: None,

@@ -4,9 +4,11 @@ import {
   batchCurrentStep,
   createLimiter,
   createRuntimeProbe,
+  desktopRuntimeBackend,
   isProtectedBotMain,
   isSharedCleanupCandidate,
   openIdentityKeys,
+  nativeSwitchIdentity,
   partitionTuiTargets,
   protectedBotMainIds,
   reorderAfterBatch,
@@ -248,5 +250,29 @@ test('migrating 140 conversations immediately launches only the focused PTY', as
     )))
     assert.deepEqual(started, focus === null ? [] : [focus])
     assert.deepEqual(staged, ids.filter(id => id !== focus))
+  }
+})
+
+test('maps an older builtin DSH profile onto the supported desktop backend', () => {
+  assert.equal(desktopRuntimeBackend('builtin-antigravity', ['antigravity']), 'antigravity')
+  assert.equal(desktopRuntimeBackend('builtin-antigravity', ['builtin-antigravity']), 'builtin-antigravity')
+  assert.equal(desktopRuntimeBackend('builtin-antigravity', ['codex']), undefined)
+  assert.equal(desktopRuntimeBackend('builtin-custom', ['custom']), undefined)
+})
+
+test('round trips keep different backends with overlapping native IDs in separate slots', () => {
+  const terminal = { id: 1, backendKey: 'codex', sessionId: 'thread', sharedRuntime: false }
+  const first = { ...terminal, id: 101, sharedRuntime: true, dshSessionId: 'codex-dsh' }
+  const second = { ...first, id: 102, backendKey: 'antigravity', dshSessionId: 'agy-dsh' }
+  const firstPass = partitionTuiTargets([first, second], [terminal], nativeSwitchIdentity)
+  assert.deepEqual(firstPass, { toResume: [second], toDrop: [first] })
+  const nextPass = partitionTuiTargets([first, second], [], nativeSwitchIdentity)
+  assert.deepEqual(nextPass, { toResume: [first, second], toDrop: [] })
+  for (const item of [first, second]) {
+    const identity = openIdentityKeys({
+      backend_key: item.backendKey, session_id: item.sessionId, dsh_session_id: item.dshSessionId,
+    })
+    assert.ok(identity.includes(`dsh-id:${item.dshSessionId}`))
+    assert.equal(identity.some(key => key.includes(item === first ? second.dshSessionId : first.dshSessionId)), false)
   }
 })

@@ -1,3 +1,4 @@
+import { botLaunchOptions, partnerMainId } from './bot_sidebar'
 import { visiblePoll } from './visible_poll'
 import { runtimeNativeThread } from './runtime_switch_batch'
 import { writable, get, derived } from 'svelte/store'
@@ -133,6 +134,7 @@ export interface NewTabOptions {
   systemPrompt?: string | null
   autoName?: boolean
   migrationResume?: boolean
+  untouchedDshCopy?: boolean
   supersedesSharedId?: string
   botId?: string
   title?: string
@@ -147,7 +149,12 @@ const recentProcessExits = new Map<SessionId, number>()
 export const fastMigrationExit = writable<{ backendKey: string; sessionId: string } | null>(null)
 
 export function stageColdTerminal(tab: TabInfo, options: NewTabOptions = {}): TabInfo {
-  const persisted = sessionTabToPersisted({ ...tab, sharedRuntime: false, transportKind: 'pty' })
+  const persisted = sessionTabToPersisted({
+    ...tab, sharedRuntime: false, transportKind: 'pty',
+    title: options.title ?? tab.title,
+    titlePinned: Boolean(options.title) || tab.titlePinned,
+    dshSessionId: options.dshSessionId ?? tab.dshSessionId,
+  })
   const cold = coldTabFromStep(persisted, {
     transportKind: 'pty', cwd: tab.cwd, resumeSessionId: tab.sessionId,
     endpointId: ENDPOINT_LOCAL, model: tab.model,
@@ -280,7 +287,16 @@ export function ensureTabStarted(id: SessionId): Promise<SessionId> | null {
       const opened = await coldViewOpen(launch.persisted as PersistedTab).catch(() => null)
       if (opened) { replaceColdTabId(id, opened.id, opened); return opened.id }
     }
-    const options = coldLaunchOptions(launch, tab.dshSessionId) as NewTabOptions
+    let options = coldLaunchOptions(launch, tab.dshSessionId) as NewTabOptions
+    if (!options.botId && options.resumeSessionId && tab.endpointId?.kind !== 'remote') {
+      const roster = await ipc.listBots().catch(() => null)
+      const id = roster && partnerMainId(tab, roster)
+      const bot = roster?.bots.find(item => item.id === id)
+      if (bot && roster) {
+        const partner = botLaunchOptions(bot, roster)
+        options = { ...options, ...partner, cwd: options.cwd, model: options.model || partner.model }
+      }
+    }
     let spawned: TabInfo
     try {
       spawned = await newTab(launch.persisted.backend_key, {
@@ -319,12 +335,13 @@ export function adoptColdTab(coldId: SessionId, opened: TabInfo) {
 function replaceColdTabId(oldId: SessionId, newId: SessionId, opened?: TabInfo) {
   const cold = get(tabs).find((t) => t.id === oldId)
   if (!cold) return
+  const destination = opened ?? get(tabs).find((t) => t.id === newId)
   const patch: Partial<TabInfo> = {
-    titlePinned: cold.titlePinned,
+    titlePinned: cold.titlePinned || destination?.titlePinned,
     ...(cold.titlePinned ? { title: cold.title } : {}),
     ...(cold.workspaceTitle != null ? { workspaceTitle: cold.workspaceTitle } : {}),
     ...(cold.avatarId != null ? { avatarId: cold.avatarId } : {}),
-    ...(cold.dshSessionId ? { dshSessionId: cold.dshSessionId } : {}),
+    ...(!destination?.dshSessionId && cold.dshSessionId ? { dshSessionId: cold.dshSessionId } : {}),
   }
   // `session-created` may already have upserted and mounted the live id, so
   // never let the swap produce a second entry for it (each-block keys).
@@ -400,7 +417,7 @@ const sharedPersistSignature = (list: TabInfo[]) =>
     .filter((tab) => tab.sharedRuntime && tab.exited == null && tab.status !== 'exited')
     .map((tab) => `${tab.backendKey}\0${tab.sessionId ?? ''}\0${tab.dshSessionId ?? ''}\0${tab.cwd ?? ''}\0${tab.title}\0${tab.model}`)
     .join('\n')
-type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; session_uuid?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; tokens?: { total?: number } }
+type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; session_uuid?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; execution_cwd?: string; tokens?: { total?: number } }
 // The workbench can list saved sessions while their DSH host is offline.
 export const dshOnline = writable(false)
 async function sharedSessions(): Promise<SharedSession[]> {
@@ -412,7 +429,7 @@ function sharedTab(row: SharedSession): TabInfo {
   const nativeThreadId = runtimeNativeThread(row)
   return {
     id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp',
-    backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, nativeThreadId,
+    backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.execution_cwd ?? row.cwd, nativeThreadId,
     sessionId: nativeThreadId ?? row.runtime_session_id, tokens: row.tokens?.total,
     status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle',
     endpointId: ENDPOINT_LOCAL,

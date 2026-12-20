@@ -450,7 +450,14 @@ pub async fn shared_runtime_runtimes() -> Result<Value, String> {
     call("/runtime/sessions?runtimes_only=1", None).await
 }
 
-pub async fn shared_runtime_sessions(live_only: bool) -> Result<Value, String> {
+pub async fn shared_runtime_sessions(live_only: bool, recovery_id: Option<&str>) -> Result<Value, String> {
+    if let Some(id) = recovery_id {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("projection", "desktop")
+            .append_pair("recovery_id", id)
+            .finish();
+        return call(&format!("/runtime/sessions?{query}"), None).await;
+    }
     let path = if live_only {
         "/runtime/sessions?projection=desktop&live_only=1"
     } else {

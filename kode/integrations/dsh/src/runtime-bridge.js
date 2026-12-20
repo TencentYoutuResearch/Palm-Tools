@@ -1328,8 +1328,8 @@ export class RuntimeBridge {
       if (!registeredWorkspace) {
         await assertExistingDirectory(cwd, `Saved session working directory does not exist on this Host: ${cwd ?? ''}`)
       }
-      const tab = { backend_key: payload.backend_key, session_id: payload.session_id, cwd, title: payload.title, model: payload.model }
-      const result = await importSavedSession(this.ctx, this.backend, tab, { fresh: true, validateCwd: !registeredWorkspace })
+      const tab = { backend_key: payload.backend_key, session_id: payload.session_id, cwd, title: payload.title, model: payload.model, dsh_session_id: payload.dsh_session_id }
+      const result = await importSavedSession(this.ctx, this.backend, tab, { fresh: true, cold: payload.cold === true, validateCwd: !registeredWorkspace })
       if (result.sharedSession) throw new Error('This session is still running in another Kode runtime')
       this.markDirty(result.sessionId, { structural: true })
       if (!deferPublish) await this.publish({ coldLimit: 1, priorityIds: [result.sessionId] })

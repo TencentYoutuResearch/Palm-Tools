@@ -37,6 +37,8 @@ export interface SpawnOptions {
   cwd?: string
   transportKind: 'acp' | 'pty'
   resumeSessionId: string | null
+  migrationResume?: boolean
+  untouchedDshCopy?: boolean
   permissionMode: 'default' | 'bypass' | null
   model: string | null
   endpointId: EndpointIdLike

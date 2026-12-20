@@ -13,7 +13,7 @@
 import { get, writable } from 'svelte/store'
 import { invoke } from './host_bridge.ts'
 import { diag, diagError } from './diagnostics'
-import { botLaunchOptions } from './bot_sidebar'
+import { botLaunchOptions, partnerMainId } from './bot_sidebar'
 import { ENDPOINT_LOCAL, extensionIpc, ipc, type BotRoster, type ExtensionInfo, type PersistedTab, type SessionId } from './ipc'
 import { activeId, adoptColdTab, closeTab, dshOnline, fastMigrationExit, stageColdTerminal, schedulePersist, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
 import { initialMode, type StartupMode, type UiMode } from './startup_mode'
@@ -23,9 +23,11 @@ import {
   batchCurrentStep,
   createLimiter,
   createRuntimeProbe,
+  desktopRuntimeBackend,
   isProtectedBotMain,
   isSharedCleanupCandidate,
   openIdentityKeys,
+  nativeSwitchIdentity,
   partitionTuiTargets,
   protectedBotMainIds,
   reorderAfterBatch,
@@ -48,6 +50,7 @@ type RuntimeRow = {
   backend_key: string
   runtime_session_id?: string
   cwd?: string
+  execution_cwd?: string
   session_uuid?: string | null
   native_thread_id?: string | null
   status: string
@@ -104,7 +107,7 @@ export const switchProgress = writable<SwitchProgress | null>(null)
  * its conversation until the other side holds it, so a failed or interrupted
  * move resumes it as a terminal instead of losing it.
  */
-type RosterEntry = { backendKey: string; sessionId: string; cwd: string; permissionMode?: TabInfo['permissionMode'] }
+type RosterEntry = Pick<TabInfo, 'backendKey' | 'cwd' | 'title' | 'permissionMode' | 'model' | 'dshSessionId'> & { sessionId: string }
 // v1 also kept every terminal that had moved to the view, including ones the
 // user closed there since; those must not come back.
 const ROSTER_KEY = 'kode.tuiRoster.v2'
@@ -117,15 +120,16 @@ function readRoster(): RosterEntry[] {
 function writeRoster(rows: RosterEntry[]) {
   try { rows.length ? localStorage.setItem(ROSTER_KEY, JSON.stringify(rows)) : localStorage.removeItem(ROSTER_KEY) } catch { /* best effort */ }
 }
-function forget(sessionId: string) {
-  writeRoster(readRoster().filter((row) => row.sessionId !== sessionId))
+function forget(tab: { backendKey: string; sessionId?: string | null }) {
+  writeRoster(readRoster().filter(row => nativeSwitchIdentity(row) !== nativeSwitchIdentity(tab)))
 }
 function rememberAll(list: TabInfo[]) {
   if (!list.length) return
-  const adding = new Set(list.map((tab) => tab.sessionId))
-  const rows = readRoster().filter((row) => !adding.has(row.sessionId))
+  const adding = new Set(list.map(nativeSwitchIdentity))
+  const rows = readRoster().filter((row) => !adding.has(nativeSwitchIdentity(row)))
   for (const tab of list) {
-    rows.push({ backendKey: tab.backendKey, sessionId: tab.sessionId!, cwd: tab.cwd!, permissionMode: tab.permissionMode })
+    rows.push({ backendKey: tab.backendKey, sessionId: tab.sessionId!, cwd: tab.cwd, permissionMode: tab.permissionMode,
+      title: tab.title, model: tab.model, dshSessionId: tab.dshSessionId })
   }
   writeRoster(rows)
 }
@@ -169,7 +173,7 @@ export function movableToView(tab: TabInfo, target: SessionViewTarget): boolean 
 /** A runtime-hosted conversation backed by a native CLI thread Kode can resume. */
 export function movableToTui(tab: TabInfo, target: SessionViewTarget): boolean {
   return !!tab.sharedRuntime && !!tab.sessionId && tab.sessionId !== tab.dshSessionId && !!tab.cwd
-    && target.view.backends.includes(tab.backendKey)
+    && !!desktopRuntimeBackend(tab.backendKey, target.view.backends)
 }
 /** Between turns, with nothing waiting on the user. */
 const settled = (tab: TabInfo) => tab.status === 'idle' && !tab.attention && !tab.cold
@@ -301,18 +305,22 @@ export async function prepareViewRestore(): Promise<string[]> {
 }
 
 /** Open a saved conversation in the view's runtime without a terminal. */
-export async function openInView(saved: PersistedTab): Promise<TabInfo | null> {
+export async function openInView(saved: PersistedTab, cold = false): Promise<TabInfo | null> {
   const target = dshTarget()
   if (get(uiMode) !== 'view' || !target?.view.runtime || !saved.session_id) return null
   const probe = { backendKey: saved.backend_key, sessionId: saved.session_id, cwd: saved.cwd } as TabInfo
   // A never-prompted terminal has nothing to show in the view.
-  if (!await hasTranscript(probe) || get(uiMode) !== 'view') return null
+  if (!(cold && saved.dsh_session_id) && !await hasTranscript(probe)) return null
+  if (get(uiMode) !== 'view') return null
   try {
     const imported = await extensionIpc.runtimeImport(target.view.runtime, {
       backend_key: saved.backend_key,
       session_id: saved.session_id,
       cwd: saved.cwd,
       title: saved.title || undefined,
+      model: saved.model || undefined,
+      dsh_session_id: saved.dsh_session_id ?? undefined,
+      cold,
     })
     return await waitFor('the structured session did not appear', 15_000, async () => {
       await syncSharedSessions()
@@ -329,13 +337,25 @@ export async function openInView(saved: PersistedTab): Promise<TabInfo | null> {
 
 type OpenIdentity = OpenIdentityLike
 
+function partnerMainOwner(tab: TabInfo, roster: BotRoster | null) {
+  const id = roster && partnerMainId(tab, roster)
+  return roster?.bots.find(bot => bot.id === id)
+}
+
+async function bindDshMain(botId: string | undefined, sessionId: string | undefined) {
+  if (botId && sessionId) await ipc.mutateBots({
+    action: 'set_main_session', id: botId,
+    session: { runtime: 'dsh', session_id: sessionId },
+  })
+}
+
 /**
  * One list of open conversations for both modes, which the view also edits
  * (`updateOpenTabs` in the dsh integration). A runtime-hosted session outside
  * `expected` (left from before the list was shared, or closed while the
  * runtime was down) is closed here too. Busy sessions stay.
  */
-export async function alignSharedTabs(expected: OpenIdentity[], candidates?: ReadonlyMap<SessionId, string>) {
+export async function alignSharedTabs(expected: OpenIdentity[], candidates: ReadonlyMap<SessionId, string>) {
   const open = new Set(expected.flatMap(openIdentityKeys))
   // Closing a runtime tab archives its conversation. A bot's main conversation
   // must survive that even when no tab had it open, or the bot starts a new one.
@@ -356,6 +376,7 @@ export async function alignSharedTabs(expected: OpenIdentity[], candidates?: Rea
  */
 async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, announce: boolean) {
   const runtime = target.view.runtime!
+  const roster = await ipc.listBots()
   const initialOrder = get(tabs).map((t) => t.id)
   const previousActive = get(activeId)
   const replacements = new Map<SessionId, SessionId>()
@@ -373,11 +394,12 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
   const rollbackLimit = createLimiter(TUI_RESUME_CONCURRENCY)
   await Promise.all(activeDue.map(async (tab) => {
     const native = tab.sessionId!
+    let importedSessionId: string | undefined
     try {
       await exitPoller.waitFor(
         'the terminal session did not stop',
         15_000,
-        (snap) => !snap.sessions.some((row) => row.runtime === 'gui' && row.session_uuid === native && row.status !== 'exited'),
+        (snap) => !snap.sessions.some((row) => row.runtime === 'gui' && row.backend_key === tab.backendKey && row.session_uuid === native && row.status !== 'exited'),
       )
       if (get(uiMode) !== 'view') return
       progress.stage(tab.id, 'import', tab.title)
@@ -387,23 +409,28 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
           session_id: native,
           cwd: tab.cwd!,
           title: tab.title || undefined,
+          dsh_session_id: tab.dshSessionId,
+          model: tab.model || undefined,
         }),
       )
+      importedSessionId = imported.runtime_session_id
       progress.stage(tab.id, 'open', tab.title)
       const id = await openPoller.waitFor(
         'the structured session did not appear',
         15_000,
         (list) => list.find((t) => t.sharedRuntime && (imported.id != null ? t.id === imported.id : t.dshSessionId === imported.runtime_session_id))?.id,
       )
-      forget(native)
+      // The destination owns the thread once published, even if rebinding fails.
+      forget(tab)
       replacements.set(tab.id, id)
+      await bindDshMain(partnerMainOwner(tab, roster)?.id, imported.runtime_session_id)
     } catch (error) {
       // Hand the conversation back to a terminal rather than leave it nowhere.
-      const back = await rollbackLimit(() =>
-        newTab(tab.backendKey, { cwd: tab.cwd, resumeSessionId: native, permissionMode: tab.permissionMode, endpointId: ENDPOINT_LOCAL }),
+      const back = importedSessionId ? null : await rollbackLimit(() =>
+        newTab(tab.backendKey, { cwd: tab.cwd, resumeSessionId: native, permissionMode: tab.permissionMode, endpointId: ENDPOINT_LOCAL, title: tab.title, botId: partnerMainOwner(tab, roster)?.id, dshSessionId: tab.dshSessionId }),
       ).catch(() => null)
       if (back) {
-        forget(native)
+        forget(tab)
         replacements.set(tab.id, back.id)
       }
       const message = error instanceof Error ? error.message : String(error)
@@ -426,7 +453,11 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
 async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, announce: boolean, roster: BotRoster) {
   const initialOrder = get(tabs).map((t) => t.id)
   const previousActive = get(activeId)
-  const { toResume, toDrop } = partitionTuiTargets(activeDue, get(tabs))
+  const identity = (tab: TabInfo) => nativeSwitchIdentity({
+    ...tab, backendKey: desktopRuntimeBackend(tab.backendKey, target.view.backends) ?? tab.backendKey,
+  })
+  const { toResume, toDrop } = partitionTuiTargets(activeDue,
+    get(tabs).filter(tab => tab.endpointId?.kind !== 'remote'), identity)
   const mains = new Map(roster.bots.map(bot => [bot, protectedBotMainIds({ ...roster, bots: [bot] })]))
   const mainOwner = (tab: TabInfo) => [...mains].find(([, ids]) => isProtectedBotMain(tab, ids))?.[0]
   if (toDrop.length) await Promise.all(toDrop.filter(tab => !mainOwner(tab)).map((tab) => dropCopy(tab)))
@@ -434,7 +465,7 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
   const replacements = new Map<SessionId, SessionId>()
   const progress = createBatchProgress('tui', announce, target, toResume, ['stop', 'resume'])
   // Should any terminal fail to resume, the roster retries it later.
-  rememberAll(toResume)
+  rememberAll(toResume.map(tab => ({ ...tab, backendKey: desktopRuntimeBackend(tab.backendKey, target.view.backends)! })))
   const exitPoller = new SnapshotPoller(SNAPSHOT_POLL_MS, runtimeSnapshot)
   await Promise.all(toResume.map(async (tab) => {
     const native = tab.sessionId!
@@ -454,13 +485,19 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
       const bot = mainOwner(tab)
       const options = {
         ...(bot ? botLaunchOptions(bot, roster) : {}), cwd: tab.cwd, resumeSessionId: native,
-        dshSessionId: tab.dshSessionId ?? null, endpointId: ENDPOINT_LOCAL, migrationResume: true,
+        model: tab.model || bot?.model || undefined,
+        title: bot?.name || tab.title, dshSessionId: tab.dshSessionId ?? null,
+        endpointId: ENDPOINT_LOCAL, migrationResume: true,
       }
       const foreground = tab.id === previousActive
+      const backend = desktopRuntimeBackend(tab.backendKey, target.view.backends)!
+      const source = { ...tab, backendKey: backend }
       const created = await transferToTui(tab.id, previousActive,
-        () => newTab(tab.backendKey, options),
-        () => stageColdTerminal(tab, options),
+        () => newTab(backend, options),
+        () => stageColdTerminal(source, { ...options, untouchedDshCopy: true }),
       )
+      // A staged tab has no GUI owner yet. Keep the durable DSH anchor until
+      // ensureTabStarted creates one or the cold tab returns directly to DSH.
       if (bot && foreground) {
         await ipc.mutateBots({
           action: 'set_main_session', id: bot.id,
@@ -468,12 +505,13 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
         }).catch(error => diagError('switch', 'could not rebind partner main session', error, { bot: bot.id }))
       }
       // The terminal holds it now, even before it reports its session id.
-      forget(native)
+      forget(source)
       replacements.set(tab.id, created.id)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       diagError('switch', 'moving a conversation failed', error, { title: tab.title, backend: tab.backendKey, view: target.extensionName })
-      migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: message }))
+      const backend = desktopRuntimeBackend(tab.backendKey, target.view.backends) ?? tab.backendKey
+      migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: message, [`${backend}:${native}`]: message }))
       onFailure?.(tab, message)
     } finally {
       progress.finish(tab.id, tab.title)
@@ -529,23 +567,24 @@ async function restoreRoster() {
   const toRestore: RosterEntry[] = []
   for (const row of rows) {
     if (get(uiMode) !== 'tui') { kept.push(row); continue }
-    if (get(tabs).some((tab) => tab.sessionId === row.sessionId)) continue
+    if (get(tabs).some(tab => tab.endpointId?.kind !== 'remote' && nativeSwitchIdentity(tab) === nativeSwitchIdentity(row))) continue
     const key = `${row.backendKey}:${row.sessionId}`
-    const driven = live.sessions.some((r) => r.status !== 'exited' && (r.session_uuid === row.sessionId || r.native_thread_id === row.sessionId))
+    const driven = live.sessions.some((r) => r.status !== 'exited'
+      && (r.backend_key === row.backendKey || r.backend_key === `builtin-${row.backendKey}`)
+      && (r.session_uuid === row.sessionId || r.native_thread_id === row.sessionId))
     if (driven || get(migrationFailures)[key]) { kept.push(row); continue }
     toRestore.push(row)
   }
   for (const row of toRestore) {
     if (preparingMode || get(uiMode) !== 'tui') { kept.push(row); continue }
-    if (get(tabs).some(tab => tab.backendKey === row.backendKey && tab.sessionId === row.sessionId)) continue
+    if (get(tabs).some(tab => tab.endpointId?.kind !== 'remote' && nativeSwitchIdentity(tab) === nativeSwitchIdentity(row))) continue
     stageColdTerminal({
-      id: 0, backendKey: row.backendKey, model: '', title: row.backendKey, cwd: row.cwd,
-      sessionId: row.sessionId, permissionMode: row.permissionMode,
+      ...row, id: 0, model: row.model ?? '', title: row.title ?? row.backendKey,
     }, { migrationResume: true })
   }
   // Keep anything remembered while this pass ran.
-  const seen = new Set(rows.map((row) => row.sessionId))
-  writeRoster([...kept, ...readRoster().filter((row) => !seen.has(row.sessionId))])
+  const seen = new Set(rows.map(nativeSwitchIdentity))
+  writeRoster([...kept, ...readRoster().filter((row) => !seen.has(nativeSwitchIdentity(row)))])
 }
 
 async function reconcileOnce(announce: boolean) {
@@ -587,6 +626,7 @@ async function dropCopy(tab: TabInfo) {
  * regular move only takes settled, running conversations.
  */
 async function openColdInView(target: SessionViewTarget, announce: boolean) {
+  const roster = await ipc.listBots()
   const failed = get(migrationFailures)
   const cold = get(tabs).filter((tab) => tab.cold && tab.coldLaunch && !tab.sharedRuntime
     && tab.endpointId?.kind !== 'remote' && !!tab.sessionId && !!tab.cwd
@@ -595,8 +635,11 @@ async function openColdInView(target: SessionViewTarget, announce: boolean) {
   await runPool(cold, VIEW_IMPORT_CONCURRENCY, async (tab) => {
     if (get(uiMode) !== 'view') return
     try {
-      const opened = await openInView(tab.coldLaunch!.persisted as PersistedTab)
-      if (opened && get(tabs).some((t) => t.id === tab.id && t.cold)) adoptColdTab(tab.id, opened)
+      const opened = await openInView(tab.coldLaunch!.persisted as PersistedTab, tab.coldLaunch!.options.untouchedDshCopy === true)
+      if (opened) {
+        if (get(tabs).some((t) => t.id === tab.id && t.cold)) adoptColdTab(tab.id, opened)
+        await bindDshMain(partnerMainOwner(tab, roster)?.id, opened.dshSessionId)
+      }
     } catch (error) {
       diagError('switch', 'opening saved conversation in view failed', error, { title: tab.title, backend: tab.backendKey })
       migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: error instanceof Error ? error.message : String(error) }))
@@ -627,16 +670,14 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
   if (shouldLogMoveBatch(due.length, announce)) {
     diag('info', 'switch', 'moving conversations', { to: mode, count: due.length, announce })
   }
-  if (!due.length && !(announce && mode === 'view')) return
+  if (!due.length && mode !== 'view') return
+  if (!due.length && !announce && !get(tabs).some(tab => tab.cold && !failed[nativeKey(tab)])) return
   if (mode === 'view') {
-    // An explicit switch just synchronized the shared list in
-    // prepareViewRestore(). Background passes may need to reconnect.
-    if (!announce || !get(dshOnline)) {
-      const before = get(tabs).map((tab) => ({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }))
-      if (!get(dshOnline)) await startHost(target)
-      const saved = await ipc.getPersistedTabs().catch(() => null)
+    // The view owns its live open list after startup. Reconciliation can
+    // observe a new tab before the corresponding persisted-tab write.
+    if (!get(dshOnline)) {
+      await startHost(target)
       await syncSharedSessions()
-      if (saved) await alignSharedTabs([...before, ...saved])
     }
     await openColdInView(target, announce)
   }
@@ -664,7 +705,7 @@ export function startModeWatch(failure: (tab: TabInfo, message: string) => void)
   watching = true
   fastMigrationExit.subscribe(exit => {
     if (!exit) return
-    forget(exit.sessionId)
+    forget(exit)
     migrationFailures.update(all => ({
       ...all,
       [`${exit.backendKey}:${exit.sessionId}`]: 'The resumed CLI exited immediately',
@@ -712,29 +753,46 @@ export async function continueInTui(
   const continuation = (async () => {
     const target = dshTarget()
     const snapshot = tab || aliases.length ? await runtimeSnapshot() : null
-    const row = snapshot?.sessions.find((item) => item.runtime === 'dsh' && (
+    let row = snapshot?.sessions.find((item) => item.runtime === 'dsh' && (
       item.id === tab?.id || [item.runtime_session_id, item.native_thread_id, item.session_uuid].some((id) => id && aliases.includes(id))
     ))
+    if (!runtimeNativeThread(row) && aliases.length) {
+      for (const recoveryId of aliases) {
+        const recovered = await invoke<RuntimeSnapshot>('shared_runtime_sessions', { recoveryId })
+        const matches = recovered.sessions.filter(item => item.runtime === 'dsh' && runtimeNativeThread(item)
+          && [item.runtime_session_id, item.native_thread_id, item.session_uuid].includes(recoveryId))
+        if (matches.length === 1) {
+          row = matches[0]
+          break
+        }
+      }
+    }
     const native = runtimeNativeThread(row)
       || tab?.nativeThreadId
       || (tab?.sessionId !== tab?.dshSessionId ? tab?.sessionId : undefined)
-    const resume = native && target?.view.backends.includes(backend) && (!row || row.backend_key === backend) ? native : undefined
+    const sourceBackend = desktopRuntimeBackend(row?.backend_key ?? tab?.backendKey ?? backend, target?.view.backends ?? [])
+    const resume = sourceBackend ? native : undefined
+    if (!resume && aliases.length) throw new Error('The partner conversation has no resumable native thread')
+    const cwd = row?.execution_cwd ?? row?.cwd ?? tab?.cwd
+    if (resume && !cwd) throw new Error('The partner conversation has no saved working directory')
     const local = resume && get(tabs).find((item) =>
       !item.sharedRuntime && !item.exited && item.status !== 'exited' && item.transportKind !== 'acp'
-      && item.endpointId?.kind !== 'remote' && item.sessionId === resume && item.backendKey === backend)
+      && item.endpointId?.kind !== 'remote' && item.sessionId === resume && item.backendKey === sourceBackend)
     if (local) { selectTab(local.id); return local }
-    if (resume && row && snapshot?.runtimes.dsh && row.status !== 'exited') {
-      const source = get(tabs).find((item) => item.id === row.id)
+    if (resume && row && row.status !== 'exited') {
+      if (!snapshot?.runtimes.dsh) throw new Error('The DSH runtime is unavailable')
+      const source = get(tabs).find((item) => item.id === row?.id)
       if (source ? !settled(source) : row.status !== 'idle') throw new Error('Wait for the DSH conversation to finish its current turn')
       await extensionIpc.runtimeArchive(row.id)
       await waitFor('the structured session did not stop', 15_000, async () =>
-        !(await runtimeSnapshot()).sessions.some((item) => item.id === row.id && item.status !== 'exited'))
+        !(await runtimeSnapshot()).sessions.some((item) => item.id === row?.id && item.status !== 'exited'))
     }
-    return newTab(backend, {
+    return newTab(resume && sourceBackend ? sourceBackend : backend, {
       ...options,
-      cwd: resume ? tab?.cwd ?? row?.cwd ?? options?.cwd : options?.cwd,
+      cwd: resume ? cwd : options?.cwd,
       resumeSessionId: resume,
-      dshSessionId: resume ? tab?.dshSessionId ?? row?.runtime_session_id : undefined,
+      migrationResume: !!resume,
+      dshSessionId: resume ? row?.runtime_session_id ?? tab?.dshSessionId : undefined,
       supersedesSharedId: tab?.dshSessionId ?? row?.runtime_session_id,
     })
   })()

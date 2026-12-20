@@ -11,6 +11,9 @@ export function savedSessionProfile(profiles, tab) {
   const exact = configured.find(row => row.id === tab.backend_key)
     ?? configured.find(row => row.id === `kode-${tab.backend_key}`)
   if (exact) return exact
+  const builtin = configured.find(row => row.origin === 'builtin'
+    && row.type === tab.backend_key && row.id === `builtin-${row.type}`)
+  if (builtin) return builtin
   const named = configured.filter(row => row.name.toLocaleLowerCase() === tab.backend_key.toLocaleLowerCase())
   return named.length === 1 ? named[0] : undefined
 }

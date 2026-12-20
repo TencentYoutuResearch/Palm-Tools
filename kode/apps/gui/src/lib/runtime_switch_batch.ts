@@ -18,6 +18,13 @@ export function runtimeNativeThread(row?: {
   return uuid && uuid !== row?.runtime_session_id ? uuid : undefined
 }
 
+/** Legacy DSH built-ins can publish the profile ID as the backend key. */
+export function desktopRuntimeBackend(key: string, supported: readonly string[]): string | undefined {
+  if (supported.includes(key)) return key
+  const builtin = /^builtin-(antigravity|claude|codebuddy|codex|cursor)$/.exec(key)?.[1]
+  return builtin && supported.includes(builtin) ? builtin : undefined
+}
+
 export function transferToTui<Id, Tab>(source: Id, focused: Id | null, start: () => Promise<Tab>, stage: () => Tab): Tab | Promise<Tab> {
   return source === focused ? start() : stage()
 }
@@ -174,6 +181,10 @@ export interface SwitchTabLike<Id = number> {
   sessionId?: string | null
 }
 
+export function nativeSwitchIdentity(tab: { backendKey: string; sessionId?: string | null }) {
+  return JSON.stringify([tab.backendKey, tab.sessionId])
+}
+
 /**
  * Partition dsh tabs moving back to TUI into unique conversations to resume
  * versus duplicate runtime copies that should simply be retired.
@@ -183,17 +194,18 @@ export interface SwitchTabLike<Id = number> {
 export function partitionTuiTargets<T extends SwitchTabLike>(
   due: readonly T[],
   existingTabs: readonly T[],
+  identity: (tab: T) => string = tab => tab.sessionId!,
 ): { toResume: T[]; toDrop: T[] } {
   const heldByTerminal = new Set<string>(
     existingTabs
       .filter((tab) => !tab.sharedRuntime && !!tab.sessionId)
-      .map((tab) => tab.sessionId!),
+      .map(identity),
   )
   const claimed = new Set<string>(heldByTerminal)
   const toResume: T[] = []
   const toDrop: T[] = []
   for (const tab of due) {
-    const sid = tab.sessionId
+    const sid = tab.sessionId && identity(tab)
     if (sid && claimed.has(sid)) {
       toDrop.push(tab)
     } else {

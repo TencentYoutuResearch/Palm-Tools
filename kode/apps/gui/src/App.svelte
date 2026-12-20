@@ -161,7 +161,7 @@
   function botMainAliases(bot: BotRecord): string[] {
     const fromBackend = botRoster.main_aliases?.[bot.id] ?? []
     const direct = bot.main_session?.session_id ? [bot.main_session.session_id] : []
-    return Array.from(new Set([...fromBackend, ...direct]))
+    return Array.from(new Set([...direct, ...fromBackend]))
   }
 
   function tabMatchesBot(tab: TabInfo, bot: BotRecord): boolean {
@@ -252,6 +252,7 @@
       return false
     }
     try {
+      if ($uiMode === 'view' && aliases.length) throw new Error('The structured session view is unavailable')
       const prepared = await ipc.mutateBots({ action: 'prepare_home', id: bot.id }).catch(() => null)
       if (prepared && Array.isArray(prepared.bots)) {
         botRoster = prepared

@@ -384,6 +384,15 @@ async fn runtime_directory_applies_archive_without_losing_history_or_identity() 
     let saved = s.hub.store.save_document("workspaces", document["revision"].as_u64().unwrap(), value.clone()).unwrap();
     let archived: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(archived["sessions"].as_array().unwrap().is_empty());
+    let recovery: Value = client.get(format!("{url}?projection=desktop&recovery_id=session-archive-example"))
+        .bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(recovery["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(recovery["sessions"][0]["id"], id);
+    assert_eq!(recovery["sessions"][0]["status"], "exited");
+    let different: Value = client.get(format!("{url}?projection=desktop&recovery_id=unrelated-session"))
+        .bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(different["sessions"].as_array().unwrap().is_empty());
+
     assert_eq!(s._ctx.runtimes.history(id, 0, 100).unwrap().len(), 1);
     value["global"]["archivedSessionIds"] = json!([]);
     s.hub.store.save_document("workspaces", saved["revision"].as_u64().unwrap(), value).unwrap();

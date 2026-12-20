@@ -256,7 +256,7 @@ mod backend_runtime_rpc {
             }
             "list_bots" => value(list_bots().await?),
             "mutate_bots" => value(mutate_bots(arg(&args, "change")?).await?),
-            "shared_runtime_sessions" => value(shared_runtime_sessions(args["liveOnly"].as_bool().unwrap_or(false)).await?),
+            "shared_runtime_sessions" => value(shared_runtime_sessions(args["liveOnly"].as_bool().unwrap_or(false), args["recoveryId"].as_str()).await?),
             "shared_runtime_runtimes" => shared_runtime_runtimes().await,
             "native_transcript_available" => value(
                 native_transcript_available(

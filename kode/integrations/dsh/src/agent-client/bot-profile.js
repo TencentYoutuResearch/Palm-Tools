@@ -514,6 +514,7 @@
       const openCompactBot = bot => {
         markBotNotificationsRead(bot)
         if (bot.main_session_id) openSession?.(bot.main_session_id)
+        else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession)
         else openBotStart?.(bot.id)
       }
       const railSummaryBadge = pendingBadge || (totalUnseen > 0
@@ -702,6 +703,15 @@
     return result
   }
 
+  async function recoverPartnerConversation(bot, openSession) {
+    try {
+      const opened = await greetPartner(bot.id)
+      if (opened?.sessionId) await openSession?.(opened.sessionId)
+    } catch (error) {
+      openBotStart?.(bot.id, { error: error.message })
+    }
+  }
+
   function partnerSettingsPending(botId) {
     return settingsIntent?.botId === botId || pendingBotSettings?.botId === botId
   }
@@ -718,11 +728,17 @@
     const byId = avatarContext?.sessions?.list?.getSnapshot?.()?.byId ?? {}
     const active = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0)
     const activeOwner = active ? botOfSession(botsSnapshot.data, active.id, byId, typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined) : undefined
-    let sessionId = activeOwner?.id === bot.id ? active.id : (bot.main_session_id || bot.sessions?.[0]?.id || null)
+    let sessionId = bot.main_session_recoverable
+      ? null
+      : (activeOwner?.id === bot.id ? active.id : (bot.main_session_id || bot.sessions?.[0]?.id || null))
     let greetError = ''
     if (!sessionId) {
       try {
         const greeted = await greetPartner(bot.id)
+        if (greeted?.guiSessionId) {
+          if (settingsIntent === intent) settingsIntent = null
+          return false
+        }
         sessionId = greeted?.sessionId ?? null
         if (sessionId) {
           bindBotMainSession(bot.id, sessionId)
@@ -968,6 +984,7 @@
           if (!partnerSettingsPending(target.id)) await openSession(greeted.sessionId)
           return
         }
+        if (greeted?.guiSessionId) return
         void refreshBots()
       } catch { /* Fall back to opening the bot page if greet is unavailable. */ }
       finally { setHoverBusy(false) }
@@ -977,7 +994,11 @@
       clearHoverTimers(); setHovered(null)
       void openBotSettings(target, tab)
     }
-    const openBot = bot => { clearHoverTimers(); setHovered(null); markBotNotificationsRead(bot); if (bot.main_session_id) openSession(bot.main_session_id); else start(bot) }
+    const openBot = bot => { clearHoverTimers(); setHovered(null); markBotNotificationsRead(bot)
+      if (bot.main_session_id) openSession(bot.main_session_id)
+      else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession)
+      else start(bot)
+    }
     const rows = data.bots.map(bot => {
       const main = bot.main_session_id
       const pending = botPendingSessions(bot, statuses, catalogById)
@@ -1097,7 +1118,7 @@
   }
   // Fields the dsh view adds to a bot; the roster stores the rest.
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
-  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'inferred_workspaces', 'inferred_project_scopes', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'pinned_at', 'notification_unread', 'last_active_at', 'last_message_preview', 'home', 'sessions', 'connectors']
+  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_session_recoverable', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'inferred_workspaces', 'inferred_project_scopes', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'pinned_at', 'notification_unread', 'last_active_at', 'last_message_preview', 'home', 'sessions', 'connectors']
   function BotWorkspacePicker({ catalog = [], value = [], missing = [], disabled, onChange, slots, renderFactorySlot }) {
     const selected = Array.isArray(value) ? value : []
     const [sort, setSort] = useState('name')
