@@ -14,8 +14,8 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const options = Object.fromEntries(['facts-dir', 'pending-dir', 'metrics', 'roles-json', 'repo']
     .map(key => [key, join(root, key)]))
-  const run = format => execFileSync(process.execPath, [cli, ...Object.entries(options)
-    .flatMap(([key, value]) => ['--' + key, value]), '--format', format], { encoding: 'utf8' })
+  const run = (format, ...flags) => execFileSync(process.execPath, [cli, ...Object.entries(options)
+    .flatMap(([key, value]) => ['--' + key, value]), '--format', format, ...flags], { encoding: 'utf8' })
   return { root, options, run }
 }
 
@@ -58,9 +58,13 @@ test('aggregates both funnels, memory coverage, and defects with all proposal tr
   mkdirSync(options.repo)
   const git = (...args) => execFileSync('git', args, { cwd: options.repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   git('init')
+  const generated = ['locale/table/TABLE.md', 'nested/locale/table/messages.json',
+    'nested/Cargo.lock', 'pnpm-lock.yaml', 'nested/package-lock.json', 'pubspec.lock']
+  for (const path of ['locale/table', 'nested/locale/table']) mkdirSync(join(options.repo, path), { recursive: true })
   for (const subject of ['Bug-1 Repair', 'fix(widget): repair', 'feat: unrelated']) {
     writeFileSync(join(options.repo, 'widget file.js'), subject)
-    git('add', 'widget file.js')
+    for (const path of generated) writeFileSync(join(options.repo, path), subject)
+    git('add', '--all')
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-m', subject)
   }
   const inputs = [options.metrics, options['roles-json'], join(options.repo, '.git', 'index'),
@@ -75,6 +79,9 @@ test('aggregates both funnels, memory coverage, and defects with all proposal tr
   assert.deepEqual(report.memory, { facts_total: 2, with_verified_by: 1, high_recall_unverified: 1,
     pending_total: 1, host_local_count: 1, approved: 2, rejected: 2, approval_rate: 0.5, rejection_rate: 0.5 })
   assert.deepEqual(report.git_hotspots, [{ path: 'widget file.js', count: 2 }])
+  const full = JSON.parse(run('json', '--include-generated'))
+  assert.deepEqual(full.git_hotspots.map(item => item.path).sort(), ['widget file.js', ...generated].sort())
+  assert.ok(full.git_hotspots.every(item => item.count === 2))
   assert.deepEqual(report.proposals.map(p => p.code), ['digest_sanitized_empty', 'digest_model_empty',
     'recall_empty_hits', 'role_degraded', 'memory_unverified', 'git_defect_hotspot'])
   const md = run('markdown')

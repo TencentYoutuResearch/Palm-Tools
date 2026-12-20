@@ -245,6 +245,15 @@ fn project_slug(anchor: &Path) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// Look up a concrete registered boundary without guessing from a worktree name.
+pub fn registered_boundary(root: &Path, cwd: &Path) -> Result<Option<(PathBuf, String)>> {
+    let location = canonical(cwd);
+    let anchor = scope_anchor(&location).unwrap_or(location);
+    Ok(read_registry(root)?.into_iter()
+        .find(|(path, _)| Path::new(path) == anchor)
+        .map(|(_, scope)| (anchor, scope)))
+}
+
 /// Shadow comparisons only consult existing bindings and never claim a slug.
 pub fn registered_scope(root: &Path, cwd: &Path) -> Result<Option<String>> {
     let location = canonical(cwd);
@@ -445,6 +454,7 @@ mod tests {
             Some("project:mono")
         );
         for path in [&worktree, &nested] {
+            assert_eq!(registered_boundary(&root, path).unwrap(), None);
             assert_eq!(
                 project_scope(&root, path).unwrap().as_deref(),
                 Some("project:mono"),

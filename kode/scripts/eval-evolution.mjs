@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
@@ -42,7 +42,9 @@ function notes(dir) {
   })
 }
 
-function gitHotspots(repo, start, now) {
+const lockfiles = new Set(['Cargo.lock', 'pnpm-lock.yaml', 'package-lock.json', 'pubspec.lock'])
+
+function gitHotspots(repo, start, now, includeGenerated) {
   if (!repo) return []
   let log
   try {
@@ -56,6 +58,7 @@ function gitHotspots(repo, start, now) {
     const [, ts, subject, paths] = match
     if (Number(ts) * 1000 < start || Number(ts) * 1000 > now || !/^(?:Bug-|fix\()/i.test(subject)) continue
     for (const path of new Set(paths.replace(/^\0?\n/, '').split('\0').filter(Boolean))) {
+      if (!includeGenerated && (/(?:^|\/)locale\/table\/[^/]+$/.test(path) || lockfiles.has(basename(path)))) continue
       counts.set(path, (counts.get(path) ?? 0) + 1)
     }
   }
@@ -118,7 +121,7 @@ export function evaluate(options = {}, now = Date.now()) {
     'last_updated_ms', 'health_status']
   const degraded = roles.filter(role => role?.health_status === 'degraded')
     .map(role => Object.fromEntries(roleFields.filter(field => Object.hasOwn(role, field)).map(field => [field, role[field]])))
-  const git_hotspots = gitHotspots(options.repo, start, now)
+  const git_hotspots = gitHotspots(options.repo, start, now, options['include-generated'])
   const proposals = []
   const propose = (severity, code, evidence, recommended_action) => proposals.push({ severity, code, evidence, recommended_action })
   if (auto_digest.sanitized_empty) propose('medium', 'digest_sanitized_empty', auto_digest.sanitized_empty,
@@ -157,8 +160,11 @@ export function markdown(report) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const { values } = parseArgs({
-      options: Object.fromEntries(['metrics', 'facts-dir', 'pending-dir', 'roles-json', 'repo', 'days', 'format']
-        .map(key => [key, { type: 'string' }])),
+      options: {
+        ...Object.fromEntries(['metrics', 'facts-dir', 'pending-dir', 'roles-json', 'repo', 'days', 'format']
+          .map(key => [key, { type: 'string' }])),
+        'include-generated': { type: 'boolean' },
+      },
     })
     const format = values.format ?? 'markdown'
     if (!['json', 'markdown'].includes(format)) throw new Error('--format must be json or markdown')
