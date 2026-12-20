@@ -1,4 +1,4 @@
-import { botLaunchOptions, partnerMainId } from './bot_sidebar'
+import { botLaunchOptions, durableGuiMainSessionId, partnerMainId } from './bot_sidebar'
 import { visiblePoll } from './visible_poll'
 import { runtimeNativeThread } from './runtime_switch_batch'
 import { writable, get, derived } from 'svelte/store'
@@ -313,9 +313,10 @@ export function ensureTabStarted(id: SessionId): Promise<SessionId> | null {
       })
     }
     const botId = options.botId
-    if (botId && spawned.guiRuntimeSessionId) {
-      await ipc.mutateBots({ action: 'set_main_session', id: botId, session: {
-        runtime: 'gui', session_id: spawned.guiRuntimeSessionId,
+    if (botId) {
+      const mainId = durableGuiMainSessionId(spawned, tab.sessionId, true)
+      if (mainId) await ipc.mutateBots({ action: 'set_main_session', id: botId, session: {
+        runtime: 'gui', session_id: mainId,
       } }).catch(error => console.warn('[bots] rebinding restored partner', error))
     }
     replaceColdTabId(id, spawned.id)

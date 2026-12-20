@@ -13,7 +13,7 @@
 import { get, writable } from 'svelte/store'
 import { invoke } from './host_bridge.ts'
 import { diag, diagError } from './diagnostics'
-import { botLaunchOptions, partnerMainId } from './bot_sidebar'
+import { botLaunchOptions, durableGuiMainSessionId, partnerMainId } from './bot_sidebar'
 import { ENDPOINT_LOCAL, extensionIpc, ipc, type BotRoster, type ExtensionInfo, type PersistedTab, type SessionId } from './ipc'
 import { activeId, adoptColdTab, closeTab, dshOnline, fastMigrationExit, stageColdTerminal, schedulePersist, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
 import { initialMode, type StartupMode, type UiMode } from './startup_mode'
@@ -499,9 +499,10 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
       // A staged tab has no GUI owner yet. Keep the durable DSH anchor until
       // ensureTabStarted creates one or the cold tab returns directly to DSH.
       if (bot && foreground) {
-        await ipc.mutateBots({
+        const mainId = durableGuiMainSessionId(created, native, Boolean(bot.main_session))
+        if (mainId) await ipc.mutateBots({
           action: 'set_main_session', id: bot.id,
-          session: { runtime: 'gui', session_id: created.guiRuntimeSessionId ?? created.sessionId ?? native },
+          session: { runtime: 'gui', session_id: mainId },
         }).catch(error => diagError('switch', 'could not rebind partner main session', error, { bot: bot.id }))
       }
       // The terminal holds it now, even before it reports its session id.
