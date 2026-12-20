@@ -13,21 +13,28 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2442 / 2442 | 100.0% |
-| en | English | 2442 / 2442 | 100.0% |
-| ja | 日本語 | 2334 / 2442 | 95.6% |
-| es | Español | 2326 / 2442 | 95.2% |
-| fr | Français | 2326 / 2442 | 95.2% |
-| de | Deutsch | 2326 / 2442 | 95.2% |
-| ru | Русский | 2326 / 2442 | 95.2% |
-| pt | Português (Brasil) | 2326 / 2442 | 95.2% |
+| zh | 中文 | 2449 / 2449 | 100.0% |
+| en | English | 2449 / 2449 | 100.0% |
+| ja | 日本語 | 2334 / 2449 | 95.3% |
+| es | Español | 2326 / 2449 | 95.0% |
+| fr | Français | 2326 / 2449 | 95.0% |
+| de | Deutsch | 2326 / 2449 | 95.0% |
+| ru | Русский | 2326 / 2449 | 95.0% |
+| pt | Português (Brasil) | 2326 / 2449 | 95.0% |
 
-源文案 2442 条；Client 源码中尚未收录的中文文案 339 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2449 条；Client 源码中尚未收录的中文文案 339 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 升级 Kode 至 {version} | Update Kode to {version} | — | — | — | — | — | — |
+| 正在下载更新… | Downloading update… | — | — | — | — | — | — |
+| 正在下载更新… {progress}% | Downloading update… {progress}% | — | — | — | — | — | — |
+| 正在安装更新… | Installing update… | — | — | — | — | — | — |
+| 重启 Kode 以完成更新 | Restart Kode to finish updating | — | — | — | — | — | — |
+| 下载 Kode {version} | Download Kode {version} | — | — | — | — | — | — |
+| Kode 更新失败：{error} | Kode update failed: {error} | — | — | — | — | — | — |
 | 自动关联工作区与项目记忆 | Automatically associate workspaces and project memory | — | — | — | — | — | — |
 | 自动关联（来自近期会话） | Automatically associated from recent sessions | — | — | — | — | — | — |
 | 固定为工作区 | Pin workspace | — | — | — | — | — | — |

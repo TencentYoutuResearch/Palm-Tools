@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
   import { currentLocale, t } from './i18n'
-  import { updates, startUpdateChecks, installAppUpdate, restartAfterUpdate } from './app_updates'
+  import { updates, installAppUpdate, restartAfterUpdate } from './app_updates'
   import { pushToast } from './toast'
 
   /** `rail`: the round accent button above the account in the activity rail. */
@@ -19,7 +18,6 @@
       ? Math.min(100, Math.round($updates.downloaded / $updates.contentLength * 100))
       : null
   )
-  onMount(startUpdateChecks)
   async function installUpdate() {
     if (phase === 'installed') await restartAfterUpdate()
     else {

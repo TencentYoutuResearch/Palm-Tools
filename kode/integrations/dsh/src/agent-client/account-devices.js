@@ -306,6 +306,61 @@
     return Array.from(trimmed)[0].toUpperCase()
   }
 
+  function AccountUpdateButton() {
+    const [state, setState] = useState(null)
+    useEffect(() => {
+      const host = window.kodeHost
+      if (!host?.request) return
+      const requestState = () => void host.request('app-update-state')?.catch?.(() => {})
+      // The view can mount before the shell has subscribed to view actions.
+      let retries = 10
+      const retry = setInterval(() => {
+        requestState()
+        if (--retries === 0) clearInterval(retry)
+      }, 2000)
+      const onHost = ({ detail }) => {
+        if (detail?.type !== 'kode-app-update') return
+        clearInterval(retry)
+        setState(detail)
+      }
+      window.addEventListener('kode-host', onHost)
+      requestState()
+      return () => {
+        clearInterval(retry)
+        window.removeEventListener('kode-host', onHost)
+      }
+    }, [])
+
+    if (!state?.update) return null
+    const { update, phase, currentVersion, downloaded, contentLength, error } = state
+    const ready = phase === 'installed'
+    const busy = !ready && phase !== 'idle'
+    const progress = phase === 'downloading' && contentLength > 0
+      ? Math.min(100, Math.round(downloaded / contentLength * 100))
+      : null
+    let label = kodeT('升级 Kode 至 {version}', { version: update.version })
+    if (phase === 'downloading') label = progress === null
+      ? kodeT('正在下载更新…')
+      : kodeT('正在下载更新… {progress}%', { progress })
+    if (phase === 'installing') label = kodeT('正在安装更新…')
+    if (ready) label = kodeT('重启 Kode 以完成更新')
+    if (phase === 'idle' && update.manual) label = kodeT('下载 Kode {version}', { version: update.version })
+    const title = error
+      ? kodeT('Kode 更新失败：{error}', { error })
+      : phase === 'idle' && currentVersion ? `${label} (${currentVersion} → ${update.version})` : label
+    return h('button', {
+      type: 'button',
+      className: 'kode-account-update',
+      disabled: busy,
+      'aria-label': label,
+      title,
+      style: progress === null ? undefined : { '--kode-update-progress': `${progress}%` },
+      onClick: () => void window.kodeHost?.request?.(ready ? 'app-update-restart' : 'app-update-install')?.catch?.(() => {}),
+    }, h(ready ? IconRefreshOutlineRegular : busy ? IconLoadingOutlineRegular : IconDownloadOutlineRegular, {
+      size: 14, 'aria-hidden': true,
+    }))
+  }
+
   // Primary bottom-left sidebar launcher: Kode Account first; DSH native account demoted to secondary menu item.
   function KodeAccountLauncher({ native, slots, ...props }) {
     const { status } = useKodeAccount()
@@ -365,6 +420,7 @@
           ),
         ),
       }),
+      h(AccountUpdateButton),
     )
   }
 

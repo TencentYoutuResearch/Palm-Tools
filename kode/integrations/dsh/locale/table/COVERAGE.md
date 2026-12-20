@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2442** 条（其中带占位符的模板 key 290 条）
+- 字典收录源文案：**2449** 条（其中带占位符的模板 key 294 条）
 - 尚未收录的 UI 文案：**339** 条（出现 394 次）
 - 需人工判断的中文字符串：**209** 条（出现 215 次）
 - 其中仍是模板串（`${…}`）：**205** 条（出现 211 次）
@@ -49,7 +49,7 @@
 
 ### src/agent-client/account-devices.js
 
-- `704` 关联设备
+- `760` 关联设备
 
 ### src/agent-client/agy-mcp-terminal.js
 
@@ -532,7 +532,7 @@
 | src/agent-client/capability-hub.js | 584 | ${item.name} 子会话与定时 Watch 继承 |
 | src/agent-client/capability-hub.js | 348 | ${item.name} 子会话与定时 Watch 继承开关 |
 | src/agent-client/capability-hub.js | 317 | ${item.name} 安装作用域 |
-| src/agent-client/account-devices.js | 774 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
+| src/agent-client/account-devices.js | 830 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
 | src/agent-client/remote-device-conversation.js | 441 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/session-panel.js | 62 | ${minutes} 分钟前 |
 | src/agent-client/integration-hub.js | 807 | ${name} 在各 Agent 的授权状态 |
