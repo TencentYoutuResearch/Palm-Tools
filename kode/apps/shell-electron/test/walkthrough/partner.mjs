@@ -110,6 +110,13 @@ export async function botWorkspacePicker({ inDsh, until, seedPartner, profile, s
   assert.ok(await pickButton('.kode-bot-workspaces-path button', '添加'))
   await until(() => pickButton('.kode-bot-settings button', '保存更改'), 'enabled partner save')
   await until(async () => (await read())?.workspaces?.includes(paths[1]), 'persisted partner workspace')
+  const associationToggle = `[...document.querySelectorAll('.kode-bot-settings-pane label')]
+    .find(label => label.textContent.includes('自动关联工作区与项目记忆'))?.querySelector('input')`
+  await until(() => inDsh(`Boolean(${associationToggle})`), 'automatic workspace association control')
+  assert.equal(await inDsh(`(${associationToggle}).checked`), true)
+  await inDsh(`(${associationToggle}).click()`)
+  await until(() => pickButton('.kode-bot-settings button', '保存更改'), 'save workspace association preference')
+  await until(async () => (await read())?.auto_workspace_binding === false, 'automatic workspace association disabled')
   await until(() => pickButton('.kode-bot-settings-nav button', '插件与技能'), 'skills tab')
   assert.equal(await inDsh("!!document.querySelector('.kode-bot-settings-pane .kode-error')"), false)
   assert.equal(await inDsh('window.__walkthroughLastError ?? null'), null)

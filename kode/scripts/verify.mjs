@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const tiers = ['lint', 'unit', 'integration', 'e2e'];
+const tiers = ['lint', 'unit', 'contract', 'integration', 'e2e', 'formal'];
 
 export function rustEnvironment(environment) {
   const env = { ...environment, KODE_WORKBENCH_CONNECTION: '' };
@@ -36,6 +36,20 @@ export function planVerification(paths, tier, crateName) {
   }
   if (paths.some((path) => /^kode\/scripts\/verify(?:\.test)?\.mjs$/.test(path))) {
     add('unit', 'kode', 'node', ['--test', 'scripts/verify.test.mjs']);
+  }
+
+  if (changed('kode/contracts/')) {
+    add('contract', 'kode', 'node', ['--test', 'contracts/validate.test.mjs']);
+  }
+  if (changed('kode/testing/') || changed('kode/scripts/ratchet')) {
+    add('lint', 'kode', 'node', ['scripts/ratchet.mjs', '--strict']);
+    add('unit', 'kode', 'node', ['--test', 'scripts/ratchet.test.mjs']);
+  }
+  if (changed('kode/scripts/eval-evolution')) {
+    add('unit', 'kode', 'node', ['--test', 'scripts/eval-evolution.test.mjs']);
+  }
+  if (changed('kode/formal/')) {
+    add('formal', 'kode', 'node', ['--test', 'formal/checker/*.test.mjs']);
   }
 
   const crates = [...new Set(paths.flatMap((path) =>
@@ -77,6 +91,7 @@ function main() {
       base: { type: 'string', default: 'origin/main' },
       tier: { type: 'string', default: 'auto' },
       'dry-run': { type: 'boolean' },
+      ratchet: { type: 'boolean' },
       json: { type: 'boolean' },
     },
   });
@@ -87,19 +102,38 @@ function main() {
     cwd: root, encoding: 'utf8',
   }).split('\0').filter(Boolean);
   const checks = planVerification(paths, tier, readCrateName);
+  if (values.ratchet) checks.push({
+    tier: 'ratchet', cwd: 'kode', command: 'node',
+    args: ['scripts/ratchet.mjs', '--base', base, '--strict'], environment: 'inherit',
+  });
+  const start = performance.now();
   const results = [];
   for (const check of checks) {
     if (!json) console.log(`[${check.tier}] ${check.cwd} $ ${[check.command, ...check.args].join(' ')}`);
     if (dryRun) continue;
+    const started = performance.now();
     const result = spawnSync(check.command, check.args, {
       cwd: resolve(root, check.cwd),
       env: check.environment === 'rust' ? rustEnvironment(process.env) : process.env,
       stdio: json ? ['inherit', 2, 2] : 'inherit',
     });
-    results.push({ ...check, status: result.status, signal: result.signal, error: result.error?.message });
+    results.push({ ...check, duration_ms: Math.round(performance.now() - started), status: result.status, signal: result.signal, error: result.error?.message });
     if (result.status !== 0) process.exitCode = 1;
   }
-  if (json) console.log(JSON.stringify({ base, tier, dryRun, paths, checks, results }, null, 2));
+  const failures = results.filter(result => result.status !== 0);
+  const layers = Object.fromEntries([...tiers, ...(values.ratchet ? ['ratchet'] : [])].map(name => {
+    const runs = results.filter(result => result.tier === name);
+    return [name, {
+      planned: checks.filter(check => check.tier === name).length,
+      passed: runs.filter(result => result.status === 0).length,
+      failed: runs.filter(result => result.status !== 0).length,
+      duration_ms: runs.reduce((total, result) => total + result.duration_ms, 0),
+    }];
+  }));
+  if (json) console.log(JSON.stringify({
+    base, tier, dryRun, paths, checks, results, layers, failures,
+    ok: failures.length === 0, duration_ms: Math.round(performance.now() - start),
+  }, null, 2));
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

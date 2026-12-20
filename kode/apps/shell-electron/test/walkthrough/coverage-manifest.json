@@ -166,20 +166,42 @@
         "kode/integrations/dsh/src/workspace-registry.js",
         "kode/crates/kode-bridge/src/messaging/bots.rs",
         "kode/crates/kode-bridge/src/messaging/agents.rs",
-        "kode/crates/kode-bridge/src/messaging/workspaces.rs"
+        "kode/crates/kode-bridge/src/messaging/workspaces.rs",
+        "kode/integrations/dsh/src/host.js",
+        "kode/integrations/dsh/src/session-search.js",
+        "kode/integrations/dsh/src/mcp.js",
+        "kode/crates/kode-bridge/src/messaging/memory_routing.rs",
+        "kode/crates/kode-bridge/src/messaging/delegation_roles.rs",
+        "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs",
+        "kode/integrations/dsh/src/agent-client/delegation-settings.js"
       ],
       "ipc_or_routes": [
         "/api/kode/agents",
         "/api/kode/bots",
-        "/api/v1/messaging/workbench/workspaces"
+        "/api/v1/messaging/workbench/workspaces",
+        "/api/v1/messaging/session-tools/catalog"
       ],
       "assertions": [
         "Concurrent first greeting and settings share the main session and permit workspace save",
         "Internal and missing directories excluded",
         "Regular and narrow viewport",
         "Typed folder persists and skills has no stale errors",
-        "Fake ACP remains selected after opening appearance and returning"
-      ]
+        "Fake ACP remains selected after opening appearance and returning",
+        "Automatic workspace association defaults on and persists when disabled"
+      ],
+      "related_verification": {
+        "P0 compact catalog": [
+          "kode/contracts/validate.test.mjs",
+          "kode/integrations/dsh/test/host.test.js"
+        ],
+        "P1 registered project association": [
+          "kode/crates/kode-bridge/src/messaging/memory_routing.rs"
+        ],
+        "P1.5 delegation role capability ceilings": [
+          "kode/contracts/validate.test.mjs",
+          "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+        ]
+      }
     },
     {
       "id": "file-preview-permissions",

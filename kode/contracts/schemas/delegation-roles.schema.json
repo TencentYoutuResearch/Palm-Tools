@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kode.example/contracts/delegation-roles.schema.json",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "id",
+      "name",
+      "description",
+      "profileId"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "description": {
+        "type": "string"
+      },
+      "profileId": {
+        "type": "string"
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "model": {
+        "type": "string"
+      },
+      "reasoningEffort": {
+        "type": "string"
+      },
+      "fast": {
+        "type": "boolean"
+      },
+      "modelConfig": {
+        "type": "object"
+      },
+      "permissionCeiling": {
+        "description": "permission_ceiling",
+        "type": "string",
+        "enum": [
+          "plan",
+          "default",
+          "acceptEdits",
+          "bypassPermissions"
+        ]
+      },
+      "readOnly": {
+        "description": "read_only",
+        "type": "boolean"
+      },
+      "maxDepth": {
+        "description": "max_depth",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "maxChildren": {
+        "description": "max_children",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 64
+      },
+      "agent": {
+        "type": "string"
+      }
+    }
+  },
+  "maxItems": 64
+}

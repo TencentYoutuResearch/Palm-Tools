@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kode.example/contracts/evolution-roles.schema.json",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "role_key",
+      "agent",
+      "model",
+      "repo_slug",
+      "total_runs",
+      "completed",
+      "blocked_or_failed",
+      "active",
+      "rework_count",
+      "avg_duration_ms",
+      "median_duration_ms",
+      "success_rate",
+      "last_outcome",
+      "last_updated_ms",
+      "health_status"
+    ],
+    "properties": {
+      "role_key": {
+        "type": "string"
+      },
+      "agent": {
+        "type": "string"
+      },
+      "model": {
+        "type": "string"
+      },
+      "repo_slug": {
+        "type": "string"
+      },
+      "total_runs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "completed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "blocked_or_failed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "active": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "rework_count": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "avg_duration_ms": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "median_duration_ms": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "success_rate": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "last_outcome": {
+        "type": "string"
+      },
+      "last_updated_ms": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "health_status": {
+        "type": "string",
+        "enum": [
+          "cold",
+          "healthy",
+          "degraded"
+        ]
+      }
+    }
+  }
+}

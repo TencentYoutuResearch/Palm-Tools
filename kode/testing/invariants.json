@@ -1,0 +1,167 @@
+[
+  {
+    "id": "digest-redaction",
+    "title": "Auto Digest separates secret redaction from benign content",
+    "source_pr": 224,
+    "severity": "P0",
+    "applies_to": [
+      "kode/integrations/dsh/src/auto-digest.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/auto-digest.test.js"
+    ]
+  },
+  {
+    "id": "partner-main",
+    "title": "Partner main session identity overrides stale child and watch history",
+    "source_pr": 224,
+    "severity": "P0",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/session_tree*.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+    ]
+  },
+  {
+    "id": "tui-single-pty",
+    "title": "Switching to TUI starts at most one active PTY",
+    "source_pr": 224,
+    "severity": "P0",
+    "applies_to": [
+      "kode/apps/gui/src/lib/runtime_switch*.ts"
+    ],
+    "verified_by": [
+      "kode/apps/gui/tests/runtime_switch_batch.test.ts",
+      "kode/apps/gui/tests/desktop_tui.test.ts"
+    ]
+  },
+  {
+    "id": "watch-no-empty-exit",
+    "title": "Lifecycle exits do not produce spurious watch alerts",
+    "source_pr": 224,
+    "severity": "P1",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/ext/watches.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+    ]
+  },
+  {
+    "id": "host-lossless-json",
+    "title": "Tool results reject structures that JSON would silently lose",
+    "source_pr": 224,
+    "severity": "P0",
+    "applies_to": [
+      "kode/integrations/dsh/src/host.js",
+      "kode/integrations/dsh/src/tool-result.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/tool-result.test.js",
+      "kode/contracts/validate.test.mjs"
+    ]
+  },
+  {
+    "id": "catalog-budget",
+    "title": "Compact session catalog stays below 10,000 UTF-8 bytes",
+    "source_pr": 226,
+    "severity": "P1",
+    "applies_to": [
+      "kode/integrations/dsh/src/session-search.js",
+      "kode/integrations/dsh/src/host.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/host.test.js",
+      "kode/contracts/validate.test.mjs"
+    ]
+  },
+  {
+    "id": "partner-project-scope",
+    "title": "Recent owned local children authorize only registered project scopes",
+    "source_pr": 229,
+    "severity": "P0",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs",
+      "kode/crates/kode-bridge/src/messaging/bots.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs"
+    ]
+  },
+  {
+    "id": "digest-manual-dedup",
+    "title": "Auto Digest skips turns with a parent proposal",
+    "source_pr": 226,
+    "severity": "P1",
+    "applies_to": [
+      "kode/integrations/dsh/src/auto-digest.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/auto-digest.test.js"
+    ]
+  },
+  {
+    "id": "delegation-role-caps",
+    "title": "Delegation enforces permission, read-only, depth and child caps",
+    "source_pr": 228,
+    "severity": "P0",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/delegation_roles.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+    ]
+  },
+  {
+    "id": "peer-queues",
+    "title": "Peer messages queue unless explicitly interrupted",
+    "source_pr": 228,
+    "severity": "P0",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/mod.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/tests.rs"
+    ]
+  },
+  {
+    "id": "relay-recovery-fencing",
+    "title": "Relay restores SQLite state and fences stale writers",
+    "source_pr": 225,
+    "severity": "P0",
+    "applies_to": [
+      "kode/crates/kode-relay/src/**"
+    ],
+    "verified_by": [
+      "kode/crates/kode-relay/src/tests.rs"
+    ]
+  },
+  {
+    "id": "host-local-memory",
+    "title": "Host-local facts and proposals stay outside cross-host Git sync",
+    "source_pr": 225,
+    "severity": "P0",
+    "applies_to": [
+      "kode/crates/kode-memory/src/git_sync.rs",
+      "kode/crates/kode-memory/src/fact.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-memory/src/git_sync.rs"
+    ]
+  },
+  {
+    "id": "evolution-hotspots",
+    "title": "Evolution hotspots exclude generated files and locks by default",
+    "source_pr": 229,
+    "severity": "P1.5",
+    "applies_to": [
+      "kode/scripts/eval-evolution.mjs"
+    ],
+    "verified_by": [
+      "kode/scripts/eval-evolution.test.mjs"
+    ]
+  }
+]

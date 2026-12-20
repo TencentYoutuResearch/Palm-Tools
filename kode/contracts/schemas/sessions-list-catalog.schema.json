@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kode.example/contracts/sessions-list-catalog.schema.json",
+  "type": "object",
+  "required": [
+    "workspaces",
+    "agentConfigurations",
+    "delegationRoles"
+  ],
+  "properties": {
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "workspaces": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "agentConfigurations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "delegationEnabled": {
+      "type": "boolean"
+    },
+    "delegationRoles": {
+      "$ref": "delegation-roles.schema.json"
+    },
+    "delegationAutoTrigger": {
+      "type": "boolean"
+    },
+    "delegationAutoScope": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "partners",
+        "all"
+      ]
+    },
+    "delegationTrigger": {
+      "type": "object",
+      "required": [
+        "prompt"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string"
+        }
+      }
+    },
+    "sessionNaming": {
+      "type": [
+        "object",
+        "string"
+      ]
+    },
+    "catalogTruncated": {
+      "type": "boolean"
+    }
+  },
+  "x-maxBytesExclusive": 10000
+}

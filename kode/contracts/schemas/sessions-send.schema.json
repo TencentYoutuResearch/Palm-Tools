@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kode.example/contracts/sessions-send.schema.json",
+  "type": "object",
+  "required": [
+    "id",
+    "source",
+    "target",
+    "content",
+    "idempotency_key",
+    "created_at",
+    "expires_at",
+    "status"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "node_id",
+        "session_id"
+      ],
+      "properties": {
+        "node_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "node_id",
+        "session_id"
+      ],
+      "properties": {
+        "node_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      }
+    },
+    "content": {
+      "type": "string",
+      "minLength": 1
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "expires_at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "status": {
+      "type": "string"
+    },
+    "hop_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "title": {
+      "type": "string"
+    },
+    "images": {
+      "type": "array",
+      "items": {}
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "in_reply_to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "relation": {
+      "type": "string",
+      "enum": [
+        "child_assignment",
+        "child_report",
+        "peer_request",
+        "peer_reply"
+      ]
+    },
+    "interrupt": {
+      "type": "boolean",
+      "description": "Peer requests and replies default to queue on send. Explicit true is supported. The response omits the field when the effective value is true."
+    }
+  }
+}

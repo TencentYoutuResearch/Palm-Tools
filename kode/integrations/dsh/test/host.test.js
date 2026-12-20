@@ -26,7 +26,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     parallel: async () => { flushed = true },
   } }
-  agent.inbox = { remove: id => { const index = received.findIndex(message => message.id === id); if (index >= 0) received.splice(index, 1) } }
+  // Model a Desktop runtime without the optional queued-input removal API.
   const ctx = { agents: { list: () => [agent], get: target => target === id ? agent : undefined },
     logger: { warn() {} }, on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
     effect: callback => { const dispose = callback(); disposers.push(dispose) }, inject() {},

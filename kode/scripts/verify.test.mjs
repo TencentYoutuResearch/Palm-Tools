@@ -54,7 +54,7 @@ test('dry-run emits a committed diff plan as JSON without running it', () => {
     git('add', 'kode');
     git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'changes');
     const result = JSON.parse(execFileSync(process.execPath, [
-      script, '--base', 'HEAD^', '--tier', 'e2e', '--dry-run', '--json',
+      script, '--base', 'HEAD^', '--tier', 'e2e', '--dry-run', '--json', '--ratchet',
     ], { cwd: tmpdir(), encoding: 'utf8' }));
     assert.equal(result.base, 'HEAD^');
     assert.equal(result.dryRun, true);
@@ -62,9 +62,30 @@ test('dry-run emits a committed diff plan as JSON without running it', () => {
     assert.deepEqual(result.checks, [{
       tier: 'e2e', cwd: 'kode/apps/shell-electron', command: 'npm',
       args: ['run', 'walkthrough'], environment: 'inherit',
+    }, {
+      tier: 'ratchet', cwd: 'kode', command: 'node',
+      args: ['scripts/ratchet.mjs', '--base', 'HEAD^', '--strict'], environment: 'inherit',
     }]);
     assert.deepEqual(result.results, []);
+    assert.deepEqual(result.layers.ratchet, { planned: 1, passed: 0, failed: 0, duration_ms: 0 });
+    assert.equal(result.ok, true);
+    assert.equal(typeof result.duration_ms, 'number');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('plans all six tiers in order and auto-selects contracts, ratchet, evaluator, and formal', () => {
+  const paths = [
+    'kode/contracts/schemas/nodes-list.schema.json', 'kode/testing/invariants.json',
+    'kode/scripts/ratchet.test.mjs', 'kode/scripts/eval-evolution.mjs', 'kode/formal/checker/model.test.mjs',
+    'kode/apps/gui/src/App.svelte', 'kode/apps/shell-electron/main.mjs',
+  ];
+  const checks = planVerification(paths, 'all', () => undefined);
+  assert.deepEqual([...new Set(checks.map(check => check.tier))],
+    ['lint', 'unit', 'contract', 'integration', 'e2e', 'formal']);
+  for (const [path, expected] of [
+    [paths[0], ['contract']], [paths[1], ['lint', 'unit']], [paths[2], ['lint', 'unit']],
+    [paths[3], ['unit']], [paths[4], ['formal']],
+  ]) assert.deepEqual(planVerification([path], 'auto', () => undefined).map(check => check.tier), expected);
 });
