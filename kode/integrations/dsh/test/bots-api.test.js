@@ -69,7 +69,7 @@ function harness({ owner = true, mainSession, listed = [], archived = [], publis
     kodeAgents: runtime,
     kodeSessionCreator: { create: async input => { created.push(input); return { address: { session_id: 'session-new' } } } },
     sessionController: { list: async () => ({ items: listed }) },
-    workspaceRegistry: { list: () => [], archivedSessionIds: archived },
+    workspaceRegistry: { list: () => [], archivedSessionIds: archived, unarchiveSession: async id => archived.splice(archived.indexOf(id), 1) },
   }
   const ctx = {
     get: name => services[name],
@@ -1093,4 +1093,30 @@ test('bypassPermissions bot start and greet succeed through real installSessionC
   const greeted = await request({ action: 'greet', id: 'b1', fresh: true, force: true, idempotency_key: `g-${++nextSeq}` })
   assert.equal(greeted.statusCode, 200, JSON.stringify(greeted.body))
   assert.deepEqual(permissions, ['danger-full-access', 'danger-full-access'])
+})
+
+test('opening a partner recovers an archived main through its native alias', async () => {
+  const archived = ['old-main']
+  const { request, calls, created } = harness({
+    mainSession: { runtime: 'gui', session_id: 'native-main' },
+    listed: [{ sessionId: 'old-main', nativeThreadId: 'native-main' }],
+    archived,
+  })
+  assert.deepEqual((await request('POST', { action: 'greet', id: 'b1' })).body,
+    { sessionId: 'old-main', alreadyStarted: true })
+  assert.deepEqual(archived, [])
+  assert.deepEqual(calls.at(-1), {
+    action: 'set_main_session', id: 'b1', session: { runtime: 'dsh', session_id: 'old-main' },
+  })
+  assert.equal(created.length, 0)
+})
+
+test('a missing known main blocks both ordinary start and greet', async () => {
+  const { request, created } = harness({ mainSession: { runtime: 'gui', session_id: 'missing' } })
+  for (const action of ['start', 'greet']) {
+    const result = await request('POST', { action, id: 'b1', message: 'Hello' })
+    assert.equal(result.statusCode, 400)
+    assert.match(result.body.error, /找不到这个伙伴的主会话/)
+  }
+  assert.equal(created.length, 0)
 })

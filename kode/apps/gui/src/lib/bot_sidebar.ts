@@ -46,10 +46,17 @@ export function botLaunchOptions(bot: BotRecord, roster: BotRoster) {
   }
 }
 
+export function partnerMainId(tab: TabInfo, roster: BotRoster): string | undefined {
+  return roster.bots.find(bot => [tab.guiRuntimeSessionId, tab.sessionId, tab.dshSessionId]
+    .some(id => id && (id === bot.main_session?.session_id || roster.main_aliases?.[bot.id]?.includes(id))))?.id
+}
+
 export function findPartnerTerminal(tabs: readonly TabInfo[], botId: string, aliases: readonly string[]) {
-  return tabs.find(tab =>
+  const local = tabs.filter(tab =>
     !tab.sharedRuntime && !tab.exited && tab.status !== 'exited'
     && tab.transportKind !== 'acp' && tab.endpointId?.kind !== 'remote'
-    && (tab.botId === botId || [tab.guiRuntimeSessionId, tab.sessionId, tab.dshSessionId]
-      .some(id => id && aliases.includes(id))))
+  )
+  return local.find(tab => [tab.guiRuntimeSessionId, tab.sessionId, tab.dshSessionId]
+    .some(id => id && aliases.includes(id)))
+    ?? local.find(tab => tab.botId === botId && (!aliases.length || (!tab.sessionId && !tab.dshSessionId)))
 }

@@ -18,6 +18,13 @@ export function runtimeNativeThread(row?: {
   return uuid && uuid !== row?.runtime_session_id ? uuid : undefined
 }
 
+/** Legacy DSH built-ins can publish the profile ID as the backend key. */
+export function desktopRuntimeBackend(key: string, supported: readonly string[]): string | undefined {
+  if (supported.includes(key)) return key
+  const builtin = /^builtin-(antigravity|claude|codebuddy|codex|cursor)$/.exec(key)?.[1]
+  return builtin && supported.includes(builtin) ? builtin : undefined
+}
+
 export function transferToTui<Id, Tab>(source: Id, focused: Id | null, start: () => Promise<Tab>, stage: () => Tab): Tab | Promise<Tab> {
   return source === focused ? start() : stage()
 }

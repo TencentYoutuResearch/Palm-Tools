@@ -812,3 +812,29 @@ test('an available transcript keeps the normal fresh-import path', async () => {
   assert.ok(paths.some(([path]) => path === '/api/v1/messaging/runtime/sessions?live_only=1'), 'a real transcript is imported')
   assert.ok(paths.some(([path, body]) => path.endsWith('/transcript') && body?.limit === 1 && !('tail_bytes' in body)), 'the probe uses no tail window')
 })
+
+test('an unopened terminal returns to its exact archived DSH copy without requiring history alignment', async () => {
+  const h = importFixture({ registered: true, persisted: true, available: false })
+  const profiles = h.ctx.get('kodeAgents').profiles
+  const registry = h.ctx.get('workspaceRegistry')
+  profiles.bindings = { [h.id]: { threadId: h.tab.session_id, profile: { id: 'kode-codex' } } }
+  profiles.binding = id => profiles.bindings[id]
+  registry.archivedSessionIds = [h.id]
+  const unarchived = []
+  registry.unarchiveSession = async id => unarchived.push(id)
+  const result = await importSavedSession(h.ctx, h.client, { ...h.tab, dsh_session_id: h.id }, { fresh: true, cold: true })
+  assert.equal(result.sessionId, h.id)
+  assert.deepEqual(unarchived, [h.id])
+  assert.ok(!h.calls.some(row => row[0] === 'seed'))
+})
+
+test('a legacy built-in Antigravity profile imports through the canonical desktop backend', async () => {
+  const h = importFixture({ registered: true })
+  h.tab.backend_key = 'antigravity'
+  h.ctx.get('kodeAgents').profiles.list = () => [{
+    id: 'builtin-antigravity', origin: 'builtin', name: 'Antigravity', type: 'antigravity',
+  }]
+  const result = await importSavedSession(h.ctx, h.client, h.tab)
+  assert.ok(result.sessionId)
+  assert.equal(result.imported, true)
+})

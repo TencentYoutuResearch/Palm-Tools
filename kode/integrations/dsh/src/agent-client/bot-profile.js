@@ -968,6 +968,7 @@
           if (!partnerSettingsPending(target.id)) await openSession(greeted.sessionId)
           return
         }
+        if (greeted?.guiSessionId) return
         void refreshBots()
       } catch { /* Fall back to opening the bot page if greet is unavailable. */ }
       finally { setHoverBusy(false) }

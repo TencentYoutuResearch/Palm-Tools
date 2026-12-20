@@ -4,6 +4,7 @@ import {
   batchCurrentStep,
   createLimiter,
   createRuntimeProbe,
+  desktopRuntimeBackend,
   isProtectedBotMain,
   isSharedCleanupCandidate,
   openIdentityKeys,
@@ -249,4 +250,11 @@ test('migrating 140 conversations immediately launches only the focused PTY', as
     assert.deepEqual(started, focus === null ? [] : [focus])
     assert.deepEqual(staged, ids.filter(id => id !== focus))
   }
+})
+
+test('maps an older builtin DSH profile onto the supported desktop backend', () => {
+  assert.equal(desktopRuntimeBackend('builtin-antigravity', ['antigravity']), 'antigravity')
+  assert.equal(desktopRuntimeBackend('builtin-antigravity', ['builtin-antigravity']), 'builtin-antigravity')
+  assert.equal(desktopRuntimeBackend('builtin-antigravity', ['codex']), undefined)
+  assert.equal(desktopRuntimeBackend('builtin-custom', ['custom']), undefined)
 })

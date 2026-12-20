@@ -1880,7 +1880,7 @@ export const extensionIpc = {
   /** Badges and notifications raised by extension backends (no page needed). */
   onUi: (cb: (message: ExtensionUiMessage) => void) => listen<ExtensionUiMessage>('extension-ui', (e) => cb(e.payload)),
   /** Ask a workbench runtime (dsh) to take over a native session. */
-  runtimeImport: (runtime: string, payload: { backend_key: string; session_id: string; cwd: string; title?: string; model?: string }) =>
+  runtimeImport: (runtime: string, payload: { backend_key: string; session_id: string; cwd: string; title?: string; model?: string; dsh_session_id?: string; cold?: boolean }) =>
     invoke<{ id: number | null; runtime_session_id: string }>('shared_runtime_request', { runtime, kind: 'import_session', payload }),
   /** Archive a runtime-hosted session so its host releases the native thread. */
   runtimeArchive: (id: SessionId) => invoke<unknown>('shared_runtime_archive', { id }),

@@ -241,10 +241,10 @@ async function validateImportWorkspace(registry, cwd, { checkFs = false } = {}) 
   return undefined
 }
 
-async function importSession(ctx, client, tab, { fresh = false, discovered = false, localSessionId, refreshOnly = false, validateCwd = false } = {}) {
+async function importSession(ctx, client, tab, { fresh = false, discovered = false, localSessionId, refreshOnly = false, cold = false, validateCwd = false } = {}) {
   if (!tab.session_id || !tab.cwd || !tab.backend_key) throw new Error('Saved session is missing its native identity')
   if (!isAbsolute(tab.cwd)) throw Object.assign(new Error('Saved session working directory must be an existing absolute directory on this Host'), { code: 'EINVAL' })
-  if (fresh) {
+  const probeTranscript = async () => {
     // Kode's startup restore probes the transcript with a tail window, which
     // reports a missing file as available but truncated. Ask the same
     // unbounded question this importer uses before walking the native session
@@ -254,8 +254,10 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     startupTrace('restore transcript-probe', { available: Boolean(probe?.available), backend: tab.backend_key })
     if (!probe?.available) throw new Error('Native CLI transcript is unavailable on this Host')
   }
+  if (fresh && !cold) await probeTranscript()
   const published = await client.call('/api/v1/messaging/runtime/sessions?live_only=1')
-  const live = (published.sessions ?? []).find(row => row.backend_key === tab.backend_key
+  const live = (published.sessions ?? []).find(row =>
+    (row.backend_key === tab.backend_key || row.runtime === 'dsh' && row.backend_key === `builtin-${tab.backend_key}`)
     && (row.runtime === 'gui' && row.session_uuid === tab.session_id || row.runtime === 'dsh' && row.native_thread_id === tab.session_id)
     && !row.runtime_saved && row.status !== 'exited' && (row.owner_alive ?? row.runtime_online))
   // A sidebar reopen can use the same live local writer even when idle. Re-read
@@ -283,7 +285,10 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
   // binding order carries no recency, and an older copy that cannot be brought
   // up to date forces yet another full import each time the thread comes back.
   // An explicit refresh always targets that local copy and returns before import.
-  const reuse = (refreshOnly ? localSessionId : undefined) ?? await latestCopy(controller, runtime.profiles.bindings, tab.session_id, profile.id, registry.archivedSessionIds)
+  const preferred = fresh && tab.dsh_session_id && runtime.profiles.binding?.(tab.dsh_session_id)
+  const preferredId = preferred && preferred.threadId === tab.session_id && preferred.profile.id === profile.id
+    ? tab.dsh_session_id : undefined
+  const reuse = (refreshOnly ? localSessionId : undefined) ?? preferredId ?? await latestCopy(controller, runtime.profiles.bindings, tab.session_id, profile.id, registry.archivedSessionIds)
     ?? savedImportIdentity(tab, profile.id, runtime.profiles.bindings, registry.archivedSessionIds)
   const idToRefresh = localSessionId ?? reuse
   if (live && (live.runtime_session_id ?? live.session_uuid) !== idToRefresh) return { sharedSession: live, imported: false }
@@ -293,16 +298,18 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
   const existing = await readNativeSessionSummary(ctx, idToRefresh)
   const binding = runtime.profiles.binding?.(idToRefresh)
   const stored = existing && binding?.threadId === tab.session_id && binding.profile.id === profile.id
-  const update = stored && !existing.running && await reloadNativeTurns(ctx, client, tab, idToRefresh)
+  const unchanged = cold && preferredId === reuse && stored && !existing.running && !existing.blank
+  if (fresh && cold && !unchanged) await probeTranscript()
+  const update = !unchanged && stored && !existing.running && await reloadNativeTurns(ctx, client, tab, idToRefresh)
   if (refreshOnly) return { sessionId: idToRefresh, historyPending: stored && !existing.running && !update?.aligned }
-  if (fresh && live && !update?.aligned) return { sharedSession: live, imported: false }
-  if (fresh && update?.aligned) {
+  if (fresh && live && !update?.aligned && !unchanged) return { sharedSession: live, imported: false }
+  if (fresh && (update?.aligned || unchanged)) {
     // Kode archived it when the conversation moved to a terminal.
     await registry.unarchiveSession(reuse)
     workspace ??= await ensureWorkspace(registry, tab.cwd)
     await workspace.attachSession(reuse)
     await retireStaleCopies(ctx, client, tab.session_id, reuse)
-    return { sessionId: reuse, imported: true, reloaded: true }
+    return { sessionId: reuse, imported: true, reloaded: Boolean(update?.aligned) }
   }
   // A blank copy is replaced only when there is history to put in the new one;
   // otherwise every open would leave another empty copy behind.

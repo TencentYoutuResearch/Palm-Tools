@@ -69,3 +69,10 @@ test('partner routing prefers its live local PTY over parked, exited and remote 
   assert.equal(findPartnerTerminal([parked, unrelated], 'partner', ['main-thread']), undefined)
   assert.equal(findPartnerTerminal([{ ...unrelated, botId: 'partner' }], 'partner', [])?.id, 5)
 })
+
+test('a cold tab restores the bound main instead of an older tab with the same partner label', () => {
+  const previous = { backendKey: 'antigravity', model: '', title: 'Partner', id: 1, botId: 'partner', sessionId: 'old-thread' }
+  const cold = { ...previous, id: -1, cold: true, sessionId: 'current-thread', dshSessionId: 'original-dsh' }
+  assert.equal(findPartnerTerminal([previous, cold], 'partner', ['original-dsh']), cold)
+  assert.equal(findPartnerTerminal([previous], 'partner', ['original-dsh']), undefined)
+})

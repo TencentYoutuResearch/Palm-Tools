@@ -1223,6 +1223,7 @@ struct RuntimeSessionsQuery {
     live_only: Option<String>,
     runtime: Option<String>,
     projection: Option<String>,
+    recovery_id: Option<String>,
 }
 async fn runtime_sessions(
     State(hub): State<Arc<Hub>>,
@@ -1248,7 +1249,21 @@ async fn runtime_sessions(
         result["sessions"] = serde_json::Value::Array(snapshots.iter_mut().map(|s| s["dto"].take()).collect());
         if !publisher {
             let archives = hub.reconcile_archive_visibility()?.ids.clone();
-            super::session_visibility::filter_archived(&mut result, &archives);
+            if let Some(key) = query.recovery_id.as_deref() {
+                if let Some(rows) = result["sessions"].as_array_mut() {
+                    rows.retain_mut(|row| {
+                        let matched = row["runtime"] == "dsh"
+                            && ["runtime_session_id", "native_thread_id", "session_uuid"].iter()
+                                .any(|field| row[*field].as_str() == Some(key));
+                        if matched && row["runtime_session_id"].as_str().is_some_and(|id| archives.contains(id)) {
+                            row["status"] = json!("exited");
+                        }
+                        matched
+                    });
+                }
+            } else {
+                super::session_visibility::filter_archived(&mut result, &archives);
+            }
             if query.projection.as_deref() == Some("desktop") {
                 result["archive_filtered"] = json!(true);
             }

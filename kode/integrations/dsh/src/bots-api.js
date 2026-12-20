@@ -24,6 +24,7 @@ import { readSessionTree, sessionExecution } from './messaging-api.js'
 import { BOT_CONFIG_SYNC_SOURCE, recordBotMainPrompt } from './bot-main-prompt.js'
 import { BackendDocument } from './backend-state.js'
 import { importSavedSession } from './workbench-import.js'
+import { readNativeSessionSummary } from './native-session-summary.js'
 import { DEFAULT_WORKTREE_ROOT, expandWorktreeRoot } from './worktree-api.js'
 
 const STORES = new WeakMap()
@@ -383,9 +384,14 @@ async function liveMainRow(ctx, bot, roster, { includeArchived = false } = {}) {
   const sessions = (await readSessionList(controller, undefined, { source: 'partners:live-main' }))?.items ?? []
   const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
   const rosterView = roster ?? { bots: [bot] }
-  const live = mainSessions(rosterView, runtime, sessions, archived).resolved.get(bot.id)
-  const id = live ?? (includeArchived ? mainSessions(rosterView, runtime, sessions, new Set()).resolved.get(bot.id) : null)
-  return sessions.find(row => row.sessionId === id) ?? null
+  const mains = mainSessions(rosterView, runtime, sessions, archived)
+  const live = mains.resolved.get(bot.id)
+  if (live || !includeArchived) return sessions.find(row => row.sessionId === live) ?? null
+  const direct = bot.main_session?.runtime === 'dsh'
+    ? sessions.find(row => row.sessionId === bot.main_session.session_id) : null
+  if (direct) return direct
+  const matches = sessions.filter(row => !row.blank && mains.owner.get(row.sessionId) === bot.id)
+  return matches.length === 1 ? matches[0] : null
 }
 
 /** The bot's dsh main conversation while it is still listed and not archived. */
@@ -394,12 +400,22 @@ export async function liveMainSession(ctx, bot, roster = null) {
 }
 
 /** A notice is routed at click time: /new may have changed the main conversation. */
-async function reopenMainSession(ctx, backend, roster, bot) {
+async function reopenMainSession(ctx, backend, roster, bot, { activate = false } = {}) {
   const runtime = ctx.get('kodeAgents')
-  const row = await liveMainRow(ctx, bot, roster, { includeArchived: true })
-  const openLocal = sessionId => {
-    const resume = ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)
-    return { sessionId, ...(resume ? { resume: true } : {}) }
+  let row = await liveMainRow(ctx, bot, roster, { includeArchived: true })
+  if (!row && bot.main_session?.runtime === 'dsh') {
+    row = await readNativeSessionSummary(ctx, bot.main_session.session_id)
+  }
+  const openLocal = async sessionId => {
+    const registry = ctx.get('workspaceRegistry')
+    const resume = registry?.archivedSessionIds?.includes(sessionId)
+    if (activate) {
+      if (resume) await registry.unarchiveSession(sessionId)
+      if (bot.main_session?.runtime !== 'dsh' || bot.main_session.session_id !== sessionId) {
+        await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: sessionId } })
+      }
+    }
+    return { sessionId, ...(resume && !activate ? { resume: true } : {}) }
   }
   const aliases = new Set([...mainAliases(roster, runtime, bot), ...(row ? sessionAliases(runtime, row) : [])])
   const focusGui = async shared => {
@@ -1009,6 +1025,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const roster = await backend.call(BOTS)
     const bot = roster.bots.find(row => row.id === input.id)
     if (!bot) throw new Error('这个伙伴已不存在')
+    if (mainAliases(roster, ctx.get('kodeAgents'), bot).length) return reopenMainSession(ctx, backend, roster, bot, { activate: true })
     if (typeof input.message !== 'string' || !input.message.trim()) throw new Error('先写下要对伙伴说的第一句话')
     const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
     const created = await launchBot(ctx, roster, bot, {
@@ -1029,13 +1046,16 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const bot = roster.bots.find(row => row.id === input.id)
     if (!bot) throw new Error('这个伙伴已不存在')
     // If this bot already has a live non-archived main session and force isn't set, reuse it.
-    const liveId = input.force || input.fresh ? null : await liveMainSession(ctx, bot, roster)
+    const liveId = input.force || input.fresh || bot.main_session?.runtime === 'gui' ? null : await liveMainSession(ctx, bot, roster)
     if (liveId) {
       if (bot.main_session?.runtime !== 'dsh' || bot.main_session?.session_id !== liveId) {
         await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: liveId } }).catch(() => {})
         invalidateDetails()
       }
       return { sessionId: liveId, alreadyStarted: true }
+    }
+    if (!input.force && !input.fresh && mainAliases(roster, ctx.get('kodeAgents'), bot).length) {
+      return { ...await reopenMainSession(ctx, backend, roster, bot, { activate: true }), alreadyStarted: true }
     }
     const [settings, watchData] = await Promise.all([
       botPromptSettings(roster, bot, voiceStore, connectorsStore),
