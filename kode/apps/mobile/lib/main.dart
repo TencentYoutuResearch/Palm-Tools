@@ -71,7 +71,18 @@ final _routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen()),
       GoRoute(path: '/workers', builder: (_, _) => const WorkersScreen()),
       GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
-      GoRoute(path: '/bots/tasks', builder: (_, _) => const BotTasksScreen()),
+      GoRoute(
+        path: '/bots/tasks',
+        builder: (_, _) => const BotTasksScreen(),
+        routes: [
+          GoRoute(
+            path: ':taskId',
+            builder: (_, state) => BotTaskDetailScreen(
+              taskId: state.pathParameters['taskId'] ?? '',
+            ),
+          ),
+        ],
+      ),
       sessionWorkspaceRoute(),
     ],
   );

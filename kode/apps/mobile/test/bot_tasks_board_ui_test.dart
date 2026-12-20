@@ -180,29 +180,75 @@ void main() {
     await _pumpBoard(tester, api);
 
     expect(find.byKey(const ValueKey('bot-tasks-list')), findsOneWidget);
-    expect(find.byType(BotAvatar), findsNWidgets(3));
-    expect(find.text('小狐狸'), findsNWidgets(3));
-    expect(find.text('随行研发伙伴'), findsNWidgets(3));
+    expect(find.text('伙伴任务'), findsOneWidget);
+    expect(find.text('2 条待你处理'), findsOneWidget);
+    // 单一任务板默认 Needs you 筛选只显示 needs_user 项。
+    expect(find.byType(BotAvatar), findsNWidgets(2));
+    expect(find.text('小狐狸'), findsNWidgets(2));
+    // 紧凑列表卡只显示名字,不重复 tagline。
+    expect(find.text('随行研发伙伴'), findsNothing);
     expect(find.text(_botId), findsNothing);
     expect(find.textContaining(_botId), findsNothing);
     expect(find.text('plan-1'), findsNothing);
     expect(find.text('out-2'), findsNothing);
     expect(find.text('Untitled task'), findsOneWidget);
-    expect(find.text('2 awaiting approval'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
         (w) =>
-            w is Semantics &&
-            w.properties.label == '2 tasks awaiting approval',
+            w is Semantics && w.properties.label == '2 tasks awaiting approval',
       ),
       findsOneWidget,
     );
-    expect(find.text('Plan awaiting approval'), findsOneWidget);
-    expect(find.text('Outbound message awaiting approval'), findsOneWidget);
-    expect(find.text('• Step one'), findsOneWidget);
-    expect(find.textContaining('Pending action:'), findsOneWidget);
-    expect(find.byKey(const ValueKey('bot-task-approve-plan-1')), findsOneWidget);
+    expect(find.text('Plan awaiting approval'), findsNothing);
+    expect(find.text('Outbound message awaiting approval'), findsNothing);
+    expect(find.text('Step one'), findsOneWidget);
+    expect(find.textContaining('Pending action:'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('bot-task-approve-plan-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('bot-task-reject-plan-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('bot-task-approve-out-2')),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('bot-task-reject-out-2')), findsOneWidget);
+    expect(find.text('建议'), findsNothing);
+
+    // 点击卡片进入详情:完整信息与决策按钮在详情页。
+    await tester.tap(find.text('Ship plan'));
+    await tester.pumpAndSettle();
+    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('随行研发伙伴'), findsOneWidget);
+    expect(find.text('Plan awaiting approval'), findsOneWidget);
+    expect(find.text('Step one'), findsOneWidget);
+    expect(find.textContaining('kode_node_session_control'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('bot-task-detail-approve-plan-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('bot-task-detail-reject-plan-1')),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('任务详情'), findsNothing);
+
+    // 切到 All 保留全部任务和状态。
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-all')));
+    await tester.pumpAndSettle();
+    expect(find.byType(BotAvatar), findsNWidgets(3));
+    expect(find.text('小狐狸'), findsNWidgets(3));
+    expect(find.text('Fix flaky test'), findsOneWidget);
+    expect(find.text('Needs you'), findsWidgets);
+    expect(
+      find.byKey(const ValueKey('bot-task-approve-plan-1')),
+      findsOneWidget,
+    );
     // Keys still carry ids for widget tests / semantics, text never does.
     expect(api.rosterCalls, 1);
     expect(tester.takeException(), isNull);
@@ -213,11 +259,15 @@ void main() {
       'empty ${failed ? 'or failed ' : ''}roster falls back to 伙伴, never the id',
       (tester) async {
         final api = _BoardApi(
-          tasks: [_task(id: 'work-1', title: 'Fix flaky test', status: 'planned')],
+          tasks: [
+            _task(id: 'work-1', title: 'Fix flaky test', status: 'planned'),
+          ],
           roster: failed ? _roster : BotRoster.empty,
           rosterError: failed,
         );
         await _pumpBoard(tester, api);
+        await tester.tap(find.byKey(const ValueKey('bot-status-chip-all')));
+        await tester.pumpAndSettle();
 
         expect(find.byType(BotAvatar), findsOneWidget);
         expect(find.text('伙伴'), findsOneWidget);
@@ -246,6 +296,8 @@ void main() {
         botAvatarImagesProvider.overrideWithValue({_botId: ref}),
       ],
     );
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-all')));
+    await tester.pumpAndSettle();
 
     expect(find.byType(SyncedImage), findsNWidgets(3));
     expect(find.text('小狐狸'), findsNWidgets(3));
@@ -264,16 +316,24 @@ void main() {
     final api = _BoardApi(tasks: _sampleTasks(), roster: _roster);
     await _pumpBoard(tester, api);
 
-    final all = tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'All'));
-    expect(all.selected, isTrue);
+    final all = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('bot-status-chip-all')),
+    );
+    final needs = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('bot-status-chip-needs_user')),
+    );
+    expect(all.selected, isFalse);
+    expect(needs.selected, isTrue);
+    expect(find.text('Fix flaky test'), findsNothing);
+    expect(find.text('Ship plan'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Done'));
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-done')));
     await tester.pumpAndSettle();
     final done = tester.widget<ChoiceChip>(
-      find.widgetWithText(ChoiceChip, 'Done'),
+      find.byKey(const ValueKey('bot-status-chip-done')),
     );
     final needsYou = tester.widget<ChoiceChip>(
-      find.widgetWithText(ChoiceChip, 'Needs you'),
+      find.byKey(const ValueKey('bot-status-chip-needs_user')),
     );
     expect(done.selected, isTrue);
     expect(needsYou.selected, isFalse);
@@ -283,12 +343,12 @@ void main() {
     expect(find.text('Fix flaky test'), findsNothing);
     expect(find.byIcon(Icons.filter_alt_off_outlined), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, 'In progress'));
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-in_progress')));
     await tester.pumpAndSettle();
     expect(find.text('Fix flaky test'), findsOneWidget);
     expect(find.text('Ship plan'), findsNothing);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Needs you'));
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-needs_user')));
     await tester.pumpAndSettle();
     expect(find.text('Ship plan'), findsOneWidget);
     expect(find.text('Fix flaky test'), findsNothing);
@@ -297,7 +357,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-all')));
     await tester.pumpAndSettle();
     expect(find.byType(BotAvatar), findsNWidgets(3));
     expect(tester.takeException(), isNull);
@@ -328,9 +388,11 @@ void main() {
     expect(tester.widget<FilledButton>(approve).onPressed, isNull);
     expect(tester.widget<OutlinedButton>(reject).onPressed, isNull);
     expect(
-      tester.widget<OutlinedButton>(
-        find.byKey(const ValueKey('bot-task-reject-out-2')),
-      ).onPressed,
+      tester
+          .widget<OutlinedButton>(
+            find.byKey(const ValueKey('bot-task-reject-out-2')),
+          )
+          .onPressed,
       isNull,
     );
     expect(find.byType(CircularProgressIndicator), findsWidgets);
@@ -345,11 +407,18 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(tester.widget<FilledButton>(approve).onPressed, isNotNull);
 
-    await tester.tap(find.byKey(const ValueKey('bot-task-reject-out-2')));
+    await tester.tap(find.text('Untitled task'));
+    await tester.pumpAndSettle();
+    expect(find.text('任务详情'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('bot-task-detail-reject-out-2')),
+    );
     await tester.pump();
     expect(api.changes.last, {'action': 'reject', 'id': 'out-2'});
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
     api.finishReview();
     await tester.pumpAndSettle();
+    expect(find.text('任务详情'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -361,10 +430,7 @@ void main() {
     await _pumpBoard(tester, empty);
     expect(find.text('No bot tasks yet'), findsOneWidget);
     expect(find.byIcon(Icons.inbox_outlined), findsOneWidget);
-    expect(
-      find.byWidgetPredicate((w) => w is GlassSurface),
-      findsWidgets,
-    );
+    expect(find.byWidgetPredicate((w) => w is GlassSurface), findsWidgets);
     expect(find.byKey(const ValueKey('bot-tasks-list')), findsNothing);
 
     // Error board + Retry.
@@ -377,6 +443,9 @@ void main() {
     expect(find.text('Could not load tasks'), findsOneWidget);
     expect(find.byIcon(Icons.cloud_off_rounded), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('No tasks with this status'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-all')));
     await tester.pumpAndSettle();
     expect(find.text('Fix flaky test'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -414,49 +483,64 @@ void main() {
     expect(find.byIcon(Icons.hourglass_top_rounded), findsOneWidget);
     api.finishBoard(BotBoard(tasks: api.tasks, revision: 1));
     await tester.pumpAndSettle();
+    expect(find.text('No tasks with this status'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('bot-status-chip-all')));
+    await tester.pumpAndSettle();
     expect(find.text('Fix flaky test'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   for (final dark in [true, false]) {
-    testWidgets('long text stays readable on a narrow ${dark ? 'dark' : 'light'} board', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(320, 640);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+    testWidgets(
+      'long text stays readable on a narrow ${dark ? 'dark' : 'light'} board',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
 
-      final api = _BoardApi(
-        tasks: [
-          _task(
-            id: 'long-1',
-            title:
-                'A very long task title that should wrap and ellipsize instead of pushing the status badge out of the card',
-            status: 'needs_user',
-            kind: 'plan',
-            detail:
-                'Long detail text ' * 12,
-            reason: 'Long reason ' * 10,
-            payload: {
-              'steps': [
-                {'title': 'Long step ' * 8, 'detail': 'Detail ' * 20},
-              ],
-              'pending_action': {'op': 'a_very_long_operation_name'},
-            },
-          ),
-        ],
-        roster: _roster,
-      );
-      await _pumpBoard(tester, api, theme: dark ? KillLaTheme.dark() : KillLaTheme.light());
-      expect(find.byType(BotAvatar), findsOneWidget);
-      expect(find.text('小狐狸'), findsOneWidget);
-      expect(find.text(_botId), findsNothing);
-      expect(
-        find.byKey(const ValueKey('bot-task-approve-long-1')),
-        findsOneWidget,
-      );
-      expect(tester.takeException(), isNull);
-    });
+        final api = _BoardApi(
+          tasks: [
+            _task(
+              id: 'long-1',
+              title:
+                  'A very long task title that should wrap and ellipsize instead of pushing the status badge out of the card',
+              status: 'needs_user',
+              kind: 'plan',
+              detail: 'Long detail text ' * 12,
+              reason: 'Long reason ' * 10,
+              payload: {
+                'steps': [
+                  {'title': 'Long step ' * 8, 'detail': 'Detail ' * 20},
+                ],
+                'pending_action': {'op': 'a_very_long_operation_name'},
+              },
+            ),
+          ],
+          roster: _roster,
+        );
+        await _pumpBoard(
+          tester,
+          api,
+          theme: dark ? KillLaTheme.dark() : KillLaTheme.light(),
+        );
+        expect(find.byType(BotAvatar), findsOneWidget);
+        expect(find.text('小狐狸'), findsOneWidget);
+        expect(find.text(_botId), findsNothing);
+        expect(
+          find.byKey(const ValueKey('bot-task-approve-long-1')),
+          findsOneWidget,
+        );
+        await tester.tap(find.textContaining('A very long task title'));
+        await tester.pumpAndSettle();
+        expect(find.text('任务详情'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('bot-task-detail-approve-long-1')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Long reason'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 }

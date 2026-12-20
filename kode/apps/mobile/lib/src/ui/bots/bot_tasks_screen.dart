@@ -5,14 +5,20 @@
 /// 名字 / 头像只读 `botRosterProvider`,不影响任务数据链路。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../api/api_client.dart';
 import '../../protocol/bot_tasks.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
 import 'bot_avatar.dart';
+
+bool _needsHumanDecision(BotTask task) =>
+    task.status == BotTaskStatus.needsUser;
 
 class BotTasksScreen extends ConsumerStatefulWidget {
   const BotTasksScreen({super.key});
@@ -22,16 +28,17 @@ class BotTasksScreen extends ConsumerStatefulWidget {
 }
 
 class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
-  String? _statusFilter; // null = All
+  String? _statusFilter = BotTaskStatus.needsUser; // null = All
   bool _reviewing = false;
 
-  Future<void> _review(BotTask task, bool approve) async {
+  Future<void> _runTaskAction(
+    Future<void> Function() action, {
+    required String fallback,
+  }) async {
     if (_reviewing) return;
     setState(() => _reviewing = true);
     try {
-      await ref
-          .read(botTasksProvider.notifier)
-          .review(task.id, approve: approve);
+      await action();
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -41,13 +48,41 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
                 ? error.detail.isNotEmpty
                       ? error.detail
                       : error.error
-                : 'Could not review this task.',
+                : fallback,
           ),
         ),
       );
     } finally {
       if (mounted) setState(() => _reviewing = false);
     }
+  }
+
+  Future<void> _review(BotTask task, bool approve, {String? note}) =>
+      _runTaskAction(
+        () => ref
+            .read(botTasksProvider.notifier)
+            .review(task.id, approve: approve, note: note),
+        fallback: 'Could not review this task.',
+      );
+
+  Future<void> _setStatus(BotTask task, String status, {String? reason}) =>
+      _runTaskAction(
+        () => ref
+            .read(botTasksProvider.notifier)
+            .updateStatus(task.id, status, reason: reason),
+        fallback: 'Could not update this task.',
+      );
+
+  Future<void> _openDetail(BotTask task) {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      return router.push('/bots/tasks/${Uri.encodeComponent(task.id)}');
+    }
+    return Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BotTaskDetailScreen(taskId: task.id),
+      ),
+    );
   }
 
   Future<void> _refresh() async {
@@ -60,20 +95,25 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
   Widget build(BuildContext context) {
     final tasks = ref.watch(botTasksProvider);
     final rows = tasks.valueOrNull ?? const <BotTask>[];
+    final inboxRows = rows.where(_needsHumanDecision).toList(growable: false);
     final filtered = _statusFilter == null
         ? rows
         : rows.where((task) => task.status == _statusFilter).toList();
-    final awaiting = rows.where((task) => task.needsApproval).length;
+    final awaiting = inboxRows.length;
 
     return GlassScaffold(
       appBar: GlassAppBar(
-        title: _AppBarTitle(awaiting: awaiting),
+        title: _AppBarTitle(
+          title: '伙伴任务',
+          subtitle: awaiting > 0 ? '$awaiting 条待你处理' : '全部任务与执行状态',
+        ),
         actions: awaiting > 0 ? [_AwaitingBadge(count: awaiting)] : const [],
       ),
       body: Column(
         children: [
           _StatusFilters(
             selected: _statusFilter,
+            awaiting: awaiting,
             onChanged: (status) => setState(() => _statusFilter = status),
           ),
           Expanded(
@@ -124,13 +164,18 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
     }
     return ListView.separated(
       key: const ValueKey('bot-tasks-list'),
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 24),
       itemCount: filtered.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, index) => _TaskCard(
+        key: ValueKey('task-${filtered[index].id}'),
         task: filtered[index],
         busy: _reviewing,
-        onReview: (approve) => _review(filtered[index], approve),
+        onReview: (approve, note) =>
+            _review(filtered[index], approve, note: note),
+        onStatus: (status, reason) =>
+            _setStatus(filtered[index], status, reason: reason),
+        onOpen: () => _openDetail(filtered[index]),
       ),
     );
   }
@@ -152,8 +197,9 @@ bool _isQuietStatus(String status) =>
     status == BotTaskStatus.done || status == BotTaskStatus.cancelled;
 
 class _AppBarTitle extends StatelessWidget {
-  const _AppBarTitle({required this.awaiting});
-  final int awaiting;
+  const _AppBarTitle({required this.title, required this.subtitle});
+  final String title;
+  final String subtitle;
 
   @override
   Widget build(BuildContext context) {
@@ -162,12 +208,10 @@ class _AppBarTitle extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Bot Tasks'),
+        Text(title),
         const SizedBox(height: 2),
         Text(
-          awaiting > 0
-              ? '$awaiting awaiting approval'
-              : 'Approvals and task progress',
+          subtitle,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -219,29 +263,54 @@ class _AwaitingBadge extends StatelessWidget {
 }
 
 class _StatusFilters extends StatelessWidget {
-  const _StatusFilters({required this.selected, required this.onChanged});
+  const _StatusFilters({
+    required this.selected,
+    required this.awaiting,
+    required this.onChanged,
+  });
   final String? selected;
+  final int awaiting;
   final ValueChanged<String?> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final statuses = [
+      BotTaskStatus.needsUser,
+      ...BotTaskStatus.values.where(
+        (status) => status != BotTaskStatus.needsUser,
+      ),
+    ];
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         children: [
           _StatusChip(
-            label: 'All',
-            icon: Icons.apps_rounded,
-            color: colors.primary,
-            selected: selected == null,
-            onSelected: () => onChanged(null),
+            chipKey: const ValueKey('bot-status-chip-needs_user'),
+            label: BotTaskStatus.label(BotTaskStatus.needsUser),
+            count: awaiting,
+            icon: _statusStyle(BotTaskStatus.needsUser, colors).$2,
+            color: _statusStyle(BotTaskStatus.needsUser, colors).$1,
+            selected: selected == BotTaskStatus.needsUser,
+            onSelected: () => onChanged(BotTaskStatus.needsUser),
           ),
-          for (final status in BotTaskStatus.values)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: _StatusChip(
+              chipKey: const ValueKey('bot-status-chip-all'),
+              label: 'All',
+              icon: Icons.apps_rounded,
+              color: colors.primary,
+              selected: selected == null,
+              onSelected: () => onChanged(null),
+            ),
+          ),
+          for (final status in statuses.skip(1))
             Padding(
               padding: const EdgeInsets.only(left: 8),
               child: _StatusChip(
+                chipKey: ValueKey('bot-status-chip-$status'),
                 label: BotTaskStatus.label(status),
                 icon: _statusStyle(status, colors).$2,
                 color: _statusStyle(status, colors).$1,
@@ -264,12 +333,16 @@ class _StatusChip extends StatelessWidget {
     required this.selected,
     required this.onSelected,
     this.subdued = false,
+    this.count,
+    this.chipKey,
   });
   final String label;
   final IconData icon;
   final Color color;
   final bool selected;
   final bool subdued;
+  final int? count;
+  final Key? chipKey;
   final VoidCallback onSelected;
 
   @override
@@ -278,9 +351,15 @@ class _StatusChip extends StatelessWidget {
     final dark = colors.brightness == Brightness.dark;
     final quiet = subdued && !selected;
     final ink = selected ? color : colors.onSurfaceVariant;
+    final text = count != null && count! > 0 ? '$label $count' : label;
     return ChoiceChip(
-      label: Text(label),
-      avatar: Icon(icon, size: 14, color: ink.withValues(alpha: quiet ? .7 : 1)),
+      key: chipKey,
+      label: Text(text),
+      avatar: Icon(
+        icon,
+        size: 14,
+        color: ink.withValues(alpha: quiet ? .7 : 1),
+      ),
       selected: selected,
       showCheckmark: false,
       visualDensity: VisualDensity.compact,
@@ -336,9 +415,7 @@ class _BoardPlaceholder extends StatelessWidget {
                     width: 52,
                     height: 52,
                     decoration: BoxDecoration(
-                      color: colors.primary.withValues(
-                        alpha: dark ? .12 : .08,
-                      ),
+                      color: colors.primary.withValues(alpha: dark ? .12 : .08),
                       shape: BoxShape.circle,
                       border: Border.all(
                         color: colors.primary.withValues(alpha: .32),
@@ -381,93 +458,391 @@ class _BoardPlaceholder extends StatelessWidget {
   }
 }
 
+const _compactButtonStyle = ButtonStyle(
+  visualDensity: VisualDensity.compact,
+  minimumSize: WidgetStatePropertyAll(Size(0, 36)),
+  padding: WidgetStatePropertyAll(
+    EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+  ),
+);
+
+ButtonStyle _dangerButtonStyle(BuildContext context) {
+  final error = Theme.of(context).colorScheme.error;
+  return _compactButtonStyle.copyWith(
+    foregroundColor: WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.disabled)
+          ? error.withValues(alpha: .35)
+          : error,
+    ),
+    side: WidgetStateProperty.resolveWith(
+      (states) => BorderSide(
+        color: error.withValues(
+          alpha: states.contains(WidgetState.disabled) ? .18 : .45,
+        ),
+      ),
+    ),
+  );
+}
+
+typedef _PrimaryAction = ({
+  String label,
+  String status,
+  String? reason,
+  IconData icon,
+});
+
+_PrimaryAction? _primaryActionFor(BotTask task) => switch (task.status) {
+  BotTaskStatus.needsUser => (
+    label: '接受',
+    status: BotTaskStatus.inProgress,
+    reason: '',
+    icon: Icons.check_circle_outline_rounded,
+  ),
+  BotTaskStatus.planned => (
+    label: '开始',
+    status: BotTaskStatus.inProgress,
+    reason: '',
+    icon: Icons.play_arrow_rounded,
+  ),
+  BotTaskStatus.waiting => (
+    label: '继续',
+    status: BotTaskStatus.inProgress,
+    reason: '',
+    icon: Icons.play_arrow_rounded,
+  ),
+  BotTaskStatus.inProgress => (
+    label: '完成',
+    status: BotTaskStatus.done,
+    reason: '',
+    icon: Icons.task_alt_rounded,
+  ),
+  _ => null,
+};
+
+String _taskTitle(BotTask task) {
+  final title = task.title.trim();
+  return title.isEmpty ? 'Untitled task' : title;
+}
+
+String _taskSummary(BotTask task) {
+  if (task.steps.isNotEmpty) {
+    final step = task.steps.first;
+    if (step.title.trim().isNotEmpty) return step.title.trim();
+    if (step.detail.trim().isNotEmpty) return step.detail.trim();
+  }
+  final detail = task.detail.trim();
+  if (detail.isNotEmpty) return detail;
+  return task.reason.trim();
+}
+
 class _TaskCard extends StatelessWidget {
   const _TaskCard({
+    super.key,
     required this.task,
     required this.busy,
     required this.onReview,
+    required this.onStatus,
+    required this.onOpen,
   });
   final BotTask task;
   final bool busy;
-  final ValueChanged<bool> onReview;
+  final void Function(bool approve, String? note) onReview;
+  final void Function(String status, String? reason) onStatus;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final title = task.title.trim().isEmpty ? 'Untitled task' : task.title.trim();
+    final title = _taskTitle(task);
+    final summary = _taskSummary(task);
+    final primary = _primaryActionFor(task);
     return GlassSurface(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              BotAvatar(botId: task.bot, size: 36),
-              const SizedBox(width: 10),
-              Expanded(child: BotIdentityLabel(botId: task.bot)),
-              const SizedBox(width: 8),
-              _StatusBadge(status: task.status),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -.2,
-              height: 1.25,
-              color: colors.onSurface,
-            ),
-          ),
-          if (task.detail.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              task.detail,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.35,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-          ],
-          if (task.reason.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 1),
-                  child: Icon(
-                    Icons.info_outline_rounded,
-                    size: 13,
-                    color: colors.onSurfaceVariant,
+          InkWell(
+            onTap: onOpen,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      BotAvatar(botId: task.bot, size: 24),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: BotIdentityLabel(
+                          botId: task.bot,
+                          showTagline: false,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _StatusBadge(status: task.status),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    'Reason: ${task.reason}',
-                    maxLines: 2,
+                  const SizedBox(height: 7),
+                  Text(
+                    title,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
-                      color: colors.onSurfaceVariant,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -.1,
+                      height: 1.25,
+                      color: colors.onSurface,
                     ),
                   ),
-                ),
-              ],
+                  if (summary.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ],
-          if (task.needsApproval) ...[
-            const SizedBox(height: 12),
-            _ApprovalBlock(task: task, busy: busy, onReview: onReview),
-          ],
+          ),
+          const SizedBox(height: 8),
+          if (task.status == BotTaskStatus.needsUser && task.needsApproval)
+            _ApprovalActions(
+              task: task,
+              busy: busy,
+              onReject: () => onReview(false, null),
+              onApprove: () => onReview(true, null),
+            )
+          else if (task.status == BotTaskStatus.needsUser &&
+              task.kind == BotTaskKind.task &&
+              primary != null)
+            _TaskActionBar(
+              task: task,
+              busy: busy,
+              primary: primary,
+              onPrimary: onStatus,
+            ),
         ],
+      ),
+    );
+  }
+}
+
+/// 任务板中 needs_user 卡片与详情页保持同一套决策动作:拒绝 / 同意。
+class _ApprovalActions extends StatelessWidget {
+  const _ApprovalActions({
+    required this.task,
+    required this.busy,
+    required this.onReject,
+    required this.onApprove,
+  });
+  final BotTask task;
+  final bool busy;
+  final VoidCallback onReject;
+  final VoidCallback onApprove;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: OutlinedButton(
+            key: ValueKey('bot-task-reject-${task.id}'),
+            style: _dangerButtonStyle(context),
+            onPressed: busy ? null : onReject,
+            child: const Text('拒绝'),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: FilledButton.icon(
+            key: ValueKey('bot-task-approve-${task.id}'),
+            style: _compactButtonStyle,
+            onPressed: busy ? null : onApprove,
+            icon: busy
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.check_rounded, size: 17),
+            label: const Text('同意'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TaskActionBar extends StatelessWidget {
+  const _TaskActionBar({
+    required this.task,
+    required this.busy,
+    required this.primary,
+    required this.onPrimary,
+  });
+  final BotTask task;
+  final bool busy;
+  final _PrimaryAction primary;
+  final void Function(String status, String? reason) onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: OutlinedButton(
+            key: ValueKey('bot-task-reject-${task.id}'),
+            style: _dangerButtonStyle(context),
+            onPressed: busy
+                ? null
+                : () => onPrimary(BotTaskStatus.cancelled, 'Rejected'),
+            child: const Text('拒绝'),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: FilledButton.icon(
+            key: ValueKey('bot-task-primary-${task.id}'),
+            style: _compactButtonStyle,
+            onPressed: busy
+                ? null
+                : () => onPrimary(primary.status, primary.reason),
+            icon: busy
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(primary.icon, size: 17),
+            label: Text(primary.label),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TaskSheetAction {
+  final String? status;
+  final String? reason;
+  final bool delete;
+
+  const _TaskSheetAction.status(this.status, {this.reason}) : delete = false;
+
+  const _TaskSheetAction.delete() : status = null, reason = null, delete = true;
+}
+
+class _TaskActionSheet extends StatefulWidget {
+  const _TaskActionSheet({required this.task, this.initialReason = ''});
+
+  final BotTask task;
+  final String initialReason;
+
+  @override
+  State<_TaskActionSheet> createState() => _TaskActionSheetState();
+}
+
+class _TaskActionSheetState extends State<_TaskActionSheet> {
+  late final _reason = TextEditingController(text: widget.initialReason);
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  String? _reasonFor(String status) {
+    final entered = _reason.text.trim();
+    if (entered.isNotEmpty) return entered;
+    return switch (status) {
+      BotTaskStatus.waiting => 'Waiting',
+      BotTaskStatus.needsUser => 'Needs user input',
+      BotTaskStatus.inProgress => '',
+      BotTaskStatus.cancelled => 'Cancelled',
+      _ => null,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final task = widget.task;
+    final colors = Theme.of(context).colorScheme;
+    final statuses = BotTaskStatus.values
+        .where((status) => status != task.status)
+        .toList(growable: false);
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          16 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Update task',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: ValueKey('bot-task-reason-${task.id}'),
+                controller: _reason,
+                maxLength: 500,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Reason (optional)',
+                  counterText: '',
+                ),
+              ),
+              const SizedBox(height: 6),
+              for (final status in statuses)
+                ListTile(
+                  key: ValueKey('bot-task-status-$status-${task.id}'),
+                  leading: Icon(_statusStyle(status, colors).$2),
+                  title: Text(BotTaskStatus.label(status)),
+                  onTap: () => Navigator.pop(
+                    context,
+                    _TaskSheetAction.status(status, reason: _reasonFor(status)),
+                  ),
+                ),
+              const Divider(height: 20),
+              ListTile(
+                key: ValueKey('bot-task-delete-${task.id}'),
+                leading: Icon(
+                  Icons.delete_outline_rounded,
+                  color: colors.error,
+                ),
+                title: Text(
+                  'Delete task',
+                  style: TextStyle(color: colors.error),
+                ),
+                onTap: () =>
+                    Navigator.pop(context, const _TaskSheetAction.delete()),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -484,7 +859,7 @@ class _StatusBadge extends StatelessWidget {
     final (color, icon) = _statusStyle(status, colors);
     final quiet = _isQuietStatus(status);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(
           alpha: quiet ? (dark ? .08 : .06) : (dark ? .18 : .12),
@@ -511,129 +886,513 @@ class _StatusBadge extends StatelessWidget {
   }
 }
 
-/// 待审批区:独立的强调块,步骤 / pending_action 与批准 / 拒绝按钮分层。
-class _ApprovalBlock extends StatelessWidget {
-  const _ApprovalBlock({
-    required this.task,
-    required this.busy,
-    required this.onReview,
-  });
-  final BotTask task;
-  final bool busy;
-  final ValueChanged<bool> onReview;
+/// 移动端任务详情:完整标题、步骤、待放行操作、原因与建议输入。
+/// 列表卡只做摘要,点击卡片或「建议」进入这里。
+class BotTaskDetailScreen extends ConsumerStatefulWidget {
+  const BotTaskDetailScreen({super.key, required this.taskId});
+
+  final String taskId;
+
+  @override
+  ConsumerState<BotTaskDetailScreen> createState() =>
+      _BotTaskDetailScreenState();
+}
+
+class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
+  final _note = TextEditingController();
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _note.dispose();
+    super.dispose();
+  }
+
+  String? get _noteText {
+    final text = _note.text.trim();
+    return text.isEmpty ? null : text;
+  }
+
+  Future<void> _submit(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+      if (!mounted) return;
+      Navigator.of(context).maybePop();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is ApiException
+                ? error.detail.isNotEmpty
+                      ? error.detail
+                      : error.error
+                : 'Could not update this task.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _review(BotTask task, bool approve) => _submit(
+    () => ref
+        .read(botTasksProvider.notifier)
+        .review(task.id, approve: approve, note: _noteText),
+  );
+
+  void _setStatus(BotTask task, String status, {String? defaultReason}) {
+    final reason = _noteText ?? defaultReason ?? '';
+    unawaited(
+      _submit(
+        () => ref
+            .read(botTasksProvider.notifier)
+            .updateStatus(task.id, status, reason: reason),
+      ),
+    );
+  }
+
+  Future<void> _delete(BotTask task) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete task?'),
+        content: Text(
+          task.title.trim().isEmpty
+              ? 'This task will be removed from the board.'
+              : 'Remove “${task.title.trim()}” from the board?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: ValueKey('bot-task-confirm-delete-${task.id}'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _submit(
+      () => ref.read(botTasksProvider.notifier).deleteTask(task.id),
+    );
+  }
+
+  Future<void> _openStatusSheet(BotTask task) async {
+    final action = await showModalBottomSheet<_TaskSheetAction>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) =>
+          _TaskActionSheet(task: task, initialReason: _note.text.trim()),
+    );
+    if (!mounted || action == null) return;
+    if (action.delete) {
+      await _delete(task);
+    } else if (action.status != null) {
+      _setStatus(task, action.status!, defaultReason: action.reason);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tasks = ref.watch(botTasksProvider);
+    final rows = tasks.valueOrNull ?? const <BotTask>[];
+    final task = rows.where((item) => item.id == widget.taskId).firstOrNull;
+    if (task == null) {
+      final loading = tasks.isLoading;
+      return GlassScaffold(
+        appBar: const GlassAppBar(title: Text('任务详情')),
+        body: _BoardPlaceholder(
+          icon: loading ? Icons.hourglass_top_rounded : Icons.inbox_outlined,
+          title: loading ? 'Loading task' : 'Task not available',
+          message: loading
+              ? 'Fetching the latest board state.'
+              : 'This task is no longer on the board.',
+        ),
+      );
+    }
+    final colors = Theme.of(context).colorScheme;
+    final title = _taskTitle(task);
+    final quiet = _isQuietStatus(task.status);
+    return GlassScaffold(
+      appBar: GlassAppBar(
+        title: const Text('任务详情'),
+        actions: [
+          if (task.kind == BotTaskKind.task)
+            IconButton(
+              key: ValueKey('bot-task-more-actions-${task.id}'),
+              tooltip: '更多操作',
+              onPressed: _busy ? null : () => _openStatusSheet(task),
+              icon: const Icon(Icons.more_horiz_rounded),
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+              children: [
+                GlassSurface(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          BotAvatar(botId: task.bot, size: 32),
+                          const SizedBox(width: 10),
+                          Expanded(child: BotIdentityLabel(botId: task.bot)),
+                          const SizedBox(width: 8),
+                          _StatusBadge(status: task.status),
+                        ],
+                      ),
+                      if (task.needsApproval) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Icon(
+                              task.kind == BotTaskKind.plan
+                                  ? Icons.fact_check_outlined
+                                  : Icons.send_rounded,
+                              size: 15,
+                              color: colors.secondary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                task.kind == BotTaskKind.plan
+                                    ? 'Plan awaiting approval'
+                                    : 'Outbound message awaiting approval',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.secondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -.2,
+                          height: 1.25,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                      if (task.detail.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          task.detail,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.5,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      if (task.reason.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(
+                                Icons.info_outline_rounded,
+                                size: 14,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Reason: ${task.reason}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.4,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (task.steps.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _DetailSection(
+                    title: '建议步骤',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final (index, step) in task.steps.indexed) ...[
+                          if (index > 0) const SizedBox(height: 12),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                width: 20,
+                                height: 20,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: colors.primary.withValues(alpha: .14),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Text(
+                                  '${index + 1}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: colors.primary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      step.title,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.onSurface,
+                                      ),
+                                    ),
+                                    if (step.detail.isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        step.detail,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          height: 1.45,
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+                if (task.pendingAction.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _DetailSection(
+                    title: '待放行操作',
+                    child: Text(
+                      _describePendingAction(task.pendingAction),
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.45,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+                if (!quiet) ...[
+                  const SizedBox(height: 10),
+                  GlassSurface(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          '建议',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: colors.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          key: ValueKey('bot-task-note-${task.id}'),
+                          controller: _note,
+                          maxLines: 4,
+                          maxLength: 2000,
+                          decoration: const InputDecoration(
+                            labelText: '补充或修正建议（可选）',
+                            alignLabelWithHint: true,
+                            counterText: '',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          _DetailActionBar(
+            task: task,
+            busy: _busy,
+            onReview: (approve) => _review(task, approve),
+            onStatus: (status, {defaultReason}) =>
+                _setStatus(task, status, defaultReason: defaultReason),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailSection extends StatelessWidget {
+  const _DetailSection({required this.title, required this.child});
+
+  final String title;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    final accent = colors.secondary;
-    final heading = task.kind == BotTaskKind.plan
-        ? 'Plan awaiting approval'
-        : 'Outbound message awaiting approval';
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: accent.withValues(alpha: dark ? .10 : .07),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: accent.withValues(alpha: dark ? .34 : .28)),
-      ),
+    return GlassSurface(
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                task.kind == BotTaskKind.plan
-                    ? Icons.fact_check_outlined
-                    : Icons.send_rounded,
-                size: 16,
-                color: accent,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  heading,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: accent,
-                  ),
-                ),
-              ),
-              if (busy)
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-            ],
-          ),
-          for (final step in task.steps) ...[
-            const SizedBox(height: 6),
-            Text(
-              '• ${step.title}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, color: colors.onSurface),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: colors.onSurface,
             ),
-            if (step.detail.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(left: 12, top: 2),
-                child: Text(
-                  step.detail,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-          ],
-          if (task.pendingAction.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: colors.surface.withValues(alpha: dark ? .60 : .75),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                'Pending action: ${_describePendingAction(task.pendingAction)}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  key: ValueKey('bot-task-approve-${task.id}'),
-                  onPressed: busy ? null : () => onReview(true),
-                  icon: const Icon(Icons.check_rounded, size: 18),
-                  label: const Text('Approve'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  key: ValueKey('bot-task-reject-${task.id}'),
-                  onPressed: busy ? null : () => onReview(false),
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  label: const Text('Reject'),
-                ),
-              ),
-            ],
           ),
+          const SizedBox(height: 10),
+          child,
         ],
       ),
+    );
+  }
+}
+
+class _DetailActionBar extends StatelessWidget {
+  const _DetailActionBar({
+    required this.task,
+    required this.busy,
+    required this.onReview,
+    required this.onStatus,
+  });
+
+  final BotTask task;
+  final bool busy;
+  final ValueChanged<bool> onReview;
+  final void Function(String status, {String? defaultReason}) onStatus;
+
+  @override
+  Widget build(BuildContext context) {
+    if (task.needsApproval) {
+      return _bar(
+        children: [
+          Expanded(
+            child: OutlinedButton(
+              key: ValueKey('bot-task-detail-reject-${task.id}'),
+              style: _dangerButtonStyle(context),
+              onPressed: busy ? null : () => onReview(false),
+              child: const Text('拒绝'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: FilledButton(
+              key: ValueKey('bot-task-detail-approve-${task.id}'),
+              style: _compactButtonStyle,
+              onPressed: busy ? null : () => onReview(true),
+              child: const Text('同意'),
+            ),
+          ),
+        ],
+      );
+    }
+    if (task.kind != BotTaskKind.task || _isQuietStatus(task.status)) {
+      return const SizedBox.shrink();
+    }
+    final primary = _primaryActionFor(task);
+    if (primary == null) return const SizedBox.shrink();
+    if (task.status == BotTaskStatus.needsUser) {
+      return _bar(
+        children: [
+          Expanded(
+            child: OutlinedButton(
+              key: ValueKey('bot-task-detail-reject-${task.id}'),
+              style: _dangerButtonStyle(context),
+              onPressed: busy
+                  ? null
+                  : () => onStatus(
+                      BotTaskStatus.cancelled,
+                      defaultReason: 'Rejected',
+                    ),
+              child: const Text('拒绝'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: FilledButton.icon(
+              key: ValueKey('bot-task-detail-accept-${task.id}'),
+              style: _compactButtonStyle,
+              onPressed: busy
+                  ? null
+                  : () =>
+                        onStatus(primary.status, defaultReason: primary.reason),
+              icon: Icon(primary.icon, size: 18),
+              label: Text(primary.label),
+            ),
+          ),
+        ],
+      );
+    }
+    return _bar(
+      children: [
+        Expanded(
+          child: FilledButton.icon(
+            key: ValueKey('bot-task-detail-primary-${task.id}'),
+            style: _compactButtonStyle,
+            onPressed: busy
+                ? null
+                : () => onStatus(primary.status, defaultReason: primary.reason),
+            icon: Icon(primary.icon, size: 18),
+            label: Text(primary.label),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _bar({required List<Widget> children}) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (busy) const LinearProgressIndicator(minHeight: 2),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: Row(children: children),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -274,6 +274,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
     final colors = Theme.of(context).colorScheme;
     final totalCount = sessions.valueOrNull?.length ?? 0;
     final pendingCount = ref.watch(memoryPendingCountProvider);
+    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
     final desktopName =
         endpoint?.activeWorkerName ?? endpoint?.deviceName ?? 'Sessions';
 
@@ -387,7 +388,11 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                     PopupMenuItem(
                       value: _SessionAction.botTasks,
                       enabled: endpoint != null,
-                      child: const Text('Bot tasks'),
+                      child: Text(
+                        botTaskPendingCount > 0
+                            ? 'Bot tasks ($botTaskPendingCount)'
+                            : 'Bot tasks',
+                      ),
                     ),
                     PopupMenuItem(
                       value: _SessionAction.memory,
@@ -417,11 +422,18 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
             : [
                 IconButton(
                   key: const ValueKey('sessions-bot-tasks-button'),
-                  tooltip: 'Bot tasks',
+                  tooltip: botTaskPendingCount > 0
+                      ? 'Bot tasks ($botTaskPendingCount pending)'
+                      : 'Bot tasks',
                   onPressed: endpoint == null
                       ? null
                       : () => context.push('/bots/tasks'),
-                  icon: const Icon(Icons.checklist_rtl_outlined),
+                  icon: Badge(
+                    isLabelVisible: botTaskPendingCount > 0,
+                    backgroundColor: colors.error,
+                    label: Text('$botTaskPendingCount'),
+                    child: const Icon(Icons.checklist_rtl_outlined),
+                  ),
                 ),
                 IconButton(
                   key: const ValueKey('sessions-memory-button'),
@@ -458,9 +470,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
           if (rows.isNotEmpty)
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(
-                horizontal: widget.inPane ? 8 : 12,
-              ),
+              padding: EdgeInsets.symmetric(horizontal: widget.inPane ? 8 : 12),
               child: Row(
                 children: [
                   for (final (i, label) in [
@@ -853,7 +863,9 @@ class _BotSessionCard extends ConsumerWidget {
               Material(
                 type: MaterialType.transparency,
                 child: Ink(
-                  color: selected ? colors.primary.withValues(alpha: .12) : null,
+                  color: selected
+                      ? colors.primary.withValues(alpha: .12)
+                      : null,
                   child: InkWell(
                     onTap: selectedId == s.id
                         ? null

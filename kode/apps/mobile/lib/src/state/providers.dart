@@ -182,9 +182,9 @@ class AccountNotifier extends Notifier<AccountSession?> {
 
   void _schedule(AccountSession session) {
     _refreshTimer?.cancel();
-    final due = DateTime.fromMillisecondsSinceEpoch(session.expiresAt)
-        .subtract(accountRefreshMargin)
-        .difference(DateTime.now());
+    final due = DateTime.fromMillisecondsSinceEpoch(
+      session.expiresAt,
+    ).subtract(accountRefreshMargin).difference(DateTime.now());
     _refreshTimer = Timer(due.isNegative ? Duration.zero : due, () {
       unawaited(ensureFresh());
     });
@@ -633,6 +633,12 @@ final botTasksProvider = AsyncNotifierProvider<BotTasksNotifier, List<BotTask>>(
   BotTasksNotifier.new,
 );
 
+/// 首页「待办」入口的待我处理总数红点；与 BotTasksScreen 的待我处理视图一致。
+final botTasksPendingCountProvider = Provider<int>((ref) {
+  final tasks = ref.watch(botTasksProvider).valueOrNull ?? const <BotTask>[];
+  return tasks.where((task) => task.status == BotTaskStatus.needsUser).length;
+});
+
 class BotTasksNotifier extends AsyncNotifier<List<BotTask>> {
   static const _debounce = Duration(milliseconds: 120);
 
@@ -707,15 +713,41 @@ class BotTasksNotifier extends AsyncNotifier<List<BotTask>> {
     final api = ref.read(apiClientProvider);
     if (api == null) throw StateError('Desktop connection unavailable');
     final task = await api.changeBotTask(id, approve: approve, note: note);
+    _replaceTask(id, task);
+    unawaited(refresh());
+  }
+
+  /// Update a generic task's status or reason.
+  Future<void> updateStatus(String id, String status, {String? reason}) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) throw StateError('Desktop connection unavailable');
+    final task = await api.updateBotTask(id, status: status, reason: reason);
+    _replaceTask(id, task);
+    unawaited(refresh());
+  }
+
+  /// Remove a task from the board.
+  Future<void> deleteTask(String id) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) throw StateError('Desktop connection unavailable');
+    await api.deleteBotTask(id);
     final current = state.valueOrNull;
-    if (task != null && current != null) {
+    if (current != null) {
       state = AsyncData(
-        current
-            .map((item) => item.id == id ? task : item)
-            .toList(growable: false),
+        current.where((item) => item.id != id).toList(growable: false),
       );
     }
     unawaited(refresh());
+  }
+
+  void _replaceTask(String id, BotTask? task) {
+    final current = state.valueOrNull;
+    if (task == null || current == null) return;
+    state = AsyncData(
+      current
+          .map((item) => item.id == id ? task : item)
+          .toList(growable: false),
+    );
   }
 }
 

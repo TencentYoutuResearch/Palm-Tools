@@ -42,6 +42,7 @@ import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { createKodeTapdBridge } from './tapd-public.js'
 import { botTools, draftOutbound, ownerOf, sessionBot, taskAssignment } from './bot-tools.js'
+import { createKodeBotTasks } from './bot-tasks-bridge.js'
 import { assignCreatedSession, linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
@@ -93,6 +94,11 @@ export async function apply(ctx, config = {}) {
   ctx.provide?.('kodeExtensionHub', {
     reviewCodexHomes: options => hub.reviewCodexHomes(options),
   })
+  const kodeBotTasks = createKodeBotTasks(admin, {
+    logger: ctx.logger,
+    resolveOwnerPartner: async (agent, signal) => (await sessionBot(admin, agent, signal))?.id ?? null,
+  })
+  ctx.provide?.('kodeBotTasks', kodeBotTasks)
   ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
