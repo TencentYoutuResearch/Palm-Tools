@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "workspaces": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "agentConfigurations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ]
+      }
+    },
+    "delegationRoles": {
+      "$ref": "delegation-roles.schema.json"
+    },
+    "sessionNaming": {
+      "type": "object",
+      "required": [
+        "maxWords",
+        "prompt"
+      ],
+      "properties": {
+        "maxWords": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "prompt": {
+          "type": "string"
+        }
+      }
+    },
+    "delegationTrigger": {
+      "type": "object",
+      "required": [
+        "prompt"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string"
+        }
+      }
+    },
+    "catalogTruncated": {
+      "type": "boolean",
+      "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+    },
+    "delegationEnabled": {
+      "type": "boolean",
+      "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+    },
+    "delegationAutoScope": {
+      "type": "string"
+    },
+    "delegationAutoTrigger": {
+      "type": "boolean",
+      "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+    },
+    "delegationRolesError": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "hosts",
+    "workspaces",
+    "agentConfigurations",
+    "delegationRoles"
+  ],
+  "x-max-json-bytes-exclusive": 10000,
+  "if": {
+    "required": [
+      "catalogTruncated"
+    ],
+    "properties": {
+      "catalogTruncated": {
+        "const": true
+      }
+    }
+  },
+  "else": {
+    "required": [
+      "sessionNaming"
+    ]
+  }
+}

@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { RuntimeBridge, projectSessionEvent, permissionSnapshot } from '../src/runtime-bridge.js'
 import { BackendClient } from '../src/backend-client.js'
+import { BackendAgentProfiles } from '../src/backend-state.js'
+import { isolatedHub } from './support/isolated-hub.js'
 import { registerAgentHubApi } from '../src/agent-hub-api.js'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -153,12 +155,17 @@ test('recovered handoff input is only queued for an unused target', async () => 
 })
 
 test('migration from a missing source CLI reaches a blank Claude target once through the real backend', { skip: !process.env.KODE_TEST_BACKEND_URL }, async t => {
-  const backend = new BackendClient(process.env.KODE_TEST_BACKEND_URL, (await readFile(process.env.KODE_TEST_TOKEN_FILE, 'utf8')).trim())
-  await backend.call('/api/v1/messaging/workbench/agents')
+  const hub = await isolatedHub('claude-handoff')
+  t.after(() => hub.close())
+  const backend = hub.client
+  const profiles = await new BackendAgentProfiles(backend, join(hub.root, 'profiles.json')).open()
+  const configured = await profiles.save({
+    type: 'claude', name: 'Claude fixture', executable: process.execPath, defaultModel: 'fixture-model',
+  })
   const registry = await backend.call('/api/v1/messaging/workbench/documents/agents')
-  const configured = registry.value.profiles.find(row => row.type === 'claude')
-  assert.ok(configured, 'fixture backend must advertise a Claude profile')
-  const profile = { ...configured, defaultModel: 'fixture-model' }, agents = new Map(), rows = []
+  const profile = registry.value.profiles.find(row => row.id === configured.id && row.type === 'claude')
+  assert.ok(profile, 'fixture backend must advertise the configured Claude profile')
+  const agents = new Map(), rows = []
   const sourceId = `handoff-source-${randomUUID()}`, sourceEvents = [{ type: 'user/message', seq: 0, data: { id: 'fixture-user', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue the fixture task' }] } }]
   rows.push({ sessionId: sourceId, cwd: tmpdir(), blank: false, title: 'Original fixture' })
   let creates = 0, inputs = 0

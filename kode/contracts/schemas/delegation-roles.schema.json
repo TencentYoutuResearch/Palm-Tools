@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "description": {
+        "type": "string"
+      },
+      "profileId": {
+        "type": "string"
+      },
+      "agent": {
+        "type": "string"
+      },
+      "enabled": {
+        "type": "boolean",
+        "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+      },
+      "model": {
+        "type": "string"
+      },
+      "reasoningEffort": {
+        "type": "string"
+      },
+      "fast": {
+        "type": "boolean",
+        "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+      },
+      "modelConfig": {
+        "type": "object"
+      },
+      "permissionCeiling": {
+        "enum": [
+          "plan",
+          "default",
+          "acceptEdits",
+          "bypassPermissions"
+        ]
+      },
+      "readOnly": {
+        "type": "boolean",
+        "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+      },
+      "maxDepth": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "maxChildren": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 64
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "description",
+      "profileId"
+    ]
+  },
+  "maxItems": 64
+}

@@ -72,3 +72,21 @@ test('empty ranges are clean in the analyzer and CLI', () => {
   ], { encoding: 'utf8' }))
   assert.deepEqual([report.status, report.scanned_commits, report.relevant_files], ['clean', 0, 0])
 })
+
+test('partner evolution surfaces map to checkpoints and existing regression evidence', () => {
+  const ledger = JSON.parse(readFileSync(new URL('../../../testing/invariants.json', import.meta.url)))
+  const ids = new Set(ledger.map(entry => entry.id))
+  for (const entry of manifest.checkpoints) {
+    for (const id of entry.linked_invariants ?? []) assert.ok(ids.has(id), id)
+  }
+  const cases = [
+    ['kode/integrations/dsh/src/session-search.js', 'cold-start', 'sessions-catalog-budget'],
+    ['kode/crates/kode-bridge/src/messaging/memory_routing.rs', 'bot-workspace-picker', 'memory-routing-registered-project'],
+    ['kode/crates/kode-bridge/src/messaging/delegation_roles.rs', 'bot-workspace-picker', 'delegation-role-hard-caps'],
+  ]
+  for (const [path, checkpoint, invariant] of cases) {
+    const report = analyze([commit('a', 'feat: partner evolution', [path])], manifest)
+    assert.ok(report.checkpoint_reinforcements.some(group => group.id === checkpoint), path)
+    assert.ok(manifest.checkpoints.find(entry => entry.id === checkpoint).linked_invariants.includes(invariant))
+  }
+})

@@ -1,0 +1,207 @@
+[
+  {
+    "id": "auto-digest-redaction",
+    "title": "Auto Digest strips credential blocks lines and continuations while retaining engineering evidence",
+    "source_pr": 224,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/auto-digest.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/auto-digest.test.js"
+    ]
+  },
+  {
+    "id": "auto-digest-no-false-positives",
+    "title": "Seeded child reports preserve ordinary engineering lines and redact injected secrets",
+    "source_pr": 226,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/auto-digest.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/auto-digest.test.js"
+    ]
+  },
+  {
+    "id": "session-tree-partner-main",
+    "title": "Partner main session survives stale child links and Watch history and rejects new child links",
+    "source_pr": 224,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/session_tree.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/watches.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+    ]
+  },
+  {
+    "id": "runtime-switch-single-pty",
+    "title": "Returning to TUI activates at most the focused PTY among restored sessions",
+    "source_pr": 224,
+    "severity": "high",
+    "applies_to": [
+      "kode/apps/gui/src/lib/runtime_switch*.ts"
+    ],
+    "verified_by": [
+      "kode/apps/gui/tests/runtime_switch_batch.test.ts"
+    ]
+  },
+  {
+    "id": "watches-empty-exit",
+    "title": "Zero-turn GUI exits never alert and real activity remains reportable",
+    "source_pr": 224,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/ext/watches.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/progress.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+    ]
+  },
+  {
+    "id": "host-lossless-json",
+    "title": "Host tool output is cleaned at the JSON boundary and preserves valid nested data",
+    "source_pr": 226,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/host.js",
+      "kode/integrations/dsh/src/tool-result.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/tool-result.test.js"
+    ]
+  },
+  {
+    "id": "sessions-catalog-budget",
+    "title": "Catalog remains below 10,000 UTF-8 bytes and retains whole entries",
+    "source_pr": 226,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/host.js",
+      "kode/integrations/dsh/src/session-search.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/host.test.js",
+      "kode/contracts/validate.test.mjs"
+    ]
+  },
+  {
+    "id": "memory-routing-registered-project",
+    "title": "Partner workspace inheritance authorizes only a registered project scope",
+    "source_pr": 226,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs"
+    ]
+  },
+  {
+    "id": "memory-routing-legacy-session-id",
+    "title": "Legacy child references still resolve trusted local project activity",
+    "source_pr": 228,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs",
+      "kode/crates/kode-bridge/src/messaging/session_tree.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs"
+    ]
+  },
+  {
+    "id": "memory-routing-observed-worktree",
+    "title": "Observed child worktree and DSH projected paths inherit the registered project scope",
+    "source_pr": 229,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs",
+      "kode/crates/kode-memory/src/project_identity.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/memory_routing.rs"
+    ]
+  },
+  {
+    "id": "auto-digest-manual-proposal-dedup",
+    "title": "Successful parent proposals suppress digest sampling and replay for the same child report",
+    "source_pr": 226,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/auto-digest.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/auto-digest.test.js"
+    ]
+  },
+  {
+    "id": "delegation-role-hard-caps",
+    "title": "Read-only permissions and max depth and child count are enforced at delegation admission",
+    "source_pr": 228,
+    "severity": "critical",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/delegation_roles.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+    ]
+  },
+  {
+    "id": "peer-message-queue-default",
+    "title": "Peer messages queue by default and preserve explicit interrupt overrides",
+    "source_pr": 228,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/mod.rs",
+      "kode/crates/kode-bridge/src/messaging/api.rs",
+      "kode/crates/kode-bridge/src/messaging/store.rs",
+      "kode/integrations/dsh/src/runtime-bridge.js"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/tests.rs",
+      "kode/integrations/dsh/test/runtime-bridge.test.js"
+    ]
+  },
+  {
+    "id": "relay-recovery-and-fencing",
+    "title": "Relay restores SQLite receipts and rejects writes from a stale fencing epoch",
+    "source_pr": 225,
+    "severity": "critical",
+    "applies_to": [
+      "kode/crates/kode-relay/src/{persistence,agent}.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-relay/src/tests.rs"
+    ]
+  },
+  {
+    "id": "memory-host-local",
+    "title": "Host-local memory stays on disk and is excluded from Git sync and pending push history",
+    "source_pr": 225,
+    "severity": "critical",
+    "applies_to": [
+      "kode/crates/kode-memory/src/git_sync.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-memory/src/git_sync.rs"
+    ]
+  },
+  {
+    "id": "evolution-hotspot-generated-exclusions",
+    "title": "Generated locale tables and common lockfiles are filtered from hotspots by default",
+    "source_pr": 229,
+    "severity": "medium",
+    "applies_to": [
+      "kode/scripts/eval-evolution.mjs"
+    ],
+    "verified_by": [
+      "kode/scripts/eval-evolution.test.mjs"
+    ]
+  }
+]

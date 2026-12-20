@@ -8,7 +8,8 @@ import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createTestSession } from './session-fixture.js'
 import { isolatedHub } from './support/isolated-hub.js'
-import { AgentProfiles, profileRoute } from '../src/agent-profiles.js'
+import { profileRoute } from '../src/agent-profiles.js'
+import { BackendAgentProfiles } from '../src/backend-state.js'
 import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
 import { apply } from '../src/host.js'
 import { registerIntegrationApi } from '../src/integration-api.js'
@@ -64,10 +65,11 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
   try {
     const fixture = fileURLToPath(new URL(type === 'codex' ? './fixture-codex-server.js' : './fixture-acp-server.js', import.meta.url))
     const model = type === 'codex' ? 'fixture' : 'fixture-fast'
-    const profiles = await new AgentProfiles(join(hub.root, 'profiles.json')).open([{
-      id: 'trigger-fixture', name: 'Fixture', type, executable: process.execPath, args: [fixture],
+    const profiles = await new BackendAgentProfiles(hub.client, join(hub.root, 'profiles.json')).open()
+    const profile = await profiles.save({
+      name: 'Fixture', type, executable: process.execPath, args: [fixture],
       env: { KODE_FIXTURE_RPC_LOG: log, KODE_ACP_FIXTURE_LOG: log, KODE_FIXTURE_DELEGATE: '1', KODE_ACP_STEERING: '1' },
-    }])
+    })
     adapter = new AgentRuntimeAdapter(ctx, profiles, {
       recordNative() {}, integrationSettings: signal => hub.client.call(integrations, undefined, signal),
     })
@@ -76,7 +78,8 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
       // metadata in a test double for the session controller.
       adapter: { listModels: async (...args) => (await adapter.listModels(...args)).map(({ fastCapability, ...row }) => row) },
     }
-    services.workspaceRegistry = { list: () => [{ id: 'work', title: 'Fixture workspace', path: hub.root }] }
+    const workspace = { id: 'work', title: 'Fixture workspace', path: hub.root, attachSession: async () => {} }
+    services.workspaceRegistry = { list: () => [workspace], get: id => id === workspace.id ? workspace : undefined }
     services.sessionController = {
       async create({ sessionId }) {
         const agent = makeAgent(sessionId)
@@ -90,8 +93,8 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
     }
     await hub.client.call('/api/v1/messaging/workbench/documents/delegation-roles', {
       expected_revision: 0, value: { version: 1, roles: [
-        { id: 'bug-analysis-fix', enabled: true, name: 'Bug 分析与修复', description: '分析或修复 Bug', profileId: 'trigger-fixture', model, reasoningEffort: 'high' },
-        { id: 'functional-qa', enabled: true, name: '功能验证（QA）', description: '独立验证功能', profileId: 'trigger-fixture', model, reasoningEffort: 'high' },
+        { id: 'bug-analysis-fix', enabled: true, name: 'Bug 分析与修复', description: '分析或修复 Bug', profileId: profile.id, model, reasoningEffort: 'high' },
+        { id: 'functional-qa', enabled: true, name: '功能验证（QA）', description: '独立验证功能', profileId: profile.id, model, reasoningEffort: 'high' },
       ] },
     })
     installSessionCreator(ctx, hub.client, hub.node)
@@ -108,7 +111,7 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
       agent.session.append('turn/start', { turn })
       agent.session.append('step/start', { turn, step: 1 })
       agent.session.append('user/message', message, { surfaceOp: 'append' })
-      for await (const _chunk of adapter.stream({ sessionId: agent.id, provider: profileRoute('trigger-fixture'),
+      for await (const _chunk of adapter.stream({ sessionId: agent.id, provider: profileRoute(profile.id),
         model, signal: AbortSignal.timeout(8000), messages: [message], tools })) {}
       agent.session.append('step/end', { turn, step: 1 })
       agent.session.append('turn/end', { turn, reason: { kind: 'completed' } })
@@ -133,7 +136,7 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
     const child = [...agents.values()].find(agent => agent !== owner)
     if (type === 'codex') {
       assert.ok(child, 'the fixture must select a live role and use the actual creation tool')
-      assert.deepEqual(child.selection, { provider: profileRoute('trigger-fixture'), model, reasoningEffort: 'high' })
+      assert.deepEqual(child.selection, { provider: profileRoute(profile.id), model, reasoningEffort: 'high' })
       const result = owner.events.findLast(event => event.type === 'tool/result')
       assert.equal(result.data.message.isError, false, result.data.message.content[0].text)
       const created = JSON.parse(result.data.message.content[0].text)
@@ -232,7 +235,7 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
       const created = JSON.parse(result.data.message.content[0].text)
       assert.equal(created.role_id, 'functional-qa')
       const qa = agents.get(created.address.session_id)
-      assert.deepEqual(qa?.selection, { provider: profileRoute('trigger-fixture'), model, reasoningEffort: 'high' })
+      assert.deepEqual(qa?.selection, { provider: profileRoute(profile.id), model, reasoningEffort: 'high' })
       const until = Date.now() + 5000
       while (!qa.inbox.length) {
         assert.ok(Date.now() < until, 'the QA session must receive the requested handoff')

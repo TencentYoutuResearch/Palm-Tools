@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, matchesGlob, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const ledger = 'kode/testing/invariants.json';
+
+function repoPath(path) {
+  return typeof path === 'string' && !isAbsolute(path) && !path.includes('\\')
+    && path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function presentFile(directory, path) {
+  try {
+    const file = realpathSync(resolve(directory, path));
+    const local = relative(realpathSync(directory), file);
+    return !isAbsolute(local) && local !== '..' && !local.startsWith('..' + sep) && statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+const evidence = path => /^kode\/(?:contracts\/|testing\/invariants\.json$)/.test(path)
+  || /(?:^|\/)(?:tests?|__tests__)(?:\/|\.rs$)|\.test\.[^/]+$/.test(path);
+
+const production = path => /^kode\//.test(path) && !evidence(path)
+  && /\.(?:rs|[cm]?[jt]sx?|svelte|vue|py|sh)$/.test(path);
+
+export function evaluate(invariants, { directory = root, paths = [], titles = [], strict = false } = {}) {
+  const errors = [];
+  const warnings = [];
+  const matched = [];
+  const ids = new Set();
+  if (!Array.isArray(invariants) || !invariants.length) {
+    errors.push('Expected a nonempty invariant array');
+  }
+  for (const entry of Array.isArray(invariants) ? invariants : []) {
+    const { id, title, source_pr, severity, applies_to, verified_by } = entry ?? {};
+    if (typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || ids.has(id)
+      || typeof title !== 'string' || !title.trim() || !Number.isSafeInteger(source_pr) || source_pr < 1
+      || !['critical', 'high', 'medium', 'low'].includes(severity)
+      || !Array.isArray(applies_to) || !applies_to.length || !applies_to.every(repoPath)
+      || !Array.isArray(verified_by) || !verified_by.length || !verified_by.every(repoPath)) {
+      errors.push(`Invalid or duplicate invariant: ${id ?? '(missing ID)'}`);
+      continue;
+    }
+    ids.add(id);
+    for (const file of verified_by) {
+      if (!presentFile(directory, file)) errors.push(`${id}: verified_by is missing or outside the repository: ${file}`);
+    }
+    const touched = paths.filter(path => applies_to.some(glob => matchesGlob(path, glob)) || verified_by.includes(path));
+    if (touched.length) matched.push({ id, paths: touched });
+  }
+  if (titles.some(title => /\b(?:bug|fix)(?:es|ed|ing)?\b/i.test(title))
+    && paths.some(production) && !paths.some(path => evidence(path) && presentFile(directory, path))) {
+    warnings.push('Bug/fix changes production code without updating a test, contract, or the invariant ledger.');
+  }
+  return { ok: !errors.length && (!strict || !warnings.length), total: ids.size, matched, errors, warnings };
+}
+
+function main() {
+  const { values: { base, strict, json, title } } = parseArgs({ options: {
+    base: { type: 'string' }, strict: { type: 'boolean' }, json: { type: 'boolean' }, title: { type: 'string' },
+  } });
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+  const commit = base === undefined ? null : git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
+  const paths = commit ? git('diff', '--name-only', '--no-renames', '-z', `${commit}...HEAD`, '--').split('\0').filter(Boolean) : [];
+  const titles = commit ? git('log', '--format=%s', `${commit}..HEAD`, '--').trim().split('\n') : [];
+  if (title) titles.push(title);
+  const result = evaluate(JSON.parse(readFileSync(resolve(root, ledger), 'utf8')), { paths, titles, strict });
+  if (json) console.log(JSON.stringify(result, null, 2));
+  else {
+    console.log(`## Invariant ratchet (${result.total} entries, ${result.matched.length} matched)`);
+    for (const { id, paths } of result.matched) console.log(`- ${id} — ${paths.join(', ')}`);
+    for (const error of result.errors) console.error(`- Error — ${error}`);
+    for (const warning of result.warnings) console.error(`- Warning — ${warning}`);
+  }
+  if (!result.ok) process.exitCode = 1;
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

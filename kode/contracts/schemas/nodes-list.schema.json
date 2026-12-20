@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "is_local": {
+            "type": "boolean",
+            "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+          },
+          "online": {
+            "type": "boolean",
+            "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+          },
+          "preferred_transport": {
+            "type": "string"
+          },
+          "transports": {
+            "type": "object"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_seen_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "canonical_node_id": {
+            "type": "string"
+          },
+          "node_aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "os_arch": {
+            "type": "string"
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fencing_epoch": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "node_id",
+          "display_name",
+          "is_local",
+          "online",
+          "preferred_transport",
+          "transports",
+          "sources"
+        ]
+      }
+    }
+  },
+  "required": [
+    "nodes"
+  ]
+}

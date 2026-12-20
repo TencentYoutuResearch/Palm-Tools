@@ -105,7 +105,7 @@ export async function checkMcpPages(call, admin, source, peerRegistration) {
   assert.equal(outgoingResponse.result.isError, undefined)
   const outgoing = JSON.parse(outgoingResponse.result.content[0].text)
   const claimed = await controlPeer.call(
-    `/api/v1/messaging/sessions/${controlRegistration.session.address.session_id}/claim`,
+    `/api/v1/messaging/sessions/${controlRegistration.session.address.session_id}/claim?queued_messages=true`,
     {},
   )
   assert.ok(claimed.messages.some((row) => row.id === outgoing.id))
