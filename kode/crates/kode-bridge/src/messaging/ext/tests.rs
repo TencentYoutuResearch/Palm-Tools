@@ -1905,6 +1905,28 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
         .unwrap();
     let task_id = created_task["task_id"].as_str().unwrap().to_owned();
 
+    // Reject a stale board ID before invoking any desktop runtime.
+    let stale_task = http
+        .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+        .bearer_auth(bot_token)
+        .json(&json!({
+            "name": "kode_sessions_create",
+            "arguments": {
+                "title": "Stale task worker",
+                "task": "Run auth tests",
+                "idempotency_key": "idem-missing-task",
+                "cwd": workdir_path,
+                "task_id": "task-missing",
+                "runtime": "dsh"
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_task.status(), 404);
+    let error: Value = stale_task.json().await.unwrap();
+    assert_eq!(error["error"], "task 'task-missing' not found");
+
     // Permission ceiling non-escalation: bot ceiling is acceptEdits, so bypassPermissions must be 403.
     let esc = http
         .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
