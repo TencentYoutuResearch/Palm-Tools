@@ -5642,6 +5642,7 @@
     overflow: hidden;
   }
   .prompt-preview-dialog header {
+    flex: none;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -5675,6 +5676,7 @@
   }
   .prompt-preview-dialog .content {
     flex: 1 1 auto;
+    min-height: 0;
     margin: 0;
     padding: 14px 16px;
     overflow: auto;

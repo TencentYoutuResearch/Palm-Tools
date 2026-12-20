@@ -1148,7 +1148,8 @@
   .dialog {
     position: relative;
     display: grid;
-    grid-template-columns: 184px 1fr;
+    grid-template-columns: 184px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     width: 760px;
     max-width: 94vw;
     height: 560px;
@@ -1166,10 +1167,13 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-height: 0;
+    overflow-y: auto;
     padding: var(--sp-3);
     background: var(--bg-sidebar);
     border-right: 1px solid var(--bd-default);
   }
+  .nav > :not(.nav-spacer) { flex-shrink: 0; }
   .nav-brand {
     font-size: var(--fs-xs);
     font-weight: var(--fw-semi);
@@ -1246,6 +1250,7 @@
   .content {
     display: flex;
     flex-direction: column;
+    min-height: 0;
     padding: var(--sp-5);
     overflow-y: auto;
   }
