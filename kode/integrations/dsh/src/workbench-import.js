@@ -250,7 +250,12 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     // unbounded question this importer uses before walking the native session
     // directory: a saved tab without a transcript then fails in one cheap
     // round trip instead of blocking the whole boot behind cold-start IO.
-    const probe = await fetchTranscript(client, tab, { limit: 1 })
+    const probe = await fetchTranscript(client, tab, { limit: 1 }).catch(error => {
+      // Non-JSONL ACP backends (antigravity, cursor) report unsupported
+      // transcript format; let the import fall back to readSessionHistory below.
+      if (/unsupported transcript format/.test(error.message)) return { available: true, unsupportedFormat: true }
+      throw error
+    })
     startupTrace('restore transcript-probe', { available: Boolean(probe?.available), backend: tab.backend_key })
     if (!probe?.available) throw new Error('Native CLI transcript is unavailable on this Host')
   }
@@ -328,6 +333,7 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     if (discovered && tab.title && existing?.projections?.values?.title !== tab.title && !existing?.running) {
       await controller.rename({ sessionId: id, title: tab.title }).catch(error => ctx.logger?.warn?.('Unable to refresh native title for %s: %s', id, error.message))
     }
+    if (fresh) await retireStaleCopies(ctx, client, tab.session_id, profile.id, id)
     return { sessionId: id, imported: false, reloaded: Boolean(update?.appended), historyPending: !existing?.running && !update?.aligned, historyWindow: state.imports?.[id]?.historyWindow }
   }
   // Shared import markers may outlive the local artifact or come from another Host.
@@ -441,19 +447,28 @@ async function retireStaleCopies(ctx, client, threadId, profileId, keep) {
   const registry = ctx.get('workspaceRegistry'), runtime = ctx.get('kodeAgents'), factory = ctx.get('kodeNativeFactory')
   const archived = new Set(registry.archivedSessionIds)
   const retired = new Set()
+  const sameThread = new Set()
   for (const [id, binding] of Object.entries(runtime.profiles.bindings ?? {})) {
-    if (id === keep || archived.has(id) || binding.threadId !== threadId || binding.profile?.id !== profileId) continue
+    if (binding.threadId !== threadId || binding.profile?.id !== profileId) continue
+    sameThread.add(id)
+    if (id === keep || archived.has(id)) continue
     try {
       await registry.archiveSession(id, { stopActivity: true })
       await factory?.release?.(id)
       retired.add(id)
     } catch (error) { ctx.logger?.warn?.('stale copy %s of %s not archived: %s', id, threadId, error.message) }
   }
-  if (retired.size && client?.call) {
+  if (sameThread.size && client?.call) {
     try {
       const roster = await client.call('/api/v1/messaging/workbench/bots')
       for (const bot of roster?.bots ?? []) {
-        if (bot.main_session?.runtime === 'dsh' && retired.has(bot.main_session.session_id)) {
+        const main = bot.main_session
+        if (!main) continue
+        const matchesDsh = main.runtime === 'dsh' && main.session_id !== keep
+          && (retired.has(main.session_id) || sameThread.has(main.session_id))
+        const matchesGui = main.runtime === 'gui'
+          && (main.session_id === threadId || roster.main_aliases?.[bot.id]?.includes(threadId))
+        if (matchesDsh || matchesGui) {
           await client.call('/api/v1/messaging/workbench/bots', {
             action: 'set_main_session',
             id: bot.id,

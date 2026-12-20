@@ -2,6 +2,7 @@
   import AvatarSprite from './AvatarSprite.svelte'
   import Icon from './Icon.svelte'
   import { avatarLibrary, findGalleryAvatar, resolveBannerCss, type AvatarStatus } from './avatars'
+  import { BOT_CHILD_PAGE_SIZE, childSessionPage } from './bot_sidebar'
   import type { TabInfo } from './sessions'
   import type { BotRecord } from './ipc'
 
@@ -24,6 +25,7 @@
 
   let { entries, compact = false, canManage = false, onSelect, onSelectSession, onManage }: Props = $props()
   let collapsed = $state(false)
+  let expandedLimits = $state<Record<string, number>>({})
 </script>
 
 {#if entries.length > 0 || (canManage && !compact)}
@@ -123,10 +125,30 @@
               >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
             {/if}
           </button>
-          {#if entry.active && !compact}
-            {#each entry.sessions as session (session.id)}
+          {#if entry.active && !compact && entry.sessions.length > 0}
+            {@const page = childSessionPage(entry.sessions, expandedLimits[entry.bot.id])}
+            {#each page.visible as session (session.id)}
               <button type="button" class="bot-child" onclick={() => onSelectSession(session.id)}>{session.title}</button>
             {/each}
+            {#if page.canExpand || page.canCollapse}
+              <div class="bot-child-actions">
+                {#if page.canExpand}
+                  <button
+                    type="button"
+                    class="bot-child-more"
+                    title={`再显示 ${page.nextStep} 条，剩余 ${page.remaining} 条`}
+                    onclick={() => (expandedLimits[entry.bot.id] = page.nextLimit)}
+                  >更多 ({page.shown}/{page.total})</button>
+                {/if}
+                {#if page.canCollapse}
+                  <button
+                    type="button"
+                    class="bot-child-more bot-child-collapse"
+                    onclick={() => (expandedLimits[entry.bot.id] = BOT_CHILD_PAGE_SIZE)}
+                  >收起</button>
+                {/if}
+              </div>
+            {/if}
           {/if}
         {/each}
       </div>
@@ -135,8 +157,12 @@
 {/if}
 
 <style>
-  .bot-child { margin-left: 24px; text-align: left; color: inherit; background: transparent; border: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .bot-child:hover { text-decoration: underline; }
+  .bot-child { margin-left: 24px; text-align: left; color: inherit; background: transparent; border: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 2px 4px; border-radius: 5px; }
+  .bot-child:hover { text-decoration: underline; background: var(--bg-hover, rgba(128, 128, 128, 0.1)); }
+  .bot-child-actions { display: flex; align-items: center; gap: 8px; margin-left: 24px; padding: 2px 4px; }
+  .bot-child-more { background: transparent; border: 0; padding: 1px 0; cursor: pointer; font-size: 11px; color: var(--text-muted, #8b949e); font-variant-numeric: tabular-nums; }
+  .bot-child-more:hover { color: var(--text-primary, inherit); text-decoration: underline; }
+  .bot-child-collapse { opacity: 0.85; }
 
   .bot-nest {
     padding: 4px 8px 8px;

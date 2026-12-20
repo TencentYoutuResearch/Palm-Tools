@@ -46,6 +46,44 @@ export function botLaunchOptions(bot: BotRecord, roster: BotRoster) {
   }
 }
 
+export const BOT_CHILD_PAGE_SIZE = 5
+
+export function childSessionPage<T>(items: readonly T[], expandedLimit?: number) {
+  const total = items.length
+  const limit = Math.max(BOT_CHILD_PAGE_SIZE, expandedLimit ?? BOT_CHILD_PAGE_SIZE)
+  const visible = items.slice(0, limit)
+  const remaining = Math.max(0, total - visible.length)
+  return {
+    visible,
+    shown: visible.length,
+    total,
+    remaining,
+    nextStep: Math.min(BOT_CHILD_PAGE_SIZE, remaining),
+    nextLimit: Math.min(total, visible.length + BOT_CHILD_PAGE_SIZE),
+    canExpand: remaining > 0,
+    canCollapse: total > BOT_CHILD_PAGE_SIZE && visible.length > BOT_CHILD_PAGE_SIZE,
+  }
+}
+
+/** Process-scoped PTY ids (`gui:<pid>:<seq>`) vanish on engine restart and
+ *  cannot be resolved across restarts when no native thread uuid is linked. */
+export function isEphemeralGuiRuntimeId(id?: string | null): boolean {
+  return Boolean(id && /^gui:\d+:\d+$/.test(id))
+}
+
+export function durableGuiMainSessionId(
+  created: { guiRuntimeSessionId?: string | null; sessionId?: string | null },
+  fallback?: string | null,
+  hasExistingMain = false,
+): string | null {
+  if (created.guiRuntimeSessionId && !isEphemeralGuiRuntimeId(created.guiRuntimeSessionId)) {
+    return created.guiRuntimeSessionId
+  }
+  if (created.sessionId) return created.sessionId
+  if (fallback) return fallback
+  return hasExistingMain ? null : (created.guiRuntimeSessionId ?? null)
+}
+
 export function partnerMainId(tab: TabInfo, roster: BotRoster): string | undefined {
   return roster.bots.find(bot => [tab.guiRuntimeSessionId, tab.sessionId, tab.dshSessionId]
     .some(id => id && (id === bot.main_session?.session_id || roster.main_aliases?.[bot.id]?.includes(id))))?.id

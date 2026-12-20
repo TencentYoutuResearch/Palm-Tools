@@ -885,3 +885,80 @@ test('two ordinary conversations keep their own DSH copies over repeated active 
   assert.deepEqual(reopened.sort(), ['ordinary-a', 'ordinary-a', 'ordinary-a', 'ordinary-b', 'ordinary-b', 'ordinary-b'])
   assert.ok(!h.calls.some(([action]) => action === 'seed' || action === 'session'))
 })
+
+test('fresh import of archived antigravity partner main session falls back and rebinds from gui to dsh', async () => {
+  const cwd = '/tmp/bot-fish', threadId = 'b72c6704-054d-42fb-b8e1-7f1c72bf753d', oldId = 'session-4cb62778'
+  const profile = { id: 'builtin-antigravity', name: 'Antigravity', type: 'antigravity', defaultModel: 'auto' }
+  const otherProfile = { id: 'builtin-codex', name: 'Codex', type: 'codex', defaultModel: 'auto' }
+  const workspace = { id: 'ws-fish', path: cwd, attachSession: async () => {} }
+  const archived = [oldId]
+  const bindings = {
+    [oldId]: { profile, threadId },
+    'other-profile-copy': { profile: otherProfile, threadId },
+  }
+  const botUpdates = []
+  const persisted = new Set([oldId])
+  const agent = { selectModel() {}, session: { header: { cwd }, snapshotEvents: () => [], requestHeader: () => ({ config: { model: 'auto' } }) }, ctx: { sessions: { flush: async () => {} } } }
+  const services = {
+    workspaceRegistry: {
+      get archivedSessionIds() { return archived },
+      list: () => [workspace],
+      resolveByPath: async () => workspace,
+      archiveSession: async id => { if (!archived.includes(id)) archived.push(id) },
+    },
+    kodeAgents: {
+      profiles: {
+        list: () => [profile, otherProfile],
+        bindings,
+        binding: id => bindings[id],
+        bindNative: async (id, _pid, tid) => { bindings[id] = { profile, threadId: tid } },
+      },
+      adapter: {
+        readSessionHistory: async () => ({ available: true, timeline: [{ role: 'user', text: 'hi fish' }], history_window: { count: 1, truncated: false } }),
+      },
+      recordBinding() {},
+    },
+    kodeNativeFactory: { importHistory: async () => {}, appendHistory: async () => 0, release: async () => {} },
+    sessionController: {
+      list: async () => ({ items: [...persisted].map(sessionId => ({ sessionId, cwd, blank: false, running: false, updatedAt: 1 })) }),
+      create: async req => { persisted.add(req.sessionId); return { sessionId: req.sessionId } },
+      resolveAgent: async () => ({ agent }),
+      rename: async () => {},
+    },
+  }
+  let indexDoc = { version: 1 }
+  const client = {
+    call: async (path, body) => {
+      if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [] }
+      if (path.endsWith('/transcript')) throw new Error('kode backend (400): unsupported transcript format')
+      if (path.endsWith('/documents/session-index')) {
+        if (body) indexDoc = structuredClone(body.value)
+        return { revision: 1, value: structuredClone(indexDoc) }
+      }
+      if (path.endsWith('/workbench/bots')) {
+        if (body) { botUpdates.push(body); return {} }
+        return {
+          bots: [
+            { id: 'bot-fish', main_session: { runtime: 'gui', session_id: 'gui:56475:2' } },
+            { id: 'bot-archived-dsh', main_session: { runtime: 'dsh', session_id: oldId } },
+            { id: 'bot-other-profile', main_session: { runtime: 'dsh', session_id: 'other-profile-copy' } },
+          ],
+          main_aliases: { 'bot-fish': ['gui:56475:2', threadId] },
+        }
+      }
+      return {}
+    },
+  }
+  const result = await importSavedSession(
+    { get: key => services[key] },
+    client,
+    { backend_key: 'antigravity', session_id: threadId, cwd, title: '钓鱼全能' },
+    { fresh: true },
+  )
+  assert.equal(result.imported, true)
+  assert.ok(!archived.includes('other-profile-copy'), 'must not archive another profile copy')
+  assert.deepEqual(botUpdates, [
+    { action: 'set_main_session', id: 'bot-fish', session: { runtime: 'dsh', session_id: result.sessionId } },
+    { action: 'set_main_session', id: 'bot-archived-dsh', session: { runtime: 'dsh', session_id: result.sessionId } },
+  ])
+})

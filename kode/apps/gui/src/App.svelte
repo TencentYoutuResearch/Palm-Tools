@@ -43,7 +43,7 @@
   import KodeBrandLockup from './lib/KodeBrandLockup.svelte'
   import PairingDialog from './lib/PairingDialog.svelte'
   import BotManagerModal from './lib/BotManagerModal.svelte'
-  import { botLaunchOptions, findPartnerTerminal, isBotInternalPath } from './lib/bot_sidebar'
+  import { botLaunchOptions, durableGuiMainSessionId, findPartnerTerminal, isBotInternalPath } from './lib/bot_sidebar'
   import ActivityRail from './lib/ActivityRail.svelte'
   import type { Tab as SettingsTab } from './lib/SettingsPanel.svelte'
   import type { AccountDevice, AccountDeviceSession, CloudSyncStatus } from './lib/ipc'
@@ -265,7 +265,7 @@
         : await newTab(bot.backend_key, options)
       if (bot.avatar) setTabAvatar(created.id, bot.avatar)
       if (bot.name) renameTab(created.id, bot.name)
-      const sessionId = created.guiRuntimeSessionId ?? created.sessionId
+      const sessionId = durableGuiMainSessionId(created, null, Boolean(bot.main_session))
       if (sessionId) {
         await ipc.mutateBots({
           action: 'set_main_session',

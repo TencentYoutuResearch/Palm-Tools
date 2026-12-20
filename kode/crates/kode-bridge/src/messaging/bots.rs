@@ -172,6 +172,15 @@ pub struct MainSession {
     pub session_id: String,
 }
 
+fn is_ephemeral_gui_runtime_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("gui:") else { return false };
+    let Some((pid, seq)) = rest.split_once(':') else { return false };
+    !pid.is_empty()
+        && !seq.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && seq.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Prefer the most recent matching row on the original runtime, then any
 /// attached runtime. Reuse the caller's live batch for every bot.
 pub(super) fn live_main<'a>(rows: &'a [Value], main: &MainSession, aliases: &[String]) -> Option<&'a Value> {
@@ -796,6 +805,17 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
                 bail!("invalid main session")
             }
             let bot = roster.bots.iter_mut().find(|b| b.id == id).context("unknown bot")?;
+            // Reject ephemeral process-scoped PTY handles (`gui:<pid>:<seq>`)
+            // when a durable main session already exists, so an unbound blank
+            // tab can never orphan a partner across engine restarts.
+            let replaces_durable_with_ephemeral = session.as_ref().is_some_and(|next| {
+                next.runtime == "gui" && is_ephemeral_gui_runtime_id(&next.session_id)
+            }) && bot.main_session.as_ref().is_some_and(|prev| {
+                !(prev.runtime == "gui" && is_ephemeral_gui_runtime_id(&prev.session_id))
+            });
+            if replaces_durable_with_ephemeral {
+                return Ok(None);
+            }
             bot.main_session = session;
             bot.updated_at = now;
         }
@@ -870,6 +890,34 @@ mod tests {
 
     fn bot(name: &str) -> Bot {
         serde_json::from_value(json!({"name":name,"backend_key":"claude","persona":"Reviews code."})).unwrap()
+    }
+
+    #[test]
+    fn set_main_session_keeps_durable_pointer_against_ephemeral_gui_id() {
+        let mut roster = Roster::default();
+        apply(&mut roster, Change::Upsert { bot: bot("GM") }, 1).unwrap();
+        let id = roster.bots[0].id.clone();
+        assert!(is_ephemeral_gui_runtime_id("gui:56475:4"));
+        assert!(!is_ephemeral_gui_runtime_id("gui:codex:01a22182"));
+        assert!(!is_ephemeral_gui_runtime_id("session-abc"));
+
+        let ephemeral = MainSession { runtime: "gui".into(), session_id: "gui:56475:4".into() };
+        apply(&mut roster, Change::SetMainSession { id: id.clone(), session: Some(ephemeral.clone()) }, 2).unwrap();
+        assert_eq!(roster.bots[0].main_session, Some(ephemeral.clone()), "brand new bot may accept initial handle");
+
+        let dsh_main = MainSession { runtime: "dsh".into(), session_id: "session-6af171ad".into() };
+        apply(&mut roster, Change::SetMainSession { id: id.clone(), session: Some(dsh_main.clone()) }, 3).unwrap();
+        assert_eq!(roster.bots[0].main_session, Some(dsh_main.clone()));
+
+        apply(&mut roster, Change::SetMainSession { id: id.clone(), session: Some(ephemeral) }, 4).unwrap();
+        assert_eq!(roster.bots[0].main_session, Some(dsh_main.clone()), "ephemeral gui id must not clobber durable main");
+
+        let durable_gui = MainSession { runtime: "gui".into(), session_id: "gui:antigravity:68896562".into() };
+        apply(&mut roster, Change::SetMainSession { id: id.clone(), session: Some(durable_gui.clone()) }, 5).unwrap();
+        assert_eq!(roster.bots[0].main_session, Some(durable_gui), "durable gui id is allowed");
+
+        apply(&mut roster, Change::SetMainSession { id, session: None }, 6).unwrap();
+        assert_eq!(roster.bots[0].main_session, None, "explicit clear is allowed");
     }
 
     #[test]

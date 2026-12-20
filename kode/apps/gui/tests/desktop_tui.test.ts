@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { findPartnerTerminal, isBotInternalPath } from '../src/lib/bot_sidebar.ts'
+import { BOT_CHILD_PAGE_SIZE, childSessionPage, durableGuiMainSessionId, findPartnerTerminal, isBotInternalPath } from '../src/lib/bot_sidebar.ts'
 import { guardViewport, terminalTasks } from '../src/lib/terminal_tasks.ts'
 
 test('workspace grouping hides partner internals but preserves unrelated workspaces', () => {
@@ -75,4 +75,45 @@ test('a cold tab restores the bound main instead of an older tab with the same p
   const cold = { ...previous, id: -1, cold: true, sessionId: 'current-thread', dshSessionId: 'original-dsh' }
   assert.equal(findPartnerTerminal([previous, cold], 'partner', ['original-dsh']), cold)
   assert.equal(findPartnerTerminal([previous], 'partner', ['original-dsh']), undefined)
+})
+
+test('childSessionPage reveals partner child sessions 5 at a time with counts', () => {
+  const items = Array.from({ length: 12 }, (_, i) => i + 1)
+  const first = childSessionPage(items)
+  assert.equal(BOT_CHILD_PAGE_SIZE, 5)
+  assert.deepEqual(first.visible, [1, 2, 3, 4, 5])
+  assert.equal(first.shown, 5)
+  assert.equal(first.total, 12)
+  assert.equal(first.remaining, 7)
+  assert.equal(first.nextStep, 5)
+  assert.equal(first.nextLimit, 10)
+  assert.equal(first.canExpand, true)
+  assert.equal(first.canCollapse, false)
+
+  const second = childSessionPage(items, first.nextLimit)
+  assert.deepEqual(second.visible, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  assert.equal(second.remaining, 2)
+  assert.equal(second.nextStep, 2)
+  assert.equal(second.nextLimit, 12)
+  assert.equal(second.canExpand, true)
+  assert.equal(second.canCollapse, true)
+
+  const third = childSessionPage(items, second.nextLimit)
+  assert.deepEqual(third.visible, items)
+  assert.equal(third.remaining, 0)
+  assert.equal(third.canExpand, false)
+  assert.equal(third.canCollapse, true)
+
+  const small = childSessionPage([1, 2, 3])
+  assert.deepEqual(small.visible, [1, 2, 3])
+  assert.equal(small.canExpand, false)
+  assert.equal(small.canCollapse, false)
+})
+
+test('durableGuiMainSessionId avoids overwriting an existing partner main session with ephemeral gui:<pid>:<seq>', () => {
+  assert.equal(durableGuiMainSessionId({ guiRuntimeSessionId: 'gui:codex:abc', sessionId: 'abc' }, null, true), 'gui:codex:abc')
+  assert.equal(durableGuiMainSessionId({ guiRuntimeSessionId: 'gui:56475:1', sessionId: 'thread-1' }, null, true), 'thread-1')
+  assert.equal(durableGuiMainSessionId({ guiRuntimeSessionId: 'gui:56475:1', sessionId: null }, 'thread-1', true), 'thread-1')
+  assert.equal(durableGuiMainSessionId({ guiRuntimeSessionId: 'gui:56475:1', sessionId: null }, null, true), null)
+  assert.equal(durableGuiMainSessionId({ guiRuntimeSessionId: 'gui:56475:1', sessionId: null }, null, false), 'gui:56475:1')
 })
