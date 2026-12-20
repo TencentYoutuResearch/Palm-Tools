@@ -481,8 +481,21 @@ fn merge(row: &mut Value, patch: &Value) {
     }
 }
 
+fn writable(mut row: Value) -> Value {
+    // GET returns a presentation row. Only forward configuration accepted by
+    // the bridge's strict Bot decoder, preserving omitted fields and JSON null.
+    row.as_object_mut().expect("bot configuration object").retain(|key, _| {
+        matches!(key.as_str(),
+            "id" | "name" | "avatar" | "banner" | "persona" | "tagline" | "skills"
+            | "template" | "outbound" | "backend_key" | "model" | "permission_ceiling"
+            | "default_cwd" | "workspaces" | "auto_workspace_binding"
+            | "dismissed_workspaces" | "policies" | "delegation" | "memory")
+    });
+    row
+}
+
 fn upsert(row: Value, pinned: Option<bool>) -> Value {
-    let mut change = json!({"action":"upsert","bot":row});
+    let mut change = json!({"action":"upsert","bot":writable(row)});
     if let Some(pinned) = pinned {
         change["pinned"] = json!(pinned);
     }
@@ -490,18 +503,9 @@ fn upsert(row: Value, pinned: Option<bool>) -> Value {
 }
 
 fn portable(mut row: Value) -> Value {
-    if let Some(fields) = row.as_object_mut() {
-        for key in [
-            "main_session",
-            "pinned_at",
-            "created_at",
-            "updated_at",
-            "avatar_image",
-            "notification_unread",
-        ] {
-            fields.remove(key);
-        }
-    }
+    let pinned = row["pinned"].clone();
+    row = writable(row);
+    row["pinned"] = pinned;
     row
 }
 

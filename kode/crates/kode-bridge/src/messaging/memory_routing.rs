@@ -125,29 +125,36 @@ impl Directory {
             let keys = session_visibility::project_session_identity(
                 &mut snapshots, &bots, &index, &Value::Null, None, &main_aliases,
             );
-            for (mut snapshot, mut aliases) in snapshots.into_iter().zip(keys) {
+            let mut direct = HashMap::new();
+            for (mut snapshot, aliases) in snapshots.into_iter().zip(keys) {
                 let mut dto = snapshot["dto"].take();
                 let canonical = dto["runtime_session_id"]
                     .as_str()
                     .or_else(|| aliases.first().map(String::as_str))
                     .unwrap_or_default()
                     .to_owned();
-                if let Some(id) = dto["id"].as_u64().or_else(|| snapshot["local_id"].as_u64()) {
-                    aliases.push(id.to_string());
-                    aliases.push(format!("kode:runtime:gui:{id}"));
-                }
                 if let Some(fields) = dto.as_object_mut() {
                     fields.retain(|key, _| matches!(key.as_str(),
                         "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd" | "status" | "last_active_at" | "updated_at" | "dsh_activity"));
                 }
                 let dto = Arc::new(dto);
+                if let Some(id) = dto["id"].as_u64().or_else(|| snapshot["local_id"].as_u64()) {
+                    direct.insert(id.to_string(), Arc::clone(&dto));
+                    direct.insert(format!("kode:runtime:gui:{id}"), Arc::clone(&dto));
+                }
                 for alias in aliases {
-                    routing.sessions.insert(alias, dto.clone());
+                    let entry = routing.sessions.entry(alias).or_insert_with(|| dto.clone());
+                    if dto["bot_kind"] == "main" {
+                        *entry = dto.clone();
+                    }
                 }
                 if !canonical.is_empty() {
-                    routing.sessions.insert(canonical, dto);
+                    direct.insert(canonical, dto);
                 }
             }
+            // Expanded aliases can be shared with an exited runtime. A
+            // concrete caller ID must always resolve to its own snapshot.
+            routing.sessions.extend(direct);
         }
         for (child, row) in tree["value"]["links"].as_object().into_iter().flatten() {
             let Some(parent) = row["parent"].as_str() else {

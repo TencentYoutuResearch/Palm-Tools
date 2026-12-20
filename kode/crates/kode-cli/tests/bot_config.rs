@@ -94,7 +94,13 @@ async fn lifecycle(root: &Path, port: u16, online: bool) {
         let shown = call(root, port, &["partner", "show", selector, "--json"]).await;
         assert_eq!(shown["id"], id);
         assert_eq!(shown["schedules"], json!([]));
+        if online {
+            assert_eq!(shown["inferred_project_scopes"], json!([]));
+            assert_eq!(shown["inferred_workspaces"], json!([]));
+        }
     }
+    let persona = root.join("persona.txt");
+    std::fs::write(&persona, "Build from the updated brief.").unwrap();
     let updated = call(
         root,
         port,
@@ -102,6 +108,10 @@ async fn lifecycle(root: &Path, port: u16, online: bool) {
             "bot",
             "update",
             id,
+            "--persona-file",
+            persona.to_str().unwrap(),
+            "--notify-session",
+            "false",
             "--clear-model",
             "--tagline",
             "Ready",
@@ -110,7 +120,7 @@ async fn lifecycle(root: &Path, port: u16, online: bool) {
     )
     .await;
     assert!(updated["model"].is_null());
-    assert_eq!(updated["persona"], created["persona"]);
+    assert_eq!(updated["persona"], "Build from the updated brief.");
     if online {
         assert_eq!(updated["banner"], "none");
     }
@@ -407,6 +417,15 @@ async fn bridge_lifecycle_and_conflict_retry() {
         &["bot", "create", "--name", "Legacy pin", "--json"],
     )
     .await;
+    let invalid = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}{}", kode_relay_protocol::BOT_ROSTER_PATH))
+        .bearer_auth(TOKEN)
+        .json(&json!({"action":"upsert","bot":{
+            "id":bot["id"], "name":"Legacy pin", "backend_key":"codex", "future_read_only":true
+        }}))
+        .send().await.unwrap();
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(invalid.text().await.unwrap().contains("future_read_only"));
     let pin: Value = reqwest::Client::new()
         .post(format!(
             "http://127.0.0.1:{port}{}",

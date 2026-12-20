@@ -733,6 +733,57 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, mut args: Value) -> Resul
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn partner_main_can_propose_with_a_later_exited_runtime_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&root.join("runtime.sqlite")).unwrap();
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "memory-test".into(), database: root.join("backend.sqlite"), peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+        let vault = root.join("memory");
+        *hub.memory.lock() = Some(Arc::new(crate::MemoryHandle {
+            root: vault.clone(),
+            store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&vault).unwrap()),
+            budget: tokio::sync::Mutex::new(kode_memory::budget::BudgetStore::open(&vault).unwrap()),
+        }));
+        let home = root.join("bots/bot_builder");
+        hub.store.save_document("bots", 0, json!({
+            "root":root.join("bots"), "bots":[{
+                "id":"bot_builder", "name":"Builder", "backend_key":"builtin-antigravity",
+                "main_session":{"runtime":"dsh","session_id":"session-main"}
+            }]
+        })).unwrap();
+        for (runtime, id, dto) in [
+            ("dsh", "session-main", json!({
+                "status":"idle", "cwd":home, "backend_key":"builtin-antigravity",
+                "session_uuid":"session-main", "native_thread_id":"native-thread"
+            })),
+            ("gui", "gui:antigravity:native-thread", json!({
+                "status":"exited", "cwd":home, "backend_key":"antigravity", "session_uuid":"native-thread"
+            })),
+        ] {
+            ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+                "runtime":runtime, "boot_id":"boot-1", "sessions":[{"session_id":id,"dto":dto,"events":[]}]
+            })).unwrap()).unwrap();
+        }
+        hub.store.save_document(super::super::session_tree::DOCUMENT, 0, json!({
+            "links":{"session-child":{"parent":"session-main","kind":"subtask"}}
+        })).unwrap();
+
+        let args = json!({"scope":"bot:bot_builder","body":"Record the deployment checklist."});
+        let routing = super::super::memory_routing::Routing::new(&hub, &vault);
+        assert!(!routing.is_child("native-thread"));
+        let result = tool(&hub, "session-main", "memory_propose", args.clone()).await.unwrap();
+        assert_eq!(result["status"], "pending_review");
+        let denied = tool(&hub, "session-child", "memory_propose", args).await.unwrap_err();
+        assert_eq!(denied.to_string(), "Only the parent session can propose memories");
+    }
+
+    #[tokio::test]
     async fn memory_uses_backend_vault_binds_author_and_requires_review() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());

@@ -205,5 +205,30 @@
     "verified_by": [
       "kode/scripts/eval-evolution.test.mjs"
     ]
+  },
+  {
+    "id": "bot-update-excludes-read-projections",
+    "title": "CLI updates from the bridge roster send only writable bot fields and preserve strict write validation",
+    "source_pr": 220,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-cli/src/bots.rs",
+      "kode/crates/kode-bridge/src/messaging/{api,bots}.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-cli/tests/bot_config.rs"
+    ]
+  },
+  {
+    "id": "partner-main-memory-runtime-alias",
+    "title": "An exited runtime alias cannot turn a bot main session into a child or block its bot-scope proposal",
+    "source_pr": 160,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/{integrations,memory_routing,session_visibility}.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/integrations.rs"
+    ]
   }
 ]
