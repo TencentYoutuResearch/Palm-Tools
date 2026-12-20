@@ -165,7 +165,9 @@
     ],
     "verified_by": [
       "kode/crates/kode-bridge/src/messaging/tests.rs",
-      "kode/integrations/dsh/test/runtime-bridge.test.js"
+      "kode/integrations/dsh/test/runtime-bridge.test.js",
+      "kode/integrations/dsh/test/native-messaging.test.js",
+      "kode/integrations/dsh/test/session-tools-recovery.test.js"
     ]
   },
   {

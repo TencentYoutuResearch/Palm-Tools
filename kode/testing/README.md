@@ -15,3 +15,16 @@ Each new regression can add an invariant with its source PR, affected paths, and
 The role contract uses the camelCase fields emitted by Rust Serde and the DSH catalog, including `permissionCeiling`, `readOnly`, `maxDepth` and `maxChildren`. The memory contract applies to decoded frontmatter and the message contract applies to the DSH send result. The resolved message wire omits `interrupt` when true. At send time an omitted request flag queues peers and interrupts parent/child messages by default.
 
 `kode/scripts/eval-evolution.mjs` reports role health and defect hotspots. Its unit tests cover the default exclusion of generated files and lockfiles. Use its hotspot output with `walkthrough:delta` when choosing regression evidence.
+
+## Desktop DSH fixture regressions
+
+The earlier `npm run test:desktop-runtime -- <extracted-dsh>` run reported 1,696 passed, five failed and 14 skipped.
+
+| Failure | Fixture correction |
+| --- | --- |
+| Codex and Antigravity live delegation in `delegation-trigger.test.js` | Register the role profile in the Hub's agent authority and implement the fixture workspace's lookup and attach methods. A local-only profile was invisible to the Hub's role catalog. |
+| GUI shared MCP in `gui-shared-mcp.test.js` | Seed the disposable descriptor's sibling `shared-mcp.json` with Codex membership and enable delegation for the plain GUI fixture. The shared MCP peer advertises queued-message support when claiming messages. |
+| Scoped tools and receipt handling in `host.test.js` | Model unsupported inbox removal by omitting the API. The old stub mutated the queue then returned `undefined`, which reported unsupported cancellation after removing the input. The separate active-steering case explicitly requests interruption. |
+| Claude handoff in `runtime-bridge.test.js` | Register the Claude fixture profile in its isolated Hub. A clean host can have no discovered Claude executable. |
+
+The native tool and cross-Hub recovery fixtures also advertise queued-message support when claiming peer messages. These checks use temporary Hub databases and a fixture executable, independent of the user's CLI configuration.

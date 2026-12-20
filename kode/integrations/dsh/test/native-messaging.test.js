@@ -51,9 +51,10 @@ for (const type of ['codex', 'cursor', 'custom']) test(`${type} native tools sen
       tools: [...tools.values()].map(({ name, description, parameters }) => ({ name, description, parameters })),
     }
     for await (const _chunk of adapter.stream(request)) { /* fully drain the native turn */ }
-    const claimed = await peer.call(`${prefix}sessions/${peerId}/claim`, {})
+    const claimed = await peer.call(`${prefix}sessions/${peerId}/claim?queued_messages=true`, {})
     assert.equal(claimed.messages.length, 1)
     const sent = claimed.messages[0]
+    assert.equal(sent.interrupt, false)
     assert.equal(sent.source.session_id, sessionId, 'the native process cannot choose its source identity')
     assert.match(sent.content, /native (Codex|ACP) message/)
     await peer.call(`${prefix}messages/${sent.id}`, { session_id: peerId, status: 'accepted' })

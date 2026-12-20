@@ -91,7 +91,7 @@ test(
         'queued delivery',
       )
       const claim = await targetClient.call(
-        '/api/v1/messaging/sessions/target/claim',
+        '/api/v1/messaging/sessions/target/claim?queued_messages=true',
         {},
       )
       assert.deepEqual(
@@ -152,7 +152,7 @@ test(
         message.id,
       )
       assert.deepEqual(
-        (await targetClient.call('/api/v1/messaging/sessions/target/claim', {}))
+        (await targetClient.call('/api/v1/messaging/sessions/target/claim?queued_messages=true', {}))
           .messages,
         [],
       )
@@ -202,7 +202,7 @@ test(
         idempotency_key: 'control-request',
       })
       await eventually(
-        () => targetClient.call('/api/v1/messaging/sessions/target/claim', {}),
+        () => targetClient.call('/api/v1/messaging/sessions/target/claim?queued_messages=true', {}),
         (result) => result.messages.some((row) => row.id === message.id),
         'input claim',
       )
@@ -279,7 +279,7 @@ test(
         'queued_removed',
       )
       assert.deepEqual(
-        (await targetClient.call('/api/v1/messaging/sessions/target/claim', {}))
+        (await targetClient.call('/api/v1/messaging/sessions/target/claim?queued_messages=true', {}))
           .messages,
         [],
       )
