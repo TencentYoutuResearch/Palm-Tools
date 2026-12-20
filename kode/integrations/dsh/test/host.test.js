@@ -25,6 +25,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
   let roles = [{ id: 'fixture-review', name: 'Review', description: 'Review changes', profileId: 'fixture', agent: 'Fixture' }]
   const id = `dsh-test-${randomUUID()}`
   const agent = { id, session: { header: { title: 'Implementation session' }, snapshotEvents: offset => events.filter(event => event.seq >= offset) }, followup: message => { received.push(message); events.push({ seq: events.length, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: received.length - 1, removedCount: 0, inserted: [message] } }) }, ctx: {
+    get: () => undefined,
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     parallel: async () => { flushed = true },
   } }
