@@ -37,3 +37,32 @@ Add host_local: true to a fact's YAML frontmatter to exclude it from automatic
 Git commits. The sync report counts such files in skipped_host_local. A
 tracked fact that becomes host-local is removed from the index and kept on
 disk. Existing remote Git history retains any content already pushed.
+
+# Evolution evaluation
+
+Use the offline evaluator to inspect runtime outcomes and generate proposals
+for human review. Use `verify.mjs` to run checks for a proposed code change.
+
+    node kode/scripts/eval-evolution.mjs --metrics fixture/metrics.jsonl \
+      --facts-dir fixture/facts --pending-dir fixture/pending \
+      --roles-json fixture/roles.json --repo . --days 7 --format markdown
+    node --test kode/scripts/eval-evolution.test.mjs
+
+All options are optional. By default the evaluator reads
+`~/.kode-memory/.kode/metrics.jsonl` and the `vault/facts` and `vault/pending`
+directories under `~/.kode-memory`. Use `--format json` for machine consumers.
+The selected window applies to funnel events, review events and Git hotspots.
+Memory counts reflect the current snapshot. The evaluator reconstructs
+30-day recall counts from metrics or uses counts in exported frontmatter.
+
+Export the admin-authenticated `GET /api/v1/messaging/evolution/roles` response
+as a JSON array. The endpoint accepts `?repo=owner/repo` and reports retained
+attempts with known role IDs. Task state and helper reports provide completion
+evidence, while runtime exits count as failures in the absence of completion.
+Success rates use resolved attempts. Two successive failed attempts mark a
+profile degraded even during cold start. Rework counts subsequent retained
+sessions assigned to the same task. Missing repository identity appears as
+`unknown`. Duration statistics cover resolved attempts with observable timings.
+
+The evaluator reads files and Git history and prints to stdout. Its proposals
+require human review.

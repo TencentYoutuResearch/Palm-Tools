@@ -257,7 +257,7 @@ pub fn tool_specs() -> &'static [Value] {
                 json!({"scope":scope,"body":{"type":"string"},"title":{"type":"string"},"tags":strings,
                     "kind":{"type":"string","enum":["gotcha","invariant","recipe","dead_end","preference"]},
                     "supersedes":{"type":"string"},"rationale":{"type":"string"},"confidence":{"type":"number","minimum":0,"maximum":1},
-                    "force":{"type":"boolean"},"applies_to":strings,"evidence":strings,"ttl_days":{"type":"integer","minimum":1},"subsystem":{"type":"string"}
+                    "force":{"type":"boolean"},"applies_to":strings,"evidence":strings,"verified_by":strings,"ttl_days":{"type":"integer","minimum":1},"subsystem":{"type":"string"}
                 }), &["body"], false),
             definition("memory_feedback","Record whether an observed fact helped or needs review. Never changes a fact directly.",
                 json!({"id":{"type":"string"},"useful":{"type":"boolean"}}), &["id","useful"], false),
@@ -740,7 +740,7 @@ mod tests {
                 Some(&state),
             )
         };
-        invoke("memory_propose", json!({"body":"Record the serial reset after changing baud rate","author":"forged","session":"forged","evidence":["fixture.rs:12"],"applies_to":["src/**"],"subsystem":"serial","ttl_days":42})).await.unwrap();
+        invoke("memory_propose", json!({"body":"Record the serial reset after changing baud rate","author":"forged","session":"forged","evidence":["fixture.rs:12"],"applies_to":["src/**"],"subsystem":"serial","ttl_days":42,"verified_by":["tests/serial.rs"]})).await.unwrap();
         let pending = state.store.lock().await.list_pending().unwrap();
         assert_eq!(pending.len(), 1);
         let meta = &pending[0].meta;
@@ -751,6 +751,7 @@ mod tests {
         assert_eq!(meta.evidence, ["fixture.rs:12"]);
         assert_eq!(meta.applies_to, ["src/**"]);
         assert_eq!(meta.subsystem.as_deref(), Some("serial"));
+        assert_eq!(meta.verified_by, ["tests/serial.rs"]);
         for name in [
             "memory_search",
             "memory_list_recent",
@@ -765,6 +766,10 @@ mod tests {
             .is_err());
         }
         assert_eq!(state.store.lock().await.list_pending().unwrap().len(), 1);
+        state.store.lock().await.review(&meta.id, crate::store::Verdict::Approve).unwrap();
+        let read = invoke("memory_read", json!({"id":meta.id})).await.unwrap().unwrap();
+        let read: Value = serde_json::from_str(read["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(read["meta"]["verified_by"], json!(["tests/serial.rs"]));
     }
 
     #[tokio::test]
