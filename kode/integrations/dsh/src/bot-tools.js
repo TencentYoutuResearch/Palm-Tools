@@ -210,8 +210,3 @@ export async function draftOutbound(admin, agent, args, signal, owner) {
   } }, signal)
   return { sent: false, drafted: true, draft_id: task.id, note: '这个伙伴的对外消息需要用户确认：已作为草稿放进用户的待处理，用户确认后才会发送。告诉用户你起草了什么。' }
 }
-
-/** The worker side of a linked task: report back in a form the bot can read. */
-export function taskAssignment(task, taskId) {
-  return `${task}\n\n——\n这是任务 ${taskId} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。`
-}

@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { assignCreatedSession, linkCreatedSession } from '../src/session-tree-link.js'
 
 const prefix = '/api/v1/messaging/'
-function harness(created, taskId) {
+function harness(created) {
   const calls = []
   const signal = { aborted: false }
   const admin = { call: async (path, body, usedSignal) => { assert.equal(usedSignal, signal); calls.push({ path, body }); return {} } }
   return { calls, signal, run: () => linkCreatedSession({
-    admin, prefix, nodeId: 'node-local', callerId: 'session-caller', created, taskId, signal,
+    admin, prefix, nodeId: 'node-local', callerId: 'session-caller', created, signal,
   }) }
 }
 
@@ -24,20 +24,8 @@ test('a helper without a task is linked to its creator', async () => {
   })
 })
 
-test('a board task upgrades the same child without a second link call', async () => {
-  const { calls, run } = harness({ title: 'Feat-Task', address: { node_id: 'node-local', session_id: 'session-subtask' } }, 'task-1')
-  assert.equal(await run(), true)
-  assert.deepEqual(calls.map(call => call.path), [
-    `${prefix}session-tools/call`, `${prefix}workbench/bot-tasks`,
-  ], 'the helper/subtask link must be written before bot-tasks upsert')
-  assert.equal(calls[0].body.arguments.kind, 'subtask')
-  assert.equal(calls[0].body.arguments.session_id, 'session-subtask')
-  assert.deepEqual(calls[1].body.task.session, { runtime: 'dsh', session_id: 'session-subtask' })
-  assert.equal(calls.filter(call => call.body.name === 'kode_sessions_link').length, 1)
-})
-
 test('a remote child is left to the node that owns it', async () => {
-  const { calls, run } = harness({ title: 'Feat-Remote', address: { node_id: 'node-b', session_id: 'session-remote' } }, 'task-1')
+  const { calls, run } = harness({ title: 'Feat-Remote', address: { node_id: 'node-b', session_id: 'session-remote' } })
   assert.equal(await run(), false)
   assert.deepEqual(calls, [])
 })
@@ -56,12 +44,12 @@ test('a rejected local assignment archives the session before any workspace or t
   assert.deepEqual(calls, [['archive', 'session-child']])
 })
 
-test('a link failure preserves the accepted assignment and skips the task upsert', async () => {
+test('a link failure preserves the accepted assignment', async () => {
   const calls = []
   const failure = new Error('link failed')
   await assert.rejects(assignCreatedSession({
     created: { address: { node_id: 'local', session_id: 'session-child' } },
-    nodeId: 'local', prefix, callerId: 'parent', taskId: 'task',
+    nodeId: 'local', prefix, callerId: 'parent',
     send: async () => { calls.push('send'); return { id: 'assignment' } },
     archive: async () => calls.push('archive'),
     attach: async () => calls.push('attach'),

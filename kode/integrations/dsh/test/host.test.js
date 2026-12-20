@@ -21,6 +21,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
   let releaseRecovery
   let flushed = false
   let assignedAddress
+  let localCreates = 0
   let roles = [{ id: 'fixture-review', name: 'Review', description: 'Review changes', profileId: 'fixture', agent: 'Fixture' }]
   const id = `dsh-test-${randomUUID()}`
   const agent = { id, session: { header: { title: 'Implementation session' }, snapshotEvents: offset => events.filter(event => event.seq >= offset) }, followup: message => { received.push(message); events.push({ seq: events.length, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: received.length - 1, removedCount: 0, inserted: [message] } }) }, ctx: {
@@ -31,7 +32,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
   const ctx = { agents: { list: () => [agent], get: target => target === id ? agent : undefined },
     logger: { warn() {} }, on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
     effect: callback => { const dispose = callback(); disposers.push(dispose) }, inject() {},
-    get: name => name === 'kodeSessionCreator' ? { catalog: async () => roles, create: async ({ title }) => ({ title, address: assignedAddress }) } : undefined,
+    get: name => name === 'kodeSessionCreator' ? { catalog: async () => roles, create: async ({ title }) => { localCreates++; return { title, address: assignedAddress } } } : undefined,
   }
   try {
     await apply(ctx, { url, tokenFile, stateFile: join(root, 'state.json'), pollMs: 20, resumeInactive: false })
@@ -81,6 +82,36 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     const peer = admin.forSession(other.owner_token)
     assignedAddress = other.session.address
     const create = tools.get('kode_sessions_create')
+    const taskRequest = { title: 'Fix the task', task: 'Review', task_id: 'task-missing', idempotency_key: randomUUID() }
+    let supportsTaskId = false
+    let bridgeAttempts = 0
+    BackendClient.prototype.call = async function (path, body, signal) {
+      if (path.endsWith('/session-tools')) {
+        return { tools: [{ name: 'kode_sessions_create', inputSchema: {
+          properties: supportsTaskId ? { task_id: { type: 'string' } } : {},
+        } }] }
+      }
+      if (path.endsWith('/session-tools/call') && body?.name === 'kode_sessions_create') {
+        bridgeAttempts++
+        assert.equal(body.caller_session, id)
+        assert.equal(body.arguments.runtime, 'dsh')
+        assert.equal(body.arguments.task_id, taskRequest.task_id)
+        assert.equal(body.arguments.idempotency_key, taskRequest.idempotency_key)
+        throw Object.assign(new Error('task not found'), { status: 404 })
+      }
+      return originalCall.call(this, path, body, signal)
+    }
+    try {
+      await assert.rejects(create.execute(taskRequest, { agent }), /Update the shared Kode backend/)
+      supportsTaskId = true
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(create.execute(taskRequest, { agent }), /task not found/)
+      }
+      assert.equal(bridgeAttempts, 2)
+      assert.equal(localCreates, 0)
+    } finally {
+      BackendClient.prototype.call = originalCall
+    }
     const assignment = { title: `Feat-${'𐐀'.repeat(90)}`, task: 'Review the fixture', idempotency_key: randomUUID() }
     const created = await create.execute(assignment, { agent })
     assert.equal(created.assignment.title, `Feat-${'𐐀'.repeat(75)}`)

@@ -42,7 +42,7 @@ import { createKodeWeComBridge } from './wecom-public.js'
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { createKodeTapdBridge } from './tapd-public.js'
-import { botTools, draftOutbound, ownerOf, sessionBot, taskAssignment } from './bot-tools.js'
+import { botTools, draftOutbound, ownerOf, sessionBot } from './bot-tools.js'
 import { assignCreatedSession, linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
@@ -466,11 +466,15 @@ export async function apply(ctx, config = {}) {
         .some(key => selectedRole[key] !== undefined)
       const needsPermissionGate = cappedRole || (roleId && args.permission_mode !== undefined)
       if (isRemoteHost && needsPermissionGate) throw new Error('Select the local Host for a delegation role with capability limits.')
-      if (!isRemoteHost && (needsPermissionGate || args.runtime === 'tui' || args.runtime === 'gui')) {
-        if (roleId || args.reasoning_effort !== undefined) {
+      // Bridge validates task ownership before creating a worker and owns the
+      // idempotency key for the complete task-backed dispatch.
+      const taskId = args.task_id?.trim()
+      if (!isRemoteHost && (taskId || needsPermissionGate || args.runtime === 'tui' || args.runtime === 'gui')) {
+        if (taskId || roleId || args.reasoning_effort !== undefined) {
           const catalog = await client.call(`${PREFIX}session-tools`, undefined, signal)
           const parameters = catalog.tools?.find(tool => tool.name === 'kode_sessions_create')?.inputSchema?.properties
-          if (!parameters?.[roleId ? 'role_id' : 'reasoning_effort']) throw new Error('请更新 Kode 服务后再按职责或推理强度创建终端会话。')
+          if (taskId && !parameters?.task_id) throw new Error('Update the shared Kode backend before creating task-linked sessions.')
+          if (roleId && !parameters?.role_id || args.reasoning_effort !== undefined && !parameters?.reasoning_effort) throw new Error('请更新 Kode 服务后再按职责或推理强度创建终端会话。')
         }
         const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
         const mappedPerm = mode === 'read-only' ? 'plan' : mode === 'danger-full-access' ? 'bypassPermissions' : 'acceptEdits'
@@ -489,7 +493,7 @@ export async function apply(ctx, config = {}) {
             ...(args.reasoning_effort !== undefined ? { reasoning_effort: args.reasoning_effort } : {}),
             ...(args.workspace_id || args.workspace ? { workspace: args.workspace_id ?? args.workspace } : {}),
             ...(args.cwd ? { cwd: args.cwd } : {}),
-            ...(args.task_id ? { task_id: args.task_id } : {}),
+            ...(taskId ? { task_id: taskId } : {}),
             ...(args.worktree !== undefined ? { worktree: args.worktree } : {}),
           },
         }, signal)
@@ -529,16 +533,15 @@ export async function apply(ctx, config = {}) {
         if (!creator) throw new Error('Session creation service is unavailable')
         created = await creator.create(args, agent)
       }
-      const linked = Boolean(args.task_id) && created.address.node_id === node.node_id
       const assignmentClient = node.session_archive === true ? admin : client
       const assignment = await assignCreatedSession({
         admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id, created,
-        taskId: linked ? args.task_id : undefined, signal,
+        signal,
         archive: id => archiveDshSession(ctx, id),
         attach: isRemoteHost ? undefined : () => creator.attachAssigned?.(created),
         send: () => assignmentClient.call(`${PREFIX}messages`, {
           ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
-          target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
+          target: created.address, content: args.task, in_reply_to: null,
           idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
           ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
         }, signal),

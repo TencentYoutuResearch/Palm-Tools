@@ -6,6 +6,12 @@ const client = response => new BackendClient('http://localhost:47870', 'test-tok
 test('missing backend API reports the version mismatch instead of a JSON parser error', async () => {
   await assert.rejects(client(new Response(null, {status:404})).call(path), /missing .*runtime\/sessions.*HTTP 404.*update/)
 })
+test('a missing task on an existing task board preserves the backend error', async () => {
+  const board = '/api/v1/messaging/workbench/bot-tasks'
+  await assert.rejects(client(Response.json({ error: 'Task no longer exists' }, { status: 404 })).call(board, {
+    action: 'upsert', task: { id: 'missing', session: { runtime: 'dsh', session_id: 'child' } },
+  }), { status: 404, message: 'kode backend (404): Task no longer exists' })
+})
 test('empty or malformed JSON responses identify the backend endpoint', async () => {
   await assert.rejects(client(new Response(null, {status:200})).call(path), /empty response.*HTTP 200/)
   await assert.rejects(client(new Response('{', {status:502})).call(path), /invalid JSON.*HTTP 502/)

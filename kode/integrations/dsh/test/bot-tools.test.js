@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { botTools, draftOutbound, ownerOf, scheduleSpec, taskAssignment } from '../src/bot-tools.js'
+import { botTools, draftOutbound, ownerOf, scheduleSpec } from '../src/bot-tools.js'
 import { registerBotsApi } from '../src/bots-api.js'
 import { isolatedHub } from './support/isolated-hub.js'
 
@@ -194,7 +194,6 @@ test('a bot that drafts outbound messages leaves WeCom sends for the user', asyn
   assert.match(fileTask.title, /1 个附件/)
   assert.equal(await draftOutbound(fakeAdmin().admin, agent('main-1'), { chat_id: 'g1', content: 'x' }), null, 'direct bots send as before')
   assert.equal(await draftOutbound(drafting.admin, agent('stranger'), { chat_id: 'g1', content: 'x' }), null, 'ordinary sessions send as before')
-  assert.match(taskAssignment('Fix it', 'task-1'), /task-1[\s\S]*状态：完成/)
 })
 
 test('the bots API proxies task actions and sends an approved draft once', async () => {

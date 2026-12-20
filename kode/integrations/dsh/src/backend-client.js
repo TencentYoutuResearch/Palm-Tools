@@ -92,7 +92,14 @@ export class BackendClient {
     // Legacy servers still return 200. Keep one wire image per client so
     // identical polls allocate no parsed object graph or mutable shared DTO.
     if (revision && response.ok && this.workspaceWire?.revision === revision && this.workspaceWire.text === text) return null
-    if (response.status === 404) throw Object.assign(new Error(`Kode backend is missing ${path} (HTTP 404); update the shared Kode backend and reconnect`), { status: 404 })
+    if (response.status === 404) {
+      let detail
+      try { detail = JSON.parse(text)?.error } catch { /* An unmatched route has no JSON error. */ }
+      const message = typeof detail === 'string' && detail
+        ? `kode backend (404): ${detail}`
+        : `Kode backend is missing ${path} (HTTP 404); update the shared Kode backend and reconnect`
+      throw Object.assign(new Error(message), { status: 404 })
+    }
     let result
     try { result = text ? JSON.parse(text) : undefined } catch {
       throw Object.assign(new Error(`Kode backend returned invalid JSON (HTTP ${response.status}, ${path})`), { status: response.status })
