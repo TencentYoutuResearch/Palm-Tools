@@ -66,7 +66,7 @@ export function registerMemoryApi(ctx, backend) {
           || !config.bot_overrides || typeof config.bot_overrides !== 'object' || Array.isArray(config.bot_overrides)
           || !Object.entries(config.bot_overrides).every(([id, v]) => VALID_ID.test(id) && (typeof v === 'boolean'
             || Array.isArray(v) && v.every(b => typeof b === 'string')))
-          || !Number.isInteger(config.max_daily_proposals) || config.max_daily_proposals < 1 || config.max_daily_proposals > 12
+          || !Number.isInteger(config.max_daily_proposals) || config.max_daily_proposals < 1 || config.max_daily_proposals > 50
           || !Number.isInteger(config.idle_minutes) || config.idle_minutes < 1 || config.idle_minutes > 1440) {
           return send(400, { error: 'Invalid auto digest configuration' })
         }

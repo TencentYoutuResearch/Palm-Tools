@@ -13,8 +13,11 @@ export async function sharedMemoryPanel({ inShell, inDsh, until }) {
   await inDsh("document.querySelector('.kode-digest-trigger').click()")
   await until(() => inDsh(`(() => {
     const popover = document.querySelector('#kode-digest-popover')
+    const quota = popover?.querySelector('select')
     return popover?.querySelectorAll('[role=switch]').length === 2 &&
-      popover.querySelectorAll('.kode-segmented').length === 2
+      popover.querySelectorAll('.kode-segmented').length === 1 &&
+      quota?.options.length === 50 && quota.options[0].value === '1' &&
+      quota.options[49].value === '50'
   })()`), 'Auto Digest controls')
   await inDsh("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
   await until(() => inDsh("!document.querySelector('#kode-digest-popover')"), 'Auto Digest popover closed')

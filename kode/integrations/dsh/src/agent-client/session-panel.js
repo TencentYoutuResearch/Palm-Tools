@@ -976,13 +976,15 @@
     } : null,
   }
   function DigestCapsule({ node }) {
-    const { trigger, reason, preview } = node.data
+    const { trigger, reason, preview, energy } = node.data
     const submitted = reason === 'submitted'
     const text = submitted
       ? trigger === 'child_report' ? kodeT('已从子会话排障轨迹提炼 1 条待审经验') : kodeT('已提炼 1 条待审经验')
       : reason === 'duplicate' ? kodeT('已扫描子会话汇报，已有相似记忆')
-        : reason === 'cooldown' ? kodeT('子会话汇报已收到，记忆总结冷却中')
-          : ['daily_limit', 'quota_exceeded'].includes(reason) ? kodeT('子会话汇报已收到，今日额度已满')
+        : reason === 'cooldown' ? kodeT('记忆总结正处于拒绝冷却期')
+          : ['daily_limit', 'quota_exceeded'].includes(reason) ? kodeT('滚动 24 小时配额已满')
+            : reason === 'out_of_energy' ? Number.isFinite(energy)
+              ? kodeT('自动总结能量不足（{energy}/15）', { energy: energy.toFixed(1) }) : kodeT('自动总结能量不足')
             : ['model_empty', 'low_confidence', 'low_signal'].includes(reason) ? kodeT('已扫描子会话汇报，未发现需新增的高置信排障规则')
               : kodeT('子会话汇报的记忆检查未完成')
     return h('div', { className: 'kode-digest-capsule', role: 'status' },

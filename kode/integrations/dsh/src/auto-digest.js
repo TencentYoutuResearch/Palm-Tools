@@ -284,7 +284,7 @@ export class DigestQueue {
     const request = { session: id, backend, report_sources: report?.source ? [report.source] : [],
       ...(report?.node ? { report_node: report.node } : {}), ...(report?.task ? { report_task: report.task } : {}) }
     let usage = {}
-    let timer, input = '', output = '', reason = 'error', preview, rawChars
+    let timer, input = '', output = '', reason = 'error', preview, rawChars, energy
     const watch = async () => {
       try {
         const config = await service.digestSettings(signal)
@@ -347,14 +347,16 @@ export class DigestQueue {
       signal.throwIfAborted()
       // Only the host can supply literal paths from successful writes.
       const applies_to = [...new Set(turns.flatMap(t => t.paths))].slice(-8)
-      reason = (await service.digest({ ...request, draft: { ...draft, body: fold(draft.body), evidence: draft.evidence.map(fold), applies_to } }, signal)).reason
+      const result = await service.digest({ ...request, draft: { ...draft, body: fold(draft.body), evidence: draft.evidence.map(fold), applies_to } }, signal)
+      reason = result.reason
+      if (reason === 'out_of_energy' && Number.isFinite(result.current)) energy = result.current
       if (reason === 'submitted') preview = draft.body.slice(0, 180)
     } catch { reason = typeof controller.signal.reason === 'string' ? controller.signal.reason : 'error' }
     finally {
       finished = true
       clearTimeout(timer)
       if (reason === 'submitted' || report && !['policy_off', 'bot_disabled', 'memory_disabled', 'not_child_report'].includes(reason)) {
-        try { await job.record?.({ trigger, reason, ...(preview ? { preview } : {}) }) } catch {}
+        try { await job.record?.({ trigger, reason, ...(preview ? { preview } : {}), ...(energy === undefined ? {} : { energy }) }) } catch {}
       }
       void this.log('auto_digest', backend, { reason, trigger_kind: trigger, input_chars: input.length, ...(rawChars === undefined ? {} : { raw_chars: rawChars }), ...usage,
         est_tokens: input ? Math.ceil(Buffer.byteLength(input + instruction + output) / 3) : 0, latency_ms: Date.now() - started })

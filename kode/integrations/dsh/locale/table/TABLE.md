@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2449 / 2449 | 100.0% |
-| en | English | 2449 / 2449 | 100.0% |
-| ja | 日本語 | 2334 / 2449 | 95.3% |
-| es | Español | 2326 / 2449 | 95.0% |
-| fr | Français | 2326 / 2449 | 95.0% |
-| de | Deutsch | 2326 / 2449 | 95.0% |
-| ru | Русский | 2326 / 2449 | 95.0% |
-| pt | Português (Brasil) | 2326 / 2449 | 95.0% |
+| zh | 中文 | 2451 / 2451 | 100.0% |
+| en | English | 2451 / 2451 | 100.0% |
+| ja | 日本語 | 2334 / 2451 | 95.2% |
+| es | Español | 2326 / 2451 | 94.9% |
+| fr | Français | 2326 / 2451 | 94.9% |
+| de | Deutsch | 2326 / 2451 | 94.9% |
+| ru | Русский | 2326 / 2451 | 94.9% |
+| pt | Português (Brasil) | 2326 / 2451 | 94.9% |
 
-源文案 2449 条；Client 源码中尚未收录的中文文案 339 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2451 条；Client 源码中尚未收录的中文文案 339 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -54,13 +54,15 @@
 | 子会话汇报时立即总结 | Digest child reports immediately | 子セッションの報告をすぐに要約 | Resumir de inmediato los informes de sesiones secundarias | Synthétiser immédiatement les rapports des sessions enfants | Berichte von Untersitzungen sofort zusammenfassen | Сразу обобщать отчёты дочерних сеансов | Resumir imediatamente os relatórios das sessões filhas |
 | 收到子会话完成、受阻或任务板汇报后，读取其排障轨迹提炼经验并在会话内提示 | Read troubleshooting traces from child completion, blocker, and task board reports and show the result in the parent session. | 完了、ブロック、タスクボードの報告からトラブル対応の記録を読み取り、親セッションに結果を表示します。 | Lee los registros de resolución de problemas de los informes de finalización, bloqueo y tareas y muestra el resultado en la sesión principal. | Lit les traces de dépannage des rapports de fin, de blocage et de tâches et affiche le résultat dans la session parente. | Liest Fehlerbehebungsprotokolle aus Abschluss-, Blockade- und Aufgabenberichten und zeigt das Ergebnis in der Elternsitzung an. | Читает записи об устранении неполадок из отчётов о завершении, блокировке и задачах и показывает результат в родительском сеансе. | Lê os registros de solução de problemas dos relatórios de conclusão, bloqueio e tarefas e exibe o resultado na sessão pai. |
 | 对话空闲自动总结 | Digest on idle | アイドル時に要約 | Resumir tras inactividad | Synthétiser après inactivité | Im Leerlauf zusammenfassen | Подводить итоги при простое | Resumir após inatividade |
-| 每日提议上限 | Daily proposal limit | 1 日の提案上限 | Límite diario de propuestas | Limite quotidienne de propositions | Tageslimit für Vorschläge | Дневной лимит предложений | Limite diário de propostas |
-| 单日最多提议 | Maximum proposals per day | 1 日あたりの最大件数 | Máximo por día | Maximum par jour | Höchstens pro Tag | Максимум за день | Máximo por dia |
+| 滚动 24 小时配额 | Rolling 24-hour quota | 直近24時間の上限 | Cuota de 24 horas móviles | Quota sur 24 heures glissantes | Kontingent für gleitende 24 Stunden | Квота за последние 24 часа | Cota em 24 horas móveis |
+| 审批通过会释放配额。能量（满格 15）和拒绝冷却单独计算。 | Approvals free up quota. Energy (15 at full capacity) and rejection cooldown are tracked separately. | 承認されると枠が空きます。エネルギー（最大15）と却下後の待機時間は別々に管理されます。 | Las aprobaciones liberan cupo. La energía (máximo 15) y la espera tras los rechazos se controlan por separado. | Les approbations libèrent des places. L’énergie (15 au maximum) et le délai après les refus sont suivis séparément. | Genehmigungen geben Kontingent frei. Energie (maximal 15) und die Sperrfrist nach Ablehnungen werden separat erfasst. | Одобрения освобождают места. Энергия (максимум 15) и пауза после отклонений учитываются отдельно. | As aprovações liberam vagas. A energia (máximo de 15) e a pausa após rejeições são controladas separadamente. |
 | 已从子会话排障轨迹提炼 1 条待审经验 | Drafted 1 proposal from child troubleshooting | — | — | — | — | — | — |
 | 已提炼 1 条待审经验 | Drafted 1 proposal for review | — | — | — | — | — | — |
 | 已扫描子会话汇报，已有相似记忆 | Scanned child report · similar memory exists | — | — | — | — | — | — |
-| 子会话汇报已收到，记忆总结冷却中 | Child report received · digest cooldown active | — | — | — | — | — | — |
-| 子会话汇报已收到，今日额度已满 | Child report received · daily limit reached | — | — | — | — | — | — |
+| 记忆总结正处于拒绝冷却期 | Digest rejection cooldown active | — | — | — | — | — | — |
+| 滚动 24 小时配额已满 | Rolling 24-hour quota reached | — | — | — | — | — | — |
+| 自动总结能量不足（{energy}/15） | Insufficient digest energy ({energy}/15) | — | — | — | — | — | — |
+| 自动总结能量不足 | Insufficient digest energy | — | — | — | — | — | — |
 | 已扫描子会话汇报，未发现需新增的高置信排障规则 | Scanned child report · no new high-confidence lesson | — | — | — | — | — | — |
 | 子会话汇报的记忆检查未完成 | Child report memory check did not complete | — | — | — | — | — | — |
 | 添加路径 | Add path | パスを追加 | Añadir ruta | Ajouter le chemin | Pfad hinzufügen | Добавить путь | Adicionar caminho |

@@ -85,13 +85,13 @@ export async function modalOcclusion({ inShell, inDsh, until }) {
       return {
         childReportReady: !!options?.querySelector('button[aria-labelledby="digest-child-report"]:not(:disabled)'),
         idle: labels('digest-idle_minutes'),
-        quota: labels('digest-max_daily_proposals'),
-        legacyControls: !!options?.querySelector('input[type=checkbox], select'),
+        quota: Array.from(options?.querySelectorAll('#digest-max_daily_proposals option') ?? [], option => option.value),
+        legacyControls: !!options?.querySelector('input[type=checkbox], select:not(#digest-max_daily_proposals)'),
       }
     })()`)
     await until(async () => (await digestOptions()).childReportReady, 'enabled Auto Digest child-report switch')
     assert.deepEqual(await digestOptions(), {
-      childReportReady: true, idle: ['5m', '10m', '15m', '30m'], quota: ['2', '4', '8', '12'], legacyControls: false,
+      childReportReady: true, idle: ['5m', '10m', '15m', '30m'], quota: Array.from({ length: 50 }, (_, index) => String(index + 1)), legacyControls: false,
     })
     const idleChoice = '[role=group][aria-labelledby="digest-idle_minutes"] button'
     const selectIdle = value => inShell(`[...document.querySelectorAll(${JSON.stringify(idleChoice)})]
@@ -103,6 +103,26 @@ export async function modalOcclusion({ inShell, inDsh, until }) {
     await until(async () => await selectedIdle() === changedIdle, 'saved Auto Digest idle delay')
     await selectIdle(initialIdle)
     await until(async () => await selectedIdle() === initialIdle, 'restored Auto Digest idle delay')
+    const quotaSelector = '#digest-max_daily_proposals'
+    const selectedQuota = () => inShell(`document.querySelector(${JSON.stringify(quotaSelector)})?.value`)
+    const selectQuota = value => inShell(`(() => {
+      const select = document.querySelector(${JSON.stringify(quotaSelector)})
+      select.value = ${JSON.stringify(value)}
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })()`)
+    const initialQuota = await selectedQuota()
+    const changedQuota = initialQuota === '50' ? '1' : '50'
+    try {
+      await selectQuota(changedQuota)
+      await until(() => inShell(`(async () => (await window.kodeShell.invoke('integration_action', {
+        action: 'auto_digest'
+      })).max_daily_proposals === Number(${JSON.stringify(changedQuota)}))()`), 'saved Auto Digest quota')
+    } finally {
+      await selectQuota(initialQuota)
+      await until(() => inShell(`(async () => (await window.kodeShell.invoke('integration_action', {
+        action: 'auto_digest'
+      })).max_daily_proposals === Number(${JSON.stringify(initialQuota)}))()`), 'restored Auto Digest quota')
+    }
   } finally {
     if (!initiallyEnabled && await digestEnabled() === 'true') {
       await toggleDigest()

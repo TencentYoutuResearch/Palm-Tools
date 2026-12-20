@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util'
 
 const day = 86_400_000
 const digestReasons = ['submitted', 'model_empty', 'sanitized_empty', 'parent_already_proposed',
-  'quota_exceeded', 'cooldown', 'disabled', 'policy_off', 'not_child_report']
+  'quota_exceeded', 'cooldown', 'out_of_energy', 'disabled', 'policy_off', 'not_child_report']
 const recallReasons = ['injected', 'empty_hits', 'filtered_threshold', 'filtered_topic']
 const fraction = (part, total) => total ? part / total : 0
 

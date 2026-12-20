@@ -403,7 +403,7 @@ fn default_true() -> bool { true }
 
 impl Default for AutoDigest {
     fn default() -> Self {
-        Self { enabled: false, on_child_report: true, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 4, idle_minutes: 10 }
+        Self { enabled: false, on_child_report: true, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 12, idle_minutes: 10 }
     }
 }
 
@@ -418,7 +418,7 @@ impl AutoDigest {
     }
 
     fn valid(&self) -> bool {
-        (1..=12).contains(&self.max_daily_proposals)
+        (1..=50).contains(&self.max_daily_proposals)
             && (1..=1440).contains(&self.idle_minutes)
             && self.bot_overrides.keys().all(|k| !k.is_empty() && k.len() <= 128)
     }
@@ -452,6 +452,14 @@ impl AutoDigest {
 #[cfg(test)]
 mod auto_digest_tests {
     use super::*;
+
+    #[test]
+    fn rolling_quota_range_and_default() {
+        assert_eq!(AutoDigest::default().max_daily_proposals, 12);
+        for (max_daily_proposals, valid) in [(0, false), (1, true), (50, true), (51, false)] {
+            assert_eq!(AutoDigest { max_daily_proposals, ..Default::default() }.valid(), valid);
+        }
+    }
 
     #[test]
     fn legacy_backend_lists_become_boolean_overrides_for_every_backend() {

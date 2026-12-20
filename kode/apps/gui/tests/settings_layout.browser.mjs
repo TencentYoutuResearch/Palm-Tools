@@ -98,7 +98,7 @@ test('built TUI settings at desktop and short window sizes', async t => {
               invoke: async (command, args) => {
                 if (command === 'integration_action') {
                   return args.action === 'auto_digest'
-                    ? { enabled: true, bot_overrides: {}, idle_minutes: 15, max_daily_proposals: 4 }
+                    ? { enabled: true, bot_overrides: {}, idle_minutes: 15, max_daily_proposals: 4, ...args.payload }
                     : { settings: { messaging_enabled: true, memory_enabled: true, session_lifecycle_enabled: true } }
                 }
                 return replies[command] ?? []
@@ -126,6 +126,14 @@ test('built TUI settings at desktop and short window sizes', async t => {
               if (label === 'Backends') await content.getByText(backends.at(-1).name, { exact: true }).waitFor()
               if (label === 'Extensions') await content.getByText(extensions.at(-1).id, { exact: true }).first().waitFor()
               await checkBottom(content, 'button, input:not([type=hidden]), select, textarea, p, li, small, h2', label, longList)
+              if (label === 'Integrations') {
+                const quota = content.getByRole('combobox', { name: 'Rolling 24-hour quota' })
+                assert.deepEqual(await quota.locator('option').evaluateAll(options => options.map(option => option.value)),
+                  Array.from({ length: 50 }, (_, index) => String(index + 1)))
+                assert.equal(await quota.inputValue(), '4')
+                await quota.selectOption('50')
+                assert.equal(await quota.inputValue(), '50')
+              }
             })
           }
           await checkBottom(nav, '.nav-close', 'Settings close', height < 600)

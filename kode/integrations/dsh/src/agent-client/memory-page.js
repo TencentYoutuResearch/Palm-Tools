@@ -319,7 +319,7 @@
         h('button', { key: value, type: 'button', disabled: inactive, 'aria-pressed': config[field] === value,
           onClick: () => save({ [field]: value }) }, value + unit)))
     const idleLabel = kodeT('对话空闲自动总结')
-    const limitLabel = kodeT('单日最多提议')
+    const limitLabel = kodeT('滚动 24 小时配额')
     const content = [
       h('div', { key: 'head', className: 'kode-scope-popover-head' }, h('strong', null, title),
         config ? h(FastSwitch, { label: title, checked: config.enabled, disabled: inactive, onChange: enabled => save({ enabled }) })
@@ -334,9 +334,12 @@
               h('p', { className: 'kode-config-note' }, kodeT('收到子会话完成、受阻或任务板汇报后，读取其排障轨迹提炼经验并在会话内提示'))),
             h(FastSwitch, { label: childLabel, checked: childEnabled, disabled: inactive, onChange: on_child_report => save({ on_child_report }) })),
           h('div', { className: 'kode-digest-row' }, h('span', null, idleLabel), choices(idleLabel, 'idle_minutes', [5, 10, 15, 30], 'm'))),
-        h('section', { className: 'kode-digest-group', 'aria-label': kodeT('每日提议上限') },
-          h('h4', null, kodeT('每日提议上限')),
-          h('div', { className: 'kode-digest-row' }, h('span', null, limitLabel), choices(limitLabel, 'max_daily_proposals', [2, 4, 8, 12])))),
+        h('section', { className: 'kode-digest-group', 'aria-label': limitLabel },
+          h('div', { className: 'kode-digest-row' }, h('span', null, limitLabel),
+            h('select', { 'aria-label': limitLabel, value: config.max_daily_proposals, disabled: inactive,
+              onChange: event => save({ max_daily_proposals: Number(event.target.value) }) },
+            ...Array.from({ length: 50 }, (_, index) => h('option', { key: index + 1, value: index + 1 }, index + 1)))),
+          h('p', { className: 'kode-config-note' }, kodeT('审批通过会释放配额。能量（满格 15）和拒绝冷却单独计算。')))),
     ]
     if (variant === 'inline') return h(React.Fragment, null,
       h('div', { className: 'kode-digest-inline', 'data-inactive': memoryDisabled || undefined }, ...content),

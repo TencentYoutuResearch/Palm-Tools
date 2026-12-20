@@ -166,23 +166,23 @@
       "pt": "Resumir após inatividade",
       "ru": "Подводить итоги при простое"
     },
-    "每日提议上限": {
-      "en": "Daily proposal limit",
-      "de": "Tageslimit für Vorschläge",
-      "es": "Límite diario de propuestas",
-      "fr": "Limite quotidienne de propositions",
-      "ja": "1 日の提案上限",
-      "pt": "Limite diário de propostas",
-      "ru": "Дневной лимит предложений"
+    "滚动 24 小时配额": {
+      "en": "Rolling 24-hour quota",
+      "de": "Kontingent für gleitende 24 Stunden",
+      "es": "Cuota de 24 horas móviles",
+      "fr": "Quota sur 24 heures glissantes",
+      "ja": "直近24時間の上限",
+      "pt": "Cota em 24 horas móveis",
+      "ru": "Квота за последние 24 часа"
     },
-    "单日最多提议": {
-      "en": "Maximum proposals per day",
-      "de": "Höchstens pro Tag",
-      "es": "Máximo por día",
-      "fr": "Maximum par jour",
-      "ja": "1 日あたりの最大件数",
-      "pt": "Máximo por dia",
-      "ru": "Максимум за день"
+    "审批通过会释放配额。能量（满格 15）和拒绝冷却单独计算。": {
+      "en": "Approvals free up quota. Energy (15 at full capacity) and rejection cooldown are tracked separately.",
+      "de": "Genehmigungen geben Kontingent frei. Energie (maximal 15) und die Sperrfrist nach Ablehnungen werden separat erfasst.",
+      "es": "Las aprobaciones liberan cupo. La energía (máximo 15) y la espera tras los rechazos se controlan por separado.",
+      "fr": "Les approbations libèrent des places. L’énergie (15 au maximum) et le délai après les refus sont suivis séparément.",
+      "ja": "承認されると枠が空きます。エネルギー（最大15）と却下後の待機時間は別々に管理されます。",
+      "pt": "As aprovações liberam vagas. A energia (máximo de 15) e a pausa após rejeições são controladas separadamente.",
+      "ru": "Одобрения освобождают места. Энергия (максимум 15) и пауза после отклонений учитываются отдельно."
     },
     "已从子会话排障轨迹提炼 1 条待审经验": {
       "en": "Drafted 1 proposal from child troubleshooting"
@@ -193,11 +193,17 @@
     "已扫描子会话汇报，已有相似记忆": {
       "en": "Scanned child report · similar memory exists"
     },
-    "子会话汇报已收到，记忆总结冷却中": {
-      "en": "Child report received · digest cooldown active"
+    "记忆总结正处于拒绝冷却期": {
+      "en": "Digest rejection cooldown active"
     },
-    "子会话汇报已收到，今日额度已满": {
-      "en": "Child report received · daily limit reached"
+    "滚动 24 小时配额已满": {
+      "en": "Rolling 24-hour quota reached"
+    },
+    "自动总结能量不足（{energy}/15）": {
+      "en": "Insufficient digest energy ({energy}/15)"
+    },
+    "自动总结能量不足": {
+      "en": "Insufficient digest energy"
     },
     "已扫描子会话汇报，未发现需新增的高置信排障规则": {
       "en": "Scanned child report · no new high-confidence lesson"

@@ -553,7 +553,7 @@ test('durable auto digest records render timeline capsules and link proposals to
   const { definition, render } = vm.runInNewContext(
     panel.slice(panel.indexOf('  const digestConversationNode'), panel.indexOf('  function RelayTrigger')) +
       '\n;({ definition: digestConversationNode, render: DigestCapsule })',
-    { h: (type, props, ...children) => ({ type, props, children }), kodeT: key => key, MemoryText: ({ value }) => value, openMemoryPage: target => opened.push(target) },
+    { h: (type, props, ...children) => ({ type, props, children }), kodeT: (key, { energy } = {}) => key.replace('{energy}', energy), MemoryText: ({ value }) => value, openMemoryPage: target => opened.push(target) },
   )
   const event = { type: 'plugin:kode/auto-digest', seq: 42, data: { reason: 'submitted', trigger: 'child_report', preview: 'Serialize writes' } }
   assert.equal(definition.match[event.type](event).id, '42')
@@ -566,6 +566,13 @@ test('durable auto digest records render timeline capsules and link proposals to
   const skipped = render({ node: { data: { reason: 'duplicate', trigger: 'child_report' } } })
   assert.match(visibleText(skipped), /已有相似记忆/)
   assert.equal(findAll(skipped, item => item.type === 'button').length, 0)
+  for (const [reason, expected] of [
+    ['quota_exceeded', /滚动 24 小时配额已满/],
+    ['cooldown', /拒绝冷却期/],
+    ['out_of_energy', /能量不足（0.5\/15）/],
+  ]) {
+    assert.match(visibleText(render({ node: { data: { reason, energy: 0.5 } } })), expected)
+  }
 })
 
 test('inline digest follows the disabled memory setting and partner controls match policy rows', () => {
@@ -587,7 +594,11 @@ test('inline digest follows the disabled memory setting and partner controls mat
   const inline = render({ memoryDisabled: true })
   assert.match(visibleText(inline), /开启共享记忆后生效/)
   assert.equal(findAll(inline, node => node.type === 'FastSwitch').length, 2)
-  assert.equal(findAll(inline, node => node.type === 'button').length, 8)
+  assert.equal(findAll(inline, node => node.type === 'button').length, 4)
+  const [quota] = findAll(inline, node => node.type === 'select')
+  assert.ok(quota.props.disabled)
+  assert.deepEqual(Array.from(quota.children, node => node.props.value), Array.from({ length: 50 }, (_, index) => index + 1))
+  assert.match(visibleText(inline), /审批通过会释放配额/)
   assert.ok(findAll(inline, node => ['FastSwitch', 'button'].includes(node.type)).every(node => node.props.disabled))
   const bot = render({ botId: 'fixture' })
   assert.match(bot.props.className, /kode-bot-memory-row/)

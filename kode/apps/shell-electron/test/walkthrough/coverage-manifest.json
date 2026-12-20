@@ -94,7 +94,7 @@
       ],
       "assertions": [
         "DSH and sidebar hide and restore together",
-        "Auto Digest integration reveals child-report, idle and quota controls when enabled",
+        "Auto Digest integration reveals child-report and idle controls and persists the rolling quota",
         "Native attachment and geometry recover after modal dismissal"
       ]
     },
@@ -117,7 +117,7 @@
       "assertions": [
         "Pending proposal and approved fact",
         "List and graph views",
-        "Auto Digest popover shows trigger and quota controls and closes on Escape",
+        "Auto Digest popover shows trigger controls and quota values 1 through 50 and closes on Escape",
         "Git status and branch/configuration controls",
         "Unsaved Git change is discarded on reopen"
       ]

@@ -6,7 +6,10 @@ use anyhow::Result;
 use kode_memory::{mcp_server::agent_tool, runtime_context::AutoDigest};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::BufRead;
+use std::{collections::HashMap, io::BufRead};
+
+const WINDOW_SECONDS: i64 = 86_400;
+const SESSION_MAX: usize = 2;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,8 +39,10 @@ fn limit(
     session: &str,
     now: i64,
     max: usize,
-) -> Result<Option<&'static str>> {
-    let (mut daily, mut total, mut rejects, mut until) = (0, 0, 0, 0);
+) -> Result<Option<Value>> {
+    let mut pending = HashMap::new();
+    let (mut legacy_used, mut legacy_session, mut refunded, mut rejects) = (0, 0, 0, 0);
+    let mut cooldown = false;
     for line in rows.lines() {
         let line = line?;
         if !line.contains("auto_digest:") {
@@ -49,27 +54,44 @@ fn limit(
         if row["author"] != author {
             continue;
         }
-        let ts = row["ts"].as_i64().unwrap_or_default();
+        let Some(ts) = row["ts"].as_i64().filter(|&ts| ts <= now) else {
+            continue;
+        };
+        let recent = now.saturating_sub(ts) < WINDOW_SECONDS;
+        let fact_id = row["fact_id"].as_str().filter(|id| !id.is_empty());
         match row["kind"].as_str() {
-            Some("propose") => {
-                daily += usize::from(ts / 86400 == now / 86400);
-                total += usize::from(row["session_id"] == session);
-            }
-            Some("approve" | "edit_then_approve") => rejects = 0,
-            Some("reject") => {
-                rejects += 1;
-                if rejects >= 2 {
-                    until = ts + 86400
+            Some("propose") if recent => {
+                let same_session = row["session_id"] == session;
+                if let Some(id) = fact_id {
+                    pending.insert(id.to_owned(), same_session);
+                } else {
+                    // Legacy proposals occupy a slot until expiry. Without an ID
+                    // a review cannot establish which proposal it approved.
+                    legacy_used += 1;
+                    legacy_session += usize::from(same_session);
                 }
             }
-            Some("blacklist") => until = ts + 86400,
+            Some("approve" | "edit_then_approve") => {
+                rejects = 0;
+                refunded += usize::from(fact_id.is_some_and(|id| pending.remove(id).is_some()));
+            }
+            Some("reject") => {
+                rejects += 1;
+                cooldown |= recent && rejects >= 2;
+            }
+            Some("blacklist") => cooldown |= recent,
             _ => {}
         }
     }
-    Ok(if until > now {
-        Some("cooldown")
-    } else if daily >= max || total >= 2 {
-        Some("quota_exceeded")
+    let used = legacy_used + pending.len();
+    let session_used = legacy_session + pending.values().filter(|&&same_session| same_session).count();
+    Ok(if cooldown {
+        Some(json!({"reason":"cooldown"}))
+    } else if used >= max || session_used >= SESSION_MAX {
+        Some(json!({
+            "reason":"quota_exceeded", "used":used, "max":max, "approved_refunded":refunded,
+            "session_used":session_used, "session_max":SESSION_MAX
+        }))
     } else {
         None
     })
@@ -137,7 +159,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     identity.author = format!("auto_digest:{}", identity.author);
     identity.record_usage = false;
     // Attribute proposal metrics to the validated child when present. Review
-    // cooldown and the daily quota still follow the digest author.
+    // cooldown and the rolling quota still follow the digest author.
     identity.session = remote_task_quota
         .unwrap_or_else(|| routing.digest_quota_session(&input.session, &sources));
     let path = memory.root.join(".kode/metrics.jsonl");
@@ -155,7 +177,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     })
     .await??;
     if let Some(reason) = reason {
-        return Ok(json!({"reason":reason}));
+        return Ok(reason);
     }
     let Some(draft) = input.draft else {
         return Ok(json!({
@@ -207,9 +229,12 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         &identity,
     )
     .await?;
+    if result["error"] == "out_of_energy" {
+        return Ok(json!({"reason":"out_of_energy", "current":result["current"],
+            "needed":result["needed"], "next_refill_at":result["next_refill_at"]}));
+    }
     Ok(
         json!({"reason":if result["status"] == "pending_review" { "submitted" }
-        else if result["error"] == "out_of_energy" { "quota_exceeded" }
         else if result["error"] == "duplicate" { "duplicate" } else { "error" }}),
     )
 }
@@ -259,6 +284,7 @@ mod tests {
         *hub.memory.lock() = Some(mem.clone());
         let config = AutoDigest {
             enabled: true,
+            max_daily_proposals: 3,
             ..Default::default()
         };
         let request = || Request {
@@ -318,6 +344,13 @@ mod tests {
                     .is_empty()
             );
         }
+        let digest_author = "auto_digest:test-session";
+        let capacity = kode_memory::budget::MAX_ENERGY;
+        mem.budget.lock().await.add(digest_author, -capacity).unwrap();
+        let blocked = run_with_config(&hub, request(), config.clone()).await.unwrap();
+        assert_eq!(blocked["reason"], "out_of_energy");
+        assert!(blocked["current"].as_f64().unwrap() < 1.0);
+        mem.budget.lock().await.add(digest_author, capacity).unwrap();
         assert_eq!(
             run_with_config(&hub, request(), config.clone())
                 .await
@@ -364,7 +397,7 @@ mod tests {
             ["src/settings.rs"]
         );
 
-        // The parent has already used its two ordinary proposals.
+        // The approved parent proposal released its slot.
         for (child, node, body) in [
             (
                 "child-one",
@@ -436,24 +469,34 @@ mod tests {
 
     #[test]
     fn review_window_and_quota() {
-        let check = |events: &[&str], now| {
-            let rows = events
-                .iter()
-                .map(|kind| {
-                    json!({"kind":kind,"ts":100,"author":"auto_digest:a","session_id":"s"})
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            limit(rows.as_bytes(), "auto_digest:a", "s", now, 4).unwrap()
+        let check = |events: &[(&str, i64, Option<&str>)], now, max| {
+            let rows = events.iter().map(|(kind, ts, fact_id)| {
+                json!({"kind":kind,"ts":ts,"fact_id":fact_id,"author":"auto_digest:a","session_id":"s"})
+                    .to_string()
+            }).collect::<Vec<_>>().join("\n");
+            limit(rows.as_bytes(), "auto_digest:a", "s", now, max).unwrap()
         };
-        assert_eq!(check(&["reject", "reject"], 86499), Some("cooldown"));
-        assert_eq!(check(&["reject", "reject"], 86500), None);
-        assert_eq!(check(&["reject", "approve", "reject"], 101), None);
-        assert_eq!(check(&["blacklist"], 101), Some("cooldown"));
-        assert_eq!(
-            check(&["propose", "propose"], 90000),
-            Some("quota_exceeded")
-        );
+        let proposals = [("propose", 86_399, None), ("propose", 86_400, Some("b"))];
+        let quota = check(&proposals, 86_400, 12).unwrap();
+        assert_eq!(quota["reason"], "quota_exceeded");
+        assert_eq!(quota["session_used"], 2);
+        assert!(check(&proposals, 172_799, 12).is_none());
+        assert!(check(&proposals, 86_398, 1).is_none());
+
+        for approval in ["approve", "edit_then_approve"] {
+            let mut events = proposals.to_vec();
+            events.extend([(approval, 86_401, Some("b")), (approval, 86_401, Some("b")),
+                (approval, 86_401, None), (approval, 86_401, Some("unrelated"))]);
+            assert!(check(&events, 86_401, 2).is_none());
+            let quota = check(&events, 86_401, 1).unwrap();
+            assert_eq!(quota["used"], 1);
+            assert_eq!(quota["approved_refunded"], 1);
+        }
+
+        let rejects = [("reject", 100, None), ("reject", 100, None), ("propose", 100, None)];
+        assert_eq!(check(&rejects, 86_499, 1).unwrap()["reason"], "cooldown");
+        assert!(check(&rejects, 86_500, 1).is_none());
+        assert!(check(&[rejects[0], ("approve", 100, None), rejects[1]], 101, 4).is_none());
+        assert_eq!(check(&[("blacklist", 100, None)], 101, 4).unwrap()["reason"], "cooldown");
     }
 }

@@ -25,10 +25,10 @@
     { key: 'session_recent_days', min: 1, max: 3650, fallback: 7, label: 'recentDays' },
   ]
   type Digest = { enabled: boolean; on_child_report?: boolean; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
-  type DigestNumberField = 'idle_minutes' | 'max_daily_proposals'
+  type DigestNumberField = 'idle_minutes'
   const DIGEST_CHOICES: { field: DigestNumberField; label: string; options: number[]; unit: string }[] = [
     { field: 'idle_minutes', label: 'digestIdleMinutes', options: [5, 10, 15, 30], unit: 'm' },
-    { field: 'max_daily_proposals', label: 'digestDailyLimit', options: [2, 4, 8, 12], unit: '' },
+
   ]
   let digest = $state<Digest | null>(null)
   onMount(() => { void invoke<Digest>('integration_action', { action: 'auto_digest' }).then(value => { digest = value }, () => {}) })
@@ -168,6 +168,18 @@
                 </div>
               </div>
             {/each}
+            <div class="digest-row">
+              <div>
+                <label for="digest-max_daily_proposals">{tr('settings.integrations.digestDailyLimit')}</label>
+                <p class="row-desc">{tr('settings.integrations.digestQuotaHelp')}</p>
+              </div>
+              <select id="digest-max_daily_proposals" disabled={busy} value={digest.max_daily_proposals}
+                onchange={(event) => saveDigest({ max_daily_proposals: Number(event.currentTarget.value) })}>
+                {#each Array.from({ length: 50 }, (_, index) => index + 1) as value (value)}
+                  <option {value}>{value}</option>
+                {/each}
+              </select>
+            </div>
           </div>
         {/if}
       </div>

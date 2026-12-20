@@ -38,8 +38,8 @@ test('aggregates both funnels, memory coverage, and defects with all proposal tr
   const rows = []
   const event = (kind, fields = {}) => rows.push({ ts, kind, ...fields })
   const digest = ['submitted', 'sanitized_empty', 'parent_already_proposed', 'quota_exceeded',
-    'cooldown', 'bot_disabled', 'policy_off', 'not_child_report']
-  for (const reason of [...digest, ...Array(19).fill('model_empty')]) {
+    'cooldown', 'out_of_energy', 'bot_disabled', 'policy_off', 'not_child_report']
+  for (const reason of [...digest, ...Array(22).fill('model_empty')]) {
     event('auto_digest', { reason, latency_ms: 10, est_tokens: 5 })
   }
   for (const reason of ['filtered_threshold', 'filtered_topic', ...Array(8).fill('empty_hits')]) event('auto_recall', { reason })
@@ -72,8 +72,8 @@ test('aggregates both funnels, memory coverage, and defects with all proposal tr
   const before = inputs.map(path => readFileSync(path))
   const report = JSON.parse(run('json'))
   assert.deepEqual(report.auto_digest, {
-    total: 27, ...Object.fromEntries(digest.map(reason => [reason === 'bot_disabled' ? 'disabled' : reason, 1])),
-    model_empty: 19, avg_latency_ms: 10, est_tokens: 135,
+    total: 31, ...Object.fromEntries(digest.map(reason => [reason === 'bot_disabled' ? 'disabled' : reason, 1])),
+    model_empty: 22, avg_latency_ms: 10, est_tokens: 155,
   })
   assert.deepEqual(report.auto_recall, { total: 11, injected: 1, empty_hits: 8, filtered_threshold: 1, filtered_topic: 1 })
   assert.deepEqual(report.memory, { facts_total: 2, with_verified_by: 1, high_recall_unverified: 1,
