@@ -91,7 +91,7 @@ function harness({ owner = true, mainSession, listed = [], archived = [], publis
     await handler(req, res)
     return res
   }
-  return { request, calls, created }
+  return { request, calls, created, roster }
 }
 
 test('starting a bot conversation sends the persona first, caps permissions and records the main session', async () => {
@@ -1095,19 +1095,29 @@ test('bypassPermissions bot start and greet succeed through real installSessionC
   assert.deepEqual(permissions, ['danger-full-access', 'danger-full-access'])
 })
 
-test('opening a partner recovers an archived main through its native alias', async () => {
+test('directory and opening agree across repeated archive and return cycles', async () => {
   const archived = ['old-main']
-  const { request, calls, created } = harness({
-    mainSession: { runtime: 'gui', session_id: 'native-main' },
-    listed: [{ sessionId: 'old-main', nativeThreadId: 'native-main' }],
-    archived,
+  const listed = [{ sessionId: 'old-main', nativeThreadId: 'native-main', updatedAt: 42 }]
+  const { request, calls, created, roster } = harness({
+    mainSession: { runtime: 'gui', session_id: 'native-main' }, listed, archived,
   })
-  assert.deepEqual((await request('POST', { action: 'greet', id: 'b1' })).body,
-    { sessionId: 'old-main', alreadyStarted: true })
-  assert.deepEqual(archived, [])
-  assert.deepEqual(calls.at(-1), {
+  const view = () => botsView(roster, { runtime, sessions: listed, archived: new Set(archived), workspaces: [] }).bots[0]
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const before = view()
+    assert.equal(before.main_session_id, null)
+    assert.equal(before.main_session_recoverable, true)
+    assert.equal(before.last_active_at, 42)
+    assert.deepEqual((await request('POST', { action: 'greet', id: 'b1' })).body,
+      { sessionId: 'old-main', alreadyStarted: true })
+    assert.deepEqual(archived, [])
+    const after = view()
+    assert.equal(after.main_session_id, 'old-main')
+    assert.equal(after.main_session_recoverable, false)
+    archived.push('old-main')
+  }
+  assert.deepEqual(calls.filter(call => call?.action === 'set_main_session'), [{
     action: 'set_main_session', id: 'b1', session: { runtime: 'dsh', session_id: 'old-main' },
-  })
+  }])
   assert.equal(created.length, 0)
 })
 

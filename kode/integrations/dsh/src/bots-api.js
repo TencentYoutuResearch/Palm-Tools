@@ -154,7 +154,18 @@ function mainSessions(roster, runtime, sessions, archived) {
     owner.set(row.sessionId, bot.id)
     if (!row.blank && !archived.has(row.sessionId) && !resolved.has(bot.id)) resolved.set(bot.id, row.sessionId)
   }
-  return { owner, resolved, aliases }
+  const recoverable = new Map(resolved)
+  for (const bot of roster.bots) {
+    if (recoverable.has(bot.id)) continue
+    const direct = bot.main_session?.runtime === 'dsh' ? bot.main_session.session_id : null
+    if (listed.has(direct)) {
+      recoverable.set(bot.id, direct)
+      continue
+    }
+    const matches = sessions.filter(row => !row.blank && owner.get(row.sessionId) === bot.id)
+    if (matches.length === 1) recoverable.set(bot.id, matches[0].sessionId)
+  }
+  return { owner, resolved, aliases, recoverable }
 }
 
 const activityTime = (...timestamps) => timestamps.find(value => Number.isFinite(value) && value > 0) ?? null
@@ -213,7 +224,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
   const rowAliases = row => sessionAliases(runtime, row)
   const rowsById = new Map(sessions.map(row => [row.sessionId, row]))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
-  const { owner, resolved, aliases } = mainSessions(roster, runtime, sessions, archived)
+  const { owner, resolved, aliases, recoverable } = mainSessions(roster, runtime, sessions, archived)
   const known = new Set(roster.bots.map(bot => bot.id))
   for (const [session, bot] of Object.entries(adoptedMap)) if (known.has(bot) && !owner.has(session)) owner.set(session, bot)
   for (const row of sessions) {
@@ -267,7 +278,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
   return {
     bots: roster.bots.map(bot => {
       const mainSessionId = resolved.get(bot.id) ?? null
-      const mainRow = rowsById.get(mainSessionId)
+      const mainRow = rowsById.get(recoverable.get(bot.id))
       const agent = agentFor(runtime, bot.backend_key)
       const home = roster.homes?.[bot.id] ?? null
       const workspace = roster.workspaces?.[bot.id] ?? bot.default_cwd ?? home
@@ -312,6 +323,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
         last_message_preview: projectedPreview === undefined ? mainRow?.preview ?? null : projectedPreview,
         agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null,
         main_session_id: mainSessionId,
+        main_session_recoverable: !mainSessionId && aliases.get(bot.id).size > 0,
         main_agent_mismatch: Boolean(agent && execution.profile && execution.profile.id !== agent.id),
         main_model_mismatch: Boolean(expectedModel && execution.model && execution.model !== expectedModel),
         main_workspace_mismatch: Boolean(workspace && mainRow?.cwd && !sameWorkspace(workspace, mainRow.cwd)),
@@ -385,13 +397,8 @@ async function liveMainRow(ctx, bot, roster, { includeArchived = false } = {}) {
   const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
   const rosterView = roster ?? { bots: [bot] }
   const mains = mainSessions(rosterView, runtime, sessions, archived)
-  const live = mains.resolved.get(bot.id)
-  if (live || !includeArchived) return sessions.find(row => row.sessionId === live) ?? null
-  const direct = bot.main_session?.runtime === 'dsh'
-    ? sessions.find(row => row.sessionId === bot.main_session.session_id) : null
-  if (direct) return direct
-  const matches = sessions.filter(row => !row.blank && mains.owner.get(row.sessionId) === bot.id)
-  return matches.length === 1 ? matches[0] : null
+  const id = (includeArchived ? mains.recoverable : mains.resolved).get(bot.id)
+  return sessions.find(row => row.sessionId === id) ?? null
 }
 
 /** The bot's dsh main conversation while it is still listed and not archived. */
@@ -1045,17 +1052,10 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const roster = await backend.call(BOTS)
     const bot = roster.bots.find(row => row.id === input.id)
     if (!bot) throw new Error('这个伙伴已不存在')
-    // If this bot already has a live non-archived main session and force isn't set, reuse it.
-    const liveId = input.force || input.fresh || bot.main_session?.runtime === 'gui' ? null : await liveMainSession(ctx, bot, roster)
-    if (liveId) {
-      if (bot.main_session?.runtime !== 'dsh' || bot.main_session?.session_id !== liveId) {
-        await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: liveId } }).catch(() => {})
-        invalidateDetails()
-      }
-      return { sessionId: liveId, alreadyStarted: true }
-    }
     if (!input.force && !input.fresh && mainAliases(roster, ctx.get('kodeAgents'), bot).length) {
-      return { ...await reopenMainSession(ctx, backend, roster, bot, { activate: true }), alreadyStarted: true }
+      const recovered = await reopenMainSession(ctx, backend, roster, bot, { activate: true })
+      invalidateDetails()
+      return { ...recovered, alreadyStarted: true }
     }
     const [settings, watchData] = await Promise.all([
       botPromptSettings(roster, bot, voiceStore, connectorsStore),

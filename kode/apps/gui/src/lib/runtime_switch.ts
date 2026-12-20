@@ -27,6 +27,7 @@ import {
   isProtectedBotMain,
   isSharedCleanupCandidate,
   openIdentityKeys,
+  nativeSwitchIdentity,
   partitionTuiTargets,
   protectedBotMainIds,
   reorderAfterBatch,
@@ -119,13 +120,13 @@ function readRoster(): RosterEntry[] {
 function writeRoster(rows: RosterEntry[]) {
   try { rows.length ? localStorage.setItem(ROSTER_KEY, JSON.stringify(rows)) : localStorage.removeItem(ROSTER_KEY) } catch { /* best effort */ }
 }
-function forget(sessionId: string) {
-  writeRoster(readRoster().filter((row) => row.sessionId !== sessionId))
+function forget(tab: { backendKey: string; sessionId?: string | null }) {
+  writeRoster(readRoster().filter(row => nativeSwitchIdentity(row) !== nativeSwitchIdentity(tab)))
 }
 function rememberAll(list: TabInfo[]) {
   if (!list.length) return
-  const adding = new Set(list.map((tab) => tab.sessionId))
-  const rows = readRoster().filter((row) => !adding.has(row.sessionId))
+  const adding = new Set(list.map(nativeSwitchIdentity))
+  const rows = readRoster().filter((row) => !adding.has(nativeSwitchIdentity(row)))
   for (const tab of list) {
     rows.push({ backendKey: tab.backendKey, sessionId: tab.sessionId!, cwd: tab.cwd, permissionMode: tab.permissionMode,
       title: tab.title, model: tab.model, dshSessionId: tab.dshSessionId })
@@ -354,7 +355,7 @@ async function bindDshMain(botId: string | undefined, sessionId: string | undefi
  * `expected` (left from before the list was shared, or closed while the
  * runtime was down) is closed here too. Busy sessions stay.
  */
-export async function alignSharedTabs(expected: OpenIdentity[], candidates?: ReadonlyMap<SessionId, string>) {
+export async function alignSharedTabs(expected: OpenIdentity[], candidates: ReadonlyMap<SessionId, string>) {
   const open = new Set(expected.flatMap(openIdentityKeys))
   // Closing a runtime tab archives its conversation. A bot's main conversation
   // must survive that even when no tab had it open, or the bot starts a new one.
@@ -398,7 +399,7 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
       await exitPoller.waitFor(
         'the terminal session did not stop',
         15_000,
-        (snap) => !snap.sessions.some((row) => row.runtime === 'gui' && row.session_uuid === native && row.status !== 'exited'),
+        (snap) => !snap.sessions.some((row) => row.runtime === 'gui' && row.backend_key === tab.backendKey && row.session_uuid === native && row.status !== 'exited'),
       )
       if (get(uiMode) !== 'view') return
       progress.stage(tab.id, 'import', tab.title)
@@ -420,7 +421,7 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
         (list) => list.find((t) => t.sharedRuntime && (imported.id != null ? t.id === imported.id : t.dshSessionId === imported.runtime_session_id))?.id,
       )
       // The destination owns the thread once published, even if rebinding fails.
-      forget(native)
+      forget(tab)
       replacements.set(tab.id, id)
       await bindDshMain(partnerMainOwner(tab, roster)?.id, imported.runtime_session_id)
     } catch (error) {
@@ -429,7 +430,7 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
         newTab(tab.backendKey, { cwd: tab.cwd, resumeSessionId: native, permissionMode: tab.permissionMode, endpointId: ENDPOINT_LOCAL, title: tab.title, botId: partnerMainOwner(tab, roster)?.id, dshSessionId: tab.dshSessionId }),
       ).catch(() => null)
       if (back) {
-        forget(native)
+        forget(tab)
         replacements.set(tab.id, back.id)
       }
       const message = error instanceof Error ? error.message : String(error)
@@ -452,7 +453,11 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
 async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, announce: boolean, roster: BotRoster) {
   const initialOrder = get(tabs).map((t) => t.id)
   const previousActive = get(activeId)
-  const { toResume, toDrop } = partitionTuiTargets(activeDue, get(tabs))
+  const identity = (tab: TabInfo) => nativeSwitchIdentity({
+    ...tab, backendKey: desktopRuntimeBackend(tab.backendKey, target.view.backends) ?? tab.backendKey,
+  })
+  const { toResume, toDrop } = partitionTuiTargets(activeDue,
+    get(tabs).filter(tab => tab.endpointId?.kind !== 'remote'), identity)
   const mains = new Map(roster.bots.map(bot => [bot, protectedBotMainIds({ ...roster, bots: [bot] })]))
   const mainOwner = (tab: TabInfo) => [...mains].find(([, ids]) => isProtectedBotMain(tab, ids))?.[0]
   if (toDrop.length) await Promise.all(toDrop.filter(tab => !mainOwner(tab)).map((tab) => dropCopy(tab)))
@@ -500,7 +505,7 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
         }).catch(error => diagError('switch', 'could not rebind partner main session', error, { bot: bot.id }))
       }
       // The terminal holds it now, even before it reports its session id.
-      forget(native)
+      forget(source)
       replacements.set(tab.id, created.id)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -562,22 +567,24 @@ async function restoreRoster() {
   const toRestore: RosterEntry[] = []
   for (const row of rows) {
     if (get(uiMode) !== 'tui') { kept.push(row); continue }
-    if (get(tabs).some((tab) => tab.sessionId === row.sessionId)) continue
+    if (get(tabs).some(tab => tab.endpointId?.kind !== 'remote' && nativeSwitchIdentity(tab) === nativeSwitchIdentity(row))) continue
     const key = `${row.backendKey}:${row.sessionId}`
-    const driven = live.sessions.some((r) => r.status !== 'exited' && (r.session_uuid === row.sessionId || r.native_thread_id === row.sessionId))
+    const driven = live.sessions.some((r) => r.status !== 'exited'
+      && (r.backend_key === row.backendKey || r.backend_key === `builtin-${row.backendKey}`)
+      && (r.session_uuid === row.sessionId || r.native_thread_id === row.sessionId))
     if (driven || get(migrationFailures)[key]) { kept.push(row); continue }
     toRestore.push(row)
   }
   for (const row of toRestore) {
     if (preparingMode || get(uiMode) !== 'tui') { kept.push(row); continue }
-    if (get(tabs).some(tab => tab.backendKey === row.backendKey && tab.sessionId === row.sessionId)) continue
+    if (get(tabs).some(tab => tab.endpointId?.kind !== 'remote' && nativeSwitchIdentity(tab) === nativeSwitchIdentity(row))) continue
     stageColdTerminal({
       ...row, id: 0, model: row.model ?? '', title: row.title ?? row.backendKey,
     }, { migrationResume: true })
   }
   // Keep anything remembered while this pass ran.
-  const seen = new Set(rows.map((row) => row.sessionId))
-  writeRoster([...kept, ...readRoster().filter((row) => !seen.has(row.sessionId))])
+  const seen = new Set(rows.map(nativeSwitchIdentity))
+  writeRoster([...kept, ...readRoster().filter((row) => !seen.has(nativeSwitchIdentity(row)))])
 }
 
 async function reconcileOnce(announce: boolean) {
@@ -666,14 +673,11 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
   if (!due.length && mode !== 'view') return
   if (!due.length && !announce && !get(tabs).some(tab => tab.cold && !failed[nativeKey(tab)])) return
   if (mode === 'view') {
-    // An explicit switch just synchronized the shared list in
-    // prepareViewRestore(). Background passes may need to reconnect.
-    if (!announce || !get(dshOnline)) {
-      const before = get(tabs).map((tab) => ({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }))
-      if (!get(dshOnline)) await startHost(target)
-      const saved = await ipc.getPersistedTabs().catch(() => null)
+    // The view owns its live open list after startup. Reconciliation can
+    // observe a new tab before the corresponding persisted-tab write.
+    if (!get(dshOnline)) {
+      await startHost(target)
       await syncSharedSessions()
-      if (saved) await alignSharedTabs([...before, ...saved])
     }
     await openColdInView(target, announce)
   }
@@ -701,7 +705,7 @@ export function startModeWatch(failure: (tab: TabInfo, message: string) => void)
   watching = true
   fastMigrationExit.subscribe(exit => {
     if (!exit) return
-    forget(exit.sessionId)
+    forget(exit)
     migrationFailures.update(all => ({
       ...all,
       [`${exit.backendKey}:${exit.sessionId}`]: 'The resumed CLI exited immediately',

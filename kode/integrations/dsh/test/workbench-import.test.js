@@ -198,7 +198,7 @@ test('Claude title synchronization persists through Kode and retries failures be
 })
 test('a takeover import archives earlier copies of the same native thread and keeps other threads', async () => {
  const h=importFixture({registered:true}),profiles=h.ctx.get('kodeAgents').profiles,registry=h.ctx.get('workspaceRegistry'),archived=[],released=[]
- profiles.bindings={'old-copy':{threadId:h.tab.session_id,profile:{id:'kode-codex'}},'older-archived':{threadId:h.tab.session_id,profile:{id:'kode-codex'}},'other-thread':{threadId:'another',profile:{id:'kode-codex'}}}
+ profiles.bindings={'old-copy':{threadId:h.tab.session_id,profile:{id:'kode-codex'}},'older-archived':{threadId:h.tab.session_id,profile:{id:'kode-codex'}},'other-thread':{threadId:'another',profile:{id:'kode-codex'}},'other-profile':{threadId:h.tab.session_id,profile:{id:'kode-antigravity'}}}
  registry.archivedSessionIds=['older-archived'];registry.archiveSession=async(id,options)=>{assert.deepEqual(options,{stopActivity:true});archived.push(id)}
  h.ctx.get('kodeNativeFactory').release=async id=>released.push(id)
  const result=await importSavedSession(h.ctx,h.client,h.tab,{fresh:true})
@@ -837,4 +837,51 @@ test('a legacy built-in Antigravity profile imports through the canonical deskto
   const result = await importSavedSession(h.ctx, h.client, h.tab)
   assert.ok(result.sessionId)
   assert.equal(result.imported, true)
+})
+
+test('two ordinary conversations keep their own DSH copies over repeated active and cold handoffs', async () => {
+  const h = importFixture({ registered: true })
+  const profiles = h.ctx.get('kodeAgents').profiles
+  const registry = h.ctx.get('workspaceRegistry')
+  const controller = h.ctx.get('sessionController')
+  const factory = h.ctx.get('kodeNativeFactory')
+  const tabs = [
+    { ...h.tab, session_id: 'native-a', dsh_session_id: 'ordinary-a' },
+    { ...h.tab, session_id: 'native-b', dsh_session_id: 'ordinary-b' },
+  ]
+  profiles.bindings = Object.fromEntries(tabs.map(tab => [
+    tab.dsh_session_id, { threadId: tab.session_id, profile: { id: 'kode-codex' } },
+  ]))
+  profiles.binding = id => profiles.bindings[id]
+  controller.list = async () => ({ items: tabs.map(tab => ({ sessionId: tab.dsh_session_id })) })
+  const time = 1767225600000
+  h.client.call = async path => path.endsWith('/transcript')
+    ? { available: true, timeline: [{ kind: 'turn_end', time: time + 5 }] }
+    : { sessions: [] }
+  const aligned = []
+  factory.appendHistory = async (id, build) => {
+    aligned.push(id)
+    const events = [
+      { type: 'turn/start', time, data: { turn: 1 } },
+      { type: 'request/header', time, data: { header: { config: { model: 'test' } } } },
+      { type: 'turn/end', time: time + 10, data: { turn: 1 } },
+    ]
+    return build(events)?.length ?? 0
+  }
+  const reopened = []
+  registry.unarchiveSession = async id => {
+    assert.ok(registry.archivedSessionIds.includes(id))
+    registry.archivedSessionIds = registry.archivedSessionIds.filter(value => value !== id)
+    reopened.push(id)
+  }
+  registry.archiveSession = async id => assert.fail(`Unexpected retirement of ${id}`)
+  for (const cold of [false, true, false]) {
+    registry.archivedSessionIds = tabs.map(tab => tab.dsh_session_id)
+    const results = await Promise.all(tabs.map(tab => importSavedSession(h.ctx, h.client, tab, { fresh: true, cold })))
+    assert.deepEqual(results.map(result => result.sessionId), tabs.map(tab => tab.dsh_session_id))
+    assert.deepEqual(registry.archivedSessionIds, [])
+  }
+  assert.deepEqual(aligned.sort(), ['ordinary-a', 'ordinary-a', 'ordinary-b', 'ordinary-b'])
+  assert.deepEqual(reopened.sort(), ['ordinary-a', 'ordinary-a', 'ordinary-a', 'ordinary-b', 'ordinary-b', 'ordinary-b'])
+  assert.ok(!h.calls.some(([action]) => action === 'seed' || action === 'session'))
 })

@@ -308,7 +308,7 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     await registry.unarchiveSession(reuse)
     workspace ??= await ensureWorkspace(registry, tab.cwd)
     await workspace.attachSession(reuse)
-    await retireStaleCopies(ctx, client, tab.session_id, reuse)
+    await retireStaleCopies(ctx, client, tab.session_id, profile.id, reuse)
     return { sessionId: reuse, imported: true, reloaded: Boolean(update?.aligned) }
   }
   // A blank copy is replaced only when there is history to put in the new one;
@@ -377,7 +377,7 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
       try { await doc.write(latest); break } catch (error) { if (attempt === 7 || !/configuration changed/.test(error.message)) throw error }
     }
   })
-  if (fresh || blankCopy) await retireStaleCopies(ctx, client, tab.session_id, id)
+  if (fresh || blankCopy) await retireStaleCopies(ctx, client, tab.session_id, profile.id, id)
   return { sessionId: id, imported: true, historyPending: !transcript?.available, historyWindow: transcript?.history_window }
 }
 /** The stored dsh copy of a native thread updated last, preferring one not
@@ -437,12 +437,12 @@ async function reloadNativeTurns(ctx, client, tab, id) {
  * append-only, so a takeover imports a fresh copy; earlier copies of the same
  * native thread are stale and are archived (kept, not deleted). Only idle
  * copies are touched: the caller already checked nothing drives the thread. */
-async function retireStaleCopies(ctx, client, threadId, keep) {
+async function retireStaleCopies(ctx, client, threadId, profileId, keep) {
   const registry = ctx.get('workspaceRegistry'), runtime = ctx.get('kodeAgents'), factory = ctx.get('kodeNativeFactory')
   const archived = new Set(registry.archivedSessionIds)
   const retired = new Set()
   for (const [id, binding] of Object.entries(runtime.profiles.bindings ?? {})) {
-    if (id === keep || archived.has(id) || binding.threadId !== threadId) continue
+    if (id === keep || archived.has(id) || binding.threadId !== threadId || binding.profile?.id !== profileId) continue
     try {
       await registry.archiveSession(id, { stopActivity: true })
       await factory?.release?.(id)
