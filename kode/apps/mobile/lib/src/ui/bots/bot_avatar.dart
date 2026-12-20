@@ -64,8 +64,13 @@ class BotAvatar extends ConsumerWidget {
 
 /// 头像旁的名字 + tagline,长文本单行省略,窄屏不会把状态徽标挤出卡片。
 class BotIdentityLabel extends ConsumerWidget {
-  const BotIdentityLabel({super.key, required this.botId});
+  const BotIdentityLabel({
+    super.key,
+    required this.botId,
+    this.showTagline = true,
+  });
   final String botId;
+  final bool showTagline;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -86,7 +91,7 @@ class BotIdentityLabel extends ConsumerWidget {
             color: colors.onSurface,
           ),
         ),
-        if (entry != null && entry.tagline.isNotEmpty)
+        if (showTagline && entry != null && entry.tagline.isNotEmpty)
           Text(
             entry.tagline,
             maxLines: 1,

@@ -1392,7 +1392,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let (status, body) = tasks(&s, json!({"action":"approve","id":plan_id,"note":"先做迁移"})).await;
     assert!(status.is_success(), "{body}");
     let started = inputs_containing(&recorded, "【计划已批准 · Ship v2】").await;
-    assert!(started.contains("先做迁移") && started.contains("Write migration") && started.contains("task_id="), "{started}");
+    assert!(started.contains("先做迁移") && started.contains("Write migration") && started.contains("task_id=") && started.contains("README"), "{started}");
     let view = until(&s, "the plan's steps", |v| v["tasks"].as_array().unwrap().iter().filter(|t| t["status"] == "planned").count() == 2).await;
     assert!(view["tasks"].as_array().unwrap().iter().any(|t| t["title"] == "Update docs" && t["detail"] == "README"));
 

@@ -530,11 +530,17 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
                 continue;
             }
             let detail: String = step["detail"].as_str().unwrap_or_default().chars().take(8000).collect();
+            let detail_preview: String = detail.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect();
             let depends_on: Option<Vec<String>> = step["depends_on"].as_array().map(|items| {
                 items.iter().filter_map(|v| v.as_str().map(str::to_owned)).take(MAX_DEPENDENCIES).collect()
             });
             let step = upsert(hub, Input { bot: Some(task.bot.clone()), title: Some(title.clone()), detail: Some(detail), depends_on, trace_id: trace_id_for(&task), parent_task_id: Some(task.id.clone()), ..Default::default() })?;
-            created.push(format!("- {}（task_id={}）", title, step.id));
+            created.push(format!(
+                "- {}（task_id={}）{}",
+                title,
+                step.id,
+                if detail_preview.is_empty() { String::new() } else { format!("\n  {detail_preview}") }
+            ));
         }
         task.status = BotTaskStatus::Done.as_str().into();
         task.reason = "已批准".into();

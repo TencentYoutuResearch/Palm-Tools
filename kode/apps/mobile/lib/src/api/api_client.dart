@@ -926,6 +926,35 @@ class ApiClient {
         : null;
   }
 
+  /// Update the mutable fields of an existing board task.
+  Future<BotTask?> updateBotTask(
+    String id, {
+    String? status,
+    String? reason,
+  }) async {
+    final update = <String, dynamic>{'id': id};
+    if (status != null) update['status'] = status;
+    if (reason != null) update['reason'] = reason;
+    final resp = await _dio.post(
+      '/api/v1/messaging/workbench/bot-tasks',
+      data: {'action': 'upsert', 'task': update},
+    );
+    _check(resp);
+    final task = resp.data is Map ? resp.data['task'] : null;
+    return task is Map
+        ? BotTask.fromJson(Map<String, dynamic>.from(task))
+        : null;
+  }
+
+  /// Delete a board task.
+  Future<void> deleteBotTask(String id) async {
+    final resp = await _dio.post(
+      '/api/v1/messaging/workbench/bot-tasks',
+      data: {'action': 'delete', 'id': id},
+    );
+    _check(resp);
+  }
+
   Future<Response<dynamic>> _get(
     String path, {
     Map<String, dynamic>? queryParameters,
