@@ -87,7 +87,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     webContents: {
       isDestroyed: () => false,
       setBackgroundThrottling: value => assert.equal(value, true),
-      send(channel, value) { calls.push([channel, value]) },
+      send(...args) { calls.push(args) },
       focus() { calls.push(['windowFocus']) },
     },
   }
@@ -493,4 +493,25 @@ test('hiding the last visible extension restores focus to the shell', async t =>
   assert.equal(h.calls.filter(([name]) => name === 'windowFocus').length, 1)
   h.views.hide('kode.new-ui', 'dsh', { immediate: true })
   assert.equal(h.calls.filter(([name]) => name === 'windowFocus').length, 1)
+})
+
+test('DSH did-finish-load asks the GUI to re-push the update state, other views do not', async t => {
+  const h = createHarness()
+  t.after(() => h.views.destroy())
+  const rect = { x: 0, y: 0, width: 800, height: 600 }
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect })
+  const dsh = h.createdViews[0].webContents
+  const refreshes = () => h.calls.filter(([name]) => name === 'kode:event')
+  const refresh = ['kode:event', 'extension-view-action',
+    { extension: 'kode.new-ui', view: 'dsh', action: 'app-update-state', params: {} }]
+
+  dsh.emit('did-finish-load')
+  assert.deepEqual(refreshes(), [refresh])
+  // A DSH reload loses the renderer state again.
+  dsh.emit('did-finish-load')
+  assert.deepEqual(refreshes(), [refresh, refresh])
+
+  await h.views.show({ extension: 'kode.multi', view: 'main', rect })
+  h.createdViews[1].webContents.emit('did-finish-load')
+  assert.equal(refreshes().length, 2)
 })
