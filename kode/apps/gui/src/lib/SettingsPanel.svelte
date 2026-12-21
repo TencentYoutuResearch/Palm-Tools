@@ -225,7 +225,7 @@
     b.enabled = next // 乐观更新
     try {
       await backendAdminIpc.setEnabled(b.key, next)
-      showToast(`"${b.key}" ${next ? 'enabled' : 'disabled'}`)
+      showToast(tr('settings.backends.toggleToast', { key: b.key, state: next ? tr('settings.state.enabled') : tr('settings.state.disabled') }))
     } catch (e) {
       b.enabled = !next
       err = String(e)
@@ -326,8 +326,8 @@
   async function saveEditing() {
     if (!editing) return
     const e = editing
-    if (!e.key.trim()) { err = 'Key cannot be empty'; return }
-    if (!e.command.trim()) { err = 'Command cannot be empty'; return }
+    if (!e.key.trim()) { err = tr('settings.agents.keyRequired'); return }
+    if (!e.command.trim()) { err = tr('settings.agents.commandRequired'); return }
     try {
       const args = JSON.parse(agentArgsText)
       if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw new Error()
@@ -338,7 +338,7 @@
     try {
       await backendAdminIpc.save(e)
       editing = null
-      showToast(`Saved "${e.key}"`)
+      showToast(tr('settings.agents.saved', { key: e.key }))
       await refreshBackends()
     } catch (x) {
       err = String(x)
@@ -363,7 +363,7 @@
     err = null
     try {
       await backendAdminIpc.delete(step.key)
-      showToast(`Deleted "${step.key}"`)
+      showToast(tr('settings.backends.deleted', { key: step.key }))
       await refreshBackends()
     } catch (x) {
       err = String(x)
@@ -441,8 +441,8 @@
       : tr('settings.capture.modeWindow')
     showToast(t('settings.capture.saved', {
       shortcut: saved.shortcut === 'disabled'
-        ? 'Disabled'
-        : SCREENSHOT_SHORTCUT_OPTIONS.find((option) => option.value === saved.shortcut)?.label ?? saved.shortcut,
+        ? tr('settings.capture.shortcut.disabled')
+        : tr(SCREENSHOT_SHORTCUT_OPTIONS.find((option) => option.value === saved.shortcut)?.labelKey ?? 'settings.capture.shortcut.cmdShiftS'),
       mode: modeLabel,
     }))
   }
@@ -538,9 +538,9 @@
         <span>{tr('settings.backends.title')}</span>
         <span class="nav-badge">{enabledCount}</span>
       </button>
-      <button id="settings-nav-integrations" class="nav-item" class:active={tab === 'integrations'} onclick={() => (tab = 'integrations')}>
+      <button id="settings-nav-integrations" class="nav-item" class:active={tab === 'integrations'} onclick={() => (tab = 'integrations')} title={tr('settings.integrations.title')}>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h8v8H8zM12 3v5m0 8v5M3 12h5m8 0h5" /></svg>
-        <span>{tr('settings.integrations.title')}</span>
+        <span>{tr('settings.integrations.navTitle')}</span>
       </button>
       <button class="nav-item" class:active={tab === 'lifecycle'} onclick={() => (tab = 'lifecycle')}>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6" /><circle cx="18" cy="18" r="3" /></svg>
@@ -646,13 +646,13 @@
         {#if editing}
           <!-- ===== inline 编辑表单 ===== -->
           <div class="content-head">
-            <h2>{isNew ? 'Add backend' : `Edit "${editing.key}"`}</h2>
-            <p class="sub">Backends are AI CLIs launched in a new tab.</p>
+            <h2>{isNew ? tr('settings.backends.add.title') : tr('settings.agents.editTitle', { key: editing.key })}</h2>
+            <p class="sub">{tr('settings.agents.formDescription')}</p>
           </div>
 
           <div class="form">
             <div class="field">
-              <label for="be-key">Key</label>
+              <label for="be-key">{tr('settings.agents.key')}</label>
               <input
                 id="be-key"
                 type="text"
@@ -691,7 +691,7 @@
             </div>
 
             <div class="field">
-              <label for="be-cmd">Command</label>
+              <label for="be-cmd">{tr('settings.agents.command')}</label>
               <input
                 id="be-cmd"
                 type="text"
@@ -700,7 +700,7 @@
                 spellcheck="false"
                 autocomplete="off"
               />
-              <p class="hint">Executable name (resolved via PATH) or an absolute path.</p>
+              <p class="hint">{tr('settings.agents.commandHint')}</p>
             </div>
 
             <div class="field">
@@ -710,48 +710,48 @@
 
             <div class="field-row">
               <div class="field">
-                <label for="be-mflag">Model flag</label>
+                <label for="be-mflag">{tr('settings.agents.modelFlag')}</label>
                 <input id="be-mflag" type="text" value={editing.model_flag ?? ''} oninput={(e) => editing && (editing.model_flag = (e.target as HTMLInputElement).value || null)} placeholder="--model" spellcheck="false" autocomplete="off" />
               </div>
               <div class="field">
-                <label for="be-pflag">Permission flag</label>
+                <label for="be-pflag">{tr('settings.agents.permissionFlag')}</label>
                 <input id="be-pflag" type="text" value={editing.permission_mode_flag ?? ''} oninput={(e) => editing && (editing.permission_mode_flag = (e.target as HTMLInputElement).value || null)} placeholder={editing.key === 'codex' || editing.key === 'tcodex' ? '--ask-for-approval' : '--permission-mode'} spellcheck="false" autocomplete="off" />
               </div>
             </div>
 
             <div class="field">
-              <label for="be-style">Memory MCP setup</label>
+              <label for="be-style">{tr('settings.agents.setupStyle')}</label>
               <select id="be-style" value={editing.setup_style ?? 'none'} onchange={(e) => editing && (editing.setup_style = (e.target as HTMLSelectElement).value)}>
-                <option value="none">None — don't auto-link memory</option>
-                <option value="codebuddy">codebuddy (commander.js style)</option>
-                <option value="claude">claude (uses -- separator)</option>
-                <option value="codex">codex (uses --env and --)</option>
-                <option value="json-merge">json-merge (write JSON directly)</option>
+                <option value="none">{tr('settings.agents.setupStyle.none')}</option>
+                <option value="codebuddy">{tr('settings.agents.setupStyle.codebuddy')}</option>
+                <option value="claude">{tr('settings.agents.setupStyle.claude')}</option>
+                <option value="codex">{tr('settings.agents.setupStyle.codex')}</option>
+                <option value="json-merge">{tr('settings.agents.setupStyle.jsonMerge')}</option>
               </select>
-              <p class="hint">How kode wires the memory MCP into this CLI on startup.</p>
+              <p class="hint">{tr('settings.agents.setupStyleHint')}</p>
             </div>
 
             {#if needsCli}
               <div class="field">
-                <label for="be-cli">Setup CLI</label>
+                <label for="be-cli">{tr('settings.agents.setupCli')}</label>
                 <input id="be-cli" type="text" value={editing.setup_cli ?? ''} oninput={(e) => editing && (editing.setup_cli = (e.target as HTMLInputElement).value)} placeholder="codebuddy" spellcheck="false" autocomplete="off" />
-                <p class="hint">CLI used to run <code>mcp add</code>. Usually same as Command.</p>
+                <p class="hint">{tr('settings.agents.setupCliHint')}</p>
               </div>
             {/if}
 
             {#if editing.setup_style === 'json-merge'}
               <div class="field">
-                <label for="be-json">Config JSON path</label>
+                <label for="be-json">{tr('settings.agents.setupJsonPath')}</label>
                 <input id="be-json" type="text" value={editing.setup_json_path ?? ''} oninput={(e) => editing && (editing.setup_json_path = (e.target as HTMLInputElement).value)} placeholder="~/.codex/mcp.json" spellcheck="false" autocomplete="off" />
-                <p class="hint">kode merges <code>mcpServers.memory</code> into this file. <code>~</code> expands.</p>
+                <p class="hint">{tr('settings.agents.setupJsonHint')}</p>
               </div>
             {/if}
           </div>
 
           <div class="form-actions">
-            <button class="btn ghost" onclick={cancelEdit} disabled={busy}>Cancel</button>
+            <button class="btn ghost" onclick={cancelEdit} disabled={busy}>{tr('memory.common.cancel')}</button>
             <button class="btn primary" onclick={saveEditing} disabled={busy}>
-              {busy ? 'Saving…' : 'Save backend'}
+              {busy ? tr('specops.settings.saving') : tr('settings.agents.save')}
             </button>
           </div>
         {:else if adding}
@@ -772,7 +772,7 @@
             </div>
             <button class="btn primary sm" onclick={() => openAddPicker()} disabled={busy}>
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
-              Add
+              {tr('endpoint.action.add')}
             </button>
           </div>
 
@@ -787,9 +787,9 @@
                 </div>
                 <div class="item-body">
                   <div class="item-title">
-                    <span class="name">{b.name ?? b.key}</span>
+                    <span class="name" title={b.name ?? b.key}>{b.name ?? b.key}</span>
                     {#if inst === true}
-                      <span class="tag ok">installed</span>
+                      <span class="tag ok">{tr('settings.backends.add.installed')}</span>
                     {:else if inst === false}
                       <span class="tag warn">{tr('settings.backends.add.notInstalled')}</span>
                       {#if entry?.install_script && !entry.read_only && installing !== b.key}
@@ -807,31 +807,31 @@
                     <span class="sub">{inst ? tr('settings.backends.add.configuring') : tr('settings.backends.add.installing')}</span>
                   {/if}
                   {#if confirmDeleteKey === b.key}
-                    <div class="delete-confirm" role="group" aria-label={`Confirm delete ${b.key}`}>
+                    <div class="delete-confirm" role="group" aria-label={tr('settings.backends.confirmDeleteAria', { key: b.key })}>
                       <button
                         type="button"
                         class="btn danger sm"
                         onclick={() => void deleteBackend(b.key)}
                         disabled={busy || installing !== null}
-                        aria-label={`Confirm delete ${b.key}`}
+                        aria-label={tr('settings.backends.confirmDeleteAria', { key: b.key })}
                       >
-                        {$currentLocale === 'zh-CN' ? '确认删除' : 'Confirm delete'}
+                        {tr('settings.backends.confirmDelete')}
                       </button>
                       <button
                         type="button"
                         class="btn ghost sm"
                         onclick={cancelDeleteBackend}
                         disabled={busy}
-                        aria-label={`Cancel delete ${b.key}`}
+                        aria-label={tr('settings.backends.cancelDeleteAria', { key: b.key })}
                       >
                         {tr('memory.common.cancel')}
                       </button>
                     </div>
                   {:else}
-                    <button type="button" class="icon-btn" onclick={() => startEdit(b)} disabled={busy || b.read_only || !configured} title="Edit" aria-label={`Edit ${b.key}`}>
+                    <button type="button" class="icon-btn" onclick={() => startEdit(b)} disabled={busy || b.read_only || !configured} title={tr('settings.backends.edit')} aria-label={tr('settings.backends.editAria', { key: b.key })}>
                       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
                     </button>
-                    <button type="button" class="icon-btn danger" onclick={() => void deleteBackend(b.key)} disabled={busy || installing !== null || b.read_only || !configured} title="Delete" aria-label={`Delete ${b.key}`}>
+                    <button type="button" class="icon-btn danger" onclick={() => void deleteBackend(b.key)} disabled={busy || installing !== null || b.read_only || !configured} title={tr('desktopBots.delete')} aria-label={tr('settings.backends.deleteAria', { key: b.key })}>
                       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></svg>
                     </button>
                     <button
@@ -842,8 +842,8 @@
                       disabled={busy || installing !== null || b.read_only}
                       role="switch"
                       aria-checked={b.enabled}
-                      aria-label={`Toggle ${b.key}`}
-                      title={b.enabled ? 'Enabled' : entry && !inst ? tr('settings.backends.toggleTitle', { key: b.key }) : 'Disabled'}
+                      aria-label={tr('settings.backends.toggleAria', { key: b.key })}
+                      title={b.enabled ? tr('settings.state.enabled') : entry && !inst ? tr('settings.backends.toggleTitle', { key: b.key }) : tr('settings.state.disabled')}
                     >
                       <span class="knob"></span>
                     </button>
@@ -913,7 +913,7 @@
               </span>
             </div>
             <div class="item-actions">
-              <button class="switch" class:on={memoryPromptEnabled} onclick={toggleMemoryPrompt} role="switch" aria-checked={memoryPromptEnabled} aria-label="Toggle memory prompt injection">
+              <button class="switch" class:on={memoryPromptEnabled} onclick={toggleMemoryPrompt} role="switch" aria-checked={memoryPromptEnabled} aria-label={tr('settings.memory.promptToggleAria')}>
                 <span class="knob"></span>
               </button>
             </div>
@@ -1065,7 +1065,7 @@
               })}
             >
               {#each SCREENSHOT_SHORTCUT_OPTIONS as option}
-                <option value={option.value}>{option.label}</option>
+                <option value={option.value}>{tr(option.labelKey)}</option>
               {/each}
             </select>
             <p class="hint">{tr('settings.capture.shortcutHint')}</p>
@@ -1208,7 +1208,13 @@
     font-weight: var(--fw-med);
   }
   .nav-item svg { flex-shrink: 0; opacity: 0.85; }
-  .nav-item span:first-of-type { flex: 1; }
+  .nav-item span:first-of-type {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .nav-badge {
     font-size: var(--fs-xs);
     font-weight: var(--fw-med);
@@ -1259,10 +1265,15 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--sp-3);
+    min-width: 0;
     margin-bottom: var(--sp-4);
   }
   .content-head h2 {
     margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--fs-xl);
     font-weight: var(--fw-semi);
     letter-spacing: -0.01em;
@@ -1328,8 +1339,14 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    min-width: 0;
+    overflow: hidden;
   }
   .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--fs-md);
     font-weight: var(--fw-med);
     color: var(--fg-primary);
@@ -1346,6 +1363,11 @@
   }
   .item-cmd.plain { font-family: var(--font-ui); }
   .tag {
+    flex-shrink: 0;
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 10px;
     font-weight: var(--fw-med);
     letter-spacing: 0.02em;
@@ -1486,14 +1508,6 @@
     color: var(--fg-tertiary);
     line-height: 1.4;
   }
-  .field code, .hint code {
-    font-family: var(--font-mono);
-    font-size: 0.92em;
-    color: var(--fg-secondary);
-    background: var(--bg-chip);
-    padding: 0 4px;
-    border-radius: var(--rad-sm);
-  }
   .terminal-form { gap: var(--sp-3); }
   .terminal-card {
     display: flex;
@@ -1552,6 +1566,7 @@
   .segmented button span {
     color: var(--fg-tertiary);
     font-size: var(--fs-xs);
+    overflow-wrap: anywhere;
   }
   .segmented button.active {
     border-color: var(--acc);
@@ -1575,6 +1590,7 @@
     font-family: var(--font-ui);
     font-size: var(--fs-md);
     font-weight: var(--fw-med);
+    white-space: nowrap;
     border-radius: var(--rad-md);
     padding: 7px 14px;
     cursor: pointer;
@@ -1618,6 +1634,8 @@
     margin-bottom: var(--sp-4);
   }
   .banner.err {
+    min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--st-err);
     background: var(--bg-chip);
     border: 1px solid var(--st-err);
@@ -1654,6 +1672,9 @@
     font-size: var(--fs-sm);
     font-weight: var(--fw-med);
     box-shadow: var(--sh-md);
+    max-width: calc(100% - 32px);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
     pointer-events: none;
   }

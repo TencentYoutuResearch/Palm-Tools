@@ -26,8 +26,8 @@
   ]
   type Digest = { enabled: boolean; on_child_report?: boolean; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
   type DigestNumberField = 'idle_minutes'
-  const DIGEST_CHOICES: { field: DigestNumberField; label: string; options: number[]; unit: string }[] = [
-    { field: 'idle_minutes', label: 'digestIdleMinutes', options: [5, 10, 15, 30], unit: 'm' },
+  const DIGEST_CHOICES: { field: DigestNumberField; label: string; options: number[] }[] = [
+    { field: 'idle_minutes', label: 'digestIdleMinutes', options: [5, 10, 15, 30] },
 
   ]
   let digest = $state<Digest | null>(null)
@@ -157,13 +157,13 @@
                 aria-checked={digest.on_child_report !== false} aria-labelledby="digest-child-report" disabled={busy}
                 onclick={() => digest && saveDigest({ on_child_report: digest.on_child_report === false })}><span></span></button>
             </div>
-            {#each DIGEST_CHOICES as { field, label, options, unit } (field)}
+            {#each DIGEST_CHOICES as { field, label, options } (field)}
               <div class="digest-row">
                 <span id={`digest-${field}`}>{tr(`settings.integrations.${label}`)}</span>
                 <div class="digest-segmented" role="group" aria-labelledby={`digest-${field}`}>
                   {#each [...new Set([...options, digest[field]])].sort((a, b) => a - b) as value (value)}
                     <button type="button" disabled={busy} aria-pressed={digest[field] === value}
-                      onclick={() => digest && saveDigest({ [field]: value })}>{value}{unit}</button>
+                      onclick={() => digest && saveDigest({ [field]: value })}>{tr('settings.integrations.digestMinutesShort', { value })}</button>
                   {/each}
                 </div>
               </div>

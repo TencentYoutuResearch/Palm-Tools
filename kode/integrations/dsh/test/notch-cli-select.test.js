@@ -23,6 +23,7 @@ function loadNotchCliHelpers(overrides = {}) {
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
   const scope = {
     h,
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key,
     React: { useRef: value => ({ current: value }) },
     useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
     useEffect: () => {},
