@@ -2521,7 +2521,8 @@ body[data-ds-dark-theme] .kode-norm-family{color:#93c5fd}
 /* Match the Chat action row's 28px controls and glyph axis; the quote preview
    itself is capped and ellipsized by the official QuotePreview CSS. */
 .kode-quote-reply-action{display:inline-flex;align-items:center;justify-content:center;flex:none;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));box-sizing:border-box;padding:6px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
-.kode-quote-reply-action>svg{flex:none;width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px))}
+.kode-quote-reply-action>svg{flex:none;width:calc(15px + var(--dsh-content-font-delta,0px));height:calc(15px + var(--dsh-content-font-delta,0px))}
+[data-clock=end] .kode-quote-reply-action>svg{width:calc(17px + var(--dsh-content-font-delta,0px));height:calc(17px + var(--dsh-content-font-delta,0px))}
 @media(hover:hover){.kode-quote-reply-action:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}
 .kode-quote-reply-action:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 @media(max-width:600px){[data-quote-preview]{max-width:min(72%,220px)}}
