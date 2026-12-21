@@ -32,10 +32,9 @@
         'data-kode-quote-reply': true,
         onClick: () => { inputActions.insertQuote(text, quoteReplySummary(text, time, messageId)) } },
         h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
-          strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-          h('path', { d: 'M6.4 3.2 2.4 7l4 3.8' }),
-          h('path', { d: 'M2.6 7h6.2a4 4 0 0 1 4 4v1.2' }),
-          h('path', { d: 'M5 11.6h6.2' }))))
+          strokeWidth: 1, strokeLinecap: 'round', strokeLinejoin: 'round', 'data-icon': 'kode-quote-reply', 'aria-hidden': true },
+          h('path', { vectorEffect: 'non-scaling-stroke', d: 'M6.9 9.15V11.7A1.55 1.55 0 0 1 5.35 13.25H3.3A1.55 1.55 0 0 1 1.75 11.7V8.55C1.75 5.45 3.5 3.4 6.15 2.65L6.6 4.05C5.05 4.65 4.1 5.85 3.9 7.6H5.35A1.55 1.55 0 0 1 6.9 9.15Z' }),
+          h('path', { vectorEffect: 'non-scaling-stroke', d: 'M14.25 9.15V11.7A1.55 1.55 0 0 1 12.7 13.25H10.65A1.55 1.55 0 0 1 9.1 11.7V8.55C9.1 5.45 10.85 3.4 13.5 2.65L13.95 4.05C12.4 4.65 11.45 5.85 11.25 7.6H12.7A1.55 1.55 0 0 1 14.25 9.15Z' }))))
   }
   function installQuoteReply(ctx) {
     ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
