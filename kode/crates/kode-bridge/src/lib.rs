@@ -691,7 +691,9 @@ where
             tokio::time::timeout(Duration::from_secs(5), &mut server).await.unwrap_or(Ok(()))
         }
     };
-    hub.shutdown();
+    if let Some(cleanup) = hub.shutdown() {
+        let _ = cleanup.await;
+    }
     let ids: Vec<_> = ctx.sessions.lock().keys().copied().collect();
     for id in ids {
         let _ = delete_session(&ctx, id);

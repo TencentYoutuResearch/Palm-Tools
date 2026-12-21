@@ -208,14 +208,17 @@ test('non-camera hoists tabs to notch strip while physical camera preserves blac
   const quotaSec = nonCam.find(tree, n => n.props?.className === 'kode-quota kode-quota-n1')
   assert.equal(nonCam.find(quotaSec, n => n.props?.className === 'kode-n1-tabs'), undefined, 'duplicate tabs row is removed from quota card when hoisted')
   assert.equal(nonCam.find(quotaSec, n => n.props?.className === 'kode-n1-ring-popover'), undefined, 'Plan C editor is hidden by default')
-  assert.equal(nonCam.find(quotaSec, n => n.type === 'svg'), undefined, 'zero SVGs in quota section by default')
+  assert.equal(nonCam.find(quotaSec, n => n.props?.className === 'kode-c2-svg'), undefined, 'zero C2 ring SVGs in quota section by default')
 
   const editBtn = nonCam.find(quotaSec, n => n.props?.className === 'kode-n1-ring-edit-btn')
-  assert.ok(editBtn, 'compact ✎ edit button sits beside 筛选用量')
+  assert.ok(editBtn, 'compact linear pencil edit button sits beside 筛选用量')
+  assert.ok(nonCam.find(editBtn, n => n.type === 'svg' && n.props?.['data-icon'] === 'pencil' && n.props?.viewBox === '0 0 16 16' && n.props?.strokeWidth === 1.5), 'edit button renders 16x16 stroke-width 1.5 linear pencil SVG')
+  assert.equal(JSON.stringify(editBtn).includes('✎'), false, 'edit button drops Unicode ✎')
   editBtn.props.onClick()
   tree = nonCam.render()
   const popover = nonCam.find(tree, n => n.props?.className === 'kode-n1-ring-popover')
   assert.ok(popover, 'clicking edit opens Plan C zoomed anatomy popover')
+  assert.ok(nonCam.find(popover, n => n.props?.className === 'kode-n1-cli-done' && nonCam.find(n, s => s.type === 'svg' && s.props?.['data-icon'] === 'check')), 'ring popover done button uses unified check SVG')
   assert.ok(nonCam.find(popover, n => n.props?.className === 'kode-n1-ring-zoom'), 'shows zoomed 68px ring diagram')
   assert.ok(nonCam.find(popover, n => n.props?.className === 'kode-c2-svg' && n.props.width === 68), 'zoomed SVG width is 68px')
   const locked = nonCam.find(popover, n => n.props?.className === 'kode-n1-ring-locked')
@@ -340,6 +343,264 @@ document.getElementById('out').textContent = JSON.stringify({
     assert.deepEqual(data.collapseCounts, { notch: 1, notchHalo: 1 })
     assert.equal(data.camBg, 'rgb(5, 6, 8)')
     assert.equal(data.camOpacity, '1')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('Proposal A unifies usage-island button tokens, renderIslandIcon spec, zero legacy glyphs/colors, and dark/light headless Chrome geometry', async () => {
+  const islandJs = await readFile(new URL('../packages/chat/usage-island.js', import.meta.url), 'utf8')
+  const historyJs = await readFile(new URL('../packages/chat/usage-island-history.js', import.meta.url), 'utf8')
+  const builtClient = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+
+  // 1. Zero legacy Unicode glyphs and zero legacy scattered colors / #4d6bfe blue across sources & rebuilt client.js
+  for (const [label, text] of [['usage-island.css', css], ['usage-island.js', islandJs], ['usage-island-history.js', historyJs], ['client.js', builtClient]]) {
+    assert.doesNotMatch(text, /[✎⚙ⓘ]/, `${label} contains no legacy Unicode glyphs (✎ / ⚙ / ⓘ)`)
+    assert.doesNotMatch(text, /#4d6bfe/i, `${label} replaces legacy #4d6bfe blue with unified --nb-accent`)
+  }
+  assert.doesNotMatch(css, /#(?:121720|131821|141a23|18202c|9aa3b2)\b/i, 'usage-island.css cleans up legacy scattered button colors')
+  for (const token of ['--nb-bg:', '--nb-bg-hover:', '--nb-border:', '--nb-border-hover:', '--nb-seg-track:', '--nb-seg-active-bg:', '--nb-accent:', '--nb-accent-bg:', '--nb-accent-border:']) {
+    assert.ok(css.includes(token), `usage-island.css defines semantic token ${token}`)
+  }
+
+  // 2. renderIslandIcon contract across all 10 Proposal A icons
+  const { renderIslandIcon } = vm.runInNewContext(source + '\n({ renderIslandIcon })', { Intl })
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  for (const name of ['pencil', 'grid', 'gear', 'funnel', 'info', 'refresh', 'close', 'check', 'checkAll', 'group']) {
+    const size = ['info', 'refresh', 'close'].includes(name) ? 13 : 12
+    const svg = renderIslandIcon(h, name, size)
+    assert.equal(svg.type, 'svg', `renderIslandIcon(${name}) returns <svg>`)
+    assert.equal(svg.props.viewBox, '0 0 16 16')
+    assert.equal(svg.props.width, size)
+    assert.equal(svg.props.height, size)
+    assert.equal(svg.props.fill, 'none')
+    assert.equal(svg.props.stroke, 'currentColor')
+    assert.equal(svg.props.strokeWidth, 1.5)
+    assert.equal(svg.props.strokeLinecap, 'round')
+    assert.equal(svg.props.strokeLinejoin, 'round')
+    assert.equal(svg.props['aria-hidden'], 'true')
+    assert.ok(svg.children.length > 0, `renderIslandIcon(${name}) renders vector geometry`)
+  }
+  const pencilPaths = renderIslandIcon(h, 'pencil').children.map(c => c.props.d)
+  assert.ok(pencilPaths[0].includes('2.5 13.5'), 'pencil SVG points top-right to bottom-left')
+
+  // 3. Headless Chrome layout & computed style verification in BOTH dark and light themes
+  const chrome = resolveChrome()
+  assert.ok(chrome, 'Headless Chrome binary exists')
+  const dir = await mkdtemp(join(tmpdir(), 'kode-notch-proposal-a-'))
+  try {
+    const htmlPath = join(dir, 'index.html')
+    const svgHtml = (name, size = 12) => {
+      const cls = size === 13 ? 'kode-island-icon kode-island-icon-13' : 'kode-island-icon'
+      const body = {
+        pencil: '<path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 8.1-8.1Z"/><path d="M9.8 4.2l2 2"/>',
+        grid: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>',
+        gear: '<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/>',
+        funnel: '<path d="M2.5 3.5h11l-4.2 4.8v4l-2.6 1.2V8.3L2.5 3.5Z"/>',
+        info: '<circle cx="8" cy="8" r="5.75"/><path d="M8 7.5v3.3"/><path d="M8 5.2h.01"/>',
+        refresh: '<path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4M13.2 2.8v2.6h-2.6"/>',
+        close: '<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>',
+        check: '<path d="M3 8.4l2.7 2.7 6.8-6.8"/>',
+        checkAll: '<path d="M2.4 8.3l2.4 2.4 5.2-5.2"/><path d="M7.6 10.7l1.2 1.2 4.8-4.8"/>',
+        group: '<path d="M2.5 4h11M2.5 8h7.5M2.5 12h5"/>',
+      }[name]
+      return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+    }
+    await writeFile(htmlPath, `<!doctype html>
+<html>
+<head><meta charset="utf-8"><style>
+body{margin:0;padding:0;background:#11141a;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+${css}
+.kode-token-panel,.kode-n1-ring-popover{animation:none !important}
+</style></head>
+<body>
+<div class="kode-token-rail" id="rail" data-dsh="true" data-hoisted="true">
+  <div class="kode-n1-top-strip" data-open="true" data-state="idle">
+    <span class="kode-n1-top-left">
+      <div class="kode-n1-tabs">
+        <button type="button" id="agent-tab" class="kode-n1-tab" aria-selected="true"><span class="kode-c2-halo"></span><span class="kode-n1-tab-label">Antigravity</span></button>
+        <button type="button" id="hoisted-all" class="kode-n1-tab kode-n1-tab-all" aria-selected="false">${svgHtml('grid')}全部并排</button>
+        <button type="button" id="manage-btn" class="kode-n1-manage-btn" aria-expanded="true">${svgHtml('gear')}显示项</button>
+      </div>
+    </span>
+  </div>
+  <section class="kode-token-panel" data-open="true" data-hoisted="true">
+    <section class="kode-quota kode-quota-n1">
+      <div class="kode-n1-tabs">
+        <button type="button" id="inline-all" class="kode-n1-tab kode-n1-tab-all" aria-selected="true">${svgHtml('grid')}全部并排</button>
+      </div>
+      <div class="kode-n1-cli-popover">
+        <button type="button" id="cli-radio" class="kode-n1-cli-radio" aria-checked="true"><span class="kode-n1-cli-radio-dot"></span><span><strong>自定义</strong></span></button>
+        <button type="button" id="cli-opt" class="kode-n1-cli-option" aria-checked="true"><span class="kode-n1-cli-check">${svgHtml('check', 10)}</span><span class="kode-n1-cli-name">Codex</span></button>
+        <div class="kode-n1-cli-foot"><button type="button" id="cli-done" class="kode-n1-cli-done">${svgHtml('check')}完成</button></div>
+      </div>
+      <div class="kode-n1-detail-bar">
+        <span class="kode-n1-account-meta">Antigravity · Pro</span>
+        <span class="kode-n1-detail-actions">
+          <button type="button" id="ring-btn" class="kode-n1-ring-edit-btn" aria-expanded="true">${svgHtml('pencil')}收起编辑</button>
+          <button type="button" id="filter-btn" class="kode-n1-filter-btn" aria-pressed="true">${svgHtml('funnel')}已筛 Antigravity</button>
+        </span>
+      </div>
+    </section>
+    <div class="kode-token-toolbar">
+      <div class="kode-token-periods" id="periods">
+        <button type="button" id="period-active" aria-pressed="true">今天</button>
+        <button type="button" aria-pressed="false">本月</button>
+      </div>
+      <div class="kode-token-actions">
+        <button type="button" id="info-btn" class="kode-token-info-btn" aria-label="统计说明">${svgHtml('info', 13)}</button>
+        <button type="button" id="refresh-btn" class="kode-token-refresh" aria-label="刷新数据">${svgHtml('refresh', 13)}</button>
+        <button type="button" id="close-btn" class="kode-token-close" aria-label="收起 token 统计">${svgHtml('close', 13)}</button>
+      </div>
+    </div>
+    <p class="kode-token-error"><span>请求失败</span><button type="button" id="retry-btn" class="kode-token-retry-btn">${svgHtml('refresh')}重试</button></p>
+    <div class="kode-dsh-filter-head">
+      <div class="kode-token-dimensions">
+        <div class="kode-token-dim-group" id="dim-group">
+          <button type="button" id="dim-active" aria-pressed="true">Agent</button>
+          <button type="button" aria-pressed="false">模型</button>
+        </div>
+        <button type="button" id="select-all" class="kode-token-select-all" data-all="true">${svgHtml('checkAll')}全选</button>
+      </div>
+      <div class="kode-token-filters">
+        <button type="button" id="chip-btn" aria-pressed="true"><span>Antigravity</span><strong>64M</strong></button>
+      </div>
+    </div>
+    <span class="kode-token-vis-switch" id="vis-switch">
+      <button type="button" id="vis-active" aria-pressed="true">累积图</button>
+      <button type="button" aria-pressed="false">点阵</button>
+    </span>
+    <button type="button" id="group-btn" class="kode-token-group-mode" aria-pressed="true">${svgHtml('group')}按 Agent 分组</button>
+  </section>
+</div>
+<pre id="out"></pre>
+<script>
+function measure(id) {
+  const el = document.getElementById(id);
+  const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
+  const svg = el.querySelector('svg');
+  const sr = svg ? svg.getBoundingClientRect() : null;
+  const textNode = [...el.childNodes].find(n => n.nodeType === 3 && n.textContent.trim());
+  let contentLeft = sr ? sr.left : null, contentRight = sr ? sr.right : null, textMidY = null;
+  if (textNode) {
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const tr = range.getBoundingClientRect();
+    contentLeft = contentLeft == null ? tr.left : Math.min(contentLeft, tr.left);
+    contentRight = contentRight == null ? tr.right : Math.max(contentRight, tr.right);
+    textMidY = tr.top + tr.height / 2;
+  }
+  return {
+    w: Math.round(r.width),
+    h: Math.round(r.height),
+    midY: r.top + r.height / 2,
+    radius: cs.borderRadius,
+    padL: cs.paddingLeft,
+    padR: cs.paddingRight,
+    bg: cs.backgroundColor,
+    color: cs.color,
+    border: cs.borderColor,
+    svgW: sr ? Math.round(sr.width) : null,
+    svgH: sr ? Math.round(sr.height) : null,
+    leftGap: contentLeft != null ? contentLeft - r.left : null,
+    rightGap: contentRight != null ? r.right - contentRight : null,
+    iconTextYDiff: (sr && textMidY != null) ? Math.abs((sr.top + sr.height / 2) - textMidY) : null,
+  };
+}
+function snapshotTheme() {
+  const railCs = getComputedStyle(document.getElementById('rail'));
+  return {
+    accent: railCs.getPropertyValue('--nb-accent').trim(),
+    agentTab: measure('agent-tab'),
+    hoistedAll: measure('hoisted-all'),
+    inlineAll: measure('inline-all'),
+    manageBtn: measure('manage-btn'),
+    ringBtn: measure('ring-btn'),
+    filterBtn: measure('filter-btn'),
+    periods: measure('periods'),
+    periodActive: measure('period-active'),
+    infoBtn: measure('info-btn'),
+    refreshBtn: measure('refresh-btn'),
+    closeBtn: measure('close-btn'),
+    dimGroup: measure('dim-group'),
+    dimActive: measure('dim-active'),
+    selectAll: measure('select-all'),
+    chipBtn: measure('chip-btn'),
+    visSwitch: measure('vis-switch'),
+    visActive: measure('vis-active'),
+    cliCheckBg: getComputedStyle(document.querySelector('#cli-opt .kode-n1-cli-check')).backgroundColor,
+    cliDone: measure('cli-done'),
+    retryBtn: measure('retry-btn'),
+    groupBtn: measure('group-btn'),
+  };
+}
+const dark = snapshotTheme();
+document.documentElement.setAttribute('data-theme', 'light');
+const light = snapshotTheme();
+document.getElementById('out').textContent = JSON.stringify({ dark, light });
+</script>
+</body></html>`, 'utf8')
+    const dumped = execFileSync(chrome, [...headlessArgs, '--disable-gpu', '--no-sandbox', '--dump-dom', `file://${htmlPath}`], { encoding: 'utf8', timeout: 20000 })
+    const m = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+    assert.ok(m, 'Headless Chrome emitted Proposal A geometry telemetry')
+    const { dark, light } = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+
+    assert.equal(dark.accent, '#7ce4ab')
+    assert.equal(light.accent, '#11824d')
+
+    for (const [themeName, d] of [['dark', dark], ['light', light]]) {
+      // Strict 2-tier heights: 26px top/primary/chips, 24px secondary/popovers
+      assert.equal(d.agentTab.h, 26, `${themeName}: agent tab height is 26px`)
+      assert.equal(d.hoistedAll.h, 26, `${themeName}: hoisted 全部并排 height is 26px`)
+      assert.equal(d.inlineAll.h, 26, `${themeName}: inline 全部并排 height is 26px`)
+      assert.equal(d.manageBtn.h, 26, `${themeName}: 显示项 height is 26px`)
+      assert.equal(d.periods.h, 26, `${themeName}: periods segmented track height is 26px`)
+      assert.equal(d.dimGroup.h, 26, `${themeName}: dimensions segmented track height is 26px`)
+      assert.equal(d.chipBtn.h, 26, `${themeName}: filter chip height is 26px`)
+      for (const key of ['infoBtn', 'refreshBtn', 'closeBtn']) {
+        assert.equal(d[key].w, 26, `${themeName}: ${key} width is 26px`)
+        assert.equal(d[key].h, 26, `${themeName}: ${key} height is 26px`)
+        assert.equal(d[key].radius, '7px', `${themeName}: ${key} radius is 7px`)
+        assert.equal(d[key].svgW, 13, `${themeName}: ${key} icon is 13px`)
+      }
+      for (const key of ['ringBtn', 'filterBtn', 'selectAll', 'cliDone', 'retryBtn', 'groupBtn', 'visSwitch']) {
+        assert.equal(d[key].h, 24, `${themeName}: ${key} height is 24px`)
+      }
+
+      // Strict 2-tier radii: 999px view tabs, 7px action/icon/chip, 8px/6px concentric segmented
+      assert.equal(d.agentTab.radius, '999px', `${themeName}: agent tab uses 999px pill radius`)
+      assert.equal(d.hoistedAll.radius, '999px', `${themeName}: hoisted 全部并排 uses 999px pill radius`)
+      assert.equal(d.manageBtn.radius, '7px', `${themeName}: 显示项 uses 7px radius`)
+      assert.equal(d.ringBtn.radius, '7px', `${themeName}: 编辑圆环 uses 7px radius`)
+      assert.equal(d.filterBtn.radius, '7px', `${themeName}: 筛选用量 uses 7px radius`)
+      assert.equal(d.selectAll.radius, '7px', `${themeName}: 全选 uses 7px radius`)
+      assert.equal(d.chipBtn.radius, '7px', `${themeName}: filter chip uses 7px radius`)
+      assert.equal(d.cliDone.radius, '7px', `${themeName}: 完成 uses 7px radius`)
+      assert.equal(d.retryBtn.radius, '7px', `${themeName}: 重试 uses 7px radius`)
+      assert.equal(d.groupBtn.radius, '7px', `${themeName}: 按 Agent 分组 uses 7px radius`)
+      assert.equal(d.periods.radius, '8px', `${themeName}: periods track uses 8px radius`)
+      assert.equal(d.periodActive.radius, '6px', `${themeName}: periods active thumb uses 6px concentric radius`)
+      assert.equal(d.dimGroup.radius, '8px', `${themeName}: dim track uses 8px radius`)
+      assert.equal(d.dimActive.radius, '6px', `${themeName}: dim active thumb uses 6px concentric radius`)
+      assert.equal(d.visSwitch.radius, '8px', `${themeName}: vis switch track uses 8px radius`)
+      assert.equal(d.visActive.radius, '6px', `${themeName}: vis switch active thumb uses 6px concentric radius`)
+
+      // 全部并排 symmetric padding & vertical alignment with siblings
+      assert.equal(d.hoistedAll.padL, '9px', `${themeName}: hoisted 全部并排 left padding is 9px`)
+      assert.equal(d.hoistedAll.padR, '9px', `${themeName}: hoisted 全部并排 right padding is 9px`)
+      assert.ok(Math.abs(d.hoistedAll.leftGap - d.hoistedAll.rightGap) <= 1.5, `${themeName}: hoisted 全部并排 horizontal padding is symmetric (${d.hoistedAll.leftGap} vs ${d.hoistedAll.rightGap})`)
+      assert.ok(Math.abs(d.hoistedAll.midY - d.manageBtn.midY) <= 1, `${themeName}: hoisted 全部并排 aligns vertically with 显示项`)
+      assert.ok(Math.abs(d.ringBtn.midY - d.filterBtn.midY) <= 1, `${themeName}: 编辑圆环 aligns vertically with 筛选用量`)
+      assert.ok(d.ringBtn.iconTextYDiff <= 1.5, `${themeName}: 编辑圆环 pencil SVG vertically aligns with text`)
+      assert.ok(d.filterBtn.iconTextYDiff <= 1.5, `${themeName}: 筛选用量 funnel SVG vertically aligns with text`)
+
+      // Semantic color verification: CLI picker uses Island Green (never #4d6bfe blue), active segmented thumbs stay neutral
+      assert.notEqual(d.cliCheckBg, 'rgb(77, 107, 254)', `${themeName}: CLI picker checkbox no longer uses #4d6bfe blue`)
+      assert.equal(d.manageBtn.color, d.ringBtn.color, `${themeName}: expanded 显示项 and 编辑圆环 share identical Island Green accent`)
+      assert.equal(d.ringBtn.color, d.filterBtn.color, `${themeName}: 编辑圆环 and 筛选用量 share identical Island Green accent`)
+      assert.equal(d.periodActive.bg, d.dimActive.bg, `${themeName}: periods and dimensions share identical neutral elevated thumb`)
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

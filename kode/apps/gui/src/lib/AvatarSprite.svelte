@@ -11,6 +11,12 @@
     avatarId?: string | null
     /** avatarId 为 null 时,用此 backend 的 PNG 作 fallback 头像 */
     backendKey?: string
+    /** 可选覆盖像素尺寸（默认 34px / compact 44px） */
+    size?: number
+    /** 裁切形态：默认圆角方形，toast 等场景可传 circle */
+    shape?: 'rounded' | 'circle'
+    /** 是否展示内置状态点（外部自绘状态微点时可关闭） */
+    showStatusDot?: boolean
   }
 
   let {
@@ -19,6 +25,9 @@
     status = 'running',
     avatarId = null,
     backendKey = '',
+    size = undefined,
+    shape = 'rounded',
+    showStatusDot = true,
   }: Props = $props()
   let frameIndex = $state(0)
   let timer: number | null = null
@@ -117,27 +126,36 @@
     if (s === 'error') return 'dot-exited'
     return 'dot-busy'
   }
+  let avatarStyle = $derived(size ? `width:${size}px;height:${size}px;` : undefined)
+  let fallbackIconSize = $derived(size ? Math.max(16, Math.round(size * 0.62)) : compact ? 40 : 32)
 </script>
 
 <span class="avatar-shell" class:compact bind:this={avatarElement}>
   {#if activeSet && activeSet.frames.length > 0}
     {@const src = activeSet.frames[frameIndex]}
     {#if src}
-      <span class="avatar gallery" class:compact title={activeSet.name} aria-label={label}>
+      <span
+        class="avatar gallery"
+        class:compact
+        class:circle={shape === 'circle'}
+        style={avatarStyle}
+        title={activeSet.name}
+        aria-label={label}
+      >
         <img src={src} alt="" draggable="false" />
       </span>
-      {#if status !== 'idle'}
+      {#if showStatusDot && status !== 'idle'}
         <span class="fallback-status {dotClass(status)}" aria-label={status}></span>
       {/if}
     {/if}
   {:else}
     <!-- backend icon fallback -->
-    <span class="avatar fallback" class:compact aria-label={label}>
+    <span class="avatar fallback" class:compact class:circle={shape === 'circle'} style={avatarStyle} aria-label={label}>
       <span class="fallback-icon-wrap">
-        <BackendIcon {backendKey} size={compact ? 40 : 32} />
+        <BackendIcon {backendKey} size={fallbackIconSize} />
       </span>
     </span>
-    {#if status !== 'idle'}
+    {#if showStatusDot && status !== 'idle'}
       <span class="fallback-status {dotClass(status)}" aria-label={status}></span>
     {/if}
   {/if}
@@ -159,6 +177,12 @@
     width: 44px;
     height: 44px;
     border-radius: 10px;
+  }
+  .avatar.circle {
+    border-radius: 50%;
+    corner-shape: round;
+    border: 0;
+    box-shadow: none;
   }
   .avatar.gallery img {
     display: block;

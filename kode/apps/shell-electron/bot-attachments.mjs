@@ -16,66 +16,98 @@ export function loadBotAttachments(resources) {
 
 export function createBotAttachments(addon) {
   const pending = new Map()
-  addon.configure((id, kind) => {
+  addon.configure((id, kind, token) => {
     const item = pending.get(id)
-    if (!item) return
+    if (!item || item.token !== token) return
     item.cleanup()
-    if (kind === 'submitted' && !item.closed) {
-      item.submitted = true
-      item.onSubmitted?.()
+    if (kind === 'click') {
+      if (!item.closed) {
+        if (item.submitted) pending.delete(id)
+        item.closed = true
+        item.click()
+      }
       return
     }
-    pending.delete(id)
+    item.submitted = true
     if (item.closed) {
       if (kind === 'submitted') addon.close?.(id)
+      pending.delete(id)
+      item.next?.start()
       return
     }
-    if (kind === 'click') item.click()
-    if (kind === 'failed') item.fallback()
+    if (kind === 'submitted') item.onSubmitted?.()
+    if (kind === 'failed') {
+      pending.delete(id)
+      item.fallback()
+    }
   })
   return {
-    show(...args) { return !!this.submit(...args) },
-    submit(title, body, png, click, fallback, onSubmitted) {
-      const id = 'kode-bot-' + randomUUID()
-      let directory
-      let timer
-      const cleanup = () => {
-        clearTimeout(timer)
-        if (!directory) return
-        try { rmSync(directory, { recursive: true, force: true }) }
-        catch { /* macOS may already have moved the attachment. */ }
-        directory = undefined
+    close({ id, group }) {
+      if (id) {
+        const identifier = 'kode-bot-' + id
+        const item = pending.get(identifier)
+        item?.next?.close()
+        item?.close()
+        if (!item) addon.close?.(identifier)
       }
-      try {
-        directory = mkdtempSync(join(tmpdir(), 'kode-notification-'))
-        const path = join(directory, `${id}.png`)
-        writeFileSync(path, png, { mode: 0o600 })
-        const item = { cleanup, click, fallback, onSubmitted }
-        pending.set(id, item)
-        if (addon.show(id, title, body, path)) {
-          timer = setTimeout(cleanup, 60_000)
-          timer.unref()
-          if (pending.size > 64) {
-            const oldest = pending.keys().next().value
-            pending.get(oldest).cleanup()
-            pending.delete(oldest)
-          }
-          return {
-            close() {
-              // A resolved approval may race macOS authorization/submission.
-              item.closed = true
-              cleanup()
-              if (item.submitted) {
-                pending.delete(id)
-                addon.close?.(id)
-              }
-            },
-          }
+      if (group) {
+        for (const item of pending.values()) {
+          if (item.next?.group === group) item.next.close()
+          if (item.group === group) item.close()
         }
-      } catch { /* Electron can still deliver the text notification. */ }
-      cleanup()
-      pending.delete(id)
-      return null
+        addon.closeGroup?.(group)
+      }
+    },
+    submit(content, png, click, fallback, onSubmitted) {
+      const { id, title, body, subtitle = '', threadIdentifier: group = '', silent } = content
+      const identifier = 'kode-bot-' + id
+      // The token correlates asynchronous callbacks, while the OS request uses the stable id.
+      const token = randomUUID()
+      let directory, timer
+      const item = {
+        group, token, click, fallback, onSubmitted,
+        cleanup() {
+          clearTimeout(timer)
+          if (!directory) return
+          try { rmSync(directory, { recursive: true, force: true }) }
+          catch { /* macOS may already have moved the attachment. */ }
+          directory = undefined
+        },
+        start() {
+          if (item.closed) return
+          pending.set(identifier, item)
+          try {
+            let path = ''
+            if (png) {
+              directory = mkdtempSync(join(tmpdir(), 'kode-notification-'))
+              path = join(directory, 'avatar.png')
+              writeFileSync(path, png, { mode: 0o600 })
+              timer = setTimeout(item.cleanup, 60_000)
+              timer.unref()
+            }
+            if (addon.show(identifier, title, body, path, subtitle, group, silent === true, token)) return
+          } catch { /* Electron can still deliver the notification. */ }
+          item.cleanup()
+          pending.delete(identifier)
+          queueMicrotask(() => { if (!item.closed) fallback() })
+        },
+        close() {
+          if (item.closed) return
+          item.closed = true
+          item.cleanup()
+          if (pending.get(identifier) !== item) return
+          addon.close?.(identifier)
+          if (item.submitted) {
+            pending.delete(identifier)
+          }
+        },
+      }
+      const previous = pending.get(identifier)
+      previous?.next?.close()
+      previous?.close()
+      if (previous && !previous.submitted) previous.next = item
+      else item.start()
+      return item
     },
   }
 }

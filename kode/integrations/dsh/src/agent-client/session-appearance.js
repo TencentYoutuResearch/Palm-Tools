@@ -202,15 +202,18 @@
   // a new frame. Keep it off while the document is hidden: no visible target can
   // need a frame then, and each avatar already unsubscribes when it leaves the
   // viewport or the user asks for reduced motion.
-  const canAnimate = () => !document.hidden && document.hasFocus()
-    && !document.documentElement.hasAttribute('data-kode-battery') && !navigator.connection?.saveData
+  const canAnimate = () => (typeof document === 'undefined'
+    ? true
+    : (!document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      && !document.documentElement?.hasAttribute?.('data-kode-battery')))
+    && !(typeof navigator !== 'undefined' && navigator.connection?.saveData)
   function watchMotion(update) {
     const events = ['blur', 'focus', 'kode-power']
-    for (const event of events) window.addEventListener(event, update)
-    navigator.connection?.addEventListener('change', update)
+    if (typeof window !== 'undefined') for (const event of events) window.addEventListener?.(event, update)
+    if (typeof navigator !== 'undefined') navigator.connection?.addEventListener?.('change', update)
     return () => {
-      for (const event of events) window.removeEventListener(event, update)
-      navigator.connection?.removeEventListener('change', update)
+      if (typeof window !== 'undefined') for (const event of events) window.removeEventListener?.(event, update)
+      if (typeof navigator !== 'undefined') navigator.connection?.removeEventListener?.('change', update)
     }
   }
   function syncAvatarAnimationTimer() {
@@ -226,16 +229,17 @@
     if (!avatarAnimationVisibility) {
       avatarAnimationVisibility = syncAvatarAnimationTimer
       stopWatchingMotion = watchMotion(avatarAnimationVisibility)
-      document.addEventListener('visibilitychange', avatarAnimationVisibility)
+      if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', avatarAnimationVisibility)
     }
     syncAvatarAnimationTimer()
     return () => {
       avatarAnimationListeners.delete(listener)
       if (!avatarAnimationListeners.size) {
         syncAvatarAnimationTimer()
-        document.removeEventListener('visibilitychange', avatarAnimationVisibility)
-        stopWatchingMotion()
+        if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', avatarAnimationVisibility)
+        stopWatchingMotion?.()
         avatarAnimationVisibility = undefined
+        stopWatchingMotion = undefined
       }
     }
   }
@@ -256,33 +260,44 @@
     return () => {
       avatarVisibility.delete(element)
       avatarWildcardCallbacks.delete(onVisibility)
-      avatarViewport.unobserve?.(element)
+      avatarViewport?.unobserve?.(element)
+      if (!avatarWildcardCallbacks.size) {
+        avatarViewport?.disconnect?.()
+        avatarViewport = undefined
+      }
     }
   }
   function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false }) {
-    const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), [settledUrl, setSettledUrl] = useState(null), element = React.useRef(null)
+    const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [reducedMotion, setReducedMotion] = useState(false), [settledUrl, setSettledUrl] = useState(null), element = React.useRef(null)
     const [visible, setVisible] = useState(typeof IntersectionObserver !== 'function')
     useEffect(() => observeAvatar(element.current, setVisible), [])
     const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
     const artwork = library.avatars.find(row => row.id === profile?.avatar?.id || row.aliases?.includes(profile?.avatar?.id))
     const animationStatus = avatarAnimationStatus(status), frames = avatarAnimationFrames(artwork, status)
     const frameKey = frames.join('|'), stepDivisor = animationStatus === 'delegating' ? 2 : 1
+    const animated = (preview || animationStatus !== 'idle') && frames.length >= 2
     useEffect(() => {
-      if (!visible || (!preview && animationStatus === 'idle') || frames.length < 2) { setMoving(false); return }
-      const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-      const update = () => setMoving(!document.hidden && !motion.matches)
-      update(); document.addEventListener('visibilitychange', update); motion.addEventListener('change', update)
-      return () => { document.removeEventListener('visibilitychange', update); motion.removeEventListener('change', update) }
-    }, [visible, preview, animationStatus, frameKey])
+      if (!animated) { setReducedMotion(false); return }
+      const motion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null
+      if (!motion) { setReducedMotion(false); return }
+      const update = () => setReducedMotion(Boolean(motion.matches))
+      update()
+      motion.addEventListener?.('change', update)
+      return () => { motion.removeEventListener?.('change', update) }
+    }, [animated])
+    useEffect(() => { setFrame(0) }, [frameKey, animationStatus, preview])
+    const moving = visible && animated && !reducedMotion
     useEffect(() => {
-      setFrame(0)
-      if (!moving || (!preview && animationStatus === 'idle') || frames.length < 2) return
+      if (!moving) return
       let ticks = 0
       return subscribeAvatarAnimation(() => { ticks += 1; if (ticks % stepDivisor !== 0) return; setFrame(value => (value + 1) % frames.length) })
-    }, [frameKey, moving, preview, animationStatus, stepDivisor])
+    }, [frameKey, moving, stepDivisor, frames.length])
     const typeFallback = profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null
     const sizeForMedia = src => (size > 80 && src && src !== typeFallback && typeof artworkMediaUrl === 'function') ? artworkMediaUrl(src, { width: Math.ceil(size * 2) }) : src
-    const primarySource = sizeForMedia(frames[(moving ? frame : 0) % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback)
+    const activeFrame = animated && !reducedMotion ? frame : 0
+    const primarySource = sizeForMedia(frames[activeFrame % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback)
     const usingTypeFallback = failedStage === 1 && Boolean(typeFallback && primarySource !== typeFallback)
     const source = failedStage >= 2 ? null : (usingTypeFallback ? typeFallback : primarySource)
     useEffect(() => setFailedStage(0), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])

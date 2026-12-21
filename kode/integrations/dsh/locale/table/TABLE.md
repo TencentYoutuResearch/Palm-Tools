@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2616 / 2616 | 100.0% |
-| en | English | 2616 / 2616 | 100.0% |
-| ja | 日本語 | 2499 / 2616 | 95.5% |
-| es | Español | 2491 / 2616 | 95.2% |
-| fr | Français | 2491 / 2616 | 95.2% |
-| de | Deutsch | 2491 / 2616 | 95.2% |
-| ru | Русский | 2491 / 2616 | 95.2% |
-| pt | Português (Brasil) | 2491 / 2616 | 95.2% |
+| zh | 中文 | 2646 / 2646 | 100.0% |
+| en | English | 2646 / 2646 | 100.0% |
+| ja | 日本語 | 2529 / 2646 | 95.6% |
+| es | Español | 2521 / 2646 | 95.3% |
+| fr | Français | 2521 / 2646 | 95.3% |
+| de | Deutsch | 2521 / 2646 | 95.3% |
+| ru | Русский | 2521 / 2646 | 95.3% |
+| pt | Português (Brasil) | 2521 / 2646 | 95.3% |
 
-源文案 2616 条；Client 源码中尚未收录的中文文案 225 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2646 条；Client 源码中尚未收录的中文文案 223 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2644,3 +2644,33 @@
 | 需要登录，点击登录 | Sign in required, click to sign in | ログインが必要です。クリックしてログイン | Se requiere inicio de sesión, pulsa para iniciar | Connexion requise, cliquez pour vous connecter | Anmeldung nötig, zum Anmelden klicken | Требуется вход, нажмите для входа | Login necessário, clique para entrar |
 | 正在刷新状态 | Refreshing status | 状態を更新中 | Actualizando estado | Actualisation de l’état | Status wird aktualisiert | Обновление статуса | Atualizando status |
 | 未分配 | Unassigned | 未割り当て | Sin asignar | Non attribué | Nicht zugewiesen | Не назначено | Não atribuído |
+| 导入会话 | Import session | セッションをインポート | Importar sesión | Importer une session | Session importieren | Импортировать сессию | Importar sessão |
+| 导入 CLI 会话 | Import CLI session | CLI セッションをインポート | Importar sesión de CLI | Importer une session CLI | CLI-Session importieren | Импорт сессии CLI | Importar sessão de CLI |
+| 导入或切换 {agent} 会话 | Import or switch {agent} session | {agent} セッションをインポートまたは切り替え | Importar o cambiar sesión de {agent} | Importer ou changer de session {agent} | {agent}-Session importieren oder wechseln | Импорт или переключение сессии {agent} | Importar ou alternar sessão de {agent} |
+| 从本机 CLI Agent 发现历史会话并导入到当前工作区；已在 Kode 中的会话将直接打开。 | Discover past sessions from local CLI Agents and import them into the current workspace; sessions already in Kode open directly. | ローカル CLI Agent の過去のセッションを検出して現在のワークスペースにインポートします。すでに Kode にあるセッションは直接開きます。 | Descubre sesiones anteriores de los Agents CLI locales e impórtalas al espacio de trabajo actual; las que ya están en Kode se abren directamente. | Découvrez les sessions passées des Agents CLI locaux et importez-les dans l’espace de travail actuel ; celles déjà dans Kode s’ouvrent directement. | Entdecke frühere Sessions lokaler CLI-Agents und importiere sie in den aktuellen Arbeitsbereich; bereits in Kode vorhandene Sessions werden direkt geöffnet. | Находите прошлые сессии локальных CLI Agent и импортируйте их в текущую рабочую область; сессии, уже добавленные в Kode, открываются сразу. | Descubra sessões anteriores de Agents CLI locais e importe-as para o workspace atual; sessões já presentes no Kode abrem diretamente. |
+| 切换到 {agent} 的其他历史会话，未导入会话会自动引入到对应工作区。 | Switch to another past {agent} session; unimported sessions are imported into their workspace automatically. | 別の {agent} の過去セッションに切り替えます。未インポートのセッションは対応するワークスペースに自動インポートされます。 | Cambia a otra sesión anterior de {agent}; las sesiones no importadas se importarán automáticamente a su espacio de trabajo. | Basculez vers une autre session {agent} ; les sessions non importées sont automatiquement ajoutées à leur espace de travail. | Wechsle zu einer anderen früheren {agent}-Session; nicht importierte Sessions werden automatisch in ihren Arbeitsbereich importiert. | Переключитесь на другую прошлую сессию {agent}; неимпортированные сессии автоматически добавятся в соответствующую рабочую область. | Alterne para outra sessão anterior de {agent}; sessões não importadas são importadas automaticamente para o workspace correspondente. |
+| 导入 | Import | インポート | Importar | Importer | Importieren | Импорт | Importar |
+| 恢复打开 | Unarchive & open | 復元して開く | Desarchivar y abrir | Désarchiver et ouvrir | Dearchivieren & öffnen | Разархивировать и открыть | Desarquivar e abrir |
+| 未导入 | Not imported | 未インポート | Sin importar | Non importée | Nicht importiert | Не импортированы | Não importadas |
+| 已在 Kode | In Kode | Kode 内 | En Kode | Dans Kode | In Kode | В Kode | No Kode |
+| 已归档 | Archived | アーカイブ済み | Archivada | Archivée | Archiviert | В архиве | Arquivada |
+| 目录 | Directory | ディレクトリ | Directorio | Répertoire | Verzeichnis | Каталог | Diretório |
+| 短 ID | Short ID | 短縮 ID | ID corto | ID court | Kurz-ID | Краткий ID | ID curto |
+| 清除搜索 | Clear search | 検索をクリア | Borrar búsqueda | Effacer la recherche | Suche leeren | Очистить поиск | Limpar busca |
+| 清除筛选 | Clear filters | フィルターをクリア | Limpiar filtros | Effacer les filtres | Filter zurücksetzen | Сбросить фильтры | Limpar filtros |
+| 复制会话 ID | Copy session ID | セッション ID をコピー | Copiar ID de sesión | Copier l’ID de session | Session-ID kopieren | Скопировать ID сессии | Copiar ID da sessão |
+| 复制工作区路径 | Copy workspace path | ワークスペースのパスをコピー | Copiar ruta del espacio de trabajo | Copier le chemin de l’espace de travail | Arbeitsbereichspfad kopieren | Скопировать путь рабочей области | Copiar caminho do workspace |
+| 没有可导入会话的 CLI Agent。 | No CLI Agent has importable sessions. | インポート可能なセッションを持つ CLI Agent がありません。 | Ningún Agent de CLI tiene sesiones importables. | Aucun Agent CLI ne dispose de sessions importables. | Kein CLI-Agent hat importierbare Sessions. | Нет CLI Agent с сессиями для импорта. | Nenhum Agent de CLI possui sessões importáveis. |
+| 刚刚 | Just now | たった今 | Ahora mismo | À l’instant | Gerade eben | Только что | Agora mesmo |
+| {n} 分钟前 | {n}m ago | {n} 分前 | hace {n} min | il y a {n} min | vor {n} Min. | {n} мин назад | há {n} min |
+| {n} 小时前 | {n}h ago | {n} 時間前 | hace {n} h | il y a {n} h | vor {n} Std. | {n} ч назад | há {n} h |
+| {n} 天前 | {n}d ago | {n} 日前 | hace {n} d | il y a {n} j | vor {n} T. | {n} дн назад | há {n} d |
+| {n} 条 | {n} sessions | {n} 件 | {n} sesiones | {n} sessions | {n} Sessions | {n} шт. | {n} sessões |
+| {shown}/{total} 条 | {shown}/{total} sessions | {shown}/{total} 件 | {shown}/{total} sesiones | {shown}/{total} sessions | {shown}/{total} Sessions | {shown}/{total} шт. | {shown}/{total} sessões |
+| 选择 CLI Agent | Select CLI Agent | CLI Agent を選択 | Seleccionar Agent CLI | Sélectionner un Agent CLI | CLI-Agent auswählen | Выбрать CLI Agent | Selecionar Agent CLI |
+| 导入状态筛选 | Filter by import status | インポート状態で絞り込み | Filtrar por estado de importación | Filtrer par état d’importation | Nach Importstatus filtern | Фильтр по статусу импорта | Filtrar por status de importação |
+| 历史会话列表 | Past sessions | 履歴セッション一覧 | Sesiones anteriores | Sessions passées | Frühere Sessions | Список прошлых сессий | Sessões anteriores |
+| 按标题排序 | Sort by title | タイトルで並び替え | Ordenar por título | Trier par titre | Nach Titel sortieren | Сортировать по названию | Ordenar por título |
+| 按目录排序 | Sort by directory | ディレクトリで並び替え | Ordenar por directorio | Trier par répertoire | Nach Verzeichnis sortieren | Сортировать по каталогу | Ordenar por diretório |
+| 按更新时间排序 | Sort by updated time | 更新日時で並び替え | Ordenar por fecha de actualización | Trier par date de mise à jour | Nach Aktualisierungszeit sortieren | Сортировать по времени обновления | Ordenar por horário de atualização |
+| 选择会话查看完整路径与 ID | Select a session to view its full path and ID | セッションを選択すると完全なパスと ID が表示されます | Selecciona una sesión para ver su ruta completa y su ID | Sélectionnez une session pour voir son chemin complet et son ID | Wähle eine Session, um den vollständigen Pfad und die ID anzuzeigen | Выберите сессию, чтобы увидеть полный путь и ID | Selecione uma sessão para ver o caminho completo e o ID |

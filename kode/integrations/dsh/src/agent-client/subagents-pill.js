@@ -35,7 +35,7 @@
         last_active_at: session.child_last_active_at ?? session.last_active_at, archived: session.child_archived ?? session.archived, recent_floor: session.child_recent_floor ?? session.recent_floor, childSessionId: session.id })),
       ...(Array.isArray(subagents) ? subagents : []).filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
         .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
-          status: subagentStatusLabels[child.status] ? child.status : 'working',
+          status: subagentStatusLabels[child.status] ? child.status : 'working', unread: child.unread === true,
           agent: child.agent ?? undefined, agent_id: child.agent_id ?? undefined, agent_type: child.agent_type ?? undefined, model: child.model,
           started_at: child.started_at, updated_at: child.updated_at,
           last_active_at: child.updated_at, seq: child.seq, prompt: child.prompt, output: child.output, childSessionId: child.child_session_id ?? undefined })),
@@ -83,6 +83,43 @@
       h('section', { className: 'kode-subagent-section' }, h('h4', null, '输出'),
         entry.output?.trim() ? h(PanelMarkdown, { text: entry.output }) : h('p', { className: 'kode-config-note' }, '暂无输出记录。')))
   }
+  const pillStateRanks = { awaiting: 0, failed: 1, done: 2, running: 3, idle: 4 }
+  function subagentDoneStamp(entry) {
+    return `${entry.updated_at ?? ''}:${entry.last_active_at ?? ''}:${entry.output?.length ?? 0}`
+  }
+  function subagentPillEntryState(entry, seenDone) {
+    if (entry.status === 'waiting') return 'awaiting'
+    if (entry.status === 'failed') return 'failed'
+    if (entry.status === 'working') return 'running'
+    if (entry.status === 'completed' && entry.unread === true) {
+      if (seenDone && seenDone.get(entry.key) === subagentDoneStamp(entry)) return 'idle'
+      return 'done'
+    }
+    return 'idle'
+  }
+  function subagentEntryActivityAt(entry) {
+    let latest = 0
+    for (const candidate of [entry.last_active_at, entry.updated_at, entry.started_at]) {
+      const value = typeof candidate === 'number' ? candidate : Date.parse(candidate ?? '')
+      if (Number.isFinite(value) && value > latest) latest = value
+    }
+    return latest
+  }
+  function aggregateSubagentsPillState(states) {
+    let best = 'idle'
+    for (const state of states) {
+      if ((pillStateRanks[state] ?? 4) < (pillStateRanks[best] ?? 4)) best = state
+    }
+    return best
+  }
+  function sortSubagentPillItems(items) {
+    return items
+      .map((item, index) => ({ item, index }))
+      .sort((a, b) => ((pillStateRanks[a.item.state] ?? 4) - (pillStateRanks[b.item.state] ?? 4))
+        || (subagentEntryActivityAt(b.item.entry) - subagentEntryActivityAt(a.item.entry))
+        || (a.index - b.index))
+      .map(row => row.item)
+  }
   function subagentRowAvatarState(entry) {
     if (typeof panelAvatarState === 'function') return panelAvatarState(entry.status, { unread: entry.unread })
     return { working: 'running', waiting: 'awaiting', failed: 'failed', completed: 'done' }[entry.status] ?? 'idle'
@@ -101,7 +138,7 @@
     if (agentInfo?.type && agentInfo?.name && agentInfo.name !== 'Agent') return agentInfo.name
     return String(resolvedType || '').trim()
   }
-  function subagentRowLeading(entry, { directorySessions, rosterAgents, rosterBots, avatarRules, avatars }) {
+  function resolveSubagentAvatar(entry, { directorySessions, rosterAgents, rosterBots, avatarRules, avatars }) {
     const directoryRow = entry.childSessionId != null
       ? directorySessions?.find(item => String(item.id) === String(entry.childSessionId))
       : undefined
@@ -128,6 +165,10 @@
       })
       : (explicitAvatar ? { ...agentInfo.profile, avatar: explicitAvatar } : agentInfo.profile)
     const hasAgentIdentity = Boolean(agentInfo.type || agentInfo.profile?.monogram || resolvedProfile?.avatar?.id)
+    return { directoryRow, agentInfo, agentLabel, resolvedProfile, hasAgentIdentity }
+  }
+  function subagentRowLeading(entry, context) {
+    const { agentLabel, resolvedProfile, hasAgentIdentity } = resolveSubagentAvatar(entry, context)
     if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar === 'function') {
       return {
         isAvatar: true,
@@ -145,6 +186,42 @@
       node: h(IconUsersOutlineRegular, { size: 16 }),
     }
   }
+  function subagentPillLeading(items, { cliSubagentCount }) {
+    const FallbackIcon = cliSubagentCount === 0 ? IconBranchOutlineRegular : IconUsersOutlineRegular
+    const hasAnyIdentity = typeof AgentAvatar === 'function' && items.some(item => item.resolved.hasAgentIdentity)
+    if (!hasAnyIdentity) {
+      return {
+        isStack: false,
+        node: h('span', { className: 'kode-subagents-pill-icon', 'aria-hidden': true }, h(FallbackIcon, { size: 14 })),
+      }
+    }
+    const sorted = sortSubagentPillItems(items)
+    const maxVisible = 3
+    const visible = sorted.slice(0, maxVisible)
+    const overflow = Math.max(0, sorted.length - visible.length)
+    const allIdle = sorted.every(item => item.state === 'idle')
+    return {
+      isStack: true,
+      node: h('span', { className: 'kode-subagents-stack', 'data-all-idle': allIdle ? '' : undefined, 'aria-hidden': true },
+        ...visible.map((item, idx) => h('span', {
+          key: item.entry.key,
+          className: 'kode-subagents-stack-slot',
+          'data-entry-state': item.state,
+          'data-idle-dim': item.state === 'idle' ? '' : undefined,
+          style: { zIndex: maxVisible - idx },
+        },
+        item.resolved.hasAgentIdentity
+          ? h(AgentAvatar, {
+            profile: item.resolved.resolvedProfile,
+            size: 20,
+            status: item.state,
+          })
+          : h('span', { className: 'kode-subagents-stack-fallback', 'data-avatar-state': item.state },
+            h(item.entry.type === 'subagent' ? IconUsersOutlineRegular : IconBranchOutlineRegular, { size: 12 }),
+            item.state !== 'idle' && h('span', { className: 'kode-subagents-stack-dot', 'data-st': item.state })))),
+        overflow > 0 && h('span', { className: 'kode-subagents-stack-overflow' }, `+${overflow}`)),
+    }
+  }
   function subagentMetaTag(label, className, tone, title) {
     const props = { className: `kode-settings-tag ${className}` }
     if (title) props.title = title
@@ -154,6 +231,7 @@
   /** Single pill and panel that clearly distinguishes child sessions (`子会话`) from CLI subagents (`Subagent`). */
   function SubagentsPill({ entries, onOpenSession }) {
     const [open, setOpen] = useState(false), [selected, setSelected] = useState(null), [now, setNow] = useState(() => Date.now())
+    const [seenDone, setSeenDone] = useState(() => new Map())
     const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const isRemoteHost = Boolean(typeof devicesSnapshot === 'object' && devicesSnapshot?.activeDeviceId)
@@ -168,15 +246,70 @@
     const runningSessions = sessionEntries.filter(isActiveEntry).length
     const runningSubagents = cliSubagentEntries.filter(isActiveEntry).length
     const running = runningSessions + runningSubagents
+    const unreadSignature = entries.map(entry => `${entry.key}:${entry.status}:${entry.unread ? 1 : 0}:${subagentDoneStamp(entry)}`).join('|')
+    useEffect(() => {
+      setSeenDone(prev => {
+        if (!prev.size) return prev
+        const activeUnread = new Map()
+        for (const entry of entries) {
+          if (entry.status === 'completed' && entry.unread === true) activeUnread.set(entry.key, subagentDoneStamp(entry))
+        }
+        let changed = false
+        const next = new Map()
+        for (const [key, stamp] of prev) {
+          if (activeUnread.get(key) === stamp) next.set(key, stamp)
+          else changed = true
+        }
+        return changed ? next : prev
+      })
+    }, [unreadSignature])
     useEffect(() => {
       if (!open || !running) return
       const timer = setInterval(() => setNow(Date.now()), 1000)
       return () => clearInterval(timer)
     }, [open, running])
     if (!entries.length) return null
+    const avatarContextData = {
+      directorySessions,
+      rosterAgents,
+      rosterBots,
+      avatarRules: isRemoteHost ? undefined : avatarRules?.rules,
+      avatars: avatarLibrary?.avatars,
+    }
+    const resolvedItems = entries.map(entry => ({
+      entry,
+      state: subagentPillEntryState(entry, seenDone),
+      resolved: resolveSubagentAvatar(entry, avatarContextData),
+    }))
+    const aggState = aggregateSubagentsPillState(resolvedItems.map(item => item.state))
+    const awaitingCount = resolvedItems.filter(item => item.state === 'awaiting').length
+    const failedCount = resolvedItems.filter(item => item.state === 'failed').length
+    const unreadDoneCount = resolvedItems.filter(item => item.state === 'done').length
+    const acknowledgeUnreadDone = targetEntries => {
+      setSeenDone(prev => {
+        const next = new Map(prev)
+        let changed = false
+        for (const entry of targetEntries) {
+          if (entry.status === 'completed' && entry.unread === true) {
+            const stamp = subagentDoneStamp(entry)
+            if (next.get(entry.key) !== stamp) {
+              next.set(entry.key, stamp)
+              changed = true
+            }
+          }
+        }
+        return changed ? next : prev
+      })
+    }
     const choose = entry => {
+      acknowledgeUnreadDone([entry])
       if (entry.childSessionId != null && onOpenSession) { setOpen(false); onOpenSession(entry.childSessionId) }
       else setSelected(entry)
+    }
+    const toggleOpen = () => {
+      setNow(Date.now())
+      if (!open) acknowledgeUnreadDone(entries)
+      setOpen(value => !value)
     }
     const mixed = sessionEntries.length > 0 && cliSubagentEntries.length > 0
     const groups = mixed
@@ -186,22 +319,17 @@
     const sessionShortLabel = runningSessions ? `${runningSessions}/${sessionEntries.length} 子会话` : `${sessionEntries.length} 子会话`
     const subagentFullLabel = runningSubagents ? `${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中` : `${cliSubagentEntries.length} 个 Subagent`
     const subagentShortLabel = runningSubagents ? `${runningSubagents}/${cliSubagentEntries.length} Subagent` : `${cliSubagentEntries.length} Subagent`
-    const fullLabel = [sessionEntries.length ? sessionFullLabel : '', cliSubagentEntries.length ? subagentFullLabel : ''].filter(Boolean).join('，')
+    const stateSuffix = awaitingCount > 0 ? `${awaitingCount} 个等待审核` : failedCount > 0 ? `${failedCount} 个失败` : unreadDoneCount > 0 ? `${unreadDoneCount} 个已完成未读` : ''
+    const fullLabel = [sessionEntries.length ? sessionFullLabel : '', cliSubagentEntries.length ? subagentFullLabel : '', stateSuffix].filter(Boolean).join('，')
     const shortLabel = [sessionEntries.length ? sessionShortLabel : '', cliSubagentEntries.length ? subagentShortLabel : ''].filter(Boolean).join(' · ')
     const panelLabel = mixed ? '子会话与 Subagent' : sessionEntries.length ? '子会话' : 'Subagent'
-    const PillIcon = cliSubagentEntries.length === 0 ? IconBranchOutlineRegular : IconUsersOutlineRegular
+    const pillLeading = subagentPillLeading(resolvedItems, { cliSubagentCount: cliSubagentEntries.length })
     return h('div', { className: 'kode-subagents-dock', 'data-open': open ? '' : undefined },
       open && h('div', { className: 'kode-subagents-panel', role: 'list', 'aria-label': panelLabel },
         ...groups.map(([title, rows]) => h('section', { key: title, className: 'kode-subagents-group' },
           h('h4', null, title),
           ...rows.map(entry => {
-            const leading = subagentRowLeading(entry, {
-              directorySessions,
-              rosterAgents,
-              rosterBots,
-              avatarRules: isRemoteHost ? undefined : avatarRules?.rules,
-              avatars: avatarLibrary?.avatars,
-            })
+            const leading = subagentRowLeading(entry, avatarContextData)
             const agentLabel = leading.agentLabel
             const modelLabel = entry.model ? (typeof shortModelLabel === 'function' ? shortModelLabel(entry.model) : entry.model) : ''
             return h('button', { key: entry.key, type: 'button', role: 'listitem', className: 'kode-subagents-row', 'data-status': entry.status, onClick: () => choose(entry) },
@@ -216,10 +344,22 @@
                 : entry.status === 'failed' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }),
               h(IconChevronRightOutlineRegular, { size: 14, 'aria-hidden': true }))
           })))),
-      h('button', { type: 'button', className: 'kode-subagents-pill', 'aria-expanded': open, 'aria-label': fullLabel, title: fullLabel, onClick: () => { setNow(Date.now()); setOpen(value => !value) } },
-        h(PillIcon, { size: 14, 'aria-hidden': true }),
-        h('span', null, shortLabel),
-        running > 0 && h('span', { className: 'kode-subagents-live', 'aria-hidden': true })),
+      h('button', {
+        type: 'button',
+        className: 'kode-subagents-pill',
+        'data-pill-state': aggState,
+        'data-has-avatars': pillLeading.isStack ? '' : undefined,
+        'aria-expanded': open,
+        'aria-label': fullLabel,
+        title: fullLabel,
+        onClick: toggleOpen,
+      },
+      h('span', { className: 'kode-subagents-aura-wash', 'aria-hidden': true }),
+      h('span', { className: 'kode-subagents-aura-rim', 'aria-hidden': true }),
+      h('span', { className: 'kode-subagents-pill-content' },
+        pillLeading.node,
+        h('span', { className: 'kode-subagents-pill-label' }, shortLabel),
+        h(IconChevronDownOutlineRegular, { size: 12, className: 'kode-subagents-pill-chevron', 'aria-hidden': true }))),
       selected && h(SubagentDetails, { entry: selected, onClose: () => setSelected(null) }))
   }
   // Local conversations: links come from Kode's session tree, in-process
@@ -314,7 +454,7 @@
         title: row?.title ?? row?.projections?.values?.title ?? link.title,
         child_kind: link.kind,
         status,
-        unread: Boolean(statusState?.completionUnread),
+        unread: Boolean(statusState?.completionUnread ?? row?.completionUnread),
         agent: link.agent || rowAgent || directoryRow?.agent?.name || botRow?.agent || botOwner?.backend_key || undefined,
         agent_id: link.agent_id || rowAgentId || directoryRow?.agent?.id || botRow?.agent_id || botOwner?.agent_id || undefined,
         agent_type: link.agent_type || rowAgentType || directoryRow?.agent?.type || botRow?.agent_type || botOwner?.agent_type || undefined,

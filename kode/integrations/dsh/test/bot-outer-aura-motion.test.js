@@ -297,17 +297,21 @@ test('BotsNest mounts Scheme 1 outer aura DOM, data-bot-state, data-selected, an
 test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU point-symmetric avatar spin, hollow mask-composite rings, orthogonal selected Chrome bar, and untouched Plan A awaiting/done stationary beacon/twinkle', () => {
   assert.doesNotMatch(stylesSource, /@property --kode-aura-angle|kode-aura-orbit-|kode-aura-breathe-/, 'removes main-thread @property angle repaints and legacy cubic-bezier/ease-in-out orbits')
   assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:var\(--dsw-radius-md,8px\);corner-shape:round\}/)
-  assert.match(stylesSource, /\.kode-bot-outer-aura\{position:absolute;inset:-2\.5px;border-radius:calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\);corner-shape:round;padding:1\.75px;overflow:hidden;isolation:isolate;pointer-events:none;-webkit-mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);-webkit-mask-composite:xor;mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude;/)
-  // v6 C1 working states: 17-stop gamma=0.65 flattened-sine dual-half counter-flow + rotate(180deg) + soft wash, and 33-stop 180° point-symmetric GPU avatar spin
+  assert.match(stylesSource, /\.kode-bot-outer-aura\{position:absolute;inset:-2\.5px;border-radius:calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\);corner-shape:round;padding:1\.75px;overflow:hidden;contain:paint;isolation:isolate;pointer-events:none;-webkit-mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);-webkit-mask-composite:xor;mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude;/)
+  assert.doesNotMatch(stylesSource, /\.kode-bot-aura-glow\{[^}]*filter:\s*drop-shadow/, 'removes per-frame filter:drop-shadow rasterization on continuous aura animations')
+  // v6 C1 working states: 17-stop gamma=0.65 flattened-sine dual-half GPU translate3d counter-flow + rotate(180deg) + GPU soft wash, and 33-stop 180° point-symmetric GPU avatar spin
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=running\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(59,113,232,0\.369\) 0\.0%,[^}]*rgba\(137,180,251,0\.980\) 50\.0%,[^}]*rgba\(59,113,232,0\.369\) 100\.0%\);--kode-aura-wash:/)
   assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=running\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(85,150,255,0\.369\) 0\.0%,[^}]*rgba\(172,211,255,0\.980\) 50\.0%,[^}]*rgba\(85,150,255,0\.369\) 100\.0%\);--kode-aura-wash:/)
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=delegating\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(124,58,237,0\.369\) 0\.0%,[^}]*rgba\(178,144,250,0\.980\) 50\.0%,[^}]*rgba\(124,58,237,0\.369\) 100\.0%\);--kode-aura-wash:/)
   assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=delegating\]\{[^}]*--kode-aura-stream:linear-gradient\(90deg,rgba\(167,139,250,0\.369\) 0\.0%,[^}]*rgba\(213,200,254,0\.980\) 50\.0%,[^}]*rgba\(167,139,250,0\.369\) 100\.0%\);--kode-aura-wash:/)
-  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)>\.kode-bot-aura-glow::before\{[^}]*background-image:var\(--kode-aura-wash\);background-size:100% 100%,260px 100%;[^}]*animation:kode-aura-wash-260 2600ms linear infinite\}/)
-  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::before,\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::after\{[^}]*background-image:var\(--kode-aura-stream\);background-size:260px 100%;background-position:64px 0;background-repeat:repeat-x;--kode-half-feather:linear-gradient\(to bottom,#000 0%,#000 34%,rgba\(0,0,0,\.72\) 50%,rgba\(0,0,0,\.24\) 62%,transparent 74%\);[^}]*animation:kode-aura-stream-260 2600ms linear infinite\}/)
-  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::after\{transform:rotate\(180deg\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)>\.kode-bot-aura-glow::before\{[^}]*background-image:var\(--kode-aura-wash\);will-change:transform,opacity;animation:kode-aura-wash-260 2600ms linear infinite\}/)
+  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::before,\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::after\{[^}]*inset:0 -260px;[^}]*background-image:var\(--kode-aura-stream\);background-size:260px 100%;background-position:64px 0;background-repeat:repeat-x;--kode-half-feather:linear-gradient\(to bottom,#000 0%,#000 34%,rgba\(0,0,0,\.72\) 50%,rgba\(0,0,0,\.24\) 62%,transparent 74%\);[^}]*will-change:transform;animation:kode-aura-stream-260 2600ms linear infinite\}/)
+  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-outer-aura::after\{transform:rotate\(180deg\);animation-name:kode-aura-stream-260-rev\}/)
   assert.match(stylesSource, /\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\]\)>\.kode-agent-avatar-face::before\{background:var\(--kode-avatar-conic\);will-change:transform;animation:kode-aura-gpu-spin 2990ms linear infinite\}/)
-  assert.match(stylesSource, /@keyframes kode-aura-stream-260\{from\{background-position:64px 0\}to\{background-position:324px 0\}\}/)
+  assert.match(stylesSource, /@keyframes kode-aura-stream-260\{from\{transform:translate3d\(0,0,0\)\}to\{transform:translate3d\(260px,0,0\)\}\}/)
+  assert.match(stylesSource, /@keyframes kode-aura-stream-260-rev\{from\{transform:rotate\(180deg\) translate3d\(0,0,0\)\}to\{transform:rotate\(180deg\) translate3d\(260px,0,0\)\}\}/)
+  assert.match(stylesSource, /@keyframes kode-aura-wash-260\{0%\{transform:translate3d\(0%,0,0\);opacity:0\}15%\{opacity:1\}85%\{opacity:1\}100%\{transform:translate3d\(100%,0,0\);opacity:0\}\}/)
+  assert.doesNotMatch(stylesSource, /@keyframes kode-aura-[^{]*\{[^}]*background-position/, 'no aura keyframe animates background-position on the main thread')
   assert.match(stylesSource, /@keyframes kode-aura-gpu-spin\{from\{transform:rotate\(35deg\) translateZ\(0\)\}to\{transform:rotate\(395deg\) translateZ\(0\)\}\}/)
   // Plan A awaiting: stationary pill-dashed frame + warm echo + 2.0s asymmetric double-beat beacon, ZERO orbit
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\] \.kode-bot-outer-aura\{[^}]*stroke-linecap='round'[^}]*stroke-dasharray='7 5\.5'[^}]*animation:kode-beacon-double 2000ms ease-in-out infinite\}/)
@@ -623,23 +627,87 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     }
     const [m0, , , m3] = samples
 
-    // C1 partner cards: ::before (top half) and ::after (rotate(180deg) bottom half) stream counter-directionally at 2.6s linear
+    // C1 partner cards: ::before (top half) and ::after (rotate(180deg) bottom half) stream counter-directionally on GPU transform at 2.6s linear
     for (const prefix of ['cardRunning', 'cardDelegating']) {
       const top = m0[`${prefix}Before`]
       const bot = m0[`${prefix}After`]
       const wash = m0[`${prefix}Wash`]
       assert.equal(top.animationName, 'kode-aura-stream-260')
-      assert.equal(bot.animationName, 'kode-aura-stream-260')
+      assert.equal(bot.animationName, 'kode-aura-stream-260-rev')
       assert.equal(top.animationDuration, '2.6s')
       assert.equal(bot.animationDuration, '2.6s')
       assert.equal(top.animationTiming, 'linear')
-      assert.equal(top.transform, 'none', `${prefix}Before top half stays unrotated`)
+      assert.match(top.transform, /^matrix\(1, 0, 0, 1,/, `${prefix}Before top half translates horizontally without rotation (${top.transform})`)
       assert.match(bot.transform, /^matrix\(-1,/, `${prefix}After bottom half rotates 180deg for point-symmetric counter-flow (${bot.transform})`)
-      assert.notEqual(m0[`${prefix}Before`].bgPos, m3[`${prefix}Before`].bgPos, `${prefix}Before background-position streams across frames`)
-      assert.notEqual(m0[`${prefix}After`].bgPos, m3[`${prefix}After`].bgPos, `${prefix}After background-position streams across frames`)
+      assert.notEqual(m0[`${prefix}Before`].transform, m3[`${prefix}Before`].transform, `${prefix}Before GPU transform streams across frames`)
+      assert.notEqual(m0[`${prefix}After`].transform, m3[`${prefix}After`].transform, `${prefix}After GPU transform streams across frames`)
+      assert.equal(m0[`${prefix}Before`].bgPos, m3[`${prefix}Before`].bgPos, `${prefix}Before background-position stays static (no paint thrash)`)
+      assert.equal(m0[`${prefix}After`].bgPos, m3[`${prefix}After`].bgPos, `${prefix}After background-position stays static (no paint thrash)`)
       assert.equal(wash.animationName, 'kode-aura-wash-260')
       assert.equal(wash.animationDuration, '2.6s')
+      assert.notEqual(m0[`${prefix}Wash`].transform, m3[`${prefix}Wash`].transform, `${prefix}Wash GPU transform slides across frames`)
+      assert.equal(m0[`${prefix}Wash`].bgPos, m3[`${prefix}Wash`].bgPos, `${prefix}Wash background-position stays static`)
     }
+
+    // Verify GPU compositor properties (contain: paint, filter: none, transform-only keyframes) across BOTH dark and light themes
+    for (const theme of ['dark', 'light']) {
+      await evalJs(theme === 'dark'
+        ? `document.body.setAttribute('data-ds-dark-theme', 'true')`
+        : `document.body.removeAttribute('data-ds-dark-theme')`)
+      const gpuAudit = await evalJs(`(() => {
+        const inspect = id => {
+          const line = document.getElementById('line-' + id);
+          const glow = line.querySelector(':scope > .kode-bot-aura-glow');
+          const aura = document.getElementById('aura-' + id);
+          const glowCs = getComputedStyle(glow);
+          const auraCs = getComputedStyle(aura);
+          const beforeCs = getComputedStyle(aura, '::before');
+          const afterCs = getComputedStyle(aura, '::after');
+          const washCs = getComputedStyle(glow, '::before');
+          const animProps = aura.getAnimations({ subtree: true }).map(a => ({
+            pseudo: a.effect?.pseudoElement ?? null,
+            props: [...new Set((a.effect?.getKeyframes?.() ?? []).flatMap(k => Object.keys(k).filter(p => !['offset', 'computedOffset', 'easing', 'composite'].includes(p))))],
+          }));
+          const washProps = glow.getAnimations({ subtree: true })
+            .filter(a => a.effect?.pseudoElement === '::before')
+            .flatMap(a => (a.effect?.getKeyframes?.() ?? []).flatMap(k => Object.keys(k).filter(p => !['offset', 'computedOffset', 'easing', 'composite'].includes(p))));
+          const glowRect = glow.getBoundingClientRect();
+          return {
+            glowFilter: glowCs.filter,
+            auraContain: auraCs.contain,
+            auraOverflow: auraCs.overflow,
+            beforeWillChange: beforeCs.willChange,
+            afterWillChange: afterCs.willChange,
+            beforeTransform: beforeCs.transform,
+            afterTransform: afterCs.transform,
+            beforeBgImage: beforeCs.backgroundImage,
+            afterBgImage: afterCs.backgroundImage,
+            washWidthRatio: (parseFloat(washCs.width) || 0) / Math.max(1, glowRect.width),
+            animProps,
+            washProps: [...new Set(washProps)],
+          };
+        };
+        return { running: inspect('running-sel'), delegating: inspect('delegating') };
+      })()`)
+      for (const state of ['running', 'delegating']) {
+        const info = gpuAudit[state]
+        assert.equal(info.glowFilter, 'none', `${theme}/${state}: removes filter:drop-shadow from animating glow container`)
+        assert.equal(info.auraContain, 'paint', `${theme}/${state}: .kode-bot-outer-aura uses contain:paint`)
+        assert.equal(info.auraOverflow, 'hidden', `${theme}/${state}: .kode-bot-outer-aura clips widened stream pseudo-elements`)
+        assert.equal(info.beforeWillChange, 'transform', `${theme}/${state}: ::before promotes transform layer`)
+        assert.equal(info.afterWillChange, 'transform', `${theme}/${state}: ::after promotes transform layer`)
+        assert.equal(info.beforeBgImage, info.afterBgImage, `${theme}/${state}: top and bottom halves share identical 17-stop gradient for center symmetry`)
+        assert.match(info.beforeTransform, /^matrix\(1, 0, 0, 1,/, `${theme}/${state}: ::before translates without rotation`)
+        assert.match(info.afterTransform, /^matrix\(-1,/, `${theme}/${state}: ::after keeps 180deg point-symmetric rotation`)
+        assert.ok(info.washWidthRatio > 0.45 && info.washWidthRatio < 0.55, `${theme}/${state}: wash sheen stays bounded inside card (width ratio=${info.washWidthRatio})`)
+        const beforeAnim = info.animProps.find(a => a.pseudo === '::before')
+        const afterAnim = info.animProps.find(a => a.pseudo === '::after')
+        assert.deepEqual(beforeAnim?.props, ['transform'], `${theme}/${state}: ::before keyframes animate transform only`)
+        assert.deepEqual(afterAnim?.props, ['transform'], `${theme}/${state}: ::after keyframes animate transform only`)
+        assert.ok(info.washProps.includes('transform') && !info.washProps.includes('backgroundPosition'), `${theme}/${state}: wash keyframes animate transform (no backgroundPosition)`)
+      }
+    }
+    await evalJs(`document.body.setAttribute('data-ds-dark-theme', 'true')`)
 
     // Working circular avatars actively rotate ::before on GPU compositor while parent face notch mask stays stationary
     for (const key of ['railRunning', 'railDelegating', 'compactRailRunning', 'avRunning', 'avDelegating']) {

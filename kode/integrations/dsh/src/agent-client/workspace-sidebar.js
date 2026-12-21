@@ -699,9 +699,327 @@
   function remoteWorkspaceSidebar(snap, wide) {
     return h(RemoteDeviceSidebar, { key: snap.activeDeviceId, device: activeDirectoryDevice(snap), wide: wide !== false })
   }
+  function ImportSessionModal({
+    open, target, rows, totalCount = rows.length, query, onQueryChange,
+    statusFilter, onStatusFilterChange, sort, onSortChange,
+    nativePage, busy, error, onSelectProfile, onActivateRow, onLoadMore, onClose,
+  }) {
+    const [selectedThreadId, setSelectedThreadId] = useState(null)
+    const [copiedField, setCopiedField] = useState('')
+    const searchInputRef = useRef(null)
+    const listRef = useRef(null)
+    const copyTimerRef = useRef(null)
+    const activeRow = rows.find(row => row.nativeThreadId === selectedThreadId) ?? rows[0] ?? null
+    const activeThreadId = activeRow?.nativeThreadId ?? null
+    useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current) }, [])
+    useEffect(() => { setCopiedField('') }, [activeThreadId, open])
+    const isGlobal = Boolean(target?.global) || !target?.sessionId
+    const agentName = target?.profile?.name ?? 'CLI'
+    const title = isGlobal ? kodeT('导入 CLI 会话') : kodeT('导入或切换 {agent} 会话', { agent: agentName })
+    const description = isGlobal
+      ? kodeT('从本机 CLI Agent 发现历史会话并导入到当前工作区；已在 Kode 中的会话将直接打开。')
+      : kodeT('切换到 {agent} 的其他历史会话，未导入会话会自动引入到对应工作区。', { agent: agentName })
+    const toggleSort = key => {
+      if (sort.key === key) onSortChange({ key, dir: sort.dir === 'desc' ? 'asc' : 'desc' })
+      else onSortChange({ key, dir: key === 'updatedAt' ? 'desc' : 'asc' })
+    }
+    const copyDetail = async (field, text) => {
+      if (!text) return
+      let ok = false
+      try {
+        if (globalThis.navigator?.clipboard?.writeText) {
+          await globalThis.navigator.clipboard.writeText(text)
+          ok = true
+        }
+      } catch { /* fallback below */ }
+      if (!ok && typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
+        try {
+          const area = document.createElement('textarea')
+          area.value = text
+          area.setAttribute('readonly', '')
+          area.style.position = 'fixed'
+          area.style.opacity = '0'
+          document.body.appendChild(area)
+          area.select()
+          ok = document.execCommand('copy')
+          area.remove()
+        } catch { /* ignore */ }
+      }
+      if (ok) {
+        setCopiedField(field)
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = setTimeout(() => setCopiedField(prev => prev === field ? '' : prev), 1600)
+      }
+    }
+    const onKeyDownCapture = event => {
+      if (!open || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
+      const tag = event.target?.tagName
+      const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      if (event.key === 'Escape') {
+        if (query) {
+          event.preventDefault()
+          event.stopPropagation()
+          onQueryChange('')
+        }
+        return
+      }
+      if (event.key === '/' && !isInput) {
+        event.preventDefault()
+        event.stopPropagation()
+        searchInputRef.current?.focus?.()
+        searchInputRef.current?.select?.()
+        return
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (!rows.length) return
+        event.preventDefault()
+        event.stopPropagation()
+        const idx = rows.findIndex(row => row.nativeThreadId === activeThreadId)
+        const nextIdx = event.key === 'ArrowDown'
+          ? (idx < 0 ? 0 : (idx + 1) % rows.length)
+          : (idx <= 0 ? rows.length - 1 : idx - 1)
+        const nextRow = rows[nextIdx]
+        setSelectedThreadId(nextRow.nativeThreadId)
+        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(nextRow.nativeThreadId)
+          : String(nextRow.nativeThreadId).replace(/"/g, '\\"')
+        listRef.current?.querySelector?.(`[data-thread-id="${escaped}"]`)?.scrollIntoView?.({ block: 'nearest' })
+        return
+      }
+      if (event.key === 'Enter') {
+        const button = event.target?.closest?.('button')
+        if (button && !button.hasAttribute('data-kode-import-row-action')) return
+        if (activeRow && !busy) {
+          event.preventDefault()
+          event.stopPropagation()
+          void onActivateRow(activeRow)
+        }
+      }
+    }
+    const sortArrow = key => sort.key === key ? h('span', { className: 'kode-import-sort-arrow', 'aria-hidden': true }, sort.dir === 'desc' ? '↓' : '↑') : null
+    const sortAria = key => sort.key === key ? (sort.dir === 'desc' ? 'descending' : 'ascending') : 'none'
+    const hasFilter = Boolean(query.trim()) || statusFilter !== 'all'
+    const now = Date.now()
+    const errorMessage = nativePage.error || error
+    const showSkeleton = Boolean(nativePage.loading && !rows.length)
+    return h(Modal, {
+      open,
+      title,
+      description,
+      closeLabel: '关闭',
+      className: 'kode-import-dialog',
+      contentClassName: 'kode-import-dialog-content',
+      onClose,
+      onKeyDownCapture,
+    },
+      h('div', { className: 'kode-import-shell', 'data-kode-import-modal': 'c' },
+        target?.choices?.length > 1 && h('div', { className: 'kode-import-tabs', role: 'tablist', 'aria-label': '选择 CLI Agent' },
+          ...target.choices.map(choice => {
+            const active = choice.id === target.profile?.id
+            return h('button', {
+              key: choice.id,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': active,
+              'data-active': active ? 'true' : undefined,
+              'data-agent-id': choice.id,
+              className: 'kode-import-tab',
+              disabled: busy,
+              onClick: () => onSelectProfile(choice),
+            },
+              h('span', { className: 'kode-import-tab-icon', 'aria-hidden': true },
+                h(AgentAvatar, { profile: choice, host: target.hostId, size: 16 })),
+              h('span', { className: 'kode-import-tab-name' }, choice.name))
+          })),
+        h('div', { className: 'kode-import-toolbar' },
+          h('div', { className: 'kode-import-search' },
+            h(IconSearchOutlineRegular, { size: 14, 'aria-hidden': true }),
+            h('input', {
+              ref: searchInputRef,
+              type: 'text',
+              'data-modal-autofocus': true,
+              value: query,
+              placeholder: '名称、工作区或原生会话 ID',
+              'aria-label': '搜索会话',
+              spellCheck: false,
+              onChange: event => onQueryChange(event.target.value),
+            }),
+            query && h('button', {
+              type: 'button',
+              className: 'kode-import-search-clear',
+              'aria-label': '清除搜索',
+              title: '清除搜索',
+              onClick: () => { onQueryChange(''); searchInputRef.current?.focus?.() },
+            }, '×'),
+            h('kbd', { className: 'kode-import-kbd', 'aria-hidden': true }, '/')),
+          h('div', { className: 'kode-import-filters', role: 'group', 'aria-label': '导入状态筛选' },
+            ...[['all', '全部'], ['new', '未导入'], ['imported', '已在 Kode']].map(([key, label]) =>
+              h('button', {
+                key,
+                type: 'button',
+                className: 'kode-import-filter-chip',
+                'aria-pressed': statusFilter === key,
+                'data-active': statusFilter === key ? 'true' : undefined,
+                'data-filter': key,
+                onClick: () => onStatusFilterChange(key),
+              }, label)))),
+        nativePage.supported === false && h('div', { className: 'kode-import-banner', 'data-tone': 'warn', role: 'status' },
+          h(IconInfoOutlineRegular, { size: 14, 'aria-hidden': true }),
+          h('span', null, '此 Agent 未提供会话列表，当前显示 Kode 已记录的会话。')),
+        errorMessage && (rows.length > 0 || !nativePage.error) && h('div', { className: 'kode-import-banner', 'data-tone': 'error', role: 'alert' },
+          h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }),
+          h('span', { className: 'kode-import-banner-text' }, errorMessage),
+          nativePage.error && h('button', {
+            type: 'button',
+            className: 'kode-import-retry-btn',
+            disabled: busy || nativePage.loading,
+            onClick: () => onLoadMore(nativePage.next),
+          }, '重试读取')),
+        h('div', { className: 'kode-import-table-wrap' },
+          h('div', { className: 'kode-import-thead', role: 'row' },
+            h('button', {
+              type: 'button',
+              className: 'kode-import-sort-btn',
+              'data-sort': 'title',
+              'aria-sort': sortAria('title'),
+              'aria-label': '按标题排序',
+              onClick: () => toggleSort('title'),
+            }, h('span', null, '标题'), sortArrow('title')),
+            h('button', {
+              type: 'button',
+              className: 'kode-import-sort-btn',
+              'data-sort': 'cwd',
+              'aria-sort': sortAria('cwd'),
+              'aria-label': '按目录排序',
+              onClick: () => toggleSort('cwd'),
+            }, h('span', null, '目录'), sortArrow('cwd')),
+            h('span', { className: 'kode-import-col-head kode-import-col-id' }, '短 ID'),
+            h('button', {
+              type: 'button',
+              className: 'kode-import-sort-btn is-right kode-import-col-time',
+              'data-sort': 'updatedAt',
+              'aria-sort': sortAria('updatedAt'),
+              'aria-label': '按更新时间排序',
+              onClick: () => toggleSort('updatedAt'),
+            }, h('span', null, '更新时间'), sortArrow('updatedAt')),
+            h('span', { className: 'kode-import-col-head is-right' }, '操作')),
+          h('div', {
+            ref: listRef,
+            className: 'kode-import-tbody',
+            role: 'listbox',
+            'aria-label': '历史会话列表',
+            'aria-busy': Boolean(nativePage.loading),
+          },
+            showSkeleton && h('div', { className: 'kode-import-skeleton kode-skeleton', 'aria-busy': true },
+              h(LoadingStatus, { label: '正在读取 Agent 会话…' }),
+              ...[74, 58, 82, 64, 70, 52].map((width, index) => h('div', { key: index, className: 'kode-import-skel-row', 'aria-hidden': true },
+                h(SkeletonBar, { width: `${width}%` }),
+                h(SkeletonBar, { width: '72%' }),
+                h('span', { className: 'kode-import-col-id' }, h(SkeletonBar, { width: '68px' })),
+                h('span', { className: 'kode-import-col-time kode-import-skel-right' }, h(SkeletonBar, { width: '44px' })),
+                h('span', { className: 'kode-import-skel-right' }, h(SkeletonBar, { width: '48px' }))))),
+            !showSkeleton && !rows.length && h('div', { className: 'kode-import-empty', role: nativePage.error ? 'alert' : 'status', 'data-tone': nativePage.error ? 'error' : undefined },
+              nativePage.error && h(IconWarningOutlineRegular, { size: 18, className: 'kode-import-empty-icon', 'aria-hidden': true }),
+              h('p', { className: 'kode-import-empty-title' },
+                nativePage.error
+                  ? errorMessage
+                  : hasFilter
+                    ? (nativePage.next ? '已加载的会话中没有匹配项。' : '没有匹配的历史会话。')
+                    : '没有匹配的历史会话。'),
+              h('div', { className: 'kode-import-empty-actions' },
+                nativePage.error && h(Button, { size: 'sm', variant: 'outline', className: 'kode-import-retry-btn', disabled: busy || nativePage.loading, onClick: () => onLoadMore(nativePage.next) }, '重试读取'),
+                !nativePage.error && nativePage.next && h(Button, { size: 'sm', variant: 'primary', disabled: busy || nativePage.loading, onClick: () => onLoadMore(nativePage.next) }, '加载更多会话'),
+                !nativePage.error && hasFilter && h(Button, { size: 'sm', variant: 'outline', onClick: () => { onQueryChange(''); onStatusFilterChange('all') } }, '清除筛选'))),
+            ...rows.map(row => {
+              const active = row.nativeThreadId === activeThreadId
+              const cwd = splitResumeCwd(row.cwd)
+              const act = resumeRowAction(row)
+              const rel = formatResumeRelativeTime(row.updatedAt, now, kodeT)
+              const fullTs = formatResumeFullTime(row.updatedAt)
+              return h('div', {
+                key: row.nativeThreadId,
+                className: 'kode-import-row',
+                role: 'option',
+                'aria-selected': active,
+                'data-active': active ? 'true' : undefined,
+                'data-thread-id': row.nativeThreadId,
+                onClick: () => setSelectedThreadId(row.nativeThreadId),
+                onDoubleClick: () => { if (!busy) void onActivateRow(row) },
+              },
+                h('div', { className: 'kode-import-cell-title' },
+                  h('span', { className: 'kode-import-row-title', title: row.title }, row.title),
+                  row.running
+                    ? h('span', { className: 'kode-import-tag', 'data-tone': 'running' }, h('span', { className: 'kode-import-live-dot', 'aria-hidden': true }), '运行中')
+                    : row.imported && row.archived
+                      ? h('span', { className: 'kode-import-tag', 'data-tone': 'archived' }, '已归档')
+                      : row.imported
+                        ? h('span', { className: 'kode-import-tag', 'data-tone': 'imported' }, '已在 Kode')
+                        : null),
+                h('div', { className: 'kode-import-cell-cwd', title: row.cwd },
+                  cwd.parent && h('span', { className: 'kode-import-cwd-parent' }, cwd.parent === '/' ? '/' : `${cwd.parent}/`),
+                  h('span', { className: 'kode-import-cwd-leaf' }, cwd.leaf)),
+                h('div', { className: 'kode-import-cell-id kode-import-col-id', title: row.nativeThreadId }, shortThreadId(row.nativeThreadId)),
+                h('div', { className: 'kode-import-cell-time kode-import-col-time', title: fullTs || undefined }, rel),
+                h('div', { className: 'kode-import-cell-act' },
+                  h('button', {
+                    type: 'button',
+                    className: 'kode-import-row-btn',
+                    'data-kind': act.kind,
+                    'data-kode-import-row-action': 'true',
+                    disabled: busy,
+                    onClick: event => {
+                      event.stopPropagation()
+                      setSelectedThreadId(row.nativeThreadId)
+                      void onActivateRow(row)
+                    },
+                  }, act.label)))
+            }))),
+        h('div', { className: 'kode-import-detail-bar', 'data-kode-import-detail': 'true' },
+          activeRow
+            ? h('div', { className: 'kode-import-detail-fields' },
+                h('div', { className: 'kode-import-detail-item is-cwd' },
+                  h(IconFolderCloseRegular, { size: 12, 'aria-hidden': true }),
+                  h('code', { className: 'kode-import-detail-value', title: activeRow.cwd }, activeRow.cwd || '—'),
+                  h('button', {
+                    type: 'button',
+                    className: 'kode-import-copy-btn',
+                    'data-copy-field': 'cwd',
+                    'data-copied': copiedField === 'cwd' ? 'true' : undefined,
+                    'aria-label': '复制工作区路径',
+                    title: '复制路径',
+                    disabled: !activeRow.cwd,
+                    onClick: () => void copyDetail('cwd', activeRow.cwd),
+                  }, copiedField === 'cwd' ? '已复制' : '复制')),
+                h('span', { className: 'kode-import-detail-sep', 'aria-hidden': true }),
+                h('div', { className: 'kode-import-detail-item is-id' },
+                  h('span', { className: 'kode-import-detail-label' }, 'ID'),
+                  h('code', { className: 'kode-import-detail-value', title: activeRow.nativeThreadId }, activeRow.nativeThreadId || '—'),
+                  h('button', {
+                    type: 'button',
+                    className: 'kode-import-copy-btn',
+                    'data-copy-field': 'id',
+                    'data-copied': copiedField === 'id' ? 'true' : undefined,
+                    'aria-label': '复制会话 ID',
+                    title: '复制会话 ID',
+                    disabled: !activeRow.nativeThreadId,
+                    onClick: () => void copyDetail('id', activeRow.nativeThreadId),
+                  }, copiedField === 'id' ? '已复制' : '复制')))
+            : h('span', { className: 'kode-import-detail-empty' }, '选择会话查看完整路径与 ID'),
+          h('div', { className: 'kode-import-detail-right' },
+            h('span', { className: 'kode-import-count' },
+              totalCount > rows.length
+                ? kodeT('{shown}/{total} 条', { shown: rows.length, total: totalCount })
+                : kodeT('{n} 条', { n: rows.length })),
+            nativePage.next && h('button', {
+              type: 'button',
+              className: 'kode-import-more-btn',
+              disabled: busy || nativePage.loading,
+              onClick: () => onLoadMore(nativePage.next),
+            }, nativePage.loading ? '加载中…' : '加载更多会话')))))
+  }
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
-    const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
+    const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState(''), [resumeStatusFilter, setResumeStatusFilter] = useState('all'), [resumeSort, setResumeSort] = useState({ key: 'updatedAt', dir: 'desc' })
     const lifecycle = useSessionLifecycle()
     const linkedSessions = useLinkedSessions()
     const noticeSequence = React.useRef(0)
@@ -908,19 +1226,19 @@
       const resume = event => {
         const target = event.detail
         if (!target?.profile && !target?.global) return
-        setResumeQuery(''); setError('')
+        setResumeQuery(''); setResumeStatusFilter('all'); setResumeSort({ key: 'updatedAt', dir: 'desc' }); setError('')
         void refreshWorkspaceDirectory()
         if (target.profile) { setResumeTarget(target); void loadNativePage(target); return }
-        // The sidebar's resume entry: choose among the CLI Agents installed here.
+        // The sidebar's import entry: choose among the CLI Agents installed here.
         void (async () => {
           const hostId = target.hostId ?? currentHost, store = directory(undefined, hostId, true)
           await store.load()
           const info = store.getSnapshot().data
           const choices = (info?.profiles ?? []).filter(profile => profile.type !== 'dsh' && (!info?.supportedTypes || info.supportedTypes.includes(profile.type)))
-          if (!choices.length) { setError(info ? '没有可恢复会话的 CLI Agent。' : store.getSnapshot().error || 'Agent 列表暂不可用。'); return }
+          if (!choices.length) { setError(info ? '没有可导入会话的 CLI Agent。' : store.getSnapshot().error || 'Agent 列表暂不可用。'); return }
           const remembered = (() => { try { return localStorage.getItem(RESUME_PROFILE_KEY) } catch { return null } })()
           const profile = choices.find(row => row.id === remembered) ?? choices[0]
-          const next = { hostId, profile, choices }
+          const next = { hostId, profile, choices, global: true }
           setResumeTarget(next); void loadNativePage(next)
         })().catch(error => setError(error.message))
       }
@@ -1011,7 +1329,47 @@
       if (route || refreshNative) void navigate(hostId, { sessionId, refreshNative })
       else props.open(id)
     }
-    const resumeRows = resumeCandidates(data.hosts, resumeTarget, resumeQuery, nativePage.rows)
+    const resumeRows = resumeCandidates(data.hosts, resumeTarget, resumeQuery, nativePage.rows, {
+      archivedSessionIds: resumeTarget?.hostId === currentHost ? lifecycleWorkspaces.archivedSessionIds : undefined,
+      statusFilter: resumeStatusFilter,
+      sortKey: resumeSort.key,
+      sortDir: resumeSort.dir,
+    })
+    const resumeArchivedIds = resumeTarget?.hostId === currentHost ? lifecycleWorkspaces.archivedSessionIds : undefined
+    const resumeTotalCount = resumeQuery.trim() || resumeStatusFilter !== 'all'
+      ? resumeCandidates(data.hosts, resumeTarget, '', nativePage.rows, { archivedSessionIds: resumeArchivedIds }).length
+      : resumeRows.length
+    const activateResumeRow = async row => {
+      if (!row || !resumeTarget || busy || opening.current) return
+      const hostId = resumeTarget.hostId
+      const localId = row.localSessionId ?? row.id
+      if (!row.imported) {
+        if (await navigate(hostId, { selection: row.selection, resume: true })) closeResume()
+        return
+      }
+      if (localId?.startsWith('saved:')) {
+        if (await navigate(hostId, { sessionId: localId, selection: row.selection, refreshNative: !row.selection, resume: true })) closeResume()
+        return
+      }
+      if (row.archived && localId) {
+        setBusy(true); setError('')
+        try {
+          const viewId = hostId === currentHost ? localId : foreignId(hostId, localId)
+          unarchivedIds.current.add(viewId)
+          if (hostId === currentHost && !merged.routes.has(localId) && typeof props.unarchiveSession === 'function') {
+            await props.unarchiveSession(localId)
+          } else {
+            await projectCall({ action: 'host-operation', id: hostId, operation: 'unarchive-session', args: { sessionId: localId } })
+          }
+        } catch (err) {
+          setError(err?.message ?? String(err))
+          setBusy(false)
+          return
+        }
+        setBusy(false)
+      }
+      if (await navigate(hostId, { sessionId: localId, refreshNative: !row.running, resume: true })) closeResume()
+    }
     const mutate = async (id, operation, args) => {
       const route = merged.routes.get(id)
       await projectCall({ action: 'host-operation', id: route.hostId, operation, args })
@@ -1182,24 +1540,32 @@
         },
         unarchiveSession: id => { unarchivedIds.current.add(id); return merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id) },
       }),
-      h(Modal, { open: Boolean(resumeTarget), title: '恢复原生会话', closeLabel: '关闭', onClose: closeResume },
-        resumeTarget?.choices?.length > 1 && h('label', { className: 'kode-field' }, 'Agent', h('select', { value: resumeTarget.profile.id, disabled: busy, onChange: event => {
-          const profile = resumeTarget.choices.find(row => row.id === event.target.value)
-          if (!profile) return
+      h(ImportSessionModal, {
+        open: Boolean(resumeTarget),
+        target: resumeTarget,
+        rows: resumeRows,
+        totalCount: resumeTotalCount,
+        query: resumeQuery,
+        onQueryChange: setResumeQuery,
+        statusFilter: resumeStatusFilter,
+        onStatusFilterChange: setResumeStatusFilter,
+        sort: resumeSort,
+        onSortChange: setResumeSort,
+        nativePage,
+        busy,
+        error,
+        onSelectProfile: profile => {
+          if (!resumeTarget || !profile || profile.id === resumeTarget.profile?.id) return
           try { localStorage.setItem(RESUME_PROFILE_KEY, profile.id) } catch { /* best effort */ }
           const next = { ...resumeTarget, profile }
-          setResumeTarget(next); void loadNativePage(next)
-        } }, ...resumeTarget.choices.map(row => h('option', { key: row.id, value: row.id }, row.name)))),
-        h('label', { className: 'kode-field' }, '搜索会话', h('input', { autoFocus: true, value: resumeQuery, placeholder: '名称、工作区或原生会话 ID', onChange: event => setResumeQuery(event.target.value) })),
-        h('div', { className: 'kode-resume-list', 'aria-busy': Boolean(nativePage.loading) }, ...resumeRows.map(row => h(Button, { key: row.nativeThreadId, variant: 'outline', disabled: busy, onClick: async () => {
-          if (await navigate(resumeTarget.hostId, { sessionId: row.id, selection: row.selection, refreshNative: !row.selection, resume: true })) closeResume()
-        } }, h('span', null, row.title), h('small', null, row.cwd)))),
-        nativePage.loading && h('p', { className: 'kode-config-note', role: 'status' }, '正在读取 Agent 会话…'),
-        nativePage.supported === false && h('p', { className: 'kode-config-note' }, '此 Agent 未提供会话列表，当前显示 Kode 已记录的会话。'),
-        !nativePage.loading && !nativePage.error && !resumeRows.length && h('p', { className: 'kode-config-note' }, nativePage.next ? '已加载的会话中没有匹配项。' : '没有匹配的历史会话。'),
-        nativePage.error && h(Failure, { text: nativePage.error }),
-        (nativePage.next || nativePage.error) && h(Button, { variant: 'outline', disabled: busy || nativePage.loading, onClick: () => void loadNativePage(resumeTarget, nativePage.next) }, nativePage.error ? '重试读取' : '加载更多会话'),
-        h(Failure, { text: error })),
+          setError('')
+          setResumeTarget(next)
+          void loadNativePage(next)
+        },
+        onActivateRow: activateResumeRow,
+        onLoadMore: cursor => { if (resumeTarget) void loadNativePage(resumeTarget, cursor) },
+        onClose: closeResume,
+      }),
     )
   }
   const SIDEBAR_SECTION_ORDER_KEY = 'kode.dsh.sidebarSectionOrder'

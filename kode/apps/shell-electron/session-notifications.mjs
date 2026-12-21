@@ -1,4 +1,4 @@
-import { agentAsset, prepareNotice } from './bot-notifications.mjs'
+import { agentAsset, notificationContent, notificationGroup, prepareNotice, submitBotNotice } from './bot-notifications.mjs'
 
 // Only the local Kode view may resolve desktop identities. In particular,
 // remote sessions can have the same runtime id as a local conversation.
@@ -30,21 +30,40 @@ async function resolveArtwork(data, roster, engine, render) {
   // or extension may name an asset but must never select a host file.
   const avatar = [session?.avatar_id, data.avatar].find(value =>
     typeof value === 'string' && /^(?:gallery\/|data:image\/|(?:agent|icon|preset):)/.test(value))
-  const agent = [session?.agent_type, data.agentType, main?.backend_key, session?.backend_key,
+  const agent = [session?.agent_type, data.bot_agent_type, data.agentType, main?.backend_key, session?.backend_key,
     session?.runtime_backend_key, session?.agent_id].find(agentAsset)
   if (avatar || agent) return render({ avatar, bot_agent_type: agent })
 }
 
-export function createSessionNotifications(Notification, onClick) {
+export function createSessionNotifications(Notification, onClick, attachments) {
   const notices = new Map()
+  const namespace = owner => owner.view
+    ? `session:${JSON.stringify([owner.extension ?? owner.view.webContents.id, owner.name])}:` : 'report:'
+  const close = (owner, { id, key, group }) => {
+    for (const entry of notices.values()) {
+      if (entry.owner === owner && ((id && entry.id === id) || (key && entry.key === key) ||
+          (group && entry.group === group))) entry.close()
+    }
+  }
   return {
+    close,
     async notify(owner, data, prepare) {
-      if (typeof data?.key !== 'string' || data.key.length > 300) throw new Error('Invalid notification key')
-      const key = owner.view.webContents.id + ':' + data.key
-      notices.get(key)?.close()
-      if (data.close) return
-      if (!Notification.isSupported() || typeof data.title !== 'string' || typeof data.body !== 'string')
+      const route = data?.key ?? data?.id
+      const id = data?.id ?? route
+      const group = data && notificationGroup(data)
+      if (data?.close && (route == null || typeof route === 'string') && (route || group)) {
+        close(owner, { id, key: route, group })
+        const scope = namespace(owner)
+        attachments?.close({ id: id && scope + id, group: group && scope + group })
+        return
+      }
+      if (typeof route !== 'string' || !route || route.length > 300 ||
+          typeof id !== 'string' || !id || id.length > 300) throw new Error('Invalid notification key')
+      if (typeof data.title !== 'string' || (typeof data.body !== 'string' && typeof data.body_plain !== 'string'))
         throw new Error('Native notification unavailable')
+      const scope = namespace(owner)
+      const key = scope + id
+      close(owner, { id, key: route })
 
       // Reserve before lookup: resolved, replacement and owner teardown can
       // all arrive while the renderer is still decoding the avatar.
@@ -54,7 +73,7 @@ export function createSessionNotifications(Notification, onClick) {
       const finish = status => { clearTimeout(timer); result.resolve(status) }
       const release = () => { if (current()) notices.delete(key) }
       const entry = {
-        owner,
+        owner, id, key: route, group,
         close() {
           release()
           finish({ status: 'suppressed' })
@@ -62,14 +81,21 @@ export function createSessionNotifications(Notification, onClick) {
         },
       }
       notices.set(key, entry)
+      if (notices.size > 64) notices.values().next().value.close()
       let artwork
       try { artwork = await prepare?.() }
       catch (error) { console.warn('Could not resolve session artwork:', error.message) }
       if (artwork?.suppressed) entry.close()
       if (!current()) return result.promise
-      const content = { title: data.title.slice(0, 180), body: data.body.slice(0, 160) }
+      const content = notificationContent({ ...data, id: key, group: undefined,
+        threadIdentifier: group && (owner.view ? scope + group : group) })
       if (artwork?.icon) content.icon = artwork.icon
-      const click = () => { if (current()) onClick(owner, data.key) }
+      const click = () => {
+        if (!current()) return
+        release()
+        finish({ status: 'shown' })
+        onClick(owner, route, data)
+      }
       const shown = () => finish({ status: 'shown' })
       const failed = error => {
         release()
@@ -78,21 +104,18 @@ export function createSessionNotifications(Notification, onClick) {
       const fallback = () => {
         if (!current()) return
         try {
+          if (!Notification.isSupported()) return failed('Native notification unavailable')
           note = new Notification(content)
           note.once('click', click)
-          note.once('close', release)
+          note.once('close', () => { release(); finish({ status: 'suppressed' }) })
           note.once('show', shown)
           note.once('failed', (_event, error) => failed(error))
           note.show()
+          return note
         } catch (error) { failed(error) }
       }
       timer = setTimeout(() => finish({ status: 'pending' }), 5000)
-      if (content.icon && artwork.attachments) {
-        try {
-          note = artwork.attachments.submit(content.title, content.body, content.icon.toPNG(), click, fallback, shown)
-        } catch (error) { console.warn('Could not attach session icon:', error.message) }
-      }
-      if (!note) fallback()
+      note = submitBotNotice(content, artwork?.attachments ?? attachments, click, fallback, shown)
       return result.promise
     },
     closeOwner(owner) {

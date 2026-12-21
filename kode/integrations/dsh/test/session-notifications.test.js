@@ -2,27 +2,62 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Context } from '@deepseek-ai/cordis'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { registerSessionNotifications, registerNotificationSettings } from '../src/session-notifications.js'
 import { installSessionNotifications } from '../packages/transport/notifications.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+const nextTick = () => new Promise(resolve => setImmediate(resolve))
 function host(backend) {
-  const ctx = new Context(), agents = new Map(), routes = []
-  ctx.provide('agents', { get: id => agents.get(id), roots: () => [...agents.values()].filter(a => !a.child) })
+  const ctx = new Context(), registry = new AgentRegistry(ctx), routes = [], detach = []
   ctx.provide('webServer', { register: route => { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })
   ctx.provide('connection', { admit: req => req.owner ? { peer: { principal: { kind: 'owner' } } } : { rejection: 403 } })
-  const dispose = registerSessionNotifications(ctx, { waitMs: 5, backend })
-  const agent = { id: 'fixture-session', status: 'running', session: { header: { title: 'Fixture conversation' } }, inbox: { nextTurn: [], nextStep: [] } }
-  agents.set(agent.id, agent); agent.session.id = agent.id
+  const unregister = registerSessionNotifications(ctx, { waitMs: 5, backend })
+  const add = (id, parentSession) => {
+    const agent = { id, status: 'running', session: { id, header: { title: 'Fixture conversation', parentSession } }, inbox: { nextTurn: [], nextStep: [] } }
+    detach.push(registry.enter(agent))
+    return agent
+  }
+  const agent = add('fixture-session')
+  const dispose = () => {
+    unregister()
+    for (const leave of detach) leave()
+    return ctx.fiber.dispose()
+  }
   const open = (options = {}) => {
     const res = new EventEmitter(); res.chunks = []; res.writeHead = status => { res.status = status }; res.write = text => { res.chunks.push(text); return true }; res.end = () => res.emit('close')
     routes[0].handler({ owner: true, method: 'GET', headers: {}, ...options }, res)
     res.rows = () => res.chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6))))
+    res.cursors = () => res.chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('id: ')).map(line => line.slice(4)))
     return res
   }
-  return { ctx, agent, open, dispose, event: (kind, seq = 1) => ctx.emit('session/event', agent.session, { type: 'turn/end', seq, data: { reason: { kind } } }), idle() { agent.status = 'idle'; ctx.emit('agent/status', { agent, status: 'idle' }) } }
+  return { ctx, agent, add, open, dispose,
+    event: (kind, seq = 1, target = agent) => ctx.emit('session/event', target.session, { type: 'turn/end', seq, data: { reason: { kind } } }),
+    idle(target = agent) { target.status = 'idle'; ctx.emit('agent/status', { agent: target, status: 'idle' }) },
+  }
 }
-const botNotice = { kind: 'bot-notice', bot: 'kit', session_id: 'stale-main', notification_id: 'bn_live', title: '伙伴提醒', body: '看一下' }
+const botNotice = { kind: 'bot-notice', bot: 'kit', session_id: 'stale-main', source_session_id: 42, notification_id: 'bn_live', title: '伙伴提醒', body: '看一下' }
+
+function treeBackend(readTree, sessions = []) {
+  return {
+    async stream() { return new ReadableStream({ start(controller) { controller.close() } }) },
+    async call(path) {
+      if (path.endsWith('/session-tree')) return { value: await readTree() }
+      if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions }
+      if (path.endsWith('/workspaces')) return { value: {} }
+      assert.fail(`Unexpected backend read: ${path}`)
+    },
+  }
+}
+
+function routeFields(source, parent, root) {
+  return { sessionId: source, sourceSessionId: source, parentSessionId: parent, rootSessionId: root, targetSessionId: root }
+}
+
+function assertRoute(event, source, parent, root) {
+  const expected = routeFields(source, parent, root)
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, event[key]])), expected)
+}
 
 test('host forwards live partner notifications once and snapshots unread without replaying history', async () => {
   let incoming, stop
@@ -42,8 +77,8 @@ test('host forwards live partner notifications once and snapshots unread without
     } else incoming.enqueue(bytes)
   }
   try {
-    h.event('completed'); h.idle()
-    const cursor = stream.rows()[0].id
+    h.event('completed'); h.idle(); await nextTick()
+    const [cursor] = stream.cursors()
     write('bot-notifications-snapshot', { unread_by_bot: { kit: 1 } })
     write('bot-notifications-updated', { extension: 'kode', bot: 'kit', notification_unread: 2 })
     const { kind, ...payload } = botNotice
@@ -54,37 +89,94 @@ test('host forwards live partner notifications once and snapshots unread without
     assert.deepEqual(stream.rows().map(row => row.kind), ['completed', 'bot-notifications-snapshot', 'bot-notifications-updated', 'bot-notice'])
     const { id, key, ...notice } = stream.rows().at(-1)
     assert.equal(key, botNotice.notification_id)
-    assert.deepEqual(notice, botNotice)
+    assert.equal(id, botNotice.notification_id)
+    assert.deepEqual(notice, { ...botNotice, group: 'bot:kit', body_plain: botNotice.body, silent: false })
     assert.deepEqual(h.open().rows(), [{ kind: 'bot-notifications-snapshot', unread_by_bot: { kit: 2 } }])
     assert.deepEqual(h.open({ headers: { 'last-event-id': cursor } }).rows().map(row => row.kind), ['bot-notice', 'bot-notifications-snapshot'])
-    assert.deepEqual(h.open({ headers: { 'last-event-id': id } }).rows().map(row => row.kind), ['bot-notifications-snapshot'])
+    assert.deepEqual(h.open({ headers: { 'last-event-id': stream.cursors().at(-1) } }).rows().map(row => row.kind), ['bot-notifications-snapshot'])
     write('stream.missed', { snapshot: { notification_unread: { rex: 3 } } })
     write('bot-notifications-updated', { extension: 'kode', bot: 'rex', notification_unread: 0 })
     await delay(10)
     assert.deepEqual(h.open().rows(), [{ kind: 'bot-notifications-snapshot', unread_by_bot: {} }])
+    const metadata = { extension: 'kode', bot: 'kit', bot_name: 'Kit', avatar: 'gallery/kit', bot_agent_type: 'codex', severity: 'success', title: 'Kit', subtitle: '完成报告', body: '**Done**', body_plain: 'Done', source_session_id: 42, session_id: 1, silent: true }
+    write('notify', { ...metadata, desktop_only: true, turn_id: 'turn-1' })
+    write('notify', { ...metadata, notification_kind: 'digest', key: 'turn-1' })
+    write('notification-close', { extension: 'kode', bot: 'kit', group: 'bot:kit', target_id: 'report:kit:turn-1' })
+    write('notification-close', { extension: 'kode', bot: 'kit', group: 'bot:kit' })
+    await delay(10)
+    const [report, digest, close, closeGroup] = stream.rows().slice(-4)
+    assert.deepEqual(report, { kind: 'bot-notice', id: 'report:kit:turn-1', key: 'report:kit:turn-1', group: 'bot:kit', notification_kind: 'report', desktop_only: true,
+      ...Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'extension')) })
+    assert.equal(digest.id, 'digest-kit-turn-1')
+    assert.deepEqual(close, { kind: 'notification-close', group: 'bot:kit', target_id: report.id })
+    assert.deepEqual(closeGroup, { kind: 'notification-close', group: 'bot:kit' })
   } finally { h.dispose(); incoming.close() }
   assert.equal(stop.aborted, true)
 })
-test('completion waits for the idle edge, skips queued work, cancellation, errors and child Agents', () => {
+test('completion waits for the idle edge and skips queued work, cancellation and errors', async () => {
   const h = host(), stream = h.open()
   try {
     h.event('completed'); assert.equal(stream.rows().length, 0)
-    h.idle(); assert.equal(stream.rows()[0].kind, 'completed')
+    h.idle(); await nextTick(); assert.equal(stream.rows()[0].kind, 'completed')
+    assertRoute(stream.rows()[0], h.agent.id, null, h.agent.id)
     h.idle(); assert.equal(stream.rows().length, 1)
     h.agent.inbox.nextTurn.push({}); h.event('completed', 2); h.idle(); h.agent.inbox.nextTurn = []
     h.event('completed', 3); h.event('error', 4); h.idle()
     for (const kind of ['aborted', 'interrupted', 'error']) { h.event(kind); h.idle() }
-    h.agent.child = true; h.event('completed'); h.idle()
+    await nextTick()
     assert.equal(stream.rows().length, 1)
   } finally { h.dispose() }
 })
-test('owner-only SSE reconnects after its cursor and never replays old completion on a fresh connection', () => {
+test('completion preserves the source and resolves both single-level and nested header routes', async () => {
+  const h = host(), stream = h.open()
+  try {
+    const a = h.add('A'), b = h.add('B', a.id), c = h.add('C', b.id)
+    for (const agent of [b, c]) { h.event('completed', 1, agent); h.idle(agent) }
+    await nextTick()
+    const [first, second] = stream.rows()
+    assertRoute(first, 'B', 'A', 'A')
+    assertRoute(second, 'C', 'B', 'A')
+    assert.deepEqual(stream.rows().map(row => row.key), ['B:1', 'C:1'])
+  } finally { await h.dispose() }
+})
+test('tree-only helper and subtask edges resolve aliases and combine with a header parent', async () => {
+  const h = host(treeBackend(() => ({ links: {
+    'alias-B': { parent: 'A', kind: 'helper' },
+    C: { parent: 'alias-B', kind: 'subtask' },
+    D: { parent: 'other', kind: 'helper' },
+  } }), [{ runtime: 'dsh', session_uuid: 'alias-B', runtime_session_id: 'B' }]))
+  const stream = h.open()
+  try {
+    h.add('A'); h.add('B')
+    const c = h.add('C'), d = h.add('D', 'B')
+    for (const agent of [c, d]) { h.event('completed', 1, agent); h.idle(agent) }
+    await nextTick()
+    assertRoute(stream.rows()[0], 'C', 'B', 'A')
+    assertRoute(stream.rows()[1], 'D', 'B', 'A')
+  } finally { await h.dispose() }
+})
+test('cyclic delegation falls back to the source and self links are ignored', async () => {
+  const h = host(treeBackend(() => ({ links: {
+    B: { parent: 'C', kind: 'helper' },
+    C: { parent: 'B', kind: 'helper' },
+    D: { parent: 'D', kind: 'helper' },
+  } })))
+  const stream = h.open()
+  try {
+    const c = h.add('C'), d = h.add('D', 'D')
+    for (const agent of [c, d]) { h.event('completed', 1, agent); h.idle(agent) }
+    await nextTick()
+    assertRoute(stream.rows()[0], 'C', 'B', 'C')
+    assertRoute(stream.rows()[1], 'D', null, 'D')
+  } finally { await h.dispose() }
+})
+test('owner-only SSE reconnects after its cursor and never replays old completion on a fresh connection', async () => {
   const h = host()
   try {
     assert.equal(h.open({ owner: false }).status, 403)
     assert.equal(h.open({ method: 'POST' }).status, 405)
-    const stream = h.open(); h.event('completed'); h.idle()
-    const cursor = stream.rows()[0].id; h.event('completed', 2); h.idle()
+    const stream = h.open(); h.event('completed'); h.idle(); await nextTick()
+    const [cursor] = stream.cursors(); h.event('completed', 2); h.idle(); await nextTick()
     assert.equal(h.open().rows().length, 0)
     assert.deepEqual(h.open({ headers: { 'last-event-id': cursor } }).rows().map(row => row.key), [`${h.agent.id}:2`])
   } finally { h.dispose() }
@@ -93,12 +185,31 @@ for (const event of ['user-questions/request', 'approval/request']) test(`${even
   const h = host(), stream = h.open(), gate = Promise.withResolvers()
   const off = h.ctx.on(event, () => gate.promise)
   try {
-    const waiting = h.ctx.waterfall(event, { agent: h.agent }, () => { throw Error('must not lose the answerer') })
+    h.add('A'); h.add('B', 'A'); const agent = h.add('C', 'B')
+    const waiting = h.ctx.waterfall(event, { agent }, () => { throw Error('must not lose the answerer') })
     await delay(15); assert.equal(stream.rows().length, 1)
-    assert.equal(h.open().rows()[0].id, stream.rows()[0].id)
+    const [banner] = stream.rows()
+    assert.equal(h.open().rows()[0].id, banner.id)
+    assertRoute(banner, 'C', 'B', 'A')
     gate.resolve('original-answer'); assert.equal(await waiting, 'original-answer')
-    assert.equal(stream.rows().at(-1).kind, 'resolved'); assert.equal(h.open().rows().length, 0)
+    const resolved = stream.rows().at(-1)
+    assert.equal(resolved.kind, 'resolved'); assert.equal(h.open().rows().length, 0)
+    assert.equal(resolved.key, banner.key)
+    assertRoute(resolved, 'C', 'B', 'A')
   } finally { gate.resolve(); off(); h.dispose() }
+})
+test('a wait resolved while the tree read is pending never emits a stale banner', async () => {
+  const reading = Promise.withResolvers(), tree = Promise.withResolvers(), answer = Promise.withResolvers()
+  const h = host(treeBackend(() => { reading.resolve(); return tree.promise })), stream = h.open()
+  const off = h.ctx.on('approval/request', () => answer.promise)
+  try {
+    const waiting = h.ctx.waterfall('approval/request', { agent: h.agent }, assert.fail)
+    await reading.promise
+    answer.resolve('approved'); assert.equal(await waiting, 'approved')
+    tree.resolve({ links: { [h.agent.id]: { parent: 'A', kind: 'helper' } } })
+    await nextTick()
+    assert.deepEqual(stream.rows(), [])
+  } finally { answer.resolve(); tree.resolve({}); off(); await h.dispose() }
 })
 test('instant answers, cancellation and teardown do not emit spurious wait notifications', async () => {
   const h = host(), stream = h.open()
@@ -109,7 +220,7 @@ test('instant answers, cancellation and teardown do not emit spurious wait notif
   await h.ctx.waterfall('user-questions/request', { agent: h.agent, signal: abort.signal }, () => {})
   h.dispose(); await delay(10); assert.equal(stream.rows().length, 0)
 })
-function browser({ openTarget = { sessionId: 'current-main' }, openError, navigationError, desktop, embedded } = {}) {
+function browser({ openTarget = { sessionId: 'current-main' }, openError, navigationError, desktop, embedded, timers } = {}) {
   const notifications = [], events = [], effects = [], hooks = new Map(), opened = [], changes = new Set()
   const actions = []
   let focusCount = 0
@@ -122,6 +233,7 @@ function browser({ openTarget = { sessionId: 'current-main' }, openError, naviga
   }
   class EventSource { constructor(path) { this.path = path; events.push(this) } close() { this.closed = true } }
   const env = { Notification, EventSource, kodeDesktop: desktop, document: { documentElement: { dataset: { kodePlatform: embedded } }, visibilityState: 'visible', hasFocus: () => focused }, window: { kodeHost: embedded ? {} : undefined, focus() { focusCount++ }, addEventListener: (key, fn) => hooks.set(key, fn), removeEventListener: key => hooks.delete(key) }, localStorage: { getItem: () => saved, setItem: (_key, value) => { saved = value } }, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer }, clearTimeout }
+  Object.assign(env, timers)
   const ctx = { get: name => name === 'sessions' ? { list: { getSnapshot: () => ({ byId: { [selected]: { retainedBy: { mainView: 1 } } } }) } } : undefined, provide() {}, effect: fn => effects.push(fn()) }
   const transport = { get current() { return current }, getSnapshot: () => ({ switching: false }), path: (path, host) => `${host}${path}`, subscribe: fn => { changes.add(fn); return () => changes.delete(fn) },
     async fetch(path, init, host) {
@@ -165,7 +277,7 @@ test('Web notice click opens the latest main session on the notifying host, then
   } finally { b.dispose() }
 })
 
-test('partner notices remain unread when open fails; embedded pages leave system banners to Kode', async () => {
+test('partner notices remain unread when open fails', async () => {
   for (const options of [{ openError: 'Missing session' }, { navigationError: 'Cannot navigate' }]) {
     const b = browser(options)
     try {
@@ -175,17 +287,26 @@ test('partner notices remain unread when open fails; embedded pages leave system
       assert.deepEqual(b.actions, [{ host: 'local', action: 'open_for_notification', id: 'kit', notification_id: 'bn_live' }])
     } finally { b.dispose() }
   }
-  const embedded = browser({ embedded: 'macos' })
-  try {
-    embedded.send(botNotice)
-    assert.equal(embedded.notifications.length, 0)
-    embedded.send()
-    assert.equal(embedded.notifications.length, 1, 'ordinary completion remains unchanged')
-    embedded.switch('remote')
-    embedded.send(botNotice, 1)
-    assert.equal(embedded.notifications.length, 2, 'the local native feed does not cover remote Hosts')
-  } finally { embedded.dispose() }
 })
+
+for (const platform of ['macos', 'windows', 'linux']) {
+  test(`embedded Kode on ${platform} leaves local partner notices to the shell`, () => {
+    const calls = []
+    const embedded = browser({ embedded: platform, desktop: { async notify(request) { calls.push(request) } } })
+    const report = { ...botNotice, id: 'report:kit:turn', notification_id: undefined, desktop_only: true }
+    try {
+      embedded.send(botNotice)
+      embedded.send(report)
+      assert.deepEqual(calls, [])
+      embedded.send()
+      assert.equal(calls[0].kind, 'completed', 'ordinary completion remains unchanged')
+      embedded.switch('remote')
+      embedded.send(botNotice, 1)
+      embedded.send(report, 1)
+      assert.deepEqual(calls.slice(1).map(call => [call.host, call.kind]), [['remote', 'bot-notice'], ['remote', 'bot-notice']])
+    } finally { embedded.dispose() }
+  })
+}
 
 test('Electron bot notice uses the native carrier and clears unread after a GUI-owned main session is focused', async () => {
   const calls = []
@@ -197,7 +318,8 @@ test('Electron bot notice uses the native carrier and clears unread after a GUI-
   try {
     b.env.Notification.permission = 'denied'
     b.send(botNotice)
-    assert.deepEqual(calls[0], { key: 'local:bn_live', host: 'local', kind: 'bot-notice', sessionId: 's', title: botNotice.title, body: botNotice.body })
+    assert.equal(calls[0].key, 'local:bn_live')
+    assert.equal(calls[0].sessionId, botNotice.session_id)
     nativeClick('local:bn_live')
     await delay(0)
     assert.deepEqual(b.opened, [], 'GUI ownership stays with the native runtime')
@@ -216,6 +338,132 @@ test('browser deduplicates, notifies the visible session, honors preferences and
     b.send({ kind: 'resolved', key: 'q2' }); assert.equal(b.notifications[2].closed, true)
     b.env.Notification.permission = 'denied'; b.send({ id: 'event-3', sessionId: 'other' }); assert.equal(b.notifications.length, 3)
   } finally { b.dispose() }
+})
+
+test('native notices preserve metadata, use the bot session, and close by ID or host-scoped group', async () => {
+  const calls = []
+  let click
+  const b = browser({ desktop: { async notify(request) { calls.push(request); return { status: 'shown' } }, onNotificationClick(fn) { click = fn } } })
+  const metadata = { bot_name: 'Kit', avatar: 'gallery/kit', bot_agent_type: 'codex', severity: 'success' }
+  const message = { ...botNotice, ...metadata, id: 'report:kit:turn', notification_id: undefined, notification_kind: 'report', title: 'Kit', subtitle: '完成报告', body: '**Done**', body_plain: 'Done', silent: true }
+  try {
+    b.send(message)
+    assert.deepEqual(calls[0], { key: 'local:report:kit:turn', id: message.id, group: 'bot:kit', host: 'local', kind: 'bot-notice', sessionId: 'stale-main', targetSessionId: 'stale-main', title: 'Kit', subtitle: '完成报告', body: 'Done', body_plain: 'Done', silent: true, ...metadata })
+    b.send({ ...message, id: 'other' })
+    b.switch('remote'); b.send(message, 1)
+    assert.equal(calls[2].group, 'bot:kit')
+    assert.notEqual(calls[2].id, calls[0].id, 'the same business ID on another Host must not replace the local notice')
+    assert.equal(calls[2].threadIdentifier, 'host:["remote","bot:kit"]')
+    b.send({ kind: 'notification-close', group: 'bot:kit', target_id: message.id })
+    assert.deepEqual(calls.at(-1), { key: 'local:report:kit:turn', close: true })
+    click('local:report:kit:turn'); assert.deepEqual(b.actions, [])
+    b.send({ kind: 'notification-close', group: 'bot:kit' })
+    assert.deepEqual(calls.at(-1), { close: true, group: 'bot:kit' })
+    click('local:other'); assert.deepEqual(b.actions, [])
+    click('remote:report:kit:turn'); await delay(0)
+    assert.deepEqual(b.opened, [{ host: 'remote', sessionId: 'current-main' }])
+    assert.equal(b.actions[0].notification_id, message.id)
+    b.send({ kind: 'notification-close', group: 'bot:kit' }, 1)
+    assert.deepEqual(calls.at(-1), { close: true, group: 'bot:kit', threadIdentifier: 'host:["remote","bot:kit"]' })
+  } finally { b.dispose() }
+})
+
+test('group-only close reaches the native carrier even without a tracked notice', async () => {
+  const calls = []
+  const b = browser({ desktop: { async notify(request) {
+    calls.push(request)
+    if (request.close && !request.key) throw new Error('Legacy carrier requires a key')
+  } } })
+  try {
+    b.send({ kind: 'notification-close', group: 'bot:kit' })
+    assert.deepEqual(calls[0], { close: true, group: 'bot:kit' })
+    b.send(botNotice)
+    b.send({ kind: 'notification-close', group: 'bot:kit' })
+    await nextTick()
+    assert.deepEqual(calls.at(-1), { key: 'local:bn_live', close: true })
+  } finally { b.dispose() }
+})
+
+test('browser uses grapheme limits, expires only completions and reports, and caps shown and seen', () => {
+  const scheduled = new Set()
+  const b = browser({ timers: { setTimeout(fn, ms) { assert.equal(ms, 60000); scheduled.add(fn); return fn }, clearTimeout: fn => scheduled.delete(fn) } })
+  const cluster = '👩🏽‍💻'
+  try {
+    b.send({ title: cluster.repeat(81), body_plain: cluster.repeat(221) })
+    b.send({ ...botNotice, id: 'report', notification_id: undefined, notification_kind: 'report' })
+    b.send({ kind: 'question', id: 'waiting', key: 'waiting', title: ' ' })
+    const [completion, report, waiting] = b.notifications
+    assert.equal(completion.title, cluster.repeat(80))
+    assert.equal(completion.options.body, `本轮已完成\n${cluster.repeat(220)}`)
+    assert.equal(completion.options.silent, false)
+    assert.equal(waiting.title, '未命名会话')
+    assert.equal(scheduled.size, 2)
+    for (const expire of scheduled) expire()
+    assert.ok(completion.closed && report.closed)
+    assert.equal(waiting.closed, undefined)
+    const send = i => b.send({ kind: 'question', id: `q${i}`, key: `q${i}` })
+    for (let i = 0; i < 511; i++) send(i)
+    assert.ok(waiting.closed, 'oldest shown entry was closed on eviction')
+    assert.equal(b.notifications.filter(n => !n.closed).length, 64)
+    send(0) // Refresh its position in seen, even though it was evicted from shown.
+    send(511); send(512)
+    const count = b.notifications.length
+    send(0); assert.equal(b.notifications.length, count)
+    send(1); assert.equal(b.notifications.length, count + 1)
+  } finally { b.dispose() }
+})
+test('browser clicks follow the explicit target, root, parent and legacy source in order', async () => {
+  const b = browser()
+  const fields = routeFields('C', 'B', 'A')
+  try {
+    for (const [index, [patch, target]] of [
+      [{ ...fields, targetSessionId: 'chosen-target' }, 'chosen-target'],
+      [{ ...fields, targetSessionId: null }, 'A'],
+      [{ ...fields, targetSessionId: null, rootSessionId: null }, 'B'],
+      [{ ...fields, targetSessionId: null, rootSessionId: null, parentSessionId: null }, 'C'],
+    ].entries()) {
+      b.send({ ...patch, id: `route-${index}`, key: `C:${index}` })
+      assert.equal(b.service.getSnapshot().lastEvent.sessionId, target)
+      b.notifications[index].onclick()
+      assert.deepEqual(b.opened[index], { host: 'local', sessionId: target })
+    }
+  } finally { b.dispose() }
+})
+test('host events open the same root in the browser and embedded native view and resolve by source key', async () => {
+  const h = host(), stream = h.open(), gate = Promise.withResolvers()
+  const web = browser(), calls = []
+  let click
+  const native = browser({ embedded: 'macos', desktop: {
+    async notify(request) { calls.push(request); return { status: 'shown' } },
+    onNotificationClick(fn) { click = fn },
+  } })
+  const off = h.ctx.on('approval/request', () => gate.promise)
+  const deliver = row => {
+    for (const client of [web, native]) client.events[0].onmessage({ data: JSON.stringify(row) })
+  }
+  try {
+    h.add('A'); h.add('B', 'A'); const c = h.add('C', 'B')
+    h.event('completed', 1, c); h.idle(c); await nextTick()
+    const [completion] = stream.rows()
+    deliver(completion)
+    web.notifications[0].onclick(); click(`local:${completion.key}`)
+    for (const client of [web, native]) {
+      assert.deepEqual(client.opened, [{ host: 'local', sessionId: 'A' }])
+      assert.equal(client.service.getSnapshot().lastEvent.sessionId, 'A')
+    }
+    assert.equal(calls[0].sessionId, 'C', 'native artwork and main completion suppression use the source')
+    assert.equal(calls[0].targetSessionId, 'A')
+    const waiting = h.ctx.waterfall('approval/request', { agent: c }, assert.fail)
+    await delay(15)
+    const banner = stream.rows().at(-1)
+    deliver(banner)
+    gate.resolve(); await waiting
+    deliver(stream.rows().at(-1))
+    assert.equal(web.notifications[1].closed, true)
+    assert.deepEqual(calls.at(-1), { key: `local:${banner.key}`, close: true })
+    click(`local:${banner.key}`)
+    assert.equal(native.opened.length, 1)
+  } finally { gate.resolve(); off(); web.dispose(); native.dispose(); await h.dispose() }
 })
 test('visited SSH notification streams remain active after switching Hosts and are released on unload', () => {
   const b = browser()
@@ -314,7 +562,10 @@ test('Desktop uses the native carrier, reports failures and routes native clicks
   assert.equal(service.getSnapshot().connection, 'connected')
   streams[0].onmessage({ data: JSON.stringify({ id: 'native-1', kind: 'completed', sessionId: 'native-session', key: 'native-key', title: 'Native task' }) })
   await delay(0)
-  assert.equal(calls[0].title, '本轮已完成 · Kode')
+  assert.equal(calls[0].title, 'Native task')
+  assert.equal(calls[0].subtitle, '本轮已完成')
+  assert.equal(calls[0].body, '')
+  assert.equal(calls[0].group, 'session:local:native-session')
   assert.equal(b.notifications.length, 0)
   assert.equal(service.getSnapshot().deliveryError, true)
   click('local:native-key'); await delay(0)

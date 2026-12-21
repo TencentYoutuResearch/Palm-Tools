@@ -71,13 +71,18 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<()> {
     cloud.start_saved();
     println!("kode-session-server {} {}", hub.node_id(), actual);
     let shutdown_hub = hub.clone();
-    axum::serve(listener, crate::bridge_service(router))
+    let result = axum::serve(listener, crate::bridge_service(router))
         .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            shutdown_hub.shutdown();
+            crate::shutdown_signal().await;
+            if let Some(cleanup) = shutdown_hub.shutdown() {
+                let _ = cleanup.await;
+            }
         })
-        .await?;
-    hub.shutdown();
+        .await;
+    if let Some(cleanup) = hub.shutdown() {
+        let _ = cleanup.await;
+    }
+    result?;
     Ok(())
 }
 

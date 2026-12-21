@@ -37,7 +37,12 @@ test('Agent scans keep each fixed model’s capability result independent', asyn
     scope.calls.push({ url: new URL(url, 'https://example.test'), options, host })
     return { ok: true, json: async () => ({ models: [{ id: scope.calls.at(-1).url.searchParams.get('model_hint') }] }) }
   }
-  vm.runInNewContext(dir.slice(dir.indexOf('  async function call('), dir.indexOf('    return stores.get(key)') + '    return stores.get(key)'.length) + '\n}', scope)
+  // Slice through the whole directory factory, including the bounded-cache
+  // pruning helper that the LRU stores now call. Anchoring on the following
+  // declaration keeps the harness valid when the store's return changes.
+  const start = dir.indexOf('  async function call('), end = dir.indexOf('  const catalogBlank')
+  assert.ok(start >= 0 && end > start, 'agent-directory.js directory slice')
+  vm.runInNewContext(dir.slice(start, end), scope)
   const a = scope.directory(undefined, 'local', true, 'custom-cli', 'model A'), b = scope.directory(undefined, 'local', true, 'custom-cli', 'model/B')
   assert.notEqual(a, b)
   assert.equal(a, scope.directory(undefined, 'local', true, 'custom-cli', 'model A'))

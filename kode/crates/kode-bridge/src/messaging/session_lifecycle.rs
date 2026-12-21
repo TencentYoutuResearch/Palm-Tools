@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Workbench document holding lifecycle state (revision-CAS via `Store`).
 pub const DOCUMENT: &str = "session-lifecycle";
-pub const DEFAULT_IDLE_MINUTES: u64 = 24 * 60;
+pub const DEFAULT_IDLE_MINUTES: u64 = 30;
 pub const MAX_IDLE_MINUTES: u64 = 7 * 24 * 60;
 pub const DEFAULT_ARCHIVE_RETENTION_DAYS: u64 = 30;
 pub const DEFAULT_MAX_CHILDREN: usize = 10;
@@ -53,6 +53,14 @@ impl Policy {
             recent_days: settings.session_recent_days,
         }
     }
+
+    fn for_runtime(settings: &super::integrations::Settings) -> Self {
+        let mut policy = Self::from_settings(settings);
+        if let Ok(value) = std::env::var("KODE_SESSION_IDLE_MINUTES") {
+            policy.idle_minutes = effective_idle_minutes(policy.idle_minutes, &value);
+        }
+        policy
+    }
     pub fn idle_timeout_ms(&self) -> u64 {
         self.idle_minutes.saturating_mul(MINUTE_MS)
     }
@@ -77,6 +85,14 @@ impl Policy {
         }
         Ok(())
     }
+}
+
+fn effective_idle_minutes(configured: u64, env_value: &str) -> u64 {
+    env_value
+        .parse()
+        .ok()
+        .filter(|minutes| (1..=MAX_IDLE_MINUTES).contains(minutes))
+        .unwrap_or(configured)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -696,12 +712,26 @@ mod tests {
     fn defaults_match_the_requested_policy() {
         let p = policy();
         assert!(p.enabled);
-        assert_eq!((p.idle_minutes, p.archive_retention_days, p.max_children, p.recent_days), (1440, 30, 10, 7));
-        assert_eq!(p.idle_timeout_ms(), 24 * 60 * 60 * 1000);
+        assert_eq!((p.idle_minutes, p.archive_retention_days, p.max_children, p.recent_days), (30, 30, 10, 7));
+        assert_eq!(p.idle_timeout_ms(), 30 * MINUTE_MS);
         assert_eq!(p.archive_retention_ms(), 30 * DAY_MS);
         assert_eq!(p.recent_window_ms(), 7 * DAY_MS);
         p.validate().unwrap();
         assert!(Policy { idle_minutes: 0, ..p.clone() }.validate().is_err());
+    }
+
+    #[test]
+    fn maintenance_runs_every_two_minutes_after_a_short_delay() {
+        assert!((60..=120).contains(&MAINTENANCE_DELAY.as_secs()));
+        assert_eq!(MAINTENANCE_INTERVAL.as_secs(), 120);
+    }
+
+    #[test]
+    fn idle_override_preserves_configuration_for_invalid_values() {
+        assert_eq!(effective_idle_minutes(45, "10"), 10);
+        for invalid in ["", "invalid", "0", "10081"] {
+            assert_eq!(effective_idle_minutes(45, invalid), 45);
+        }
     }
 
     #[test]
@@ -738,8 +768,10 @@ mod tests {
 
     #[test]
     fn idle_timeout_releases_process_but_keeps_transcript_and_resumes() {
-        let now = 1_000 + (DEFAULT_IDLE_MINUTES + 1) * MINUTE_MS;
         let sessions = vec![session("a")];
+        let now = 1_000 + DEFAULT_IDLE_MINUTES * MINUTE_MS;
+        let early = plan(&sessions, &policy(), now - 1, Mode::Apply);
+        assert!(!early.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
         let planned = plan(&sessions, &policy(), now, Mode::Apply);
         assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
         let states = apply(&BTreeMap::new(), &planned, now, Mode::Apply).unwrap();
@@ -751,7 +783,7 @@ mod tests {
 
     #[test]
     fn exceptions_are_reminded_not_closed_or_archived() {
-        let now = 1_000 + 60 * MINUTE_MS;
+        let now = 1_000 + DEFAULT_IDLE_MINUTES * MINUTE_MS;
         let mut question = session("q");
         question.pending_question = true;
         let mut plan_pending = session("p");
@@ -978,6 +1010,40 @@ mod tests {
         assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"], 0);
     }
 
+    #[tokio::test]
+    async fn idle_inventory_protects_pending_dsh_sessions_without_gui_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "pending-idle-test".into(),
+            database: dir.path().join("backend.sqlite"),
+            peers: vec![],
+        }, &ctx).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "plan".into(),
+            title: "Plan".into(),
+            runtime: "dsh".into(),
+            owner_token: None,
+        }).unwrap();
+        ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "fixture",
+            "sessions": [
+                {"session_id": "question", "dto": {"status": "idle"},
+                    "events": [{"key": "q", "kind": "ask_user_question", "payload": {}}]},
+                {"session_id": "plan", "dto": {"status": "idle"},
+                    "events": [{"key": "p", "kind": "plan_proposed", "payload": {}}]}
+            ]
+        })).unwrap()).unwrap();
+        let now = crate::now_ms() + 30 * MINUTE_MS;
+        let snapshot = snapshot(&hub, now).unwrap();
+        let registered = snapshot.sessions.iter().find(|row| row.id == "plan").unwrap();
+        assert!(registered.pending_plan);
+        let runtime_only = snapshot.sessions.iter().find(|row| row.native_id == "question").unwrap();
+        assert!(runtime_only.pending_question);
+        let planned = plan(&snapshot.sessions, &policy(), now, Mode::Apply);
+        assert!(!has_work(&planned), "{planned:?}");
+    }
+
     #[test]
     fn only_archive_and_release_count_as_background_work() {
         let mut planned = plan(&[], &policy(), 1_000, Mode::DryRun);
@@ -1127,6 +1193,11 @@ mod tests {
         idle_main.online = true;
         idle_main.state = State::Active;
         idle_main.updated_at = 1_000;
+        let release_at = idle_main.updated_at + 30 * MINUTE_MS;
+        let ordinary = session("ordinary");
+        let at_timeout = plan(&[idle_main.clone(), ordinary], &policy(), release_at, Mode::Apply);
+        assert_eq!(at_timeout.counts.get("idle_release"), Some(&1));
+        assert!(at_timeout.actions.iter().all(|action| action.session_id == "ordinary"));
 
         let mut done_main = session("bot-done");
         done_main.bot_main = true;
@@ -1565,7 +1636,7 @@ enum Inventory<'a> {
 
 fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Result<Snapshot> {
     let include_plan_inputs = !matches!(inventory, Inventory::Tree);
-    let policy = Policy::from_settings(&super::integrations::settings(hub)?);
+    let policy = Policy::for_runtime(&super::integrations::settings(hub)?);
     let doc = hub.store.document(DOCUMENT)?;
     let revision = doc["revision"].as_u64().unwrap_or(0);
     let states = state_document(&doc["value"]);
@@ -1665,13 +1736,32 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
                 .as_str()
                 .is_some_and(|u| bot_main_ids.contains(u))
     };
+    let pending_for = |id: &str, projection: Option<&Value>| {
+        if !include_plan_inputs {
+            return None;
+        }
+        let ctx = ctx.as_ref()?;
+        let local_id = id.strip_prefix("kode:runtime:gui:").and_then(|id| id.parse().ok())
+            .or_else(|| projection?.get("local_id")?.as_u64())?;
+        crate::pending_interaction(ctx, local_id)
+    };
+    let worktree_for = |id: &str, native_id: &str, dto: &Value| {
+        std::iter::once(id).chain(std::iter::once(native_id)).chain(runtime_aliases(dto))
+            .filter_map(|key| worktrees.get(key))
+            .max_by_key(|worktree| worktree.state == WorktreeState::Dirty)
+            .cloned()
+    };
+    let live_projections_by_alias: HashMap<_, _> = active.iter()
+        .flat_map(|row| runtime_aliases(&row["dto"]).map(move |alias| (alias, row)))
+        .collect();
     let mut sessions: Vec<Session> = hub
         .store
         .sessions()?
         .into_iter()
         .map(|info| {
             let id = info.address.session_id;
-            let dto = projections.get(&id).map(|row| &row["dto"]).unwrap_or(&Value::Null);
+            let projection = projections.get(&id).copied();
+            let dto = projection.map(|row| &row["dto"]).unwrap_or(&Value::Null);
             let native_id = dto["session_uuid"]
                 .as_str()
                 .or_else(|| dto["runtime_session_id"].as_str())
@@ -1684,14 +1774,9 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
             let is_archived = archived_set.contains(id.as_str()) || archived_aliases.contains(id.as_str());
             let fallback = if info.online { State::Active } else { State::Done };
             let (state, state_changed_at) = effective_state(stored, is_archived, fallback);
-            let pending = if include_plan_inputs {
-                ctx.as_ref().and_then(|ctx| {
-                    let id = id.strip_prefix("kode:runtime:gui:")?.parse().ok()?;
-                    crate::pending_interaction(ctx, id)
-                })
-            } else {
-                None
-            };
+            let protection_projection = projection.or_else(|| live_projections_by_alias.get(id.as_str()).copied());
+            let pending = pending_for(&id, protection_projection);
+            let protection_dto = protection_projection.map(|row| &row["dto"]).unwrap_or(dto);
             let task_status = tasks.get(&native_id).cloned().or_else(|| tasks.get(&id).cloned());
             let bot_main = is_bot_main(&id, &native_id, dto);
             Session {
@@ -1711,7 +1796,7 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
                 pending_question: pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question"),
                 pending_plan: pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed"),
                 bot_main,
-                worktree: worktrees.get(&id).cloned().or_else(|| worktrees.get(&native_id).cloned()),
+                worktree: worktree_for(&id, &native_id, protection_dto),
                 alias_of: stored.and_then(|r| r.alias_of.clone()),
             }
         })
@@ -1725,7 +1810,13 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
     });
     let mut runtime_only = sessions_from_directory(runtime_only, &states, &links, &archived_ids, now);
     for row in &mut runtime_only {
-        row.bot_main = is_bot_main(&row.id, &row.native_id, &projections[&row.id]["dto"]);
+        let projection = projections[&row.id];
+        let dto = &projection["dto"];
+        let pending = pending_for(&row.id, Some(projection));
+        row.pending_question = pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question");
+        row.pending_plan = pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed");
+        row.bot_main = is_bot_main(&row.id, &row.native_id, dto);
+        row.worktree = worktree_for(&row.id, &row.native_id, dto);
     }
     sessions.extend(runtime_only);
     Ok(Snapshot { sessions, states, policy, revision })
@@ -2017,8 +2108,8 @@ pub async fn settle_after_completion(hub: &std::sync::Arc<super::Hub>) -> Option
 }
 
 /// First background pass after start, then the steady interval.
-pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Background pass, as the lifecycle settings allow: archive and release idle
 /// processes like `prune --apply --release`. Never purges records or removes

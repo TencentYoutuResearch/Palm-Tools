@@ -109,21 +109,87 @@ test('mixed queue keeps FIFO and replaces protected row contents and controls', 
   assert.deepEqual(rows.map(item => item.props?.notice), [false, undefined, true, true])
 })
 
-test('queue summaries show peer and notice titles without the transport envelope', async () => {
+test('protected rows preserve native QueueDock lead icon, attachments and preview slot while stripping actions', () => {
+  const Fragment = Symbol.for('react.fragment')
+  const lead = { type: 'span', props: { className: '_7yHdaG_lead', 'aria-hidden': true, children: { type: 'svg', props: {} } } }
+  const attachments = { type: 'span', props: { className: '_7yHdaG_attachments', children: [{ type: 'img', props: { className: '_7yHdaG_thumb' } }] } }
+  const makeNativeRow = (row, single) => ({
+    type: 'li',
+    key: row.id,
+    props: {
+      className: '_7yHdaG_row',
+      children: [
+        single && lead,
+        { type: Fragment, props: { children: [attachments, { type: 'span', props: { className: '_7yHdaG_preview', children: 'raw envelope' } }] } },
+        { type: 'div', props: { className: '_7yHdaG_actions', children: ['queue.edit', 'queue.remove', 'queue.steer'].map(label =>
+          ({ type: 'span', props: { children: { type: 'button', props: { className: '_7yHdaG_action', 'aria-label': label, onClick() {} } } } })) } },
+      ],
+    },
+  })
+
+  const relayRow = { id: 'r1', source: { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:node:s' } }
+  const singleTree = controls()({
+    native: () => ({ type: 'div', props: { 'data-queue-dock': '', children: { type: 'ul', props: { children: [makeNativeRow(relayRow, true)] } } } }),
+    useProjection: key => key === 'inbox' ? { 'next-turn': [relayRow] } : { type: 'codex' },
+    t: key => key,
+  })
+  const adaptedSingle = singleTree.props.children.props.children[0]
+  assert.equal(adaptedSingle.props.className, '_7yHdaG_row kode-queue-row-readonly')
+  assert.equal(adaptedSingle.props.children.length, 2)
+  assert.equal(adaptedSingle.props.children[0], lead)
+  const fragmentChildren = adaptedSingle.props.children[1].props.children
+  assert.equal(fragmentChildren[0], attachments)
+  assert.equal(fragmentChildren[1].props.className, '_7yHdaG_preview kode-queue-preview')
+  assert.equal(fragmentChildren[1].props.children.props.row, relayRow)
+  assert.equal(fragmentChildren[1].props.children.props.notice, false)
+
+  const userRow = { id: 'u1', source: { kind: 'user' } }
+  const multiQueue = [relayRow, userRow]
+  const multiTree = controls()({
+    native: () => ({ type: 'ul', props: { children: multiQueue.map(row => makeNativeRow(row, false)) } }),
+    useProjection: key => key === 'inbox' ? { 'next-turn': multiQueue } : { type: 'custom' },
+    t: key => key,
+  })
+  const [adaptedRelay, adaptedUser] = multiTree.props.children
+  assert.equal(adaptedRelay.props.children.length, 2)
+  assert.equal(adaptedRelay.props.children[0], false)
+  assert.equal(adaptedRelay.props.children[1].props.children[1].props.children.props.row, relayRow)
+  // User row keeps its actions container, with only steer disabled on unsupported Agent.
+  const userActions = adaptedUser.props.children[2].props.children.map(tip => tip.props.children)
+  assert.equal(userActions.length, 3)
+  assert.equal(userActions[0].props.disabled, undefined)
+  assert.equal(userActions[1].props.disabled, undefined)
+  assert.equal(userActions[2].props.disabled, true)
+})
+
+test('queue summaries show structured source, summary text and readonly pill without full-width space concatenation', async () => {
   const { relayInput } = await import('../src/message-pages.js')
+  const nodes = []
   const scope = {
-    h: (_, props, ...children) => children.join(''),
+    h: (type, props, ...children) => {
+      const node = { type, props, text: children.map(c => typeof c === 'string' ? c : c?.text ?? '').join('') }
+      nodes.push(node)
+      return node
+    },
     useNames: () => () => 'Parent',
     textContent: content => content[0].text,
   }
   vm.runInNewContext(source.slice(source.indexOf('  const kodeRelayPattern'), source.indexOf('  let namesSnapshot'))
     + source.slice(source.indexOf('  function QueueSummary'), source.indexOf('  function useDirectory')), scope)
   for (const notice of [true, false]) {
+    nodes.length = 0
     const row = relayInput({ id: 'msg', source: { node_id: 'local', session_id: notice ? 'kode:notice:watch' : 'sender' },
       title: 'Review', content: 'Long body' }, 'item')
-    const display = scope.QueueSummary({ row, notice })
-    assert.match(display, notice ? /关注.*Review/ : /Parent.*Review/)
-    assert.doesNotMatch(display, /Kode session message|Long body/)
+    const root = scope.QueueSummary({ row, notice })
+    assert.equal(root.props?.className, 'kode-queue-summary')
+    assert.match(root.text, notice ? /关注.*Review.*只读/ : /Parent.*Review.*只读/)
+    assert.doesNotMatch(root.text, /Kode session message|Long body|\u3000|·/)
+    assert.deepEqual(nodes.map(n => n.props?.className), [
+      'kode-queue-source',
+      'kode-queue-text',
+      'kode-queue-readonly',
+      'kode-queue-summary',
+    ])
   }
 })
 

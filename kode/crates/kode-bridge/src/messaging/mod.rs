@@ -34,6 +34,8 @@ mod ssh;
 pub use api::server_binary;
 pub(crate) use api::mobile_bot_roster;
 pub use ssh::{run_stdio_tunnel, SshConfig};
+#[cfg(all(test, unix))]
+pub(crate) use ssh::tests as ssh_tests;
 pub use ssh::Tunnel as SshTunnel;
 mod store;
 mod session_catalog;
@@ -394,13 +396,18 @@ impl Hub {
         }
         Ok(())
     }
-    pub fn shutdown(&self) {
+    /// Stop the hub and start closing its SSH pool. Server entry points wait
+    /// for the returned task before their runtime exits.
+    pub fn shutdown(&self) -> Option<tokio::task::JoinHandle<()>> {
         self.stopped.store(true, Ordering::Relaxed);
         self.relay.disable();
         // Links otherwise notice the stop only at their fallback tick.
         self.link_wake.notify_waiters();
         self.ext.stop();
         self.extensions.close();
+        let pool = self.ctx.upgrade()?.ssh_pool.clone();
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        Some(runtime.spawn(async move { pool.close_all().await }))
     }
     pub fn node_id(&self) -> &str {
         &self.config.node_id

@@ -1,11 +1,15 @@
 //! How bots get the user's attention: notifications (held during quiet hours
 //! and released as one digest per bot) and messages queued into a bot's main conversation.
 use super::store::BotNotification;
-use crate::messaging::{bots, Hub};
+use crate::messaging::{bot_prompt, bots, session_tree, Hub};
 use anyhow::Result;
 use chrono::{Local, Timelike};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+#[path = "notification_text.rs"]
+mod notification_text;
+use notification_text::{clip, plain_text};
 
 const HELD: &str = "held_notifications";
 const MAX_HELD_REPORTS: usize = 30;
@@ -13,10 +17,6 @@ const MAX_HELD_REPORTS: usize = 30;
 fn quiet_now(roster: &bots::Roster) -> bool {
     let now = Local::now();
     roster.quiet_hours.as_ref().is_some_and(|quiet| quiet.contains(now.hour() * 60 + now.minute()))
-}
-
-pub fn bot_name(hub: &Hub, bot: &str) -> String {
-    crate::messaging::bots::roster(hub).ok().and_then(|(_, r)| r.bots.into_iter().find(|b| b.id == bot)).map_or_else(|| bot.to_owned(), |b| b.name)
 }
 
 fn publish_count(hub: &Hub, bot: &str, count: u64) {
@@ -32,21 +32,44 @@ fn with_bot_identity(hub: &Hub, profile: &bots::Bot, mut note: Value) -> Value {
     note["bot_name"] = json!(profile.name);
     note["avatar"] = json!(profile.avatar);
     note["bot_agent_type"] = json!(bots::agent_type(&agents["value"], &profile.backend_key));
+    note["title"] = json!(clip(profile.name.trim(), 80));
+    note["group"] = json!(format!("bot:{}", profile.id));
+    note["silent"] = json!(false);
     note
 }
 
+fn report_root(hub: &Hub, profile: &bots::Bot, session: u64) -> Option<u64> {
+    let tree = hub.store.document(session_tree::DOCUMENT).ok()?;
+    let ctx = hub.ctx.upgrade();
+    let snapshots = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
+    let aliases = bot_prompt::session_alias_graph(hub, &snapshots);
+    let source = session.to_string();
+    let root = session_tree::resolve_root(&source, &tree, &aliases)?;
+    if root == source {
+        return Some(session);
+    }
+    let preferred = profile.main_session.as_ref().map_or("", |main| main.runtime.as_str());
+    let keys = bot_prompt::expand_session_key(&root, &aliases);
+    ctx.and_then(|ctx| ctx.runtimes.resolve_live(preferred, &root, &keys))
+        .or_else(|| session_tree::public_id(&root))
+        .or_else(|| keys.iter().find_map(|key| session_tree::public_id(key)))
+        .filter(|id| *id != session)
+}
+
 /// Main-conversation turn reports can alert the desktop but never accrue unread.
-pub fn notify_report(hub: &Hub, bot: &str, body: &str, session: u64) {
+pub fn notify_report(hub: &Hub, bot: &str, key: &str, body: &str, session: u64) {
     let _gate = hub.ext.notification_gate.lock();
     let Ok((_, roster)) = bots::roster(hub) else { return };
     let Some(profile) = roster.bots.iter().find(|entry| entry.id == bot) else { return };
     let note = with_bot_identity(hub, profile, json!({
-        "type":"notify", "extension":"kode", "title":profile.name,
-        "body":body.chars().take(500).collect::<String>(), "severity":"success", "panel":null,
-        "session_id":session, "desktop_only":true,
+        "type":"notify", "extension":"kode", "id":format!("report:{bot}:{key}"),
+        "notification_kind":"report", "subtitle":"完成报告", "body":body,
+        "body_plain":clip(&plain_text(body), 220), "severity":"success", "panel":null,
+        "session_id":report_root(hub, profile, session), "source_session_id":session, "desktop_only":true,
     }));
     if quiet_now(&roster) {
         let mut held = hub.ext.store.state(HELD).ok().flatten().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        if held.iter().any(|row| row["id"] == note["id"]) { return; }
         held.push(note);
         let excess = held.len().saturating_sub(MAX_HELD_REPORTS);
         held.drain(..excess);
@@ -67,34 +90,69 @@ pub(in crate::messaging) fn mark_read(hub: &Hub, id: &str) -> Result<bots::Roste
     if !roster.bots.iter().any(|bot| bot.id == id) {
         anyhow::bail!("unknown bot");
     }
-    if hub.ext.store.read_bot_notifications(id)? {
-        publish_count(hub, id, 0);
-    }
+    hub.ext.store.read_bot_notifications(id)?;
+    publish_count(hub, id, 0);
+    close_notification(hub, id, None);
     Ok(roster)
 }
 
+pub(super) fn close_notification(hub: &Hub, bot: &str, target_id: Option<&str>) {
+    // Only an explicit None may close the whole group.
+    if target_id.is_some_and(|id| id.trim().is_empty()) {
+        return;
+    }
+    let mut message = json!({
+        "type":"notification-close", "extension":"kode", "bot":bot,
+        "group":format!("bot:{bot}"),
+    });
+    if let Some(id) = target_id { message["target_id"] = json!(id); }
+    hub.ext.ui.send(message);
+}
+
+pub(super) fn notice_id(bot: &str, key: &str) -> String {
+    format!("{bot}:{key}")
+}
+
 /// Persist one business event before publishing the unread count or alert.
-pub(super) fn notify(hub: &Hub, bot: &str, key: &str, title: String, body: &str, severity: &str, session: Option<u64>) {
+pub(super) fn notify(hub: &Hub, bot: &str, key: &str, subtitle: &str, body: &str, severity: &str, session: Option<u64>, task_title: Option<&str>) {
     // Order count updates with inserts, mark-read and quiet-hour release.
     let _gate = hub.ext.notification_gate.lock();
     let result = (|| -> Result<()> {
         let (_, roster) = bots::roster(hub)?;
         let Some(target) = roster.bots.iter().find(|row| row.id == bot) else { return Ok(()) };
         let held = quiet_now(&roster);
+        let live_subtitle = clip(subtitle, 80);
+        let task_label = task_title
+            .map(|value| plain_text(value).split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|value| !value.is_empty());
+        let stored_title = match task_label.as_deref() {
+            Some(label) => {
+                let combined = format!("{live_subtitle} · {label}");
+                clip(&combined, 80).to_owned()
+            }
+            None => live_subtitle.to_string(),
+        };
         let note = BotNotification {
             id: format!("bn_{}", uuid::Uuid::new_v4().simple()),
             bot, key, session_id: session,
-            title: title.chars().take(120).collect(),
-            body: body.chars().take(500).collect(),
+            title: stored_title,
+            body: body.into(),
             severity,
             created_at: crate::now_ms(),
         };
         if let Some(count) = hub.ext.store.insert_bot_notification(&note, held)? {
             publish_count(hub, bot, count);
             if !held {
+                let mut plain = plain_text(body);
+                if let Some(title) = task_label.as_deref() {
+                    plain = if plain.is_empty() || plain == title { format!("任务：{title}") }
+                        else { format!("任务：{title}\n{plain}") };
+                }
                 hub.ext.ui.send(with_bot_identity(hub, target, json!({
                     "type":"notify", "extension":"kode", "panel":null,
-                    "notification_id":note.id, "title":note.title, "body":note.body, "severity":severity,
+                    "id":notice_id(bot, key), "notification_id":note.id, "subtitle":live_subtitle,
+                    "body":note.body, "body_plain":clip(&plain, 220), "severity":severity,
+                    "notification_kind":if severity == "success" { "completed" } else { "attention" },
                     "session_id":target.main_session.as_ref().map(|main| &main.session_id),
                     "source_session_id":session,
                 })));
@@ -127,11 +185,14 @@ fn release(hub: &Hub) -> Result<()> {
         let lines = held.titles.iter().map(|title| format!("• {title}")).collect::<Vec<_>>();
         let remaining = held.total.saturating_sub(lines.len() as u64);
         let more = if remaining > 0 { format!("\n……另有 {remaining} 条") } else { String::new() };
+        let body = format!("{}{more}", lines.join("\n"));
         hub.ext.ui.send(with_bot_identity(hub, target, json!({
             "type":"notify", "extension":"kode", "panel":null,
             "notification_id":format!("digest-{}", held.id),
-            "title":format!("免打扰期间伙伴有 {} 条消息", held.total),
-            "body":format!("{}{more}", lines.join("\n")), "severity":if held.warning { "warning" } else { "info" },
+            "id":format!("digest-{}-{}", target.id, held.id), "notification_kind":"digest",
+            "subtitle":clip(&format!("免打扰摘要 · {} 条", held.total), 80),
+            "body":body, "body_plain":clip(&plain_text(&body), 220),
+            "severity":if held.warning { "warning" } else { "info" },
             "session_id":target.main_session.as_ref().map(|main| &main.session_id),
         })));
     }
@@ -143,10 +204,17 @@ fn release(hub: &Hub) -> Result<()> {
             let reports: Vec<_> = held.iter().filter(|note| note["bot"] == target.id).collect();
             let Some(latest) = reports.last() else { continue };
             let severity = if reports.iter().any(|note| note["severity"] != "success") { "warning" } else { "info" };
+            let key = latest["id"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                use sha2::{Digest, Sha256};
+                format!("legacy-{:x}", Sha256::digest(latest.to_string()))
+            });
+            let body = format!("免打扰期间有 {} 条完成报告", reports.len());
             hub.ext.ui.send(with_bot_identity(hub, target, json!({
-                "type":"notify", "extension":"kode", "title":target.name,
-                "body":format!("免打扰期间有 {} 条完成报告", reports.len()), "severity":severity, "panel":null,
-                "desktop_only":true, "session_id":latest["session_id"],
+                "type":"notify", "extension":"kode", "id":format!("digest-{}-{key}", target.id),
+                "subtitle":clip(&format!("免打扰摘要 · {} 条", reports.len()), 80), "notification_kind":"digest",
+                "body":body, "body_plain":body, "severity":severity, "panel":null,
+                "source_session_id":latest["source_session_id"],
+                "desktop_only":true, "session_id":latest["session_id"].as_u64().and_then(|id| report_root(hub, target, id)),
             })));
         }
     }
