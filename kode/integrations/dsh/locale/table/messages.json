@@ -21636,24 +21636,6 @@
       "ru": "Обмен между сессиями, правила именования ИИ и общая долгосрочная память.",
       "pt": "Mensagens entre sessões, regras de nomenclatura de IA e memória compartilhada de longo prazo."
     },
-    "插件与研发连接": {
-      "en": "Plugins & dev integrations",
-      "ja": "プラグインと開発連携",
-      "es": "Plugins e integraciones de desarrollo",
-      "fr": "Plugins et intégrations de développement",
-      "de": "Plugins & Entwicklungs-Integrationen",
-      "ru": "Плагины и интеграции для разработки",
-      "pt": "Plugins e integrações de desenvolvimento"
-    },
-    "接入研发协作平台（TAPD）与团队插件及技能来源。": {
-      "en": "Connect dev platforms (TAPD) and team plugin and skill sources.",
-      "ja": "開発コラボ基盤（TAPD）とチームのプラグイン／スキルの提供元に接続します。",
-      "es": "Conecta plataformas de desarrollo (TAPD) y fuentes de plugins y skills del equipo.",
-      "fr": "Connectez les plateformes de développement (TAPD) et les sources de plugins et compétences de l’équipe.",
-      "de": "Entwicklungsplattformen (TAPD) sowie Plugin- und Skill-Quellen des Teams anbinden.",
-      "ru": "Подключайте платформы разработки (TAPD) и источники плагинов и навыков команды.",
-      "pt": "Conecte plataformas de desenvolvimento (TAPD) e fontes de plugins e skills da equipe."
-    },
     "空闲释放时长": {
       "en": "Idle release time",
       "ja": "アイドル解放までの時間",

@@ -2341,8 +2341,6 @@ body[data-ds-dark-theme] .kode-norm-family{color:#93c5fd}
 .kode-bot-plugin-picker-list{display:flex;flex-direction:column;gap:8px}
 .kode-bot-plugin-picker-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-module-platform)}
 .kode-bot-cap-mcp-val{font-size:15px}
-.kode-hub-summary-copy{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 260px}
-.kode-hub-summary-copy>strong{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .kode-bot-plugin-chip.is-exclusive{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 42%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}
 `
 

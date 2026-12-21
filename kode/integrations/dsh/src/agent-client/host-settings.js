@@ -152,7 +152,7 @@
       h(SettingsTitle, { icon: IconDatabaseOutlineRegular }, '服务状态'),
       card)
   }
-  function IntegrationSettingsBody({ host, hubHost, hosts, slots, sessions }) {
+  function IntegrationSettingsBody({ host, slots }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     const integration = (key, label, note) => h('div', { className: 'kode-integration-row' },
       h('span', null, h('strong', null, label),
@@ -201,13 +201,7 @@
                 key: host, host, variant: 'inline', disabled: busy, memoryDisabled: data.settings.memory_enabled === false,
               }),
               typeof openMemoryPage === 'function' && h(MemoryApprovalRow, { key: host, host })))),
-        h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })),
-      h('div', { className: 'kode-settings-group', 'aria-label': '插件与研发连接' },
-        h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular, note: '接入研发协作平台（TAPD）与团队插件及技能来源。' }, '插件与研发连接'),
-        host === 'local' && typeof TapdBridgeCard === 'function' && h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(TapdBridgeCard)),
-        typeof openHubPage === 'function' && typeof HubSummaryCard === 'function'
-          ? h(HubSummaryCard, { key: hubHost, host: hubHost, hosts, slots })
-          : h(HubSettings, { key: hubHost, host: hubHost, hosts, sessions, slots, embedded: true })))
+        h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })))
   }
   function MemoryApprovalRow({ host }) {
     const local = useMemorySummary(host === 'local')

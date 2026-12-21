@@ -302,7 +302,6 @@
   function KodeSettings({ section, sessions, slots, close }) {
     const active = section ? resolveSettingsSection(section) : resolveSettingsSection(requestedSettingsSection)
     const { data: hosts } = useProjectHosts()
-    const [hubHost, setHubHost] = useState(() => (active === 'collab' && requestedServiceHost && requestedSettingsSection === 'integrations' ? requestedServiceHost : transport?.current ?? 'local'))
     const [serviceHost, setServiceHost] = useState(() => (active === 'account' && requestedServiceHost ? requestedServiceHost : 'local'))
     const [serviceBusy, setServiceBusy] = useState(false)
     const root = React.useRef(null)
@@ -323,7 +322,6 @@
       if (section && targetSection && targetSection !== active) return
       if (requestedServiceHost && !serviceBusy) {
         if (active === 'account') setServiceHost(requestedServiceHost)
-        if (active === 'collab' && requestedSettingsSection === 'integrations') setHubHost(requestedServiceHost)
         requestedServiceHost = undefined
       }
       if (!section || !targetSection || targetSection === active) requestedSettingsSection = undefined
@@ -352,7 +350,7 @@
       collab: () => h(React.Fragment, null,
         h(DelegationSettingsBody, { slots }),
         h('div', { className: 'kode-settings-group', 'aria-label': 'Git Worktree' }, h(WorktreeSettings, { host: 'local', slots })),
-        h(IntegrationSettingsBody, { host: 'local', hubHost, hosts: hosts.hosts, slots, sessions })),
+        h(IntegrationSettingsBody, { host: 'local', slots })),
       sessions: () => h(React.Fragment, null,
         h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' }, h(SessionBehaviorSettings, { host: 'local', slots })),
         h('div', { className: 'kode-settings-group', 'aria-label': '系统通知' }, h(NotificationSettingsBody))),

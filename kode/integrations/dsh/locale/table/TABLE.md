@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2618 / 2618 | 100.0% |
-| en | English | 2618 / 2618 | 100.0% |
-| ja | 日本語 | 2501 / 2618 | 95.5% |
-| es | Español | 2493 / 2618 | 95.2% |
-| fr | Français | 2493 / 2618 | 95.2% |
-| de | Deutsch | 2493 / 2618 | 95.2% |
-| ru | Русский | 2493 / 2618 | 95.2% |
-| pt | Português (Brasil) | 2493 / 2618 | 95.2% |
+| zh | 中文 | 2616 / 2616 | 100.0% |
+| en | English | 2616 / 2616 | 100.0% |
+| ja | 日本語 | 2499 / 2616 | 95.5% |
+| es | Español | 2491 / 2616 | 95.2% |
+| fr | Français | 2491 / 2616 | 95.2% |
+| de | Deutsch | 2491 / 2616 | 95.2% |
+| ru | Русский | 2491 / 2616 | 95.2% |
+| pt | Português (Brasil) | 2491 / 2616 | 95.2% |
 
-源文案 2618 条；Client 源码中尚未收录的中文文案 228 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2616 条；Client 源码中尚未收录的中文文案 225 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2512,8 +2512,6 @@
 | 重新加载 | Reload | 再読み込み | Recargar | Recharger | Neu laden | Перезагрузить | Recarregar |
 | 会话协作与记忆 | Session collaboration & memory | セッション連携とメモリ | Colaboración y memoria de sesiones | Collaboration et mémoire des sessions | Sitzungszusammenarbeit & Gedächtnis | Совместная работа сессий и память | Colaboração e memória de sessões |
 | 跨会话通信、AI 命名规则与长期共享记忆。 | Cross-session messaging, AI naming rules and shared long-term memory. | セッション間通信、AI の命名規則、長期共有メモリ。 | Mensajería entre sesiones, reglas de nombres de IA y memoria compartida a largo plazo. | Messagerie entre sessions, règles de nommage IA et mémoire partagée à long terme. | Nachrichten zwischen Sitzungen, KI-Namensregeln und gemeinsames Langzeitgedächtnis. | Обмен между сессиями, правила именования ИИ и общая долгосрочная память. | Mensagens entre sessões, regras de nomenclatura de IA e memória compartilhada de longo prazo. |
-| 插件与研发连接 | Plugins & dev integrations | プラグインと開発連携 | Plugins e integraciones de desarrollo | Plugins et intégrations de développement | Plugins & Entwicklungs-Integrationen | Плагины и интеграции для разработки | Plugins e integrações de desenvolvimento |
-| 接入研发协作平台（TAPD）与团队插件及技能来源。 | Connect dev platforms (TAPD) and team plugin and skill sources. | 開発コラボ基盤（TAPD）とチームのプラグイン／スキルの提供元に接続します。 | Conecta plataformas de desarrollo (TAPD) y fuentes de plugins y skills del equipo. | Connectez les plateformes de développement (TAPD) et les sources de plugins et compétences de l’équipe. | Entwicklungsplattformen (TAPD) sowie Plugin- und Skill-Quellen des Teams anbinden. | Подключайте платформы разработки (TAPD) и источники плагинов и навыков команды. | Conecte plataformas de desenvolvimento (TAPD) e fontes de plugins e skills da equipe. |
 | 空闲释放时长 | Idle release time | アイドル解放までの時間 | Tiempo de inactividad para liberar | Délai d’inactivité avant libération | Leerlauf-Freigabezeit | Время простоя до освобождения | Tempo de inatividade para liberar |
 | 分钟 | minutes | 分 | minutos | minutes | Minuten | минут | minutos |
 | 空闲超过此时长后停止 Agent 进程，保留会话记录。 | Stops the Agent process after this idle time; conversation history is kept. | この時間アイドル状態が続くと Agent プロセスを停止します。会話履歴は保持されます。 | Detiene el proceso del Agent tras este tiempo de inactividad; se conserva el historial. | Arrête le processus de l’Agent après cette inactivité ; l’historique est conservé. | Beendet den Agent-Prozess nach dieser Leerlaufzeit; der Verlauf bleibt erhalten. | Останавливает процесс Agent после этого времени простоя; история сохраняется. | Encerra o processo do Agent após esse tempo de inatividade; o histórico é mantido. |
