@@ -58,6 +58,8 @@ const COLD_ERROR_BASE_BACKOFF_MS = 2_000
 const COLD_ERROR_MAX_BACKOFF_MS = 300_000
 const KNOWN_DTO_JSON_MAX_BYTES = 4 * 1024 * 1024
 const HISTORY_CACHE_MAX_BYTES = 4 * 1024 * 1024
+const RETIRED_CONTINUED_LIMIT = 512
+const RETIRED_CONTINUED_MS = 10 * 60 * 1000
 /** How long a creation may wait for a cold model catalog before going ahead
  *  with the requested model and letting the probe finish in the background. */
 const CREATE_MODEL_WAIT_MS = 1500
@@ -217,6 +219,7 @@ export class RuntimeBridge {
     this.knownDtoJson = new ByteBudgetLruCache({ maxBytes: dtoJsonCacheMaxBytes })
     this.historyCache = new ByteBudgetLruCache({ maxBytes: historyCacheMaxBytes })
     this.liveState = new Map(); this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map(); this.setupOnlyStamps = new Map()
+    this.retiredContinued = new Map()
     this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.coldRound = new Set(); this.warmColdNextAt = Date.now() + WARM_HISTORY_IDLE_MS; this.oldColdNextAt = Date.now() + COLD_HISTORY_IDLE_MS; this.dirty = true; this.dirtyIds = new Set(); this.fullPublishNeeded = true; this.lastPublishAt = 0; this.lastFullPublishAt = 0
     this.lastDirectoryItems = null; this.lastDirectoryOwner = null; this.lastDirectoryRevision = -1; this.lastArchivedKey = null; this.hasDeferredCold = false
     this.coldQueue = new Map(); this.oversizedNegative = new Map()
@@ -233,6 +236,38 @@ export class RuntimeBridge {
     this.historyCache.delete(sessionId)
     this.liveState.delete(sessionId)
     this.knownDtoJson.delete(sessionId)
+  }
+  pruneRetiredContinued(now = Date.now()) {
+    for (const [id, entry] of this.retiredContinued) {
+      if (entry.expiresAt > now && this.retiredContinued.size <= RETIRED_CONTINUED_LIMIT) break
+      this.retiredContinued.delete(id)
+    }
+  }
+  forgetExitedSession(sessionId) {
+    this.known.delete(sessionId)
+    this.ids.delete(sessionId)
+    this.coldStamps.delete(sessionId)
+    this.clearSessionState(sessionId)
+    const ids = this.continued.get(sessionId)
+    this.continued.delete(sessionId)
+    if (!ids?.size) return
+    // The persisted projection can lag an answer. Keep a short, bounded
+    // record so a quick re-open still suppresses that already-answered card.
+    const answered = new Set()
+    for (const id of ids) {
+      this.pending.delete(id)
+      if (this.answeredContinued.delete(id)) answered.add(id)
+    }
+    this.retiredContinued.set(sessionId, { ids, answered, expiresAt: Date.now() + RETIRED_CONTINUED_MS })
+    this.pruneRetiredContinued()
+  }
+  restoreContinued(sessionId) {
+    const recent = this.retiredContinued.get(sessionId)
+    if (!recent) return
+    this.retiredContinued.delete(sessionId)
+    if (recent.expiresAt <= Date.now()) return
+    this.continued.set(sessionId, recent.ids)
+    for (const id of recent.answered) this.answeredContinued.add(id)
   }
   classifyColdTier(row, now = Date.now()) {
     const age = !row.running && Number.isFinite(row.updatedAt) ? now - row.updatedAt : 0
@@ -471,6 +506,12 @@ export class RuntimeBridge {
     const liveBlank = agent => this.service('sessionQuery')?.getListMetadata?.(agent.session)?.blank
       ?? !hasConversationActivity(agent)
     let items, listed, exited = []
+    const finalizeExit = ({ session_id: id, dto }) => {
+      // A structural change during publish may have reopened this session.
+      // Keep its routing and deduplication state until the fresh list arrives.
+      if (sessionListRevision(controller) !== currentRevision || (!archived.has(id) && agentsService?.get?.(id))) this.known.set(id, dto)
+      else this.forgetExitedSession(id)
+    }
     if (canIncremental) {
       items = []
       for (const id of targetIds) {
@@ -566,17 +607,19 @@ export class RuntimeBridge {
       for (const id of this.oversizedNegative.keys()) if (!listed.has(id)) this.oversizedNegative.delete(id)
       for (const id of [...this.historyCache.keys()]) if (!listed.has(id)) this.historyCache.delete(id)
       for (const [id] of [...this.extra]) if (!listed.has(id) && archived.has(id)) this.extra.delete(id)
-      for (const [sessionId, dto] of this.known) if (!listed.has(sessionId) && dto.status !== 'exited') {
-        const live = agentsService?.get?.(sessionId)
-        if (live && !archived.has(sessionId) && liveBlank(live)) continue
-        exited.push({ session_id: sessionId, dto: { ...dto, status: 'exited' }, events: [] })
+      this.pruneRetiredContinued()
+      if (revisionCurrent) for (const [sessionId, dto] of this.known) {
+        if (listed.has(sessionId)) continue
+        const live = !archived.has(sessionId) && agentsService?.get?.(sessionId)
+        if (dto.status === 'exited') {
+          if (!live) this.forgetExitedSession(sessionId)
+        } else if (!live || !liveBlank(live)) {
+          exited.push({ session_id: sessionId, dto: { ...dto, status: 'exited' }, events: [] })
+        }
       }
       if (!initial && exited.length) {
         await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: exited })
-        for (const row of exited) {
-          this.known.set(row.session_id, row.dto)
-          this.clearSessionState(row.session_id)
-        }
+        for (const row of exited) finalizeExit(row)
       }
     }
     const query = this.service('sessionQuery')
@@ -677,6 +720,10 @@ export class RuntimeBridge {
       const returned = response?.sessions ?? []
       const bySession = new Map(returned.map(row => [row.session_id, row.id]))
       for (const row of firstSessions) {
+        if (row.dto.status === 'exited') {
+          finalizeExit(row)
+          continue
+        }
         const id = bySession.get(row.session_id) ?? (firstSessions.length === 1 && returned.length === 1 ? returned[0].id : undefined)
         if (id !== undefined) this.ids.set(row.session_id, id)
         this.known.set(row.session_id, row.dto)
@@ -947,8 +994,7 @@ export class RuntimeBridge {
           if (initial) exited.push(retired)
           else {
             await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [retired] })
-            this.known.set(row.sessionId, retired.dto)
-            this.knownDtoJson.delete(row.sessionId)
+            finalizeExit(retired)
           }
         }
         if (stamp && (row.updatedAt !== undefined || row.projections?.asOfSeq !== undefined)) {
@@ -960,23 +1006,28 @@ export class RuntimeBridge {
       this.setupOnlyStamps.delete(row.sessionId)
       const { projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, replayId } = prepared
       const questions = agent ? this.service('userQuestions')?.continued?.(agent) ?? [] : (row.projections?.values?.userQuestions?.questions?.active ?? []).filter(question => question.state === 'continued')
+      this.restoreContinued(row.sessionId)
       const activeContinued = new Set()
       for (const question of questions) {
         const id = `dsh-question:${row.sessionId}:${question.callId}`
         activeContinued.add(id)
         if (this.answeredContinued.has(id)) continue
-        if (!this.pending.has(id)) this.pending.set(id, {
-          sessionId: row.sessionId,
-          answer: async payload => {
-            const { agent, error } = await controller.resolveAgent(row.sessionId)
-            if (error) throw new Error(error.message)
-            const answer = questionAnswer(question.questions, payload.response ?? payload)
-            if (!this.service('userQuestions').answer(agent, question.callId, answer)) throw new Error('This question has already settled')
-            this.answeredContinued.add(id); this.pending.delete(id)
-            this.emit(row.sessionId, { key: `continued-answer:${question.callId}`, kind: 'interaction.resolved', payload: { request_id: id } })
-            return { accepted: true }
-          },
-        })
+        if (!this.pending.has(id)) {
+          const request = {
+            sessionId: row.sessionId,
+            answer: async payload => {
+              const { agent, error } = await controller.resolveAgent(row.sessionId)
+              if (error) throw new Error(error.message)
+              if (this.pending.get(id) !== request) throw new Error('This question has already settled')
+              const answer = questionAnswer(question.questions, payload.response ?? payload)
+              if (!this.service('userQuestions').answer(agent, question.callId, answer)) throw new Error('This question has already settled')
+              this.answeredContinued.add(id); this.pending.delete(id)
+              this.emit(row.sessionId, { key: `continued-answer:${question.callId}`, kind: 'interaction.resolved', payload: { request_id: id } })
+              return { accepted: true }
+            },
+          }
+          this.pending.set(id, request)
+        }
         projected.push({ key: `continued-open:${question.callId}`, kind: 'ask_user_question', payload: { request_id: id, question_id: id, source: 'acp_form', message: 'Agent 已继续运行，你仍可以回答这个问题。', requested_schema: questionSchema(question.questions) } })
       }
       for (const id of this.continued.get(row.sessionId) ?? []) if (!activeContinued.has(id)) {
@@ -984,7 +1035,8 @@ export class RuntimeBridge {
         projected.push({ key: `continued-closed:${id}`, kind: 'interaction.resolved', payload: { request_id: id } })
       }
       if ((this.continued.get(row.sessionId)?.size || activeContinued.size) && ![...this.pending.values()].some(request => request.sessionId === row.sessionId)) projected.push({ key: `continued-clear:${[...activeContinued].join(':')}`, kind: 'session.attention_cleared', payload: {} })
-      this.continued.set(row.sessionId, activeContinued)
+      if (activeContinued.size) this.continued.set(row.sessionId, activeContinued)
+      else this.continued.delete(row.sessionId)
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       if (committed.size) {
@@ -1073,7 +1125,7 @@ export class RuntimeBridge {
         if (firstSessions.length === 1 && returned.length === 1 && returned[0]?.id !== undefined && !returned[0].session_id) {
           bySession.set(firstSessions[0].session_id, returned[0].id)
         }
-        for (const row of exited) this.known.set(row.session_id, row.dto)
+        for (const row of exited) finalizeExit(row)
         // The directory is registered, so the runtime is online from here on;
         // remaining history chunks follow (a failure there resumes next pass).
         this.initialPublishDone = true

@@ -53,7 +53,7 @@
       KodeHarnessBadge(HARNESS_BADGE_HEIGHT))
   }
   const RESUME_PROFILE_KEY = 'kode.resumeProfile'
-  const HISTORY_GLYPH = 'M2.8 8a5.2 5.2 0 1 0 1.5-3.7M2.6 2.6v2.6h2.6M8 5.2V8l2 1.4'
+  const IMPORT_GLYPH = 'M8 2.5v7M5.2 6.8 8 9.6l2.8-2.8M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2'
   // Closed conversations come back through resume, as in Kode's terminals.
   function KodeResumePage({ layout }) {
     useEffect(() => {

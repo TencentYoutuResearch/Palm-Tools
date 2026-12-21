@@ -1641,7 +1641,8 @@ test('running sessions use one steady avatar marker for default and custom artwo
  // v6 C1 GPU spin / linear stream and Plan A stationary pulse keyframes never animate border-color or color-mix.
  assert.doesNotMatch(css,/@keyframes kode-(?:aura|beacon|serene)-[^\{]*\{[^}]*(border-color|color-mix)/)
  assert.match(css,/@keyframes kode-aura-gpu-spin\{from\{transform:rotate\(35deg\) translateZ\(0\)\}to\{transform:rotate\(395deg\) translateZ\(0\)\}\}/,'v6 GPU point-symmetric spin drives running and delegating avatars')
- assert.match(css,/@keyframes kode-aura-stream-260\{from\{background-position:64px 0\}to\{background-position:324px 0\}\}/,'v6 C1 linear counter-flow drives running and delegating partner card rims')
+ assert.match(css,/@keyframes kode-aura-stream-260\{from\{transform:translate3d\(0,0,0\)\}to\{transform:translate3d\(260px,0,0\)\}\}/,'v6 C1 GPU translate3d counter-flow drives running and delegating partner card rims')
+ assert.match(css,/@keyframes kode-aura-stream-260-rev\{from\{transform:rotate\(180deg\) translate3d\(0,0,0\)\}to\{transform:rotate\(180deg\) translate3d\(260px,0,0\)\}\}/,'v6 C1 GPU rotated counter-flow drives bottom partner card rim')
  assert.match(css,/@keyframes kode-beacon-double\{0%,100%\{opacity:\.36\}20%\{opacity:1\}36%\{opacity:\.56\}52%\{opacity:\.96\}76%\{opacity:\.4\}\}/,'Plan A awaiting uses a 2.0s stationary double-beat beacon without rotation')
  assert.match(css,/@keyframes kode-serene-twinkle\{0%,100%\{opacity:\.34\}46%\{opacity:\.94\}58%\{opacity:\.88\}\}/,'Plan A done uses a 3.6s stationary serene twinkle without rotation')
  assert.doesNotMatch(css,/kode-aura-orbit-serene/,'done no longer rotates')
@@ -4883,4 +4884,350 @@ test('memory Git renders connection details and prevents duplicate manual syncs'
   await second
   assert.equal(refreshes, 1)
   assert.ok(findNode(render(), node => node.props?.role === 'alert' && node.children.includes('git fetch: authentication failed')))
+})
+
+test('resumeCandidates merges Kode import/running/archived status and supports status filtering & column sorting', () => {
+  const context = { window: { __ModuleLoader__: { load() {} } } }
+  vm.runInNewContext(source, context)
+  const agent = { id: 'kode-codex', name: 'Codex', type: 'codex' }
+  const hosts = [{
+    id: 'local',
+    archivedSessionIds: ['sess-archived'],
+    sessions: [
+      { id: 'sess-running', nativeThreadId: 'thr-running', title: 'Old running', cwd: '/Users/dev/app/kode', updatedAt: 100, running: true, agent },
+      { id: 'sess-active', nativeThreadId: 'thr-active', title: 'Alpha active', cwd: '/Users/dev/app/alpha', updatedAt: 200, running: false, agent },
+      { id: 'sess-archived', nativeThreadId: 'thr-archived', title: 'Gamma archived', cwd: '/Users/dev/app/zeta', updatedAt: 300, running: false, agent },
+      { id: 'sess-indexed-only', nativeThreadId: 'thr-indexed-only', title: 'Beta indexed only', cwd: '/Users/dev/app/beta', updatedAt: 150, running: false, agent },
+    ],
+  }]
+  const native = [
+    { nativeThreadId: 'thr-new', selection: 'sel-new', title: 'Delta unimported', cwd: '/Users/dev/workspace/kode/integrations/dsh', updatedAt: 500 },
+    { nativeThreadId: 'thr-running', selection: 'sel-running', title: 'Running session', cwd: '/Users/dev/app/kode', updatedAt: 400 },
+    { nativeThreadId: 'thr-archived', selection: 'sel-archived', title: 'Gamma archived', cwd: '/Users/dev/app/zeta', updatedAt: 250 },
+  ]
+  const target = { hostId: 'local', profile: agent, global: true }
+  const all = context.resumeCandidates(hosts, target, '', native)
+  assert.deepEqual(Array.from(all, row => row.nativeThreadId), ['thr-new', 'thr-running', 'thr-archived', 'thr-active', 'thr-indexed-only'])
+
+  const byId = Object.fromEntries(all.map(row => [row.nativeThreadId, row]))
+  assert.equal(byId['thr-new'].imported, false)
+  assert.equal(byId['thr-new'].archived, false)
+  assert.equal(byId['thr-new'].running, false)
+  assert.equal(context.resumeRowAction(byId['thr-new']).label, '导入')
+
+  assert.equal(byId['thr-running'].imported, true)
+  assert.equal(byId['thr-running'].localSessionId, 'sess-running')
+  assert.equal(byId['thr-running'].running, true)
+  assert.equal(byId['thr-running'].archived, false)
+  assert.equal(context.resumeRowAction(byId['thr-running']).label, '打开')
+
+  assert.equal(byId['thr-archived'].imported, true)
+  assert.equal(byId['thr-archived'].localSessionId, 'sess-archived')
+  assert.equal(byId['thr-archived'].archived, true)
+  assert.equal(byId['thr-archived'].updatedAt, 300, 'preserves latest updatedAt across native and indexed')
+  assert.equal(context.resumeRowAction(byId['thr-archived']).label, '恢复打开')
+
+  assert.equal(byId['thr-indexed-only'].imported, true)
+  assert.equal(byId['thr-indexed-only'].localSessionId, 'sess-indexed-only')
+
+  // Status filters
+  assert.deepEqual(Array.from(context.resumeCandidates(hosts, target, '', native, { statusFilter: 'new' }), r => r.nativeThreadId), ['thr-new'])
+  assert.deepEqual(Array.from(context.resumeCandidates(hosts, target, '', native, { statusFilter: 'imported' }), r => r.nativeThreadId), ['thr-running', 'thr-archived', 'thr-active', 'thr-indexed-only'])
+
+  // Column sorting
+  const byTitleAsc = context.resumeCandidates(hosts, target, '', native, { sortKey: 'title', sortDir: 'asc' })
+  assert.deepEqual(Array.from(byTitleAsc, r => r.title), ['Alpha active', 'Beta indexed only', 'Delta unimported', 'Gamma archived', 'Running session'])
+  const byCwdAsc = context.resumeCandidates(hosts, target, '', native, { sortKey: 'cwd', sortDir: 'asc' })
+  assert.equal(byCwdAsc[0].nativeThreadId, 'thr-active')
+  assert.equal(byCwdAsc.at(-1).nativeThreadId, 'thr-new')
+
+  // CWD split and short ID formatting
+  const split = context.splitResumeCwd('/Users/paradixchen/data/coding/app/kode/kode/integrations/dsh')
+  assert.equal(split.leaf, 'integrations/dsh')
+  assert.equal(split.parent, '…/kode')
+  assert.equal(context.shortThreadId('thr_019b7e2f8a4c9102'), 'thr_019…102')
+  assert.equal(context.shortThreadId('short-id'), 'short-id')
+})
+
+test('sidebar more menu uses 导入会话 with import tray icon and preserves unarchive copy', () => {
+  const doc = {
+    documentElement: { hasAttribute: name => name === 'data-kode-embed' },
+    createElement: () => ({ remove() {}, setAttribute() {} }),
+    head: { append() {} },
+    body: { append() {} },
+  }
+  const c = client(undefined, { kodeHost: { request() {} } }, { layout: { selectPanel() {} } }, { document: doc })
+  const moreEntry = c.entryById('kode-entries')
+  const item = moreEntry({ onDismiss() {} })
+  assert.equal(item.children[0], '导入会话')
+  assert.match(item.props.icon.children[0].props.d, /^M8 2\.5v7/)
+  assert.doesNotMatch(source, /'恢复原生会话'/)
+})
+
+test('ImportSessionModal renders Plan C table, titles, status actions, detail bar copy, keyboard nav, and ACP unsupported state', async () => {
+  let capture = false
+  const states = []
+  let stateIndex = 0
+  let copied = []
+  let focused = false
+  const activated = []
+  const loadedCursors = []
+  const queries = []
+  const sorts = []
+  const filters = []
+  const selectedProfiles = []
+  let closed = 0
+
+  const c = client(undefined, {}, {}, {
+    navigator: { clipboard: { writeText: async text => { copied.push(text) } } },
+  }, {
+    useState(initial) {
+      if (!capture) return [typeof initial === 'function' ? initial() : initial, () => {}]
+      const idx = stateIndex++
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial
+      return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value }]
+    },
+    useEffect() {},
+    useRef(initial) {
+      if (!capture) return { current: initial }
+      const idx = stateIndex++
+      if (!(idx in states)) states[idx] = { current: initial }
+      return states[idx]
+    },
+  })
+
+  // Render FederatedWorkspaceBrowser once to grab the ImportSessionModal component reference
+  const wrapper = c.workspaceShell.component({
+    useSessions: select => select({ ids: [], byId: {} }),
+    useWorkspaces: select => select({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  })
+  const tree = wrapper.type(wrapper.props)
+  const modalNode = findNode(tree, node => typeof node.type === 'function' && node.type.name === 'ImportSessionModal')
+  assert.ok(modalNode, 'FederatedWorkspaceBrowser renders ImportSessionModal')
+  const ImportSessionModal = modalNode.type
+  capture = true
+
+  const codex = { id: 'kode-codex', name: 'Codex', type: 'codex' }
+  const claude = { id: 'kode-claude', name: 'Claude Code', type: 'claude' }
+  const now = Date.now()
+  const rows = [
+    { nativeThreadId: 'thr_unimported_001', selection: 'sel-1', title: '未导入 CLI 会话', cwd: '/Users/dev/workspace/kode/integrations/dsh', updatedAt: now - 5 * 60_000, imported: false, archived: false, running: false },
+    { nativeThreadId: 'thr_running_002', id: 'sess-2', localSessionId: 'sess-2', title: '运行中的会话', cwd: '/Users/dev/workspace/kode', updatedAt: now - 40 * 60_000, imported: true, archived: false, running: true },
+    { nativeThreadId: 'thr_archived_003', id: 'sess-3', localSessionId: 'sess-3', title: '已归档历史会话', cwd: '/Users/dev/workspace/archive-proj', updatedAt: now - 26 * 3_600_000, imported: true, archived: true, running: false },
+  ]
+  const baseProps = {
+    open: true,
+    target: { hostId: 'local', profile: codex, choices: [codex, claude], global: true },
+    rows,
+    totalCount: rows.length,
+    query: '',
+    onQueryChange: v => queries.push(v),
+    statusFilter: 'all',
+    onStatusFilterChange: v => filters.push(v),
+    sort: { key: 'updatedAt', dir: 'desc' },
+    onSortChange: v => sorts.push(v),
+    nativePage: { rows, next: 'cursor-2', supported: true, loading: false, error: '' },
+    busy: false,
+    error: '',
+    onSelectProfile: p => selectedProfiles.push(p.id),
+    onActivateRow: r => activated.push(r.nativeThreadId),
+    onLoadMore: cursor => loadedCursors.push(cursor),
+    onClose: () => closed++,
+  }
+  const renderModal = (overrides = {}) => {
+    stateIndex = 0
+    return ImportSessionModal({ ...baseProps, ...overrides })
+  }
+
+  // 1. Global title, subtitle, Agent tabs (choices.length > 1), action buttons
+  let view = renderModal()
+  assert.equal(view.props.title, '导入 CLI 会话')
+  assert.equal(view.props.description, '从本机 CLI Agent 发现历史会话并导入到当前工作区；已在 Kode 中的会话将直接打开。')
+  assert.equal(view.props.className, 'kode-import-dialog')
+  const tabs = findNode(view, n => n.props?.role === 'tablist')
+  assert.equal(tabs.children.length, 2)
+  tabs.children[1].props.onClick()
+  assert.deepEqual(selectedProfiles, ['kode-claude'])
+
+  const rowButtons = []
+  const walk = n => {
+    if (!n || typeof n !== 'object') return
+    if (n.props?.['data-kode-import-row-action']) rowButtons.push(n)
+    for (const ch of n.children ?? []) walk(ch)
+  }
+  walk(view)
+  assert.deepEqual(rowButtons.map(b => `${b.props['data-kind']}:${b.children[0]}`), ['import:导入', 'open:打开', 'unarchive:恢复打开'])
+
+  // 2. Persistent detail bar shows full cwd + full nativeThreadId and copies both
+  const detailBar = findNode(view, n => n.props?.['data-kode-import-detail'] === 'true')
+  assert.ok(visibleText(detailBar).includes('/Users/dev/workspace/kode/integrations/dsh'))
+  assert.ok(visibleText(detailBar).includes('thr_unimported_001'))
+  const copyCwdBtn = findNode(detailBar, n => n.props?.['data-copy-field'] === 'cwd')
+  const copyIdBtn = findNode(detailBar, n => n.props?.['data-copy-field'] === 'id')
+  copyCwdBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(copied.at(-1), '/Users/dev/workspace/kode/integrations/dsh')
+  assert.equal(findNode(renderModal(), n => n.props?.['data-copy-field'] === 'cwd').children[0], '已复制')
+  copyIdBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(copied.at(-1), 'thr_unimported_001')
+  assert.equal(findNode(renderModal(), n => n.props?.['data-copy-field'] === 'id').children[0], '已复制')
+
+  // Pagination button in detail bar
+  const moreBtn = findNode(detailBar, n => n.props?.className === 'kode-import-more-btn')
+  moreBtn.props.onClick()
+  assert.deepEqual(loadedCursors, ['cursor-2'])
+
+  // 3. Keyboard navigation: ArrowDown moves highlight, Enter executes active row, / focuses search, Esc clears query first
+  const searchInput = findNode(view, n => n.type === 'input')
+  searchInput.props.ref.current = { focus() { focused = true }, select() {} }
+  let prevented = 0
+  view.props.onKeyDownCapture({ key: 'ArrowDown', target: { tagName: 'DIV' }, preventDefault() { prevented++ }, stopPropagation() {} })
+  view = renderModal()
+  assert.ok(visibleText(findNode(view, n => n.props?.['data-kode-import-detail'] === 'true')).includes('thr_running_002'))
+  view.props.onKeyDownCapture({ key: 'Enter', target: { tagName: 'DIV', closest: () => null }, preventDefault() { prevented++ }, stopPropagation() {} })
+  assert.deepEqual(activated, ['thr_running_002'])
+  view.props.onKeyDownCapture({ key: '/', target: { tagName: 'DIV' }, preventDefault() { prevented++ }, stopPropagation() {} })
+  assert.equal(focused, true)
+  let escPrevented = false
+  renderModal({ query: 'kode' }).props.onKeyDownCapture({ key: 'Escape', target: { tagName: 'INPUT' }, preventDefault() { escPrevented = true }, stopPropagation() {} })
+  assert.equal(escPrevented, true)
+  assert.deepEqual(queries, [''])
+  let escEmptyPrevented = false
+  renderModal({ query: '' }).props.onKeyDownCapture({ key: 'Escape', target: { tagName: 'DIV' }, preventDefault() { escEmptyPrevented = true }, stopPropagation() {} })
+  assert.equal(escEmptyPrevented, false, 'empty search lets Modal layer close on Esc')
+
+  // 4. /resume entry title locks Agent (no tabs) and uses 导入或切换 {Agent} 会话
+  const resumeView = renderModal({ target: { hostId: 'local', sessionId: 'current-sess', profile: claude } })
+  assert.equal(resumeView.props.title, '导入或切换 Claude Code 会话')
+  assert.equal(findNode(resumeView, n => n.props?.role === 'tablist'), undefined)
+
+  // 5. ACP supported === false shows warning banner and keeps indexed rows
+  const acpView = renderModal({ nativePage: { rows: [], next: null, supported: false, loading: false, error: '' } })
+  const warnBanner = findNode(acpView, n => n.props?.className === 'kode-import-banner' && n.props?.['data-tone'] === 'warn')
+  assert.ok(warnBanner)
+  assert.match(visibleText(warnBanner), /此 Agent 未提供会话列表/)
+
+  // 6. Search empty state distinguishes next cursor vs exhausted
+  const emptyMoreView = renderModal({ rows: [], query: 'missing', nativePage: { rows: [], next: 'cursor-3', supported: true, loading: false, error: '' } })
+  assert.match(visibleText(emptyMoreView), /已加载的会话中没有匹配项/)
+  assert.ok(findNode(emptyMoreView, n => n.type === 'Button' && n.children.includes('加载更多会话')))
+  const emptyDoneView = renderModal({ rows: [], query: 'missing', nativePage: { rows: [], next: null, supported: true, loading: false, error: '' } })
+  assert.match(visibleText(emptyDoneView), /没有匹配的历史会话/)
+
+  // 7. Error state shows alert + retry button (centered when empty, top banner when rows are already loaded)
+  const errorEmptyView = renderModal({ rows: [], nativePage: { rows: [], next: null, supported: true, loading: false, error: '连接超时' } })
+  const errEmpty = findNode(errorEmptyView, n => n.props?.role === 'alert')
+  assert.ok(errEmpty)
+  assert.match(visibleText(errEmpty), /连接超时/)
+  assert.ok(findNode(errEmpty, n => n.props?.className === 'kode-import-retry-btn'))
+  const errorWithRowsView = renderModal({ nativePage: { rows, next: 'cursor-2', supported: true, loading: false, error: '下一页超时' } })
+  const errBanner = findNode(errorWithRowsView, n => n.props?.className === 'kode-import-banner' && n.props?.['data-tone'] === 'error')
+  assert.ok(errBanner)
+  assert.match(visibleText(errBanner), /下一页超时/)
+  assert.ok(findNode(errBanner, n => n.props?.className === 'kode-import-retry-btn'))
+})
+
+test('ImportSessionModal row activation routes unimported via selection, imported directly, and archived via unarchive-then-open', async () => {
+  const nativeCalls = []
+  const selected = []
+  const unarchived = []
+  const listeners = new Map()
+  const states = []
+  let idx = 0
+  const agent = { id: 'kode-codex', name: 'Codex', type: 'codex' }
+  const hosts = [{
+    id: 'local',
+    archivedSessionIds: ['sess-archived'],
+    sessions: [
+      { id: 'sess-active', nativeThreadId: 'thr-active', title: 'Active', cwd: '/proj', updatedAt: 200, running: true, agent },
+      { id: 'sess-archived', nativeThreadId: 'thr-archived', title: 'Archived', cwd: '/proj', updatedAt: 150, running: false, agent },
+    ],
+    workspaces: [],
+  }]
+  const c = client({ current: 'local', hosts }, {
+    addEventListener(type, fn) { listeners.set(type, fn) },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type) },
+    agentDirectory: { profiles: [agent], supportedTypes: ['codex'] },
+  }, {
+    kodeTransport: {
+      current: 'local',
+      subscribe: () => () => {},
+      fetch: async (url, init) => {
+        if (String(url).includes('/api/kode/native-sessions')) {
+          if (init?.method === 'POST') {
+            const body = JSON.parse(init.body)
+            nativeCalls.push(body)
+            return { ok: true, json: async () => ({ sessionId: 'imported-new-1' }) }
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              supported: true,
+              nextCursor: null,
+              sessions: [
+                { nativeThreadId: 'thr-new', selection: 'sel-new', title: 'New CLI', cwd: '/proj', updatedAt: 300 },
+                { nativeThreadId: 'thr-active', selection: 'sel-active', title: 'Active', cwd: '/proj', updatedAt: 200 },
+                { nativeThreadId: 'thr-archived', selection: 'sel-archived', title: 'Archived', cwd: '/proj', updatedAt: 150 },
+              ],
+            }),
+          }
+        }
+        return { ok: true, json: async () => ({ profiles: [agent], supportedTypes: ['codex'] }) }
+      },
+      select: async (host, target) => { selected.push({ host, sessionId: target.sessionId, selection: target.selection, refreshNative: target.refreshNative }) },
+    },
+  }, {}, {
+    useState(initial) {
+      const pos = idx++
+      if (!(pos in states)) states[pos] = typeof initial === 'function' ? initial() : initial
+      return [states[pos], value => { states[pos] = typeof value === 'function' ? value(states[pos]) : value }]
+    },
+    useEffect(fn) { fn() },
+  })
+  const wrapper = c.workspaceShell.component({
+    useSessions: select => select({ ids: ['sess-active', 'sess-archived'], byId: { 'sess-active': { id: 'sess-active' }, 'sess-archived': { id: 'sess-archived' } } }),
+    useWorkspaces: select => select({ items: [], archivedSessionIds: ['sess-archived'], pinnedSessionIds: [] }),
+    unarchiveSession: async id => { unarchived.push(id) },
+  })
+  const renderSidebar = () => { idx = 0; return wrapper.type(wrapper.props) }
+  renderSidebar()
+  await new Promise(resolve => setImmediate(resolve))
+  renderSidebar()
+
+  // Trigger global import modal
+  listeners.get('kode-resume-session')({ detail: { global: true, hostId: 'local' } })
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+
+  const modalProps = findNode(renderSidebar(), n => typeof n.type === 'function' && n.type.name === 'ImportSessionModal').props
+  assert.equal(modalProps.open, true)
+  assert.equal(modalProps.rows.length, 3)
+
+  // 1. Unimported -> selection import
+  await modalProps.onActivateRow(modalProps.rows.find(r => r.nativeThreadId === 'thr-new'))
+  assert.deepEqual(nativeCalls, [{ selection: 'sel-new' }])
+  assert.equal(selected.at(-1).sessionId, 'imported-new-1')
+
+  // Reopen for imported active row
+  listeners.get('kode-resume-session')({ detail: { global: true, hostId: 'local' } })
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  const modalProps2 = findNode(renderSidebar(), n => typeof n.type === 'function' && n.type.name === 'ImportSessionModal').props
+  await modalProps2.onActivateRow(modalProps2.rows.find(r => r.nativeThreadId === 'thr-active'))
+  assert.equal(nativeCalls.length, 1, 'already-imported active session skips selection import')
+  assert.equal(selected.at(-1).sessionId, 'sess-active')
+  assert.equal(selected.at(-1).refreshNative, false)
+
+  // Reopen for archived row
+  listeners.get('kode-resume-session')({ detail: { global: true, hostId: 'local' } })
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  const modalProps3 = findNode(renderSidebar(), n => typeof n.type === 'function' && n.type.name === 'ImportSessionModal').props
+  await modalProps3.onActivateRow(modalProps3.rows.find(r => r.nativeThreadId === 'thr-archived'))
+  assert.deepEqual(unarchived, ['sess-archived'])
+  assert.equal(selected.at(-1).sessionId, 'sess-archived')
 })

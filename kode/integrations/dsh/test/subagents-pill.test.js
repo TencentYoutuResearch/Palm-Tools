@@ -2,7 +2,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { readFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { sessionTreeLinks } from '../src/messaging-api.js'
 import { emptySessionActivity, foldSessionActivity, sessionActivityView } from '../src/session-activity.js'
@@ -228,7 +232,10 @@ test('local dock renders separate pills for Kode child sessions and CLI subagent
   let tree = h.render(() => expand(dock.component(props)))
   const pills = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')
   assert.equal(pills.length, 1, 'unified pill clearly distinguishes child sessions and CLI subagents')
-  assert.equal(pills[0].children[0].type, 'IconUsersOutlineRegular', 'mixed pill uses IconUsersOutlineRegular')
+  assert.equal(pills[0].props['data-pill-state'], 'running')
+  assert.equal(pills[0].props['data-has-avatars'], undefined, 'all-anonymous entries fall back to legacy icon')
+  assert.equal(findAll(pills[0], n => n.type === 'IconUsersOutlineRegular').length, 1, 'anonymous mixed pill falls back to IconUsersOutlineRegular')
+  assert.equal(findAll(pills[0], n => className(n) === 'kode-subagents-live').length, 0, 'legacy 6px blue dot is replaced by A1 aura')
   assert.match(collectText(pills[0]), /1\/2 子会话 · 1 Subagent/)
   assert.equal(findAll(tree, node => className(node) === 'kode-subagents-panel').length, 0, 'the list starts collapsed')
 
@@ -627,7 +634,12 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
-  assert.equal(pill.children[0].type, 'IconBranchOutlineRegular', 'session-only pill uses IconBranchOutlineRegular')
+  assert.equal(pill.props['data-pill-state'], 'awaiting', 'awaiting outranks failed, running, and idle')
+  assert.equal(pill.props['data-has-avatars'], '', 'identified child sessions render B1 avatar stack')
+  const pillSlots = findAll(pill, n => className(n) === 'kode-subagents-stack-slot')
+  assert.equal(pillSlots.length, 3, 'B1 avatar stack caps at 3 visible avatars')
+  assert.deepEqual(pillSlots.map(slot => slot.props['data-entry-state']), ['awaiting', 'failed', 'running'])
+  assert.equal(collectText(findAll(pill, n => className(n) === 'kode-subagents-stack-overflow')[0]).trim(), '+1')
 
   pill.props.onClick()
   tree = h.render(() => expand(dock.component(props)))
@@ -718,7 +730,13 @@ test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no a
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
-  assert.equal(pill.children[0].type, 'IconUsersOutlineRegular', 'CLI subagents pill uses IconUsersOutlineRegular')
+  assert.equal(pill.props['data-pill-state'], 'running')
+  assert.equal(pill.props['data-has-avatars'], '', 'CLI subagent with identity enables B1 avatar stack')
+  const pillSlots = findAll(pill, n => className(n) === 'kode-subagents-stack-slot')
+  assert.equal(pillSlots.length, 2)
+  assert.equal(findAll(pillSlots[0], n => className(n) === 'kode-subagents-stack-fallback').length, 1, 'anonymous running subagent renders fallback slot with status dot')
+  assert.equal(findAll(pillSlots[0], n => className(n) === 'kode-subagents-stack-dot')[0]?.props?.['data-st'], 'running')
+  assert.equal(findAll(pillSlots[1], n => className(n) === 'kode-agent-avatar')[0]?.props?.['data-avatar-state'], 'idle')
   pill.props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
@@ -861,4 +879,428 @@ test('a stale numeric child ID does not attach an unrelated DSH runtime to the t
   ] })
   assert.equal(link.child, 'session-old')
   assert.equal(link.title, 'Old')
+})
+
+test('SubagentsPill enforces A1 aggregation priority (awaiting > failed > unread done > running > idle) and degrades green to blue when opened or marked read', async () => {
+  const source = await readAgentClientSource()
+
+  async function renderPillState({ links, sessionStatuses = new Map() }) {
+    const h = createHarness({ links, sessionStatuses })
+    await h.mount(source)
+    const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+    const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
+    h.resetRender(() => expand(dock.component(props)))
+    await tick()
+    const tree = h.render(() => expand(dock.component(props)))
+    const pill = findAll(tree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
+    return { h, dock, props, pill }
+  }
+
+  // 1. awaiting > failed > unread done > running > idle
+  {
+    const { pill } = await renderPillState({
+      links: [
+        { child: 's-run', parent: 'session-main', kind: 'helper', title: 'Run', status: 'busy', agent_type: 'claude', updated_at: 5000 },
+        { child: 's-done', parent: 'session-main', kind: 'helper', title: 'Done', status: 'idle', agent_type: 'codex', updated_at: 4000 },
+        { child: 's-fail', parent: 'session-main', kind: 'helper', title: 'Fail', status: 'failed', agent_type: 'cursor', updated_at: 3000 },
+        { child: 's-await', parent: 'session-main', kind: 'helper', title: 'Await', status: 'waiting', agent_type: 'antigravity', updated_at: 2000 },
+      ],
+      sessionStatuses: new Map([['s-done', { completionUnread: true }]]),
+    })
+    assert.equal(pill.props['data-pill-state'], 'awaiting')
+    assert.equal(findAll(pill, n => className(n) === 'kode-subagents-aura-wash').length, 1)
+    assert.equal(findAll(pill, n => className(n) === 'kode-subagents-aura-rim').length, 1)
+    assert.equal(findAll(pill, n => className(n) === 'kode-subagents-live').length, 0)
+    assert.match(pill.props['aria-label'], /1 个等待审核/)
+  }
+
+  // 2. failed > unread done > running
+  {
+    const { pill } = await renderPillState({
+      links: [
+        { child: 's-run', parent: 'session-main', kind: 'helper', title: 'Run', status: 'busy', agent_type: 'claude', updated_at: 5000 },
+        { child: 's-done', parent: 'session-main', kind: 'helper', title: 'Done', status: 'idle', agent_type: 'codex', updated_at: 4000 },
+        { child: 's-fail', parent: 'session-main', kind: 'helper', title: 'Fail', status: 'failed', agent_type: 'cursor', updated_at: 3000 },
+      ],
+      sessionStatuses: new Map([['s-done', { completionUnread: true }]]),
+    })
+    assert.equal(pill.props['data-pill-state'], 'failed')
+    assert.match(pill.props['aria-label'], /1 个失败/)
+  }
+
+  // 3. unread done + running -> starts green ('done'), degrades to blue ('running') when user clicks pill to open
+  {
+    const { h, dock, props, pill } = await renderPillState({
+      links: [
+        { child: 's-run', parent: 'session-main', kind: 'helper', title: 'Run', status: 'busy', agent_type: 'claude', updated_at: 5000 },
+        { child: 's-done', parent: 'session-main', kind: 'helper', title: 'Done', status: 'idle', agent_type: 'codex', updated_at: 4000 },
+      ],
+      sessionStatuses: new Map([['s-done', { completionUnread: true }]]),
+    })
+    assert.equal(pill.props['data-pill-state'], 'done', 'unread completion outranks running before opening')
+    assert.match(pill.props['aria-label'], /1 个已完成未读/)
+    const initialSlots = findAll(pill, n => className(n) === 'kode-subagents-stack-slot')
+    assert.deepEqual(initialSlots.map(s => s.props['data-entry-state']), ['done', 'running'], 'unread done sits leftmost before opening')
+
+    // User clicks pill to open -> unread completion is acknowledged, blue running stream takes over
+    pill.props.onClick()
+    const nextTree = h.render(() => expand(dock.component(props)))
+    const nextPill = findAll(nextTree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
+    assert.equal(nextPill.props['data-pill-state'], 'running', 'opening pill degrades green to running blue stream')
+    const nextSlots = findAll(nextPill, n => className(n) === 'kode-subagents-stack-slot')
+    assert.deepEqual(nextSlots.map(s => s.props['data-entry-state']), ['running', 'idle'], 'running moves leftmost after unread done is read')
+  }
+
+  // 4. external unread clear (e.g., user opened child session directly) also degrades green to blue
+  {
+    const sessionStatuses = new Map([['s-done', { completionUnread: true }]])
+    const { h, dock, props, pill } = await renderPillState({
+      links: [
+        { child: 's-run', parent: 'session-main', kind: 'helper', title: 'Run', status: 'busy', agent_type: 'claude', updated_at: 5000 },
+        { child: 's-done', parent: 'session-main', kind: 'helper', title: 'Done', status: 'idle', agent_type: 'codex', updated_at: 4000 },
+      ],
+      sessionStatuses,
+    })
+    assert.equal(pill.props['data-pill-state'], 'done')
+    sessionStatuses.set('s-done', { completionUnread: false })
+    const nextTree = h.render(() => expand(dock.component(props)))
+    const nextPill = findAll(nextTree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
+    assert.equal(nextPill.props['data-pill-state'], 'running')
+  }
+
+  // 5. all read completed -> idle neutral state with dimmed static avatars
+  {
+    const { pill } = await renderPillState({
+      links: [
+        { child: 's-1', parent: 'session-main', kind: 'helper', title: 'Read 1', status: 'idle', agent_type: 'claude', last_active_at: 2000 },
+        { child: 's-2', parent: 'session-main', kind: 'helper', title: 'Read 2', status: 'idle', agent_type: 'codex', last_active_at: 4000 },
+      ],
+    })
+    assert.equal(pill.props['data-pill-state'], 'idle')
+    const stack = findAll(pill, n => className(n) === 'kode-subagents-stack')[0]
+    assert.equal(stack.props['data-all-idle'], '')
+    const slots = findAll(stack, n => className(n) === 'kode-subagents-stack-slot')
+    assert.equal(slots.length, 2)
+    assert.deepEqual(slots.map(s => s.props['data-idle-dim']), ['', ''])
+    assert.deepEqual(slots.map(s => findAll(s, n => className(n) === 'kode-agent-avatar')[0]?.props?.['data-avatar-state']), ['idle', 'idle'])
+    // Most recently active idle participant (s-2, codex) comes first
+    const firstImg = findAll(slots[0], n => n.type === 'img')[0]
+    assert.match(firstImg?.props?.src ?? '', /type=codex/)
+  }
+})
+
+test('SubagentsPill B1 avatar stack sorts by priority + recency, caps at 3 + +N, preserves awaiting base avatar artwork, and follows fallback chain', async () => {
+  const source = await readAgentClientSource()
+
+  // 5 entries: verifies priority ordering (yellow > red > green > blue > idle), same-state recency tie-break, max 3 + +2, and full fallback chain
+  const h = createHarness({
+    links: [
+      { child: 's-run-old', parent: 'session-main', kind: 'helper', title: 'Run Old', status: 'busy', agent_type: 'claude', last_active_at: 1000 },
+      { child: 's-run-new', parent: 'session-main', kind: 'helper', title: 'Run New', status: 'busy', agent_type: 'codex', last_active_at: 9000 },
+      { child: 's-done-new', parent: 'session-main', kind: 'helper', title: 'Done New', status: 'idle', agent: 'ops-bot', last_active_at: 8000 },
+      { child: 's-await-old', parent: 'session-main', kind: 'helper', title: 'Await Old', status: 'waiting', agent_type: 'antigravity', last_active_at: 2000 },
+      { child: 's-await-new', parent: 'session-main', kind: 'helper', title: 'Await New', status: 'waiting', agent_type: 'claude', last_active_at: 7000 },
+    ],
+    sessionStatuses: new Map([['s-done-new', { completionUnread: true }]]),
+    workspaceDirectory: {
+      current: 'local',
+      hosts: [{
+        id: 'local',
+        sessions: [
+          { id: 's-await-new', agent: { id: 'claude', type: 'claude', avatar: { id: 'gallery/animated-cat', url: '/api/kode/avatars/media?avatar=gallery%2Fanimated-cat&state=awaiting' } } },
+        ],
+      }],
+    },
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  const tree = h.render(() => expand(dock.component(props)))
+  const pill = findAll(tree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
+  assert.equal(pill.props['data-pill-state'], 'awaiting')
+  const slots = findAll(pill, n => className(n) === 'kode-subagents-stack-slot')
+  assert.equal(slots.length, 3, 'max 3 avatars shown')
+  assert.deepEqual(slots.map(s => s.props.style.zIndex), [3, 2, 1], 'leftmost highest priority slot has highest z-index')
+  assert.deepEqual(slots.map(s => s.props['data-entry-state']), ['awaiting', 'awaiting', 'done'])
+  assert.equal(collectText(findAll(pill, n => className(n) === 'kode-subagents-stack-overflow')[0]).trim(), '+2')
+
+  // Slot 0: newest awaiting (s-await-new) retains custom gallery avatar artwork without overwriting face
+  const slot0Avatar = findAll(slots[0], n => className(n) === 'kode-agent-avatar')[0]
+  assert.equal(slot0Avatar.props['data-avatar-state'], 'awaiting')
+  assert.equal(slot0Avatar.props['data-avatar-artwork'], 'gallery')
+  assert.equal(slot0Avatar.props.style.width, 20)
+  assert.match(findAll(slot0Avatar, n => n.type === 'img')[0]?.props?.src ?? '', /animated-cat/)
+
+  // Slot 1: older awaiting (s-await-old) renders CLI brand icon (antigravity)
+  const slot1Avatar = findAll(slots[1], n => className(n) === 'kode-agent-avatar')[0]
+  assert.equal(slot1Avatar.props['data-avatar-artwork'], 'icon')
+  assert.match(findAll(slot1Avatar, n => n.type === 'img')[0]?.props?.src ?? '', /type=antigravity/)
+
+  // Slot 2: unread done custom agent (ops-bot) falls back to 2-letter monogram 'OP'
+  const slot2Avatar = findAll(slots[2], n => className(n) === 'kode-agent-avatar')[0]
+  assert.equal(slot2Avatar.props['data-avatar-state'], 'done')
+  assert.equal(slot2Avatar.props['data-avatar-artwork'], 'monogram')
+  assert.equal(collectText(slot2Avatar).trim(), 'OP')
+
+  // All-anonymous session-only fallback -> IconBranchOutlineRegular (no avatar stack)
+  const anonHarness = createHarness({
+    links: [
+      { child: 'anon-1', parent: 'session-main', kind: 'helper', title: 'Anon 1', status: 'busy', last_active_at: 3000 },
+      { child: 'anon-2', parent: 'session-main', kind: 'helper', title: 'Anon 2', status: 'idle', last_active_at: 2000 },
+    ],
+  })
+  await anonHarness.mount(source)
+  const anonDock = anonHarness.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const anonProps = { sessionId: 'session-main', sessions: anonHarness.ctx.sessions, useProjection: () => undefined }
+  anonHarness.resetRender(() => expand(anonDock.component(anonProps)))
+  await tick()
+  const anonTree = anonHarness.render(() => expand(anonDock.component(anonProps)))
+  const anonPill = findAll(anonTree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
+  assert.equal(anonPill.props['data-has-avatars'], undefined)
+  assert.equal(findAll(anonPill, n => className(n) === 'kode-subagents-stack').length, 0)
+  assert.equal(findAll(anonPill, n => n.type === 'IconBranchOutlineRegular').length, 1)
+})
+
+test('SubagentsPill CSS declares A1 center-symmetric dual-stream aura, B1 20px overlapping stack, motion-paused, and reduced-motion rules', async () => {
+  const source = await readAgentClientSource()
+  // Base pill geometry + corner-shape: round
+  assert.match(source, /\.kode-subagents-pill\{[^}]*height:30px;[^}]*border-radius:999px;corner-shape:round/)
+  assert.match(source, /\.kode-subagents-pill\[data-has-avatars\]\{padding:0 11px 0 6px\}/)
+  assert.doesNotMatch(source, /\.kode-subagents-live\{|@keyframes kode-subagents-pulse/, 'legacy 6px pulsing blue dot CSS is removed')
+
+  // Hollow 1.75px masked rim with mask-composite: exclude + -webkit-mask-composite: xor
+  assert.match(source, /\.kode-subagents-aura-rim\{[^}]*padding:1\.75px;[^}]*-webkit-mask-composite:xor;[^}]*mask-composite:exclude\}/)
+
+  // Running: center-symmetric dual-half counter-flow reusing kode-aura-stream-260, --kode-aura-stream, --kode-half-feather, rotate(180deg)
+  assert.match(source, /\.kode-subagents-pill\[data-pill-state=running\]>\.kode-subagents-aura-rim::before,\.kode-subagents-pill\[data-pill-state=running\]>\.kode-subagents-aura-rim::after\{[^}]*background-image:var\(--kode-aura-stream\);background-size:260px 100%;[^}]*--kode-half-feather:linear-gradient\(to bottom,[^}]*animation:kode-aura-stream-260 2600ms linear infinite\}/)
+  assert.match(source, /\.kode-subagents-pill\[data-pill-state=running\]>\.kode-subagents-aura-rim::after\{transform:rotate\(180deg\);animation-name:kode-aura-stream-260-rev\}/)
+
+  // Awaiting: strictly stationary dashed capsule SVG mask (rx='14.125' ry='14.125') + kode-beacon-double 2000ms
+  assert.match(source, /\.kode-subagents-pill\[data-pill-state=awaiting\]>\.kode-subagents-aura-rim\{[^}]*rx='14\.125' ry='14\.125'[^}]*stroke-dasharray='7 5\.5'[^}]*animation:kode-beacon-double 2000ms ease-in-out infinite\}/)
+
+  // Done: strictly stationary gradient rim + kode-serene-twinkle 3600ms
+  assert.match(source, /\.kode-subagents-pill\[data-pill-state=done\]>\.kode-subagents-aura-rim\{[^}]*linear-gradient\(145deg,[^}]*animation:kode-serene-twinkle 3600ms cubic-bezier\(\.45,\.05,\.55,\.95\) infinite\}/)
+
+  // Failed: static red border without animation
+  assert.match(source, /\.kode-subagents-pill\[data-pill-state=failed\]>\.kode-subagents-aura-rim\{opacity:\.92;background:var\(--kode-aura-color\)\}/)
+
+  // B1 avatar stack: 20px round avatars, -6px overlap, 1.75px seam, inner ring suppressed, 6px round dot
+  assert.match(source, /\.kode-subagents-stack-slot\{[^}]*width:20px;height:20px;border-radius:50%;corner-shape:round;[^}]*box-shadow:0 0 0 1\.75px var\(--kode-pill-seam/)
+  assert.match(source, /\.kode-subagents-stack-slot\+\.kode-subagents-stack-slot\{margin-left:-6px\}/)
+  assert.match(source, /\.kode-subagents-stack \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
+  assert.match(source, /\.kode-subagents-stack \.kode-agent-avatar>\.kode-agent-avatar-dot\{[^}]*width:6px;height:6px;border-radius:50%;corner-shape:round;/)
+
+  // Motion-paused and prefers-reduced-motion coverage
+  assert.match(source, /\.kode-motion-paused \.kode-subagents-aura-rim,\.kode-motion-paused \.kode-subagents-aura-rim::before,\.kode-motion-paused \.kode-subagents-aura-rim::after,\.kode-motion-paused \.kode-subagents-aura-wash,\.kode-motion-paused \.kode-subagents-aura-wash::before,\.kode-motion-paused \.kode-subagents-stack-dot,\.kode-motion-paused \.kode-subagents-spinner\{animation-play-state:paused !important\}/)
+  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{\.kode-subagents-spinner,\.kode-subagents-aura-rim,\.kode-subagents-aura-rim::before,\.kode-subagents-aura-rim::after,\.kode-subagents-aura-wash,\.kode-subagents-aura-wash::before,\.kode-subagents-stack-dot\{animation:none !important;transition:none\}/)
+})
+
+const CHROME_PATH = resolveChrome()
+
+test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar stack render cleanly across dark/light themes, motion-paused, reduced-motion, and narrow viewports', { skip: !CHROME_PATH }, async () => {
+  const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const chunks = []
+  const re = /style\.textContent\s*\+?=\s*`([\s\S]*?)`/g
+  let m
+  while ((m = re.exec(stylesSource))) {
+    chunks.push(m[1]
+      .replaceAll('${sidebarIconSize}', '16')
+      .replaceAll('${automationMask}', '')
+      .replaceAll('${pluginMask}', ''))
+  }
+  const css = chunks.join('\n')
+
+  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-subagents-pill-chrome-'))
+  const chrome = spawn(CHROME_PATH, [
+    ...headlessArgs,
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+
+  let ws
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
+      let stderr = ''
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString()
+        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+        if (match) { clearTimeout(timeout); resolve(match[1]) }
+      })
+      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
+    })
+    const port = new URL(wsUrl).port
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
+    ws = new WebSocket((targets.find(t => t.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evalJson = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression: `JSON.stringify((() => { ${expression} })())`, returnByValue: true })
+      return JSON.parse(res.result.value)
+    }
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 800, height: 480, deviceScaleFactor: 2, mobile: false })
+
+    const avatarSlot = (state, z) => `
+      <span class="kode-subagents-stack-slot" data-entry-state="${state}"${state === 'idle' ? ' data-idle-dim=""' : ''} style="z-index:${z}">
+        <span class="kode-agent-avatar" style="width:20px;height:20px;--kode-avatar-dot:7px" data-avatar-state="${state}" data-avatar-artwork="monogram">
+          <span class="kode-agent-avatar-art"><span class="kode-agent-avatar-monogram">OP</span></span>
+          ${state !== 'idle' ? '<span class="kode-agent-avatar-face"></span><span class="kode-agent-avatar-dot"></span>' : ''}
+        </span>
+      </span>`
+    const pill = (id, state, label, states, overflow = 0) => `
+      <div class="kode-subagents-dock">
+        <button type="button" id="${id}" class="kode-subagents-pill" data-pill-state="${state}" data-has-avatars="">
+          <span class="kode-subagents-aura-wash" aria-hidden="true"></span>
+          <span class="kode-subagents-aura-rim" aria-hidden="true"></span>
+          <span class="kode-subagents-pill-content">
+            <span class="kode-subagents-stack" aria-hidden="true">
+              ${states.map((st, idx) => avatarSlot(st, 3 - idx)).join('')}
+              ${overflow > 0 ? `<span class="kode-subagents-stack-overflow">+${overflow}</span>` : ''}
+            </span>
+            <span class="kode-subagents-pill-label">${label}</span>
+          </span>
+        </button>
+      </div>`
+
+    for (const dark of [true, false]) {
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+      const frameTree = await cdp('Page.getFrameTree')
+      await cdp('Page.setDocumentContent', {
+        frameId: frameTree.frameTree.frame.id,
+        html: `<!doctype html><html><head><meta charset="utf-8" /><style>
+          :root{--dsw-alias-bg-layer-1:${dark ? '#171c27' : '#fff'};--dsw-alias-bg-layer-2:${dark ? '#1b2231' : '#fff'};--dsw-alias-bg-module-platform:${dark ? '#232a3b' : '#eef2f8'};--dsw-alias-label-primary:${dark ? '#eef2f9' : '#141926'};--dsw-alias-label-secondary:${dark ? '#9ea8bd' : '#4e5970'};--dsw-alias-border-l1:${dark ? 'rgba(255,255,255,.16)' : 'rgba(15,23,42,.14)'};--dsw-alias-state-business-primary:${dark ? '#5596ff' : '#3b71e8'};--dsw-alias-state-warning-primary:#d97706;--dsw-static-amber-400:#f7ad31;--dsw-alias-state-success-primary:#16a34a;--dsw-alias-state-success-secondary:#4ed17e;--dsw-alias-state-error-primary:#dc2626}
+          ${css}
+        </style></head><body${dark ? ' data-ds-dark-theme="true"' : ''}>
+          ${pill('p-run', 'running', '4/4 子会话', ['running', 'running', 'running'], 1)}
+          ${pill('p-await', 'awaiting', '1/2 子会话', ['awaiting', 'running'])}
+          ${pill('p-done', 'done', '1/2 子会话', ['done', 'running'])}
+          ${pill('p-fail', 'failed', '1/2 子会话', ['failed', 'running'])}
+          ${pill('p-idle', 'idle', '2 子会话', ['idle', 'idle'])}
+          <div id="narrow-box" style="width:190px">${pill('p-narrow', 'running', '2/4 子会话 · 1/2 Subagent', ['running', 'running', 'running'], 3)}</div>
+        </body></html>`,
+      })
+
+      const audit = await evalJson(`
+        const pRun = document.getElementById('p-run');
+        const rimRun = pRun.querySelector('.kode-subagents-aura-rim');
+        const washRun = pRun.querySelector('.kode-subagents-aura-wash');
+        const beforeRun = getComputedStyle(rimRun, '::before');
+        const afterRun = getComputedStyle(rimRun, '::after');
+        const rimAwait = document.querySelector('#p-await .kode-subagents-aura-rim');
+        const rimDone = document.querySelector('#p-done .kode-subagents-aura-rim');
+        const rimFail = document.querySelector('#p-fail .kode-subagents-aura-rim');
+        const rimIdle = document.querySelector('#p-idle .kode-subagents-aura-rim');
+        const stackFace = pRun.querySelector('.kode-subagents-stack .kode-agent-avatar-face');
+        const stackDot = pRun.querySelector('.kode-subagents-stack .kode-agent-avatar-dot');
+        const narrowPill = document.getElementById('p-narrow');
+        const narrowBox = document.getElementById('narrow-box');
+        return {
+          height: Math.round(pRun.getBoundingClientRect().height),
+          rimHeight: Math.round(rimRun.getBoundingClientRect().height),
+          beforeAnim: beforeRun.animationName,
+          afterAnim: afterRun.animationName,
+          afterTransform: afterRun.transform,
+          washAnim: getComputedStyle(washRun, '::before').animationName,
+          awaitAnim: getComputedStyle(rimAwait).animationName,
+          awaitMask: getComputedStyle(rimAwait).maskImage || getComputedStyle(rimAwait).webkitMaskImage,
+          doneAnim: getComputedStyle(rimDone).animationName,
+          failAnim: getComputedStyle(rimFail).animationName,
+          idleOpacity: getComputedStyle(rimIdle).opacity,
+          stackFaceDisplay: getComputedStyle(stackFace).display,
+          dotW: Math.round(stackDot.getBoundingClientRect().width),
+          dotH: Math.round(stackDot.getBoundingClientRect().height),
+          narrowOverflow: narrowPill.getBoundingClientRect().width > narrowBox.getBoundingClientRect().width + 0.5,
+        };
+      `)
+      assert.equal(audit.height, 30)
+      assert.equal(audit.rimHeight, 30)
+      assert.equal(audit.beforeAnim, 'kode-aura-stream-260')
+      assert.equal(audit.afterAnim, 'kode-aura-stream-260-rev')
+      assert.equal(audit.afterTransform, 'matrix(-1, 0, 0, -1, 0, 0)')
+      assert.equal(audit.washAnim, 'kode-aura-wash-260')
+      assert.equal(audit.awaitAnim, 'kode-beacon-double')
+      assert.match(audit.awaitMask, /14\.125/)
+      assert.equal(audit.doneAnim, 'kode-serene-twinkle')
+      assert.equal(audit.failAnim, 'none')
+      assert.equal(audit.idleOpacity, '0')
+      assert.equal(audit.stackFaceDisplay, 'none')
+      assert.equal(audit.dotW, 6)
+      assert.equal(audit.dotH, 6)
+      assert.equal(audit.narrowOverflow, false)
+
+      // .kode-motion-paused pauses all running/awaiting animations
+      const paused = await evalJson(`
+        document.documentElement.classList.add('kode-motion-paused');
+        const rimRun = document.querySelector('#p-run .kode-subagents-aura-rim');
+        const rimAwait = document.querySelector('#p-await .kode-subagents-aura-rim');
+        const out = {
+          before: getComputedStyle(rimRun, '::before').animationPlayState,
+          after: getComputedStyle(rimRun, '::after').animationPlayState,
+          awaitRim: getComputedStyle(rimAwait).animationPlayState,
+        };
+        document.documentElement.classList.remove('kode-motion-paused');
+        return out;
+      `)
+      assert.deepEqual(paused, { before: 'paused', after: 'paused', awaitRim: 'paused' })
+
+      // prefers-reduced-motion: reduce halts animations and applies static degraded opacities
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+      const reduced = await evalJson(`
+        const rimRun = document.querySelector('#p-run .kode-subagents-aura-rim');
+        const rimAwait = document.querySelector('#p-await .kode-subagents-aura-rim');
+        const rimDone = document.querySelector('#p-done .kode-subagents-aura-rim');
+        return {
+          beforeAnim: getComputedStyle(rimRun, '::before').animationName,
+          afterAnim: getComputedStyle(rimRun, '::after').animationName,
+          awaitAnim: getComputedStyle(rimAwait).animationName,
+          doneAnim: getComputedStyle(rimDone).animationName,
+          runOpacity: getComputedStyle(rimRun).opacity,
+          awaitOpacity: getComputedStyle(rimAwait).opacity,
+          doneOpacity: getComputedStyle(rimDone).opacity,
+        };
+      `)
+      assert.deepEqual(reduced, {
+        beforeAnim: 'none',
+        afterAnim: 'none',
+        awaitAnim: 'none',
+        doneAnim: 'none',
+        runOpacity: '0.95',
+        awaitOpacity: '0.92',
+        doneOpacity: '0.78',
+      })
+    }
+  } finally {
+    ws?.close()
+    if (chrome.exitCode === null) {
+      const exited = new Promise(resolve => chrome.once('exit', resolve))
+      chrome.kill('SIGTERM')
+      await exited
+    }
+    await rm(userDataDir, { recursive: true, force: true })
+  }
 })

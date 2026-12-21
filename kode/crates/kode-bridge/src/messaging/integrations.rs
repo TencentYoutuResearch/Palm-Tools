@@ -74,7 +74,9 @@ fn enabled_by_default() -> bool {
 fn default_worktree_cleanup_ttl_hours() -> u64 {
     72
 }
-fn default_idle_minutes() -> u64 { 24 * 60 }
+fn default_idle_minutes() -> u64 {
+    super::session_lifecycle::DEFAULT_IDLE_MINUTES
+}
 fn default_runtime_retention_days() -> u64 { 14 }
 fn default_runtime_total_cap() -> u64 { 512 * 1024 * 1024 }
 fn default_archive_retention_days() -> u64 { 30 }
@@ -1169,7 +1171,7 @@ mod tests {
                 policy.max_children,
                 policy.recent_days
             ),
-            (true, 1440, 30, 10, 7)
+            (true, 30, 30, 10, 7)
         );
         let legacy: Settings = serde_json::from_value(json!({
             "messaging_enabled": true, "memory_enabled": false
@@ -1179,6 +1181,13 @@ mod tests {
             crate::messaging::session_lifecycle::Policy::from_settings(&legacy),
             policy
         );
+        let explicit: Settings = serde_json::from_value(json!({
+            "messaging_enabled": true,
+            "memory_enabled": false,
+            "session_idle_minutes": 1440
+        }))
+        .unwrap();
+        assert_eq!(explicit.session_idle_minutes, 1440);
 
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());

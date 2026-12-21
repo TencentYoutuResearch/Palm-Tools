@@ -11,7 +11,7 @@ import { Desktop } from './native-desktop.mjs'
 import { capturePalm } from './palm-capture.mjs'
 import { workspaceFileAction } from './workspace-file.mjs'
 import { nativeCommands, notifySpecops } from './native.mjs'
-import { createBotNotifications, keyedAvatar, localAvatar, rasterizeBotIcon } from './bot-notifications.mjs'
+import { createBotNotifications, keyedAvatar, localAvatar, notificationGroup, rasterizeBotIcon } from './bot-notifications.mjs'
 import { sessionArtwork } from './session-notifications.mjs'
 
 const shellDir = dirname(fileURLToPath(import.meta.url))
@@ -38,6 +38,7 @@ async function shutdown(finish) {
 }
 
 if (process.env.KODE_ELECTRON_USER_DATA) app.setPath('userData', process.env.KODE_ELECTRON_USER_DATA)
+if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.tencent.kode.electron')
 const walkthrough = !app.isPackaged && process.env.KODE_ELECTRON_SMOKE === '1' &&
   process.env.KODE_ELECTRON_WALKTHROUGH === '1' && Boolean(process.env.KODE_ELECTRON_USER_DATA)
 if (walkthrough) {
@@ -94,15 +95,19 @@ async function start() {
     return new Response(response.body, { status: response.status, headers })
   })
   const guiReady = Promise.withResolvers()
+  let desktop
   const renderAvatar = async message => {
     const host = await guiReady.promise
     const avatar = await keyedAvatar(message,
       avatar => engine.invoke('resolve_bot_notification_avatar', { avatar }),
-      (source, fallback) => rasterizeBotIcon(window.webContents, source, fallback))
+      (source, fallback) => rasterizeBotIcon(window.webContents, source, fallback)).catch(error => {
+      console.warn('Could not resolve notification artwork:', error.message)
+      return null
+    })
     return { icon: host.botIcon(avatar), attachments: host.botAttachments }
   }
   const botNotices = createBotNotifications(
-    options => process.platform === 'darwin' && Notification.isSupported() ? new Notification(options) : null,
+    options => Notification.isSupported() ? new Notification(options) : null,
     route => {
       if (!window || window.isDestroyed()) return
       if (window.isMinimized()) window.restore()
@@ -111,11 +116,15 @@ async function start() {
       send('bot-notification-clicked', route)
     },
     renderAvatar,
+    target => {
+      desktop?.closeBot(target)
+      desktop?.botAttachments?.close(target)
+    },
   )
   engine = new EngineClient((event, payload) => {
     if (event === 'extension-views-close') views?.closeExtension(payload)
     if (event === 'locale-changed' || event === 'theme-changed') notifySpecops(event, payload)
-    if (event === 'extension-ui' && process.platform === 'darwin') {
+    if (event === 'extension-ui') {
       void botNotices.show(payload).catch(error => console.warn('Could not show partner notification:', error.message))
     }
     send(event, payload)
@@ -132,16 +141,17 @@ async function start() {
   })
   // Listen for startup errors immediately, including during the Windows
   // updater import. The renderer can load while the daemon handshakes.
-  await Promise.all([engineReady, loadGui(engineReady, guiReady, renderAvatar, botNotices)])
+  await Promise.all([engineReady, loadGui(engineReady, guiReady, renderAvatar, botNotices, host => { desktop = host })])
 }
 
-async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
+async function loadGui(engineReady, guiReady, renderAvatar, botNotices, registerDesktop) {
   window = new BrowserWindow({
     width: 1280, height: 820, minWidth: 700, minHeight: 420, show: false,
     title: 'Kode', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     webPreferences: { preload: join(paths.shell, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   })
   const desktop = new Desktop(window, paths.screenLayout)
+  registerDesktop(desktop)
   const browser = new SidebarBrowser(window)
   views = new Views(window, engine, paths, desktop, browser)
   // macOS keeps Squirrel.Mac + electron-mac-*.json; the Windows NSIS installer
@@ -210,6 +220,10 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
       case 'extension_view_eval': return views.eval(args)
       case 'bot_notification_svg': return typeof args.path === 'string' && /\.svg$/i.test(args.path) ? localAvatar(args.path) : null
       case 'bot_notification': return desktop.notifyBot(args, id => send('bot-notification-click', id))
+      case 'close_bot_notification': return botNotices.close({
+        id: typeof args.id === 'string' ? args.id : undefined,
+        group: notificationGroup(args),
+      })
       case 'palm_capture': return capturePalm(window, engine, args)
       default: return engine.invoke(command, args)
     }
@@ -250,6 +264,10 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices) {
   ipcMain.handle('kode-desktop:notification-settings', event => { own(event); return desktop.notificationSettings() })
   ipcMain.handle('kode-desktop:notification', async (event, data) => {
     const owner = own(event)
+    if (!data?.close && data?.host === 'local' && data?.kind === 'bot-notice' &&
+        owner.extension === 'kode.new-ui' && owner.name === 'dsh' && Notification.isSupported()) {
+      return { status: 'suppressed' }
+    }
     const prepare = process.platform === 'darwin' && owner.extension === 'kode.new-ui'
       ? () => sessionArtwork(data, engine, renderAvatar) : undefined
     return desktop.notify(owner, data, prepare)

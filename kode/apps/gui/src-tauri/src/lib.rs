@@ -136,6 +136,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bot_notifications::bot_notification,
+            bot_notifications::close_bot_notification,
             app_updates::check_app_update,
             commands::list_backends,
             commands::discover_backend_models,

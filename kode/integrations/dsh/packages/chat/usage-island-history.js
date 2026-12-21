@@ -310,9 +310,32 @@ function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
         h('span', null, '多'))))
 }
 
+function renderHistoryIcon(h, name) {
+  const path = name === 'refresh'
+    ? 'M13.2 8a5.2 5.2 0 1 1-1.3-3.4M13.2 2.8v2.6h-2.6'
+    : name === 'group'
+      ? 'M2.5 4h11M2.5 8h7.5M2.5 12h5'
+      : null
+  if (!path) return null
+  return h('svg', {
+    className: 'kode-island-icon',
+    'data-icon': name,
+    width: 12,
+    height: 12,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': 'true',
+  }, h('path', { d: path }))
+}
+
 export function IslandHistory({ react, desktopRead, end, dimension, selected, refresh, format, active,
-  period = 'today', timeline = null, viewMax = 1, exact = format, chartTime = String, inline = false }) {
+  period = 'today', timeline = null, viewMax = 1, exact = format, chartTime = String, inline = false, renderIcon = null }) {
   const h = react.createElement
+  const icon = renderIcon ?? renderHistoryIcon
   const rolling = period === 'today' && !inline
   const [expanded, setExpanded] = react.useState(!rolling)
   const [result, setResult] = react.useState(null)
@@ -344,7 +367,7 @@ export function IslandHistory({ react, desktopRead, end, dimension, selected, re
     open: expanded, onToggle: e => setExpanded(e.currentTarget.open) },
     h('summary', null, '历史趋势', !rolling && h('small', null, `${timeline?.length ?? 0} 个${period === 'month' ? '日' : '月'}点`)),
     rolling ? expanded && (
-      current?.error ? h('p', { className: 'kode-token-error', role: 'alert' }, current.error, ' ', h('button', { type: 'button', onClick: () => setRetry(value => value + 1) }, '重试'))
+      current?.error ? h('p', { className: 'kode-token-error', role: 'alert' }, current.error, h('button', { type: 'button', className: 'kode-token-retry-btn', onClick: () => setRetry(value => value + 1) }, icon(h, 'refresh'), '重试'))
         : !current ? h('p', { role: 'status' }, '正在读取历史用量…')
           : h(react.Fragment, null, ...(current.snapshot.warnings ?? []).map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)),
             days ? islandDailyCharts(h, days, format) : h('p', { role: 'status' }, '部分设备缺少所选维度的历史明细。')))
@@ -388,8 +411,9 @@ export function islandDetailGroups(raw, dimension, selected) {
   return { rows, groups: [...groups.values()].sort((a, b) => b.tokens - a.tokens || a.backend.localeCompare(b.backend)), total, totalCost }
 }
 
-export function IslandRawDetails({ react, snapshot, selected, dimension, backendNames, format }) {
+export function IslandRawDetails({ react, snapshot, selected, dimension, backendNames, format, renderIcon = null }) {
   const h = react.createElement
+  const icon = renderIcon ?? renderHistoryIcon
   const [expanded, setExpanded] = react.useState(false), [grouped, setGrouped] = react.useState(true)
   const data = react.useMemo(() => expanded ? islandDetailGroups(snapshot.rows, dimension, selected) : null, [expanded, snapshot.rows, dimension, selected])
   const sources = new Map((snapshot.devices ?? []).map(device => [device.id, device.name]))
@@ -409,7 +433,7 @@ export function IslandRawDetails({ react, snapshot, selected, dimension, backend
         : [h('tbody', { key: 'flat' }, ...data.rows.map(row => renderRow(row, data.total)))])))
   return h('details', { className: 'kode-token-disclosure', onToggle: e => setExpanded(e.currentTarget.open) },
     h('summary', null, '用量明细'), expanded && h(react.Fragment, null,
-      h('button', { type: 'button', className: 'kode-token-group-mode', 'aria-pressed': grouped, onClick: () => setGrouped(value => !value) }, '按 Agent 分组'),
+      h('button', { type: 'button', className: 'kode-token-group-mode', 'aria-pressed': grouped, onClick: () => setGrouped(value => !value) }, icon(h, 'group'), '按 Agent 分组'),
       table || h('p', { className: 'kode-token-empty' }, '当前筛选没有用量记录。'),
       Number.isFinite(snapshot.scanned_files) && h('small', null, '已扫描 ', snapshot.scanned_files.toLocaleString(), ' 个历史文件')))
 }

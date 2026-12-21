@@ -124,10 +124,10 @@
     screenshotShortcutMatches,
     type ScreenshotSettings,
   } from './lib/screenshot_settings'
-  import { pushToast } from './lib/toast'
+  import { pushToast, type Toast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
-  import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
+  import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, setDesktopNotificationVisibilityCheck, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
   import { alignSharedTabs, dshUnavailable, loadUiMode, saveUiMode, viewProgress, viewStartup, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, continueInTui, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
   import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
@@ -325,6 +325,30 @@
     const bot = notificationBot(botRoster.bots ?? [], click)
     if (!bot) return false
     return openBot(bot)
+  }
+
+  function handleToastActivate(toast: Toast) {
+    if (!toast.botId) return
+    const bot = (botRoster.bots ?? []).find((candidate) => candidate.id === toast.botId)
+    if (!bot) return
+    void openBot(bot)
+  }
+
+  function handleBotNotificationTabClick(id: number) {
+    const key = String(id)
+    const direct = $tabs.find(
+      (tab) => tab.id === id || tab.dshSessionId === key || tab.sessionId === key || tab.guiRuntimeSessionId === key,
+    )
+    if (direct) {
+      activateTab(direct.id)
+      return
+    }
+    const bot = (botRoster.bots ?? []).find((candidate) => botMainAliases(candidate).includes(key))
+    if (bot) {
+      void openBot(bot)
+      return
+    }
+    pushToast({ severity: 'warning', title: tr('extensions.panel.sessionMissing'), durationMs: 5000 })
   }
 
   function manageBots() {
@@ -2209,7 +2233,7 @@
   // Slow remote services should never delay the mode picker.
   async function loadOptionalServices() {
     unlistenBotNotification = await listen<number>('bot-notification-click', ({ payload: id }) => {
-      if ($tabs.some((tab) => tab.id === id)) activateTab(id)
+      handleBotNotificationTabClick(id)
     }).catch((e) => { console.warn('notification listener unavailable:', e); return undefined })
     await syncScreenshotShortcutRegistration()
     screenshotSettingsUnlisten = onScreenshotSettingsChanged((detail) => {
@@ -2320,6 +2344,13 @@
       // No mode-specific UI, polling, PTY or DSH process before the shared
       // event handlers, CLI inventory and bundled extension registry are ready.
       let needsSetup = false
+      setDesktopNotificationVisibilityCheck((targetSessionId) => {
+        if (chooserOpen || deviceView || panelView) return false
+        const tab = $activeTab
+        if (!tab) return false
+        return [tab.id, tab.sessionId, tab.dshSessionId, tab.guiRuntimeSessionId]
+          .some((key) => key != null && String(key) === String(targetSessionId))
+      })
       await prepareWorkspace({
         preferences: async () => { needsSetup = (await loadUiMode()) === null },
         events: startEventSubscriptions,
@@ -3956,7 +3987,7 @@
 {/if}
 
 <!-- 全局 toast 通知:固定在右下角,session 退出 / turn_finished 等场景提示 -->
-<ToastHost />
+<ToastHost onActivate={handleToastActivate} />
 
 <!-- 文件拖入窗口时的高亮遮罩(覆盖整个窗口:sidebar + 终端 + inspector) -->
 {#if dragOver}

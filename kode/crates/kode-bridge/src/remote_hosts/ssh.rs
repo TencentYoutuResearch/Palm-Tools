@@ -140,6 +140,13 @@ impl SshArgs {
                 "-T",
                 "-o",
                 "ExitOnForwardFailure=yes",
+                // The tunnel lifetime must belong to the process we spawn.
+                "-o",
+                "ControlPath=none",
+                "-o",
+                "IgnoreUnknown=ForkAfterAuthentication",
+                "-o",
+                "ForkAfterAuthentication=no",
                 "-L",
                 &forward,
             ],
@@ -473,6 +480,8 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(scp.starts_with(&scp_policy));
         assert!(tunnel.windows(2).any(|w| w == ["-o", "ExitOnForwardFailure=yes"]));
+        assert!(tunnel.windows(2).any(|w| w == ["-o", "ControlPath=none"]));
+        assert!(tunnel.windows(2).any(|w| w == ["-o", "ForkAfterAuthentication=no"]));
         assert!(tunnel
             .windows(2)
             .any(|w| w == ["-L", "127.0.0.1:19000:127.0.0.1:47870"]));

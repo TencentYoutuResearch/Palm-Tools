@@ -1667,6 +1667,31 @@ async fn lifecycle_tree_skips_git_and_full_snapshot_uses_fresh_worktree_state() 
 }
 
 #[tokio::test]
+async fn idle_lifecycle_protects_an_unregistered_dsh_worktree() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/idle-protection");
+    bind_owner(&f.hub, &path, "dsh-worker").unwrap();
+    write(&path, "work.txt", "unpushed work");
+    commit_all(&path, "work in progress");
+    write(&path, "scratch.txt", "uncommitted work");
+    f._ctx.runtimes.publish(&f._ctx, serde_json::from_value(json!({
+        "runtime": "dsh", "boot_id": "worktree-test",
+        "sessions": [{"session_id": "dsh-worker", "events": [],
+            "dto": {"status": "idle", "cwd": key(&path), "session_uuid": "separate-native-id"}}]
+    })).unwrap()).unwrap();
+
+    use super::super::session_lifecycle as lifecycle;
+    let now = crate::now_ms() + 30 * 60 * 1000;
+    let snapshot = lifecycle::snapshot(&f.hub, now).unwrap();
+    let worker = snapshot.sessions.iter().find(|row| row.native_id == "separate-native-id").unwrap();
+    let worktree = worker.worktree.as_ref().unwrap();
+    assert!(worktree.dirty && worktree.unpushed);
+    let plan = lifecycle::plan(&snapshot.sessions, &lifecycle::Policy::default(), now, lifecycle::Mode::Apply);
+    assert!(!plan.actions.iter().any(|action| action.kind == lifecycle::ActionKind::ReleaseProcess), "{plan:?}");
+}
+
+#[tokio::test]
 async fn merge_verdict_cache_skips_repeat_git_processes_and_respects_all_inputs() {
     let _guard = GRAPH_MEASUREMENT.lock();
     clear_scan_caches();

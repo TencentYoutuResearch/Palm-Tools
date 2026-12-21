@@ -7,10 +7,10 @@
  * backends can be switched into the runtime and back (see runtime_switch.ts).
  */
 import { derived, get, writable } from 'svelte/store'
-import { notifyBotOnDesktop } from './bot_report_notification'
-import { pushToast } from './toast'
-import { isBotNotificationUiMessage, type BotNotificationUiMessage } from './bot_notifications'
-import { extensionIpc, type ExtensionInfo, type ExtensionPanel, type ExtensionUiMessage, type ExtensionProgress, type ExtensionSessionView, type ExtensionViewAction } from './ipc'
+import { notifyBotOnDesktop } from './bot_report_notification.ts'
+import { dismissToastsByNotification, pushToast, resolveToastStatus, toastAvatarFromSpec, type ToastInput } from './toast.ts'
+import { isBotNotificationUiMessage, type BotNotificationUiMessage } from './bot_notifications.ts'
+import { extensionIpc, type ExtensionInfo, type ExtensionPanel, type ExtensionUiMessage, type ExtensionProgress, type ExtensionSessionView, type ExtensionViewAction } from './ipc.ts'
 
 export const extensions = writable<ExtensionInfo[]>([])
 /** Latest startup progress per extension, cleared once its backend runs. */
@@ -117,6 +117,55 @@ export function onBotNotifications(cb: BotNotificationListener): () => void {
   return () => botNotificationListeners.delete(cb)
 }
 
+export function buildKodeNotifyToast(
+  message: Extract<ExtensionUiMessage, { type: 'notify' }>,
+): ToastInput {
+  const avatar = toastAvatarFromSpec(message.avatar, message.bot_agent_type)
+  const sourceKind = message.bot_id ? 'partner' : 'system'
+  const status = resolveToastStatus({
+    severity: message.severity,
+    sourceKind,
+    avatar,
+    botId: message.bot_id ?? null,
+  })
+  const notificationGroup = message.group?.trim() || (message.bot_id ? `bot:${message.bot_id}` : undefined)
+  const notificationId = message.id?.trim() || undefined
+  const semanticTitle = message.subtitle?.trim() || message.title
+  return {
+    severity: message.severity,
+    format: 'markdown',
+    status,
+    title: semanticTitle,
+    detail: message.body || message.body_plain || undefined,
+    avatar,
+    sourceKind,
+    sourceLabel: message.bot_name?.trim() || undefined,
+    botId: message.bot_id ?? null,
+    ...(notificationId ? { notificationId } : {}),
+    ...(notificationGroup ? { notificationGroup } : {}),
+  }
+}
+
+export function handleKodeNotificationClose(message: Extract<ExtensionUiMessage, { type: 'notification-close' }>): number {
+  const hasTarget = Object.prototype.hasOwnProperty.call(message, 'target_id')
+  if (hasTarget) {
+    if (typeof message.target_id !== 'string' || !message.target_id.trim()) return 0
+    return dismissToastsByNotification({ id: message.target_id })
+  }
+  const group = typeof message.group === 'string' && message.group.trim()
+    ? message.group.trim()
+    : (typeof message.bot === 'string' && message.bot.trim() ? `bot:${message.bot.trim()}` : null)
+  return group ? dismissToastsByNotification({ group }) : 0
+}
+
+let desktopTargetVisibilityCheck: ((sessionId: string | number) => boolean) | undefined
+
+export function setDesktopNotificationVisibilityCheck(
+  check?: (sessionId: string | number) => boolean,
+) {
+  desktopTargetVisibilityCheck = check
+}
+
 function onUiMessage(message: ExtensionUiMessage) {
   // Absolute unread counts for the bots ride the same feed as the notices.
   if (isBotNotificationUiMessage(message)) {
@@ -126,8 +175,10 @@ function onUiMessage(message: ExtensionUiMessage) {
   // Kode's own notices (a bot's watch run finished or needs you).
   if (message.extension === 'kode') {
     if (message.type === 'notify') {
-      if (!message.desktop_only) pushToast({ severity: message.severity, title: message.title, detail: message.body || undefined, durationMs: 8000 })
-      if (message.bot_id) void notifyBotOnDesktop(message).catch((error) => console.warn('Desktop bot notification failed:', error))
+      if (!message.desktop_only) pushToast(buildKodeNotifyToast(message))
+      if (message.bot_id) void notifyBotOnDesktop(message, desktopTargetVisibilityCheck).catch((error) => console.warn('Desktop bot notification failed:', error))
+    } else if (message.type === 'notification-close') {
+      handleKodeNotificationClose(message)
     }
     return
   }
@@ -136,7 +187,14 @@ function onUiMessage(message: ExtensionUiMessage) {
   if (message.type === 'badge') {
     if (!(ext.manifest?.contributes.panels ?? []).some((p) => p.id === message.panel)) return
     panelBadges.update((all) => ({ ...all, [`${message.extension}:${message.panel}`]: message.count }))
-  } else {
-    pushToast({ severity: message.severity, title: `${ext.manifest?.name ?? ext.id} · ${message.title}`, detail: message.body || undefined, durationMs: 6000 })
+  } else if (message.type === 'notify') {
+    pushToast({
+      severity: message.severity,
+      title: `${ext.manifest?.name ?? ext.id} · ${message.title}`,
+      detail: message.body || undefined,
+      durationMs: 6000,
+      sourceKind: 'extension',
+      sourceLabel: ext.manifest?.name ?? ext.id,
+    })
   }
 }

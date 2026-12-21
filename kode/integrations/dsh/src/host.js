@@ -56,6 +56,9 @@ import { announceDesktopHost } from './desktop-host.mjs'
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
 const PREFIX = '/api/v1/messaging/'
+const READ_REPLY_LIMIT = 1024
+const INACTIVE_BACKOFF = [1, 5, 15, 60]
+const INACTIVE_POLL_BUDGET = 48
 const sleep = (ms, signal) => new Promise(resolve => {
   if (signal?.aborted) return resolve()
   const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
@@ -187,6 +190,21 @@ export async function apply(ctx, config = {}) {
   const installRetryAt = new Map()
   const stop = new AbortController()
   let wakeTask
+  const resumeInactive = runtimeConfig.resumeInactive !== false && Boolean(ctx.get)
+  const resumePollMs = runtimeConfig.resumePollMs ?? 2000
+  // Each tier has a fixed delay, so its first entry is always the next due.
+  const inactiveQueues = [new Map(), ...INACTIVE_BACKOFF.map(() => new Map())]
+  const inactiveProbes = new Map()
+  let prunedTokens = false
+  if (resumeInactive) for (const id of Object.keys(tokens)) inactiveQueues[0].set(id, 0)
+  function removeInactive(id) {
+    for (const queue of inactiveQueues) queue.delete(id)
+  }
+  function scheduleInactive(id, tier = 0) {
+    if (!resumeInactive) return
+    removeInactive(id)
+    inactiveQueues[tier].set(id, Date.now() + (INACTIVE_BACKOFF[tier - 1] ?? 0) * resumePollMs)
+  }
   let runtimeReady = !(runtimeConfig.agentRuntime !== false && ctx.inject && ctx.get?.('llm'))
   let saving = Promise.resolve()
   const persist = () => {
@@ -345,6 +363,7 @@ export async function apply(ctx, config = {}) {
   const shouldInstall = agent => Boolean(agent && (!agent.options || agent.isKodeNativeAgent || agent.options.provider?.startsWith('kode-agent-')))
   function disposeEntry(entry) {
     entry.stop.abort()
+    entry.readReplies.clear()
     for (const dispose of entry.tools) dispose()
   }
   async function install(agent) {
@@ -373,6 +392,7 @@ export async function apply(ctx, config = {}) {
       runtime: 'dsh', owner_token: tokens[agent.id] ?? null,
     }, stop.signal)
     tokens[agent.id] = registration.owner_token
+    scheduleInactive(agent.id)
     await persist()
     const client = admin.forSession(registration.owner_token)
     // All sessions attached at startup can share the initial hint. A subsequent
@@ -397,6 +417,7 @@ export async function apply(ctx, config = {}) {
     if (node.delivery_tracking) entry.delivery = createDeliveryTracker(agent, client)
     entry.inputCancellation = node.input_cancellation === true
     active.set(agent.id, entry)
+    removeInactive(agent.id)
     const registered = new Set()
     const add = (name, description, parameters, execute) => {
       registered.add(name)
@@ -623,7 +644,10 @@ export async function apply(ctx, config = {}) {
       for (const event of result.events) {
         const message = event.message
         if (message?.content_truncated || !message?.in_reply_to || message.target?.node_id !== node.node_id || message.target.session_id !== agent.id) continue
-        entry.readReplies.add(message.id)
+        if (!entry.stop.signal.aborted && !['accepted', 'uncertain', 'rejected', 'expired'].includes(message.status)) {
+          entry.readReplies.add(message.id)
+          if (entry.readReplies.size > READ_REPLY_LIMIT) entry.readReplies.delete(entry.readReplies.values().next().value)
+        }
         recordCleanupRead(message.id)
         const queued = entry.queuedReplies.get(message.id)
         if (queued) { agent.inbox?.remove(queued); entry.queuedReplies.delete(message.id) }
@@ -836,11 +860,13 @@ export async function apply(ctx, config = {}) {
           try {
             if (message.in_reply_to && entry.readReplies.has(message.id)) {
               await client.call(`${PREFIX}messages/${message.id}`, { session_id: String(agent.id), status: 'accepted' }, signal)
+              entry.readReplies.delete(message.id)
               continue
             }
             if (entry.delivery) await entry.delivery.prepare(message, signal)
             if (message.in_reply_to && entry.readReplies.has(message.id)) {
               await client.call(`${PREFIX}messages/${message.id}`, { session_id: String(agent.id), status: 'accepted' }, signal)
+              entry.readReplies.delete(message.id)
               continue
             }
             signal.throwIfAborted()
@@ -903,6 +929,7 @@ export async function apply(ctx, config = {}) {
     stop.abort()
     await Promise.allSettled([...installing.values()].map(entry => entry.task))
     await wakeTask
+    if (prunedTokens) await persist().catch(error => ctx.logger.warn('Kode could not save inactive token cleanup: %s', error.message))
     const entries = [...active.values()]; active.clear(); installRetryAt.clear()
     for (const entry of entries) disposeEntry(entry)
     await Promise.allSettled(entries.map(async entry => { await Promise.allSettled([entry.task, entry.controlTask]); await entry.client.call(`${PREFIX}sessions/${encodeURIComponent(entry.agent.id)}/offline`, {}) }))
@@ -938,6 +965,7 @@ export async function apply(ctx, config = {}) {
   ctx.on('agent/disposed', ({ agent }) => {
     installRetryAt.delete(agent.id)
     const entry = active.get(agent.id)
+    if (tokens[agent.id] && (!entry || entry.agent === agent)) scheduleInactive(agent.id)
     if (!entry || entry.agent !== agent) return
     active.delete(agent.id); disposeEntry(entry)
     void entry.client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {}).catch(() => {})
@@ -963,8 +991,9 @@ export async function apply(ctx, config = {}) {
     const resolveProfile = service.adapter.resolveProfile
     service.adapter.overlayContext = agent => hub.context(agent, service.profiles.binding(agent.id)?.threadId)
     service.adapter.resolveProfile = async (profile, agent) => {
+      const threadId = agent ? service.profiles.binding(agent.id)?.threadId : undefined
       const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
-      return hub.nativeProfile(await resolveProfile(profile, agent), context)
+      return hub.nativeProfile(await resolveProfile(profile, agent), context, undefined, threadId)
     }
     service.adapter.resetExtensionRevision = () => { revision.at = 0 }
     service.refreshBotOverlays = botId => service.adapter.invalidateExtensions(botId)
@@ -1017,9 +1046,74 @@ export async function apply(ctx, config = {}) {
   })
   // Resume through the public Session controller: it restores the recorded preset,
   // model selection, persistence ownership and archive admission policy.
-  if (runtimeConfig.resumeInactive !== false && ctx.get) wakeTask = wakeInactive()
+  if (resumeInactive) wakeTask = Promise.all([wakeInactive(), wakeFromEvents()])
+  function takeInactive(now) {
+    let selected, due = Infinity
+    for (let tier = 0; tier < inactiveQueues.length; tier++) {
+      const first = inactiveQueues[tier].entries().next().value
+      if (!first || first[1] > now || first[1] >= due) continue
+      selected = { id: first[0], tier }
+      due = first[1]
+    }
+    if (selected) inactiveQueues[selected.tier].delete(selected.id)
+    return selected
+  }
+  function canWake(id) {
+    return !stop.signal.aborted && tokens[id] && !active.has(id) && !installing.has(id) && !ctx.agents.get(id)
+  }
+  function probeInactive(id, tier, controller) {
+    if (!canWake(id)) return
+    const running = inactiveProbes.get(id)
+    if (running) return running
+    removeInactive(id)
+    const task = resumeSession(id, tier, controller).finally(() => inactiveProbes.delete(id))
+    inactiveProbes.set(id, task)
+    return task
+  }
+  async function resumeSession(id, tier, controller) {
+    const token = tokens[id]
+    const current = () => canWake(id) && tokens[id] === token
+    const backoff = () => { if (current()) scheduleInactive(id, Math.min(tier + 1, INACTIVE_BACKOFF.length)) }
+    let pending
+    try {
+      pending = await admin.forSession(token).call(`${PREFIX}sessions/${encodeURIComponent(id)}/pending`, undefined, stop.signal)
+    } catch (error) {
+      if (!current()) return
+      // An unmatched route also returns 404. Only prune a definitive owner
+      // rejection or an explicit missing session response from the backend.
+      if ((error.status === 401 && error.message === 'kode backend (401): unauthorized')
+        || (error.status === 403 && error.message === 'kode backend (403): foreign session')
+        || (error.status === 404 && /^kode backend \(404\): (unknown session|session not found|session deleted)$/.test(error.message))) {
+        delete tokens[id]
+        removeInactive(id)
+        prunedTokens = true
+      } else backoff()
+      return
+    }
+    if (!current()) return
+    if (!pending?.pending) { backoff(); return }
+    try {
+      await ensureUnarchivedForWake(id)
+      if (!current()) return
+      // resolveAgent has no cancellation argument. Stop waiting on teardown.
+      let aborted
+      const cancelled = new Promise(resolve => {
+        aborted = () => resolve(undefined)
+        stop.signal.addEventListener('abort', aborted, { once: true })
+      })
+      let result
+      try { result = await Promise.race([controller.resolveAgent(id), cancelled]) }
+      finally { stop.signal.removeEventListener('abort', aborted) }
+      if (stop.signal.aborted) return
+      if (!result?.agent) throw new Error(result?.error?.message ?? 'Session controller did not return an agent')
+      await install(result.agent)
+    } catch (error) {
+      if (stop.signal.aborted) return
+      backoff()
+      ctx.logger.warn('Kode could not resume session %s: %s', id, error.message)
+    }
+  }
   async function wakeInactive() {
-    const retryAfter = new Map()
     while (!stop.signal.aborted) {
       for (const liveAgent of ctx.agents.list()) {
         if (stop.signal.aborted) return
@@ -1031,36 +1125,55 @@ export async function apply(ctx, config = {}) {
       // Services mount independently; the Web Session controller can become
       // available after this plugin has finished starting.
       const controller = ctx.get('sessionController')
-    if (!controller || !runtimeReady) { await sleep(runtimeConfig.resumePollMs ?? 2000, stop.signal); continue }
-      for (const id of Object.keys(tokens)) {
-        if (stop.signal.aborted) return
-        if (active.has(id) || installing.has(id) || ctx.agents.get(id) || (retryAfter.get(id) ?? 0) > Date.now()) continue
+      if (controller && runtimeReady) {
+        const now = Date.now()
+        let remaining = INACTIVE_POLL_BUDGET
+        const worker = async () => {
+          while (!stop.signal.aborted && remaining-- > 0) {
+            const next = takeInactive(now)
+            if (!next) return
+            await probeInactive(next.id, next.tier, controller)
+          }
+        }
+        // Leave one probe slot for freshly received messages.
+        await Promise.all([worker(), worker(), worker()])
+      }
+      if (prunedTokens) {
+        prunedTokens = false
         try {
-          const pending = await admin.forSession(tokens[id]).call(`${PREFIX}sessions/${encodeURIComponent(id)}/pending`, undefined, stop.signal)
-          if (!pending.pending) continue
-          await ensureUnarchivedForWake(id)
-          if (stop.signal.aborted) return
-          // The Session API has no cancellation argument. Stop waiting on plugin
-          // teardown, while still observing rejection of a late resolution.
-          let aborted
-          const cancelled = new Promise(resolve => {
-            aborted = () => resolve(undefined)
-            stop.signal.addEventListener('abort', aborted, { once: true })
-            if (stop.signal.aborted) aborted()
-          })
-          let result
-          try { result = await Promise.race([controller.resolveAgent(id), cancelled]) }
-          finally { stop.signal.removeEventListener('abort', aborted) }
-          if (!result || stop.signal.aborted) return
-          if (result.error) throw new Error(result.error.message)
-          await install(result.agent)
-        } catch (e) {
-          if (stop.signal.aborted) return
-          retryAfter.set(id, Date.now() + 30_000)
-          ctx.logger.warn('Kode could not resume session %s: %s', id, e.message)
+          await persist()
+        } catch (error) {
+          prunedTokens = true
+          ctx.logger.warn('Kode could not save inactive token cleanup: %s', error.message)
         }
       }
-      await sleep(runtimeConfig.resumePollMs ?? 2000, stop.signal)
+      await sleep(resumePollMs, stop.signal)
+    }
+  }
+  async function wakeFromEvents() {
+    let cursor = node.event_cursor
+    if (!Number.isSafeInteger(cursor) || cursor < 0) return
+    while (!stop.signal.aborted) {
+      const controller = ctx.get('sessionController')
+      if (controller && runtimeReady) {
+        try {
+          const page = await admin.call(`${PREFIX}events?after=${cursor}&wait=10`, undefined, stop.signal)
+          if (!Array.isArray(page?.events) || !Number.isSafeInteger(page.cursor)) return
+          const ids = new Set(page.events.filter(({ message }) => message?.status === 'received'
+            && message.target?.node_id === node.node_id).map(({ message }) => message.target.session_id))
+          for (const id of ids) {
+            const running = inactiveProbes.get(id)
+            if (running) await running
+            // A background probe could have read the inbox just before this event.
+            if (canWake(id)) await probeInactive(id, 0, controller)
+          }
+          const next = page.latest_seq === 0 && !page.events.length ? 0 : page.cursor
+          if (next > cursor || next === 0 && cursor > 0) { cursor = next; continue }
+        } catch (error) {
+          if (error.status === 404) return
+        }
+      }
+      await sleep(resumePollMs, stop.signal)
     }
   }
 }

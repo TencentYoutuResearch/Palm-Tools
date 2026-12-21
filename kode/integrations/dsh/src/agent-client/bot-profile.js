@@ -332,18 +332,190 @@
     if (date.toDateString() === yesterday.toDateString()) return kodeT('昨天')
     return date.toLocaleDateString([], { month: 'numeric', day: 'numeric' })
   }
+  const BOT_SNIPPET_SOURCE_LIMIT = 1024
+  const BOT_SNIPPET_MAX_CODE_POINTS = 200
+  const BOT_SNIPPET_CACHE_LIMIT = 256
+  const BOT_SNIPPET_MD_HINT = /[*_`~[\]#>\\&<|+=-]|\d[.)]/
+  const BOT_SNIPPET_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+  const botSnippetPlainCache = new Map()
+  let botSnippetPlainExtractor, botSnippetPlainLocalePrefix
+  function clipBotSnippetUtf16(text, maxUnits) {
+    if (text.length <= maxUnits) return text
+    if (maxUnits <= 0) return ''
+    const last = text.charCodeAt(maxUnits - 1)
+    return text.slice(0, last >= 0xd800 && last <= 0xdbff ? maxUnits - 1 : maxUnits)
+  }
+  function clipBotSnippetCodePoints(text, maxChars) {
+    if (text.length <= maxChars) return text
+    let out = '', count = 0
+    for (const ch of text) {
+      if (count >= maxChars) break
+      out += ch
+      count++
+    }
+    return out
+  }
+  // session-message-preview folds newlines into single spaces up to 100 code points;
+  // restore start-of-line code fences so GFM AST extracts code instead of swallowing the info line.
+  function unfoldSingleLineBotFence(source) {
+    if (/[\r\n]/.test(source)) return source
+    const match = /^ {0,3}(`{3,}|~{3,})([A-Za-z][A-Za-z0-9_+#.-]{0,23})?(?:\s+([\s\S]*?))?(?:\s+\1)?\s*$/.exec(source)
+    if (!match) return source
+    if (match[1][0] === '`' && match[3]?.includes(match[1])) return source
+    return match[3] ? `${match[1]}${match[2] ?? ''}\n${match[3]}\n${match[1]}` : ''
+  }
+  function fallbackBotMarkdownPlainText(markdown) {
+    const lines = String(markdown ?? '').replace(/\0/g, '').replace(/\r\n?/g, '\n').split('\n')
+    const blockLines = []
+    let fence = null
+    for (const line of lines) {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      const marker = m && !(m[1][0] === '`' && m[2].includes('`')) ? m[1] : null
+      if (fence) {
+        if (marker && marker[0] === fence[0] && marker.length >= fence.length && !m[2].trim()) fence = null
+        else blockLines.push(line)
+        continue
+      }
+      if (marker) { fence = marker; continue }
+      let rest = line
+      while (/^[ \t]{0,3}>/.test(rest)) rest = rest.replace(/^[ \t]{0,3}>[ \t]?/, '')
+      if (/^[ \t]{0,3}(?:[-*_][ \t]*){3,}$/.test(rest)) continue
+      rest = rest
+        .replace(/^[ \t]{0,3}#{1,6}(?:[ \t]+|$)/, '')
+        .replace(/[ \t]+#+[ \t]*$/, '')
+        .replace(/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, '')
+      const tokens = []
+      const stash = value => `\0${tokens.push(value) - 1}\0`
+      let inline = '', i = 0
+      while (i < rest.length) {
+        const ch = rest[i]
+        if (ch === '\\' && i + 1 < rest.length && /[\\`*_~[\]()#+\-.!>|]/.test(rest[i + 1])) {
+          inline += stash(rest[i + 1])
+          i += 2
+          continue
+        }
+        if (ch === '`') {
+          let runEnd = i
+          while (runEnd < rest.length && rest[runEnd] === '`') runEnd++
+          const ticks = rest.slice(i, runEnd)
+          let searchFrom = runEnd, closeAt = -1
+          while (searchFrom < rest.length) {
+            const idx = rest.indexOf(ticks, searchFrom)
+            if (idx === -1) break
+            let after = idx + ticks.length
+            while (after < rest.length && rest[after] === '`') after++
+            if (after - idx === ticks.length) { closeAt = idx; break }
+            searchFrom = after
+          }
+          if (closeAt !== -1) {
+            let code = rest.slice(runEnd, closeAt)
+            if (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && code.trim()) code = code.slice(1, -1)
+            inline += stash(code)
+            i = closeAt + ticks.length
+            continue
+          }
+        }
+        inline += ch
+        i++
+      }
+      inline = inline
+        .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+["'][^"']*["'])?\s*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+["'][^"']*["'])?\s*\)/g, '$1')
+        .replace(/<((?:https?|mailto):[^>\s]+)>/gi, '$1')
+        .replace(/\*\*(?!\s)([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g, '$1')
+        .replace(/(?<![\p{L}\p{N}_])__(?!\s)([^\s_](?:[\s\S]*?[^\s_])?)__(?![\p{L}\p{N}_])/gu, '$1')
+        .replace(/~~(?!\s)([^\s~](?:[\s\S]*?[^\s~])?)~~/g, '$1')
+        .replace(/(?<!\*)\*(?!\*|\s)([^\s*](?:[^*\r\n]*?[^\s*])?)\*(?!\*)/g, '$1')
+        .replace(/(?<![\p{L}\p{N}_])_(?!_|\s)([^\s_](?:[^_\r\n]*?[^\s_])?)_(?![\p{L}\p{N}_])/gu, '$1')
+        .replace(/&(amp|lt|gt|quot|apos|#39|#x27|nbsp);/gi, (full, ent) => {
+          const key = ent.toLowerCase()
+          return key === '#39' || key === '#x27' ? "'" : (BOT_SNIPPET_ENTITIES[key] ?? full)
+        })
+        .replace(/\0(\d+)\0/g, (_, idx) => tokens[Number(idx)] ?? '')
+      blockLines.push(inline)
+    }
+    return blockLines.join(' ').replace(/\s+/g, ' ').trim()
+  }
+  function stripBotMarkdownBody(body, extractor) {
+    if (!body) return ''
+    if (!BOT_SNIPPET_MD_HINT.test(body)) return clipBotSnippetCodePoints(body.replace(/\s+/g, ' ').trim(), BOT_SNIPPET_MAX_CODE_POINTS)
+    const prepared = unfoldSingleLineBotFence(body)
+    if (!prepared) return ''
+    let plain
+    if (extractor) {
+      try { plain = extractor(prepared) } catch { plain = undefined }
+    }
+    if (typeof plain !== 'string') plain = fallbackBotMarkdownPlainText(prepared)
+    return clipBotSnippetCodePoints(plain.replace(/\s+/g, ' ').trim(), BOT_SNIPPET_MAX_CODE_POINTS)
+  }
+  function plainBotSnippet(raw) {
+    if (typeof raw !== 'string') return ''
+    const first = raw.search(/\S/)
+    if (first < 0) return ''
+    const bounded = clipBotSnippetUtf16(
+      first === 0 && raw.length <= BOT_SNIPPET_SOURCE_LIMIT ? raw : raw.slice(first, first + BOT_SNIPPET_SOURCE_LIMIT + 2),
+      BOT_SNIPPET_SOURCE_LIMIT,
+    ).trimEnd()
+    if (!bounded) return ''
+    const extractor = typeof extractMarkdownPlainText === 'function' ? extractMarkdownPlainText : null
+    const localePrefix = typeof kodeT === 'function' ? kodeT('你：{text}', { text: '' }) : ''
+    if (botSnippetPlainExtractor !== extractor || botSnippetPlainLocalePrefix !== localePrefix) {
+      botSnippetPlainCache.clear()
+      botSnippetPlainExtractor = extractor
+      botSnippetPlainLocalePrefix = localePrefix
+    }
+    const cached = botSnippetPlainCache.get(bounded)
+    if (cached !== undefined) {
+      botSnippetPlainCache.delete(bounded)
+      botSnippetPlainCache.set(bounded, cached)
+      return cached
+    }
+    let prefix = '', body = bounded
+    if (localePrefix && bounded.startsWith(localePrefix)) {
+      prefix = localePrefix
+      body = bounded.slice(localePrefix.length).replace(/^[ \t]+/, '')
+    } else {
+      const match = /^(你：|You:\s+)/.exec(bounded)
+      if (match) {
+        prefix = match[1]
+        body = bounded.slice(match[0].length)
+      }
+    }
+    let result
+    if (prefix) {
+      if (!body) result = prefix.trim()
+      else {
+        const cleanBody = stripBotMarkdownBody(body, extractor)
+        result = cleanBody ? `${prefix}${cleanBody}` : ''
+      }
+    } else {
+      result = stripBotMarkdownBody(body, extractor)
+    }
+    if (botSnippetPlainCache.size >= BOT_SNIPPET_CACHE_LIMIT) {
+      botSnippetPlainCache.delete(botSnippetPlainCache.keys().next().value)
+    }
+    botSnippetPlainCache.set(bounded, result)
+    return result
+  }
   /** One line of the most recent conversation: the server preview, else an older preview field, else the main session's title. */
   function botLastSnippet(bot, catalogById) {
     const preview = bot?.last_message_preview
     if (preview && typeof preview.text === 'string' && preview.text.trim()) {
-      const text = preview.text.trim()
-      return preview.role === 'user' ? kodeT('你：{text}', { text }) : text
+      const text = plainBotSnippet(preview.text)
+      if (text) return preview.role === 'user' ? kodeT('你：{text}', { text }) : text
     }
-    const legacy = [bot?.last_message, bot?.last_preview, bot?.preview, bot?.snippet].find(value => typeof value === 'string' && value.trim())
-    if (legacy) return legacy.trim()
+    for (const candidate of [bot?.last_message, bot?.last_preview, bot?.preview, bot?.snippet]) {
+      if (typeof candidate !== 'string' || !candidate.trim()) continue
+      const text = plainBotSnippet(candidate)
+      if (text) return text
+    }
     const main = bot?.main_session_id ? catalogById?.[bot.main_session_id] : undefined
     const title = main?.title ?? main?.projections?.values?.title ?? (bot?.sessions ?? []).find(row => row.id === bot?.main_session_id)?.title
-    return typeof title === 'string' && title.trim() ? title.trim() : (bot?.tagline ?? '')
+    if (typeof title === 'string' && title.trim()) {
+      const text = plainBotSnippet(title)
+      if (text) return text
+    }
+    return typeof bot?.tagline === 'string' && bot.tagline.trim() ? (plainBotSnippet(bot.tagline) || bot.tagline.trim()) : ''
   }
   /** Everything waiting for you across bots: plans, drafted messages, tasks
    *  and runs that need you. */
@@ -1059,7 +1231,7 @@
             h('span', { className: 'kode-bot-name' }, row.bot.name),
             row.time && h('span', { className: 'kode-bot-time' }, row.time)),
           h('span', { className: 'kode-bot-meta-bottom' },
-            h('span', { className: 'kode-bot-sub' }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
+            h('span', { className: 'kode-bot-sub', title: row.snippet || undefined }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
             // Waiting on you outranks unread: click goes straight to the session holding the prompt.
             row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
             row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),

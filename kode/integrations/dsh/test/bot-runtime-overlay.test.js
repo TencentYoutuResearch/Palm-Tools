@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
-import { botPluginView } from '../src/bot-runtime-overlay.js'
+import { botPluginView, withLegacyBotRuntime } from '../src/bot-runtime-overlay.js'
 import { acpPluginServers, botCapabilities, codexPluginServers, readBotSkill } from '../src/bot-capabilities.js'
 import { ExtensionHub, sessionOverlayContext } from '../src/extension-hub.js'
 import { botIds, converge, withoutManualPlugin } from '../scripts/converge-bot-plugins.mjs'
@@ -197,4 +197,78 @@ test('MCP manifests resolve local paths and select protocol-compatible transport
   rmSync(join(path, 'other.json'))
   symlinkSync(join(home, 'escaped.json'), join(path, 'other.json'))
   assert.equal(botCapabilities(hub, context).servers.has('escaped'), false)
+})
+
+test('legacy bots-runtime conversations stay resumable read-only without affecting native or new sessions', async t => {
+  const { home, hub, context } = fixture(t)
+  const extension = new ExtensionHub({})
+  const agyId = '63270bc4-9bcf-47bd-b622-78829dc70cd8'
+  const agyOverlay = join(home, '.kode/bots-runtime', context.botId, 'main/antigravity')
+  put(join(agyOverlay, '.gemini/antigravity-cli/conversations', `${agyId}.db`), 'sqlite')
+
+  const agyProfile = { id: 'builtin-antigravity', type: 'antigravity', isolatedAppDataDir: 'kode-antigravity', args: ['--fixture'] }
+  const resolvedAgy = withLegacyBotRuntime(agyProfile, context, agyId, home)
+  assert.equal(resolvedAgy.geminiDir, join(agyOverlay, '.gemini'))
+  assert.equal(resolvedAgy.isolatedAppDataDir, undefined)
+  assert.deepEqual(resolvedAgy.args, ['--fixture'])
+
+  // ExtensionHub.nativeProfile keeps botCapabilities alongside the legacy dir.
+  const origHome = process.env.HOME
+  process.env.HOME = home
+  t.after(() => { process.env.HOME = origHome })
+  const hubAgy = await extension.nativeProfile(agyProfile, context, hub, agyId)
+  assert.equal(hubAgy.geminiDir, join(agyOverlay, '.gemini'))
+  assert.equal(hubAgy.isolatedAppDataDir, undefined)
+  assert.equal(hubAgy.botCapabilities?.skills.has('palm-device-toolkit--private'), true)
+
+  // New session (no threadId) stays on native/isolated storage.
+  assert.deepEqual(await extension.nativeProfile(agyProfile, context, hub), {
+    ...agyProfile, botContext: context, botCapabilities: hubAgy.botCapabilities,
+  })
+
+  // If the thread already exists in the current effective storage, prefer it.
+  put(join(home, '.gemini/kode-antigravity/conversations', `${agyId}.db`), 'native')
+  const nativePreferred = withLegacyBotRuntime(agyProfile, context, agyId, home)
+  assert.equal(nativePreferred.geminiDir, undefined)
+  assert.equal(nativePreferred.isolatedAppDataDir, 'kode-antigravity')
+
+  // Child/main slot fallback works inside the same botId, never across bots.
+  const childId = '0eb9a1ca-c7e8-4596-835e-3481ee581f75'
+  const childOverlay = join(home, '.kode/bots-runtime', context.botId, 'child/antigravity')
+  put(join(childOverlay, '.gemini/antigravity-cli/conversations', `${childId}.db`), 'sqlite')
+  assert.equal(withLegacyBotRuntime(agyProfile, context, childId, home).geminiDir, join(childOverlay, '.gemini'))
+  assert.equal(withLegacyBotRuntime(agyProfile, { botId: 'other-bot', child: true }, childId, home).geminiDir, undefined)
+
+  // Symlinked overlay directories are rejected.
+  const linkBot = 'bot_symlink'
+  const targetDir = join(home, 'outside-overlay')
+  put(join(targetDir, '.gemini/antigravity-cli/conversations', 'sym-id.db'), 'outside')
+  mkdirSync(join(home, '.kode/bots-runtime', linkBot, 'main'), { recursive: true })
+  symlinkSync(targetDir, join(home, '.kode/bots-runtime', linkBot, 'main/antigravity'))
+  assert.equal(withLegacyBotRuntime(agyProfile, { botId: linkBot, child: false }, 'sym-id', home).geminiDir, undefined)
+
+  // Codex/tcodex, Claude/tclaude, and Cursor legacy threads redirect their config dir env var.
+  const tcodexId = '01a2882d-c609-7891-bdfb-86fe592edc4d'
+  const tcodexOverlay = join(home, '.kode/bots-runtime', context.botId, 'child/tcodex')
+  put(join(tcodexOverlay, 'sessions/2026/12/18', `rollout-2026-12-18T16-03-51-${tcodexId}.jsonl`), '{}')
+  const tcodexProfile = { id: 'tcodex', type: 'codex', executable: 'tcodex', env: { CODEX_HOME: join(home, '.tcodex') } }
+  assert.equal(withLegacyBotRuntime(tcodexProfile, context, tcodexId, home).env.CODEX_HOME, tcodexOverlay)
+
+  const claudeId = 'claude-legacy-1'
+  const claudeOverlay = join(home, '.kode/bots-runtime', context.botId, 'main/claude')
+  put(join(claudeOverlay, 'projects/-repo', `${claudeId}.jsonl`), '{}')
+  const claudeProfile = { id: 'builtin-claude', type: 'claude', env: { CLAUDE_CONFIG_DIR: join(home, '.claude') } }
+  assert.equal(withLegacyBotRuntime(claudeProfile, context, claudeId, home).env.CLAUDE_CONFIG_DIR, claudeOverlay)
+
+  const cursorId = '27e5aa5c-df82-4f40-9c4a-bf321333e659'
+  const cursorOverlay = join(home, '.kode/bots-runtime', context.botId, 'main/cursor')
+  put(join(cursorOverlay, 'acp-sessions', cursorId, 'meta.json'), '{}')
+  const cursorProfile = { id: 'builtin-cursor', type: 'cursor', env: { CURSOR_CONFIG_DIR: join(home, '.cursor') } }
+  assert.equal(withLegacyBotRuntime(cursorProfile, context, cursorId, home).env.CURSOR_CONFIG_DIR, cursorOverlay)
+
+  // Missing HOME/.kode/bots-runtime returns profile untouched without creating directories.
+  const emptyHome = mkdtempSync(join(tmpdir(), 'kode-overlay-empty-'))
+  t.after(() => rmSync(emptyHome, { recursive: true, force: true }))
+  assert.equal(withLegacyBotRuntime(agyProfile, context, agyId, emptyHome), agyProfile)
+  assert.equal(existsSync(join(emptyHome, '.kode')), false)
 })

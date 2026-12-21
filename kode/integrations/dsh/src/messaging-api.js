@@ -136,6 +136,30 @@ export async function readSessionTree(ctx, client, directoryRead, options = {}) 
   return (await sessionTreeSnapshot(ctx, client, directoryRead, options)).links
 }
 
+/** Resolve a Host session through both native DSH and workbench delegation links. */
+export async function resolveSessionRoute(ctx, sourceSessionId, readLinks) {
+  const seen = new Set([sourceSessionId])
+  let parents, parentSessionId = null, rootSessionId = sourceSessionId
+  while (true) {
+    const session = ctx.agents.get(rootSessionId)?.session ?? ctx.get?.('sessions')?.get?.(rootSessionId)
+    let parent = session?.header?.parentSession
+    if (!parent || parent === rootSessionId) {
+      parents ??= new Map((await readLinks()).map(link => [link.child, link.parent]))
+      parent = parents.get(rootSessionId)
+    }
+    if (!parent || parent === rootSessionId) break
+    parentSessionId ??= parent
+    if (seen.has(parent)) {
+      // A cycle has no root. Keep the source reachable.
+      rootSessionId = sourceSessionId
+      break
+    }
+    seen.add(parent)
+    rootSessionId = parent
+  }
+  return { sourceSessionId, parentSessionId, rootSessionId, targetSessionId: rootSessionId }
+}
+
 async function sessionTreeSnapshot(ctx, client, directoryRead, options) {
   const document = await boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/session-tree', undefined, signal), options.documentTimeoutMs)
   if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return { links: [] }

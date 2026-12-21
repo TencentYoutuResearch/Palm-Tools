@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { app, Menu, nativeImage, Notification, screen, shell } from 'electron'
 import { loadBotAttachments } from './bot-attachments.mjs'
-import { showBotNotice } from './bot-notifications.mjs'
 import { createSessionNotifications } from './session-notifications.mjs'
+import { notificationGroup } from './bot-notifications.mjs'
 import { islandLayout } from './island-layout.mjs'
 
 const MIN_ISLAND_WIDTH = 96
@@ -19,7 +19,14 @@ export class Desktop {
       window.show(); window.focus()
       if (owner.visible) owner.view.webContents.focus()
       owner.view.webContents.send('kode-desktop:notification-click', key)
-    })
+    }, this.botAttachments)
+    this.reports = createSessionNotifications(Notification, (owner, _key, data) => {
+      if (window.isDestroyed()) return
+      if (window.isMinimized()) window.restore()
+      window.show()
+      window.focus()
+      if (Number.isSafeInteger(data.sessionId)) data.onClick(data.sessionId)
+    }, this.botAttachments)
     this.screenLayout = screenLayout
     this.cutouts = new Map()
     this.readGeometry()
@@ -45,6 +52,7 @@ export class Desktop {
     const geometryChanged = () => { this.readGeometry(); refresh() }
     for (const event of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(event, geometryChanged)
     window.on('closed', () => {
+      this.reports.closeOwner(this)
       for (const event of ['display-metrics-changed', 'display-added', 'display-removed']) screen.off(event, geometryChanged)
     })
   }
@@ -82,43 +90,27 @@ export class Desktop {
       } catch { /* An invalid avatar still allows a text notification. */ }
     }
   }
-  notifyBot({ title, body, avatar, sessionId }, onClick) {
-    if (process.platform !== 'darwin' || this.window.isFocused()) return
-    if (typeof title !== 'string' || typeof body !== 'string') return
-    const content = {
-      title: Array.from(title).slice(0, 120).join(''),
-      body: Array.from(body).slice(0, 220).join(''),
-      icon: this.botIcon(avatar),
-    }
-    const click = () => {
-      if (this.window.isDestroyed()) return
-      if (this.window.isMinimized()) this.window.restore()
-      this.window.show()
-      this.window.focus()
-      if (Number.isSafeInteger(sessionId)) onClick(sessionId)
-    }
-    const fallback = () => this.showBotFallback(content, click)
-    showBotNotice(content, this.botAttachments, click, fallback)
+  notifyBot(data, onClick) {
+    const name = data.bot_name ?? data.botName
+    const group = notificationGroup(data)
+    const id = data.id || `${group ?? (name ? 'bot:' + name : 'bot')}:${data.sessionId ?? 'main'}`
+    return this.reports.notify(this, {
+      ...data, id, onClick, bot_name: name, bot_agent_type: data.bot_agent_type ?? data.botAgentType,
+    }, () => ({ icon: this.botIcon(data.avatar) }))
   }
-  showBotFallback(content, click) {
-    if (this.window.isDestroyed() || !Notification.isSupported()) return
-    const note = new Notification(content)
-    this.botNotices ??= new Set()
-    this.botNotices.add(note)
-    const release = () => this.botNotices.delete(note)
-    note.once('close', release)
-    note.once('failed', release)
-    note.once('click', () => { release(); click() })
-    // Keep a bounded set of native click handlers for recent notifications.
-    if (this.botNotices.size > 64) {
-      const oldest = this.botNotices.values().next().value
-      this.botNotices.delete(oldest)
-      oldest.close()
-    }
-    note.show()
+  closeBot({ id, group }) {
+    this.reports.close(this, { id, group })
+    if (id) this.botAttachments?.close({ id: 'report:' + id })
   }
   notify(owner, data, prepare) {
-    return this.notices.notify(owner, data, prepare)
+    return this.notices.notify(owner, data, async () => {
+      const artwork = await prepare?.()
+      if (artwork?.suppressed || artwork?.icon) return artwork
+      if (typeof data.avatar === 'string' && data.avatar.startsWith('data:image/')) {
+        return { ...artwork, icon: this.botIcon(data.avatar) }
+      }
+      return artwork
+    })
   }
   windowOpen(owner, details) {
     if (process.platform !== 'darwin' || owner.extension !== 'kode.new-ui' || owner.name !== 'dsh' ||

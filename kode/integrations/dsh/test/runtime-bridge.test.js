@@ -434,7 +434,98 @@ test('continued timed questions stay answerable through the original dsh service
   assert.ok(!publications.at(-1).sessions[0].events.some(event => event.kind === 'ask_user_question'))
   row.projections.values.userQuestions.questions.active = []
   await bridge.publish()
-  assert.equal(bridge.continued.get(row.sessionId).size, 0)
+  assert.equal(bridge.continued.has(row.sessionId), false)
+  assert.equal(bridge.answeredContinued.size, 0)
+})
+
+test('retirement frees cached routing and questions after publication, preserving live and reopened conversations', async () => {
+  const question = { callId: 'continued', state: 'continued', questions: [{ id: 'target', question: 'Choose a target' }] }
+  const row = sessionId => ({ sessionId, cwd: '/tmp', blank: false, projections: { values: { userQuestions: { questions: { active: [question] } } } } })
+  const archived = new Set(['already-exited']), live = { id: 'live', session: { header: {}, snapshotEvents: () => [] } }
+  const rows = [row('returns'), row('live'), row('stays')], publications = []
+  const publicIds = new Map([['returns', 10], ['live', 11], ['stays', 12]])
+  let rejectExit = false, invalidateOnExit = false, answers = 0
+  const services = {
+    workspaceRegistry: { get archivedSessionIds() { return [...archived] } },
+    sessionController: { list: async () => ({ items: rows }), inspect: async () => ({ events: [] }), resolveAgent: async id => ({ agent: { id } }) },
+    agents: { get: id => id === 'live' ? live : undefined },
+    kodeAgents: { profiles: { binding: () => undefined } },
+    userQuestions: { continued: () => [question], answer: () => { answers++; return true } },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (path, body) => {
+    if (path.includes('/sessions?')) return { sessions: [{ runtime: 'dsh', runtime_session_id: 'already-exited', status: 'exited', id: 5 }] }
+    if (path.endsWith('/publish')) {
+      if (body.sessions.some(row => row.dto.status === 'exited')) {
+        if (rejectExit) throw new Error('publish failed')
+        if (invalidateOnExit) bridge.markDirty('returns', { structural: true })
+      }
+      publications.push(...body.sessions)
+      return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: publicIds.get(row.session_id) })) }
+    }
+    return {}
+  } })
+  bridge.ids.set('already-exited', 5)
+  await bridge.publish()
+  assert.equal(bridge.known.has('already-exited'), false)
+  assert.equal(bridge.ids.has('already-exited'), false)
+  const answer = { request_id: 'dsh-question:returns:continued', response: { action: 'accept', content: { target: 'Local' } } }
+  await bridge.answer('returns', answer, 'answer')
+  await bridge.publish()
+  archived.add('returns')
+  rows.splice(rows.findIndex(row => row.sessionId === 'live'), 1)
+  rejectExit = true
+  await assert.rejects(bridge.publish(), /publish failed/)
+  assert.equal(bridge.ids.get('returns'), 10)
+  assert.equal(bridge.answeredContinued.has(answer.request_id), true)
+  rejectExit = false
+  invalidateOnExit = true
+  await bridge.publish()
+  assert.equal(bridge.known.get('returns').status, 'exited')
+  assert.equal(bridge.ids.get('returns'), 10)
+  assert.equal(bridge.answeredContinued.has(answer.request_id), true)
+  invalidateOnExit = false
+  await bridge.publish()
+  assert.deepEqual([...bridge.known.keys()].sort(), ['live', 'stays'])
+  assert.deepEqual([...bridge.ids.keys()].sort(), ['live', 'stays'])
+  assert.deepEqual([...bridge.continued.keys()].sort(), ['live', 'stays'])
+  assert.equal(bridge.answeredContinued.size, 0)
+  assert.equal(bridge.pending.has('dsh-question:live:continued'), true)
+  assert.equal(bridge.pending.has('dsh-question:stays:continued'), true)
+
+  archived.delete('returns')
+  await bridge.publish()
+  assert.equal(bridge.ids.get('returns'), 10)
+  assert.equal(bridge.known.get('returns').status, 'idle')
+  assert.equal(bridge.answeredContinued.has(answer.request_id), true)
+  assert.throws(() => bridge.answer('returns', answer, 'answer'), /already settled/)
+  assert.equal(answers, 1)
+  const updates = publications.filter(row => row.session_id === 'returns')
+  assert.deepEqual(updates.slice(-2).map(row => row.dto.status), ['exited', 'idle'])
+  assert.equal(updates.at(-1).events.some(event => event.kind === 'ask_user_question'), false)
+})
+
+test('recent retired question state is bounded and expires', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
+  const bridge = new RuntimeBridge({}, {})
+  bridge.known = new Map()
+  for (let i = 0; i < 520; i++) {
+    const id = `retired-${i}`, question = `dsh-question:${id}:call`
+    bridge.known.set(id, { status: 'exited' })
+    bridge.ids.set(id, i + 1)
+    bridge.continued.set(id, new Set([question]))
+    bridge.answeredContinued.add(question)
+    bridge.forgetExitedSession(id)
+  }
+  assert.equal(bridge.known.size, 0)
+  assert.equal(bridge.ids.size, 0)
+  assert.equal(bridge.continued.size, 0)
+  assert.equal(bridge.answeredContinued.size, 0)
+  assert.equal(bridge.retiredContinued.size, 512)
+  assert.equal(bridge.retiredContinued.has('retired-0'), false)
+  assert.equal(bridge.retiredContinued.has('retired-519'), true)
+  t.mock.timers.tick(600_000)
+  bridge.pruneRetiredContinued()
+  assert.equal(bridge.retiredContinued.size, 0)
 })
 
 test('0.2.2 query-only cold placeholders retire existing shared publications without activation', async () => {

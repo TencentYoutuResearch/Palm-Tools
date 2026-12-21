@@ -174,16 +174,16 @@ test('AgentAvatar drives delegating at 360ms (every 2 ticks) on the single 180ms
   render('delegating')
   el = render('delegating')
   assert.equal(clearCalls, 1, 'off-screen delegating avatar unsubscribes and clears the shared timer')
-  assert.equal(el.children[0].children[0].props.src, '/frames/run/8.png', 'resets to frame 0 when paused')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/10.png', 'holds the current frame when paused')
 
-  // Back in viewport resumes; reduced motion freezes at frame 0.
+  // Back in viewport resumes from the held frame; reduced motion freezes at frame 0.
   ioCallback([{ isIntersecting: true }])
   render('delegating')
   render('delegating')
   assert.equal(intervalCalls, 2)
   tickCallback()
   tickCallback()
-  assert.equal(render('delegating').children[0].children[0].props.src, '/frames/run/9.png')
+  assert.equal(render('delegating').children[0].children[0].props.src, '/frames/run/11.png', 'resumes from the held frame')
   reducedMatches = true
   for (const fn of motionListeners) fn()
   render('delegating')
