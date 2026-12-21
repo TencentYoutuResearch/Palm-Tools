@@ -1010,6 +1010,40 @@ mod tests {
         assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"], 0);
     }
 
+    #[tokio::test]
+    async fn idle_inventory_protects_pending_dsh_sessions_without_gui_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "pending-idle-test".into(),
+            database: dir.path().join("backend.sqlite"),
+            peers: vec![],
+        }, &ctx).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "plan".into(),
+            title: "Plan".into(),
+            runtime: "dsh".into(),
+            owner_token: None,
+        }).unwrap();
+        ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "fixture",
+            "sessions": [
+                {"session_id": "question", "dto": {"status": "idle"},
+                    "events": [{"key": "q", "kind": "ask_user_question", "payload": {}}]},
+                {"session_id": "plan", "dto": {"status": "idle"},
+                    "events": [{"key": "p", "kind": "plan_proposed", "payload": {}}]}
+            ]
+        })).unwrap()).unwrap();
+        let now = crate::now_ms() + 30 * MINUTE_MS;
+        let snapshot = snapshot(&hub, now).unwrap();
+        let registered = snapshot.sessions.iter().find(|row| row.id == "plan").unwrap();
+        assert!(registered.pending_plan);
+        let runtime_only = snapshot.sessions.iter().find(|row| row.native_id == "question").unwrap();
+        assert!(runtime_only.pending_question);
+        let planned = plan(&snapshot.sessions, &policy(), now, Mode::Apply);
+        assert!(!has_work(&planned), "{planned:?}");
+    }
+
     #[test]
     fn only_archive_and_release_count_as_background_work() {
         let mut planned = plan(&[], &policy(), 1_000, Mode::DryRun);
@@ -1702,13 +1736,32 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
                 .as_str()
                 .is_some_and(|u| bot_main_ids.contains(u))
     };
+    let pending_for = |id: &str, projection: Option<&Value>| {
+        if !include_plan_inputs {
+            return None;
+        }
+        let ctx = ctx.as_ref()?;
+        let local_id = id.strip_prefix("kode:runtime:gui:").and_then(|id| id.parse().ok())
+            .or_else(|| projection?.get("local_id")?.as_u64())?;
+        crate::pending_interaction(ctx, local_id)
+    };
+    let worktree_for = |id: &str, native_id: &str, dto: &Value| {
+        std::iter::once(id).chain(std::iter::once(native_id)).chain(runtime_aliases(dto))
+            .filter_map(|key| worktrees.get(key))
+            .max_by_key(|worktree| worktree.state == WorktreeState::Dirty)
+            .cloned()
+    };
+    let live_projections_by_alias: HashMap<_, _> = active.iter()
+        .flat_map(|row| runtime_aliases(&row["dto"]).map(move |alias| (alias, row)))
+        .collect();
     let mut sessions: Vec<Session> = hub
         .store
         .sessions()?
         .into_iter()
         .map(|info| {
             let id = info.address.session_id;
-            let dto = projections.get(&id).map(|row| &row["dto"]).unwrap_or(&Value::Null);
+            let projection = projections.get(&id).copied();
+            let dto = projection.map(|row| &row["dto"]).unwrap_or(&Value::Null);
             let native_id = dto["session_uuid"]
                 .as_str()
                 .or_else(|| dto["runtime_session_id"].as_str())
@@ -1721,14 +1774,9 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
             let is_archived = archived_set.contains(id.as_str()) || archived_aliases.contains(id.as_str());
             let fallback = if info.online { State::Active } else { State::Done };
             let (state, state_changed_at) = effective_state(stored, is_archived, fallback);
-            let pending = if include_plan_inputs {
-                ctx.as_ref().and_then(|ctx| {
-                    let id = id.strip_prefix("kode:runtime:gui:")?.parse().ok()?;
-                    crate::pending_interaction(ctx, id)
-                })
-            } else {
-                None
-            };
+            let protection_projection = projection.or_else(|| live_projections_by_alias.get(id.as_str()).copied());
+            let pending = pending_for(&id, protection_projection);
+            let protection_dto = protection_projection.map(|row| &row["dto"]).unwrap_or(dto);
             let task_status = tasks.get(&native_id).cloned().or_else(|| tasks.get(&id).cloned());
             let bot_main = is_bot_main(&id, &native_id, dto);
             Session {
@@ -1748,7 +1796,7 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
                 pending_question: pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question"),
                 pending_plan: pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed"),
                 bot_main,
-                worktree: worktrees.get(&id).cloned().or_else(|| worktrees.get(&native_id).cloned()),
+                worktree: worktree_for(&id, &native_id, protection_dto),
                 alias_of: stored.and_then(|r| r.alias_of.clone()),
             }
         })
@@ -1762,7 +1810,13 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
     });
     let mut runtime_only = sessions_from_directory(runtime_only, &states, &links, &archived_ids, now);
     for row in &mut runtime_only {
-        row.bot_main = is_bot_main(&row.id, &row.native_id, &projections[&row.id]["dto"]);
+        let projection = projections[&row.id];
+        let dto = &projection["dto"];
+        let pending = pending_for(&row.id, Some(projection));
+        row.pending_question = pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question");
+        row.pending_plan = pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed");
+        row.bot_main = is_bot_main(&row.id, &row.native_id, dto);
+        row.worktree = worktree_for(&row.id, &row.native_id, dto);
     }
     sessions.extend(runtime_only);
     Ok(Snapshot { sessions, states, policy, revision })
