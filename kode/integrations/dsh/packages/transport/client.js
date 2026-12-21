@@ -2633,6 +2633,8 @@ function clipNotificationText(text, limit) {
   return text;
 }
 var sessionNoticeSubtitle = { completed: "\u672C\u8F6E\u5DF2\u5B8C\u6210", question: "\u7B49\u5F85\u4F60\u56DE\u7B54", approval: "\u7B49\u5F85\u4F60\u6279\u51C6" };
+var nativeScope = (host, value) => `host:${JSON.stringify([host, value])}`;
+var nativeThread = (host, group) => host === "local" ? {} : { threadIdentifier: nativeScope(host, group) };
 function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = "kode.session-notifications.v1", listeners = /* @__PURE__ */ new Set(), runtimeListeners = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Map(), shown = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
   const botListeners = /* @__PURE__ */ new Set();
@@ -2649,13 +2651,14 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     for (const fn of listeners) fn();
   };
   publish();
-  const close = (key) => {
+  const forget = (key) => {
     const entry = shown.get(key);
     if (!entry) return;
     shown.delete(key);
     env.clearTimeout(entry.timer);
-    entry.notification.close();
+    return entry;
   };
+  const close = (key) => forget(key)?.notification.close();
   const onBotClick = async (host, event) => {
     const call = async (body) => {
       const response = await transport.fetch("/api/kode/bots", {
@@ -2692,16 +2695,23 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     }
     if (event?.kind === "notification-close") {
       if (typeof event.group !== "string" || Object.hasOwn(event, "target_id") && (typeof event.target_id !== "string" || !event.target_id.trim())) return;
+      const groupOnly = event.target_id == null && env.kodeDesktop?.notify;
+      const removed = [];
       for (const [key2, entry2] of shown) {
-        if (entry2.host === host && entry2.group === event.group && (event.target_id == null || event.target_id === entry2.id)) close(key2);
+        if (entry2.host !== host || entry2.group !== event.group || event.target_id != null && event.target_id !== entry2.id) continue;
+        if (groupOnly) removed.push([key2, forget(key2)]);
+        else close(key2);
       }
+      if (groupOnly) void env.kodeDesktop.notify({ close: true, group: event.group, ...nativeThread(host, event.group) }).catch(() => {
+        for (const [key2, entry2] of removed) if (!shown.has(key2)) entry2.notification.close();
+      });
       return;
     }
     const botNotice = event?.kind === "bot-notice";
     const botKey = event?.notification_id ?? event?.id;
     if (botNotice) {
       if (typeof event.bot !== "string" || typeof botKey !== "string" || !botKey || typeof event.title !== "string" || typeof event.body !== "string") return;
-      if (host === "local" && env.window?.kodeHost && env.document?.documentElement?.dataset?.kodePlatform === "macos") return;
+      if (host === "local" && env.window?.kodeHost && (event.notification_id || event.desktop_only === true)) return;
     } else if (!event || typeof event.sessionId !== "string" || typeof event.key !== "string" || !["completed", "question", "approval", "resolved"].includes(event.kind)) return;
     const key = `${host}:${botNotice ? botKey : event.key}`;
     if (event.kind === "resolved") {
@@ -2733,8 +2743,9 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
       const { avatar, bot_name, bot_agent_type, severity } = event;
       void env.kodeDesktop.notify({
         key,
-        id,
+        id: botNotice && host !== "local" ? nativeScope(host, id) : id,
         group,
+        ...botNotice ? nativeThread(host, group) : {},
         host,
         kind: event.kind,
         sessionId: botNotice ? event.session_id : event.sessionId,
@@ -2742,6 +2753,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
         title,
         subtitle,
         body,
+        body_plain: body,
         silent,
         avatar,
         bot_name,

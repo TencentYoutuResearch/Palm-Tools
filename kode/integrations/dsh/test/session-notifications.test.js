@@ -90,7 +90,7 @@ test('host forwards live partner notifications once and snapshots unread without
     const { id, key, ...notice } = stream.rows().at(-1)
     assert.equal(key, botNotice.notification_id)
     assert.equal(id, botNotice.notification_id)
-    assert.deepEqual(notice, { ...botNotice, group: 'bot:kit', silent: false })
+    assert.deepEqual(notice, { ...botNotice, group: 'bot:kit', body_plain: botNotice.body, silent: false })
     assert.deepEqual(h.open().rows(), [{ kind: 'bot-notifications-snapshot', unread_by_bot: { kit: 2 } }])
     assert.deepEqual(h.open({ headers: { 'last-event-id': cursor } }).rows().map(row => row.kind), ['bot-notice', 'bot-notifications-snapshot'])
     assert.deepEqual(h.open({ headers: { 'last-event-id': stream.cursors().at(-1) } }).rows().map(row => row.kind), ['bot-notifications-snapshot'])
@@ -102,12 +102,14 @@ test('host forwards live partner notifications once and snapshots unread without
     write('notify', { ...metadata, desktop_only: true, turn_id: 'turn-1' })
     write('notify', { ...metadata, notification_kind: 'digest', key: 'turn-1' })
     write('notification-close', { extension: 'kode', bot: 'kit', group: 'bot:kit', target_id: 'report:kit:turn-1' })
+    write('notification-close', { extension: 'kode', bot: 'kit', group: 'bot:kit' })
     await delay(10)
-    const [report, digest, close] = stream.rows().slice(-3)
+    const [report, digest, close, closeGroup] = stream.rows().slice(-4)
     assert.deepEqual(report, { kind: 'bot-notice', id: 'report:kit:turn-1', key: 'report:kit:turn-1', group: 'bot:kit', notification_kind: 'report', desktop_only: true,
       ...Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'extension')) })
     assert.equal(digest.id, 'digest-kit-turn-1')
     assert.deepEqual(close, { kind: 'notification-close', group: 'bot:kit', target_id: report.id })
+    assert.deepEqual(closeGroup, { kind: 'notification-close', group: 'bot:kit' })
   } finally { h.dispose(); incoming.close() }
   assert.equal(stop.aborted, true)
 })
@@ -275,7 +277,7 @@ test('Web notice click opens the latest main session on the notifying host, then
   } finally { b.dispose() }
 })
 
-test('partner notices remain unread when open fails; embedded pages leave system banners to Kode', async () => {
+test('partner notices remain unread when open fails', async () => {
   for (const options of [{ openError: 'Missing session' }, { navigationError: 'Cannot navigate' }]) {
     const b = browser(options)
     try {
@@ -285,17 +287,26 @@ test('partner notices remain unread when open fails; embedded pages leave system
       assert.deepEqual(b.actions, [{ host: 'local', action: 'open_for_notification', id: 'kit', notification_id: 'bn_live' }])
     } finally { b.dispose() }
   }
-  const embedded = browser({ embedded: 'macos' })
-  try {
-    embedded.send(botNotice)
-    assert.equal(embedded.notifications.length, 0)
-    embedded.send()
-    assert.equal(embedded.notifications.length, 1, 'ordinary completion remains unchanged')
-    embedded.switch('remote')
-    embedded.send(botNotice, 1)
-    assert.equal(embedded.notifications.length, 2, 'the local native feed does not cover remote Hosts')
-  } finally { embedded.dispose() }
 })
+
+for (const platform of ['macos', 'windows', 'linux']) {
+  test(`embedded Kode on ${platform} leaves local partner notices to the shell`, () => {
+    const calls = []
+    const embedded = browser({ embedded: platform, desktop: { async notify(request) { calls.push(request) } } })
+    const report = { ...botNotice, id: 'report:kit:turn', notification_id: undefined, desktop_only: true }
+    try {
+      embedded.send(botNotice)
+      embedded.send(report)
+      assert.deepEqual(calls, [])
+      embedded.send()
+      assert.equal(calls[0].kind, 'completed', 'ordinary completion remains unchanged')
+      embedded.switch('remote')
+      embedded.send(botNotice, 1)
+      embedded.send(report, 1)
+      assert.deepEqual(calls.slice(1).map(call => [call.host, call.kind]), [['remote', 'bot-notice'], ['remote', 'bot-notice']])
+    } finally { embedded.dispose() }
+  })
+}
 
 test('Electron bot notice uses the native carrier and clears unread after a GUI-owned main session is focused', async () => {
   const calls = []
@@ -337,17 +348,39 @@ test('native notices preserve metadata, use the bot session, and close by ID or 
   const message = { ...botNotice, ...metadata, id: 'report:kit:turn', notification_id: undefined, notification_kind: 'report', title: 'Kit', subtitle: '完成报告', body: '**Done**', body_plain: 'Done', silent: true }
   try {
     b.send(message)
-    assert.deepEqual(calls[0], { key: 'local:report:kit:turn', id: message.id, group: 'bot:kit', host: 'local', kind: 'bot-notice', sessionId: 'stale-main', targetSessionId: 'stale-main', title: 'Kit', subtitle: '完成报告', body: 'Done', silent: true, ...metadata })
+    assert.deepEqual(calls[0], { key: 'local:report:kit:turn', id: message.id, group: 'bot:kit', host: 'local', kind: 'bot-notice', sessionId: 'stale-main', targetSessionId: 'stale-main', title: 'Kit', subtitle: '完成报告', body: 'Done', body_plain: 'Done', silent: true, ...metadata })
     b.send({ ...message, id: 'other' })
     b.switch('remote'); b.send(message, 1)
+    assert.equal(calls[2].group, 'bot:kit')
+    assert.notEqual(calls[2].id, calls[0].id, 'the same business ID on another Host must not replace the local notice')
+    assert.equal(calls[2].threadIdentifier, 'host:["remote","bot:kit"]')
     b.send({ kind: 'notification-close', group: 'bot:kit', target_id: message.id })
     assert.deepEqual(calls.at(-1), { key: 'local:report:kit:turn', close: true })
     click('local:report:kit:turn'); assert.deepEqual(b.actions, [])
     b.send({ kind: 'notification-close', group: 'bot:kit' })
-    assert.deepEqual(calls.at(-1), { key: 'local:other', close: true })
+    assert.deepEqual(calls.at(-1), { close: true, group: 'bot:kit' })
+    click('local:other'); assert.deepEqual(b.actions, [])
     click('remote:report:kit:turn'); await delay(0)
     assert.deepEqual(b.opened, [{ host: 'remote', sessionId: 'current-main' }])
     assert.equal(b.actions[0].notification_id, message.id)
+    b.send({ kind: 'notification-close', group: 'bot:kit' }, 1)
+    assert.deepEqual(calls.at(-1), { close: true, group: 'bot:kit', threadIdentifier: 'host:["remote","bot:kit"]' })
+  } finally { b.dispose() }
+})
+
+test('group-only close reaches the native carrier even without a tracked notice', async () => {
+  const calls = []
+  const b = browser({ desktop: { async notify(request) {
+    calls.push(request)
+    if (request.close && !request.key) throw new Error('Legacy carrier requires a key')
+  } } })
+  try {
+    b.send({ kind: 'notification-close', group: 'bot:kit' })
+    assert.deepEqual(calls[0], { close: true, group: 'bot:kit' })
+    b.send(botNotice)
+    b.send({ kind: 'notification-close', group: 'bot:kit' })
+    await nextTick()
+    assert.deepEqual(calls.at(-1), { key: 'local:bn_live', close: true })
   } finally { b.dispose() }
 })
 

@@ -90,7 +90,7 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     const group = `bot:${data.bot}`
     if (event === 'notification-close') {
       if (data.group === group && (!Object.hasOwn(data, 'target_id') || typeof data.target_id === 'string' && data.target_id.trim())) {
-        publish({ kind: event, group, target_id: data.target_id })
+        publish({ kind: event, group, ...(Object.hasOwn(data, 'target_id') ? { target_id: data.target_id } : {}) })
       }
       return
     }
@@ -106,7 +106,8 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     seenBotNotices.add(seenKey)
     if (seenBotNotices.size > 512) seenBotNotices.delete(seenBotNotices.values().next().value)
     if (seen) return
-    const { bot, bot_name, avatar, bot_agent_type, severity, subtitle, body_plain, notification_id, source_session_id, desktop_only } = data
+    const { bot, bot_name, avatar, bot_agent_type, severity, subtitle, notification_id, source_session_id, desktop_only } = data
+    const body_plain = clipNotificationText(typeof data.body_plain === 'string' ? data.body_plain : data.body, 220)
     publish({ kind: 'bot-notice', id, key: id, group, bot, bot_name, avatar, bot_agent_type, severity, subtitle,
       session_id: data.session_id ?? null, source_session_id, notification_id, notification_kind: noticeKind,
       desktop_only, title: data.title, body: data.body, body_plain, silent: data.silent === true })

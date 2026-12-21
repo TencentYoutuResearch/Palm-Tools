@@ -7,6 +7,10 @@ export function clipNotificationText(text, limit) {
 
 export const sessionNoticeSubtitle = { completed: '本轮已完成', question: '等待你回答', approval: '等待你批准' }
 
+// Native IDs and groups are scoped to the view, not to the Host selected in that view.
+const nativeScope = (host, value) => `host:${JSON.stringify([host, value])}`
+const nativeThread = (host, group) => host === 'local' ? {} : { threadIdentifier: nativeScope(host, group) }
+
 /** Browser notifications use Electron's native notification carrier in Desktop. */
 export function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = 'kode.session-notifications.v1', listeners = new Set(), runtimeListeners = new Set(), streams = new Map(), shown = new Map(), seen = new Set()
@@ -17,13 +21,14 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
   let snapshot, deliveryError = false, lastEvent = null, connection = 'connecting'
   const publish = () => { snapshot = { ...preferences, permission: env.Notification?.permission ?? 'unsupported', systemSettings, deliveryError, lastEvent, connection }; for (const fn of listeners) fn() }
   publish()
-  const close = key => {
+  const forget = key => {
     const entry = shown.get(key)
     if (!entry) return
     shown.delete(key)
     env.clearTimeout(entry.timer)
-    entry.notification.close()
+    return entry
   }
+  const close = key => forget(key)?.notification.close()
   const onBotClick = async (host, event) => {
     const call = async body => {
       const response = await transport.fetch('/api/kode/bots', {
@@ -52,17 +57,26 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     }
     if (event?.kind === 'notification-close') {
       if (typeof event.group !== 'string' || (Object.hasOwn(event, 'target_id') && (typeof event.target_id !== 'string' || !event.target_id.trim()))) return
+      const groupOnly = event.target_id == null && env.kodeDesktop?.notify
+      const removed = []
       for (const [key, entry] of shown) {
-        if (entry.host === host && entry.group === event.group && (event.target_id == null || event.target_id === entry.id)) close(key)
+        if (entry.host !== host || entry.group !== event.group || (event.target_id != null && event.target_id !== entry.id)) continue
+        if (groupOnly) removed.push([key, forget(key)])
+        else close(key)
       }
+      if (groupOnly) void env.kodeDesktop.notify({ close: true, group: event.group, ...nativeThread(host, event.group) })
+        .catch(() => {
+          // Older carriers only accept a key. Do not close a replacement shown since the request.
+          for (const [key, entry] of removed) if (!shown.has(key)) entry.notification.close()
+        })
       return
     }
     const botNotice = event?.kind === 'bot-notice'
     const botKey = event?.notification_id ?? event?.id
     if (botNotice) {
       if (typeof event.bot !== 'string' || typeof botKey !== 'string' || !botKey || typeof event.title !== 'string' || typeof event.body !== 'string') return
-      // Only the local macOS Kode app consumes this same feed natively.
-      if (host === 'local' && env.window?.kodeHost && env.document?.documentElement?.dataset?.kodePlatform === 'macos') return
+      // Embedded Kode handles its local keyed feed in the main process and desktop-only reports in the GUI.
+      if (host === 'local' && env.window?.kodeHost && (event.notification_id || event.desktop_only === true)) return
     } else if (!event || typeof event.sessionId !== 'string' || typeof event.key !== 'string' || !['completed', 'question', 'approval', 'resolved'].includes(event.kind)) return
     const key = `${host}:${botNotice ? botKey : event.key}`
     if (event.kind === 'resolved') { close(key); return }
@@ -86,8 +100,10 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     if (env.kodeDesktop?.notify) {
       notification = { close() { void env.kodeDesktop.notify({ key, close: true }).catch(() => {}) } }
       const { avatar, bot_name, bot_agent_type, severity } = event
-      void env.kodeDesktop.notify({ key, id, group, host, kind: event.kind, sessionId: botNotice ? event.session_id : event.sessionId,
-        targetSessionId: target, title, subtitle, body, silent, avatar, bot_name, bot_agent_type, severity })
+      void env.kodeDesktop.notify({ key, id: botNotice && host !== 'local' ? nativeScope(host, id) : id,
+        group, ...(botNotice ? nativeThread(host, group) : {}), host, kind: event.kind,
+        sessionId: botNotice ? event.session_id : event.sessionId, targetSessionId: target,
+        title, subtitle, body, body_plain: body, silent, avatar, bot_name, bot_agent_type, severity })
         .then(result => { deliveryError = result?.status === 'failed'; publish() }).catch(() => { deliveryError = true; publish() })
     } else try { notification = new env.Notification(title, { body: [subtitle, body].filter(Boolean).join('\n'), tag: key, silent }) }
     catch { deliveryError = true; publish(); return }
