@@ -17,7 +17,7 @@
   const WATCH_NOTIFY = [{ value: 'attention', label: '需要我处理或失败时通知' }, { value: 'always', label: '每次完成都通知' }, { value: 'never', label: '不通知，只记在动态里' }]
   const RUN_STATUS = { starting: '启动中', running: '进行中', needs_user: '等你处理', completed: '完成', failed: '没完成' }
   async function watchesCall(body, query = '', signal) {
-    const response = await fetchHost(`/api/kode/bots?watches=1${query}`, body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal } : { credentials: 'same-origin', cache: 'no-store', signal })
+    const response = await fetchHost(`/api/kode/bots?watches=1${query}`, body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal } : { credentials: 'same-origin', cache: 'no-store', signal }, 'local')
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '关注暂不可用')
     return value

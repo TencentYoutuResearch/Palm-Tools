@@ -369,7 +369,7 @@
     if (sessionTreeStore.pending) return sessionTreeStore.pending
     sessionTreeStore.pending = (async () => {
       try {
-        const response = await fetchHost('/api/kode/session-tree', { credentials: 'same-origin', cache: 'no-store' })
+        const response = await fetchHost('/api/kode/session-tree', { credentials: 'same-origin', cache: 'no-store' }, 'local')
         if (response.ok) {
           const links = (await parseHostJson(response)).links ?? []
           if (JSON.stringify(links) !== JSON.stringify(sessionTreeStore.links)) {

@@ -1140,8 +1140,9 @@
               if (!ownsNativeCatalog) routes.set(workspace.id, { hostId: host.id, id: workspace.id })
             }
           }
-          items.push(...groupProjectWorkspaces([...workspaces.values()], host.worktreeParents))
-          if (host.id !== 'local') remoteRows.push(...workspaceSource.items.map(w => ({ id: w.workspaceId, name: host.name })))
+          const grouped = groupProjectWorkspaces([...workspaces.values()], host.worktreeParents)
+          items.push(...grouped)
+          if (host.id !== 'local') remoteRows.push(...grouped.map(w => ({ id: w.workspaceId, name: host.name })))
           continue
         }
         const key = id => foreignId(host.id, id)
@@ -1182,11 +1183,24 @@
       // Sidebar presence follows visible conversations; the complete project
       // catalog remains available in the workspace picker and creation flow.
       // The partner sidebar renders its owned and linked conversations.
-      const botSessions = new Set((bots.data?.bots ?? []).flatMap(bot => [
-        bot.main_session_id, ...botChildSessions(bot, ownsNativeCatalog ? linkedSessions : []).map(row => row.id),
-      ]).filter(Boolean))
-      const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.home, !bot.default_cwd && bot.workspace]).filter(Boolean))
-      const populated = items.filter(workspace => !botFolders.has(workspace.path))
+      // Partners are always local-device owned: when an SSH host is active,
+      // local workspace & session ids are foreign-qualified (`kode-host:local/...`),
+      // so filter local bot folders and sessions in the matching namespace.
+      const localLinkedSessions = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links)
+        ? sessionTreeStore.links
+        : (ownsNativeCatalog ? linkedSessions : [])
+      const rawBotSessionIds = (bots.data?.bots ?? []).flatMap(bot => [
+        bot.main_session_id,
+        ...(bot.sessions ?? []).map(row => row?.id),
+        ...botChildSessions(bot, localLinkedSessions).map(row => row.id),
+      ]).filter(Boolean)
+      const botSessions = new Set(currentHost === 'local'
+        ? rawBotSessionIds
+        : rawBotSessionIds.map(id => foreignId('local', id)))
+      const normalizeBotFolder = value => (typeof value === 'string' ? value.replace(/\/+$/, '') : '')
+      const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.home, !bot.default_cwd && bot.workspace]).map(normalizeBotFolder).filter(Boolean))
+      const workspaceOwnsHost = workspace => routes.get(workspace.workspaceId)?.hostId ?? currentHost
+      const populated = items.filter(workspace => !(workspaceOwnsHost(workspace) === 'local' && botFolders.has(normalizeBotFolder(workspace.path))))
         .map(workspace => botSessions.size ? { ...workspace, sessionIds: workspace.sessionIds.filter(id => !botSessions.has(id)) } : workspace)
         .filter(workspace => workspace.sessionIds.some(id => {
           const row = byId[id]
@@ -1420,7 +1434,7 @@
     }, [merged.remoteRows, merged.routes, merged.sessions.byId])
     const foldState = React.useMemo(() => {
       const folds = new Map(decorated.foldedChildren.map(row => [row.id, row]))
-      if (ownsNativeCatalog) {
+      if (ownsNativeCatalog && currentHost === 'local') {
         const archived = new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])
         const visible = new Set(merged.sessions.ids)
         for (const link of linkedSessions) {
@@ -1437,10 +1451,10 @@
         .map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
       const parentChildLinks = [
         ...decorated.foldedChildren.map(row => ({ parent: row.parent_session_id, child: row.id })),
-        ...(ownsNativeCatalog ? linkedSessions.filter(link => !link.archived) : []),
+        ...(ownsNativeCatalog && currentHost === 'local' ? linkedSessions.filter(link => !link.archived) : []),
       ]
       return { foldedChildParents, foldedCss, parentChildLinks }
-    }, [decorated.foldedChildren, decorated.archivedIds, decorated.sessions, ownsNativeCatalog, merged.workspaces.archivedSessionIds, merged.sessions.ids, linkedSessions])
+    }, [decorated.foldedChildren, decorated.archivedIds, decorated.sessions, ownsNativeCatalog, currentHost, merged.workspaces.archivedSessionIds, merged.sessions.ids, linkedSessions])
     const { foldedChildParents, foldedCss, parentChildLinks } = foldState
     const wide = props.wide !== false
     const workspacesHidden = useSidebarWorkspacesHidden()
@@ -1463,7 +1477,18 @@
     const nativeUseSectionScroller = typeof props.useSectionScroller === 'function'
       ? (wide && workspacesHidden ? noopUseSectionScroller : props.useSectionScroller)
       : props.useSectionScroller
-    const openPartnerSession = id => (typeof openBotChat === 'function' ? openBotChat(id) : open(id))
+    const openPartnerSession = id => {
+      if (!id) return
+      const rawId = typeof id === 'string' && id.startsWith('kode-host:local/')
+        ? decodeURIComponent(id.slice('kode-host:local/'.length))
+        : id
+      if (currentHost !== 'local') {
+        void navigate('local', { sessionId: rawId })
+        return
+      }
+      if (typeof openBotChat === 'function') void openBotChat(rawId)
+      else open(rawId)
+    }
     const waitingForTree = !workspacesHidden && !firstPaint && wide
     useEffect(() => {
       if (!wide) return undefined

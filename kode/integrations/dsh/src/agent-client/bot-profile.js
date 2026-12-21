@@ -2,11 +2,11 @@
   // main conversation; the first message starts it with the bot's persona.
   const BOT_CEILINGS = [{ value: 'plan', label: '只做计划' }, { value: 'default', label: '改动前询问' }, { value: 'acceptEdits', label: '可以改文件' }, { value: 'bypassPermissions', label: '完全访问' }]
   async function botsCall(body, host) {
-    const targetHost = host || undefined
+    const targetHost = host || 'local'
     const response = await fetchHost('/api/kode/bots', body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { credentials: 'same-origin', cache: 'no-store' }, targetHost)
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '伙伴暂不可用')
-    if ((!targetHost || targetHost === 'local') && body && body.action !== 'resolve_workspace_path' && kodeEmbedded()) window.kodeHost?.request('bots-changed')
+    if (targetHost === 'local' && body && body.action !== 'resolve_workspace_path' && kodeEmbedded()) window.kodeHost?.request('bots-changed')
     return value
   }
   // One roster for the sidebar section and the Bots page, plus per-host cache for remote hosts.
@@ -181,6 +181,7 @@
       const seenStates = new Map()
       for (const id of Object.keys(initialById)) seenStates.set(id, readState(initialById[id]))
       botsCatalogCleanup = list.subscribe(() => {
+        if (typeof transport !== 'undefined' && (transport?.current ?? 'local') !== 'local') return
         const byId = snapshotById()
         const keys = Object.keys(byId).sort()
         const nextKey = keys.join('\0')
@@ -608,7 +609,7 @@
     const resolvedDirSessions = dirSessions ?? (typeof workspaceDirectoryStore === 'object'
       ? (() => {
         const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
-        return dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
+        return dirSnap?.hosts?.find?.(host => host.id === 'local')?.sessions
       })()
       : undefined)
     const directIds = botSessionIds(bot, catalogById)
@@ -654,10 +655,15 @@
     const style = useBotsSidebarStyle()
     const { data, error } = useBots()
     const watches = useWatches().data
+    const activeTransportHost = useSyncExternalStore(
+      fn => (typeof transport !== 'undefined' && typeof transport?.subscribe === 'function' ? transport.subscribe(fn) : emptyAvatarSubscribe(fn)),
+      () => (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') : 'local'),
+    )
+    const isLocalHost = activeTransportHost === 'local'
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
-    const readStatuses = () => source?.getSnapshot?.() ?? emptyAvatarStatuses
-    const readCatalog = () => catalog?.getSnapshot?.()?.byId
+    const readStatuses = () => (isLocalHost ? (source?.getSnapshot?.() ?? emptyAvatarStatuses) : emptyAvatarStatuses)
+    const readCatalog = () => (isLocalHost ? catalog?.getSnapshot?.()?.byId : undefined)
     const subscribe = listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
@@ -680,7 +686,8 @@
     const activityDot = activity.state
       ? h('span', { className: 'kode-bots-activity-dot', 'data-status': activity.state, role: 'img', 'aria-label': activity.label, title: activity.label })
       : null
-    const currentSessionId = typeof useCurrentSessionId === 'function' ? useCurrentSessionId() : undefined
+    const rawCurrentSessionId = typeof useCurrentSessionId === 'function' ? useCurrentSessionId() : undefined
+    const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
     if (!wide) {
       // The host view owns the stable roster order; activity only labels the cards.
       const ordered = bots
@@ -785,7 +792,7 @@
             onClick: event => { event.stopPropagation(); openBotStart(null) },
           }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
-        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession })))
+        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost })))
   }
   function botBannerStyle(library, bot) {
     const raw = (bot?.banner ?? '').trim()
@@ -1076,10 +1083,11 @@
     }
     return [...children.values()]
   }
-  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession }) {
+  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost = (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') === 'local' : true) }) {
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
     const style = useBotsSidebarStyle()
-    const currentSessionId = useCurrentSessionId()
+    const rawCurrentSessionId = useCurrentSessionId()
+    const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
     const openTimer = useRef(null), closeTimer = useRef(null), listRoot = useRef(null)
@@ -1521,7 +1529,7 @@
         })))
   }
   async function botsQuery(query, host) {
-    const response = await fetchHost(`/api/kode/bots?${query}`, { credentials: 'same-origin', cache: 'no-store' }, host || undefined)
+    const response = await fetchHost(`/api/kode/bots?${query}`, { credentials: 'same-origin', cache: 'no-store' }, host || 'local')
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '技能暂不可用')
     return value
