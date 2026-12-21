@@ -119,7 +119,13 @@ function createSidebarHarness({
 
   async function mockFetch(url, init) {
     const raw = String(url)
-    fetchCalls.push({ url: raw, method: init?.method ?? 'GET' })
+    fetchCalls.push({ url: raw, method: init?.method ?? 'GET', ...(init?.body ? { body: JSON.parse(init.body) } : {}) })
+    const catalog = raw.match(/\/api\/kode\/nodes\/[^/]+\/(workspaces|backends)$/)?.[1]
+    if (catalog === 'workspaces') return { ok: true, json: async () => ({ workspaces: [{ path: '/remote/app', title: 'Remote app' }] }) }
+    if (catalog === 'backends') return { ok: true, json: async () => ({ backends: [{ key: 'codex', display_name: 'Codex' }] }) }
+    if (raw.endsWith('/sessions') && init?.method === 'POST') {
+      return { ok: true, json: async () => ({ id: 'new-remote', title: 'New remote task', cwd: '/remote/app', backend_key: 'codex' }) }
+    }
     if (raw.includes('/api/kode/nodes') && !raw.includes('/sessions')) {
       return { ok: true, json: async () => ({ nodes }) }
     }
@@ -474,8 +480,9 @@ test('DeviceSwitcherBar reflects active SSH host, provides one-click return to t
   assert.equal(findAll(localBar, n => n.props?.['data-kode-return-local'] === 'true').length, 0)
   assert.equal(findAll(localBar, n => n.type === 'NewSessionButton').length, 1)
 
-  // 2. Switch transport to SSH host (as happens when clicking a remote SSH session in Workspaces)
-  h.setHost('ssh-marx')
+  // A paired device enters SSH transport and keeps the federated shell.
+  await findAll(localBar, n => n.type === 'Menu')[0].props.onSelect('ssh-marx')
+  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'ssh-marx', target: {} })
   const sshBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
   assert.equal(sshBar.props['data-device-scope'], 'local', 'SSH session keeps federated local shell chrome')
   assert.equal(sshBar.props['data-transport-scope'], 'ssh')
@@ -565,4 +572,56 @@ test('DeviceSwitcherBar still renders for an active standalone SSH host even whe
   returnBtn.props.onClick()
   await flush()
   assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: {} })
+})
+
+test('create on a selected node and open a sidebar node session with local transport intact', async () => {
+  const h = createSidebarHarness({
+    nodes: [
+      { node_id: 'local', is_local: true, online: true },
+      { node_id: 'ssh-box', display_name: 'Build box', online: true, preferred_transport: 'ssh' },
+      { node_id: 'cloud', display_name: 'Cloud machine', online: true, preferred_transport: 'cloud' },
+    ],
+    directoryData: { hosts: [{ id: 'local', sessions: [], workspaces: [] }] },
+    remoteSessions: [{ id: 'existing', title: 'Existing remote task', status: 'idle', cwd: '/remote/app' }],
+  })
+  const newSessionBtn = { type: 'NewSessionButton', props: {}, children: [] }
+  const bar = () => h.render(() => h.switcher({ children: newSessionBtn }), 'switcher')
+  const sidebar = () => h.render(() => h.sidebarShell.component({
+    wide: true,
+    useSessions: s => s({ ids: [], byId: {} }),
+    useWorkspaces: s => s({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  }), 'inline-sidebar')
+  const button = (tree, label) => findAll(tree, row => row.type === 'Button' && collectText(row) === label)[0]
+  bar()
+  await flush()
+  button(bar(), '新建远端会话').props.onClick()
+  const host = findAll(bar(), row => row.type === 'select')[0]
+  host.props.onChange({ target: { value: 'cloud' } })
+  bar()
+  await flush()
+  assert.match(collectText(bar()), /Remote app/)
+  findAll(bar(), row => row.type === 'textarea')[0].props.onChange({ target: { value: 'Hello' } })
+  const create = findAll(bar(), row => row.type === 'Modal')[0].props.footer.children[1]
+  assert.equal(create.props.disabled, false)
+  await create.props.onClick()
+  assert.deepEqual(h.fetchCalls.find(call => call.method === 'POST' && call.url.endsWith('/cloud/sessions')), {
+    url: '/api/kode/nodes/cloud/sessions', method: 'POST', body: { cwd: '/remote/app', backend_key: 'codex', prompt: 'Hello' },
+  })
+  assert.equal(h.transport.current, 'local')
+  assert.equal(bar().props['data-device-scope'], 'local')
+  assert.equal(findAll(bar(), row => row.type === 'NewSessionButton').length, 1)
+
+  const device = findAll(sidebar(), row => row.type === 'details' && collectText(row) === 'Build box')[0]
+  device.props.onToggle({ currentTarget: { open: true } })
+  sidebar()
+  await flush()
+  const session = findAll(sidebar(), row => row.props.className === 'kode-remote-session-row')[0]
+  assert.match(collectText(session), /Existing remote task/)
+  session.props.onClick()
+  assert.equal(findAll(sidebar(), row => row.props.className?.includes('kode-remote-session-row is-active')).length, 1)
+  assert.equal(bar().props['data-device-scope'], 'local')
+  assert.match(collectText(bar()), /Build box/)
+  findAll(bar(), row => row.props['data-kode-return-local'] === 'true')[0].props.onClick()
+  assert.equal(findAll(bar(), row => row.props['data-kode-return-local'] === 'true').length, 0)
+  assert.deepEqual(h.selectCalls, [])
 })

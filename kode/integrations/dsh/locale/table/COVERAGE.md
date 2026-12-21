@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2648** 条（其中带占位符的模板 key 353 条）
+- 字典收录源文案：**2650** 条（其中带占位符的模板 key 353 条）
 - 尚未收录的 UI 文案：**223** 条（出现 245 次）
 - 需人工判断的中文字符串：**160** 条（出现 166 次）
 - 其中仍是模板串（`${…}`）：**156** 条（出现 162 次）
@@ -354,14 +354,14 @@
 | src/agent-client/worktrees-page.js | 232 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
 | src/agent-client/session-panel.js | 64 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
-| src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
+| src/agent-client/remote-device-conversation.js | 806 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
 | src/agent-client/subagents-pill.js | 322 | ${awaitingCount} 个等待审核 |
 | src/agent-client/session-appearance.js | 381 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 343 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/capability-hub.js | 384 | ${bot.name} 失败：${syncErr}（点击重试） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/capability-hub.js | 66 | ${botName(conflict.botId)} 私有目录已有${conflict.existingSource \|\| '本地技能'}  |
-| src/agent-client/workspace-sidebar.js | 2025 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 2039 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 320 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 209 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 失败 |
@@ -375,13 +375,13 @@
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/session-panel.js | 64 | ${hours} 小时前 |
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
-| src/agent-client/workspace-sidebar.js | 2024 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 2038 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/capability-hub.js | 540 | ${item.name} 全局生效 |
 | src/agent-client/capability-hub.js | 584 | ${item.name} 子会话与定时 Watch 继承 |
 | src/agent-client/capability-hub.js | 348 | ${item.name} 子会话与定时 Watch 继承开关 |
 | src/agent-client/capability-hub.js | 317 | ${item.name} 安装作用域 |
-| src/agent-client/account-devices.js | 871 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
+| src/agent-client/account-devices.js | 895 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
 | src/agent-client/remote-device-conversation.js | 441 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/session-panel.js | 62 | ${minutes} 分钟前 |
 | src/agent-client/integration-hub.js | 750 | ${name}：${row.name} ${kodeT(MCP_TAG_ACTIONS[tag])}，${reading ? kodeT('正在刷新状态') : hint} |
@@ -401,7 +401,7 @@
 | src/agent-client/subagents-pill.js | 320 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 1367 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 66 | ${selected?.name ?? '默认图标'}的背景预览 |
-| src/agent-client/workspace-sidebar.js | 1431 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
+| src/agent-client/workspace-sidebar.js | 1433 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 318 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 319 | ${sessionEntries.length} 子会话 |
 | src/agent-client/worktrees-page.js | 498 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
@@ -447,7 +447,7 @@
 | src/agent-client/bot-profile.js | 2401 | 关闭右侧滑块仅将插件从「${bot.name}」移出，不影响其他伙伴；普通工作区不加载伙伴专属插件。 |
 | src/agent-client/bot-profile.js | 2785 | 删除伙伴「${bot.name}」 |
 | src/agent-client/capability-hub.js | 621 | 单体技能 · ${item.origin \|\| 'SkillHub'} |
-| src/agent-client/remote-device-conversation.js | 946 | 发送到 ${device.name \|\| device.device_id} |
+| src/agent-client/remote-device-conversation.js | 947 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/capability-hub.js | 410 | 取消最后一个伙伴后将停用「${item.name}」（不删除来源仓库），确认？ |
 | src/agent-client/bot-profile.js | 2442 | 同时装于：${others.join('、')} |
 | src/agent-client/remote-device-conversation.js | 10 | 命令第 ${n} 行 |
@@ -501,7 +501,7 @@
 | src/agent-client/capability-hub.js | 495 | 确认安装 (${botIds.length}) |
 | src/agent-client/agy-mcp-terminal.js | 89 | 若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。 |
 | src/agent-client/agent-appearance-and-model.js | 327 | 设置 ${profile.name} 的头像与背景 |
-| src/agent-client/remote-device-conversation.js | 950 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
+| src/agent-client/remote-device-conversation.js | 951 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
 | src/agent-client/mentions.js | 326 | 远程 · ${bot.node_name} |
 | src/agent-client/mentions.js | 572 | 远程会话 · ${data.node} |
 | src/agent-client/mentions.js | 571 | 远程工作区 · ${data.node} |
