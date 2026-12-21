@@ -1374,6 +1374,7 @@ export interface MemoryHealth {
 }
 
 export interface MemoryPending extends MemoryProvenance {
+  title?: string | null
   superseded_body?: string | null
   id: string
   author: string

@@ -63,10 +63,17 @@
   const memoryNamedAuthor = subject => subject?.type === 'bot' || (!!subject?.project_name && subject.project_name !== 'shared')
   // A multi-line entry without a title is named by the opening of its text rather than by an opaque
   // ID; a single-paragraph entry already reads as its own heading.
+  function shortMemoryTitle(value) {
+    const title = [...String(value).replace(/\s+/g, ' ').trim()]
+    const prefix = title.slice(0, 48).join('')
+    if (title.length <= 48) return prefix
+    const link = prefix.lastIndexOf('[[')
+    return (link > prefix.lastIndexOf(']]') ? prefix.slice(0, link) : prefix).trimEnd()
+  }
   function memoryLead(text) {
     const lines = String(text ?? '').split('\n').map(line => line.trim()).filter(Boolean)
     if (lines.length < 2) return ''
-    return lines[0].length > 80 ? lines[0].slice(0, 79) + '…' : lines[0]
+    return shortMemoryTitle(lines[0])
   }
   // Long opaque IDs are shown shortened and copy in full on click.
   function MemoryIdChip({ id }) {
@@ -85,7 +92,7 @@
     return h(React.Fragment, null,
       h('pre', { className: 'kode-memory-body', 'data-clamped': folded || undefined }, ...(nodes ?? memoryInline(text))),
       (folded || expanded) && h(Button, { type: 'button', variant: 'ghost', size: 'sm', className: 'kode-memory-expand',
-        'aria-expanded': expanded, onClick: () => setExpanded(!expanded) }, expanded ? '收起' : '展开全文'))
+        'aria-expanded': expanded, onClick: () => setExpanded(!expanded) }, expanded ? kodeT('收起') : kodeT('展开全文')))
   }
 
   function MemorySubject({ subject, scope, host, badge = false }) {
@@ -351,6 +358,13 @@
           h('p', { className: 'kode-config-note' }, kodeT('审批通过会释放配额，拒绝冷却单独计算。'))))
         : h('div', { key: 'loading', className: 'kode-digest-loading', 'aria-busy': true },
           h(SkeletonBar, { width: '70%' }), h(SkeletonBar, { width: '45%' })),
+      config && h('label', { key: 'language', className: 'kode-digest-row' },
+        h('span', { className: 'kode-digest-row-copy' }, kodeT('记忆内容语言')),
+        h('select', { className: 'kode-digest-select', value: config.content_language ?? '', disabled: inactive,
+          onChange: event => save({ content_language: event.target.value || null }) },
+        h('option', { value: '' }, kodeT('跟随系统')),
+        ...[...new Set(['en', 'zh-CN', 'ja', 'es', 'fr', 'de', 'ru', 'pt-BR', ...(config.content_language ? [config.content_language] : [])])]
+          .map(locale => h('option', { value: locale }, new Intl.DisplayNames([locale], { type: 'language' }).of(locale))))),
     ]
     if (variant === 'inline') return h(React.Fragment, null,
       h('div', { className: 'kode-digest-inline', 'data-inactive': memoryDisabled || undefined }, ...content),
@@ -642,7 +656,7 @@
             fact.created ? formatMemoryTime(fact.created) : ''),
           h(MemoryIdChip, { id: fact.id })),
         (fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) &&
-          h('strong', { key: 'title', className: 'kode-memory-title' }, h(MemoryText, { value: fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet) })),
+          h('strong', { key: 'title', className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) })),
         h(MemoryBody, { key: 'body', text: fact.body || fact.snippet || '', nodes: body, clamp }),
         h(MemorySources, { key: 'sources', item: fact, host, openSession, differ }),
         fact.health && h('div', { key: 'health', className: 'kode-memory-meta kode-memory-health-detail' },
@@ -777,7 +791,7 @@
                   h('span', { className: 'kode-memory-author-meta', title: energySummary },
                     authorName, ' · ', kodeT('置信度 {confidence}', { confidence: (item.confidence ?? 0.8).toFixed(2) })),
                   item.created && h('span', { className: 'kode-memory-meta' }, formatMemoryTime(item.created))),
-                h('strong', { className: 'kode-memory-title' }, item.title || item.id),
+                h('strong', { className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(item.title || item.id) || item.id })),
                 item.supersedes && h('p', { className: 'kode-config-note kode-memory-supersedes' }, kodeT('将替代旧记忆：{name}', { name: item.supersedes })),
                 !isEditing && (item.superseded_body
                   ? h('div', { className: 'kode-memory-diff-pair' },
@@ -787,7 +801,7 @@
                       h('div', { className: 'kode-memory-diff-box is-new' },
                         h('span', { className: 'kode-memory-diff-label' }, '拟替换为新规则'),
                         h('pre', { className: 'kode-memory-body kode-memory-diff-body' }, item.body)))
-                  : h('pre', { className: 'kode-memory-body' }, item.body)),
+                  : h(MemoryBody, { text: item.body, clamp: true })),
                 !isEditing && item.rationale && h('p', { className: 'kode-memory-rationale' }, h('strong', null, '理由：'), item.rationale),
                 h(MemorySources, { item, host, openSession }),
                 !isEditing && h('div', { className: 'kode-memory-card-footer' },
