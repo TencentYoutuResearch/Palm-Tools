@@ -188,6 +188,8 @@ test('upgrade recovers a dropped automatic pre-prompt failure once, excluding us
     manual: [start, { ...input, data: { ...input.data, source: { kind: 'user' } } }, failed],
     stale: [start, input, { ...failed, time: now - 48 * 3600000 }],
     unknown: [start, input, end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'timeout' } })],
+    ambiguous: [start, input, end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'Agent RPC thread/resume: no rollout found for thread id saved (permission denied)' } })],
+    replacementFailed: [start, input, end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'Agent RPC thread/start: no rollout found for thread id saved' } })],
   }
   const ctx = { agents: new Map(), sessionController: {
     list: async () => { lists.push(1); return { items: Object.keys(rows).map(sessionId => ({ sessionId, updatedAt: now })) } },
@@ -204,6 +206,7 @@ test('upgrade recovers a dropped automatic pre-prompt failure once, excluding us
     rows.auto = [start, end({ kind: 'completed' })]
   }
   assert.deepEqual(queued, ['auto'])
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {})
   assert.equal(lists.length, 1)
 })
 
