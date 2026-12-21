@@ -672,33 +672,6 @@
         })))
   }
 
-  function HubSummaryCard({ host = 'local', hosts = [], slots }) {
-    const { data, error } = useHubData(host, { load: true })
-    const sources = data?.sources ?? []
-    const allPkgs = sources.flatMap(src => Array.isArray(src.packages) && src.packages.length ? src.packages : [{ enabled: Boolean(src.updatedAt) }])
-    const enabledPkgs = allPkgs.filter(pkg => pkg.enabled !== false && pkg.scope !== 'disabled')
-    const botScopedCount = enabledPkgs.filter(pkg => pkg.scope === 'bots').length
-    const hostName = host !== 'local' ? (hosts.find(row => row.id === host)?.name ?? host) : ''
-    return h('div', { className: 'kode-settings-card kode-hub-summary-card' },
-      h('div', { className: 'kode-integration-row' },
-        h('span', { className: 'kode-hub-summary-copy' },
-          h('strong', null,
-            '插件与技能中心',
-            hostName && h(SettingsTag, null, hostName),
-            data && h(SettingsTag, { tone: 'info' }, `${enabledPkgs.length} 个启用插件`),
-            data && h(SettingsTag, { tone: 'kind' }, `${sources.length} 个来源`),
-            botScopedCount > 0 && h(SettingsTag, { tone: 'info' }, `${botScopedCount} 项按伙伴隔离`)),
-          h('span', { className: 'kode-config-note' },
-            '统一管理团队插件包、SkillHub 市场与伙伴隔离作用域；普通工作区只加载全局能力，不加载伙伴专属插件。')),
-        h(Button, {
-          type: 'button',
-          size: 'sm',
-          variant: 'outline',
-          onClick: () => openHubPage?.({ tab: 'installed', host }),
-        }, '打开插件与技能中心 →')),
-      h(Failure, { text: error }))
-  }
-
   function KodeHubPage({ slots, sessions, openBot }) {
     const { data: hostsData, loaded: hostsLoaded } = typeof useProjectHosts === 'function'
       ? useProjectHosts()

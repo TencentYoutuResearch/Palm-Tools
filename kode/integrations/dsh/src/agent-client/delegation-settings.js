@@ -91,9 +91,9 @@
     const showEffort = !!draft.model && (efforts.length > 0 || !!draft.reasoningEffort)
     const set = (patch) => setDraft((d) => Object.assign({}, d, patch))
     const keep = (opts, value, text) => (value && !opts.some((o) => o.value === value) ? opts.concat([{ value, label: text }]) : opts)
-    const profileOptions = keep(list.map((p) => ({ value: p.id, label: p.name || p.id })), draft.profileId, draft.profileId + '（不可用）')
-    const modelOptions = keep([{ value: '', label: '跟随 Agent 默认' }].concat(models.map((m) => ({ value: m.id, label: m.displayName || m.name || m.id }))), draft.model, draft.model + '（不可用）')
-    const effortOptions = keep([{ value: '', label: '默认' }].concat(efforts.map((e) => ({ value: e.id, label: e.name || e.label || e.id }))), draft.reasoningEffort, draft.reasoningEffort + '（不可用）')
+    const profileOptions = keep(list.map((p) => ({ value: p.id, label: p.name || p.id })), draft.profileId, kodeT('{value}（不可用）', { value: draft.profileId }))
+    const modelOptions = keep([{ value: '', label: '跟随 Agent 默认' }].concat(models.map((m) => ({ value: m.id, label: m.displayName || m.name || m.id }))), draft.model, kodeT('{value}（不可用）', { value: draft.model }))
+    const effortOptions = keep([{ value: '', label: '默认' }].concat(efforts.map((e) => ({ value: e.id, label: e.name || e.label || e.id }))), draft.reasoningEffort, kodeT('{value}（不可用）', { value: draft.reasoningEffort }))
     const canSave = !busy && !!draft.name.trim() && !!draft.description.trim() && !!draft.profileId && !missingProfile && (!draft.model || (!loading && !modelError && !missingModel && !missingEffort && !missingConfig))
     const submit = (e) => {
       e.preventDefault()
@@ -120,10 +120,10 @@
     }
     const warn = []
     if (modelError) warn.push(String(modelError))
-    if (missingProfile) warn.push('绑定的 Agent 已移除，请重新选择。')
-    if (missingModel) warn.push('此 Agent 已不提供所选模型。')
-    if (missingEffort) warn.push('当前推理强度不可用。')
-    if (missingConfig) warn.push('当前模型参数不可用。')
+    if (missingProfile) warn.push(kodeT('绑定的 Agent 已移除，请重新选择。'))
+    if (missingModel) warn.push(kodeT('此 Agent 已不提供所选模型。'))
+    if (missingEffort) warn.push(kodeT('当前推理强度不可用。'))
+    if (missingConfig) warn.push(kodeT('当前模型参数不可用。'))
     const previewProfile = delegationRoleAvatarProfile(draft.profileId, draft.model, list, avatarRules?.rules, avatarLibrary?.avatars)
     const selectedProfileName = list.find(p => p.id === draft.profileId)?.name || draft.profileId || '未指定 CLI'
     return h('div', { className: 'kode-agent-editor' },
@@ -133,7 +133,7 @@
             h(AgentAvatar, { profile: previewProfile, host: 'local', size: 32 })),
           h('div', { className: 'kode-delegation-editor-preview-copy' },
             h('strong', null, draft.name.trim() || '职责头像预览'),
-            h('span', { className: 'kode-config-note' }, [selectedProfileName, draft.model || '跟随 Agent 默认'].filter(Boolean).join(' · ')))),
+            h('span', { className: 'kode-config-note' }, [selectedProfileName, draft.model || kodeT('跟随 Agent 默认')].filter(Boolean).join(' · ')))),
         h('label', { className: 'kode-field' },
           h('span', null, '职责名称'),
           h('input', { type: 'text', autoFocus: true, value: draft.name, maxLength: 80, required: true, disabled: busy, 'aria-label': '职责名称', onChange: (e) => set({ name: e.target.value }) })),
@@ -156,7 +156,7 @@
         fastCap ? h('div', { className: 'kode-default-fast' }, h('span', null, 'Fast'), h(FastSwitch, { checked: Boolean(draft.fast ?? fastCap.defaultEnabled), disabled: busy, onChange: (fast) => set({ fast }) })) : null,
         ...configOptions.map((parameter) => {
           const currentValue = draftConfig[parameter.id] ?? parameter.defaultValue ?? ''
-          const parameterOptions = keep((parameter.options || []).map((opt) => ({ value: opt.value, label: opt.name ?? opt.value })), draftConfig[parameter.id], draftConfig[parameter.id] + '（不可用）')
+          const parameterOptions = keep((parameter.options || []).map((opt) => ({ value: opt.value, label: opt.name ?? opt.value })), draftConfig[parameter.id], kodeT('{value}（不可用）', { value: draftConfig[parameter.id] }))
           return h(SelectField, {
             key: parameter.id,
             label: parameter.name ?? parameter.id,
@@ -305,8 +305,8 @@
             h('strong', { className: 'kode-agent-name' }, role.name),
             matchedAvatarName && h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName)),
           h('div', { className: 'kode-agent-row-actions' },
-            h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled !== false, disabled: blocked, onChange: onToggle }),
-            h(Button, { size: 'sm', variant: 'outline', 'aria-label': (editingRole ? '收起' : '编辑') + role.name,
+            h(DelegationRoleToggle, { label: kodeT('启用{name}', { name: role.name }), checked: role.enabled !== false, disabled: blocked, onChange: onToggle }),
+            h(Button, { size: 'sm', variant: 'outline', 'aria-label': editingRole ? kodeT('收起{name}', { name: role.name }) : kodeT('编辑{name}', { name: role.name }),
               'aria-expanded': editingRole, disabled: blocked, onClick: onEditToggle }, editingRole ? '收起' : '编辑'))),
         h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
           role.description && h('span', { className: 'kode-config-note' }, role.description),

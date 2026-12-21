@@ -8,6 +8,7 @@
   import { onMount } from 'svelte'
   import { outsidePressClose } from './outside_close'
   import { modalFocus } from './modal_focus'
+  import { t } from './i18n'
 
   type Props = {
     title: string
@@ -23,8 +24,8 @@
   let {
     title,
     message,
-    confirmLabel = 'Confirm',
-    cancelLabel = 'Cancel',
+    confirmLabel = t('common.confirm'),
+    cancelLabel = t('memory.common.cancel'),
     danger = false,
     onConfirm,
     onClose,

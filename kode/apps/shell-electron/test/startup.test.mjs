@@ -13,11 +13,14 @@ function fixture() {
   const handshake = Promise.withResolvers()
   const rendered = Promise.withResolvers()
   const events = []
+  const sent = []
   const handlers = new Map()
+  let owner = { extension: 'kode.new-ui', name: 'dsh' }
   const contents = {
     mainFrame: { url: 'kode-app://gui/' },
     on() {}, setWindowOpenHandler() {},
     async insertCSS() { events.push('css') },
+    send(channel, event, payload) { sent.push([channel, event, payload]) },
   }
   const mocks = {
     app: { getPath: () => '.', getVersion: () => 'test' },
@@ -26,7 +29,7 @@ function fixture() {
     process: { env: {}, platform: 'darwin', resourcesPath: '.' },
     protocol: { handle() {} }, daemonEnvironment: () => ({}),
     createBotNotifications() {}, autoUpdater: {}, createUpdater() {},
-    nativeCommands: () => ({}), Desktop: class {}, SidebarBrowser: class {}, Views: class {},
+    nativeCommands: () => ({}), Desktop: class {}, SidebarBrowser: class {}, Views: class { owner() { return owner } },
     session: { fromPartition: () => ({ setPermissionCheckHandler() {}, setPermissionRequestHandler() {} }) },
     ipcMain: { handle: (key, fn) => handlers.set(key, fn), on() {} },
     EngineClient: class {
@@ -44,7 +47,8 @@ function fixture() {
   const start = compileFunction(`let engine, window, views, quitting = false;\n${startup}\nreturn start`, Object.keys(mocks))(...Object.values(mocks))
   const ready = start()
   const invoke = () => handlers.get('kode:invoke')({ sender: contents, senderFrame: contents.mainFrame }, 'list_backends')
-  return { events, ready, handshake, rendered, invoke }
+  const viewRequest = (action, params = {}) => handlers.get('kode:view-request')({ sender: contents, senderFrame: contents.mainFrame }, action, params)
+  return { events, ready, handshake, rendered, invoke, viewRequest, sent, setOwner: value => { owner = value } }
 }
 
 test('GUI loads concurrently but early RPC and display wait for the engine', async () => {
@@ -68,4 +72,26 @@ test('failed engine handshake fails startup and queued RPC without showing a win
   rendered.resolve()
   await Promise.resolve()
   assert.ok(!events.includes('show') && !events.includes('list_backends'))
+})
+
+test('DSH update actions are whitelisted for the DSH view only', async () => {
+  const { ready, handshake, rendered, viewRequest, sent, setOwner } = fixture()
+  const actions = ['app-update-state', 'app-update-check', 'app-update-install', 'app-update-restart']
+  for (const action of actions) await viewRequest(action)
+  assert.deepEqual(sent, actions.map(action => ['kode:event', 'extension-view-action',
+    { extension: 'kode.new-ui', view: 'dsh', action, params: {} }]))
+
+  setOwner({ extension: 'kode.new-ui', name: 'panel' })
+  for (const action of actions) await assert.rejects(viewRequest(action), /DSH view required/)
+  setOwner({ extension: 'kode.other', name: 'dsh' })
+  await assert.rejects(viewRequest('app-update-install'), /DSH view required/)
+  assert.equal(sent.length, actions.length, 'rejected update actions must not reach the GUI')
+
+  // Ordinary view actions are still available to other extensions.
+  await viewRequest('panels')
+  assert.deepEqual(sent.at(-1), ['kode:event', 'extension-view-action',
+    { extension: 'kode.other', view: 'dsh', action: 'panels', params: {} }])
+  handshake.resolve()
+  rendered.resolve()
+  await ready
 })

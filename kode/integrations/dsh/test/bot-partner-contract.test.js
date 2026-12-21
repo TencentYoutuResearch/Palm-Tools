@@ -1083,7 +1083,7 @@ test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/e
   continueBtn.props.onClick({ stopPropagation: () => { stopped = true } })
   assert.equal(stopped, true)
   assert.equal(opened.length, 0)
-  assert.deepEqual(JSON.parse(JSON.stringify(acts)), [{ action: 'task_upsert', task: { id: 't1', status: 'in_progress', reason: '' } }])
+  assert.deepEqual(JSON.parse(JSON.stringify(acts)), [{ action: 'task_upsert', task: { id: 't1', status: 'in_progress' } }])
 
   // 2. Right-panel bot board CSS: zero-gap list wrapper, 6px horizontal padding on counts/empty, dead item styles removed
   assert.match(source, /\.kode-session-bot-list\{display:flex;flex-direction:column;gap:0;min-width:0\}/)
@@ -1244,7 +1244,7 @@ test('followBotsFreshness marks background catalog changes dirty while hidden, b
 
 test('Plan A Plugin-Bot Hub contract: kode-hub main panel & sidebar entry, 1140px width, BotDirectoryCard & BotNameplate plugin display', () => {
   assert.match(source, /name: 'main', key: 'kode-hub'/, 'registers kode-hub main panel slot')
-  assert.match(source, /name: 'sidebar\.panellist', id: 'kode-hub', order: 5\.7, label: \(\) => '插件与技能'/, 'registers 插件与技能 sidebar entry beside 共享记忆')
+  assert.match(source, /name: 'sidebar\.panellist', id: 'kode-hub', order: 5\.7, label: \(\) => kodeT\('插件与技能'\)/, 'registers 插件与技能 sidebar entry beside 共享记忆')
   assert.match(source, /openHubPage = target =>/, 'exposes openHubPage navigation helper')
   assert.match(source, /\.kode-settings-main \.kode-settings-page\.kode-hub-page\{max-width:1140px\}/, 'kode-hub aligns with 1140px memory-page width')
   assert.match(source, /function BotPluginChips/, 'BotNameplate renders plugin chips')

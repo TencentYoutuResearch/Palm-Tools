@@ -8,7 +8,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const source = await readAgentClientSource()
 // Extracted component snippets run outside the factory; mirror the zh identity lookup.
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
-const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
+const SETTINGS_UI = { kodeT, SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function client(directoryData = { current: 'local', hosts: [] }, windowProperties = {}, contextProperties = {}, globals = {}, hooks = {}) {
   const { primitives: primitiveOverrides = {}, ...reactHooks } = hooks
   let plugin
@@ -630,7 +630,7 @@ test('Plugin and Skills sources stay a multi-item list with an on-demand editor 
 })
 
 test('plugin detail selection follows a stable package path when polling reorders packages',()=>{
- const scope={React:{Fragment:'fragment'},Button:'button',SelectField:'select',transport:null,h:(type,props,...children)=>({type,props,children})}
+ const scope={kodeT,React:{Fragment:'fragment'},Button:'button',SelectField:'select',transport:null,h:(type,props,...children)=>({type,props,children})}
  vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'),source.indexOf('  function GoalSidebar')),scope)
  const multi={id:'multi',skills:[],targets:['codex','claude'],nativeStatus:{codex:'installed',claude:'ready'},packages:[{name:'one',path:'plugins/one',displayName:'One',logo:'one.png',skills:[{name:'one-skill'}]},{name:'two',path:'plugins/two',displayName:'Two',logo:'two.png',skills:[{name:'two-skill'}]}]}
  let tree=scope.SourcePreview({source:multi,packagePath:'plugins/two',onPackageChange:()=>{},host:'local'})
@@ -3840,7 +3840,7 @@ test('U1: expanded panel details start at the title edge with a hairline, no fil
 })
 
 test('trimmed copy: plugin detail lists only declared content, one empty line, no repeated or ambient notes', () => {
-  const scope = { React: { Fragment: 'fragment' }, Button: 'button', SelectField: 'select', transport: null, h: (type, props, ...children) => ({ type, props, children }) }
+  const scope = { kodeT, React: { Fragment: 'fragment' }, Button: 'button', SelectField: 'select', transport: null, h: (type, props, ...children) => ({ type, props, children }) }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalSidebar')), scope)
   const note = pkg => {
     const tree = scope.SourcePreview({ source: { id: 's', targets: [], packages: [pkg], ...(pkg.unsynced ? {} : { updatedAt: 1 }) }, packagePath: 'p', onPackageChange: () => {}, host: 'local' })
@@ -3853,7 +3853,7 @@ test('trimmed copy: plugin detail lists only declared content, one empty line, n
   assert.doesNotMatch(source, /未声明 \$\{/)
   assert.doesNotMatch(source, /可在轨迹中查看原因|浏览器不会跨主机自动登录|短暂断开，随后自动重连/)
   assert.match(source, /'通信未成功。'/)
-  assert.match(source, /将中断 \$\{warning\.length\} 个运行中的会话/)
+  assert.match(source, /kodeT\('将中断 \{n\} 个运行中的会话/)
   assert.match(source, /'aria-describedby': hint \? hintId : undefined/)
   assert.match(source, /note: !editing/)
   assert.match(source, /note && h\('p', \{ className: 'kode-config-note' \}, '仅用于新会话。'\)/)

@@ -1,0 +1,129 @@
+import 'package:flutter/widgets.dart';
+
+import '../protocol/bot_tasks.dart';
+
+/// Mobile copy selected from the device language.
+///
+/// English is the default and Simplified Chinese is used for `zh` systems.
+/// Keep user-facing strings here so screens can follow the system language
+/// incrementally instead of hard-coding one language in widgets.
+class AppStrings {
+  const AppStrings._(this.languageCode);
+
+  final String languageCode;
+
+  static const english = AppStrings._('en');
+  static const chinese = AppStrings._('zh');
+
+  static AppStrings of(BuildContext context) =>
+      forLocale(Localizations.maybeLocaleOf(context) ?? const Locale('en'));
+
+  static AppStrings forLocale(Locale locale) =>
+      locale.languageCode.toLowerCase() == 'zh' ? chinese : english;
+
+  bool get _zh => languageCode == 'zh';
+
+  // Partner task board
+  String get botTasksTitle => _zh ? '伙伴任务' : 'Bot tasks';
+
+  String botTasksSubtitle(int awaiting) {
+    if (awaiting > 0) {
+      return _zh ? '$awaiting 条待你处理' : '$awaiting waiting for your decision';
+    }
+    return _zh ? '全部任务与执行状态' : 'All tasks and progress';
+  }
+
+  String awaitingSemantics(int count) {
+    if (_zh) return '$count 条任务待处理';
+    return count == 1
+        ? '1 task awaiting approval'
+        : '$count tasks awaiting approval';
+  }
+
+  String get allFilter => _zh ? '全部' : 'All';
+
+  String statusLabel(String status) => switch (status) {
+    BotTaskStatus.planned => _zh ? '计划中' : 'Planned',
+    BotTaskStatus.inProgress => _zh ? '进行中' : 'In progress',
+    BotTaskStatus.waiting => _zh ? '等待中' : 'Waiting',
+    BotTaskStatus.needsUser => _zh ? '待你处理' : 'Needs you',
+    BotTaskStatus.done => _zh ? '已完成' : 'Done',
+    BotTaskStatus.cancelled => _zh ? '已取消' : 'Cancelled',
+    _ => status.isEmpty ? (_zh ? '未知' : 'Unknown') : status,
+  };
+
+  String get reject => _zh ? '拒绝' : 'Reject';
+  String get approve => _zh ? '同意' : 'Approve';
+  String get start => _zh ? '开始' : 'Start';
+  String get continueTask => _zh ? '继续' : 'Continue';
+  String get complete => _zh ? '完成' : 'Complete';
+
+  String get untitledTask => _zh ? '未命名任务' : 'Untitled task';
+  String get loadingBotTasks => _zh ? '正在加载伙伴任务' : 'Loading bot tasks';
+  String get pullToRefresh =>
+      _zh ? '随时下拉刷新。' : 'Pull down to refresh at any time.';
+  String get loadTasksFailed => _zh ? '无法加载任务' : 'Could not load tasks';
+  String get retry => _zh ? '重试' : 'Retry';
+  String get noBotTasks => _zh ? '暂无伙伴任务' : 'No bot tasks yet';
+  String get noTasksWithStatus =>
+      _zh ? '没有这个状态的任务' : 'No tasks with this status';
+  String get noBotTasksHint => _zh
+      ? '伙伴的审批和执行任务会显示在这里。'
+      : 'Approvals and tasks from your bots will appear here.';
+  String get tryAnotherFilter =>
+      _zh ? '换个状态筛选查看更多任务。' : 'Try another status filter to see more tasks.';
+  String get reviewFailed => _zh ? '无法处理这个任务。' : 'Could not review this task.';
+  String get updateFailed => _zh ? '无法更新这个任务。' : 'Could not update this task.';
+
+  // Task details
+  String get taskDetails => _zh ? '任务详情' : 'Task details';
+  String get moreActions => _zh ? '更多操作' : 'More actions';
+  String get loadingTask => _zh ? '正在加载任务' : 'Loading task';
+  String get taskUnavailable => _zh ? '任务不可用' : 'Task not available';
+  String get fetchingLatestBoard =>
+      _zh ? '正在获取最新任务板状态。' : 'Fetching the latest board state.';
+  String get taskNotOnBoard =>
+      _zh ? '这个任务已不在任务板上。' : 'This task is no longer on the board.';
+  String get planAwaitingApproval => _zh ? '计划待批准' : 'Plan awaiting approval';
+  String get outboundDesktopOnlyHint => _zh
+      ? '这条消息草稿请在 Kode 桌面端确认并发送。'
+      : 'Send this draft from the Kode desktop app.';
+  String reasonPrefix(String reason) => _zh ? '原因：$reason' : 'Reason: $reason';
+  String get suggestedSteps => _zh ? '建议步骤' : 'Suggested steps';
+  String get pendingActionSection => _zh ? '待放行操作' : 'Pending action';
+  String get suggestion => _zh ? '建议' : 'Suggestion';
+  String get suggestionHint =>
+      _zh ? '补充或修正建议（可选）' : 'Add or revise a suggestion (optional)';
+
+  // Task edit sheet and delete dialog
+  String get updateTask => _zh ? '更新任务' : 'Update task';
+  String get reasonOptional => _zh ? '原因（可选）' : 'Reason (optional)';
+  String get deleteTask => _zh ? '删除任务' : 'Delete task';
+  String get deleteTaskQuestion => _zh ? '删除任务？' : 'Delete task?';
+  String get deleteTaskBody =>
+      _zh ? '这个任务将从任务板移除。' : 'This task will be removed from the board.';
+  String removeTaskQuestion(String title) =>
+      _zh ? '从任务板移除“$title”？' : 'Remove “$title” from the board?';
+  String get cancel => _zh ? '取消' : 'Cancel';
+  String get delete => _zh ? '删除' : 'Delete';
+
+  String get rejectedReason => _zh ? '已拒绝' : 'Rejected';
+  String get waitingReason => _zh ? '等待中' : 'Waiting';
+  String get needsUserInputReason => _zh ? '待用户处理' : 'Needs user input';
+  String get cancelledReason => _zh ? '已取消' : 'Cancelled';
+
+  // Home / sessions navigation
+  String get botTasksEntry => _zh ? '伙伴任务' : 'Bot tasks';
+  String botTasksMenuLabel(int pending) => pending > 0
+      ? (_zh ? '伙伴任务（$pending）' : 'Bot tasks ($pending)')
+      : botTasksEntry;
+  String botTasksTooltip(int pending) => pending > 0
+      ? (_zh ? '伙伴任务（$pending 条待处理）' : 'Bot tasks ($pending pending)')
+      : botTasksEntry;
+  String get partnersSection => _zh ? '伙伴' : 'Bots';
+  String get workspacesSection => _zh ? '工作区' : 'Workspaces';
+
+  // Bot identity fallback
+  String get partnerFallbackName => _zh ? '伙伴' : 'Partner';
+  String botAvatarSemantics(String name) => _zh ? '$name 头像' : '$name avatar';
+}

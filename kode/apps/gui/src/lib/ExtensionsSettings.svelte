@@ -86,7 +86,7 @@
       <li class="item" class:off={!ext.enabled}>
         <div class="item-body">
           <div class="item-title">
-            <span class="name">{ext.manifest?.name ?? ext.id}</span>
+            <span class="name" title={ext.manifest?.name ?? ext.id}>{ext.manifest?.name ?? ext.id}</span>
             {#if ext.manifest}<span class="tag">v{ext.manifest.version}</span>{/if}
             {#if ext.linked}<span class="tag dev">{tr('extensions.linked')}</span>{/if}
             {#if ext.running}<span class="tag ok">{tr('extensions.running')}</span>{/if}
@@ -136,6 +136,10 @@
     margin-bottom: var(--sp-4);
   }
   .content-head h2 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     margin: 0;
     font-size: var(--fs-xl);
     font-weight: var(--fw-semi);
@@ -196,14 +200,21 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    min-width: 0;
+    overflow: hidden;
   }
   .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--fs-md);
     font-weight: var(--fw-med);
     color: var(--fg-primary);
   }
   .item-desc {
     display: block;
+    overflow-wrap: anywhere;
     margin-top: 2px;
     font-size: var(--fs-sm);
     color: var(--fg-secondary);
@@ -226,6 +237,11 @@
     white-space: pre-wrap;
   }
   .tag {
+    flex-shrink: 0;
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 10px;
     font-weight: var(--fw-med);
     letter-spacing: 0.02em;
@@ -286,6 +302,7 @@
     cursor: pointer;
   }
   .btn.sm {
+    white-space: nowrap;
     padding: 5px 11px;
     font-size: var(--fs-sm);
   }

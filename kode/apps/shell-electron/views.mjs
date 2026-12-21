@@ -206,6 +206,13 @@ export class Views {
       const now = this.now()
       current.metrics.finishLoadAt ??= now
       this.log('did-finish-load', current, { phase: 'electron-load', ...viewTiming(current, now) })
+      // The GUI's startup update check can post before this WebContents exists,
+      // and views.post() drops those messages. Ask the GUI to re-send the update
+      // state once the DSH page can receive host messages; a reload needs it again.
+      if (config.localDsh && !this.destroyed && !this.window.webContents.isDestroyed())
+        this.window.webContents.send('kode:event', 'extension-view-action', {
+          extension, view, action: 'app-update-state', params: {},
+        })
     })
     contents.on('did-navigate-in-page', (_event, candidateUrl, isMainFrame) => {
       if (isMainFrame === false) return

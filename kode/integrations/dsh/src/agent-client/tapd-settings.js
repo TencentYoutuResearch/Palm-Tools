@@ -73,7 +73,7 @@
         setNotice(clear
           ? '已清除 Kode 自存凭证'
           : res.verified
-            ? `已保存并通过 ${res.verified.channel === 'mcp' ? 'TAPD MCP' : 'TAPD OpenAPI'} 验证（可访问 ${res.verified.workspace_count ?? 0} 个项目）`
+            ? kodeT('已保存并通过 {channel} 验证（可访问 {n} 个项目）', { channel: res.verified.channel === 'mcp' ? 'TAPD MCP' : 'TAPD OpenAPI', n: res.verified.workspace_count ?? 0 })
             : '已保存 TAPD 配置')
       } catch (err) {
         setError(err.message)
@@ -88,7 +88,7 @@
         const res = await tapdCall({ action: 'workspaces' })
         const list = Array.isArray(res.workspaces) ? res.workspaces : []
         setWorkspaces(list)
-        setNotice(`连接正常（${res.channel === 'mcp' ? 'MCP' : 'OpenAPI'}），共读取到 ${list.length} 个参与项目`)
+        setNotice(kodeT('连接正常（{channel}），共读取到 {n} 个参与项目', { channel: res.channel === 'mcp' ? 'MCP' : 'OpenAPI', n: list.length }))
       } catch (err) {
         setError(err.message)
       } finally {

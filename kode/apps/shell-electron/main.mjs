@@ -78,7 +78,8 @@ function trustedGui(event) {
   return window && !window.isDestroyed() && event.sender === window.webContents &&
     event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith('kode-app://gui/')
 }
-const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window', 'interface-preferences-changed'])
+const dshUpdateActions = new Set(['app-update-state', 'app-update-check', 'app-update-install', 'app-update-restart'])
+const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window', 'interface-preferences-changed', ...dshUpdateActions])
 async function start() {
   protocol.handle('kode-app', async request => {
     const url = new URL(request.url)
@@ -236,6 +237,9 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices, register
       // The DSH renderer already applies these preferences to its popup.
       return
     }
+    // Update controls belong to the DSH account view, not to panels or other extensions.
+    if (dshUpdateActions.has(action) && (owner.extension !== 'kode.new-ui' || owner.name !== 'dsh'))
+      throw new Error('DSH view required')
     if (action === 'hide-window') { window.hide(); return }
     if (action === 'view-diag') return views.diagnose(owner, params)
     if (action === 'reconnect-local-dsh') {

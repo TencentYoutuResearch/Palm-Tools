@@ -7,6 +7,7 @@ const fragment = name => readFileSync(new URL('../src/agent-client/' + name + '.
 const settings = fragment('settings-page')
 const roles = fragment('delegation-settings')
 const createElement = (type, props, ...children) => ({ type, props: { ...props, children: children.length === 1 ? children[0] : children }, children })
+const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 
 test('Agent and role creation use the same native full-width outline control below their list', () => {
   assert.match(settings, /h\(SettingsAddButton,.*?'添加 Agent'\)/)
@@ -69,7 +70,7 @@ function harness() {
     return models.get(key)
   }
   const scope = {
-    React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
+    kodeT, React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
     useState: value => {
       const i = cursor++
       if (!(i in states)) states[i] = typeof value === 'function' ? value() : value
@@ -208,7 +209,7 @@ test('delegation editor supports Cursor fastCapability, modelConfigOptions and l
     load: async () => {},
   })
   const scope = {
-    React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
+    kodeT, React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
     useState: value => {
       const i = cursor++
       if (!(i in states)) states[i] = typeof value === 'function' ? value() : value
@@ -289,7 +290,7 @@ test('delegation role rows and editor header render 32px AgentAvatar matched by 
     load: async () => {},
   })
   const scope = {
-    React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
+    kodeT, React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
     useState: value => {
       const i = cursor++
       if (!(i in states)) states[i] = typeof value === 'function' ? value() : value

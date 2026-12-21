@@ -150,8 +150,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('伙伴'), findsOneWidget);
-    expect(find.text('工作区'), findsOneWidget);
+    expect(find.text('Bots'), findsOneWidget);
+    expect(find.text('Workspaces'), findsOneWidget);
     expect(find.text('小狐狸'), findsOneWidget);
     expect(find.text('随行研发伙伴'), findsOneWidget);
     expect(find.text('Refactor auth'), findsOneWidget);

@@ -113,7 +113,7 @@
   <p class="description">{tr('settings.lifecycle.description')}</p>
   <div class="actions">
     <button type="button" disabled={loading || busy} onclick={() => void refresh()}>{tr('settings.lifecycle.refresh')}</button>
-    <button class="primary" type="button" disabled={loading || busy || !snapshot} onclick={() => void applyArchive()}>
+    <button class="primary" type="button" disabled={loading || busy || !snapshot} title={tr('settings.lifecycle.applyFull')} onclick={() => void applyArchive()}>
       {busy ? tr('settings.lifecycle.applying') : tr('settings.lifecycle.apply')}
     </button>
   </div>
