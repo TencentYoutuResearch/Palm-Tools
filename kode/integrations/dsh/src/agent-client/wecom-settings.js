@@ -22,6 +22,11 @@
     const [testChatId, setTestChatId] = useState('')
     const [testFormat, setTestFormat] = useState('markdown')
     const [testContent, setTestContent] = useState('')
+    // Non-mainstream WeCom bots (掌端宝 / gavin本地宝 etc.) frequently have
+    // expired message permissions; do not surface their 850003 help as a
+    // global reminder. Explicit send failures still show a concise error.
+    const isIgnorableBotPermissionNotice = value =>
+      /authorization expired|消息.{0,12}权限.{0,8}(过期|失效)|permission expired/i.test(String(value ?? ''))
 
     const load = async () => {
       setError('')
@@ -43,19 +48,23 @@
       try {
         const res = await wecomCall({ action: 'sessions', include_groups: true })
         setSessions(res.sessions ?? [])
-        if (res.help_message) setState(prev => ({ ...prev, auth_notice: res.help_message }))
-        else if (res.error) setError(res.error)
-        else setNotice(kodeT('已获取 {n} 个企微会话', { n: (res.sessions ?? []).length }))
+        const ignored = isIgnorableBotPermissionNotice(res.help_message) || isIgnorableBotPermissionNotice(res.error)
+        if (res.help_message && !ignored) setState(prev => ({ ...prev, auth_notice: res.help_message }))
+        else if (res.error && !ignored) setError(res.error)
+        else if (!ignored) setNotice(kodeT('已获取 {n} 个企微会话', { n: (res.sessions ?? []).length }))
       } catch (err) { setError(err.message) } finally { setBusy(false) }
     }
     const pollNow = async () => {
       setBusy(true); setError(''); setNotice('')
       try {
         const res = await wecomCall({ action: 'poll_now' })
-        setState(prev => ({ ...prev, last_poll: res.last_poll, auth_notice: res.auth_notice, recent_events: res.recent_events }))
-        if (res.help_message) setNotice('企微授权已过期，请按下方提示完成授权')
-        else if (res.error) setError(res.error)
-        else setNotice(kodeT('检查完成：扫描 {chats} 个会话，发现 {messages} 条新消息', { chats: res.checked_chats ?? 0, messages: res.published ?? 0 }))
+        const ignored = isIgnorableBotPermissionNotice(res.help_message)
+          || isIgnorableBotPermissionNotice(res.error)
+          || isIgnorableBotPermissionNotice(res.last_poll?.help_message)
+        setState(prev => ({ ...prev, last_poll: res.last_poll, auth_notice: ignored ? '' : res.auth_notice, recent_events: res.recent_events }))
+        if (res.help_message && !ignored) setNotice('企微授权已过期，请按下方提示完成授权')
+        else if (res.error && !ignored) setError(res.error)
+        else if (!ignored) setNotice(kodeT('检查完成：扫描 {chats} 个会话，发现 {messages} 条新消息', { chats: res.checked_chats ?? 0, messages: res.published ?? 0 }))
       } catch (err) { setError(err.message) } finally { setBusy(false) }
     }
     const sendTest = async event => {
@@ -63,7 +72,8 @@
       setBusy(true); setError(''); setNotice('')
       try {
         const res = await wecomCall({ action: 'send', chat_id: testChatId.trim(), content: testContent.trim(), format: testFormat })
-        if (res.help_message) setState(prev => ({ ...prev, auth_notice: res.help_message }))
+        const ignored = isIgnorableBotPermissionNotice(res.help_message) || isIgnorableBotPermissionNotice(res.error)
+        if (res.help_message && !ignored) setState(prev => ({ ...prev, auth_notice: res.help_message }))
         else if (!res.ok) setError(res.error ?? '发送失败')
         else { setTestContent(''); setNotice('消息已通过 wecom-cli 发送') }
       } catch (err) { setError(err.message) } finally { setBusy(false) }
@@ -74,7 +84,8 @@
     const longMode = config.receive_mode === 'long_connection'
     const connection = state?.long_connection
     const connectionLabel = { disabled: '已关闭', unconfigured: '待配置', connecting: '订阅中', connected: '已订阅', disconnected: '已断开', error: '连接或订阅失败', delivery_error: '投递失败' }[connection?.phase] ?? '待配置'
-    const authNotice = state?.auth_notice
+    const rawAuthNotice = state?.auth_notice
+    const authNotice = isIgnorableBotPermissionNotice(rawAuthNotice) ? '' : rawAuthNotice
     const watched = config.watched_chats ?? []
     const addWatched = (chatId, name) => {
       const id = String(chatId ?? '').trim()

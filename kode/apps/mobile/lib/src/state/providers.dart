@@ -721,7 +721,14 @@ class BotTasksNotifier extends AsyncNotifier<List<BotTask>> {
   Future<void> updateStatus(String id, String status, {String? reason}) async {
     final api = ref.read(apiClientProvider);
     if (api == null) throw StateError('Desktop connection unavailable');
-    final task = await api.updateBotTask(id, status: status, reason: reason);
+    final trimmedReason = reason?.trim();
+    final task = await api.updateBotTask(
+      id,
+      status: status,
+      reason: trimmedReason == null || trimmedReason.isEmpty
+          ? null
+          : trimmedReason,
+    );
     _replaceTask(id, task);
     unawaited(refresh());
   }

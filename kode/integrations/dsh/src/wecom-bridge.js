@@ -33,6 +33,14 @@ const MEDIA_KINDS = new Set(['image', 'file', 'video'])
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i
 const MAX_ATTACHMENTS = 10
 const MAX_MEDIA_BYTES = 50 * 1024 * 1024
+const BOT_MESSAGE_PERMISSION_RE = /authorization expired|消息.{0,12}权限.{0,8}(过期|失效)|permission expired/i
+
+export function isBotMessagePermissionError(error) {
+  if (!error) return false
+  if (Number(error?.errcode) === 850003) return true
+  const text = [error?.errmsg, error?.error, error?.help_message, error?.message].filter(Boolean).join(' ')
+  return BOT_MESSAGE_PERMISSION_RE.test(text)
+}
 
 export const DEFAULT_WECOM_CONFIG = {
   enabled: false,
@@ -327,7 +335,7 @@ export class WeComBridge {
     const parsed = parseWeComOutput(res.stdout)
     const apiError = extractApiError(parsed)
     if (apiError) {
-      if (apiError.help_message) this.authNotice = apiError.help_message
+      if (apiError.help_message && !isBotMessagePermissionError(apiError)) this.authNotice = apiError.help_message
       return { sessions: [], error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message }
     }
     this.authNotice = null
@@ -363,7 +371,7 @@ export class WeComBridge {
     const parsed = parseWeComOutput(res.stdout)
     const apiError = extractApiError(parsed)
     if (apiError) {
-      if (apiError.help_message) this.authNotice = apiError.help_message
+      if (apiError.help_message && !isBotMessagePermissionError(apiError)) this.authNotice = apiError.help_message
       return { messages: [], error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message }
     }
     this.authNotice = null
@@ -426,7 +434,7 @@ export class WeComBridge {
     const parsed = parseWeComOutput(res.stdout)
     const apiError = extractApiError(parsed)
     if (apiError) {
-      if (apiError.help_message) this.authNotice = apiError.help_message
+      if (apiError.help_message && !isBotMessagePermissionError(apiError)) this.authNotice = apiError.help_message
       return { ok: false, error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message }
     }
     this.authNotice = null
@@ -522,7 +530,7 @@ export class WeComBridge {
     const uploadParsed = parseWeComOutput(uploadRes.stdout)
     const uploadError = extractApiError(uploadParsed)
     if (uploadError) {
-      if (uploadError.help_message) this.authNotice = uploadError.help_message
+      if (uploadError.help_message && !isBotMessagePermissionError(uploadError)) this.authNotice = uploadError.help_message
       return { ok: false, error: uploadError.errmsg, errcode: uploadError.errcode, help_message: uploadError.help_message }
     }
     const mediaId = extractMediaId(uploadParsed)
@@ -541,7 +549,7 @@ export class WeComBridge {
     const parsed = parseWeComOutput(res.stdout)
     const apiError = extractApiError(parsed)
     if (apiError) {
-      if (apiError.help_message) this.authNotice = apiError.help_message
+      if (apiError.help_message && !isBotMessagePermissionError(apiError)) this.authNotice = apiError.help_message
       return { ok: false, error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message }
     }
     if (parsed?.success === false) return { ok: false, error: String(parsed?.errmsg ?? '发送失败') }
@@ -671,7 +679,7 @@ export class WeComBridge {
     const parsed = parseWeComOutput(res.stdout)
     const apiError = extractApiError(parsed)
     if (apiError) {
-      if (apiError.help_message) this.authNotice = apiError.help_message
+      if (apiError.help_message && !isBotMessagePermissionError(apiError)) this.authNotice = apiError.help_message
       return { ok: false, error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message }
     }
     if (parsed?.success === false) return { ok: false, error: String(parsed?.errmsg ?? '发送失败') }
@@ -691,7 +699,7 @@ export class WeComBridge {
     const parsed = parseWeComOutput(res.stdout)
     const apiError = extractApiError(parsed)
     if (apiError) {
-      if (apiError.help_message) this.authNotice = apiError.help_message
+      if (apiError.help_message && !isBotMessagePermissionError(apiError)) this.authNotice = apiError.help_message
       return { sessions: [], error: apiError.errmsg, errcode: apiError.errcode, help_message: apiError.help_message, bot_id: id }
     }
     this.authNotice = null

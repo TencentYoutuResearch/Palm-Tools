@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -30,6 +31,7 @@ class _BoardApi extends ApiClient {
   final changes = <Map<String, dynamic>>[];
   final updates = <Map<String, dynamic>>[];
   final deletes = <String>[];
+  Completer<void>? changeGate;
 
   @override
   Future<BotRoster> getBotRoster() async => const BotRoster(
@@ -54,6 +56,8 @@ class _BoardApi extends ApiClient {
     required bool approve,
     String? note,
   }) async {
+    final gate = changeGate;
+    if (gate != null) await gate.future;
     final change = <String, dynamic>{
       'action': approve ? 'approve' : 'reject',
       'id': id,
@@ -223,8 +227,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // 单一伙伴任务板默认选中 Needs you,只显示 needs_user 决策项。
-    expect(find.text('伙伴任务'), findsOneWidget);
-    expect(find.text('4 条待你处理'), findsOneWidget);
+    expect(find.text('Bot tasks'), findsOneWidget);
+    expect(find.text('4 waiting for your decision'), findsOneWidget);
     final needsChip = tester.widget<ChoiceChip>(
       find.byKey(const ValueKey('bot-status-chip-needs_user')),
     );
@@ -243,7 +247,7 @@ void main() {
     expect(find.text('Step one'), findsOneWidget);
     expect(find.text('Plan awaiting approval'), findsNothing);
     expect(find.textContaining('Pending action:'), findsNothing);
-    expect(find.text('建议'), findsNothing);
+    expect(find.text('Suggestion'), findsNothing);
     expect(
       find.byKey(const ValueKey('bot-task-reject-plan-1')),
       findsOneWidget,
@@ -256,11 +260,11 @@ void main() {
     // 点整卡进详情,补充建议后同意。
     await tester.tap(find.text('Ship plan'));
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
     expect(find.text('Plan awaiting approval'), findsOneWidget);
     expect(find.text('Step one'), findsOneWidget);
     expect(find.text('Do the work'), findsOneWidget);
-    expect(find.text('待放行操作'), findsOneWidget);
+    expect(find.text('Pending action'), findsOneWidget);
     expect(find.textContaining('kode_node_session_control'), findsOneWidget);
     await tester.enterText(
       find.byKey(const ValueKey('bot-task-note-plan-1')),
@@ -270,7 +274,7 @@ void main() {
       find.byKey(const ValueKey('bot-task-detail-approve-plan-1')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsNothing);
+    expect(find.text('Task details'), findsNothing);
     expect(api.changes, [
       {'action': 'approve', 'id': 'plan-1', 'note': '先验证 M3，再通知 A3'},
     ]);
@@ -279,8 +283,15 @@ void main() {
     await _scrollToTask(tester, find.text('Draft reply'));
     await tester.tap(find.text('Draft reply'));
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
-    expect(find.text('Outbound message awaiting approval'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
+    expect(
+      find.text('Send this draft from the Kode desktop app.'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('bot-task-detail-approve-out-2')),
+      findsNothing,
+    );
     await tester.enterText(
       find.byKey(const ValueKey('bot-task-note-out-2')),
       '暂不发送，等日志确认',
@@ -289,7 +300,7 @@ void main() {
       find.byKey(const ValueKey('bot-task-detail-reject-out-2')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsNothing);
+    expect(find.text('Task details'), findsNothing);
     expect(api.changes.last, {
       'action': 'reject',
       'id': 'out-2',
@@ -396,9 +407,9 @@ void main() {
     expect(find.text('Handle external event'), findsOneWidget);
     expect(find.text('Cancel this request'), findsOneWidget);
     expect(find.text('Prepare follow-up'), findsNothing);
-    expect(find.text('接受'), findsNWidgets(2));
-    expect(find.text('拒绝'), findsNWidgets(2));
-    expect(find.text('建议'), findsNothing);
+    expect(find.text('Approve'), findsNWidgets(2));
+    expect(find.text('Reject'), findsNWidgets(2));
+    expect(find.text('Suggestion'), findsNothing);
 
     // 外层「拒绝」直接取消普通任务。
     await tester.tap(
@@ -411,10 +422,10 @@ void main() {
       'reason': 'Rejected',
     });
 
-    // 点击普通任务进入详情，填写建议后通过详情「接受」提交为 reason。
+    // 点击普通任务进入详情，填写建议后通过详情「同意」提交为 reason。
     await tester.tap(find.text('Handle external event'));
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
     expect(find.text('Details for Handle external event'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('bot-task-note-generic-needs')),
@@ -441,7 +452,7 @@ void main() {
     await _scrollToTask(tester, find.text('Prepare follow-up'));
     await tester.tap(find.text('Prepare follow-up'));
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
     await tester.tap(
       find.byKey(const ValueKey('bot-task-detail-primary-generic-planned')),
     );
@@ -449,7 +460,6 @@ void main() {
     expect(api.updates.last, {
       'id': 'generic-planned',
       'status': 'in_progress',
-      'reason': '',
     });
 
     // 更多操作收在详情右上角:改状态与删除。
@@ -531,7 +541,7 @@ void main() {
 
     await tester.tap(find.text('Will be removed'));
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
 
     api.tasks = const <BotTask>[];
     api.revision++;
@@ -542,7 +552,7 @@ void main() {
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsNothing);
+    expect(find.text('Task details'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -608,7 +618,7 @@ void main() {
 
     await tester.tap(button);
     await tester.pumpAndSettle();
-    expect(find.text('2 条待你处理'), findsOneWidget);
+    expect(find.text('2 waiting for your decision'), findsOneWidget);
     expect(find.text('Needs you 2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -706,7 +716,130 @@ void main() {
     await tester.tap(find.text('Route plan'));
     await tester.pumpAndSettle();
     expect(openedTaskId, 'plan-route-1');
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('only the tapped task shows a spinner while reviewing', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _BoardApi([
+      _task(
+        id: 'plan-a',
+        title: 'Approve first plan',
+        status: BotTaskStatus.needsUser,
+        kind: BotTaskKind.plan,
+      ),
+      _task(
+        id: 'plan-b',
+        title: 'Approve second plan',
+        status: BotTaskStatus.needsUser,
+        kind: BotTaskKind.plan,
+      ),
+    ]);
+    final gate = Completer<void>();
+    api.changeGate = gate;
+    final events = StreamController<Envelope>.broadcast();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: BotTasksScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('bot-task-approve-plan-a')));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey('bot-task-approve-plan-a')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey('bot-task-approve-plan-b')),
+          )
+          .onPressed,
+      isNotNull,
+    );
+
+    gate.complete();
+    api.changeGate = null;
+    await tester.pumpAndSettle();
+    expect(api.changes.single, {'action': 'approve', 'id': 'plan-a'});
+  });
+
+  testWidgets('copy follows the Chinese system language', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _BoardApi([
+      _task(
+        id: 'plan-zh',
+        title: '中文计划',
+        status: BotTaskStatus.needsUser,
+        kind: BotTaskKind.plan,
+      ),
+      _task(id: 'generic-zh', title: '中文任务', status: BotTaskStatus.needsUser),
+    ]);
+    final events = StreamController<Envelope>.broadcast();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          locale: const Locale('zh'),
+          supportedLocales: const [Locale('en'), Locale('zh')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: const BotTasksScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('伙伴任务'), findsOneWidget);
+    expect(find.text('2 条待你处理'), findsOneWidget);
+    expect(find.text('待你处理 2'), findsOneWidget);
+    expect(find.text('全部'), findsOneWidget);
+    expect(find.text('同意'), findsNWidgets(2));
+    expect(find.text('拒绝'), findsNWidgets(2));
+    await tester.tap(find.text('中文计划'));
+    await tester.pumpAndSettle();
+    expect(find.text('任务详情'), findsOneWidget);
   });
 }

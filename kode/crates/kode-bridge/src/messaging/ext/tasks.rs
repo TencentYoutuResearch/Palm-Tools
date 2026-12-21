@@ -342,6 +342,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     if let Some(detail) = text(input.detail, 8000, "说明")? {
         task.detail = detail;
     }
+    let original_reason = task.reason.clone();
+    let reason_supplied = input.reason.is_some();
+    let decision_note = input.reason.as_deref().map(str::trim).unwrap_or("").chars().take(500).collect::<String>();
     if let Some(reason) = text(input.reason, 500, "原因")? {
         task.reason = reason;
     }
@@ -433,6 +436,21 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         }
         task.status = status;
     }
+    if was != BotTaskStatus::InProgress.as_str() && task.status == BotTaskStatus::InProgress.as_str() {
+        // Accepting a waiting task starts a fresh work window; an old linked
+        // session must not trip the stall reminder right after the decision.
+        task.last_activity = now;
+        task.nudged = now;
+    }
+    let is_user_decision = task.kind == BotTaskKind::Task.as_str()
+        && was == BotTaskStatus::NeedsUser.as_str()
+        && (task.status == BotTaskStatus::InProgress.as_str()
+            || task.status == BotTaskStatus::Cancelled.as_str());
+    if is_user_decision && reason_supplied && decision_note.is_empty() {
+        // Older clients sent an empty reason when accepting a task. Preserve
+        // the context that explained why the task was waiting.
+        task.reason = original_reason;
+    }
     task.closed = match (task.status.as_str(), task.closed) {
         ("done" | "cancelled", Some(at)) => Some(at),
         ("done" | "cancelled", None) => Some(now),
@@ -469,6 +487,32 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             (format!("{} {what}", attention::bot_name(hub, &task.bot)), task.title.as_str())
         };
         attention::notify(hub, &task.bot, &key, title, body, "warning", task.session_id);
+    }
+    let accepted = task.status == BotTaskStatus::InProgress.as_str();
+    if is_user_decision {
+        let note = if decision_note.is_empty() {
+            String::new()
+        } else {
+            format!("用户备注：{decision_note}\n")
+        };
+        let message = if accepted {
+            format!(
+                "【用户已同意 · {}】{note}任务 task_id={} 已进入进行中，请继续推进；需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；完成后用 bot_task_update 更新状态并向用户汇报。",
+                task.title, task.id
+            )
+        } else {
+            format!(
+                "【用户已拒绝 · {}】{note}任务 task_id={} 已取消，请按用户意见调整；需要的话重新提出计划或与用户确认。",
+                task.title, task.id
+            )
+        };
+        attention::post_to_main(
+            hub,
+            &task.bot,
+            message,
+            format!("task.{}.user_decision.{}.{}", task.id, task.status, now),
+            None,
+        );
     }
     hub.ext.watches.changed(hub);
     Ok(task)

@@ -1410,6 +1410,58 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
 }
 
 #[tokio::test]
+async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_stall_state() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+
+    let (_, created) = tasks(&s, json!({"action":"upsert","task":{
+        "bot": kit_id,
+        "title": "Confirm customer repro",
+        "status": "needs_user",
+        "reason": "等待客户补日志",
+    }})).await;
+    let task_id = created["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["task"]["status"], "needs_user");
+
+    // Simulate a task linked to an old session: accepting it must refresh the
+    // activity/stall markers and preserve the reason when no note is supplied.
+    let mut stored = s.hub.ext.store.task(&task_id).unwrap().unwrap();
+    stored.session_id = Some(42);
+    stored.last_activity = 1;
+    stored.nudged = 1;
+    s.hub.ext.store.save_task(&stored).unwrap();
+
+    let (status, accepted) = tasks(&s, json!({"action":"upsert","task":{"id":task_id,"status":"in_progress","reason":""}})).await;
+    assert!(status.is_success(), "{accepted}");
+    assert_eq!(accepted["task"]["status"], "in_progress");
+    assert_eq!(accepted["task"]["reason"], "等待客户补日志");
+    assert!(accepted["task"]["last_activity"].as_u64().unwrap() > 1, "{accepted}");
+    assert!(accepted["task"]["nudged"].as_u64().unwrap() > 1, "{accepted}");
+    let told = inputs_containing(&recorded, "【用户已同意 · Confirm customer repro】").await;
+    assert!(told.contains(&format!("task_id={task_id}")), "{told}");
+    assert!(!told.contains("用户备注："), "{told}");
+
+    let (_, created) = tasks(&s, json!({"action":"upsert","task":{
+        "bot": kit_id,
+        "title": "Cancel this request",
+        "status": "needs_user",
+        "reason": "等待用户决定",
+    }})).await;
+    let reject_id = created["task"]["id"].as_str().unwrap().to_owned();
+    let (status, rejected) = tasks(&s, json!({"action":"upsert","task":{"id":reject_id,"status":"cancelled","reason":"不需要了"}})).await;
+    assert!(status.is_success(), "{rejected}");
+    assert_eq!(rejected["task"]["status"], "cancelled");
+    assert_eq!(rejected["task"]["reason"], "不需要了");
+    let told = inputs_containing(&recorded, "【用户已拒绝 · Cancel this request】").await;
+    assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了"), "{told}");
+}
+
+#[tokio::test]
 async fn workspace_access_waits_for_human_review() {
     let s = server().await;
     let directory = tempfile::tempdir().unwrap();

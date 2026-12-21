@@ -180,8 +180,8 @@ void main() {
     await _pumpBoard(tester, api);
 
     expect(find.byKey(const ValueKey('bot-tasks-list')), findsOneWidget);
-    expect(find.text('伙伴任务'), findsOneWidget);
-    expect(find.text('2 条待你处理'), findsOneWidget);
+    expect(find.text('Bot tasks'), findsOneWidget);
+    expect(find.text('2 waiting for your decision'), findsOneWidget);
     // 单一任务板默认 Needs you 筛选只显示 needs_user 项。
     expect(find.byType(BotAvatar), findsNWidgets(2));
     expect(find.text('小狐狸'), findsNWidgets(2));
@@ -211,17 +211,18 @@ void main() {
       find.byKey(const ValueKey('bot-task-reject-plan-1')),
       findsOneWidget,
     );
+    expect(find.byKey(const ValueKey('bot-task-approve-out-2')), findsNothing);
+    expect(find.byKey(const ValueKey('bot-task-reject-out-2')), findsOneWidget);
     expect(
-      find.byKey(const ValueKey('bot-task-approve-out-2')),
+      find.text('Send this draft from the Kode desktop app.'),
       findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('bot-task-reject-out-2')), findsOneWidget);
-    expect(find.text('建议'), findsNothing);
+    expect(find.text('Suggestion'), findsNothing);
 
     // 点击卡片进入详情:完整信息与决策按钮在详情页。
     await tester.tap(find.text('Ship plan'));
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
     expect(find.text('随行研发伙伴'), findsOneWidget);
     expect(find.text('Plan awaiting approval'), findsOneWidget);
     expect(find.text('Step one'), findsOneWidget);
@@ -236,7 +237,7 @@ void main() {
     );
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsNothing);
+    expect(find.text('Task details'), findsNothing);
 
     // 切到 All 保留全部任务和状态。
     await tester.tap(find.byKey(const ValueKey('bot-status-chip-all')));
@@ -256,7 +257,7 @@ void main() {
 
   for (final failed in [false, true]) {
     testWidgets(
-      'empty ${failed ? 'or failed ' : ''}roster falls back to 伙伴, never the id',
+      'empty ${failed ? 'or failed ' : ''}roster falls back to Partner, never the id',
       (tester) async {
         final api = _BoardApi(
           tasks: [
@@ -270,8 +271,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(BotAvatar), findsOneWidget);
-        expect(find.text('伙伴'), findsOneWidget);
-        expect(find.text('伙'), findsOneWidget); // initial-only placeholder
+        expect(find.text('Partner'), findsOneWidget);
+        expect(find.text('P'), findsOneWidget); // initial-only placeholder
         expect(find.text(_botId), findsNothing);
         expect(find.text('gallery/fox'), findsNothing);
         expect(find.text('Fix flaky test'), findsOneWidget);
@@ -363,7 +364,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('approval buttons disable during busy and still fire clicks', (
+  testWidgets('approval buttons disable only for the task being reviewed', (
     tester,
   ) async {
     // Tall surface keeps every approval button visible while busy (a spinner
@@ -393,11 +394,11 @@ void main() {
             find.byKey(const ValueKey('bot-task-reject-out-2')),
           )
           .onPressed,
-      isNull,
+      isNotNull,
     );
-    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
-    // Extra taps while busy are ignored (one review at a time).
+    // Extra taps on the same task while busy are ignored.
     await tester.tap(reject);
     await tester.pump();
     expect(api.changes.length, 1);
@@ -409,7 +410,7 @@ void main() {
 
     await tester.tap(find.text('Untitled task'));
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('Task details'), findsOneWidget);
     await tester.tap(
       find.byKey(const ValueKey('bot-task-detail-reject-out-2')),
     );
@@ -418,7 +419,7 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     api.finishReview();
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsNothing);
+    expect(find.text('Task details'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -533,7 +534,7 @@ void main() {
         );
         await tester.tap(find.textContaining('A very long task title'));
         await tester.pumpAndSettle();
-        expect(find.text('任务详情'), findsOneWidget);
+        expect(find.text('Task details'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('bot-task-detail-approve-long-1')),
           findsOneWidget,
