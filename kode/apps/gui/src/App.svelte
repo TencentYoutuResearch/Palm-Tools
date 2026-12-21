@@ -124,7 +124,7 @@
     screenshotShortcutMatches,
     type ScreenshotSettings,
   } from './lib/screenshot_settings'
-  import { pushToast } from './lib/toast'
+  import { pushToast, type Toast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
   import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
@@ -325,6 +325,13 @@
     const bot = notificationBot(botRoster.bots ?? [], click)
     if (!bot) return false
     return openBot(bot)
+  }
+
+  function handleToastActivate(toast: Toast) {
+    if (!toast.botId) return
+    const bot = (botRoster.bots ?? []).find((candidate) => candidate.id === toast.botId)
+    if (!bot) return
+    void openBot(bot)
   }
 
   function manageBots() {
@@ -3956,7 +3963,7 @@
 {/if}
 
 <!-- 全局 toast 通知:固定在右下角,session 退出 / turn_finished 等场景提示 -->
-<ToastHost />
+<ToastHost onActivate={handleToastActivate} />
 
 <!-- 文件拖入窗口时的高亮遮罩(覆盖整个窗口:sidebar + 终端 + inspector) -->
 {#if dragOver}
