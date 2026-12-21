@@ -316,8 +316,10 @@ async fn dispatch(slot: &mut Option<Client>, method: &str, name: &str, args: &Va
         }
         if std::env::var("KODE_MEMORY_ENABLED").as_deref() != Ok("1")
             || !kode_memory::runtime_context::offline_enabled() { return Err(error); }
+        if method == "tools/list" {
+            return Ok(json!({"tools":kode_memory::mcp_server::localized_tool_specs()}));
+        }
         let specs = kode_memory::mcp_server::tool_specs();
-        if method == "tools/list" { return Ok(json!({"tools":specs})); }
         if method != "tools/call" || !specs.iter().any(|t| t["name"] == name) { return Err(error); }
         kode_memory::runtime_context::event("mcp_transport_fallback", json!({}));
         return kode_memory::mcp_server::offline_tool(name, args).await;
