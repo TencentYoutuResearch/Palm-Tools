@@ -2058,7 +2058,7 @@ body[data-ds-dark-theme] .kode-panel-symbol-dot[data-st=done]{background:var(--d
 .kode-bots-section{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px}
 .kode-bots-section.is-solo{flex:1 1 auto;min-height:0;margin-bottom:0}
 .kode-bots-section.is-solo.is-collapsed{flex:none;margin-bottom:2px}
-.kode-bots-section.is-solo .kode-bots-section-body{flex:1 1 auto;min-height:0;margin-left:-4px;margin-right:calc(2px - var(--dsh-sidebar-inline-padding,8px));padding-left:4px;padding-right:calc(var(--dsh-sidebar-inline-padding,8px) - var(--dsh-scrollbar-width,6px) - 2px);overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable}
+.kode-bots-section.is-solo .kode-bots-section-body{flex:1 1 auto;min-height:0;margin-left:-4px;margin-right:calc(-1 * var(--dsh-sidebar-inline-padding,8px));padding-left:4px;padding-right:0;overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable}
 @container scroll-state(scrollable: bottom){.kode-bots-section.is-solo .kode-bots-section-body{overflow-y:hidden}}
 .kode-bots-section-header{flex:none;display:flex;align-items:center;gap:4px;height:var(--workspace-toolbar-height,30px);padding-left:var(--dsh-sidebar-row-padding,12px);margin-right:-4px;padding-right:1px;box-sizing:border-box;border-radius:var(--dsw-radius-md);overflow:hidden;color:var(--dsw-alias-label-tertiary);cursor:pointer;user-select:none}
 .kode-bots-section-label{position:relative;left:-1px;flex:none;white-space:nowrap;font-size:12px;font-weight:500;line-height:16px;color:var(--dsw-alias-label-tertiary)}
@@ -2094,7 +2094,8 @@ body[data-ds-dark-theme] .kode-bots-rail-avatar-btn.is-selected .kode-bot-avatar
 .kode-bot-line:hover .kode-bot-time,.kode-bot-line:focus-within .kode-bot-time{opacity:0}
 .kode-bot-gear:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
 .kode-bot-gear:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-1px}
-.kode-bots-list.is-sections{padding:3px 4px 6px 4px}
+.kode-bots-list.is-sections{--kode-bot-tab-bridge:calc(4px + var(--dsh-sidebar-inline-padding,8px));padding:10px 4px 10px 4px}
+.kode-bots-section.is-solo .kode-bots-list.is-sections{--kode-bot-tab-bridge:var(--dsh-sidebar-inline-padding,8px);padding:10px var(--dsh-sidebar-inline-padding,8px) 10px 4px}
 .kode-bot-line{overflow:visible;border-radius:var(--dsw-radius-md,8px);corner-shape:round}
 .kode-bot-line>.kode-bot-row{position:relative;z-index:1}
 /* v6 C1 + Plan A · Outer hollow status aura (0px wallpaper occlusion, static outer shadow, GPU compositor translate3d): working states use 180° point-symmetric dual-half counter-flow; awaiting/done strictly stay stationary. */
@@ -2124,13 +2125,23 @@ body[data-ds-dark-theme] .kode-bot-line[data-bot-state=failed]{--kode-aura-color
 .kode-bot-line[data-bot-state=failed] .kode-bot-outer-aura{opacity:.92;background:var(--kode-aura-color)}
 @media(prefers-reduced-motion:reduce){.kode-bot-outer-aura,.kode-bot-outer-aura::before,.kode-bot-outer-aura::after,.kode-bot-aura-glow::before{animation:none !important;transition:none}.kode-bot-line:is([data-bot-state=running],[data-bot-state=delegating]) .kode-bot-outer-aura{opacity:.95}.kode-bot-line[data-bot-state=awaiting] .kode-bot-outer-aura{opacity:.92}.kode-bot-line[data-bot-state=awaiting]>.kode-bot-aura-glow::before{opacity:.16}.kode-bot-line[data-bot-state=done] .kode-bot-outer-aura{opacity:.78}}
 @media(prefers-reduced-motion:reduce){.kode-bot-outer-aura::before,.kode-bot-outer-aura::after,.kode-bot-aura-glow::before{will-change:auto}}
-/* Orthogonal selected channel: static left 2.5px Chrome vertical bar + contrast outline, yielding the outer border to status aura. */
-.kode-bot-row.is-selected:not(.has-banner){background:var(--dsw-specific-sidebar-nav-item-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary)}
+/* Proposal A · Folder-tab right bridge: active partner extends to the sidebar right seam with smooth 8px concave fillets and an open-right status aura. */
+.kode-bot-line[data-selected=true]{--kode-tab-bg:var(--dsw-alias-bg-base);--kode-tab-border:color-mix(in srgb,var(--dsw-alias-border-l1,var(--dsw-alias-border-l2)) 85%,transparent);z-index:5;margin-right:calc(-1 * var(--kode-bot-tab-bridge,12px));border-radius:var(--dsw-radius-md,8px) 0 0 var(--dsw-radius-md,8px)}
+.kode-bot-line[data-selected=true]>.kode-bot-row{border-radius:var(--dsw-radius-md,8px) 0 0 var(--dsw-radius-md,8px);border-right-width:0;padding-right:calc(10px + var(--kode-bot-tab-bridge,12px));color:var(--dsw-alias-label-primary);border-color:var(--kode-tab-border);box-shadow:-2px 2px 8px rgba(15,23,42,.08),1px 0 0 var(--kode-tab-bg)}
+body[data-ds-dark-theme] .kode-bot-line[data-selected=true]>.kode-bot-row{box-shadow:-2px 2px 10px rgba(0,0,0,.16),1px 0 0 var(--kode-tab-bg)}
+.kode-bot-line[data-selected=true]>.kode-bot-row.is-selected:not(.has-banner),.kode-bot-row.is-selected:not(.has-banner){background:var(--kode-tab-bg,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary)}
 .kode-bot-row.has-banner.is-selected{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-border-l1,var(--dsw-alias-border-l2)) 85%,transparent)}
-.kode-bot-item.has-banner.is-image.is-selected{background:color-mix(in srgb,var(--dsw-specific-sidebar-nav-item-active,var(--dsw-alias-interactive-bg-hover)) 60%,transparent)}
-.kode-bot-item.has-banner.is-image.is-selected::before{opacity:.82}
-.kode-bot-row.is-selected::after{content:"";position:absolute;left:2px;top:7px;bottom:7px;width:2.5px;z-index:4;border-radius:99px;corner-shape:round;background:var(--kode-bot-chrome-bar,#182235);box-shadow:0 0 0 1px var(--kode-bot-chrome-outline,rgba(255,255,255,.92));pointer-events:none}
-body[data-ds-dark-theme] .kode-bot-row.is-selected::after{background:var(--kode-bot-chrome-bar,#e5e9f2);box-shadow:0 0 0 1px var(--kode-bot-chrome-outline,rgba(15,17,24,.88))}
+.kode-bot-line[data-selected=true]>.kode-bot-item.has-banner.is-gradient.is-selected,.kode-bot-item.has-banner.is-gradient.is-selected{background-color:var(--kode-tab-bg,var(--dsw-alias-bg-base));background-image:linear-gradient(90deg,transparent 0%,transparent 72%,var(--kode-tab-bg,var(--dsw-alias-bg-base)) 96%),var(--kode-bot-banner-bg)}
+.kode-bot-line[data-selected=true]>.kode-bot-item.has-banner.is-image.is-selected,.kode-bot-item.has-banner.is-image.is-selected{background:var(--kode-tab-bg,var(--dsw-alias-bg-base))}
+.kode-bot-line[data-selected=true]>.kode-bot-item.has-banner.is-image.is-selected::before,.kode-bot-item.has-banner.is-image.is-selected::before{opacity:.78;-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.16) 0%,rgba(0,0,0,.68) 48%,rgba(0,0,0,.88) 80%,rgba(0,0,0,.12) 96%,transparent 100%);mask-image:linear-gradient(90deg,rgba(0,0,0,.16) 0%,rgba(0,0,0,.68) 48%,rgba(0,0,0,.88) 80%,rgba(0,0,0,.12) 96%,transparent 100%)}
+.kode-bot-line[data-selected=true]>.kode-bot-gear{right:calc(8px + var(--kode-bot-tab-bridge,12px))}
+.kode-bot-line[data-selected=true]::before,.kode-bot-line[data-selected=true]::after{content:"";position:absolute;right:0;width:8.5px;height:8.5px;pointer-events:none;z-index:2}
+.kode-bot-line[data-selected=true]::before{top:-8px;background:radial-gradient(circle at 0 0,transparent 7.75px,var(--kode-tab-border) 8px,var(--kode-tab-border) 8.5px,var(--kode-tab-bg) 8.75px)}
+.kode-bot-line[data-selected=true]::after{bottom:-8px;background:radial-gradient(circle at 0 100%,transparent 7.75px,var(--kode-tab-border) 8px,var(--kode-tab-border) 8.5px,var(--kode-tab-bg) 8.75px)}
+.kode-bot-line[data-selected=true] .kode-bot-outer-aura{right:0;padding-right:0;border-radius:calc(var(--dsw-radius-md,8px) + 2.5px) 0 0 calc(var(--dsw-radius-md,8px) + 2.5px)}
+.kode-bot-line[data-selected=true][data-bot-state=awaiting]>.kode-bot-aura-glow::before{right:0;padding-right:0;border-radius:calc(var(--dsw-radius-md,8px) + 2.5px) 0 0 calc(var(--dsw-radius-md,8px) + 2.5px)}
+.kode-bot-line[data-selected=true][data-bot-state=awaiting] .kode-bot-outer-aura{-webkit-mask-size:calc(100% + 9px) 100%;mask-size:calc(100% + 9px) 100%}
+@media(prefers-reduced-motion:reduce){.kode-bot-line,.kode-bot-row{transition:none}}
 /* Expanded sidebar partner card already carries the outer .kode-bot-outer-aura; hide the inner avatar orbit ring while preserving Plan A corner status dot motion. */
 .kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-face{display:none;animation:none}
 .kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-face::before{content:none;animation:none}

@@ -327,8 +327,16 @@ test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU po
   assert.doesNotMatch(stylesSource, /kode-aura-orbit-serene/)
   assert.doesNotMatch(stylesSource, /\.kode-bot-line\[data-bot-state=done\] \.kode-bot-outer-aura\{[^}]*(?:orbit|--kode-aura-angle)/)
   assert.doesNotMatch(stylesSource, /\.kode-agent-avatar\[data-avatar-state=done\]>\.kode-agent-avatar-face::before\{[^}]*(?:orbit|--kode-aura-angle)/)
-  // Orthogonal Chrome bar, expanded card inner avatar ring suppression (while preserving Plan A corner dot motion), and focus ring
-  assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{[^}]*left:2px;top:7px;bottom:7px;width:2\.5px;/)
+  // Proposal A folder-tab right bridge + 8px concave fillets + open-right status aura, expanded card inner avatar ring suppression (while preserving Plan A corner dot motion), and focus ring
+  assert.match(stylesSource, /\.kode-bots-section\.is-solo \.kode-bots-section-body\{[^}]*margin-right:calc\(-1 \* var\(--dsh-sidebar-inline-padding,8px\)\);[^}]*overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable\}/)
+  assert.match(stylesSource, /\.kode-bots-list\.is-sections\{--kode-bot-tab-bridge:calc\(4px \+ var\(--dsh-sidebar-inline-padding,8px\)\);padding:10px 4px 10px 4px\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\{--kode-tab-bg:var\(--dsw-alias-bg-base\);--kode-tab-border:[^}]*margin-right:calc\(-1 \* var\(--kode-bot-tab-bridge,12px\)\);border-radius:var\(--dsw-radius-md,8px\) 0 0 var\(--dsw-radius-md,8px\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::before,\.kode-bot-line\[data-selected=true\]::after\{content:"";position:absolute;right:0;width:8\.5px;height:8\.5px;pointer-events:none;z-index:2\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::before\{top:-8px;background:radial-gradient\(circle at 0 0,transparent 7\.75px,/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::after\{bottom:-8px;background:radial-gradient\(circle at 0 100%,transparent 7\.75px,/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\] \.kode-bot-outer-aura\{right:0;padding-right:0;border-radius:calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\) 0 0 calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\[data-bot-state=awaiting\] \.kode-bot-outer-aura\{-webkit-mask-size:calc\(100% \+ 9px\) 100%;mask-size:calc\(100% \+ 9px\) 100%\}/)
+  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-line,\.kode-bot-row\{transition:none\}\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar:not\(\[data-avatar-state=idle\]\)>\.kode-agent-avatar-art\{[^}]*radial-gradient/)
@@ -524,9 +532,10 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       return res.result.value
     }
 
-    // 1. Box-model check: 0px occlusion of inner card background + overflow split + selected Chrome bar coexistence
+    // 1. Box-model check: 0px occlusion of inner card background + overflow split + Proposal A folder-tab right bridge & concave fillets
     const boxAudit = await evalJs(`(() => {
       const ids = ['running-sel', 'delegating', 'awaiting-sel', 'done', 'idle-sel'];
+      const sidebarRight = document.querySelector('.sidebar').getBoundingClientRect().right;
       return Object.fromEntries(ids.map(id => {
         const line = document.getElementById('line-' + id);
         const row = document.getElementById('row-' + id);
@@ -534,24 +543,34 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
         const lineCs = getComputedStyle(line);
         const rowCs = getComputedStyle(row);
         const auraCs = getComputedStyle(aura);
-        const afterCs = getComputedStyle(row, '::after');
+        const lineBeforeCs = getComputedStyle(line, '::before');
+        const lineAfterCs = getComputedStyle(line, '::after');
         const rr = row.getBoundingClientRect();
         const ar = aura.getBoundingClientRect();
         const pad = parseFloat(auraCs.paddingTop);
         // Inner edge of the hollow aura ring relative to card outer edge (positive means strictly OUTSIDE the card -> 0px occlusion!)
         const innerGapTop = rr.top - (ar.top + pad);
         const innerGapLeft = rr.left - (ar.left + pad);
-        const innerGapRight = (ar.right - pad) - rr.right;
+        const innerGapRight = (ar.right - parseFloat(auraCs.paddingRight)) - rr.right;
         const innerGapBottom = (ar.bottom - pad) - rr.bottom;
         const hit = document.elementFromPoint(rr.left + 20, rr.top + rr.height / 2);
         return [id, {
+          selected: line.dataset.selected === 'true',
           lineOverflow: lineCs.overflow,
           rowOverflow: rowCs.overflow,
+          rowBorderRightWidth: parseFloat(rowCs.borderRightWidth) || 0,
+          rowBorderTopRightRadius: parseFloat(rowCs.borderTopRightRadius) || 0,
+          rowBorderBottomRightRadius: parseFloat(rowCs.borderBottomRightRadius) || 0,
+          gapToSidebarRight: Math.abs(sidebarRight - rr.right),
           auraOpacity: parseFloat(auraCs.opacity),
           auraPointerEvents: auraCs.pointerEvents,
+          auraPadRight: parseFloat(auraCs.paddingRight) || 0,
+          auraRightDelta: Math.abs(ar.right - rr.right),
           innerGapTop, innerGapLeft, innerGapRight, innerGapBottom,
-          afterContent: afterCs.content,
-          afterWidth: parseFloat(afterCs.width) || 0,
+          earBeforeBg: lineBeforeCs.backgroundImage,
+          earAfterBg: lineAfterCs.backgroundImage,
+          earBeforePointer: lineBeforeCs.pointerEvents,
+          earAfterPointer: lineAfterCs.pointerEvents,
           hitOpen: hit?.id === 'open-' + id,
         }];
       }));
@@ -563,15 +582,29 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       assert.equal(item.rowOverflow, 'hidden', `${id} inner .kode-bot-row must clip wallpaper cleanly`)
       assert.ok(item.auraOpacity >= 0.3, `${id} outer aura is visible (opacity=${item.auraOpacity})`)
       assert.equal(item.auraPointerEvents, 'none')
-      assert.ok(item.innerGapTop > 0.5 && item.innerGapLeft > 0.5 && item.innerGapRight > 0.5 && item.innerGapBottom > 0.5,
-        `${id} hollow ring inner boundary sits strictly outside .kode-bot-row (0px wallpaper occlusion): ${JSON.stringify(item)}`)
-      assert.equal(item.hitOpen, true, `${id} outer aura does not intercept clicks on .kode-bot-open`)
+      assert.ok(item.innerGapTop > 0.5 && item.innerGapLeft > 0.5 && item.innerGapBottom > 0.5,
+        `${id} hollow ring top/left/bottom sits strictly outside .kode-bot-row (0px wallpaper occlusion): ${JSON.stringify(item)}`)
+      if (item.selected) {
+        assert.equal(item.auraPadRight, 0, `${id} selected tab opens right side of status aura so it never slashes the bridge neck`)
+        assert.ok(item.auraRightDelta < 0.5, `${id} selected open-right aura stays flush with tab right edge (0px horizontal overflow)`)
+      } else {
+        assert.ok(item.innerGapRight > 0.5, `${id} unselected card keeps full 360deg hollow aura on right edge`)
+      }
+      assert.equal(item.hitOpen, true, `${id} outer aura and concave ears do not intercept clicks on .kode-bot-open`)
     }
     assert.equal(boxAudit['idle-sel'].auraOpacity, 0, 'idle selected card has no status aura')
-    assert.equal(boxAudit['running-sel'].afterWidth, 2.5, 'selected + running card shows orthogonal 2.5px Chrome left bar')
-    assert.equal(boxAudit['awaiting-sel'].afterWidth, 2.5, 'selected + awaiting card shows orthogonal 2.5px Chrome left bar')
-    assert.equal(boxAudit['idle-sel'].afterWidth, 2.5, 'selected + idle card shows orthogonal 2.5px Chrome left bar')
-    assert.equal(boxAudit['delegating'].afterContent, 'none', 'unselected card renders no left Chrome bar')
+    for (const id of ['running-sel', 'awaiting-sel', 'idle-sel']) {
+      const item = boxAudit[id]
+      assert.equal(item.rowBorderRightWidth, 0, `${id} selected folder-tab removes right border`)
+      assert.equal(item.rowBorderTopRightRadius, 0, `${id} selected folder-tab squares top-right corner`)
+      assert.equal(item.rowBorderBottomRightRadius, 0, `${id} selected folder-tab squares bottom-right corner`)
+      assert.ok(item.gapToSidebarRight < 0.5, `${id} selected folder-tab bridges flush to sidebar right seam (gap=${item.gapToSidebarRight})`)
+      assert.match(item.earBeforeBg, /radial-gradient/, `${id} renders top 8px concave fillet ear`)
+      assert.match(item.earAfterBg, /radial-gradient/, `${id} renders bottom 8px concave fillet ear`)
+      assert.equal(item.earBeforePointer, 'none', `${id} top concave ear never steals pointer events`)
+      assert.equal(item.earAfterPointer, 'none', `${id} bottom concave ear never steals pointer events`)
+    }
+    assert.equal(boxAudit['delegating'].earBeforeBg, 'none', 'unselected card renders no concave fillet ear')
 
     // 2. v6 C1 + Plan A lifecycle motion audit:
     //    - working partner cards (running, delegating) stream ::before (top L->R) & ::after (rotate(180deg) bottom R->L) via kode-aura-stream-260 + soft wash
@@ -969,6 +1002,102 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     assert.equal(focusAudit.activeId, 'open-running-sel', 'Tab focuses the first partner card trigger')
     assert.equal(focusAudit.outlineStyle, 'solid', 'keyboard focus renders a visible focus ring')
     assert.equal(focusAudit.outlineOffset, 4, 'outermost focus ring sits outside the -2.5px status aura')
+
+    // 6. Proposal A scrollable solo container audit: dark/light themes, 6 states, 0px horizontal overflow, hover gear/pending hit-testing, and reduced-motion transitions
+    const scrollAudit = await evalJs(`(() => {
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:420px;top:16px;width:256px;height:280px;display:flex;flex-direction:column;padding:0 8px;box-sizing:border-box;background:var(--dsw-specific-sidebar-fill);--dsh-sidebar-inline-padding:8px;--dsh-scrollbar-width:6px;';
+      host.innerHTML = \`
+        <section class="kode-bots-section is-solo" style="height:100%">
+          <div class="kode-bots-section-body" id="solo-scroller">
+            <div class="kode-bots-list is-sections">
+              \${['running','delegating','awaiting','done','failed','idle'].map((st, idx) => \`
+                <div class="kode-bot-line" id="solo-line-\${st}" data-bot-state="\${st}" \${idx === 0 ? 'data-selected="true"' : ''}>
+                  <div class="kode-bot-aura-glow" aria-hidden="true"><div class="kode-bot-outer-aura"></div></div>
+                  <div class="kode-bot-row kode-bot-item\${idx === 0 ? ' is-selected' : ''}">
+                    <button type="button" class="kode-bot-open" id="solo-open-\${st}" aria-label="\${st}"></button>
+                    <span class="kode-bot-meta">
+                      <span class="kode-bot-meta-top"><span class="kode-bot-name">\${st}</span><span class="kode-bot-time" id="solo-time-\${st}">刚刚</span></span>
+                      <span class="kode-bot-meta-bottom"><span class="kode-bot-sub">sub</span>\${st === 'awaiting' ? '<button type="button" class="kode-pending-badge" id="solo-pending-awaiting">待确认</button>' : ''}</span>
+                    </span>
+                  </div>
+                  <button type="button" class="kode-bot-gear" id="solo-gear-\${st}" aria-label="gear">G</button>
+                </div>
+              \`).join('')}
+            </div>
+          </div>
+        </section>\`;
+      document.body.appendChild(host);
+      const scroller = document.getElementById('solo-scroller');
+      const states = ['running','delegating','awaiting','done','failed','idle'];
+      const results = {};
+      for (const theme of ['dark', 'light']) {
+        if (theme === 'dark') document.body.setAttribute('data-ds-dark-theme', 'true');
+        else document.body.removeAttribute('data-ds-dark-theme');
+        results[theme] = {};
+        for (const st of states) {
+          for (const s of states) {
+            const ln = document.getElementById('solo-line-' + s);
+            const rw = ln.querySelector('.kode-bot-row');
+            if (s === st) { ln.setAttribute('data-selected', 'true'); rw.classList.add('is-selected'); }
+            else { ln.removeAttribute('data-selected'); rw.classList.remove('is-selected'); }
+          }
+          void scroller.offsetWidth;
+          const activeLine = document.getElementById('solo-line-' + st);
+          const activeRow = activeLine.querySelector('.kode-bot-row');
+          if (st === 'running') scroller.scrollTop = 0;
+          else activeLine.scrollIntoView({ block: 'nearest' });
+          void scroller.offsetWidth;
+          const sr = scroller.getBoundingClientRect();
+          const lr = activeLine.getBoundingClientRect();
+          const rr = activeRow.getBoundingClientRect();
+          const openBtn = document.getElementById('solo-open-' + st);
+          const gear = document.getElementById('solo-gear-' + st);
+          openBtn.focus();
+          const gr = gear.getBoundingClientRect();
+          const gearHit = document.elementFromPoint(gr.left + gr.width / 2, gr.top + gr.height / 2);
+          let pendingHit = true;
+          if (st === 'awaiting') {
+            const pb = document.getElementById('solo-pending-awaiting');
+            const pr = pb.getBoundingClientRect();
+            pendingHit = document.elementFromPoint(pr.left + pr.width / 2, pr.top + pr.height / 2)?.id === 'solo-pending-awaiting';
+          }
+          const timeEl = document.getElementById('solo-time-' + st);
+          timeEl.getAnimations().filter(a => a instanceof CSSTransition).forEach(a => a.finish());
+          results[theme][st] = {
+            horizOverflow: scroller.scrollWidth > scroller.clientWidth,
+            topEarUnclipped: st !== 'running' || (lr.top - 8 >= sr.top),
+            rightGap: Math.round((sr.right - rr.right) * 10) / 10,
+            gearHit: gearHit?.id === 'solo-gear-' + st,
+            pendingHit,
+            timeOpacityOnFocus: parseFloat(getComputedStyle(timeEl).opacity),
+          };
+        }
+      }
+      document.body.setAttribute('data-ds-dark-theme', 'true');
+      host.remove();
+      return results;
+    })()`)
+
+    for (const theme of ['dark', 'light']) {
+      for (const st of ['running', 'delegating', 'awaiting', 'done', 'failed', 'idle']) {
+        const entry = scrollAudit[theme][st]
+        assert.equal(entry.horizOverflow, false, `${theme}/${st} solo scrollable list has 0px horizontal overflow`)
+        assert.equal(entry.topEarUnclipped, true, `${theme}/${st} first card top 8px concave ear clears scrollport top edge`)
+        assert.equal(entry.gearHit, true, `${theme}/${st} selected card hover/focus gear button stays clickable`)
+        assert.equal(entry.pendingHit, true, `${theme}/${st} selected card PendingBadge stays clickable`)
+        assert.equal(entry.timeOpacityOnFocus, 0, `${theme}/${st} timestamp hides when gear gains focus`)
+      }
+    }
+
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+    const reducedTransition = await evalJs(`(() => ({
+      line: getComputedStyle(document.getElementById('line-running-sel')).transitionProperty,
+      row: getComputedStyle(document.getElementById('row-running-sel')).transitionProperty,
+    }))()`)
+    assert.equal(reducedTransition.line, 'none', 'prefers-reduced-motion disables .kode-bot-line transitions')
+    assert.equal(reducedTransition.row, 'none', 'prefers-reduced-motion disables .kode-bot-row transitions')
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   } finally {
     try { ws?.close() } catch {}
     try { chrome.kill('SIGKILL') } catch {}
