@@ -141,6 +141,14 @@ export function buildKodeNotifyToast(
   }
 }
 
+let desktopTargetVisibilityCheck: ((sessionId: string | number) => boolean) | undefined
+
+export function setDesktopNotificationVisibilityCheck(
+  check?: (sessionId: string | number) => boolean,
+) {
+  desktopTargetVisibilityCheck = check
+}
+
 function onUiMessage(message: ExtensionUiMessage) {
   // Absolute unread counts for the bots ride the same feed as the notices.
   if (isBotNotificationUiMessage(message)) {
@@ -151,7 +159,7 @@ function onUiMessage(message: ExtensionUiMessage) {
   if (message.extension === 'kode') {
     if (message.type === 'notify') {
       if (!message.desktop_only) pushToast(buildKodeNotifyToast(message))
-      if (message.bot_id) void notifyBotOnDesktop(message).catch((error) => console.warn('Desktop bot notification failed:', error))
+      if (message.bot_id) void notifyBotOnDesktop(message, desktopTargetVisibilityCheck).catch((error) => console.warn('Desktop bot notification failed:', error))
     }
     return
   }

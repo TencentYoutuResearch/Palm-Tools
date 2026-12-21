@@ -127,7 +127,7 @@
   import { pushToast, type Toast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
-  import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
+  import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, setDesktopNotificationVisibilityCheck, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
   import { alignSharedTabs, dshUnavailable, loadUiMode, saveUiMode, viewProgress, viewStartup, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, continueInTui, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
   import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
@@ -2344,6 +2344,13 @@
       // No mode-specific UI, polling, PTY or DSH process before the shared
       // event handlers, CLI inventory and bundled extension registry are ready.
       let needsSetup = false
+      setDesktopNotificationVisibilityCheck((targetSessionId) => {
+        if (chooserOpen || deviceView || panelView) return false
+        const tab = $activeTab
+        if (!tab) return false
+        return [tab.id, tab.sessionId, tab.dshSessionId, tab.guiRuntimeSessionId]
+          .some((key) => key != null && String(key) === String(targetSessionId))
+      })
       await prepareWorkspace({
         preferences: async () => { needsSetup = (await loadUiMode()) === null },
         events: startEventSubscriptions,
