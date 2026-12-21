@@ -9523,13 +9523,14 @@ if (turn?.status !== "closed") return null;
 				children: tail
 			});
 			const messageId = closing.finalNode.messageId;
-			const assistantActions = messageId === void 0 ? null : renderSlot("conversation.chat.assistant-actions", { messageId });
+			const quoteReplyText = assistantText(closing.blocks);
+			const assistantActions = messageId === void 0 ? null : renderSlot("conversation.chat.assistant-actions", { messageId, text: quoteReplyText, time: closing.time });
 			return (0, react_jsx_runtime.jsxs)("div", {
 				className: TurnTailNodeView_module_css_default.root,
 				"data-turn-tail": data.turn,
 				"data-actions-reveal": endsWithResponse ? "always" : "hover",
 				children: [tail, (0, react_jsx_runtime.jsx)(MessageIconActions, {
-					text: assistantText(closing.blocks),
+					text: quoteReplyText,
 					time: closing.time,
 					clock: "end",
 					onBranch: forkAllowed ? () => {

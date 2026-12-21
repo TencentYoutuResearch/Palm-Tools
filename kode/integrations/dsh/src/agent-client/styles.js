@@ -2504,6 +2504,13 @@ body[data-ds-dark-theme] .kode-norm-family{color:#93c5fd}
 .kode-queue-source{flex:0 1 auto;max-width:min(160px,36%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;border-radius:var(--dsw-radius-xs,4px);background:color-mix(in srgb,var(--dsw-alias-label-tertiary) 10%,transparent);color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:500;line-height:18px}
 .kode-queue-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary-dimmed)}
 .kode-queue-readonly{flex:none;display:inline-flex;align-items:center;height:18px;padding:0 6px;box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-base) 55%,transparent);color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:1;white-space:nowrap}
+/* Match the Chat action row's 28px controls and glyph axis; the quote preview
+   itself is capped and ellipsized by the official QuotePreview CSS. */
+.kode-quote-reply-action{display:inline-flex;align-items:center;justify-content:center;flex:none;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));box-sizing:border-box;padding:6px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+.kode-quote-reply-action>svg{flex:none;width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px))}
+@media(hover:hover){.kode-quote-reply-action:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}
+.kode-quote-reply-action:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
+@media(max-width:600px){[data-quote-preview]{max-width:min(72%,220px)}}
 `
 
     document.head.append(style)
