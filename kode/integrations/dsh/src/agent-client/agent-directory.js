@@ -36,12 +36,13 @@
   function ConversationNavigation({ native, ...props }) {
     const loading = useSyncExternalStore(sessionOpening.subscribe, sessionOpening.getSnapshot)
     const devicesSnap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
+    const hostState = typeof useTransportHostState === 'function' ? useTransportHostState() : undefined
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)
     if (devicesSnap.activeDeviceId) {
       const device = activeDirectoryDevice(devicesSnap)
       const state = activeDeviceState(devicesSnap)
       const session = target?.deviceId === device.device_id
-        ? devicesSnap.sessions.find(row => row.id === target.sessionId) : undefined
+        ? (devicesSnap.sessions.find(row => row.id === target.sessionId) ?? target.session) : undefined
       const body = session
         ? renderRemoteBoundary({ key: `remote:${device.device_id}:${session.id}` },
           h(RemoteDeviceConversation, { device, state, session, sessions: devicesSnap.sessions }))
@@ -49,7 +50,7 @@
       return h('div', { className: 'kode-conversation-navigation' },
         h('div', { className: 'kode-conversation-body' }, body))
     }
-    if (target?.kind === 'remote-device' && target.session) {
+    if (typeof isRemoteDeviceScope === 'function' && isRemoteDeviceScope(devicesSnap, hostState) && target?.kind === 'remote-device' && target.session) {
       const device = devicesSnap.devices.find(row => row.device_id === target.deviceId)
       if (device) return h('div', { className: 'kode-conversation-navigation' },
         h('div', { className: 'kode-conversation-body' },

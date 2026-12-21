@@ -193,7 +193,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     })
     wrapSlot(ctx, 'shell.leading', entry => typeof entry.component === 'function', native => props => {
       const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
-      return snap.activeDeviceId ? h('div', { className: 'kode-remote-shell-leading' }, h(native, props), h(DeviceSwitcherBar, { wide: false })) : h(native, props)
+      const hostState = useTransportHostState()
+      return isRemoteDeviceScope(snap, hostState) ? h('div', { className: 'kode-remote-shell-leading' }, h(native, props), h(DeviceSwitcherBar, { wide: false })) : h(native, props)
     })
     wrapSlot(ctx, 'rightbar', entry => typeof entry.component === 'function', native => props => {
       const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
@@ -462,8 +463,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           const message = event.detail
           if (message?.type === 'kode-panels' && Array.isArray(message.panels)) showPanels(message.panels)
           if (message?.type === 'kode-panel-closed') scope.layout.selectPanel(null)
-          if (!devicesSnapshot.activeDeviceId && message?.type === 'kode-open-panel' && typeof message.panel === 'string') scope.layout.selectPanel(message.panel)
-          if (!devicesSnapshot.activeDeviceId && message?.type === 'kode-open-bot' && typeof message.botId === 'string') {
+          if (!isRemoteDeviceScope() && message?.type === 'kode-open-panel' && typeof message.panel === 'string') scope.layout.selectPanel(message.panel)
+          if (!isRemoteDeviceScope() && message?.type === 'kode-open-bot' && typeof message.botId === 'string') {
             void botsCall({
               action: 'greet',
               id: message.botId,
@@ -482,11 +483,17 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         }, 'kode.extension-panels')
       }
       const enforceDevicePanel = () => {
-        if (devicesSnapshot.activeDeviceId && scope.layout.panelInfo?.getSnapshot()?.activePanelId) {
+        if (isRemoteDeviceScope() && scope.layout.panelInfo?.getSnapshot()?.activePanelId) {
           scope.layout.selectPanel(null)
         }
       }
-      scope.effect(() => scope.layout.panelInfo?.subscribe(enforceDevicePanel), 'kode.device-panel-scope')
+      scope.effect(() => {
+        const offPanel = scope.layout.panelInfo?.subscribe(enforceDevicePanel)
+        const offDevices = devicesStore.subscribe(enforceDevicePanel)
+        const offTransport = transport?.subscribe?.(enforceDevicePanel)
+        enforceDevicePanel()
+        return () => { offPanel?.(); offDevices?.(); offTransport?.() }
+      }, 'kode.device-panel-scope')
       closeKodePanel = () => { scope.layout.selectPanel(null) }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
       openMemoryPage = target => {
@@ -499,7 +506,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       openWorktreesPage = () => { scope.layout.selectPanel('kode-worktrees') }
       const onMemoryShortcut = event => {
-        if (!devicesSnapshot.activeDeviceId && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {
+        if (!isRemoteDeviceScope() && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {
           event.preventDefault()
           scope.layout.selectPanel('kode-memory')
         }
