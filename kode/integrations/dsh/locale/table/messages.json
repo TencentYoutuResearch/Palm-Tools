@@ -1613,13 +1613,13 @@
       "pt": "Sobre"
     },
     "关注与定时": {
-      "en": "Watches and schedules",
-      "ja": "ウォッチとスケジュール",
-      "es": "Seguimiento y programación",
-      "fr": "Suivis et planifications",
-      "de": "Überwachungen und Zeitpläne",
-      "ru": "Отслеживание и расписания",
-      "pt": "Acompanhamentos e agendamentos"
+      "en": "Watches",
+      "ja": "ウォッチ",
+      "es": "Seguimientos",
+      "fr": "Suivis",
+      "de": "Watches",
+      "ru": "Наблюдения",
+      "pt": "Acompanhamentos"
     },
     "管理 SSH 主机…": {
       "en": "Manage SSH hosts…",
@@ -12448,13 +12448,13 @@
       "ru": "Синхронизация аккаунта"
     },
     "账号与设备": {
-      "en": "Account & devices",
-      "de": "Konto & Geräte",
-      "es": "Cuenta y dispositivos",
-      "fr": "Compte et appareils",
-      "ja": "アカウントとデバイス",
-      "pt": "Conta e dispositivos",
-      "ru": "Аккаунт и устройства"
+      "en": "Account",
+      "ja": "アカウント",
+      "es": "Cuenta",
+      "fr": "Compte",
+      "de": "Konto",
+      "ru": "Аккаунт",
+      "pt": "Conta"
     },
     "账号与设备设置…": {
       "en": "Account and device settings…",
@@ -19621,31 +19621,31 @@
       "pt": "Branch do Git"
     },
     "Agent 与模型": {
-      "en": "Agents & models",
-      "ja": "Agent とモデル",
-      "es": "Agentes y modelos",
-      "fr": "Agents et modèles",
-      "de": "Agents & Modelle",
-      "ru": "Агенты и модели",
-      "pt": "Agentes e modelos"
+      "en": "Agents",
+      "ja": "Agent",
+      "es": "Agentes",
+      "fr": "Agents",
+      "de": "Agents",
+      "ru": "Агенты",
+      "pt": "Agentes"
     },
     "协作与委派": {
-      "en": "Collaboration & delegation",
-      "ja": "コラボと委任",
-      "es": "Colaboración y delegación",
-      "fr": "Collaboration et délégation",
-      "de": "Zusammenarbeit & Delegation",
-      "ru": "Совместная работа и делегирование",
-      "pt": "Colaboração e delegação"
+      "en": "Delegation",
+      "ja": "委任",
+      "es": "Delegación",
+      "fr": "Délégation",
+      "de": "Delegation",
+      "ru": "Делегирование",
+      "pt": "Delegação"
     },
     "会话与通知": {
-      "en": "Sessions & notifications",
-      "ja": "セッションと通知",
-      "es": "Sesiones y notificaciones",
-      "fr": "Sessions et notifications",
-      "de": "Sitzungen & Benachrichtigungen",
-      "ru": "Сессии и уведомления",
-      "pt": "Sessões e notificações"
+      "en": "Sessions",
+      "ja": "セッション",
+      "es": "Sesiones",
+      "fr": "Sessions",
+      "de": "Sitzungen",
+      "ru": "Сессии",
+      "pt": "Sessões"
     },
     "当前过滤条件下无关联连线": {
       "en": "No linked memories under the current filter",
@@ -19828,13 +19828,13 @@
       "pt": "Identidade"
     },
     "模型与运行": {
-      "en": "Model & Runtime",
-      "ja": "モデルと実行",
-      "es": "Modelo y ejecución",
-      "fr": "Modèle et exécution",
-      "de": "Modell & Laufzeit",
-      "ru": "Модель и запуск",
-      "pt": "Modelo e execução"
+      "en": "Runtime",
+      "ja": "実行設定",
+      "es": "Ejecución",
+      "fr": "Exécution",
+      "de": "Laufzeit",
+      "ru": "Запуск",
+      "pt": "Execução"
     },
     "委派": {
       "en": "Delegation",
@@ -21338,6 +21338,1491 @@
       "de": "Folgt den globalen Einstellungen (derzeit Nur explizit; keine automatische Regel. Zum Erzwingen auf „Unabhängig aktivieren“ wechseln).",
       "ru": "Следует глобальной настройке (сейчас «Только явно», автоправило не подставляется; выберите «Включить отдельно», чтобы включить принудительно).",
       "pt": "Segue a configuração global (atualmente Apenas explícito; nenhuma regra automática é injetada. Mude para Ativar independentemente para forçar)."
+    },
+    "插件与技能": {
+      "en": "Plugins",
+      "ja": "プラグイン",
+      "es": "Plugins",
+      "fr": "Plugins",
+      "de": "Plugins",
+      "ru": "Плагины",
+      "pt": "Plugins"
+    },
+    "（不可用）": {
+      "en": "(Unavailable)",
+      "ja": "(利用不可)",
+      "es": "(No disponible)",
+      "fr": "(Indisponible)",
+      "de": "(Nicht verfügbar)",
+      "ru": "(Недоступно)",
+      "pt": "(Indisponível)"
+    },
+    "跟随 Agent 默认": {
+      "en": "Use Agent default",
+      "ja": "Agent の既定に従う",
+      "es": "Usar valor predeterminado del Agent",
+      "fr": "Valeur par défaut de l’Agent",
+      "de": "Agent-Standard verwenden",
+      "ru": "По умолчанию Agent",
+      "pt": "Usar padrão do Agent"
+    },
+    "绑定的 Agent 已移除，请重新选择。": {
+      "en": "The selected Agent was removed. Choose another one.",
+      "ja": "選択した Agent が削除されました。別の Agent を選択してください。",
+      "es": "El Agent seleccionado se eliminó. Elige otro.",
+      "fr": "L’Agent sélectionné a été supprimé. Choisissez-en un autre.",
+      "de": "Der ausgewählte Agent wurde entfernt. Bitte neu auswählen.",
+      "ru": "Выбранный Agent удалён. Выберите другой.",
+      "pt": "O Agent selecionado foi removido. Escolha outro."
+    },
+    "此 Agent 已不提供所选模型。": {
+      "en": "This Agent no longer offers the selected model.",
+      "ja": "この Agent では選択したモデルを利用できなくなりました。",
+      "es": "Este Agent ya no ofrece el modelo seleccionado.",
+      "fr": "Cet Agent ne propose plus le modèle sélectionné.",
+      "de": "Dieser Agent bietet das gewählte Modell nicht mehr an.",
+      "ru": "Этот Agent больше не поддерживает выбранную модель.",
+      "pt": "Este Agent não oferece mais o modelo selecionado."
+    },
+    "当前推理强度不可用。": {
+      "en": "The current reasoning effort is unavailable.",
+      "ja": "現在の推論強度は利用できません。",
+      "es": "La intensidad de razonamiento actual no está disponible.",
+      "fr": "L’effort de raisonnement actuel est indisponible.",
+      "de": "Die aktuelle Denkstärke ist nicht verfügbar.",
+      "ru": "Текущий уровень рассуждений недоступен.",
+      "pt": "O esforço de raciocínio atual está indisponível."
+    },
+    "当前模型参数不可用。": {
+      "en": "The current model options are unavailable.",
+      "ja": "現在のモデルパラメータは利用できません。",
+      "es": "Los parámetros del modelo actuales no están disponibles.",
+      "fr": "Les paramètres actuels du modèle sont indisponibles.",
+      "de": "Die aktuellen Modellparameter sind nicht verfügbar.",
+      "ru": "Текущие параметры модели недоступны.",
+      "pt": "Os parâmetros atuais do modelo estão indisponíveis."
+    },
+    "未指定 CLI": {
+      "en": "No CLI specified",
+      "ja": "CLI 未指定",
+      "es": "Sin CLI especificado",
+      "fr": "CLI non spécifié",
+      "de": "Keine CLI angegeben",
+      "ru": "CLI не указан",
+      "pt": "Nenhuma CLI especificada"
+    },
+    "职责名称": {
+      "en": "Role name",
+      "ja": "ロール名",
+      "es": "Nombre del rol",
+      "fr": "Nom du rôle",
+      "de": "Rollenname",
+      "ru": "Название роли",
+      "pt": "Nome da função"
+    },
+    "职责描述": {
+      "en": "Role description",
+      "ja": "ロールの説明",
+      "es": "Descripción del rol",
+      "fr": "Description du rôle",
+      "de": "Rollenbeschreibung",
+      "ru": "Описание роли",
+      "pt": "Descrição da função"
+    },
+    "继承上限": {
+      "en": "Inheritance limit",
+      "ja": "継承上限",
+      "es": "Límite de herencia",
+      "fr": "Limite d’héritage",
+      "de": "Vererbungsgrenze",
+      "ru": "Предел наследования",
+      "pt": "Limite de herança"
+    },
+    "未设置": {
+      "en": "Not set",
+      "ja": "未設定",
+      "es": "Sin configurar",
+      "fr": "Non défini",
+      "de": "Nicht festgelegt",
+      "ru": "Не задано",
+      "pt": "Não definido"
+    },
+    "开启": {
+      "en": "On",
+      "ja": "オン",
+      "es": "Activado",
+      "fr": "Activé",
+      "de": "An",
+      "ru": "Вкл.",
+      "pt": "Ativado"
+    },
+    "最大嵌套深度": {
+      "en": "Max nesting depth",
+      "ja": "最大ネスト深度",
+      "es": "Profundidad máxima de anidamiento",
+      "fr": "Profondeur d’imbrication maximale",
+      "de": "Maximale Verschachtelungstiefe",
+      "ru": "Макс. глубина вложенности",
+      "pt": "Profundidade máxima de aninhamento"
+    },
+    "同职责最大活跃子会话数": {
+      "en": "Max active child sessions per role",
+      "ja": "ロールごとのアクティブな子セッションの最大数",
+      "es": "Máximo de sesiones hijas activas por rol",
+      "fr": "Maximum de sessions enfants actives par rôle",
+      "de": "Max. aktive Untersitzungen pro Rolle",
+      "ru": "Макс. активных дочерних сессий на роль",
+      "pt": "Máx. de sessões filhas ativas por função"
+    },
+    "取消删除": {
+      "en": "Cancel",
+      "ja": "キャンセル",
+      "es": "Cancelar",
+      "fr": "Annuler",
+      "de": "Abbrechen",
+      "ru": "Отмена",
+      "pt": "Cancelar"
+    },
+    "保存职责": {
+      "en": "Save role",
+      "ja": "ロールを保存",
+      "es": "Guardar rol",
+      "fr": "Enregistrer le rôle",
+      "de": "Rolle speichern",
+      "ru": "Сохранить роль",
+      "pt": "Salvar função"
+    },
+    "需修复": {
+      "en": "Needs fixing",
+      "ja": "修正が必要",
+      "es": "Requiere corrección",
+      "fr": "À corriger",
+      "de": "Korrektur nötig",
+      "ru": "Требует исправления",
+      "pt": "Precisa de correção"
+    },
+    "暂无委派职责": {
+      "en": "No delegation roles yet",
+      "ja": "委任ロールはまだありません",
+      "es": "Aún no hay roles de delegación",
+      "fr": "Aucun rôle de délégation",
+      "de": "Noch keine Delegationsrollen",
+      "ru": "Ролей делегирования пока нет",
+      "pt": "Nenhuma função de delegação ainda"
+    },
+    "添加职责": {
+      "en": "Add role",
+      "ja": "ロールを追加",
+      "es": "Añadir rol",
+      "fr": "Ajouter un rôle",
+      "de": "Rolle hinzufügen",
+      "ru": "Добавить роль",
+      "pt": "Adicionar função"
+    },
+    "新职责": {
+      "en": "New role",
+      "ja": "新しいロール",
+      "es": "Nuevo rol",
+      "fr": "Nouveau rôle",
+      "de": "Neue Rolle",
+      "ru": "Новая роль",
+      "pt": "Nova função"
+    },
+    "启用新职责": {
+      "en": "Enable new role",
+      "ja": "新しいロールを有効化",
+      "es": "Activar nuevo rol",
+      "fr": "Activer le nouveau rôle",
+      "de": "Neue Rolle aktivieren",
+      "ru": "Включить новую роль",
+      "pt": "Ativar nova função"
+    },
+    "职责配置读取失败，请重试。": {
+      "en": "Failed to load role settings. Try again.",
+      "ja": "ロール設定の読み込みに失敗しました。再試行してください。",
+      "es": "No se pudo cargar la configuración de roles. Inténtalo de nuevo.",
+      "fr": "Échec du chargement de la configuration des rôles. Réessayez.",
+      "de": "Rollenkonfiguration konnte nicht geladen werden. Bitte erneut versuchen.",
+      "ru": "Не удалось загрузить настройки ролей. Повторите попытку.",
+      "pt": "Falha ao carregar a configuração de funções. Tente novamente."
+    },
+    "读取职责失败，请重试。": {
+      "en": "Failed to load roles. Try again.",
+      "ja": "ロールの読み込みに失敗しました。再試行してください。",
+      "es": "No se pudieron cargar los roles. Inténtalo de nuevo.",
+      "fr": "Échec du chargement des rôles. Réessayez.",
+      "de": "Rollen konnten nicht geladen werden. Bitte erneut versuchen.",
+      "ru": "Не удалось загрузить роли. Повторите попытку.",
+      "pt": "Falha ao carregar as funções. Tente novamente."
+    },
+    "保存职责失败，请重试。": {
+      "en": "Failed to save role. Try again.",
+      "ja": "ロールの保存に失敗しました。再試行してください。",
+      "es": "No se pudo guardar el rol. Inténtalo de nuevo.",
+      "fr": "Échec de l’enregistrement du rôle. Réessayez.",
+      "de": "Rolle konnte nicht gespeichert werden. Bitte erneut versuchen.",
+      "ru": "Не удалось сохранить роль. Повторите попытку.",
+      "pt": "Falha ao salvar a função. Tente novamente."
+    },
+    "会话委派": {
+      "en": "Session delegation",
+      "ja": "セッション委任",
+      "es": "Delegación de sesiones",
+      "fr": "Délégation de sessions",
+      "de": "Sitzungsdelegation",
+      "ru": "Делегирование сессий",
+      "pt": "Delegação de sessões"
+    },
+    "委派触发与职责": {
+      "en": "Delegation triggers & roles",
+      "ja": "委任トリガーとロール",
+      "es": "Disparadores y roles de delegación",
+      "fr": "Déclencheurs et rôles de délégation",
+      "de": "Delegationsauslöser & Rollen",
+      "ru": "Триггеры и роли делегирования",
+      "pt": "Gatilhos e funções de delegação"
+    },
+    "定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。": {
+      "en": "Choose when to delegate to child sessions, and set the Agent and model options for each role.",
+      "ja": "いつ子セッションに委任するかを定義し、役割ごとに Agent とモデル設定を指定します。",
+      "es": "Define cuándo delegar a sesiones hijas y asigna el Agent y los parámetros del modelo a cada rol.",
+      "fr": "Définissez quand déléguer aux sessions enfants et l’Agent et les paramètres du modèle de chaque rôle.",
+      "de": "Lege fest, wann an Untersitzungen delegiert wird, und setze Agent und Modelloptionen pro Rolle.",
+      "ru": "Определите, когда делегировать в дочерние сессии, и задайте Agent и параметры модели для каждой роли.",
+      "pt": "Defina quando delegar para sessões filhas e configure o Agent e o modelo de cada função."
+    },
+    "正在读取职责": {
+      "en": "Loading roles",
+      "ja": "ロールを読み込み中",
+      "es": "Cargando roles",
+      "fr": "Chargement des rôles",
+      "de": "Rollen werden geladen",
+      "ru": "Загрузка ролей",
+      "pt": "Carregando funções"
+    },
+    "职责配置已更新，请重新加载后编辑。": {
+      "en": "Role settings changed. Reload before editing.",
+      "ja": "ロール設定が更新されました。再読み込み後に編集してください。",
+      "es": "La configuración de roles cambió. Recarga antes de editar.",
+      "fr": "La configuration des rôles a changé. Rechargez avant de modifier.",
+      "de": "Rollenkonfiguration wurde aktualisiert. Vor dem Bearbeiten neu laden.",
+      "ru": "Настройки ролей обновлены. Перезагрузите перед редактированием.",
+      "pt": "A configuração de funções mudou. Recarregue antes de editar."
+    },
+    "重新加载": {
+      "en": "Reload",
+      "ja": "再読み込み",
+      "es": "Recargar",
+      "fr": "Recharger",
+      "de": "Neu laden",
+      "ru": "Перезагрузить",
+      "pt": "Recarregar"
+    },
+    "会话协作与记忆": {
+      "en": "Session collaboration & memory",
+      "ja": "セッション連携とメモリ",
+      "es": "Colaboración y memoria de sesiones",
+      "fr": "Collaboration et mémoire des sessions",
+      "de": "Sitzungszusammenarbeit & Gedächtnis",
+      "ru": "Совместная работа сессий и память",
+      "pt": "Colaboração e memória de sessões"
+    },
+    "跨会话通信、AI 命名规则与长期共享记忆。": {
+      "en": "Cross-session messaging, AI naming rules and shared long-term memory.",
+      "ja": "セッション間通信、AI の命名規則、長期共有メモリ。",
+      "es": "Mensajería entre sesiones, reglas de nombres de IA y memoria compartida a largo plazo.",
+      "fr": "Messagerie entre sessions, règles de nommage IA et mémoire partagée à long terme.",
+      "de": "Nachrichten zwischen Sitzungen, KI-Namensregeln und gemeinsames Langzeitgedächtnis.",
+      "ru": "Обмен между сессиями, правила именования ИИ и общая долгосрочная память.",
+      "pt": "Mensagens entre sessões, regras de nomenclatura de IA e memória compartilhada de longo prazo."
+    },
+    "空闲释放时长": {
+      "en": "Idle release time",
+      "ja": "アイドル解放までの時間",
+      "es": "Tiempo de inactividad para liberar",
+      "fr": "Délai d’inactivité avant libération",
+      "de": "Leerlauf-Freigabezeit",
+      "ru": "Время простоя до освобождения",
+      "pt": "Tempo de inatividade para liberar"
+    },
+    "分钟": {
+      "en": "minutes",
+      "ja": "分",
+      "es": "minutos",
+      "fr": "minutes",
+      "de": "Minuten",
+      "ru": "минут",
+      "pt": "minutos"
+    },
+    "空闲超过此时长后停止 Agent 进程，保留会话记录。": {
+      "en": "Stops the Agent process after this idle time; conversation history is kept.",
+      "ja": "この時間アイドル状態が続くと Agent プロセスを停止します。会話履歴は保持されます。",
+      "es": "Detiene el proceso del Agent tras este tiempo de inactividad; se conserva el historial.",
+      "fr": "Arrête le processus de l’Agent après cette inactivité ; l’historique est conservé.",
+      "de": "Beendet den Agent-Prozess nach dieser Leerlaufzeit; der Verlauf bleibt erhalten.",
+      "ru": "Останавливает процесс Agent после этого времени простоя; история сохраняется.",
+      "pt": "Encerra o processo do Agent após esse tempo de inatividade; o histórico é mantido."
+    },
+    "归档保留期": {
+      "en": "Archive retention",
+      "ja": "アーカイブ保持期間",
+      "es": "Retención de archivos",
+      "fr": "Durée de conservation des archives",
+      "de": "Archiv-Aufbewahrungsdauer",
+      "ru": "Срок хранения архива",
+      "pt": "Retenção de arquivos"
+    },
+    "天": {
+      "en": "days",
+      "ja": "日",
+      "es": "días",
+      "fr": "jours",
+      "de": "Tage",
+      "ru": "дней",
+      "pt": "dias"
+    },
+    "超过保留期后仍需显式执行清理才会删除记录。": {
+      "en": "Records are only deleted after an explicit cleanup, even past the retention period.",
+      "ja": "保持期間を過ぎても、明示的にクリーンアップを実行するまで記録は削除されません。",
+      "es": "Pasado el periodo, los registros solo se eliminan con una limpieza explícita.",
+      "fr": "Au-delà de la durée, les données ne sont supprimées que par un nettoyage explicite.",
+      "de": "Auch nach Ablauf der Frist werden Einträge nur durch explizites Aufräumen gelöscht.",
+      "ru": "По истечении срока записи удаляются только при явной очистке.",
+      "pt": "Após o prazo, os registros só são excluídos com uma limpeza explícita."
+    },
+    "并发子会话上限": {
+      "en": "Max concurrent child sessions",
+      "ja": "同時子セッションの上限",
+      "es": "Máximo de sesiones hijas simultáneas",
+      "fr": "Maximum de sessions enfants simultanées",
+      "de": "Max. gleichzeitige Untersitzungen",
+      "ru": "Макс. одновременных дочерних сессий",
+      "pt": "Máx. de sessões filhas simultâneas"
+    },
+    "个": {
+      "en": "sessions",
+      "ja": "件",
+      "es": "sesiones",
+      "fr": "sessions",
+      "de": "Sitzungen",
+      "ru": "сессий",
+      "pt": "sessões"
+    },
+    "达到上限后新的子任务进入队列。": {
+      "en": "New subtasks queue up once the limit is reached.",
+      "ja": "上限に達すると新しいサブタスクはキューに入ります。",
+      "es": "Al alcanzar el límite, las nuevas subtareas entran en cola.",
+      "fr": "Au-delà de la limite, les nouvelles sous-tâches sont mises en file d’attente.",
+      "de": "Neue Teilaufgaben werden nach Erreichen des Limits in die Warteschlange gestellt.",
+      "ru": "После достижения лимита новые подзадачи встают в очередь.",
+      "pt": "Ao atingir o limite, novas subtarefas entram na fila."
+    },
+    "最近会话窗口": {
+      "en": "Recent session window",
+      "ja": "最近のセッション期間",
+      "es": "Ventana de sesiones recientes",
+      "fr": "Fenêtre des sessions récentes",
+      "de": "Zeitfenster für letzte Sitzungen",
+      "ru": "Окно недавних сессий",
+      "pt": "Janela de sessões recentes"
+    },
+    "默认列表只显示在线和该窗口内的会话。": {
+      "en": "The default list shows online sessions and those within this window.",
+      "ja": "既定のリストにはオンラインのセッションとこの期間内のセッションのみ表示されます。",
+      "es": "La lista predeterminada muestra las sesiones en línea y las de esta ventana.",
+      "fr": "La liste par défaut affiche les sessions en ligne et celles de cette fenêtre.",
+      "de": "Die Standardliste zeigt Online-Sitzungen und Sitzungen in diesem Zeitfenster.",
+      "ru": "Список по умолчанию показывает онлайн-сессии и сессии в этом окне.",
+      "pt": "A lista padrão mostra sessões online e as sessões dessa janela."
+    },
+    "按空闲时长释放进程、归档旧会话；默认只归档，不删除记录。": {
+      "en": "Release idle processes and archive old sessions. Archiving does not delete records.",
+      "ja": "アイドル時間でプロセスを解放し、古いセッションをアーカイブします。既定では削除しません。",
+      "es": "Libera procesos inactivos y archiva sesiones antiguas; por defecto no se eliminan registros.",
+      "fr": "Libère les processus inactifs et archive les anciennes sessions ; sans suppression par défaut.",
+      "de": "Gibt Prozesse bei Leerlauf frei und archiviert alte Sitzungen; standardmäßig ohne Löschung.",
+      "ru": "Освобождает простаивающие процессы и архивирует старые сессии; по умолчанию без удаления.",
+      "pt": "Libera processos ociosos e arquiva sessões antigas; por padrão, sem excluir registros."
+    },
+    "管理任务中断续接、协作会话自动清理与归档保留阈值。": {
+      "en": "Manage interrupted tasks, automatic cleanup of collaboration sessions and archive retention.",
+      "ja": "タスクの中断・再開、連携セッションの自動クリーンアップ、アーカイブ保持のしきい値を管理します。",
+      "es": "Gestiona tareas interrumpidas, limpieza automática de sesiones de colaboración y retención de archivos.",
+      "fr": "Gère les tâches interrompues, le nettoyage automatique des sessions collaboratives et la rétention des archives.",
+      "de": "Verwaltet unterbrochene Aufgaben, automatische Bereinigung von Kollaborationssitzungen und Archivfristen.",
+      "ru": "Управляет прерванными задачами, автоочисткой сессий совместной работы и сроком хранения архива.",
+      "pt": "Gerencia tarefas interrompidas, limpeza automática de sessões de colaboração e retenção de arquivos."
+    },
+    "会话生命周期": {
+      "en": "Session lifecycle",
+      "ja": "セッションライフサイクル",
+      "es": "Ciclo de vida de sesiones",
+      "fr": "Cycle de vie des sessions",
+      "de": "Sitzungslebenszyklus",
+      "ru": "Жизненный цикл сессий",
+      "pt": "Ciclo de vida das sessões"
+    },
+    "无法读取插件与技能配置": {
+      "en": "Could not load plugin & skill settings",
+      "ja": "プラグインとスキルの設定を読み込めません",
+      "es": "No se pudo cargar la configuración de plugins y skills",
+      "fr": "Impossible de charger les paramètres des plugins et compétences",
+      "de": "Plugin- & Skill-Einstellungen konnten nicht geladen werden",
+      "ru": "Не удалось загрузить настройки плагинов и навыков",
+      "pt": "Não foi possível carregar as configurações de plugins e skills"
+    },
+    "本地技能": {
+      "en": "Local skills",
+      "ja": "ローカルスキル",
+      "es": "Skills locales",
+      "fr": "Compétences locales",
+      "de": "Lokale Skills",
+      "ru": "Локальные навыки",
+      "pt": "Skills locais"
+    },
+    "更新目标主机的 Kode 插件后即可打开 agy 授权终端。": {
+      "en": "Update the Kode plugin on the target host to open the agy auth terminal.",
+      "ja": "対象ホストの Kode プラグインを更新すると agy 認証ターミナルを開けます。",
+      "es": "Actualiza el plugin de Kode en el host de destino para abrir la terminal de autorización de agy.",
+      "fr": "Mettez à jour le plugin Kode sur l’hôte cible pour ouvrir le terminal d’autorisation agy.",
+      "de": "Aktualisiere das Kode-Plugin auf dem Zielhost, um das agy-Autorisierungsterminal zu öffnen.",
+      "ru": "Обновите плагин Kode на целевом хосте, чтобы открыть терминал авторизации agy.",
+      "pt": "Atualize o plugin Kode no host de destino para abrir o terminal de autorização do agy."
+    },
+    "此插件尚未分配给任何伙伴，请在「插件与技能」页选择要安装的伙伴。": {
+      "en": "This plugin is not assigned to any partner yet. Choose one on the Plugins & skills page.",
+      "ja": "このプラグインはまだどのパートナーにも割り当てられていません。「プラグインとスキル」ページで対象を選択してください。",
+      "es": "Este plugin aún no está asignado a ningún compañero. Elige uno en la página de plugins y skills.",
+      "fr": "Ce plugin n’est encore assigné à aucun partenaire. Choisissez-en un sur la page Plugins et compétences.",
+      "de": "Dieses Plugin ist noch keinem Partner zugewiesen. Wähle einen auf der Seite „Plugins & Skills“.",
+      "ru": "Плагин ещё не назначен ни одному партнёру. Выберите партнёра на странице «Плагины и навыки».",
+      "pt": "Este plugin ainda não foi atribuído a nenhum parceiro. Escolha um na página de plugins e skills."
+    },
+    "同步失败": {
+      "en": "Sync failed",
+      "ja": "同期に失敗",
+      "es": "Sincronización fallida",
+      "fr": "Échec de la synchronisation",
+      "de": "Synchronisierung fehlgeschlagen",
+      "ru": "Синхронизация не удалась",
+      "pt": "Falha na sincronização"
+    },
+    "在 agy 原生面板中查看授权状态或登录": {
+      "en": "Check auth status or sign in from the native agy panel",
+      "ja": "agy の標準パネルで認証状態を確認、またはログイン",
+      "es": "Consulta el estado de autorización o inicia sesión en el panel nativo de agy",
+      "fr": "Vérifiez l’autorisation ou connectez-vous depuis le panneau natif d’agy",
+      "de": "Autorisierungsstatus prüfen oder im nativen agy-Panel anmelden",
+      "ru": "Проверьте статус авторизации или войдите в нативной панели agy",
+      "pt": "Verifique a autorização ou entre no painel nativo do agy"
+    },
+    "打开中…": {
+      "en": "Opening…",
+      "ja": "開いています…",
+      "es": "Abriendo…",
+      "fr": "Ouverture…",
+      "de": "Wird geöffnet…",
+      "ru": "Открытие…",
+      "pt": "Abrindo…"
+    },
+    "在 agy 中授权": {
+      "en": "Authorize",
+      "ja": "認証",
+      "es": "Autorizar",
+      "fr": "Autoriser",
+      "de": "Autorisieren",
+      "ru": "Авторизовать",
+      "pt": "Autorizar"
+    },
+    "启用此插件后可读取授权状态。": {
+      "en": "Enable this plugin to read its auth status.",
+      "ja": "このプラグインを有効にすると認証状態を読み込めます。",
+      "es": "Activa este plugin para leer su estado de autorización.",
+      "fr": "Activez ce plugin pour lire son état d’autorisation.",
+      "de": "Aktiviere dieses Plugin, um den Autorisierungsstatus zu lesen.",
+      "ru": "Включите плагин, чтобы читать статус авторизации.",
+      "pt": "Ative este plugin para ler o status de autorização."
+    },
+    "同步后即可查看这些 Agent 的授权状态。": {
+      "en": "Sync to see the auth status of these Agents.",
+      "ja": "同期するとこれらの Agent の認証状態を確認できます。",
+      "es": "Sincroniza para ver el estado de autorización de estos Agents.",
+      "fr": "Synchronisez pour voir l’état d’autorisation de ces Agents.",
+      "de": "Nach der Synchronisierung siehst du den Autorisierungsstatus dieser Agents.",
+      "ru": "После синхронизации будет доступен статус авторизации этих Agent.",
+      "pt": "Sincronize para ver o status de autorização desses Agents."
+    },
+    "更新并同步": {
+      "en": "Update & sync",
+      "ja": "更新して同期",
+      "es": "Actualizar y sincronizar",
+      "fr": "Mettre à jour et synchroniser",
+      "de": "Aktualisieren & synchronisieren",
+      "ru": "Обновить и синхронизировать",
+      "pt": "Atualizar e sincronizar"
+    },
+    "当前尚未分配给任何伙伴，跳过 MCP 授权检测。": {
+      "en": "Not assigned to any partner yet, so MCP auth checks are skipped.",
+      "ja": "まだどのパートナーにも割り当てられていないため、MCP 認証チェックをスキップします。",
+      "es": "Aún no asignado a ningún compañero; se omite la comprobación de autorización MCP.",
+      "fr": "Non encore assigné à un partenaire : la vérification d’autorisation MCP est ignorée.",
+      "de": "Noch keinem Partner zugewiesen; MCP-Autorisierungsprüfung wird übersprungen.",
+      "ru": "Пока не назначен ни одному партнёру — проверка авторизации MCP пропускается.",
+      "pt": "Ainda não atribuído a nenhum parceiro; a verificação de autorização MCP é ignorada."
+    },
+    "生效边界与子会话继承": {
+      "en": "Scope",
+      "ja": "適用範囲",
+      "es": "Ámbito",
+      "fr": "Périmètre",
+      "de": "Geltungsbereich",
+      "ru": "Область",
+      "pt": "Escopo"
+    },
+    "当前为全局生效：普通工作区与全部伙伴均加载此能力。": {
+      "en": "Active globally: regular workspaces and all partners load this capability.",
+      "ja": "現在はグローバルに有効です。通常のワークスペースとすべてのパートナーがこの機能を読み込みます。",
+      "es": "Activo globalmente: los espacios de trabajo normales y todos los compañeros cargan esta capacidad.",
+      "fr": "Actif globalement : les espaces de travail normaux et tous les partenaires chargent cette capacité.",
+      "de": "Global aktiv: normale Arbeitsbereiche und alle Partner laden diese Fähigkeit.",
+      "ru": "Действует глобально: обычные рабочие области и все партнёры загружают эту возможность.",
+      "pt": "Ativo globalmente: espaços de trabalho comuns e todos os parceiros carregam esse recurso."
+    },
+    "当前已停用，不向普通工作区或任何伙伴加载。": {
+      "en": "Currently disabled; not loaded for regular workspaces or any partner.",
+      "ja": "現在は無効で、通常のワークスペースやパートナーには読み込まれません。",
+      "es": "Actualmente desactivado; no se carga en espacios normales ni en ningún compañero.",
+      "fr": "Actuellement désactivé : non chargé pour les espaces de travail normaux ni les partenaires.",
+      "de": "Derzeit deaktiviert; wird für normale Arbeitsbereiche und keine Partner geladen.",
+      "ru": "Сейчас отключено: не загружается для обычных областей и партнёров.",
+      "pt": "Atualmente desativado; não é carregado em espaços comuns nem em parceiros."
+    },
+    "子会话 / 定时 Watch 继承": {
+      "en": "Child inheritance",
+      "ja": "子セッション継承",
+      "es": "Herencia hija",
+      "fr": "Héritage enfant",
+      "de": "Kind-Vererbung",
+      "ru": "Наследование детьми",
+      "pt": "Herança filha"
+    },
+    "已开启": {
+      "en": "Enabled",
+      "ja": "有効",
+      "es": "Activado",
+      "fr": "Activé",
+      "de": "Aktiviert",
+      "ru": "Включено",
+      "pt": "Ativado"
+    },
+    "默认不继承": {
+      "en": "Off by default",
+      "ja": "既定で継承なし",
+      "es": "Desactivado",
+      "fr": "Désactivé",
+      "de": "Standard aus",
+      "ru": "По умолчанию выкл.",
+      "pt": "Desativado"
+    },
+    "Token 用量": {
+      "en": "Token usage",
+      "ja": "Token 使用量",
+      "es": "Uso de tokens",
+      "fr": "Utilisation des tokens",
+      "de": "Token-Verbrauch",
+      "ru": "Использование токенов",
+      "pt": "Uso de tokens"
+    },
+    "Token + 预估费用 ($)": {
+      "en": "Tokens + estimated cost ($)",
+      "ja": "Token + 推定コスト ($)",
+      "es": "Tokens + coste estimado ($)",
+      "fr": "Tokens + coût estimé ($)",
+      "de": "Tokens + geschätzte Kosten ($)",
+      "ru": "Токены + примерная стоимость ($)",
+      "pt": "Tokens + custo estimado ($)"
+    },
+    "仅预估费用 ($)": {
+      "en": "Estimated cost only ($)",
+      "ja": "推定コストのみ ($)",
+      "es": "Solo coste estimado ($)",
+      "fr": "Coût estimé uniquement ($)",
+      "de": "Nur geschätzte Kosten ($)",
+      "ru": "Только примерная стоимость ($)",
+      "pt": "Apenas custo estimado ($)"
+    },
+    "仅额度光环，隐藏数字": {
+      "en": "Quota ring only, hide numbers",
+      "ja": "クォータリングのみ、数値を非表示",
+      "es": "Solo anillo de cuota, ocultar números",
+      "fr": "Anneau de quota uniquement, sans chiffres",
+      "de": "Nur Quota-Ring, Zahlen ausblenden",
+      "ru": "Только кольцо квоты, без чисел",
+      "pt": "Apenas anel de cota, ocultar números"
+    },
+    "已就绪": {
+      "en": "Ready",
+      "ja": "準備完了",
+      "es": "Listo",
+      "fr": "Prêt",
+      "de": "Bereit",
+      "ru": "Готово",
+      "pt": "Pronto"
+    },
+    "未检出": {
+      "en": "Not detected",
+      "ja": "未検出",
+      "es": "No detectado",
+      "fr": "Non détecté",
+      "de": "Nicht erkannt",
+      "ru": "Не обнаружено",
+      "pt": "Não detectado"
+    },
+    "自动 · 全部就绪": {
+      "en": "Auto · all ready",
+      "ja": "自動 · すべて準備完了",
+      "es": "Automático · todo listo",
+      "fr": "Auto · tout prêt",
+      "de": "Automatisch · alle bereit",
+      "ru": "Авто · всё готово",
+      "pt": "Automático · tudo pronto"
+    },
+    "已隐藏全部": {
+      "en": "Hidden",
+      "ja": "非表示",
+      "es": "Ocultos",
+      "fr": "Masqués",
+      "de": "Ausgeblendet",
+      "ru": "Скрыто",
+      "pt": "Ocultos"
+    },
+    "选择刘海显示的 CLI": {
+      "en": "Choose CLIs shown in the notch",
+      "ja": "ノッチに表示する CLI を選択",
+      "es": "Elige las CLI que se muestran en la notch",
+      "fr": "Choisissez les CLI affichées dans la notch",
+      "de": "CLIs für die Notch auswählen",
+      "ru": "Выберите CLI для «челки»",
+      "pt": "Escolha as CLI exibidas na notch"
+    },
+    "刘海 CLI 显示模式": {
+      "en": "Notch CLI display mode",
+      "ja": "ノッチの CLI 表示モード",
+      "es": "Modo de visualización de CLI en la notch",
+      "fr": "Mode d’affichage des CLI dans la notch",
+      "de": "Anzeigemodus der Notch-CLIs",
+      "ru": "Режим показа CLI в «челке»",
+      "pt": "Modo de exibição de CLI na notch"
+    },
+    "自动显示全部就绪 CLI": {
+      "en": "Show all ready CLIs automatically",
+      "ja": "準備完了の CLI をすべて自動表示",
+      "es": "Mostrar automáticamente todas las CLI listas",
+      "fr": "Afficher automatiquement toutes les CLI prêtes",
+      "de": "Alle bereiten CLIs automatisch anzeigen",
+      "ru": "Показывать все готовые CLI автоматически",
+      "pt": "Mostrar automaticamente todas as CLI prontas"
+    },
+    "随本机安装与登录状态自动增减": {
+      "en": "Updates automatically with local installs and sign-ins",
+      "ja": "ローカルのインストールとログイン状態に応じて自動で増減",
+      "es": "Se ajusta automáticamente según instalaciones e inicios de sesión locales",
+      "fr": "S’ajuste automatiquement aux installations et connexions locales",
+      "de": "Passt sich automatisch an lokale Installationen und Anmeldungen an",
+      "ru": "Автоматически меняется при установке и входе на этом компьютере",
+      "pt": "Ajusta-se automaticamente a instalações e logins locais"
+    },
+    "自定义显示的 CLI": {
+      "en": "Choose CLIs to show",
+      "ja": "表示する CLI をカスタマイズ",
+      "es": "Personalizar las CLI mostradas",
+      "fr": "Personnaliser les CLI affichées",
+      "de": "Angezeigte CLIs anpassen",
+      "ru": "Настроить отображаемые CLI",
+      "pt": "Personalizar as CLI exibidas"
+    },
+    "手动隐藏不想在刘海常驻的订阅光环": {
+      "en": "Hide subscription rings you don't want pinned in the notch",
+      "ja": "ノッチに常駐させたくないサブスクのリングを手動で非表示",
+      "es": "Oculta manualmente los anillos de suscripción que no quieres fijar en la notch",
+      "fr": "Masquez les anneaux d’abonnement à ne pas épingler dans la notch",
+      "de": "Nicht gewünschte Abo-Ringe manuell aus der Notch ausblenden",
+      "ru": "Вручную скрывайте кольца подписок, не нужные в «челке»",
+      "pt": "Oculte manualmente os anéis de assinatura que não quer fixar na notch"
+    },
+    "新装 CLI 默认显示": {
+      "en": "Show newly installed CLIs by default",
+      "ja": "新しくインストールした CLI を既定で表示",
+      "es": "Mostrar por defecto las CLI recién instaladas",
+      "fr": "Afficher par défaut les CLI nouvellement installées",
+      "de": "Neu installierte CLIs standardmäßig anzeigen",
+      "ru": "Показывать новые CLI по умолчанию",
+      "pt": "Mostrar por padrão CLIs recém-instaladas"
+    },
+    "仅 Token": {
+      "en": "Tokens only",
+      "ja": "Token のみ",
+      "es": "Solo tokens",
+      "fr": "Tokens uniquement",
+      "de": "Nur Tokens",
+      "ru": "Только токены",
+      "pt": "Apenas tokens"
+    },
+    "Token + 费用 ($)": {
+      "en": "Tokens + cost ($)",
+      "ja": "Token + コスト ($)",
+      "es": "Tokens + coste ($)",
+      "fr": "Tokens + coût ($)",
+      "de": "Tokens + Kosten ($)",
+      "ru": "Токены + стоимость ($)",
+      "pt": "Tokens + custo ($)"
+    },
+    "仅费用 ($)": {
+      "en": "Cost only ($)",
+      "ja": "コストのみ ($)",
+      "es": "Solo coste ($)",
+      "fr": "Coût uniquement ($)",
+      "de": "Nur Kosten ($)",
+      "ru": "Только стоимость ($)",
+      "pt": "Apenas custo ($)"
+    },
+    "不显示（仅光环）": {
+      "en": "Hidden (ring only)",
+      "ja": "非表示（リングのみ）",
+      "es": "Oculto (solo anillo)",
+      "fr": "Masqué (anneau seul)",
+      "de": "Ausblenden (nur Ring)",
+      "ru": "Скрыто (только кольцо)",
+      "pt": "Oculto (só anel)"
+    },
+    "控制顶部 Token 刘海、订阅额度 CLI 环与右侧费用读数。": {
+      "en": "Controls the top Token notch, subscription quota CLI rings and the cost readout on the right.",
+      "ja": "上部の Token ノッチ、サブスクのクォータリング、右側のコスト表示を制御します。",
+      "es": "Controla la notch de Token, los anillos de cuota de suscripción y el coste a la derecha.",
+      "fr": "Contrôle la notch Token, les anneaux de quota d’abonnement et le coût affiché à droite.",
+      "de": "Steuert die Token-Notch oben, Abo-Quota-Ringe und die Kostenanzeige rechts.",
+      "ru": "Управляет верхней «челкой» токенов, кольцами квот подписок и стоимостью справа.",
+      "pt": "Controla a notch de Token, os anéis de cota de assinatura e o custo à direita."
+    },
+    "状态栏与刘海": {
+      "en": "Status bar & notch",
+      "ja": "ステータスバーとノッチ",
+      "es": "Barra de estado y notch",
+      "fr": "Barre d’état et notch",
+      "de": "Statusleiste & Notch",
+      "ru": "Строка состояния и «челка»",
+      "pt": "Barra de status e notch"
+    },
+    "刘海右侧读数": {
+      "en": "Notch right-side readout",
+      "ja": "ノッチ右側の読み取り値",
+      "es": "Lectura a la derecha de la notch",
+      "fr": "Valeur à droite de la notch",
+      "de": "Anzeige rechts der Notch",
+      "ru": "Показатель справа от «челки»",
+      "pt": "Leitura à direita da notch"
+    },
+    "控制收起态右翼展示 Token、预估 API 折算费用 ($) 或仅保留光环。": {
+      "en": "Controls whether the collapsed right wing shows tokens, estimated API cost ($) or just the ring.",
+      "ja": "折りたたみ時の右翼に Token、推定 API コスト ($)、またはリングのみを表示するかを制御します。",
+      "es": "Controla si el ala derecha plegada muestra tokens, coste API estimado ($) o solo el anillo.",
+      "fr": "Contrôle l’affichage de l’aile droite repliée : tokens, coût API estimé ($) ou anneau seul.",
+      "de": "Legt fest, ob der eingeklappte rechte Flügel Tokens, geschätzte API-Kosten ($) oder nur den Ring zeigt.",
+      "ru": "Определяет, что показывает свёрнутое правое крыло: токены, примерную стоимость API ($) или только кольцо.",
+      "pt": "Controla se a ala direita recolhida mostra tokens, custo estimado de API ($) ou só o anel."
+    },
+    "刘海订阅额度 CLI": {
+      "en": "Notch subscription CLI rings",
+      "ja": "ノッチのサブスククォータ CLI",
+      "es": "CLI de cuota de suscripción en la notch",
+      "fr": "CLI de quota d’abonnement dans la notch",
+      "de": "Abo-Quota-CLIs in der Notch",
+      "ru": "CLI квот подписок в «челке»",
+      "pt": "CLI de cotas de assinatura na notch"
+    },
+    "自动显示本机全部已就绪订阅 CLI；点开可自定义筛选。": {
+      "en": "Shows all ready subscription CLIs on this machine; open to customize the filter.",
+      "ja": "本機の準備完了なサブスク CLI をすべて自動表示します。開いて絞り込みをカスタマイズできます。",
+      "es": "Muestra todas las CLI de suscripción listas en este equipo; ábrelo para personalizar el filtro.",
+      "fr": "Affiche toutes les CLI d’abonnement prêtes sur cette machine ; ouvrez pour personnaliser le filtre.",
+      "de": "Zeigt alle bereiten Abo-CLIs auf diesem Rechner; zum Filtern öffnen.",
+      "ru": "Показывает все готовые CLI подписок на этом компьютере; откройте для настройки фильтра.",
+      "pt": "Mostra todas as CLI de assinatura prontas nesta máquina; abra para personalizar o filtro."
+    },
+    "自定义显示（新装 CLI 默认加入显示）。": {
+      "en": "Custom display (newly installed CLIs are added by default).",
+      "ja": "カスタム表示（新しくインストールした CLI は既定で追加）。",
+      "es": "Visualización personalizada (las CLI nuevas se añaden por defecto).",
+      "fr": "Affichage personnalisé (les nouvelles CLI sont ajoutées par défaut).",
+      "de": "Benutzerdefinierte Anzeige (neu installierte CLIs werden automatisch aufgenommen).",
+      "ru": "Настраиваемый показ (новые CLI добавляются по умолчанию).",
+      "pt": "Exibição personalizada (CLIs novas são adicionadas por padrão)."
+    },
+    "自定义白名单（仅显示已勾选的 CLI）。": {
+      "en": "Custom allowlist (only checked CLIs are shown).",
+      "ja": "カスタム許可リスト（チェックした CLI のみ表示）。",
+      "es": "Lista blanca personalizada (solo se muestran las CLI marcadas).",
+      "fr": "Liste blanche personnalisée (seules les CLI cochées sont affichées).",
+      "de": "Eigene Zulassungsliste (nur ausgewählte CLIs werden angezeigt).",
+      "ru": "Свой белый список (показываются только отмеченные CLI).",
+      "pt": "Lista de permissões personalizada (só as CLI marcadas aparecem)."
+    },
+    "仅控制刘海与展开面板顶部的订阅额度项；下方跨设备 Token 与费用汇总仍统计全部 CLI。": {
+      "en": "Only affects notch and panel quota items; totals below still cover all CLIs.",
+      "ja": "ノッチとパネル上部のクォータ項目のみに影響し、下の集計は全 CLI が対象です。",
+      "es": "Solo afecta a los elementos de cuota de la notch y el panel; los totales siguen cubriendo todas las CLI.",
+      "fr": "N’affecte que les quotas de la notch et du panneau ; les totaux couvrent toujours toutes les CLI.",
+      "de": "Betrifft nur Quota-Einträge in Notch und Panel; Summen unten umfassen weiterhin alle CLIs.",
+      "ru": "Влияет только на квоты в «челке» и панели; итоги ниже охватывают все CLI.",
+      "pt": "Só afeta as cotas da notch e do painel; os totais abaixo ainda incluem todas as CLI."
+    },
+    "管理 macOS 通知授权以及完成或等待操作时的提醒。": {
+      "en": "Manage macOS notification permission and alerts when actions finish or need attention.",
+      "ja": "macOS の通知許可と、完了・待機操作時の通知を管理します。",
+      "es": "Gestiona el permiso de notificaciones de macOS y los avisos al completar o esperar acciones.",
+      "fr": "Gère l’autorisation des notifications macOS et les alertes de fin ou d’attente d’actions.",
+      "de": "Verwaltet die macOS-Benachrichtigungsberechtigung sowie Hinweise zu abgeschlossenen oder wartenden Aktionen.",
+      "ru": "Управляет разрешением уведомлений macOS и оповещениями о завершении или ожидании действий.",
+      "pt": "Gerencia a permissão de notificações do macOS e os avisos ao concluir ou aguardar ações."
+    },
+    "服务与电源": {
+      "en": "Service & power",
+      "ja": "サービスと電源",
+      "es": "Servicio y energía",
+      "fr": "Service et alimentation",
+      "de": "Dienst & Energie",
+      "ru": "Служба и питание",
+      "pt": "Serviço e energia"
+    },
+    "查看主机服务版本、重启恢复与息屏保持唤醒。": {
+      "en": "Check the host service version, restart recovery and keep-awake settings.",
+      "ja": "ホストサービスのバージョン、再起動復旧、スリープ防止の設定を確認します。",
+      "es": "Consulta la versión del servicio del host, la recuperación tras reinicio y el modo de mantener despierto.",
+      "fr": "Consultez la version du service hôte, la reprise après redémarrage et le réglage de veille.",
+      "de": "Zeigt Host-Dienstversion, Neustart-Wiederherstellung und Wachhalte-Einstellungen.",
+      "ru": "Проверка версии службы хоста, восстановления после перезапуска и настроек бодрствования.",
+      "pt": "Veja a versão do serviço do host, a recuperação após reinício e os ajustes de manter acordado."
+    },
+    "头像与会话背景": {
+      "en": "Avatars & chat background",
+      "ja": "アバターと会話の背景",
+      "es": "Avatares y fondo del chat",
+      "fr": "Avatars et fond de discussion",
+      "de": "Avatare & Chat-Hintergrund",
+      "ru": "Аватары и фон чата",
+      "pt": "Avatares e fundo do chat"
+    },
+    "新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。": {
+      "en": "New sessions live in ~/.kode/codex-home, hidden from the Codex desktop app; they share sign-in and settings.",
+      "ja": "新しいセッションは ~/.kode/codex-home に保存され、Codex デスクトップには表示されません。ログインと設定は共有します。",
+      "es": "Las nuevas sesiones se guardan en ~/.kode/codex-home y no aparecen en la app de escritorio de Codex; comparten inicio de sesión y ajustes.",
+      "fr": "Les nouvelles sessions résident dans ~/.kode/codex-home, invisibles dans l’app Codex ; connexion et paramètres partagés.",
+      "de": "Neue Sitzungen liegen in ~/.kode/codex-home, erscheinen nicht in der Codex-Desktop-App und teilen Anmeldung sowie Einstellungen.",
+      "ru": "Новые сессии хранятся в ~/.kode/codex-home и не видны в десктопном Codex; вход и настройки общие.",
+      "pt": "Novas sessões ficam em ~/.kode/codex-home e não aparecem no app desktop do Codex; login e configurações são compartilhados."
+    },
+    "新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。": {
+      "en": "New sessions live in ~/.kode/codebuddy-home, hidden from CodeBuddy; they share sign-in and settings.",
+      "ja": "新しいセッションは ~/.kode/codebuddy-home に保存され、CodeBuddy には表示されません。ログインと設定は共有します。",
+      "es": "Las nuevas sesiones se guardan en ~/.kode/codebuddy-home y no aparecen en CodeBuddy; comparten inicio de sesión y ajustes.",
+      "fr": "Les nouvelles sessions résident dans ~/.kode/codebuddy-home, invisibles dans CodeBuddy ; connexion et paramètres partagés.",
+      "de": "Neue Sitzungen liegen in ~/.kode/codebuddy-home, erscheinen nicht in CodeBuddy und teilen Anmeldung sowie Einstellungen.",
+      "ru": "Новые сессии хранятся в ~/.kode/codebuddy-home и не видны в CodeBuddy; вход и настройки общие.",
+      "pt": "Novas sessões ficam em ~/.kode/codebuddy-home e não aparecem no CodeBuddy; login e configurações são compartilhados."
+    },
+    "新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。": {
+      "en": "New sessions live in ~/.kode/claude-home, separate from native Claude Code history (first macOS run may need a new sign-in).",
+      "ja": "新しいセッションは ~/.kode/claude-home に保存され、Claude Code の標準履歴とは分離されます（macOS 初回は再ログインが必要な場合があります）。",
+      "es": "Las nuevas sesiones se guardan en ~/.kode/claude-home, aisladas del historial nativo de Claude Code (en macOS quizá haya que iniciar sesión de nuevo la primera vez).",
+      "fr": "Les nouvelles sessions résident dans ~/.kode/claude-home, isolées de l’historique natif de Claude Code (une reconnexion peut être nécessaire au premier lancement macOS).",
+      "de": "Neue Sitzungen liegen in ~/.kode/claude-home, getrennt von der nativen Claude-Code-Historie (beim ersten macOS-Start ggf. erneut anmelden).",
+      "ru": "Новые сессии хранятся в ~/.kode/claude-home отдельно от истории Claude Code (на macOS при первом запуске может потребоваться повторный вход).",
+      "pt": "Novas sessões ficam em ~/.kode/claude-home, separadas do histórico nativo do Claude Code (no macOS, o primeiro uso pode exigir novo login)."
+    },
+    "新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。": {
+      "en": "New sessions live in ~/.kode/cursor-home, separate from cursor-agent CLI history; settings are shared.",
+      "ja": "新しいセッションは ~/.kode/cursor-home に保存され、cursor-agent CLI の履歴とは分離されます。設定は共有します。",
+      "es": "Las nuevas sesiones se guardan en ~/.kode/cursor-home, aisladas del historial de cursor-agent CLI; comparten ajustes.",
+      "fr": "Les nouvelles sessions résident dans ~/.kode/cursor-home, isolées de l’historique de cursor-agent CLI ; paramètres partagés.",
+      "de": "Neue Sitzungen liegen in ~/.kode/cursor-home, getrennt von der cursor-agent-CLI-Historie; Einstellungen werden geteilt.",
+      "ru": "Новые сессии хранятся в ~/.kode/cursor-home отдельно от истории cursor-agent CLI; настройки общие.",
+      "pt": "Novas sessões ficam em ~/.kode/cursor-home, separadas do histórico do cursor-agent CLI; configurações compartilhadas."
+    },
+    "新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。": {
+      "en": "New sessions live in ~/.gemini/kode-antigravity, separate from agy CLI history; sign-in and settings are shared.",
+      "ja": "新しいセッションは ~/.gemini/kode-antigravity に保存され、agy CLI の履歴とは分離されます。ログインと設定は共有します。",
+      "es": "Las nuevas sesiones se guardan en ~/.gemini/kode-antigravity, aisladas del historial de agy CLI; comparten inicio de sesión y ajustes.",
+      "fr": "Les nouvelles sessions résident dans ~/.gemini/kode-antigravity, isolées de l’historique d’agy CLI ; connexion et paramètres partagés.",
+      "de": "Neue Sitzungen liegen in ~/.gemini/kode-antigravity, getrennt von der agy-CLI-Historie; Anmeldung und Einstellungen werden geteilt.",
+      "ru": "Новые сессии хранятся в ~/.gemini/kode-antigravity отдельно от истории agy CLI; вход и настройки общие.",
+      "pt": "Novas sessões ficam em ~/.gemini/kode-antigravity, separadas do histórico da agy CLI; login e configurações compartilhados."
+    },
+    "独立会话存储": {
+      "en": "Isolated session storage",
+      "ja": "独立セッション保存",
+      "es": "Almacenamiento aislado de sesiones",
+      "fr": "Stockage isolé des sessions",
+      "de": "Getrennte Sitzungsspeicherung",
+      "ru": "Изолированное хранение сессий",
+      "pt": "Armazenamento isolado de sessões"
+    },
+    "基础与高级配置": {
+      "en": "Basic & advanced settings",
+      "ja": "基本と詳細設定",
+      "es": "Configuración básica y avanzada",
+      "fr": "Paramètres de base et avancés",
+      "de": "Grund- & Erweiterte Einstellungen",
+      "ru": "Базовые и расширенные настройки",
+      "pt": "Configurações básicas e avançadas"
+    },
+    "Agent 配置由连接此主机的 Kode 管理。": {
+      "en": "Agent settings are managed by the Kode that connects to this host.",
+      "ja": "Agent 設定はこのホストに接続する Kode が管理します。",
+      "es": "Los ajustes de Agent los gestiona el Kode conectado a este host.",
+      "fr": "Les paramètres de l’Agent sont gérés par le Kode connecté à cet hôte.",
+      "de": "Agent-Einstellungen werden vom Kode verwaltet, der mit diesem Host verbunden ist.",
+      "ru": "Настройки Agent управляются тем Kode, который подключён к этому хосту.",
+      "pt": "As configurações do Agent são gerenciadas pelo Kode conectado a este host."
+    },
+    "本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。": {
+      "en": "Local Kode Agent settings apply to this machine and paired SSH hosts.",
+      "ja": "ローカル Kode の Agent 設定は本機とペアリング済みの SSH ホストに適用されます。",
+      "es": "Los ajustes de Agent del Kode local se aplican a este equipo y a los hosts SSH emparejados.",
+      "fr": "Les paramètres de l’Agent du Kode local s’appliquent à cette machine et aux hôtes SSH associés.",
+      "de": "Die Agent-Einstellungen des lokalen Kode gelten für diesen Rechner und gekoppelte SSH-Hosts.",
+      "ru": "Настройки Agent локального Kode действуют на этом компьютере и на сопряжённых SSH-хостах.",
+      "pt": "As configurações do Agent do Kode local valem nesta máquina e nos hosts SSH pareados."
+    },
+    "检查 CLI 的主机": {
+      "en": "Host for CLI checks",
+      "ja": "CLI を確認するホスト",
+      "es": "Host para comprobar CLI",
+      "fr": "Hôte pour les vérifications CLI",
+      "de": "Host für CLI-Prüfungen",
+      "ru": "Хост для проверки CLI",
+      "pt": "Host para verificar CLI"
+    },
+    "默认执行器": {
+      "en": "Default runner",
+      "ja": "既定の実行エンジン",
+      "es": "Ejecutor predeterminado",
+      "fr": "Exécuteur par défaut",
+      "de": "Standard-Runner",
+      "ru": "Исполнитель по умолчанию",
+      "pt": "Executor padrão"
+    },
+    "自动 · 全部就绪 ({n})": {
+      "en": "Auto · {n}",
+      "ja": "自動 · {n}",
+      "es": "Auto · {n}",
+      "fr": "Auto · {n}",
+      "de": "Auto · {n}",
+      "ru": "Авто · {n}",
+      "pt": "Auto · {n}"
+    },
+    "自定义 · {shown} / {total} 项": {
+      "en": "{shown} / {total}",
+      "ja": "{shown} / {total}",
+      "es": "{shown} / {total}",
+      "fr": "{shown} / {total}",
+      "de": "{shown} / {total}",
+      "ru": "{shown} / {total}",
+      "pt": "{shown} / {total}"
+    },
+    "已安装 {version}": {
+      "en": "Installed {version}",
+      "ja": "{version} をインストール済み",
+      "es": "Instalada {version}",
+      "fr": "{version} installée",
+      "de": "{version} installiert",
+      "ru": "Установлена {version}",
+      "pt": "{version} instalada"
+    },
+    "可更新到 {version}": {
+      "en": "Update available: {version}",
+      "ja": "{version} に更新可能",
+      "es": "Actualización disponible: {version}",
+      "fr": "Mise à jour disponible : {version}",
+      "de": "Update verfügbar: {version}",
+      "ru": "Доступно обновление {version}",
+      "pt": "Atualização disponível: {version}"
+    },
+    "已更新：{from} → {to}": {
+      "en": "Updated: {from} → {to}",
+      "ja": "更新済み: {from} → {to}",
+      "es": "Actualizado: {from} → {to}",
+      "fr": "Mis à jour : {from} → {to}",
+      "de": "Aktualisiert: {from} → {to}",
+      "ru": "Обновлено: {from} → {to}",
+      "pt": "Atualizado: {from} → {to}"
+    },
+    "已更新到 {version}": {
+      "en": "Updated to {version}",
+      "ja": "{version} に更新済み",
+      "es": "Actualizado a {version}",
+      "fr": "Mis à jour vers {version}",
+      "de": "Aktualisiert auf {version}",
+      "ru": "Обновлено до {version}",
+      "pt": "Atualizado para {version}"
+    },
+    "设置 {name}": {
+      "en": "Settings for {name}",
+      "ja": "{name} の設定",
+      "es": "Configuración de {name}",
+      "fr": "Paramètres de {name}",
+      "de": "Einstellungen für {name}",
+      "ru": "Настройки {name}",
+      "pt": "Configurações de {name}"
+    },
+    "已在环境变量中自定义 {name}，此开关不生效。": {
+      "en": "{name} is set in the environment, so this switch has no effect.",
+      "ja": "環境変数で {name} が設定されているため、このスイッチは無効です。",
+      "es": "{name} está definida en el entorno; este interruptor no tiene efecto.",
+      "fr": "{name} est définie dans l’environnement : ce commutateur est sans effet.",
+      "de": "{name} ist in der Umgebung gesetzt, daher wirkt dieser Schalter nicht.",
+      "ru": "{name} задана в переменных окружения, поэтому переключатель не действует.",
+      "pt": "{name} está definida no ambiente; este interruptor não tem efeito."
+    },
+    "已在启动参数中自定义 {name}，此开关不生效。": {
+      "en": "{name} is set in launch args, so this switch has no effect.",
+      "ja": "起動引数で {name} が設定されているため、このスイッチは無効です。",
+      "es": "{name} está definida en los argumentos de inicio; este interruptor no tiene efecto.",
+      "fr": "{name} est définie dans les arguments de lancement : ce commutateur est sans effet.",
+      "de": "{name} ist in den Startargumenten gesetzt, daher wirkt dieser Schalter nicht.",
+      "ru": "{name} задана в аргументах запуска, поэтому переключатель не действует.",
+      "pt": "{name} está definida nos argumentos de inicialização; este interruptor não tem efeito."
+    },
+    "{name} 独立会话存储": {
+      "en": "Isolated session storage for {name}",
+      "ja": "{name} の独立セッション保存",
+      "es": "Almacenamiento aislado de sesiones de {name}",
+      "fr": "Stockage isolé des sessions de {name}",
+      "de": "Getrennte Sitzungsspeicherung für {name}",
+      "ru": "Изолированное хранение сессий для {name}",
+      "pt": "Armazenamento isolado de sessões do {name}"
+    },
+    "{name} 设置": {
+      "en": "{name} settings",
+      "ja": "{name} の設定",
+      "es": "Ajustes de {name}",
+      "fr": "Paramètres de {name}",
+      "de": "{name}-Einstellungen",
+      "ru": "Настройки {name}",
+      "pt": "Configurações de {name}"
+    },
+    "删除 {name}？": {
+      "en": "Delete {name}?",
+      "ja": "{name} を削除しますか？",
+      "es": "¿Eliminar {name}?",
+      "fr": "Supprimer {name} ?",
+      "de": "{name} löschen?",
+      "ru": "Удалить {name}?",
+      "pt": "Excluir {name}?"
+    },
+    "已获取 {n} 个企微会话": {
+      "en": "Loaded {n} WeCom chats",
+      "ja": "企微セッションを {n} 件取得しました",
+      "es": "Se obtuvieron {n} chats de WeCom",
+      "fr": "{n} conversations WeCom chargées",
+      "de": "{n} WeCom-Chats geladen",
+      "ru": "Загружено {n} чатов WeCom",
+      "pt": "Carregados {n} chats do WeCom"
+    },
+    "检查完成：扫描 {chats} 个会话，发现 {messages} 条新消息": {
+      "en": "Check complete: scanned {chats} chats, found {messages} new messages",
+      "ja": "確認完了: {chats} 件のセッションをスキャンし、新着 {messages} 件を検出",
+      "es": "Comprobación completa: {chats} chats analizados, {messages} mensajes nuevos",
+      "fr": "Vérification terminée : {chats} conversations analysées, {messages} nouveaux messages",
+      "de": "Prüfung abgeschlossen: {chats} Chats durchsucht, {messages} neue Nachrichten",
+      "ru": "Проверка завершена: просмотрено {chats} чатов, найдено {messages} новых сообщений",
+      "pt": "Verificação concluída: {chats} chats analisados, {messages} novas mensagens"
+    },
+    "伙伴绑定的机器人（{n}）": {
+      "en": "Partner-bound bots ({n})",
+      "ja": "パートナー連携ボット（{n}）",
+      "es": "Bots vinculados a compañeros ({n})",
+      "fr": "Robots liés aux partenaires ({n})",
+      "de": "Partnergebundene Bots ({n})",
+      "ru": "Боты партнёров ({n})",
+      "pt": "Bots vinculados a parceiros ({n})"
+    },
+    " · 最近收到 {time}": {
+      "en": " · Last received {time}",
+      "ja": " · 最終受信 {time}",
+      "es": " · Último recibido {time}",
+      "fr": " · Dernière réception {time}",
+      "de": " · Zuletzt empfangen {time}",
+      "ru": " · Последнее получение {time}",
+      "pt": " · Último recebimento {time}"
+    },
+    "每 {n} 秒": {
+      "en": "Every {n}s",
+      "ja": "{n} 秒ごと",
+      "es": "Cada {n} s",
+      "fr": "Toutes les {n} s",
+      "de": "Alle {n} s",
+      "ru": "Каждые {n} с",
+      "pt": "A cada {n} s"
+    },
+    "监听会话列表（{n}）": {
+      "en": "Watched chats ({n})",
+      "ja": "監視中のセッション（{n}）",
+      "es": "Chats vigilados ({n})",
+      "fr": "Conversations surveillées ({n})",
+      "de": "Überwachte Chats ({n})",
+      "ru": "Отслеживаемые чаты ({n})",
+      "pt": "Chats monitorados ({n})"
+    },
+    "已保存并通过 {channel} 验证（可访问 {n} 个项目）": {
+      "en": "Saved and verified via {channel} ({n} workspaces available)",
+      "ja": "保存し {channel} で検証しました（{n} 個のプロジェクトにアクセス可能）",
+      "es": "Guardado y verificado con {channel} ({n} proyectos accesibles)",
+      "fr": "Enregistré et vérifié via {channel} ({n} projets accessibles)",
+      "de": "Gespeichert und über {channel} geprüft ({n} Projekte verfügbar)",
+      "ru": "Сохранено и проверено через {channel} (доступно проектов: {n})",
+      "pt": "Salvo e verificado via {channel} ({n} projetos disponíveis)"
+    },
+    "连接正常（{channel}），共读取到 {n} 个参与项目": {
+      "en": "Connected ({channel}); loaded {n} participating projects",
+      "ja": "接続正常（{channel}）、参加プロジェクト {n} 件を読み込みました",
+      "es": "Conexión correcta ({channel}); se leyeron {n} proyectos",
+      "fr": "Connexion OK ({channel}) ; {n} projets chargés",
+      "de": "Verbindung OK ({channel}); {n} Projekte geladen",
+      "ru": "Подключение в норме ({channel}); загружено проектов: {n}",
+      "pt": "Conexão OK ({channel}); {n} projetos carregados"
+    },
+    "将中断 {n} 个运行中的会话；已保存的对话和排队消息会保留。": {
+      "en": "This will interrupt {n} running sessions; saved conversations and queued messages are kept.",
+      "ja": "実行中のセッション {n} 件が中断されます。保存済みの会話とキュー内のメッセージは保持されます。",
+      "es": "Se interrumpirán {n} sesiones en curso; se conservan las conversaciones guardadas y los mensajes en cola.",
+      "fr": "{n} sessions en cours seront interrompues ; conversations enregistrées et messages en file conservés.",
+      "de": "{n} laufende Sitzungen werden unterbrochen; gespeicherte Gespräche und Warteschlange bleiben erhalten.",
+      "ru": "Будут прерваны {n} активных сессий; сохранённые диалоги и сообщения в очереди останутся.",
+      "pt": "Isso interromperá {n} sessões em execução; conversas salvas e mensagens na fila serão mantidas."
+    },
+    "读取超时：CLI 未在 {n} 秒内返回 MCP 状态": {
+      "en": "Timed out: the CLI did not return MCP status within {n}s",
+      "ja": "タイムアウト: CLI が {n} 秒以内に MCP 状態を返しませんでした",
+      "es": "Tiempo agotado: la CLI no devolvió el estado MCP en {n} s",
+      "fr": "Délai dépassé : la CLI n’a pas renvoyé l’état MCP en {n} s",
+      "de": "Zeitüberschreitung: CLI hat den MCP-Status nicht in {n} s zurückgegeben",
+      "ru": "Тайм-аут: CLI не вернула статус MCP за {n} с",
+      "pt": "Tempo esgotado: a CLI não retornou o status MCP em {n} s"
+    },
+    "{n} 个插件": {
+      "en": "{n} plugins",
+      "ja": "プラグイン {n} 件",
+      "es": "{n} plugins",
+      "fr": "{n} plugins",
+      "de": "{n} Plugins",
+      "ru": "{n} плагинов",
+      "pt": "{n} plugins"
+    },
+    "更新并同步 {name}": {
+      "en": "Update and sync {name}",
+      "ja": "{name} を更新して同期",
+      "es": "Actualizar y sincronizar {name}",
+      "fr": "Mettre à jour et synchroniser {name}",
+      "de": "{name} aktualisieren und synchronisieren",
+      "ru": "Обновить и синхронизировать {name}",
+      "pt": "Atualizar e sincronizar {name}"
+    },
+    "{name}：在 agy 中授权 {target}": {
+      "en": "{name}: authorize {target} in agy",
+      "ja": "{name}: agy で {target} を認証",
+      "es": "{name}: autorizar {target} en agy",
+      "fr": "{name} : autoriser {target} dans agy",
+      "de": "{name}: {target} in agy autorisieren",
+      "ru": "{name}: авторизовать {target} в agy",
+      "pt": "{name}: autorizar {target} no agy"
+    },
+    "在 {name} 中登录 {target}": {
+      "en": "Sign in to {target} in {name}",
+      "ja": "{name} で {target} にログイン",
+      "es": "Iniciar sesión en {target} desde {name}",
+      "fr": "Se connecter à {target} dans {name}",
+      "de": "Bei {target} in {name} anmelden",
+      "ru": "Войти в {target} через {name}",
+      "pt": "Entrar em {target} no {name}"
+    },
+    "{name}：状态读取失败，重试读取": {
+      "en": "{name}: status read failed, retry",
+      "ja": "{name}: 状態の読み取りに失敗、再試行",
+      "es": "{name}: falló la lectura del estado, reintentar",
+      "fr": "{name} : échec de lecture de l’état, réessayer",
+      "de": "{name}: Statuslesen fehlgeschlagen, erneut versuchen",
+      "ru": "{name}: не удалось прочитать статус, повторить",
+      "pt": "{name}: falha ao ler o status, tentar novamente"
+    },
+    "一键授权完成：成功 {n} 项": {
+      "en": "Bulk authorization done: {n} succeeded",
+      "ja": "一括認証完了: 成功 {n} 件",
+      "es": "Autorización masiva completada: {n} correctas",
+      "fr": "Autorisation groupée terminée : {n} réussies",
+      "de": "Sammelautorisierung abgeschlossen: {n} erfolgreich",
+      "ru": "Пакетная авторизация завершена: успешно {n}",
+      "pt": "Autorização em lote concluída: {n} com sucesso"
+    },
+    "跳过 {n} 项（正在登录）": {
+      "en": "Skipped {n} (signing in)",
+      "ja": "{n} 件をスキップ（ログイン中）",
+      "es": "Omitidas {n} (iniciando sesión)",
+      "fr": "{n} ignorées (connexion en cours)",
+      "de": "{n} übersprungen (Anmeldung läuft)",
+      "ru": "Пропущено {n} (идёт вход)",
+      "pt": "Ignorados {n} (entrando)"
+    },
+    "一键授权 {n} 项": {
+      "en": "Authorize {n} at once",
+      "ja": "{n} 件を一括認証",
+      "es": "Autorizar {n} a la vez",
+      "fr": "Autoriser {n} en une fois",
+      "de": "{n} gemeinsam autorisieren",
+      "ru": "Авторизовать сразу {n}",
+      "pt": "Autorizar {n} de uma vez"
+    },
+    "正在登录 {name}": {
+      "en": "Signing in to {name}",
+      "ja": "{name} にログイン中",
+      "es": "Iniciando sesión en {name}",
+      "fr": "Connexion à {name}",
+      "de": "Anmeldung bei {name}",
+      "ru": "Вход в {name}",
+      "pt": "Entrando em {name}"
+    },
+    "{name} 在各 Agent 的授权状态": {
+      "en": "{name} authorization status across Agents",
+      "ja": "各 Agent における {name} の認証状態",
+      "es": "Estado de autorización de {name} en los Agents",
+      "fr": "État d’autorisation de {name} sur les Agents",
+      "de": "Autorisierungsstatus von {name} bei allen Agents",
+      "ru": "Статус авторизации {name} у всех Agent",
+      "pt": "Status de autorização de {name} nos Agents"
+    },
+    "停用": {
+      "en": "Disable",
+      "ja": "無効化",
+      "es": "Desactivar",
+      "fr": "Désactiver",
+      "de": "Deaktivieren",
+      "ru": "Отключить",
+      "pt": "Desativar"
+    },
+    "{name} 子会话与定时 Watch 继承开关": {
+      "en": "Child session and scheduled Watch inheritance for {name}",
+      "ja": "{name} の子セッション / 定時 Watch 継承スイッチ",
+      "es": "Herencia de sesiones hijas y Watch programado de {name}",
+      "fr": "Héritage des sessions enfants et Watch planifiés de {name}",
+      "de": "Vererbung an Untersitzungen / geplante Watches für {name}",
+      "ru": "Наследование дочерними сессиями и Watch для {name}",
+      "pt": "Herança de sessões filhas e Watch agendado de {name}"
+    },
+    "{host} 的 {name}": {
+      "en": "{name} on {host}",
+      "ja": "{host} の {name}",
+      "es": "{name} en {host}",
+      "fr": "{name} sur {host}",
+      "de": "{name} auf {host}",
+      "ru": "{name} на {host}",
+      "pt": "{name} em {host}"
+    },
+    "{host} 报告了未识别的 {name} 状态，点击刷新状态": {
+      "en": "{host} reported an unknown {name} status. Click to refresh.",
+      "ja": "{host} が未確認の {name} 状態を報告しました。クリックして更新",
+      "es": "{host} informó de un estado desconocido de {name}. Pulsa para actualizar.",
+      "fr": "{host} a signalé un état inconnu de {name}. Cliquez pour actualiser.",
+      "de": "{host} meldete einen unbekannten {name}-Status. Zum Aktualisieren klicken.",
+      "ru": "{host} сообщил о неизвестном статусе {name}. Нажмите для обновления.",
+      "pt": "{host} relatou um status desconhecido de {name}. Clique para atualizar."
+    },
+    "请在 {host} 配置中完成 {name} 授权，完成后点击刷新状态": {
+      "en": "Finish {name} authorization in the {host} settings, then click refresh.",
+      "ja": "{host} の設定で {name} の認証を完了し、更新をクリックしてください。",
+      "es": "Completa la autorización de {name} en la configuración de {host} y pulsa actualizar.",
+      "fr": "Terminez l’autorisation de {name} dans les paramètres de {host}, puis actualisez.",
+      "de": "Schließe die {name}-Autorisierung in den {host}-Einstellungen ab und aktualisiere dann.",
+      "ru": "Завершите авторизацию {name} в настройках {host}, затем нажмите обновить.",
+      "pt": "Conclua a autorização de {name} nas configurações de {host} e clique em atualizar."
+    },
+    "{name} 登录失败：{error}": {
+      "en": "{name} sign-in failed: {error}",
+      "ja": "{name} のログインに失敗: {error}",
+      "es": "Error de inicio de sesión de {name}: {error}",
+      "fr": "Échec de connexion de {name} : {error}",
+      "de": "Anmeldung bei {name} fehlgeschlagen: {error}",
+      "ru": "Ошибка входа {name}: {error}",
+      "pt": "Falha de login de {name}: {error}"
+    },
+    "{name} 状态读取失败：{error}": {
+      "en": "{name} status read failed: {error}",
+      "ja": "{name} の状態読み取りに失敗: {error}",
+      "es": "Error al leer el estado de {name}: {error}",
+      "fr": "Échec de lecture de l’état de {name} : {error}",
+      "de": "Status von {name} konnte nicht gelesen werden: {error}",
+      "ru": "Не удалось прочитать статус {name}: {error}",
+      "pt": "Falha ao ler o status de {name}: {error}"
+    },
+    "{name} 状态读取": {
+      "en": "Read {name} status",
+      "ja": "{name} の状態を読み取り",
+      "es": "Leer estado de {name}",
+      "fr": "Lire l’état de {name}",
+      "de": "Status von {name} lesen",
+      "ru": "Прочитать статус {name}",
+      "pt": "Ler status de {name}"
+    },
+    "{value}（不可用）": {
+      "en": "{value} (unavailable)",
+      "ja": "{value}（利用不可）",
+      "es": "{value} (no disponible)",
+      "fr": "{value} (indisponible)",
+      "de": "{value} (nicht verfügbar)",
+      "ru": "{value} (недоступно)",
+      "pt": "{value} (indisponível)"
+    },
+    "配置主机 {name}": {
+      "en": "Configure host {name}",
+      "ja": "ホスト {name} を設定",
+      "es": "Configurar host {name}",
+      "fr": "Configurer l’hôte {name}",
+      "de": "Host {name} konfigurieren",
+      "ru": "Настроить хост {name}",
+      "pt": "Configurar host {name}"
+    },
+    "版本 {version}": {
+      "en": "Version {version}",
+      "ja": "バージョン {version}",
+      "es": "Versión {version}",
+      "fr": "Version {version}",
+      "de": "Version {version}",
+      "ru": "Версия {version}",
+      "pt": "Versão {version}"
+    },
+    "{names} 暂不可选。{help}": {
+      "en": "{names} unavailable. {help}",
+      "ja": "{names} は選択できません。{help}",
+      "es": "{names} no disponibles. {help}",
+      "fr": "{names} indisponibles. {help}",
+      "de": "{names} nicht verfügbar. {help}",
+      "ru": "{names} недоступны. {help}",
+      "pt": "{names} indisponíveis. {help}"
+    },
+    "失败 {n} 项（{names}），可单独点击重试": {
+      "en": "Failed {n} ({names}); retry them individually",
+      "ja": "失敗 {n} 件（{names}）。個別に再試行できます",
+      "es": "Fallaron {n} ({names}); reinténtalos uno a uno",
+      "fr": "{n} échecs ({names}) ; réessayez-les individuellement",
+      "de": "{n} fehlgeschlagen ({names}); einzeln erneut versuchen",
+      "ru": "Не удалось: {n} ({names}); повторите по отдельности",
+      "pt": "Falharam {n} ({names}); tente novamente um a um"
+    },
+    "启用{name}": {
+      "en": "Enable {name}",
+      "ja": "{name} を有効化",
+      "es": "Activar {name}",
+      "fr": "Activer {name}",
+      "de": "{name} aktivieren",
+      "ru": "Включить {name}",
+      "pt": "Ativar {name}"
+    },
+    "收起{name}": {
+      "en": "Collapse {name}",
+      "ja": "{name} を折りたたむ",
+      "es": "Contraer {name}",
+      "fr": "Réduire {name}",
+      "de": "{name} einklappen",
+      "ru": "Свернуть {name}",
+      "pt": "Recolher {name}"
+    },
+    "编辑{name}": {
+      "en": "Edit {name}",
+      "ja": "{name} を編集",
+      "es": "Editar {name}",
+      "fr": "Modifier {name}",
+      "de": "{name} bearbeiten",
+      "ru": "Изменить {name}",
+      "pt": "Editar {name}"
+    },
+    "移除后将从「{names}」卸载此来源的插件，确认？": {
+      "en": "Remove this source's plugins from {names} too?",
+      "ja": "「{names}」からもこの提供元のプラグインを削除しますか？",
+      "es": "¿Quitar también los plugins de esta fuente de {names}?",
+      "fr": "Retirer aussi les plugins de cette source de {names} ?",
+      "de": "Plugins dieser Quelle auch von {names} entfernen?",
+      "ru": "Удалить плагины этого источника у {names}?",
+      "pt": "Remover também os plugins desta fonte de {names}?"
+    },
+    "已按授权伙伴（{names}）绑定的 Agent CLI 自动裁剪，不打扰未安装此插件的伙伴。": {
+      "en": "Trimmed to the Agent CLIs of authorized partners ({names}); partners without this plugin are left alone.",
+      "ja": "承認済みパートナー（{names}）の Agent CLI に合わせて絞り込み、未インストールのパートナーには影響しません。",
+      "es": "Ajustado a las CLI de Agent de los compañeros autorizados ({names}); no afecta a quienes no tienen el plugin.",
+      "fr": "Ajusté aux CLI des Agents des partenaires autorisés ({names}); les autres ne sont pas sollicités.",
+      "de": "Auf die Agent-CLIs autorisierter Partner ({names}) zugeschnitten; Partner ohne Plugin bleiben unberührt.",
+      "ru": "Сокращено до CLI Agent авторизованных партнёров ({names}); остальные партнёры не затрагиваются.",
+      "pt": "Restrito às CLIs de Agent dos parceiros autorizados ({names}); parceiros sem o plugin não são afetados."
+    },
+    "当前仅限指定伙伴：{names}（普通工作区只加载全局能力，不加载伙伴专属插件）。": {
+      "en": "Only assigned partners: {names}. Regular workspaces load global capabilities, not partner-specific plugins.",
+      "ja": "指定パートナーのみ: {names}。通常のワークスペースはグローバル機能のみで、パートナー専用プラグインは読み込みません。",
+      "es": "Solo compañeros asignados: {names}. Los espacios normales cargan capacidades globales, no plugins específicos del compañero.",
+      "fr": "Partenaires assignés uniquement : {names}. Les espaces normaux chargent les capacités globales, pas les plugins dédiés aux partenaires.",
+      "de": "Nur zugewiesene Partner: {names}. Normale Arbeitsbereiche laden globale Fähigkeiten, keine partner-spezifischen Plugins.",
+      "ru": "Только назначенные партнёры: {names}. Обычные области загружают глобальные возможности, а не плагины партнёров.",
+      "pt": "Apenas parceiros designados: {names}. Espaços comuns carregam recursos globais, não plugins específicos de parceiros."
+    },
+    "最近一次收到（{chatType}）：{time} · 会话 ID {chatId} · 发送人 ID {sender}（成员 ID 以这里为准，不是企微后台的 ww… ID）": {
+      "en": "Last received ({chatType}): {time} · Chat ID {chatId} · Sender ID {sender} (use this member ID, not the ww… ID from the WeCom console)",
+      "ja": "最終受信（{chatType}）: {time} · セッション ID {chatId} · 送信者 ID {sender}（メンバー ID はここを参照。企微管理画面の ww… ID ではありません）",
+      "es": "Último recibido ({chatType}): {time} · ID de chat {chatId} · ID del remitente {sender} (usa este ID de miembro, no el ID ww… de la consola de WeCom)",
+      "fr": "Dernière réception ({chatType}) : {time} · ID de conversation {chatId} · ID de l’expéditeur {sender} (utilisez cet ID de membre, pas l’ID ww… de la console WeCom)",
+      "de": "Zuletzt empfangen ({chatType}): {time} · Chat-ID {chatId} · Absender-ID {sender} (diese Mitglieds-ID verwenden, nicht die ww…-ID aus der WeCom-Konsole)",
+      "ru": "Последнее получение ({chatType}): {time} · ID чата {chatId} · ID отправителя {sender} (используйте этот ID участника, а не ww… ID из консоли WeCom)",
+      "pt": "Último recebimento ({chatType}): {time} · ID do chat {chatId} · ID do remetente {sender} (use este ID de membro, não o ID ww… do console WeCom)"
+    },
+    "登录中": {
+      "en": "Signing in",
+      "ja": "ログイン中",
+      "es": "Iniciando sesión",
+      "fr": "Connexion en cours",
+      "de": "Anmeldung läuft",
+      "ru": "Выполняется вход",
+      "pt": "Entrando"
+    },
+    "登录失败，重试登录": {
+      "en": "Sign-in failed, retry",
+      "ja": "ログイン失敗、再試行",
+      "es": "Error de inicio de sesión, reintentar",
+      "fr": "Échec de connexion, réessayer",
+      "de": "Anmeldung fehlgeschlagen, erneut versuchen",
+      "ru": "Ошибка входа, повторить",
+      "pt": "Falha de login, tentar novamente"
+    },
+    "需要登录，点击登录": {
+      "en": "Sign in required, click to sign in",
+      "ja": "ログインが必要です。クリックしてログイン",
+      "es": "Se requiere inicio de sesión, pulsa para iniciar",
+      "fr": "Connexion requise, cliquez pour vous connecter",
+      "de": "Anmeldung nötig, zum Anmelden klicken",
+      "ru": "Требуется вход, нажмите для входа",
+      "pt": "Login necessário, clique para entrar"
+    },
+    "正在刷新状态": {
+      "en": "Refreshing status",
+      "ja": "状態を更新中",
+      "es": "Actualizando estado",
+      "fr": "Actualisation de l’état",
+      "de": "Status wird aktualisiert",
+      "ru": "Обновление статуса",
+      "pt": "Atualizando status"
+    },
+    "未分配": {
+      "en": "Unassigned",
+      "ja": "未割り当て",
+      "es": "Sin asignar",
+      "fr": "Non attribué",
+      "de": "Nicht zugewiesen",
+      "ru": "Не назначено",
+      "pt": "Não atribuído"
     }
   }
 }

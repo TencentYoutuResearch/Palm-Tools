@@ -1,3 +1,5 @@
+import { t } from './i18n'
+
 export type ScreenshotShortcut = 'cmd-shift-s' | 'cmd-shift-k' | 'cmd-alt-s' | 'disabled'
 export type ScreenshotMode = 'window' | 'area'
 
@@ -13,16 +15,16 @@ export type ScreenshotSettings = {
 
 export type ScreenshotSettingsChangedDetail = ScreenshotSettings
 
-export const SCREENSHOT_SHORTCUT_OPTIONS: Array<{ value: ScreenshotShortcut; label: string }> = [
-  { value: 'cmd-shift-s', label: 'Cmd/Ctrl+Shift+S' },
-  { value: 'cmd-shift-k', label: 'Cmd/Ctrl+Shift+K' },
-  { value: 'cmd-alt-s', label: 'Cmd/Ctrl+Option/Alt+S' },
-  { value: 'disabled', label: 'Disabled' },
+export const SCREENSHOT_SHORTCUT_OPTIONS: Array<{ value: ScreenshotShortcut; labelKey: string }> = [
+  { value: 'cmd-shift-s', labelKey: 'settings.capture.shortcut.cmdShiftS' },
+  { value: 'cmd-shift-k', labelKey: 'settings.capture.shortcut.cmdShiftK' },
+  { value: 'cmd-alt-s', labelKey: 'settings.capture.shortcut.cmdAltS' },
+  { value: 'disabled', labelKey: 'settings.capture.shortcut.disabled' },
 ]
 
-export const SCREENSHOT_MODE_OPTIONS: Array<{ value: ScreenshotMode; label: string }> = [
-  { value: 'window', label: 'Current window' },
-  { value: 'area', label: 'Global area' },
+export const SCREENSHOT_MODE_OPTIONS: Array<{ value: ScreenshotMode; labelKey: string }> = [
+  { value: 'window', labelKey: 'settings.capture.mode.window' },
+  { value: 'area', labelKey: 'settings.capture.mode.area' },
 ]
 
 function normalizeShortcut(value: string | null | undefined): ScreenshotShortcut {
@@ -60,7 +62,7 @@ export function saveScreenshotSettings(next: ScreenshotSettings): ScreenshotSett
 }
 
 export function screenshotShortcutLabel(shortcut: ScreenshotShortcut): string {
-  return SCREENSHOT_SHORTCUT_OPTIONS.find((option) => option.value === shortcut)?.label ?? 'Cmd/Ctrl+Shift+S'
+  return t(SCREENSHOT_SHORTCUT_OPTIONS.find((option) => option.value === shortcut)?.labelKey ?? 'settings.capture.shortcut.cmdShiftS')
 }
 
 export function screenshotShortcutMatches(event: KeyboardEvent, shortcut: ScreenshotShortcut): boolean {

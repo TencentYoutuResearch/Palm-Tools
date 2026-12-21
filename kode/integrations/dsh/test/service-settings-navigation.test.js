@@ -143,7 +143,6 @@ test('service recovery navigation selects the failing Host without switching the
     const body = nodes(scoped).find(node => node.type === type)
     assert.ok(body, `${section} mounts ${String(type)}`)
     assert.equal(body.props.host ?? body.props.settingsHost, expectedHost)
-    if (section === 'integrations') assert.equal(body.props.hubHost, 'worker', 'integrations section receives requested host via hubHost')
     const hostSelector = nodes(scoped).filter(node => node.type === 'select' && node.props.label === '配置主机')
     assert.equal(hostSelector.length, 0, 'configuration has no Host selector')
     if (section === 'agents' || section === 'interface') assert.equal(body.props.executionHosts[1].id, 'worker', 'SSH hosts are available for CLI checks')

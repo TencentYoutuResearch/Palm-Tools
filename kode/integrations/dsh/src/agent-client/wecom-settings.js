@@ -51,7 +51,7 @@
         const ignored = isIgnorableBotPermissionNotice(res.help_message) || isIgnorableBotPermissionNotice(res.error)
         if (res.help_message && !ignored) setState(prev => ({ ...prev, auth_notice: res.help_message }))
         else if (res.error && !ignored) setError(res.error)
-        else if (!ignored) setNotice(`已获取 ${(res.sessions ?? []).length} 个企微会话`)
+        else if (!ignored) setNotice(kodeT('已获取 {n} 个企微会话', { n: (res.sessions ?? []).length }))
       } catch (err) { setError(err.message) } finally { setBusy(false) }
     }
     const pollNow = async () => {
@@ -64,7 +64,7 @@
         setState(prev => ({ ...prev, last_poll: res.last_poll, auth_notice: ignored ? '' : res.auth_notice, recent_events: res.recent_events }))
         if (res.help_message && !ignored) setNotice('企微授权已过期，请按下方提示完成授权')
         else if (res.error && !ignored) setError(res.error)
-        else if (!ignored) setNotice(`检查完成：扫描 ${res.checked_chats ?? 0} 个会话，发现 ${res.published ?? 0} 条新消息`)
+        else if (!ignored) setNotice(kodeT('检查完成：扫描 {chats} 个会话，发现 {messages} 条新消息', { chats: res.checked_chats ?? 0, messages: res.published ?? 0 }))
       } catch (err) { setError(err.message) } finally { setBusy(false) }
     }
     const sendTest = async event => {
@@ -124,12 +124,17 @@
           h(Button, { type: 'submit', variant: 'primary', disabled: busy || !(longBotId ?? connection?.bot_id) }, '保存并连接'),
           config.enabled && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void save({ enabled: false }) }, '断开')),
         connection?.last_mention
-          ? h('p', { className: 'kode-config-note' }, `最近一次收到（${connection.last_mention.chat_type === 'single' ? '单聊' : '群内 @'}）：${new Date(connection.last_mention.at).toLocaleString()} · 会话 ID ${connection.last_mention.chat_id} · 发送人 ID ${connection.last_mention.sender}（成员 ID 以这里为准，不是企微后台的 ww… ID）`)
+          ? h('p', { className: 'kode-config-note' }, kodeT('最近一次收到（{chatType}）：{time} · 会话 ID {chatId} · 发送人 ID {sender}（成员 ID 以这里为准，不是企微后台的 ww… ID）', {
+            chatType: kodeT(connection.last_mention.chat_type === 'single' ? '单聊' : '群内 @'),
+            time: new Date(connection.last_mention.at).toLocaleString(),
+            chatId: connection.last_mention.chat_id,
+            sender: connection.last_mention.sender,
+          }))
           : h('p', { className: 'kode-config-note' }, '连接后单聊给机器人发一条文本或在目标群 @ 机器人，再点「刷新状态」查看会话 ID 和发送人 ID。')),
       state?.bots?.length > 0 && h('div', { className: 'kode-wecom-chats' },
-        h('strong', null, `伙伴绑定的机器人（${state.bots.length}）`),
+        h('strong', null, kodeT('伙伴绑定的机器人（{n}）', { n: state.bots.length })),
         ...state.bots.map(row => h('p', { key: row.bot_id, className: 'kode-config-note' },
-          `${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ? ` · 最近收到 ${new Date(row.last_mention.at).toLocaleString()}` : ''}`))),
+          `${row.bot_id} · ${kodeT({ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接')}${row.last_mention ? kodeT(' · 最近收到 {time}', { time: new Date(row.last_mention.at).toLocaleString() }) : ''}`))),
       status && !status.authorized && status.error && h(Failure, { text: status.error }),
       authNotice && h('div', { className: 'kode-wecom-auth-notice', role: 'alert' },
         h('strong', null, '企业微信消息权限提示：'),
@@ -137,7 +142,7 @@
       status?.installed && h('div', { className: 'kode-wecom-controls' },
         !longMode && h('details', { open: true }, h('summary', null, '旧版轮询设置'),
         h('label', { className: 'kode-integration-row' },
-          h('span', null, h('strong', null, '启用旧版轮询', h(SettingsTag, null, `每 ${config.poll_interval_secs ?? 30} 秒`)), h('span', { className: 'kode-config-note' }, '按间隔轮询已关注会话的新消息并发布 wecom/message 事件唤醒伙伴。')),
+          h('span', null, h('strong', null, '启用旧版轮询', h(SettingsTag, null, kodeT('每 {n} 秒', { n: config.poll_interval_secs ?? 30 }))), h('span', { className: 'kode-config-note' }, '按间隔轮询已关注会话的新消息并发布 wecom/message 事件唤醒伙伴。')),
           h('input', { type: 'checkbox', role: 'switch', checked: Boolean(config.enabled), disabled: busy, onChange: event => void save({ enabled: event.target.checked }) })),
         h('div', { className: 'kode-watch-grid' },
           h('label', { className: 'kode-field' },
@@ -148,7 +153,7 @@
             '自动发现机器人最近会话')),
         h('div', { className: 'kode-wecom-chats' },
           h('div', { className: 'kode-wecom-chats-head' },
-            h('strong', null, `监听会话列表（${watched.length}）`),
+            h('strong', null, kodeT('监听会话列表（{n}）', { n: watched.length })),
             h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void fetchSessions() }, '拉取企微会话')),
           watched.length > 0 && h('div', { className: 'kode-memory-tags' },
             ...watched.map(chat => h('span', { key: chat.chat_id, className: 'kode-agent-tag kode-wecom-chat-chip' },

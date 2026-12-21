@@ -353,7 +353,6 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   }
   const hubRequests = []
   const botRequests = []
-  const openedHubTargets = []
 
   const scope = {
     React: { Fragment: 'fragment', ...hooks },
@@ -399,7 +398,6 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
       getSnapshot: () => ({ data: { profiles: [{ id: 'p_agy', name: 'Antigravity', type: 'antigravity' }, { id: 'p_claude', name: 'Claude Code', type: 'claude' }, { id: 'p_codex', name: 'Codex', type: 'codex' }] } }),
       load: async () => {},
     }),
-    openHubPage: target => openedHubTargets.push(target),
     openSettings: () => {},
     Button: 'Button', Modal: ({ open, children }) => (open ? h('div', { className: 'test-modal' }, children) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar',
@@ -414,7 +412,7 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
     integrationHubSrc,
     capabilityHubSrc,
     hostSettingsSrc.slice(hostSettingsSrc.indexOf('  function IntegrationSettingsBody('), hostSettingsSrc.indexOf('  function MemoryApprovalRow(')),
-    'Object.assign(globalThis, { publishHubData, normalizePluginScope, computeCapabilityConflicts, sourceMcpProfilesForScope, buildHubCapabilities, writePackageScope, KodeHubPage, HubSummaryCard, IntegrationSettingsBody, SourcePreview, rememberedScopeBots })',
+    'Object.assign(globalThis, { publishHubData, normalizePluginScope, computeCapabilityConflicts, sourceMcpProfilesForScope, buildHubCapabilities, writePackageScope, KodeHubPage, IntegrationSettingsBody, SourcePreview, rememberedScopeBots })',
   ].join('\n'), scope)
 
   scope.publishHubData('local', structuredClone(hubState))
@@ -518,12 +516,6 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   const disabledBotsRadio = findAll(tree, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
   assert.equal(disabledBotsRadio.props.disabled, true, 'legacy backend disables 仅指定伙伴 radio')
 
-  // 7. HubSummaryCard opens Hub page
-  const summaryTree = expand(h(scope.HubSummaryCard, { host: 'local', hosts: [{ id: 'local', name: '此计算机' }], slots: {} }), 'summary')
-  const openHubBtn = findAll(summaryTree, n => n.type === 'Button' && textOf(n).includes('打开插件与技能中心'))[0]
-  assert.ok(openHubBtn)
-  openHubBtn.props.onClick()
-  assert.deepEqual({ ...openedHubTargets.at(-1) }, { tab: 'installed', host: 'local' })
 })
 
 test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile multi-bot MCP, honest sync/pendingMcpCount, single-skill global round-trip, remote host routing, detail toggle preserves scope, and bot capability modal controls', async () => {
