@@ -157,3 +157,30 @@ test('keyed notices close by logical id, by group, and when the 64-entry cache e
   assert.deepEqual(closed, ['notice-0', 'notice-3', 'notice-63', 'notice-64'])
   assert.deepEqual(nativeClosed, [{ id: 'route-3', group: undefined }, { id: undefined, group: 'bot:kit' }])
 })
+
+test('notification-close feed withdraws one logical id or the whole group when the id is omitted', async () => {
+  const closed = [], nativeClosed = []
+  const inbox = createBotNotifications(options => {
+    const notice = new EventEmitter()
+    notice.show = () => {}
+    notice.close = () => closed.push(options.id)
+    return notice
+  }, assert.fail, undefined, query => nativeClosed.push(query))
+  for (const [bot, id] of [['kit', 'notice-42'], ['kit', 'notice-43'], ['rex', 'notice-44']]) {
+    await inbox.show({ extension: 'kode', type: 'notify', bot, id, notification_id: `route-${id}`,
+      title: 'Title', body: 'Body' })
+  }
+  const close = { extension: 'kode', type: 'notification-close', bot: 'kit', group: 'bot:kit' }
+  for (const target_id of [null, '', ' ', 42, {}]) await inbox.show({ ...close, target_id })
+  await inbox.show({ ...close, extension: 'third-party' })
+  await inbox.show({ ...close, group: 'bot:rex' })
+  assert.deepEqual(closed, [])
+  assert.deepEqual(nativeClosed, [])
+
+  await inbox.show({ ...close, target_id: 'notice-42' })
+  assert.deepEqual(closed, ['notice-42'])
+  assert.deepEqual(nativeClosed, [{ id: 'notice-42', group: undefined }])
+  await inbox.show(close)
+  assert.deepEqual(closed, ['notice-42', 'notice-43'])
+  assert.deepEqual(nativeClosed, [{ id: 'notice-42', group: undefined }, { id: undefined, group: 'bot:kit' }])
+})

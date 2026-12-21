@@ -152,6 +152,13 @@ export function createBotNotifications(createNotification, wake, prepare, native
     close,
     async show(message) {
       if (message?.extension !== 'kode') return
+      if (message.type === 'notification-close') {
+        const { bot, group, target_id: id } = message
+        if (typeof bot !== 'string' || !bot.trim() || group !== `bot:${bot}`) return
+        if (!Object.hasOwn(message, 'target_id')) close({ group })
+        else if (typeof id === 'string' && id.trim()) close({ id })
+        return
+      }
       if (message.type === 'bot-notifications-updated' && message.notification_unread === 0 && typeof message.bot === 'string') {
         close({ group: notificationGroup(message) ?? `bot:${message.bot}` })
         return

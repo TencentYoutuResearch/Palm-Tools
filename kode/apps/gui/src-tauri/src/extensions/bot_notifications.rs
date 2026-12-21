@@ -36,7 +36,38 @@ pub fn take_bot_notification_clicks(
     Ok(clicks.0.lock().drain(..).collect())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CloseTarget<'a> {
+    Id(&'a str),
+    Group(&'a str),
+}
+
+fn close_target_from_feed(message: &Value) -> Option<CloseTarget<'_>> {
+    if message["extension"] != "kode" || message["type"] != "notification-close" {
+        return None;
+    }
+    let bot = message["bot"].as_str().filter(|s| !s.trim().is_empty())?;
+    let group = message["group"].as_str()?;
+    if group.strip_prefix("bot:") != Some(bot) {
+        return None;
+    }
+    match message.get("target_id") {
+        None => Some(CloseTarget::Group(group)),
+        Some(id) => Some(CloseTarget::Id(
+            id.as_str().filter(|s| !s.trim().is_empty())?,
+        )),
+    }
+}
+
 pub fn show_from_feed(app: &AppHandle, message: &Value) {
+    if let Some(target) = close_target_from_feed(message) {
+        let (id, group) = match target {
+            CloseTarget::Id(id) => (Some(id.to_owned()), None),
+            CloseTarget::Group(group) => (None, Some(group.to_owned())),
+        };
+        let _ = bot_notifications::close(app, id, group);
+        return;
+    }
     if message["extension"] == "kode"
         && message["type"] == "bot-notifications-updated"
         && message["notification_unread"].as_u64() == Some(0)
@@ -201,6 +232,32 @@ mod macos {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn notification_close_feed_selects_only_id_or_group() {
+        let mut message = json!({
+            "type":"notification-close", "extension":"kode", "bot":"kit", "group":"bot:kit",
+        });
+        assert_eq!(
+            close_target_from_feed(&message),
+            Some(CloseTarget::Group("bot:kit"))
+        );
+        message["target_id"] = json!("notice-42");
+        assert_eq!(
+            close_target_from_feed(&message),
+            Some(CloseTarget::Id("notice-42"))
+        );
+        for invalid in [json!(null), json!(""), json!(" "), json!(42), json!({})] {
+            message["target_id"] = invalid;
+            assert_eq!(close_target_from_feed(&message), None);
+        }
+        message.as_object_mut().unwrap().remove("target_id");
+        message["group"] = json!("bot:other");
+        assert_eq!(close_target_from_feed(&message), None);
+        message["group"] = json!("bot:kit");
+        message["extension"] = json!("third-party");
+        assert_eq!(close_target_from_feed(&message), None);
+    }
 
     #[test]
     fn only_routable_kode_bot_notices_reach_the_system_carrier() {
