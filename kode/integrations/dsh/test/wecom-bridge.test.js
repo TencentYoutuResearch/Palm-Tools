@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { WeComBridge, extractMediaId, registerWeComApi, runWeComTool } from '../src/wecom-bridge.js'
+import { WeComBridge, extractMediaId, isBotMessagePermissionError, registerWeComApi, runWeComTool } from '../src/wecom-bridge.js'
 
 test('WeComBridge probes auth, lists sessions/messages, sends markdown, and publishes new wecom/message events without replaying history', async () => {
   const calls = [], events = []
@@ -60,7 +60,7 @@ test('WeComBridge probes auth, lists sessions/messages, sends markdown, and publ
   assert.deepEqual(sendCall.slice(0, 5), ['message', 'aibot', 'send', '--chat-id', 'wr-room-1'])
 })
 
-test('WeComBridge surfaces verbatim help_message on errcode 850003 and registerWeComApi enforces owner auth', async () => {
+test('WeComBridge returns 850003 to callers without a global permission notice and registerWeComApi enforces owner auth', async () => {
   const help = '当前机器人「消息」使用权限已过期\n请点击授权链接重新授权'
   const bridge = new WeComBridge(null, {
     binary: 'wecom-cli',
@@ -71,7 +71,9 @@ test('WeComBridge surfaces verbatim help_message on errcode 850003 and registerW
   const sessions = await bridge.listSessions()
   assert.equal(sessions.errcode, 850003)
   assert.equal(sessions.help_message, help)
-  assert.equal(bridge.authNotice, help)
+  assert.equal(bridge.authNotice, null)
+  assert.equal(isBotMessagePermissionError({ errcode: 850003, errmsg: 'authorization expired', help_message: help }), true)
+  assert.equal(isBotMessagePermissionError({ errcode: 50001, errmsg: 'network down', help_message: 'retry later' }), false)
 
   let handler, owner = false
   registerWeComApi({
@@ -89,7 +91,7 @@ test('WeComBridge surfaces verbatim help_message on errcode 850003 and registerW
   owner = true
   const ok = await callApi('GET')
   assert.equal(ok.statusCode, 200)
-  assert.equal(ok.body.auth_notice, help)
+  assert.equal(ok.body.auth_notice, null)
 })
 
 test('long connection exposes only binding metadata and publishes opted-in group mentions and single chats once', async () => {
