@@ -121,7 +121,7 @@ export class Views {
       webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
     })
     // Native children cover the GUI's startup progress. Attach at the target
-    // size but keep the view and its overlays hidden until navigation finishes.
+    // size but keep the view and its overlays hidden until the document is ready.
     native.setVisible(false)
     const createdAt = this.now()
     const current = {
@@ -195,12 +195,15 @@ export class Views {
       return { action: 'deny' }
     })
     contents.on('did-create-window', (child, details) => this.desktop.childCreated(current, child, details))
+    let documentReady
+    const earlyShow = config.localDsh ? new Promise(resolve => { documentReady = resolve }) : null
     contents.on('dom-ready', () => {
       if (this.destroyed || contents.isDestroyed()) return
       const now = this.now()
       current.metrics.domReadyAt ??= now
       this.log('dom-ready', current, { phase: 'electron-load', ...viewTiming(current, now) })
       if (!contents.isDestroyed()) void contents.executeJavaScript(embed).catch(console.warn)
+      documentReady?.()
     })
     contents.on('did-finish-load', () => {
       const now = this.now()
@@ -234,14 +237,17 @@ export class Views {
       })
     })
     current.metrics.loadStartedAt = this.now()
-    const loading = contents.loadURL(url.href).catch(error => {
+    const fullLoad = contents.loadURL(url.href).catch(error => {
       this.log('load-rejected', current, { phase: 'electron-load', ...viewTiming(current, this.now()), ...rendererError(error.stack) })
       if (this.items.get(id) === current) this.close(current)
       else if (this.destroyed && !contents.isDestroyed()) contents.close()
       throw error
-    }).finally(() => { current.loading = undefined })
-    loading.catch(() => {})
-    current.loading = loading
+    })
+    // DSH hydrates before the window load event. Slow subresources must
+    // not keep the native view behind the shell's progress screen.
+    const showReady = earlyShow ? Promise.race([earlyShow, fullLoad]) : fullLoad
+    current.loading = showReady.finally(() => { current.loading = undefined })
+    current.loading.catch(() => {})
     return current
   }
   async applyFragment(current, fragment) {

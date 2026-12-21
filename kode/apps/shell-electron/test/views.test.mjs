@@ -388,7 +388,7 @@ test('views writes diagnostics cleanly to disk via createViewDiagnostics', async
   assert.equal(parsed.sinceFinishLoadMs, 210)
 })
 
-test('DSH keeps native view hidden until initial load completes and failed navigation cleans up', async t => {
+test('DSH stays hidden before document readiness and failed navigation cleans up', async t => {
   let rejectLoad
   const h = createHarness({
     hideDebounceMs: 20,
@@ -514,4 +514,24 @@ test('DSH did-finish-load asks the GUI to re-push the update state, other views 
   await h.views.show({ extension: 'kode.multi', view: 'main', rect })
   h.createdViews[1].webContents.emit('did-finish-load')
   assert.equal(refreshes().length, 2)
+})
+
+test('DSH is shown at DOM readiness while subresources are still loading', { timeout: 2000 }, async t => {
+  let finishLoad
+  const h = createHarness({ loadController: () => new Promise(resolve => { finishLoad = resolve }) })
+  t.after(() => h.views.destroy())
+  const showing = h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  while (!finishLoad) await new Promise(resolve => setImmediate(resolve))
+  const [native] = h.createdViews
+  assert.equal(native.visible, false)
+
+  native.webContents.emit('dom-ready')
+  await showing
+  assert.equal(native.visible, true)
+  assert.equal(h.events.some(row => row.event === 'did-finish-load'), false)
+
+  native.webContents.emit('did-finish-load')
+  finishLoad()
+  assert.ok(h.calls.some(([channel, event, payload]) =>
+    channel === 'kode:event' && event === 'extension-view-action' && payload.action === 'app-update-state'))
 })
