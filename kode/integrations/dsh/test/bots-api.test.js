@@ -133,25 +133,58 @@ test('the owner can pin and clear notifications, and old set_default is rejected
   assert.equal((await request('POST', { action: 'set_default', id: 'b1' })).statusCode, 400)
 })
 
-test('partner sidebar sorts pinned first, then uses main activity, owned activity and roster fallback', () => {
+test('partner sidebar keeps pinned and creation order while activity changes, and activity still labels the cards', () => {
   const main = { text: 'Main', role: 'assistant', ts: 40 }
   const side = { text: 'Do not show this work session', role: 'user', ts: 90 }
-  const view = botsView({ bots: [
+  const bots = [
     { id: 'main', main_session: { runtime: 'dsh', session_id: 'chat' }, updated_at: 80, notification_unread: 2 },
     { id: 'p1', pinned: true, pinned_at: 100, updated_at: 110 },
     { id: 'p2', pinned: true, pinned_at: 200, updated_at: 30 },
     { id: 'none' }, { id: 'profile', updated_at: 60 }, { id: 'owned', updated_at: 20 },
     { id: 'cleared', main_session: { runtime: 'dsh', session_id: 'blank' }, updated_at: 15 },
-  ], adopted: { other: 'main', worker: 'owned' } }, { runtime, archived: new Set(), workspaces: [], sessions: [
+  ]
+  const adopted = { other: 'main', worker: 'owned' }
+  const details = sessions => ({ runtime, archived: new Set(), workspaces: [], sessions })
+  const before = botsView({ bots, adopted }, details([
     { sessionId: 'chat', updatedAt: 40, projections: { values: { kodeMessagePreview: main } }, preview: side },
     { sessionId: 'other', updatedAt: 90, preview: side },
     { sessionId: 'worker', updated_at: 70, preview: side },
     { sessionId: 'blank', updated_at: 10, projections: { values: { kodeMessagePreview: null } }, preview: side },
-  ] })
-  assert.deepEqual(view.bots.map(bot => [bot.id, bot.last_active_at, bot.last_message_preview, bot.notification_unread]), [
-    ['p2', 30, null, 0], ['p1', 110, null, 0], ['owned', 70, null, 0], ['profile', 60, null, 0],
-    ['main', 40, main, 2], ['cleared', 10, null, 0], ['none', null, null, 0],
+  ]))
+  // Explicit pins come first (pinned_at newest first); every other partner keeps
+  // its roster/creation order instead of jumping to the top as activity changes.
+  assert.deepEqual(before.bots.map(bot => [bot.id, bot.last_active_at, bot.last_message_preview, bot.notification_unread]), [
+    ['p2', 30, null, 0], ['p1', 110, null, 0],
+    ['main', 40, main, 2], ['none', null, null, 0], ['profile', 60, null, 0],
+    ['owned', 70, null, 0], ['cleared', 10, null, 0],
   ])
+  // A later refresh derives newer main/owned/roster activity stamps but must not
+  // reorder the sidebar; `last_active_at` remains display-only.
+  const after = botsView({ bots: bots.map(bot => ({ ...bot, updated_at: (bot.updated_at ?? 0) + 5000 })), adopted }, details([
+    { sessionId: 'chat', updatedAt: 9000, projections: { values: { kodeMessagePreview: main } }, preview: side },
+    { sessionId: 'other', updatedAt: 9100, preview: side },
+    { sessionId: 'worker', updated_at: 9200, preview: side },
+    { sessionId: 'blank', updated_at: 9300, projections: { values: { kodeMessagePreview: null } }, preview: side },
+  ]))
+  assert.deepEqual(after.bots.map(bot => bot.id), before.bots.map(bot => bot.id))
+  assert.ok(after.bots.find(bot => bot.id === 'main').last_active_at > before.bots.find(bot => bot.id === 'main').last_active_at)
+})
+
+test('an explicit partner order survives activity changes and legacy rows without order keep roster order', () => {
+  const bots = [
+    { id: 'a', order: 2, updated_at: 1 },
+    { id: 'b', updated_at: 2 },
+    { id: 'c', order: 1, updated_at: 3 },
+    { id: 'd', sidebar_order: 0, updated_at: 4 },
+    { id: 'e', updated_at: 5 },
+  ]
+  const details = { runtime, sessions: [], archived: new Set(), workspaces: [] }
+  const expected = ['d', 'c', 'a', 'b', 'e']
+  assert.deepEqual(botsView({ bots }, details).bots.map(bot => bot.id), expected)
+  const later = botsView({ bots: bots.map((bot, index) => ({ ...bot, updated_at: 9000 - index })) }, details)
+  assert.deepEqual(later.bots.map(bot => bot.id), expected, 'time fields never move an explicitly ordered or legacy partner')
+  const pinned = botsView({ bots: [...bots, { id: 'z', order: 99, pinned: true, pinned_at: 1, updated_at: 10 }] }, details)
+  assert.equal(pinned.bots[0].id, 'z', 'an explicit pin still outranks the stored order')
 })
 
 test('notice click resolves the current main conversation, including an archived DSH or live GUI original', async () => {

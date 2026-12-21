@@ -170,10 +170,25 @@ function mainSessions(roster, runtime, sessions, archived) {
 
 const activityTime = (...timestamps) => timestamps.find(value => Number.isFinite(value) && value > 0) ?? null
 
+/** Optional explicit user order (e.g. a drag-sorted roster). Legacy rosters
+ *  have no such field and keep their stored creation order. */
+function sidebarOrderValue(bot) {
+  const value = bot?.order ?? bot?.sidebar_order
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** Sidebar partners never move because of activity: `last_active_at` is only
+ *  the card's time label. Pin (`set_pinned`) and an explicit order still win. */
 function sortSidebar(a, b) {
   if (a.pinned !== b.pinned) return Number(b.pinned) - Number(a.pinned)
   if (a.pinned && a.pinned_at !== b.pinned_at) return (b.pinned_at ?? 0) - (a.pinned_at ?? 0)
-  return (b.last_active_at ?? 0) - (a.last_active_at ?? 0)
+  const orderA = sidebarOrderValue(a), orderB = sidebarOrderValue(b)
+  if (orderA !== null && orderB !== null && orderA !== orderB) return orderA - orderB
+  if (orderA !== null && orderB === null) return -1
+  if (orderB !== null && orderA === null) return 1
+  // Stable Array#sort keeps the roster's creation order for rows without an
+  // explicit order, even as their activity stamps change on every refresh.
+  return 0
 }
 
 function configuredModel(bot, runtime, agent) {
