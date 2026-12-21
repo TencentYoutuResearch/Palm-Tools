@@ -432,8 +432,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => '插件与技能' }, HubNavIcon))
       if (kodeEmbedded()) {
         const KodeMoreItems = ({ onDismiss }) => h(MenuItemButton, {
-          icon: glyph(HISTORY_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') },
-        }, '恢复会话')
+          icon: glyph(IMPORT_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') },
+        }, '导入会话')
         scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
         scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
         // Kode's extension panels follow the installed extensions and their badges.

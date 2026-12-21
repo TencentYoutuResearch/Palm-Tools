@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2451 / 2451 | 100.0% |
-| en | English | 2451 / 2451 | 100.0% |
-| ja | 日本語 | 2334 / 2451 | 95.2% |
-| es | Español | 2326 / 2451 | 94.9% |
-| fr | Français | 2326 / 2451 | 94.9% |
-| de | Deutsch | 2326 / 2451 | 94.9% |
-| ru | Русский | 2326 / 2451 | 94.9% |
-| pt | Português (Brasil) | 2326 / 2451 | 94.9% |
+| zh | 中文 | 2481 / 2481 | 100.0% |
+| en | English | 2481 / 2481 | 100.0% |
+| ja | 日本語 | 2364 / 2481 | 95.3% |
+| es | Español | 2356 / 2481 | 95.0% |
+| fr | Français | 2356 / 2481 | 95.0% |
+| de | Deutsch | 2356 / 2481 | 95.0% |
+| ru | Русский | 2356 / 2481 | 95.0% |
+| pt | Português (Brasil) | 2356 / 2481 | 95.0% |
 
-源文案 2451 条；Client 源码中尚未收录的中文文案 339 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2481 条；Client 源码中尚未收录的中文文案 337 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2479,3 +2479,33 @@
 | 当前全局已设为「仅显式触发」；下方规则仅由独立开启委派的伙伴继承，职责列表仍可用于手动委派。 | Global auto-delegation is set to Explicit only. The rule below is only inherited by partners that explicitly enable delegation, while roles remain available for manual delegation. | グローバル設定は「明示的のみ」です。下のルールは委任を個別有効にしたパートナーのみが継承し、役割一覧は手動委任に引き続き使えます。 | El modo global está en Solo explícito. La regla inferior solo la heredan los compañeros con delegación activada; los roles siguen disponibles para delegación manual. | Le mode global est sur Explicite uniquement. La règle ci-dessous n’est héritée que par les partenaires l’ayant activée ; les rôles restent utilisables manuellement. | Global ist „Nur explizit“ aktiv. Die Regel unten gilt nur für Partner mit eigener Aktivierung; Rollen bleiben für manuelle Delegation verfügbar. | Глобально выбран режим «Только явно». Правило ниже наследуют только партнёры с отдельно включённым делегированием, а роли доступны для ручного делегирования. | O modo global está em Apenas explícito. A regra abaixo só é herdada por parceiros que ativarem a delegação; os papéis continuam disponíveis para delegação manual. |
 | 决定伙伴会话何时按职责自动委派。普通会话默认直接对话，保存后立即生效。 | Controls when partner sessions automatically delegate by role. Regular sessions stay direct chat, and changes apply immediately. | パートナーセッションが役割に応じて自動委任する条件を決めます。通常セッションは直接会話のまま、保存後すぐ反映されます。 | Define cuándo las sesiones de compañeros delegan automáticamente por rol. Las sesiones normales responden directamente y el cambio aplica al guardar. | Définit quand les sessions partenaires délèguent automatiquement selon les rôles. Les sessions normales restent en chat direct ; effet immédiat après sauvegarde. | Legt fest, wann Partnersitzungen automatisch nach Rollen delegieren. Normale Sitzungen bleiben im Direktchat; Änderungen gelten sofort. | Определяет, когда сессии партнёров автоматически делегируют задачи по ролям. Обычные сессии отвечают напрямую; изменения действуют сразу. | Define quando sessões de parceiros delegam automaticamente por papel. Sessões comuns mantêm chat direto e as alterações valem ao salvar. |
 | 跟随全局设置（当前全局为仅显式触发，不会自动注入委派规则；可切为「独立开启」强制启用）。 | Follows global settings (currently Explicit only; no automatic trigger rule is injected. Switch to Enable independently to force it on). | グローバル設定に従います（現在は明示的のみのため自動注入されません。強制有効にするには「個別に有効」を選択してください）。 | Sigue el ajuste global (actualmente Solo explícito; no se inyectan reglas automáticas. Cambia a Activar de forma independiente para forzarlo). | Suit le réglage global (actuellement Explicite uniquement ; aucune règle automatique injectée. Passez sur Activer indépendamment pour la forcer). | Folgt den globalen Einstellungen (derzeit Nur explizit; keine automatische Regel. Zum Erzwingen auf „Unabhängig aktivieren“ wechseln). | Следует глобальной настройке (сейчас «Только явно», автоправило не подставляется; выберите «Включить отдельно», чтобы включить принудительно). | Segue a configuração global (atualmente Apenas explícito; nenhuma regra automática é injetada. Mude para Ativar independentemente para forçar). |
+| 导入会话 | Import session | セッションをインポート | Importar sesión | Importer une session | Session importieren | Импортировать сессию | Importar sessão |
+| 导入 CLI 会话 | Import CLI session | CLI セッションをインポート | Importar sesión de CLI | Importer une session CLI | CLI-Session importieren | Импорт сессии CLI | Importar sessão de CLI |
+| 导入或切换 {agent} 会话 | Import or switch {agent} session | {agent} セッションをインポートまたは切り替え | Importar o cambiar sesión de {agent} | Importer ou changer de session {agent} | {agent}-Session importieren oder wechseln | Импорт или переключение сессии {agent} | Importar ou alternar sessão de {agent} |
+| 从本机 CLI Agent 发现历史会话并导入到当前工作区；已在 Kode 中的会话将直接打开。 | Discover past sessions from local CLI Agents and import them into the current workspace; sessions already in Kode open directly. | ローカル CLI Agent の過去のセッションを検出して現在のワークスペースにインポートします。すでに Kode にあるセッションは直接開きます。 | Descubre sesiones anteriores de los Agents CLI locales e impórtalas al espacio de trabajo actual; las que ya están en Kode se abren directamente. | Découvrez les sessions passées des Agents CLI locaux et importez-les dans l’espace de travail actuel ; celles déjà dans Kode s’ouvrent directement. | Entdecke frühere Sessions lokaler CLI-Agents und importiere sie in den aktuellen Arbeitsbereich; bereits in Kode vorhandene Sessions werden direkt geöffnet. | Находите прошлые сессии локальных CLI Agent и импортируйте их в текущую рабочую область; сессии, уже добавленные в Kode, открываются сразу. | Descubra sessões anteriores de Agents CLI locais e importe-as para o workspace atual; sessões já presentes no Kode abrem diretamente. |
+| 切换到 {agent} 的其他历史会话，未导入会话会自动引入到对应工作区。 | Switch to another past {agent} session; unimported sessions are imported into their workspace automatically. | 別の {agent} の過去セッションに切り替えます。未インポートのセッションは対応するワークスペースに自動インポートされます。 | Cambia a otra sesión anterior de {agent}; las sesiones no importadas se importarán automáticamente a su espacio de trabajo. | Basculez vers une autre session {agent} ; les sessions non importées sont automatiquement ajoutées à leur espace de travail. | Wechsle zu einer anderen früheren {agent}-Session; nicht importierte Sessions werden automatisch in ihren Arbeitsbereich importiert. | Переключитесь на другую прошлую сессию {agent}; неимпортированные сессии автоматически добавятся в соответствующую рабочую область. | Alterne para outra sessão anterior de {agent}; sessões não importadas são importadas automaticamente para o workspace correspondente. |
+| 导入 | Import | インポート | Importar | Importer | Importieren | Импорт | Importar |
+| 恢复打开 | Unarchive & open | 復元して開く | Desarchivar y abrir | Désarchiver et ouvrir | Dearchivieren & öffnen | Разархивировать и открыть | Desarquivar e abrir |
+| 未导入 | Not imported | 未インポート | Sin importar | Non importée | Nicht importiert | Не импортированы | Não importadas |
+| 已在 Kode | In Kode | Kode 内 | En Kode | Dans Kode | In Kode | В Kode | No Kode |
+| 已归档 | Archived | アーカイブ済み | Archivada | Archivée | Archiviert | В архиве | Arquivada |
+| 目录 | Directory | ディレクトリ | Directorio | Répertoire | Verzeichnis | Каталог | Diretório |
+| 短 ID | Short ID | 短縮 ID | ID corto | ID court | Kurz-ID | Краткий ID | ID curto |
+| 清除搜索 | Clear search | 検索をクリア | Borrar búsqueda | Effacer la recherche | Suche leeren | Очистить поиск | Limpar busca |
+| 清除筛选 | Clear filters | フィルターをクリア | Limpiar filtros | Effacer les filtres | Filter zurücksetzen | Сбросить фильтры | Limpar filtros |
+| 复制会话 ID | Copy session ID | セッション ID をコピー | Copiar ID de sesión | Copier l’ID de session | Session-ID kopieren | Скопировать ID сессии | Copiar ID da sessão |
+| 复制工作区路径 | Copy workspace path | ワークスペースのパスをコピー | Copiar ruta del espacio de trabajo | Copier le chemin de l’espace de travail | Arbeitsbereichspfad kopieren | Скопировать путь рабочей области | Copiar caminho do workspace |
+| 没有可导入会话的 CLI Agent。 | No CLI Agent has importable sessions. | インポート可能なセッションを持つ CLI Agent がありません。 | Ningún Agent de CLI tiene sesiones importables. | Aucun Agent CLI ne dispose de sessions importables. | Kein CLI-Agent hat importierbare Sessions. | Нет CLI Agent с сессиями для импорта. | Nenhum Agent de CLI possui sessões importáveis. |
+| 刚刚 | Just now | たった今 | Ahora mismo | À l’instant | Gerade eben | Только что | Agora mesmo |
+| {n} 分钟前 | {n}m ago | {n} 分前 | hace {n} min | il y a {n} min | vor {n} Min. | {n} мин назад | há {n} min |
+| {n} 小时前 | {n}h ago | {n} 時間前 | hace {n} h | il y a {n} h | vor {n} Std. | {n} ч назад | há {n} h |
+| {n} 天前 | {n}d ago | {n} 日前 | hace {n} d | il y a {n} j | vor {n} T. | {n} дн назад | há {n} d |
+| {n} 条 | {n} sessions | {n} 件 | {n} sesiones | {n} sessions | {n} Sessions | {n} шт. | {n} sessões |
+| {shown}/{total} 条 | {shown}/{total} sessions | {shown}/{total} 件 | {shown}/{total} sesiones | {shown}/{total} sessions | {shown}/{total} Sessions | {shown}/{total} шт. | {shown}/{total} sessões |
+| 选择 CLI Agent | Select CLI Agent | CLI Agent を選択 | Seleccionar Agent CLI | Sélectionner un Agent CLI | CLI-Agent auswählen | Выбрать CLI Agent | Selecionar Agent CLI |
+| 导入状态筛选 | Filter by import status | インポート状態で絞り込み | Filtrar por estado de importación | Filtrer par état d’importation | Nach Importstatus filtern | Фильтр по статусу импорта | Filtrar por status de importação |
+| 历史会话列表 | Past sessions | 履歴セッション一覧 | Sesiones anteriores | Sessions passées | Frühere Sessions | Список прошлых сессий | Sessões anteriores |
+| 按标题排序 | Sort by title | タイトルで並び替え | Ordenar por título | Trier par titre | Nach Titel sortieren | Сортировать по названию | Ordenar por título |
+| 按目录排序 | Sort by directory | ディレクトリで並び替え | Ordenar por directorio | Trier par répertoire | Nach Verzeichnis sortieren | Сортировать по каталогу | Ordenar por diretório |
+| 按更新时间排序 | Sort by updated time | 更新日時で並び替え | Ordenar por fecha de actualización | Trier par date de mise à jour | Nach Aktualisierungszeit sortieren | Сортировать по времени обновления | Ordenar por horário de atualização |
+| 选择会话查看完整路径与 ID | Select a session to view its full path and ID | セッションを選択すると完全なパスと ID が表示されます | Selecciona una sesión para ver su ruta completa y su ID | Sélectionnez une session pour voir son chemin complet et son ID | Wähle eine Session, um den vollständigen Pfad und die ID anzuzeigen | Выберите сессию, чтобы увидеть полный путь и ID | Selecione uma sessão para ver o caminho completo e o ID |

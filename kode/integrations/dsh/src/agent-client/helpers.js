@@ -18,19 +18,125 @@ function remoteSidebarSessions(host) {
   const hidden = new Set(host.hiddenSessionIds ?? [])
   return (host.sessions ?? []).filter(row => visible.has(row.id) && !hidden.has(row.id))
 }
-function resumeCandidates(hosts, target, query = '', nativeSessions = []) {
+function resumeCandidates(hosts, target, query = '', nativeSessions = [], options = {}) {
   if (!target?.profile) return []
-  const indexed = (hosts.find(host => host.id === target.hostId)?.sessions ?? []).filter(row => row.nativeThreadId && row.agent?.id === target.profile.id)
-  const current = indexed.find(row => row.id === target.sessionId)?.nativeThreadId
-  const candidates = new Map()
-  for (const row of [...nativeSessions, ...indexed]) {
-    if (row.id === target.sessionId || row.nativeThreadId === current || candidates.has(row.nativeThreadId)) continue
-    candidates.set(row.nativeThreadId, row)
+  const host = (hosts ?? []).find(item => item.id === target.hostId)
+  const archivedIds = new Set([...(host?.archivedSessionIds ?? []), ...(options?.archivedSessionIds ?? [])])
+  const indexed = (host?.sessions ?? []).filter(row => row.nativeThreadId && row.agent?.id === target.profile.id)
+  const current = target.sessionId ? indexed.find(row => row.id === target.sessionId)?.nativeThreadId : undefined
+  const indexedByThread = new Map()
+  for (const row of indexed) {
+    const prev = indexedByThread.get(row.nativeThreadId)
+    if (!prev || (prev.id?.startsWith('saved:') && !row.id?.startsWith('saved:'))) {
+      indexedByThread.set(row.nativeThreadId, row)
+    }
   }
-  const text = query.trim().toLocaleLowerCase()
+  const candidates = new Map()
+  for (const row of nativeSessions ?? []) {
+    if (!row?.nativeThreadId || (target.sessionId && row.id === target.sessionId) || (current && row.nativeThreadId === current) || candidates.has(row.nativeThreadId)) continue
+    const match = indexedByThread.get(row.nativeThreadId)
+    if (match) {
+      if (target.sessionId && match.id === target.sessionId) continue
+      candidates.set(row.nativeThreadId, {
+        ...row,
+        id: row.id ?? match.id,
+        localSessionId: match.id,
+        imported: true,
+        archived: archivedIds.has(match.id),
+        running: Boolean(match.running),
+        updatedAt: Math.max(row.updatedAt ?? 0, match.updatedAt ?? 0) || row.updatedAt || match.updatedAt,
+      })
+    } else {
+      candidates.set(row.nativeThreadId, {
+        ...row,
+        imported: false,
+        archived: false,
+        running: false,
+      })
+    }
+  }
+  for (const row of indexed) {
+    if ((target.sessionId && row.id === target.sessionId) || (current && row.nativeThreadId === current) || candidates.has(row.nativeThreadId)) continue
+    candidates.set(row.nativeThreadId, {
+      ...row,
+      localSessionId: row.id,
+      imported: true,
+      archived: archivedIds.has(row.id),
+      running: Boolean(row.running),
+    })
+  }
+  const text = String(query ?? '').trim().toLocaleLowerCase()
+  const statusFilter = options?.statusFilter ?? 'all'
+  const sortKey = options?.sortKey ?? 'updatedAt'
+  const sortDir = options?.sortDir ?? 'desc'
   return [...candidates.values()]
-    .filter(row => `${row.title} ${row.cwd} ${row.nativeThreadId}`.toLocaleLowerCase().includes(text))
-    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .filter(row => {
+      if (statusFilter === 'new' && row.imported) return false
+      if (statusFilter === 'imported' && !row.imported) return false
+      if (!text) return true
+      return `${row.title ?? ''} ${row.cwd ?? ''} ${row.nativeThreadId ?? ''}`.toLocaleLowerCase().includes(text)
+    })
+    .sort((a, b) => {
+      let cmp = 0
+      if (sortKey === 'title') {
+        cmp = String(a.title ?? '').localeCompare(String(b.title ?? ''), undefined, { sensitivity: 'base' })
+      } else if (sortKey === 'cwd') {
+        cmp = splitResumeCwd(a.cwd).leaf.localeCompare(splitResumeCwd(b.cwd).leaf, undefined, { sensitivity: 'base' })
+        if (cmp === 0) cmp = String(a.cwd ?? '').localeCompare(String(b.cwd ?? ''), undefined, { sensitivity: 'base' })
+      } else {
+        cmp = (a.updatedAt ?? 0) - (b.updatedAt ?? 0)
+      }
+      if (cmp !== 0) return sortDir === 'asc' ? cmp : -cmp
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    })
+}
+function splitResumeCwd(cwd) {
+  const raw = String(cwd ?? '').trim()
+  if (!raw) return { parent: '', leaf: '—', full: '' }
+  const normalized = raw.replace(/\\/g, '/').replace(/\/+$/, '')
+  const isPosix = normalized.startsWith('/')
+  const parts = normalized.split('/').filter(Boolean)
+  if (!parts.length) return { parent: '', leaf: '/', full: raw }
+  if (parts.length <= 2) return { parent: isPosix ? '/' : '', leaf: parts.join('/'), full: raw }
+  const leaf = parts.slice(-2).join('/')
+  const parentParts = parts.slice(0, -2)
+  const fullParent = (isPosix ? '/' : '') + parentParts.join('/')
+  const parent = fullParent.length > 26 ? `…/${parentParts.at(-1)}` : fullParent
+  return { parent, leaf, full: raw }
+}
+function shortThreadId(id) {
+  const value = String(id ?? '').trim()
+  if (!value) return '—'
+  if (value.length <= 12) return value
+  return `${value.slice(0, 7)}…${value.slice(-3)}`
+}
+function formatResumeRelativeTime(ts, now = Date.now(), t = (k, p) => p ? k.replace(/\{(\w+)\}/g, (m, n) => n in p ? String(p[n]) : m) : k) {
+  if (!(typeof ts === 'number' && Number.isFinite(ts) && ts > 0)) return '—'
+  const diff = Math.max(0, now - ts)
+  const min = Math.floor(diff / 60_000)
+  if (min < 1) return t('刚刚')
+  if (min < 60) return t('{n} 分钟前', { n: min })
+  const hr = Math.floor(diff / 3_600_000)
+  if (hr < 24) return t('{n} 小时前', { n: hr })
+  const day = Math.floor(diff / 86_400_000)
+  if (day === 1) return t('昨天')
+  if (day < 30) return t('{n} 天前', { n: day })
+  const d = new Date(ts)
+  const nowYear = new Date(now).getFullYear()
+  return d.getFullYear() === nowYear
+    ? `${d.getMonth() + 1}/${d.getDate()}`
+    : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+}
+function formatResumeFullTime(ts) {
+  if (!(typeof ts === 'number' && Number.isFinite(ts) && ts > 0)) return ''
+  const d = new Date(ts)
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+function resumeRowAction(row) {
+  if (row?.imported && row?.archived) return { kind: 'unarchive', label: '恢复打开' }
+  if (row?.imported) return { kind: 'open', label: '打开' }
+  return { kind: 'import', label: '导入' }
 }
 // Composer recall: ↑ at the draft start walks back through this conversation's
 // sent messages and cleared drafts; ↓ at the end walks forward, then restores
