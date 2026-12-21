@@ -1,7 +1,7 @@
 //! How bots get the user's attention: notifications (held during quiet hours
 //! and released as one digest per bot) and messages queued into a bot's main conversation.
 use super::store::BotNotification;
-use crate::messaging::{bots, Hub};
+use crate::messaging::{bot_prompt, bots, session_tree, Hub};
 use anyhow::Result;
 use chrono::{Local, Timelike};
 use serde_json::{json, Value};
@@ -35,6 +35,24 @@ fn with_bot_identity(hub: &Hub, profile: &bots::Bot, mut note: Value) -> Value {
     note
 }
 
+fn report_root(hub: &Hub, profile: &bots::Bot, session: u64) -> Option<u64> {
+    let tree = hub.store.document(session_tree::DOCUMENT).ok()?;
+    let ctx = hub.ctx.upgrade();
+    let snapshots = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
+    let aliases = bot_prompt::session_alias_graph(hub, &snapshots);
+    let source = session.to_string();
+    let root = session_tree::resolve_root(&source, &tree, &aliases)?;
+    if root == source {
+        return Some(session);
+    }
+    let preferred = profile.main_session.as_ref().map_or("", |main| main.runtime.as_str());
+    let keys = bot_prompt::expand_session_key(&root, &aliases);
+    ctx.and_then(|ctx| ctx.runtimes.resolve_live(preferred, &root, &keys))
+        .or_else(|| session_tree::public_id(&root))
+        .or_else(|| keys.iter().find_map(|key| session_tree::public_id(key)))
+        .filter(|id| *id != session)
+}
+
 /// Main-conversation turn reports can alert the desktop but never accrue unread.
 pub fn notify_report(hub: &Hub, bot: &str, body: &str, session: u64) {
     let _gate = hub.ext.notification_gate.lock();
@@ -43,7 +61,7 @@ pub fn notify_report(hub: &Hub, bot: &str, body: &str, session: u64) {
     let note = with_bot_identity(hub, profile, json!({
         "type":"notify", "extension":"kode", "title":profile.name,
         "body":body.chars().take(500).collect::<String>(), "severity":"success", "panel":null,
-        "session_id":session, "desktop_only":true,
+        "session_id":report_root(hub, profile, session), "desktop_only":true,
     }));
     if quiet_now(&roster) {
         let mut held = hub.ext.store.state(HELD).ok().flatten().and_then(|v| v.as_array().cloned()).unwrap_or_default();
@@ -146,7 +164,7 @@ fn release(hub: &Hub) -> Result<()> {
             hub.ext.ui.send(with_bot_identity(hub, target, json!({
                 "type":"notify", "extension":"kode", "title":target.name,
                 "body":format!("免打扰期间有 {} 条完成报告", reports.len()), "severity":severity, "panel":null,
-                "desktop_only":true, "session_id":latest["session_id"],
+                "desktop_only":true, "session_id":latest["session_id"].as_u64().and_then(|id| report_root(hub, target, id)),
             })));
         }
     }

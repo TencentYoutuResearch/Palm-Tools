@@ -120,6 +120,67 @@ pub(crate) fn unlink(store: &Store, keys: &[String]) {
     }
 }
 
+/// Follow local delegation links across aliases. A multi-session cycle has no root.
+pub(crate) fn resolve_root(
+    session: &str,
+    tree_doc: &Value,
+    aliases: &HashMap<String, HashSet<String>>,
+) -> Option<String> {
+    let mut root = session.to_owned();
+    let Some(links) = tree_doc.pointer("/value/links").and_then(Value::as_object) else {
+        return Some(root);
+    };
+    let mut seen = HashSet::new();
+    let expand = |key: &str| {
+        let mut keys = super::bot_prompt::expand_session_key(key, aliases);
+        if let Some(id) = public_id(key) {
+            for alias in [id.to_string(), format!("kode:runtime:gui:{id}")] {
+                for key in super::bot_prompt::expand_session_key(&alias, aliases) {
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        keys
+    };
+    let mut keys = expand(session);
+    loop {
+        seen.extend(keys.iter().cloned());
+        let local = |row: &&Value| row["child_node_id"].is_null()
+            && row["kind"].as_str().is_some_and(|kind| KINDS.contains(&kind));
+        let row = links.get(&root).filter(local)
+            .or_else(|| keys.iter().filter_map(|key| links.get(key)).find(local))
+            .or_else(|| {
+                // Public IDs are usable on their own for rows without a published identity.
+                if keys.iter().any(|key| public_id(key).is_none()) {
+                    return None;
+                }
+                links.values().filter(local).find(|row| {
+                    row["child_id"].as_u64().is_some_and(|id| keys.iter().any(|key| public_id(key) == Some(id)))
+                })
+            });
+        let parent = row.and_then(|row| {
+            row["parent"].as_str().filter(|key| !key.is_empty()).map(str::to_owned)
+                .or_else(|| row["parent_id"].as_u64().map(|id| id.to_string()))
+        });
+        let Some(parent) = parent else { return Some(root) };
+        let parent_keys = expand(&parent);
+        if parent_keys.iter().any(|key| keys.contains(key)) {
+            return Some(root);
+        }
+        if parent_keys.iter().any(|key| seen.contains(key)) {
+            return None;
+        }
+        root = parent;
+        keys = parent_keys;
+    }
+}
+
+pub(crate) fn public_id(key: &str) -> Option<u64> {
+    key.strip_prefix("kode:runtime:gui:").unwrap_or(key).parse().ok()
+}
+
 /// Add `parent_session_id` / `child_kind` to the DTOs of linked children.
 /// `keys[i]` are the principals and aliases of `snapshots[i]`.
 pub(crate) fn project(
@@ -210,6 +271,50 @@ pub(crate) fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_root_walks_one_or_more_delegation_links() {
+        let tree = json!({"value": {"links": {
+            "B": {"parent": "A", "kind": "helper"},
+            "C": {"parent": "B", "kind": "subtask"}
+        }}});
+        for child in ["A", "B", "C"] {
+            assert_eq!(resolve_root(child, &tree, &HashMap::new()).as_deref(), Some("A"));
+        }
+        assert_eq!(resolve_root("isolated", &tree, &HashMap::new()).as_deref(), Some("isolated"));
+    }
+
+    #[test]
+    fn resolve_root_follows_runtime_and_public_id_aliases() {
+        let aliases = super::super::bot_prompt::build_session_aliases(&Value::Null, &[
+            json!({"local_id": 20, "dto": {"session_uuid": "uuid-B", "runtime_session_id": "session-B"}}),
+            json!({"local_id": 30, "dto": {"session_uuid": "uuid-C", "runtime_session_id": "session-C"}}),
+        ]);
+        let tree = json!({"value": {"links": {
+            "session-B": {"parent": "kode:runtime:gui:10", "kind": "helper"},
+            "uuid-C": {"parent": "uuid-B", "kind": "subtask"},
+            "kode:runtime:gui:10": {"parent_id": 1, "kind": "watch"}
+        }}});
+        for child in ["10", "session-B", "30", "session-C"] {
+            assert_eq!(resolve_root(child, &tree, &aliases).as_deref(), Some("1"));
+        }
+    }
+
+    #[test]
+    fn resolve_root_rejects_cycles_and_ignores_self_links() {
+        let tree = json!({"value": {"links": {
+            "A": {"parent": "B", "kind": "helper"},
+            "B": {"parent": "A", "kind": "subtask"},
+            "C": {"parent": "B", "kind": "watch"},
+            "10": {"parent": "kode:runtime:gui:10", "kind": "helper"},
+            "remote:other": {"parent": "A", "child_id": 20, "child_node_id": "remote", "kind": "subtask"}
+        }}});
+        for child in ["A", "B", "C"] {
+            assert_eq!(resolve_root(child, &tree, &HashMap::new()), None);
+        }
+        assert_eq!(resolve_root("10", &tree, &HashMap::new()).as_deref(), Some("10"));
+        assert_eq!(resolve_root("20", &tree, &HashMap::new()).as_deref(), Some("20"));
+    }
 
     #[test]
     fn links_persist_and_project_parent_ids_across_aliases() {

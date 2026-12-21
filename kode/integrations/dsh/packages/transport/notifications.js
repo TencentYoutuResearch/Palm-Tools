@@ -46,7 +46,8 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     const id = botNotice ? key : `${host}:${event.id}`
     if (seen.has(id)) return
     seen.add(id); if (seen.size > 512) seen.delete(seen.values().next().value)
-    lastEvent = { kind: event.kind, sessionId: botNotice ? event.session_id : event.sessionId, at: Date.now() }; publish()
+    const target = botNotice ? event.session_id : event.targetSessionId ?? event.rootSessionId ?? event.parentSessionId ?? event.sessionId
+    lastEvent = { kind: event.kind, sessionId: target, at: Date.now() }; publish()
     if ((!env.kodeDesktop?.notify && env.Notification?.permission !== 'granted') || (!botNotice && !(event.kind === 'completed' ? preferences.completed : preferences.waiting))) return
     const label = { completed: '本轮已完成', question: '等待你回答', approval: '等待你批准' }[event.kind]
     const title = botNotice ? event.title : `${label} · Kode`
@@ -61,7 +62,7 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     notification.onshow = () => { deliveryError = false; publish() }
     notification.onclick = () => {
       env.window.focus(); close(key)
-      const open = botNotice ? onBotClick(host, event) : transport.select(host, { sessionId: event.sessionId })
+      const open = botNotice ? onBotClick(host, event) : transport.select(host, { sessionId: target })
       void open.catch(error => { ctx.logger?.warn?.('无法打开通知会话：%s', error.message) })
     }
     notification.onclose = () => { if (shown.get(key) === notification) shown.delete(key) }

@@ -2694,7 +2694,8 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     if (seen.has(id)) return;
     seen.add(id);
     if (seen.size > 512) seen.delete(seen.values().next().value);
-    lastEvent = { kind: event.kind, sessionId: botNotice ? event.session_id : event.sessionId, at: Date.now() };
+    const target = botNotice ? event.session_id : event.targetSessionId ?? event.rootSessionId ?? event.parentSessionId ?? event.sessionId;
+    lastEvent = { kind: event.kind, sessionId: target, at: Date.now() };
     publish();
     if (!env.kodeDesktop?.notify && env.Notification?.permission !== "granted" || !botNotice && !(event.kind === "completed" ? preferences.completed : preferences.waiting)) return;
     const label = { completed: "\u672C\u8F6E\u5DF2\u5B8C\u6210", question: "\u7B49\u5F85\u4F60\u56DE\u7B54", approval: "\u7B49\u5F85\u4F60\u6279\u51C6" }[event.kind];
@@ -2731,7 +2732,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     notification.onclick = () => {
       env.window.focus();
       close(key);
-      const open = botNotice ? onBotClick(host, event) : transport.select(host, { sessionId: event.sessionId });
+      const open = botNotice ? onBotClick(host, event) : transport.select(host, { sessionId: target });
       void open.catch((error) => {
         ctx.logger?.warn?.("\u65E0\u6CD5\u6253\u5F00\u901A\u77E5\u4F1A\u8BDD\uFF1A%s", error.message);
       });

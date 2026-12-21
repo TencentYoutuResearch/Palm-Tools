@@ -1565,6 +1565,39 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
 }
 
 #[tokio::test]
+async fn desktop_report_normalizes_a_child_target_and_keeps_keyed_bot_routing() {
+    let s = server().await;
+    let saved = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let id = saved["saved_id"].as_str().unwrap();
+    bots(&s, json!({"action":"set_main_session","id":id,"session":{"runtime":"dsh","session_id":"session-root"}})).await;
+    let published = publish_runtime(&s, "dsh", "session-root", json!({"status":"idle"}), json!([])).await;
+    let root = published["sessions"][0]["id"].as_u64().unwrap();
+    let published = publish_runtime(&s, "dsh", "session-child", json!({"status":"idle"}), json!([])).await;
+    let child = published["sessions"][0]["id"].as_u64().unwrap();
+    let store = &s.hub.store;
+    let document = store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+    let tree = json!({"links": {
+        "session-child": {"parent":"session-helper","kind":"subtask"},
+        "session-helper": {"parent":"session-root","kind":"helper"}
+    }});
+    let updated = store.save_document(crate::messaging::session_tree::DOCUMENT, document["revision"].as_u64().unwrap(), tree.clone()).unwrap();
+    let mut feed = s.hub.ext.ui.subscribe();
+    super::attention::notify_report(&s.hub, id, "Completed", child);
+    assert_eq!(feed.try_recv().unwrap()["session_id"], root);
+    super::attention::notify(&s.hub, id, "child-report", "Completed".into(), "Done", "success", Some(child));
+    assert_eq!(feed.try_recv().unwrap()["notification_unread"], 1);
+    let note = feed.try_recv().unwrap();
+    assert_eq!(note["session_id"], "session-root");
+    assert_eq!(note["source_session_id"], child);
+
+    let mut cycle = tree;
+    cycle["links"]["session-root"] = json!({"parent":"session-child","kind":"helper"});
+    store.save_document(crate::messaging::session_tree::DOCUMENT, updated["revision"].as_u64().unwrap(), cycle).unwrap();
+    super::attention::notify_report(&s.hub, id, "Completed", child);
+    assert!(feed.try_recv().unwrap()["session_id"].is_null());
+}
+
+#[tokio::test]
 async fn quiet_hours_desktop_reports_preserve_each_partner_and_latest_click_target() {
     let s = server().await;
     let mut partners = std::collections::HashMap::new();

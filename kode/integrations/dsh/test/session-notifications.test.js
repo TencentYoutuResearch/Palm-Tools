@@ -2,27 +2,61 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Context } from '@deepseek-ai/cordis'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { registerSessionNotifications, registerNotificationSettings } from '../src/session-notifications.js'
 import { installSessionNotifications } from '../packages/transport/notifications.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+const nextTick = () => new Promise(resolve => setImmediate(resolve))
 function host(backend) {
-  const ctx = new Context(), agents = new Map(), routes = []
-  ctx.provide('agents', { get: id => agents.get(id), roots: () => [...agents.values()].filter(a => !a.child) })
+  const ctx = new Context(), registry = new AgentRegistry(ctx), routes = [], detach = []
   ctx.provide('webServer', { register: route => { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })
   ctx.provide('connection', { admit: req => req.owner ? { peer: { principal: { kind: 'owner' } } } : { rejection: 403 } })
-  const dispose = registerSessionNotifications(ctx, { waitMs: 5, backend })
-  const agent = { id: 'fixture-session', status: 'running', session: { header: { title: 'Fixture conversation' } }, inbox: { nextTurn: [], nextStep: [] } }
-  agents.set(agent.id, agent); agent.session.id = agent.id
+  const unregister = registerSessionNotifications(ctx, { waitMs: 5, backend })
+  const add = (id, parentSession) => {
+    const agent = { id, status: 'running', session: { id, header: { title: 'Fixture conversation', parentSession } }, inbox: { nextTurn: [], nextStep: [] } }
+    detach.push(registry.enter(agent))
+    return agent
+  }
+  const agent = add('fixture-session')
+  const dispose = () => {
+    unregister()
+    for (const leave of detach) leave()
+    return ctx.fiber.dispose()
+  }
   const open = (options = {}) => {
     const res = new EventEmitter(); res.chunks = []; res.writeHead = status => { res.status = status }; res.write = text => { res.chunks.push(text); return true }; res.end = () => res.emit('close')
     routes[0].handler({ owner: true, method: 'GET', headers: {}, ...options }, res)
     res.rows = () => res.chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6))))
     return res
   }
-  return { ctx, agent, open, dispose, event: (kind, seq = 1) => ctx.emit('session/event', agent.session, { type: 'turn/end', seq, data: { reason: { kind } } }), idle() { agent.status = 'idle'; ctx.emit('agent/status', { agent, status: 'idle' }) } }
+  return { ctx, agent, add, open, dispose,
+    event: (kind, seq = 1, target = agent) => ctx.emit('session/event', target.session, { type: 'turn/end', seq, data: { reason: { kind } } }),
+    idle(target = agent) { target.status = 'idle'; ctx.emit('agent/status', { agent: target, status: 'idle' }) },
+  }
 }
-const botNotice = { kind: 'bot-notice', bot: 'kit', session_id: 'stale-main', notification_id: 'bn_live', title: '伙伴提醒', body: '看一下' }
+const botNotice = { kind: 'bot-notice', bot: 'kit', session_id: 'stale-main', source_session_id: 42, notification_id: 'bn_live', title: '伙伴提醒', body: '看一下' }
+
+function treeBackend(readTree, sessions = []) {
+  return {
+    async stream() { return new ReadableStream({ start(controller) { controller.close() } }) },
+    async call(path) {
+      if (path.endsWith('/session-tree')) return { value: await readTree() }
+      if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions }
+      if (path.endsWith('/workspaces')) return { value: {} }
+      assert.fail(`Unexpected backend read: ${path}`)
+    },
+  }
+}
+
+function routeFields(source, parent, root) {
+  return { sessionId: source, sourceSessionId: source, parentSessionId: parent, rootSessionId: root, targetSessionId: root }
+}
+
+function assertRoute(event, source, parent, root) {
+  const expected = routeFields(source, parent, root)
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, event[key]])), expected)
+}
 
 test('host forwards live partner notifications once and snapshots unread without replaying history', async () => {
   let incoming, stop
@@ -42,7 +76,7 @@ test('host forwards live partner notifications once and snapshots unread without
     } else incoming.enqueue(bytes)
   }
   try {
-    h.event('completed'); h.idle()
+    h.event('completed'); h.idle(); await nextTick()
     const cursor = stream.rows()[0].id
     write('bot-notifications-snapshot', { unread_by_bot: { kit: 1 } })
     write('bot-notifications-updated', { extension: 'kode', bot: 'kit', notification_unread: 2 })
@@ -65,26 +99,70 @@ test('host forwards live partner notifications once and snapshots unread without
   } finally { h.dispose(); incoming.close() }
   assert.equal(stop.aborted, true)
 })
-test('completion waits for the idle edge, skips queued work, cancellation, errors and child Agents', () => {
+test('completion waits for the idle edge and skips queued work, cancellation and errors', async () => {
   const h = host(), stream = h.open()
   try {
     h.event('completed'); assert.equal(stream.rows().length, 0)
-    h.idle(); assert.equal(stream.rows()[0].kind, 'completed')
+    h.idle(); await nextTick(); assert.equal(stream.rows()[0].kind, 'completed')
+    assertRoute(stream.rows()[0], h.agent.id, null, h.agent.id)
     h.idle(); assert.equal(stream.rows().length, 1)
     h.agent.inbox.nextTurn.push({}); h.event('completed', 2); h.idle(); h.agent.inbox.nextTurn = []
     h.event('completed', 3); h.event('error', 4); h.idle()
     for (const kind of ['aborted', 'interrupted', 'error']) { h.event(kind); h.idle() }
-    h.agent.child = true; h.event('completed'); h.idle()
+    await nextTick()
     assert.equal(stream.rows().length, 1)
   } finally { h.dispose() }
 })
-test('owner-only SSE reconnects after its cursor and never replays old completion on a fresh connection', () => {
+test('completion preserves the source and resolves both single-level and nested header routes', async () => {
+  const h = host(), stream = h.open()
+  try {
+    const a = h.add('A'), b = h.add('B', a.id), c = h.add('C', b.id)
+    for (const agent of [b, c]) { h.event('completed', 1, agent); h.idle(agent) }
+    await nextTick()
+    const [first, second] = stream.rows()
+    assertRoute(first, 'B', 'A', 'A')
+    assertRoute(second, 'C', 'B', 'A')
+    assert.deepEqual(stream.rows().map(row => row.key), ['B:1', 'C:1'])
+  } finally { await h.dispose() }
+})
+test('tree-only helper and subtask edges resolve aliases and combine with a header parent', async () => {
+  const h = host(treeBackend(() => ({ links: {
+    'alias-B': { parent: 'A', kind: 'helper' },
+    C: { parent: 'alias-B', kind: 'subtask' },
+    D: { parent: 'other', kind: 'helper' },
+  } }), [{ runtime: 'dsh', session_uuid: 'alias-B', runtime_session_id: 'B' }]))
+  const stream = h.open()
+  try {
+    h.add('A'); h.add('B')
+    const c = h.add('C'), d = h.add('D', 'B')
+    for (const agent of [c, d]) { h.event('completed', 1, agent); h.idle(agent) }
+    await nextTick()
+    assertRoute(stream.rows()[0], 'C', 'B', 'A')
+    assertRoute(stream.rows()[1], 'D', 'B', 'A')
+  } finally { await h.dispose() }
+})
+test('cyclic delegation falls back to the source and self links are ignored', async () => {
+  const h = host(treeBackend(() => ({ links: {
+    B: { parent: 'C', kind: 'helper' },
+    C: { parent: 'B', kind: 'helper' },
+    D: { parent: 'D', kind: 'helper' },
+  } })))
+  const stream = h.open()
+  try {
+    const c = h.add('C'), d = h.add('D', 'D')
+    for (const agent of [c, d]) { h.event('completed', 1, agent); h.idle(agent) }
+    await nextTick()
+    assertRoute(stream.rows()[0], 'C', 'B', 'C')
+    assertRoute(stream.rows()[1], 'D', null, 'D')
+  } finally { await h.dispose() }
+})
+test('owner-only SSE reconnects after its cursor and never replays old completion on a fresh connection', async () => {
   const h = host()
   try {
     assert.equal(h.open({ owner: false }).status, 403)
     assert.equal(h.open({ method: 'POST' }).status, 405)
-    const stream = h.open(); h.event('completed'); h.idle()
-    const cursor = stream.rows()[0].id; h.event('completed', 2); h.idle()
+    const stream = h.open(); h.event('completed'); h.idle(); await nextTick()
+    const cursor = stream.rows()[0].id; h.event('completed', 2); h.idle(); await nextTick()
     assert.equal(h.open().rows().length, 0)
     assert.deepEqual(h.open({ headers: { 'last-event-id': cursor } }).rows().map(row => row.key), [`${h.agent.id}:2`])
   } finally { h.dispose() }
@@ -93,12 +171,31 @@ for (const event of ['user-questions/request', 'approval/request']) test(`${even
   const h = host(), stream = h.open(), gate = Promise.withResolvers()
   const off = h.ctx.on(event, () => gate.promise)
   try {
-    const waiting = h.ctx.waterfall(event, { agent: h.agent }, () => { throw Error('must not lose the answerer') })
+    h.add('A'); h.add('B', 'A'); const agent = h.add('C', 'B')
+    const waiting = h.ctx.waterfall(event, { agent }, () => { throw Error('must not lose the answerer') })
     await delay(15); assert.equal(stream.rows().length, 1)
-    assert.equal(h.open().rows()[0].id, stream.rows()[0].id)
+    const [banner] = stream.rows()
+    assert.equal(h.open().rows()[0].id, banner.id)
+    assertRoute(banner, 'C', 'B', 'A')
     gate.resolve('original-answer'); assert.equal(await waiting, 'original-answer')
-    assert.equal(stream.rows().at(-1).kind, 'resolved'); assert.equal(h.open().rows().length, 0)
+    const resolved = stream.rows().at(-1)
+    assert.equal(resolved.kind, 'resolved'); assert.equal(h.open().rows().length, 0)
+    assert.equal(resolved.key, banner.key)
+    assertRoute(resolved, 'C', 'B', 'A')
   } finally { gate.resolve(); off(); h.dispose() }
+})
+test('a wait resolved while the tree read is pending never emits a stale banner', async () => {
+  const reading = Promise.withResolvers(), tree = Promise.withResolvers(), answer = Promise.withResolvers()
+  const h = host(treeBackend(() => { reading.resolve(); return tree.promise })), stream = h.open()
+  const off = h.ctx.on('approval/request', () => answer.promise)
+  try {
+    const waiting = h.ctx.waterfall('approval/request', { agent: h.agent }, assert.fail)
+    await reading.promise
+    answer.resolve('approved'); assert.equal(await waiting, 'approved')
+    tree.resolve({ links: { [h.agent.id]: { parent: 'A', kind: 'helper' } } })
+    await nextTick()
+    assert.deepEqual(stream.rows(), [])
+  } finally { answer.resolve(); tree.resolve({}); off(); await h.dispose() }
 })
 test('instant answers, cancellation and teardown do not emit spurious wait notifications', async () => {
   const h = host(), stream = h.open()
@@ -216,6 +313,58 @@ test('browser deduplicates, notifies the visible session, honors preferences and
     b.send({ kind: 'resolved', key: 'q2' }); assert.equal(b.notifications[2].closed, true)
     b.env.Notification.permission = 'denied'; b.send({ id: 'event-3', sessionId: 'other' }); assert.equal(b.notifications.length, 3)
   } finally { b.dispose() }
+})
+test('browser clicks follow the explicit target, root, parent and legacy source in order', async () => {
+  const b = browser()
+  const fields = routeFields('C', 'B', 'A')
+  try {
+    for (const [index, [patch, target]] of [
+      [{ ...fields, targetSessionId: 'chosen-target' }, 'chosen-target'],
+      [{ ...fields, targetSessionId: null }, 'A'],
+      [{ ...fields, targetSessionId: null, rootSessionId: null }, 'B'],
+      [{ ...fields, targetSessionId: null, rootSessionId: null, parentSessionId: null }, 'C'],
+    ].entries()) {
+      b.send({ ...patch, id: `route-${index}`, key: `C:${index}` })
+      assert.equal(b.service.getSnapshot().lastEvent.sessionId, target)
+      b.notifications[index].onclick()
+      assert.deepEqual(b.opened[index], { host: 'local', sessionId: target })
+    }
+  } finally { b.dispose() }
+})
+test('host events open the same root in the browser and embedded native view and resolve by source key', async () => {
+  const h = host(), stream = h.open(), gate = Promise.withResolvers()
+  const web = browser(), calls = []
+  let click
+  const native = browser({ embedded: 'macos', desktop: {
+    async notify(request) { calls.push(request); return { status: 'shown' } },
+    onNotificationClick(fn) { click = fn },
+  } })
+  const off = h.ctx.on('approval/request', () => gate.promise)
+  const deliver = row => {
+    for (const client of [web, native]) client.events[0].onmessage({ data: JSON.stringify(row) })
+  }
+  try {
+    h.add('A'); h.add('B', 'A'); const c = h.add('C', 'B')
+    h.event('completed', 1, c); h.idle(c); await nextTick()
+    const [completion] = stream.rows()
+    deliver(completion)
+    web.notifications[0].onclick(); click(`local:${completion.key}`)
+    for (const client of [web, native]) {
+      assert.deepEqual(client.opened, [{ host: 'local', sessionId: 'A' }])
+      assert.equal(client.service.getSnapshot().lastEvent.sessionId, 'A')
+    }
+    assert.equal(calls[0].sessionId, 'C', 'native artwork and main completion suppression use the source')
+    const waiting = h.ctx.waterfall('approval/request', { agent: c }, assert.fail)
+    await delay(15)
+    const banner = stream.rows().at(-1)
+    deliver(banner)
+    gate.resolve(); await waiting
+    deliver(stream.rows().at(-1))
+    assert.equal(web.notifications[1].closed, true)
+    assert.deepEqual(calls.at(-1), { key: `local:${banner.key}`, close: true })
+    click(`local:${banner.key}`)
+    assert.equal(native.opened.length, 1)
+  } finally { gate.resolve(); off(); web.dispose(); native.dispose(); await h.dispose() }
 })
 test('visited SSH notification streams remain active after switching Hosts and are released on unload', () => {
   const b = browser()

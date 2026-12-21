@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { EventSourceParserStream } from 'eventsource-parser/stream'
+import { readSessionTree, resolveSessionRoute } from './messaging-api.js'
 
 async function followBotNotifications(backend, receive, signal, logger) {
   const path = '/api/v1/messaging/extensions/ui/stream'
@@ -47,7 +48,17 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
   let unreadByBot = null
   let sequence = 0, closed = false
   const boot = randomUUID()
-  const root = agent => agent && ctx.agents.get(agent.id) === agent && (!ctx.agents.roots || ctx.agents.roots().some(row => row.id === agent.id))
+  const registered = agent => agent && ctx.agents.get(agent.id) === agent
+  let treeRead
+  const readLinks = () => {
+    if (!backend?.call) return []
+    // Share in-flight reads across notices and read fresh links on the next event.
+    return treeRead ??= readSessionTree(ctx, backend, undefined, { source: 'notifications:session-tree' })
+      .catch(error => { ctx.logger?.debug?.('Kode notification session tree unavailable: %s', error.message); return [] })
+      .finally(() => { treeRead = undefined })
+  }
+  // Keep the legacy sessionId on the triggering session. Clicks use targetSessionId.
+  const sessionFields = async agent => ({ sessionId: agent.id, ...await resolveSessionRoute(ctx, agent.id, readLinks) })
   const send = (res, data, id) => res.write(`${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`)
   const broadcast = (data, id) => {
     for (const res of streams) {
@@ -80,6 +91,7 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     seenBotNotices.add(data.notification_id)
     if (seenBotNotices.size > 512) seenBotNotices.delete(seenBotNotices.values().next().value)
     publish({ kind: 'bot-notice', key: data.notification_id, bot: data.bot, session_id: data.session_id ?? null,
+      ...(data.source_session_id !== undefined ? { source_session_id: data.source_session_id } : {}),
       notification_id: data.notification_id, title: data.title, body: data.body })
   }
   if (backend) void followBotNotifications(backend, receiveBotNotification, stop.signal, ctx.logger)
@@ -88,14 +100,16 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     ctx.on('session/event', (session, event) => {
       if (!['turn/start', 'turn/end'].includes(event.type)) return
       const agent = ctx.agents.get(session.id)
-      if (!root(agent)) return
+      if (!registered(agent)) return
       if (event.type === 'turn/end' && event.data.reason?.kind === 'completed') finished.set(agent, event)
       else finished.delete(agent)
     }),
-    ctx.on('agent/status', ({ agent, status }) => {
+    ctx.on('agent/status', async ({ agent, status }) => {
       if (status !== 'idle') return
       const event = finished.get(agent); finished.delete(agent)
-      if (event && root(agent) && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length) publish({ kind: 'completed', sessionId: agent.id, title: title(agent), key: `${agent.id}:${event.seq}` })
+      if (!event || !registered(agent) || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
+      const fields = await sessionFields(agent)
+      if (registered(agent)) publish({ kind: 'completed', ...fields, title: title(agent), key: `${agent.id}:${event.seq}` })
     }),
     ctx.on('kode/runtimes-changed', () => {
       if (!closed) broadcast({ kind: 'runtimes-changed' })
@@ -103,19 +117,22 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
   ]
   for (const [event, kind] of [['user-questions/request', 'question'], ['approval/request', 'approval']]) {
     disposers.push(ctx.on(event, async (request, next) => {
-      if (!root(request.agent) || request.signal?.aborted) return next()
+      if (!registered(request.agent) || request.signal?.aborted) return next()
       const agent = request.agent, key = randomUUID()
-      let emitted = false
+      let settled = false, fields
       const finish = () => {
+        if (settled) return
+        settled = true
         clearTimeout(timer); timers.delete(timer); request.signal?.removeEventListener('abort', finish)
-        if (emitted) { emitted = false; pending.delete(key); publish({ kind: 'resolved', sessionId: agent.id, key }) }
+        if (fields) { pending.delete(key); publish({ kind: 'resolved', ...fields, key }) }
       }
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         timers.delete(timer)
-        if (closed || request.signal?.aborted || !root(agent)) return
-        emitted = true
-        const data = { kind, sessionId: agent.id, title: title(agent), key }
-        pending.set(key, publish(data))
+        if (closed || settled || !registered(agent)) return
+        const route = await sessionFields(agent)
+        if (closed || settled || !registered(agent)) return
+        fields = route
+        pending.set(key, publish({ kind, ...fields, title: title(agent), key }))
       }, waitMs)
       timers.add(timer); request.signal?.addEventListener('abort', finish, { once: true })
       try { return await next() } finally { finish() }
