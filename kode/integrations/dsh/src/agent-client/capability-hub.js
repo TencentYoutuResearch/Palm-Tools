@@ -61,11 +61,8 @@
       h('div', { key: conflict.id || `${conflict.botId}:${conflict.skillSlug}`, className: 'kode-inline-alert kode-inline-alert-warn', role: 'status' },
         h('span', { className: 'kode-inline-alert-copy' },
           h(IconWarningOutlineRegular, { size: 14, className: 'kode-inline-alert-icon', 'aria-hidden': true }),
-          h('span', null,
-            h('strong', null, '同名技能冲突：'),
-            `${botName(conflict.botId)} 私有目录已有${conflict.existingSource || '本地技能'} `,
-            h('code', null, conflict.skillSlug),
-            '，当前优先加载插件版本（优先级：伙伴插件 > 伙伴独立技能 > 全局技能）。')),
+          h('span', null, kodeT('同名技能冲突：{name} 私有目录已有 {source} · {slug}，当前优先加载插件版本（优先级：伙伴插件 > 伙伴独立技能 > 全局技能）。',
+            { name: botName(conflict.botId), source: conflict.existingSource || kodeT('本地技能'), slug: conflict.skillSlug }))),
         typeof onResolve === 'function' && h(Button, {
           type: 'button',
           size: 'sm',
@@ -82,7 +79,7 @@
       h('div', { className: 'kode-hub-reload-copy' },
         h('strong', null, '已更新伙伴插件配置'),
         h('span', { className: 'kode-secondary' },
-          notice || `「${names}」有运行中的主对话：新会话将立即生效，当前主对话需重载会话进程后加载最新插件。`),
+          notice || kodeT('「{names}」有运行中的主对话：新会话将立即生效，当前主对话需重载会话进程后加载最新插件。', { names })),
         error && h(Failure, { text: error })),
       h('div', { className: 'kode-hub-reload-actions' },
         h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: reloading, onClick: () => void onReload?.() },
@@ -314,7 +311,7 @@
       h('div', { className: 'kode-cap-scope-top' },
         h('div', { className: 'kode-scope-group' },
           h('span', { className: 'kode-scope-label' }, '安装作用域'),
-          h('div', { className: 'kode-segmented', role: 'radiogroup', 'aria-label': `${item.name} 安装作用域` },
+          h('div', { className: 'kode-segmented', role: 'radiogroup', 'aria-label': kodeT('{name} 安装作用域', { name: item.name }) },
             h('button', {
               type: 'button',
               role: 'radio',
@@ -427,7 +424,7 @@
     }, [open, skill?.slug])
     if (!open) return null
     const toggleBot = id => setBotIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id])
-    return h('div', { className: 'kode-scope-popover', role: 'dialog', 'aria-label': `选择 ${skill.name || skill.slug} 安装范围` },
+    return h('div', { className: 'kode-scope-popover', role: 'dialog', 'aria-label': kodeT('选择 {name} 安装范围', { name: skill.name || skill.slug }) },
       h('div', { className: 'kode-scope-popover-head' },
         h('strong', null, '选择安装作用域'),
         h('button', { type: 'button', className: 'kode-scope-popover-close', 'aria-label': '关闭', onClick: onClose },
@@ -492,7 +489,7 @@
           variant: 'primary',
           disabled: busy || (scope === 'bots' && !botIds.length),
           onClick: () => void onConfirm?.({ scope, botIds: scope === 'bots' ? botIds : [], inheritToChildren }),
-        }, busy ? '安装中…' : scope === 'global' ? '全局安装' : `确认安装 (${botIds.length})`)))
+        }, busy ? '安装中…' : scope === 'global' ? '全局安装' : kodeT('确认安装 ({n})', { n: botIds.length }))))
   }
 
   function HubMatrixView({ items = [], bots = [], botScopedPlugins = true, draftSelectingIds = {}, busyKeys = {}, onScopeChange, onToggleBot, onToggleInherit, onOpenDetail }) {
@@ -786,7 +783,7 @@
     const profiles = agentsSnap?.data?.profiles ?? []
     const { options: targetOptions } = sourceTargetOptions(profiles, hubData)
     const hosts = hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]
-    const hostOptions = hosts.map(row => ({ value: row.id, label: row.id === 'local' ? '主机：此计算机' : `主机：${row.name}` }))
+    const hostOptions = hosts.map(row => ({ value: row.id, label: row.id === 'local' ? kodeT('主机：此计算机') : kodeT('主机：{name}', { name: row.name }) }))
 
     const markActiveBotsForReload = botIds => {
       const active = bots.filter(b => botIds.includes(b.id) && b.main_session_id)
@@ -1315,16 +1312,16 @@
                 const providerNames = [...new Set(Object.values(providersByBot))]
                 const popOpen = openPopoverSlug === skill.slug
                 const btnText = existing
-                  ? (existing.scope === 'global' ? '已装: 全局 ▾' : `已装: ${existing.botIds.length} 伙伴 ▾`)
-                  : '安装给… ▾'
+                  ? (existing.scope === 'global' ? kodeT('已装: 全局 ▾') : kodeT('已装: {n} 伙伴 ▾', { n: existing.botIds.length }))
+                  : kodeT('安装给… ▾')
                 return h('article', { key: `${marketMode}:${skill.slug}:${skill.path || ''}`, className: 'kode-skill-market-card' },
                   h('span', { className: 'kode-cap-icon', 'aria-hidden': true }, (skill.name || skill.slug).slice(0, 1).toUpperCase()),
                   h('div', { className: 'kode-skill-market-copy' },
                     h('div', { className: 'kode-cap-title-row' },
                       h('strong', null, skill.name || skill.slug),
-                      providerNames.length > 0 && h(SettingsTag, { tone: 'warning' }, `插件 ${providerNames[0]} 已内置`)),
+                      providerNames.length > 0 && h(SettingsTag, { tone: 'warning' }, kodeT('插件 {name} 已内置', { name: providerNames[0] }))),
                     skill.description && h('p', { className: 'kode-cap-desc' }, skill.description),
-                    marketMode === 'skillhub' && h('span', { className: 'kode-config-note' }, `★ ${skill.stars ?? 0} · 下载 ${(skill.downloads ?? 0).toLocaleString()} · SkillHub`),
+                    marketMode === 'skillhub' && h('span', { className: 'kode-config-note' }, kodeT('★ {stars} · 下载 {downloads} · SkillHub', { stars: skill.stars ?? 0, downloads: (skill.downloads ?? 0).toLocaleString() })),
                     marketMode === 'local' && skill.path && h('span', { className: 'kode-config-note', title: skill.path }, skill.path)),
                   h('div', { className: 'kode-popover-anchor' },
                     h(Button, {

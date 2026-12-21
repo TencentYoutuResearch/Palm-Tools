@@ -735,7 +735,8 @@
     if (tag === 'login') {
       const action = pending ? '登录中…' : failure ? '重试登录' : '登录'
       return h('button', { ...base, type: 'button', 'data-failed': Boolean(failure), disabled: pending, 'aria-busy': pending || undefined,
-        title: kodeT('在 {name} 中登录 {target}', { name, target: row.name }), 'aria-label': `${name}：${row.name} ${kodeT(pending ? '登录中' : failure ? '登录失败，重试登录' : '需要登录，点击登录')}`,
+        title: kodeT('在 {name} 中登录 {target}', { name, target: row.name }), 'aria-label': kodeT('{name} 的 {target}：{action}',
+          { name, target: row.name, action: kodeT(pending ? '登录中' : failure ? '登录失败，重试登录' : '需要登录，点击登录') }),
         onClick: () => void onRetryMcp?.(source, profile.id, row, botId) },
       h(pending ? IconLoadingOutlineRegular : failure ? IconWarningOutlineRegular : IconGlobeOutlineRegular, { size: 14, className: pending ? 'kode-spin' : undefined, 'aria-hidden': true }),
       name, h('span', { className: 'kode-mcp-agent-action' }, action))
@@ -747,7 +748,8 @@
       const reading = Boolean(state?.busy), where = kodeT('{host} 的 {name}', { host: hostName ?? host ?? kodeT('本机'), name })
       const hint = tag === 'manual' ? kodeT('请在 {host} 配置中完成 {name} 授权，完成后点击刷新状态', { host: where, name: row.name }) : kodeT('{host} 报告了未识别的 {name} 状态，点击刷新状态', { host: where, name: row.name })
       return h('button', { ...base, type: 'button', disabled: reading, 'aria-busy': reading || undefined, title: hint,
-        'aria-label': `${name}：${row.name} ${kodeT(MCP_TAG_ACTIONS[tag])}，${reading ? kodeT('正在刷新状态') : hint}`, onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
+        'aria-label': kodeT('{name} 的 {target}：{action}，{hint}',
+          { name, target: row.name, action: kodeT(MCP_TAG_ACTIONS[tag]), hint: reading ? kodeT('正在刷新状态') : hint }), onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
       reading ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }) : tag === 'manual' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : null,
       name, h('span', { className: 'kode-mcp-agent-action' }, reading ? '刷新中…' : MCP_TAG_ACTIONS[tag]))
     }

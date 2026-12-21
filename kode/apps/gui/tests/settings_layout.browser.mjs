@@ -133,6 +133,10 @@ test('built TUI settings at desktop and short window sizes', async t => {
                 assert.equal(await quota.inputValue(), '4')
                 await quota.selectOption('50')
                 assert.equal(await quota.inputValue(), '50')
+                assert.deepEqual((await content.locator('.digest-group h4').allInnerTexts()).map(text => text.trim()),
+                  ['Triggers', 'Quota & cooldown'])
+                assert.equal(await quota.getAttribute('class'), 'digest-select')
+                assert.match(await content.locator('.digest-row-copy .row-desc').innerText(), /Approvals free up quota; rejection cooldown/)
               }
             })
           }
