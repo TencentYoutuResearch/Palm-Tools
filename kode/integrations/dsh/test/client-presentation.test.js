@@ -1641,7 +1641,8 @@ test('running sessions use one steady avatar marker for default and custom artwo
  // v6 C1 GPU spin / linear stream and Plan A stationary pulse keyframes never animate border-color or color-mix.
  assert.doesNotMatch(css,/@keyframes kode-(?:aura|beacon|serene)-[^\{]*\{[^}]*(border-color|color-mix)/)
  assert.match(css,/@keyframes kode-aura-gpu-spin\{from\{transform:rotate\(35deg\) translateZ\(0\)\}to\{transform:rotate\(395deg\) translateZ\(0\)\}\}/,'v6 GPU point-symmetric spin drives running and delegating avatars')
- assert.match(css,/@keyframes kode-aura-stream-260\{from\{background-position:64px 0\}to\{background-position:324px 0\}\}/,'v6 C1 linear counter-flow drives running and delegating partner card rims')
+ assert.match(css,/@keyframes kode-aura-stream-260\{from\{transform:translate3d\(0,0,0\)\}to\{transform:translate3d\(260px,0,0\)\}\}/,'v6 C1 GPU translate3d counter-flow drives running and delegating partner card rims')
+ assert.match(css,/@keyframes kode-aura-stream-260-rev\{from\{transform:rotate\(180deg\) translate3d\(0,0,0\)\}to\{transform:rotate\(180deg\) translate3d\(260px,0,0\)\}\}/,'v6 C1 GPU rotated counter-flow drives bottom partner card rim')
  assert.match(css,/@keyframes kode-beacon-double\{0%,100%\{opacity:\.36\}20%\{opacity:1\}36%\{opacity:\.56\}52%\{opacity:\.96\}76%\{opacity:\.4\}\}/,'Plan A awaiting uses a 2.0s stationary double-beat beacon without rotation')
  assert.match(css,/@keyframes kode-serene-twinkle\{0%,100%\{opacity:\.34\}46%\{opacity:\.94\}58%\{opacity:\.88\}\}/,'Plan A done uses a 3.6s stationary serene twinkle without rotation')
  assert.doesNotMatch(css,/kode-aura-orbit-serene/,'done no longer rotates')

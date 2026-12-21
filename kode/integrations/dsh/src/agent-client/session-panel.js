@@ -213,7 +213,24 @@
           h('code', { tabIndex: 0 }, branchDisplay)),
         h('span', { title: git.root, className: 'kode-environment-kind' }, kind)))
   }
+  const MAX_GIT_CACHE = 64
   const sessionGitCache = new Map(), sessionGitPresence = new Map()
+  function getBoundedCache(cache, key) {
+    if (!cache.has(key)) return undefined
+    const value = cache.get(key)
+    cache.delete(key)
+    cache.set(key, value)
+    return value
+  }
+  function setBoundedCache(cache, key, value, limit = MAX_GIT_CACHE) {
+    if (cache.has(key)) cache.delete(key)
+    cache.set(key, value)
+    while (cache.size > limit) {
+      const oldest = cache.keys().next().value
+      if (oldest === undefined) break
+      cache.delete(oldest)
+    }
+  }
   function SessionProjectLocation({ native, ...props }) {
     const { sessionId, useProjection, useSessions } = props
     const current = useProjection('workingDirectory'), created = useSessions(snapshot => snapshot.byId[sessionId]?.cwd)
@@ -223,10 +240,10 @@
       useCallback(listener => transport?.subscribe(listener) ?? (() => {}), []),
       useCallback(() => transport?.current ?? 'local', []))
     const ledger = typeof useWorktreeLedger === 'function' ? useWorktreeLedger(host, { active: false, loadOnce: true }) : null
-    const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: sessionGitCache.get(key) } : null)
+    const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: getBoundedCache(sessionGitCache, key) } : null)
     const [branchDisclosure, setBranchDisclosure] = useState({ key: '', open: false })
     const branchOpen = branchDisclosure.key === key ? branchDisclosure.open : false
-    const setSnapshot = next => { sessionGitCache.set(next.key, next.git ?? null); if (cwd) sessionGitPresence.set(JSON.stringify([host, cwd]), Boolean(next.git?.root)); setSnapshotState(next) }
+    const setSnapshot = next => { setBoundedCache(sessionGitCache, next.key, next.git ?? null); if (cwd) setBoundedCache(sessionGitPresence, JSON.stringify([host, cwd]), Boolean(next.git?.root)); setSnapshotState(next) }
     useEffect(() => {
       if (!sessionId) return
       const lifetime = new AbortController()
@@ -263,8 +280,8 @@
     // Each session reads its own location. Until it answers, hold the row's height unless this
     // directory is already known to sit outside Git; a session never shows another session's branch.
     const settled = snapshot?.key === key || sessionGitCache.has(key)
-    const git = snapshot?.key === key ? snapshot.git : sessionGitCache.get(key) ?? null
-    const expectGit = !settled && sessionId && sessionGitPresence.get(JSON.stringify([host, cwd])) !== false
+    const git = snapshot?.key === key ? snapshot.git : (sessionGitCache.has(key) ? getBoundedCache(sessionGitCache, key) : null)
+    const expectGit = !settled && sessionId && getBoundedCache(sessionGitPresence, JSON.stringify([host, cwd])) !== false
     const matched = typeof matchSessionWorktree === 'function' ? matchSessionWorktree(ledger, { sessionId, git, cwd }) : { repository: null, worktree: null }
     useEffect(() => {
       if (typeof maybeSyncSessionWorktreeMr === 'function') maybeSyncSessionWorktreeMr(host, sessionId, git, matched.worktree)

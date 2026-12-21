@@ -1,4 +1,4 @@
-  const API = '/api/kode/agents', stores = new Map()
+  const API = '/api/kode/agents', MAX_STORES = 64, stores = new Map()
   const startupRetryDelays = [250, 500, 1000, 2000, 4000, 8000]
   let stagedAgent, transport, avatarContext, requestNativeRename, routedRename
   let openingSession = false
@@ -130,7 +130,13 @@
   function directory(id, host = transport?.current ?? 'local', configurationOnly = false, profileId, modelHint, profilesOnly = false) {
     if (modelHint === true) { profilesOnly = true; modelHint = undefined }
     const key = `${host}:${profilesOnly ? `profiles:${id ?? ''}` : configurationOnly ? `settings:${profileId ?? ''}` : id ?? ''}${modelHint ? `/model/${encodeURIComponent(modelHint)}` : ''}`
-    if (!stores.has(key)) {
+    if (stores.has(key)) {
+      const existing = stores.get(key)
+      stores.delete(key)
+      stores.set(key, existing)
+      return existing
+    }
+    {
       let snapshot = { data: undefined, busy: false, error: '' }, pending, revision = 0
       const listeners = new Set(), publish = patch => { snapshot = { ...snapshot, ...patch }; for (const fn of listeners) fn() }
       // A fast startup can publish the default model before this conversation's
@@ -172,7 +178,20 @@
       }
       const publishSelection = data => publish({ data: reconcileSelection(data), error: '' })
       const store = {
-        subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
+        subscribe: fn => {
+          listeners.add(fn)
+          return () => {
+            listeners.delete(fn)
+            if (!listeners.size) pruneDirectoryStores()
+          }
+        },
+        getSnapshot: () => snapshot,
+        hasSubscribers: () => listeners.size > 0,
+        dispose() {
+          stopConfirmation()
+          const poll = typeof modelPolls !== 'undefined' ? modelPolls.get(store) : undefined
+          if (poll !== undefined) { clearInterval(poll); modelPolls.delete(store) }
+        },
         refreshIfObserved() { if (listeners.size) void store.load() },
         load: (refresh = false) => pending ??= (async () => {
           const ticket = ++revision
@@ -228,8 +247,20 @@
         },
       }
       stores.set(key, store)
+      pruneDirectoryStores(key)
+      return store
     }
-    return stores.get(key)
+  }
+  function pruneDirectoryStores(protectedKey) {
+    const limit = typeof MAX_STORES === 'number' && MAX_STORES > 0 ? MAX_STORES : 64
+    if (stores.size <= limit) return
+    for (const [candidateKey, candidateStore] of stores) {
+      if (stores.size <= limit) break
+      if (candidateKey === protectedKey) continue
+      if (candidateStore?.hasSubscribers?.()) continue
+      stores.delete(candidateKey)
+      candidateStore?.dispose?.()
+    }
   }
   const catalogBlank = (sessions, id) => sessions.list.getSnapshot().byId[id]?.blank === true
   // Promoting a Session's Agent disposes and resumes that Session on the Host, which relays its removal

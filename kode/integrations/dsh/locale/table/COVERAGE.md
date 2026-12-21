@@ -379,13 +379,13 @@
 - `16` 执行报错
 - `61` 刚刚
 - `69` 报错
-- `547` 按看板状态筛选
-- `565` 当前筛选状态下没有条目。
-- `565` 看板暂无待办。
-- `788` 会话权限
-- `790` 会话归档
-- `791` 已归档
-- `826` 打开共享记忆
+- `564` 按看板状态筛选
+- `582` 当前筛选状态下没有条目。
+- `582` 看板暂无待办。
+- `805` 会话权限
+- `807` 会话归档
+- `808` 已归档
+- `843` 打开共享记忆
 
 ### src/agent-client/settings-page.js
 
@@ -503,7 +503,7 @@
 | src/agent-client/session-panel.js | 64 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 805 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
-| src/agent-client/session-appearance.js | 366 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
+| src/agent-client/session-appearance.js | 381 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 343 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/capability-hub.js | 384 | ${bot.name} 失败：${syncErr}（点击重试） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
@@ -569,7 +569,7 @@
 | src/agent-client/capability-hub.js | 689 | ${sources.length} 个来源 |
 | src/agent-client/agent-appearance-and-model.js | 141 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |
-| src/agent-client/session-panel.js | 555 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
+| src/agent-client/session-panel.js | 572 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
 | src/agent-client/integration-hub.js | 607 | ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/integration-hub.js | 748 | ${where} 报告了未识别的 ${row.name} 状态，点击刷新状态 |
 | src/agent-client/mentions.js | 319 | ${wsCount} 工作区 |
@@ -607,7 +607,7 @@
 | src/agent-client/bot-profile.js | 2352 | 仅对「${bot.name}」生效；普通工作区只加载全局能力，不加载伙伴专属插件。 |
 | src/agent-client/bot-profile.js | 2459 | 从 ${bot.name} 移出 ${entry.name} |
 | src/agent-client/mentions.js | 577 | 伙伴: ${data.bots} |
-| src/agent-client/session-appearance.js | 352 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
+| src/agent-client/session-appearance.js | 367 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
 | src/agent-client/wecom-settings.js | 119 | 伙伴绑定的机器人（${state.bots.length}） |
 | src/agent-client/bots-page.js | 257 | 你是「${cleanName}」${cleanTagline ?  |
 | src/agent-client/remote-device-conversation.js | 11 | 信号 ${value} |
