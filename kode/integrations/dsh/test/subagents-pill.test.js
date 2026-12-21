@@ -1075,7 +1075,7 @@ test('SubagentsPill CSS declares A1 center-symmetric dual-stream aura, B1 20px o
 
   // Running: center-symmetric dual-half counter-flow reusing kode-aura-stream-260, --kode-aura-stream, --kode-half-feather, rotate(180deg)
   assert.match(source, /\.kode-subagents-pill\[data-pill-state=running\]>\.kode-subagents-aura-rim::before,\.kode-subagents-pill\[data-pill-state=running\]>\.kode-subagents-aura-rim::after\{[^}]*background-image:var\(--kode-aura-stream\);background-size:260px 100%;[^}]*--kode-half-feather:linear-gradient\(to bottom,[^}]*animation:kode-aura-stream-260 2600ms linear infinite\}/)
-  assert.match(source, /\.kode-subagents-pill\[data-pill-state=running\]>\.kode-subagents-aura-rim::after\{transform:rotate\(180deg\)\}/)
+  assert.match(source, /\.kode-subagents-pill\[data-pill-state=running\]>\.kode-subagents-aura-rim::after\{transform:rotate\(180deg\);animation-name:kode-aura-stream-260-rev\}/)
 
   // Awaiting: strictly stationary dashed capsule SVG mask (rx='14.125' ry='14.125') + kode-beacon-double 2000ms
   assert.match(source, /\.kode-subagents-pill\[data-pill-state=awaiting\]>\.kode-subagents-aura-rim\{[^}]*rx='14\.125' ry='14\.125'[^}]*stroke-dasharray='7 5\.5'[^}]*animation:kode-beacon-double 2000ms ease-in-out infinite\}/)
@@ -1093,8 +1093,8 @@ test('SubagentsPill CSS declares A1 center-symmetric dual-stream aura, B1 20px o
   assert.match(source, /\.kode-subagents-stack \.kode-agent-avatar>\.kode-agent-avatar-dot\{[^}]*width:6px;height:6px;border-radius:50%;corner-shape:round;/)
 
   // Motion-paused and prefers-reduced-motion coverage
-  assert.match(source, /\.kode-motion-paused \.kode-subagents-aura-rim,\.kode-motion-paused \.kode-subagents-aura-rim::before,\.kode-motion-paused \.kode-subagents-aura-rim::after,\.kode-motion-paused \.kode-subagents-aura-wash,\.kode-motion-paused \.kode-subagents-stack-dot,\.kode-motion-paused \.kode-subagents-spinner\{animation-play-state:paused !important\}/)
-  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{\.kode-subagents-spinner,\.kode-subagents-aura-rim,\.kode-subagents-aura-rim::before,\.kode-subagents-aura-rim::after,\.kode-subagents-aura-wash,\.kode-subagents-stack-dot\{animation:none !important;transition:none\}/)
+  assert.match(source, /\.kode-motion-paused \.kode-subagents-aura-rim,\.kode-motion-paused \.kode-subagents-aura-rim::before,\.kode-motion-paused \.kode-subagents-aura-rim::after,\.kode-motion-paused \.kode-subagents-aura-wash,\.kode-motion-paused \.kode-subagents-aura-wash::before,\.kode-motion-paused \.kode-subagents-stack-dot,\.kode-motion-paused \.kode-subagents-spinner\{animation-play-state:paused !important\}/)
+  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{\.kode-subagents-spinner,\.kode-subagents-aura-rim,\.kode-subagents-aura-rim::before,\.kode-subagents-aura-rim::after,\.kode-subagents-aura-wash,\.kode-subagents-aura-wash::before,\.kode-subagents-stack-dot\{animation:none !important;transition:none\}/)
 })
 
 const CHROME_PATH = resolveChrome()
@@ -1225,7 +1225,7 @@ test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar
           beforeAnim: beforeRun.animationName,
           afterAnim: afterRun.animationName,
           afterTransform: afterRun.transform,
-          washAnim: getComputedStyle(washRun).animationName,
+          washAnim: getComputedStyle(washRun, '::before').animationName,
           awaitAnim: getComputedStyle(rimAwait).animationName,
           awaitMask: getComputedStyle(rimAwait).maskImage || getComputedStyle(rimAwait).webkitMaskImage,
           doneAnim: getComputedStyle(rimDone).animationName,
@@ -1240,7 +1240,7 @@ test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar
       assert.equal(audit.height, 30)
       assert.equal(audit.rimHeight, 30)
       assert.equal(audit.beforeAnim, 'kode-aura-stream-260')
-      assert.equal(audit.afterAnim, 'kode-aura-stream-260')
+      assert.equal(audit.afterAnim, 'kode-aura-stream-260-rev')
       assert.equal(audit.afterTransform, 'matrix(-1, 0, 0, -1, 0, 0)')
       assert.equal(audit.washAnim, 'kode-aura-wash-260')
       assert.equal(audit.awaitAnim, 'kode-beacon-double')
