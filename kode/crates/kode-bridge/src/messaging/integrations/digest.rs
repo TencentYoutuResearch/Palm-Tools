@@ -41,7 +41,8 @@ fn limit(
     max: usize,
 ) -> Result<Option<Value>> {
     let mut pending = HashMap::new();
-    let (mut legacy_used, mut legacy_session, mut refunded, mut rejects) = (0, 0, 0, 0);
+    let mut legacy = Vec::new();
+    let (mut refunded, mut rejects) = (0, 0);
     let mut cooldown = false;
     for line in rows.lines() {
         let line = line?;
@@ -63,34 +64,48 @@ fn limit(
             Some("propose") if recent => {
                 let same_session = row["session_id"] == session;
                 if let Some(id) = fact_id {
-                    pending.insert(id.to_owned(), same_session);
+                    pending.insert(id.to_owned(), (ts, same_session));
                 } else {
                     // Legacy proposals occupy a slot until expiry. Without an ID
                     // a review cannot establish which proposal it approved.
-                    legacy_used += 1;
-                    legacy_session += usize::from(same_session);
+                    legacy.push((ts, same_session));
                 }
             }
-            Some("approve" | "edit_then_approve") => {
-                rejects = 0;
-                refunded += usize::from(fact_id.is_some_and(|id| pending.remove(id).is_some()));
+            Some(kind @ ("approve" | "edit_then_approve" | "reject" | "blacklist")) => {
+                let removed = fact_id.is_some_and(|id| pending.remove(id).is_some());
+                match kind {
+                    "reject" => {
+                        rejects += 1;
+                        cooldown |= recent && rejects >= 2;
+                    }
+                    "blacklist" => cooldown |= recent,
+                    _ => {
+                        rejects = 0;
+                        refunded += usize::from(removed);
+                    }
+                }
             }
-            Some("reject") => {
-                rejects += 1;
-                cooldown |= recent && rejects >= 2;
-            }
-            Some("blacklist") => cooldown |= recent,
             _ => {}
         }
     }
-    let used = legacy_used + pending.len();
-    let session_used = legacy_session + pending.values().filter(|&&same_session| same_session).count();
+    let used = legacy.len() + pending.len();
+    let slots = || legacy.iter().chain(pending.values());
+    let session_used = slots().filter(|(_, same_session)| *same_session).count();
     Ok(if cooldown {
-        Some(json!({"reason":"cooldown"}))
-    } else if used >= max || session_used >= SESSION_MAX {
+        Some(json!({"reason":"cooldown", "used":used}))
+    } else if used >= max {
+        // When the cap was lowered, several slots may need to expire.
+        let mut timestamps: Vec<_> = slots().map(|&(ts, _)| ts).collect();
+        let (_, expiry, _) = timestamps.select_nth_unstable(used - max);
         Some(json!({
             "reason":"quota_exceeded", "used":used, "max":max, "approved_refunded":refunded,
-            "session_used":session_used, "session_max":SESSION_MAX
+            "quota_bucket":author, "quota_checked_at":now,
+            "quota_expires_at":expiry.saturating_add(WINDOW_SECONDS),
+        }))
+    } else if session_used >= SESSION_MAX {
+        Some(json!({
+            "reason":"session_quota_exceeded", "quota_bucket":author,
+            "session_used":session_used, "session_max":SESSION_MAX,
         }))
     } else {
         None
@@ -182,6 +197,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let Some(draft) = input.draft else {
         return Ok(json!({
             "reason": "ready",
+            "quota_bucket": identity.author,
             "local_node_id": hub.node_id(),
             "local_report_session": (input.report_task.is_none() && remote_node.is_none() && sources.len() == 1).then_some(&identity.session),
         }));
@@ -235,7 +251,8 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     }
     Ok(
         json!({"reason":if result["status"] == "pending_review" { "submitted" }
-        else if result["error"] == "duplicate" { "duplicate" } else { "error" }}),
+        else if result["error"] == "duplicate" { "duplicate" } else { "error" },
+        "quota_bucket": identity.author}),
     )
 }
 
@@ -478,8 +495,11 @@ mod tests {
         };
         let proposals = [("propose", 86_399, None), ("propose", 86_400, Some("b"))];
         let quota = check(&proposals, 86_400, 12).unwrap();
-        assert_eq!(quota["reason"], "quota_exceeded");
+        assert_eq!(quota["reason"], "session_quota_exceeded");
         assert_eq!(quota["session_used"], 2);
+        let quota = check(&proposals, 86_400, 1).unwrap();
+        assert_eq!(quota["reason"], "quota_exceeded");
+        assert_eq!(quota["quota_expires_at"], 172_800);
         assert!(check(&proposals, 172_799, 12).is_none());
         assert!(check(&proposals, 86_398, 1).is_none());
 
@@ -492,6 +512,12 @@ mod tests {
             assert_eq!(quota["used"], 1);
             assert_eq!(quota["approved_refunded"], 1);
         }
+
+        let reviewed = |kind| [("propose", 100, Some("b")), (kind, 101, Some("b"))];
+        assert!(check(&reviewed("reject"), 101, 1).is_none());
+        let blacklist = check(&reviewed("blacklist"), 101, 1).unwrap();
+        assert_eq!(blacklist["reason"], "cooldown");
+        assert_eq!(blacklist["used"], 0);
 
         let rejects = [("reject", 100, None), ("reject", 100, None), ("propose", 100, None)];
         assert_eq!(check(&rejects, 86_499, 1).unwrap()["reason"], "cooldown");

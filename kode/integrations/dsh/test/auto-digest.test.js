@@ -118,7 +118,7 @@ test('idle fires once, respects the gate and never replays a full conversation',
 })
 
 test('quota and cooldown are enforced before a model request', async () => {
-  for (const reason of ['quota_exceeded', 'cooldown', 'disabled']) {
+  for (const reason of ['quota_exceeded', 'session_quota_exceeded', 'cooldown', 'disabled']) {
     const f = fixture()
     f.turn.service.digest = async () => ({ reason })
     await f.send()
@@ -126,6 +126,39 @@ test('quota and cooldown are enforced before a model request', async () => {
     assert.equal(f.samples.length, 0)
     assert.equal(f.logs[0].reason, reason)
   }
+})
+
+test('child reports share a single notice per full quota period and still log every skip', async () => {
+  const f = fixture()
+  const records = []
+  f.turn.record = data => records.push(data)
+  const full = { reason: 'quota_exceeded', used: 12, max: 12, quota_bucket: 'bot',
+    quota_checked_at: 100, quota_expires_at: 200 }
+  let decision = full
+  f.turn.service.digest = async () => decision
+  async function report(id, parent = 'parent') {
+    f.turn.agent.id = parent
+    f.turn.messages = [relayInput({ id, source: { node_id: 'n', session_id: id },
+      content: 'Status: complete\nFixed the race' }, id)]
+    await f.send()
+  }
+  await report('first')
+  await report('second', 'another-parent')
+  assert.deepEqual(records, [{ trigger: 'child_report', reason: 'quota_exceeded', used: 12, max: 12 }])
+  assert.deepEqual(f.logs.map(row => row.reason), ['quota_exceeded', 'quota_exceeded'])
+  assert.equal(f.samples.length, 0)
+
+  decision = { ...full, quota_checked_at: 200, quota_expires_at: 300 }
+  await report('expired')
+  assert.equal(records.length, 2)
+
+  decision = { reason: 'session_quota_exceeded', quota_bucket: 'bot', session_used: 2, session_max: 2 }
+  await report('session-full')
+  assert.deepEqual(records.at(-1), { trigger: 'child_report', reason: 'session_quota_exceeded', used: 2, max: 2 })
+
+  decision = { ...full, quota_checked_at: 201, quota_expires_at: 300 }
+  await report('refilled-after-review')
+  assert.equal(records.length, 4)
 })
 
 test('daily report counts charged empty samples and only digest verdicts without identifiers', async () => {
