@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2746 / 2746 | 100.0% |
-| en | English | 2746 / 2746 | 100.0% |
-| ja | 日本語 | 2642 / 2746 | 96.2% |
-| es | Español | 2637 / 2746 | 96.0% |
-| fr | Français | 2637 / 2746 | 96.0% |
-| de | Deutsch | 2637 / 2746 | 96.0% |
-| ru | Русский | 2637 / 2746 | 96.0% |
-| pt | Português (Brasil) | 2637 / 2746 | 96.0% |
+| zh | 中文 | 2748 / 2748 | 100.0% |
+| en | English | 2748 / 2748 | 100.0% |
+| ja | 日本語 | 2644 / 2748 | 96.2% |
+| es | Español | 2639 / 2748 | 96.0% |
+| fr | Français | 2639 / 2748 | 96.0% |
+| de | Deutsch | 2639 / 2748 | 96.0% |
+| ru | Русский | 2639 / 2748 | 96.0% |
+| pt | Português (Brasil) | 2639 / 2748 | 96.0% |
 
-源文案 2746 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2748 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2774,3 +2774,5 @@
 | 会话生命周期暂不可用 | Session lifecycle settings unavailable | セッションライフサイクル設定は利用できません | Ajustes del ciclo de vida de sesiones no disponibles | Paramètres du cycle de vie des sessions indisponibles | Einstellungen zum Sitzungslebenszyklus nicht verfügbar | Настройки жизненного цикла сеансов недоступны | Configurações do ciclo de vida das sessões indisponíveis |
 | {name} 的 {target}：{action} | {name} · {target}: {action} | {name} の {target}：{action} | {name} · {target}: {action} | {name} · {target} : {action} | {name} · {target}: {action} | {name} · {target}: {action} | {name} · {target}: {action} |
 | {name} 的 {target}：{action}，{hint} | {name} · {target}: {action}, {hint} | {name} の {target}：{action}、{hint} | {name} · {target}: {action}, {hint} | {name} · {target} : {action}, {hint} | {name} · {target}: {action}, {hint} | {name} · {target}: {action}, {hint} | {name} · {target}: {action}, {hint} |
+| 新建远端会话 | New remote session | 新しいリモートセッション | Nueva sesión remota | Nouvelle session distante | Neue Remotesitzung | Новый удалённый сеанс | Nova sessão remota |
+| 首条消息 | First message | 最初のメッセージ | Primer mensaje | Premier message | Erste Nachricht | Первое сообщение | Primeira mensagem |

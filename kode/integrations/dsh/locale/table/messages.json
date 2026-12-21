@@ -24086,6 +24086,24 @@
       "de": "{name} · {target}: {action}, {hint}",
       "ru": "{name} · {target}: {action}, {hint}",
       "pt": "{name} · {target}: {action}, {hint}"
+    },
+    "新建远端会话": {
+      "en": "New remote session",
+      "ja": "新しいリモートセッション",
+      "es": "Nueva sesión remota",
+      "fr": "Nouvelle session distante",
+      "de": "Neue Remotesitzung",
+      "ru": "Новый удалённый сеанс",
+      "pt": "Nova sessão remota"
+    },
+    "首条消息": {
+      "en": "First message",
+      "ja": "最初のメッセージ",
+      "es": "Primer mensaje",
+      "fr": "Premier message",
+      "de": "Erste Nachricht",
+      "ru": "Первое сообщение",
+      "pt": "Primeira mensagem"
     }
   }
 }

@@ -49,6 +49,13 @@
       return h('div', { className: 'kode-conversation-navigation' },
         h('div', { className: 'kode-conversation-body' }, body))
     }
+    if (target?.kind === 'remote-device' && target.session) {
+      const device = devicesSnap.devices.find(row => row.device_id === target.deviceId)
+      if (device) return h('div', { className: 'kode-conversation-navigation' },
+        h('div', { className: 'kode-conversation-body' },
+          renderRemoteBoundary({ key: `remote:${device.device_id}:${target.sessionId}` },
+            h(RemoteDeviceConversation, { device, state: directoryDeviceState(device, devicesSnap), session: target.session, sessions: [target.session] }))))
+    }
     return h('div', { className: 'kode-conversation-navigation' },
       h('div', { className: 'kode-conversation-body', 'aria-busy': loading, inert: loading || undefined }, h(native, props)),
       loading && h('div', { className: 'kode-conversation-loading', role: 'status' },

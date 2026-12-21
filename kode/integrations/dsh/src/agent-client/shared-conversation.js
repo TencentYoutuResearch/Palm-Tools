@@ -1,11 +1,11 @@
   let sharedTarget = null, localSharedTarget = null
   const remoteSessionMemory = new Map()
-  function openRemoteDeviceSession(deviceId, sessionId) {
-    if (devicesSnapshot.activeDeviceId !== deviceId) return
+  function openRemoteDeviceSession(deviceId, sessionId, session) {
+    if (devicesSnapshot.activeDeviceId !== deviceId && !session) return
     if (sharedTarget?.deviceId === deviceId && sharedTarget.sessionId === sessionId) return
     conversationRequests.cancel()
     remoteSessionMemory.set(deviceId, sessionId)
-    showShared({ kind: 'remote-device', deviceId, sessionId })
+    showShared({ kind: 'remote-device', deviceId, sessionId, session })
     reportRemoteSessionDiag({
       event: 'remote-session', nodeId: deviceId, sessionId, bootId: devicesSnapshot.hostBootId,
     })

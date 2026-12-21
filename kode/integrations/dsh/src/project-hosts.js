@@ -103,7 +103,7 @@ export class ProjectHosts {
     }
     return Promise.all([view('此计算机', 'local', nodes.local_node_id), ...this.hosts.map(host => view(host.name, 'ssh', nodes.hosts.find(node => normalize(node.ssh_host) === normalize(host.host))?.node_id))])
   }
-  view(current = 'local') { return { current, delegationRolesSupported: true, localRecoverySupported: localRecoverySupported(this.ctx, undefined, this.config), deploymentSupported: Boolean(this.config.backendClient), agentAuthorityNodeId: this.ctx.get?.('kodeAgents')?.profiles?.authorityNodeId ?? null, hosts: [{ id: 'local', name: '此计算机' }, ...this.hosts.map(({ id, name, host, port }) => ({ id, name, host, port, connected: this.portals.has(id) }))] } }
+  view(current = 'local') { return { current, delegationRolesSupported: true, localRecoverySupported: localRecoverySupported(this.ctx, undefined, this.config), deploymentSupported: Boolean(this.config.backendClient), agentAuthorityNodeId: this.ctx.get?.('kodeAgents')?.profiles?.authorityNodeId ?? null, hosts: [{ id: 'local', name: '此计算机' }, ...this.hosts.map(({ id, name, host, port, node_id }) => ({ id, name, host, port, node_id, connected: this.portals.has(id) }))] } }
   save() {
     this.saving = this.saving.then(async () => {
       if (this.unified) { await this.load(); return }
@@ -134,7 +134,7 @@ export class ProjectHosts {
       })
       this.directoryJobs.set(host.id, job)
     }
-    const hosts = [{ id: 'local', name: '此计算机', status: 'online', ...local }, ...this.hosts.map(host => ({ id: host.id, name: host.name, status:'connecting', workspaces:[], sessions:[], archivedSessionIds:[], pinnedSessionIds:[], ...this.directoryCache.get(host.id) }))]
+    const hosts = [{ id: 'local', name: '此计算机', status: 'online', ...local }, ...this.hosts.map(host => ({ id: host.id, name: host.name, node_id: host.node_id, status:'connecting', workspaces:[], sessions:[], archivedSessionIds:[], pinnedSessionIds:[], ...this.directoryCache.get(host.id) }))]
     if (client) {
       // The local directory has already resolved local saved tabs. Remote
       // entries only need endpoint mapping, not a full history catalog scan.
