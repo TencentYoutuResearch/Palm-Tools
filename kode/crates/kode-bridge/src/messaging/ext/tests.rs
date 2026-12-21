@@ -1572,6 +1572,16 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
 }
 
 #[tokio::test]
+async fn notification_close_ignores_blank_targets_instead_of_closing_the_group() {
+    let s = server().await;
+    let mut feed = s.hub.ext.ui.subscribe();
+    for id in ["", " \t\n"] {
+        super::attention::close_notification(&s.hub, "kit", Some(id));
+    }
+    assert!(matches!(feed.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+}
+
+#[tokio::test]
 async fn watch_awaiting_clear_closes_only_the_current_notice() {
     let s = server().await;
     let bot = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;

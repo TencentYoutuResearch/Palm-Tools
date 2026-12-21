@@ -97,6 +97,10 @@ pub(in crate::messaging) fn mark_read(hub: &Hub, id: &str) -> Result<bots::Roste
 }
 
 pub(super) fn close_notification(hub: &Hub, bot: &str, target_id: Option<&str>) {
+    // Only an explicit None may close the whole group.
+    if target_id.is_some_and(|id| id.trim().is_empty()) {
+        return;
+    }
     let mut message = json!({
         "type":"notification-close", "extension":"kode", "bot":bot,
         "group":format!("bot:{bot}"),
