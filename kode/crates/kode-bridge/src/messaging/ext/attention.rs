@@ -121,10 +121,21 @@ pub(super) fn notify(hub: &Hub, bot: &str, key: &str, subtitle: &str, body: &str
         let (_, roster) = bots::roster(hub)?;
         let Some(target) = roster.bots.iter().find(|row| row.id == bot) else { return Ok(()) };
         let held = quiet_now(&roster);
+        let live_subtitle = clip(subtitle, 80);
+        let task_label = task_title
+            .map(|value| plain_text(value).split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|value| !value.is_empty());
+        let stored_title = match task_label.as_deref() {
+            Some(label) => {
+                let combined = format!("{live_subtitle} · {label}");
+                clip(&combined, 80).to_owned()
+            }
+            None => live_subtitle.to_string(),
+        };
         let note = BotNotification {
             id: format!("bn_{}", uuid::Uuid::new_v4().simple()),
             bot, key, session_id: session,
-            title: clip(subtitle, 80).into(),
+            title: stored_title,
             body: body.into(),
             severity,
             created_at: crate::now_ms(),
@@ -133,14 +144,13 @@ pub(super) fn notify(hub: &Hub, bot: &str, key: &str, subtitle: &str, body: &str
             publish_count(hub, bot, count);
             if !held {
                 let mut plain = plain_text(body);
-                if let Some(task_title) = task_title {
-                    let title = plain_text(task_title).split_whitespace().collect::<Vec<_>>().join(" ");
+                if let Some(title) = task_label.as_deref() {
                     plain = if plain.is_empty() || plain == title { format!("任务：{title}") }
                         else { format!("任务：{title}\n{plain}") };
                 }
                 hub.ext.ui.send(with_bot_identity(hub, target, json!({
                     "type":"notify", "extension":"kode", "panel":null,
-                    "id":notice_id(bot, key), "notification_id":note.id, "subtitle":note.title,
+                    "id":notice_id(bot, key), "notification_id":note.id, "subtitle":live_subtitle,
                     "body":note.body, "body_plain":clip(&plain, 220), "severity":severity,
                     "notification_kind":if severity == "success" { "completed" } else { "attention" },
                     "session_id":target.main_session.as_ref().map(|main| &main.session_id),

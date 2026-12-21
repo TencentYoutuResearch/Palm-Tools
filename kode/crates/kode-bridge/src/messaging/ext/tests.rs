@@ -1532,7 +1532,7 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     bots(&s, json!({"action":"set_quiet_hours","quiet_hours":{"start":start,"end":end}})).await;
     let mut feed = s.hub.ext.ui.subscribe();
     super::attention::notify(&s.hub, &kit_id, "kit:waiting", "Kit 在等你处理", "x", "warning", None, None);
-    super::attention::notify(&s.hub, &kit_id, "kit:done", "Kit 完成了", "y", "success", None, None);
+    super::attention::notify(&s.hub, &kit_id, "kit:done", "任务完成", "y", "success", None, Some("修复通知摘要"));
     super::attention::notify(&s.hub, rex_id, "rex:done", "Rex 完成了", "z", "success", None, None);
     for count in [1, 2, 1] {
         let event = feed.try_recv().unwrap();
@@ -1551,6 +1551,7 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     assert_eq!(digest["title"], "Kit");
     assert_eq!(digest["subtitle"], "免打扰摘要 · 2 条");
     assert!(digest["body"].as_str().unwrap().contains("Kit 在等你处理"), "{digest}");
+    assert!(digest["body"].as_str().unwrap().contains("任务完成 · 修复通知摘要"), "{digest}");
     assert!(!digest["body"].as_str().unwrap().contains("Rex"), "{digest}");
     super::attention::release_held(&s.hub);
     assert!(feed.try_recv().is_err());

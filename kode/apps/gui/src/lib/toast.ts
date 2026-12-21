@@ -26,6 +26,8 @@ export interface ToastInput {
   parentSessionTitle?: string | null
   childSessionId?: string | number | null
   childSessionTitle?: string | null
+  notificationId?: string | null
+  notificationGroup?: string | null
   pauseOnHover?: boolean
   onClick?: () => void
 }
@@ -245,6 +247,24 @@ export function resumeToast(id: number, now = Date.now()): boolean {
 export function removeToast(id: number) {
   toasts.update((list) => list.filter((t) => t.id !== id))
   clearTimer(id)
+}
+
+export function dismissToastsByNotification(target: { id?: string | null; group?: string | null }): number {
+  const id = typeof target.id === 'string' && target.id.trim() ? target.id.trim() : null
+  const group = typeof target.group === 'string' && target.group.trim() ? target.group.trim() : null
+  if (!id && !group) return 0
+  let removed: number[] = []
+  toasts.update((list) => {
+    const keep: Toast[] = []
+    for (const item of list) {
+      const hit = id ? item.notificationId === id : item.notificationGroup === group
+      if (hit) removed.push(item.id)
+      else keep.push(item)
+    }
+    return keep
+  })
+  for (const tid of removed) clearTimer(tid)
+  return removed.length
 }
 
 export function clearToasts() {

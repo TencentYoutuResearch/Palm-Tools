@@ -1854,7 +1854,8 @@ export type ExtensionRect = { x: number; y: number; width: number; height: numbe
 export type ExtensionProgress = { id: string; message: string; step: number | null; total: number | null; percent?: number | null }
 export type ExtensionUiMessage =
   | { type: 'badge'; extension: string; panel: string; count: number }
-  | { type: 'notify'; extension: string; bot_id?: string; bot_name?: string; bot_agent_type?: string | null; avatar?: string | null; session_id?: string | number | null; notification_id?: string; desktop_only?: boolean; title: string; body: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }
+  | { type: 'notify'; extension: string; id?: string; group?: string; notification_kind?: string; bot_id?: string; bot_name?: string; bot_agent_type?: string | null; avatar?: string | null; session_id?: string | number | null; source_session_id?: string | number | null; notification_id?: string; desktop_only?: boolean; title: string; subtitle?: string; body: string; body_plain?: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }
+  | { type: 'notification-close'; extension: 'kode'; bot?: string; group?: string; target_id?: string }
   | { type: 'bot-notifications-updated'; extension: 'kode'; bot: string; notification_unread: number }
   | { type: 'bot-notifications-snapshot'; extension: 'kode'; unread_by_bot: Record<string, number> }
 export type ExtensionViewAction = { extension: string; view: string; action: string; params: Record<string, unknown> }

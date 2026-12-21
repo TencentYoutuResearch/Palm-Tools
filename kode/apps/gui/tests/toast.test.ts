@@ -20,7 +20,7 @@ import {
   toastProgressPercent,
   toasts,
 } from '../src/lib/toast.ts'
-import { buildKodeNotifyToast } from '../src/lib/extensions.ts'
+import { buildKodeNotifyToast, handleKodeNotificationClose } from '../src/lib/extensions.ts'
 import {
   renderToastInlineMarkdown,
   toastMarkdownToPlainText,
@@ -289,7 +289,39 @@ test('toastAvatarFromSpec and buildKodeNotifyToast map partner and system notice
     sourceKind: 'partner',
     sourceLabel: '小柯',
     botId: 'bot_xiaoke',
+    notificationGroup: 'bot:bot_xiaoke',
   })
+
+  const structuredToast = buildKodeNotifyToast({
+    type: 'notify',
+    extension: 'kode',
+    id: 'n_1',
+    group: 'bot:bot_xiaoke',
+    bot_id: 'bot_xiaoke',
+    bot_name: '小柯',
+    title: '小柯',
+    subtitle: '任务需要确认',
+    body: '',
+    body_plain: '任务：检查权限\n等待确认',
+    severity: 'warning',
+    panel: null,
+  })
+  assert.equal(structuredToast.title, '任务需要确认')
+  assert.equal(structuredToast.detail, '任务：检查权限\n等待确认')
+  assert.equal(structuredToast.notificationId, 'n_1')
+  assert.equal(structuredToast.notificationGroup, 'bot:bot_xiaoke')
+
+  clearToasts()
+  pushToast({ severity: 'info', title: 'A1', notificationId: 'n1', notificationGroup: 'bot:a' })
+  pushToast({ severity: 'info', title: 'A2', notificationId: 'n2', notificationGroup: 'bot:a' })
+  pushToast({ severity: 'info', title: 'B1', notificationId: 'n3', notificationGroup: 'bot:b' })
+  assert.equal(handleKodeNotificationClose({ type: 'notification-close', extension: 'kode', bot: 'a', group: 'bot:a', target_id: '' }), 0)
+  assert.equal(get(toasts).length, 3)
+  assert.equal(handleKodeNotificationClose({ type: 'notification-close', extension: 'kode', bot: 'a', group: 'bot:a', target_id: 'n1' }), 1)
+  assert.deepEqual(get(toasts).map((t) => t.title), ['B1', 'A2'])
+  assert.equal(handleKodeNotificationClose({ type: 'notification-close', extension: 'kode', bot: 'a', group: 'bot:a' }), 1)
+  assert.deepEqual(get(toasts).map((t) => t.title), ['B1'])
+  clearToasts()
 
   const systemToast = buildKodeNotifyToast({
     type: 'notify',
