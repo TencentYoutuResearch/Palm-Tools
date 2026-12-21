@@ -394,7 +394,7 @@
   const EMPTY_SESSIONS_SNAPSHOT = Object.freeze({ byId: Object.freeze({}) })
   const NOOP_STORE_SUBSCRIBE = () => () => {}
 
-  function useCatalogWorkspacesForHost(host, hostsData, workspacesProp) {
+  function useCatalogWorkspacesForHost(host, hostsData, workspacesProp, activeHostOverride) {
     const wsStore = (workspacesProp ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined))?.list
     const subscribe = useCallback(fn => (wsStore ? wsStore.subscribe(fn) : NOOP_STORE_SUBSCRIBE()), [wsStore])
     const getSnapshot = useCallback(() => (wsStore ? wsStore.getSnapshot() : EMPTY_WORKSPACES_SNAPSHOT), [wsStore])
@@ -405,7 +405,8 @@
       title: row.title,
       path: row.path,
     }))
-    return host === (hostsData?.current ?? 'local') && nativeItems.length ? nativeItems : hostItems
+    const activeHost = activeHostOverride ?? (hostsData?.current ?? 'local')
+    return host === activeHost && nativeItems.length ? nativeItems : hostItems
   }
   function useSessionCatalogById(sessionsProp) {
     const catalog = (sessionsProp ?? (typeof avatarContext !== 'undefined' ? avatarContext?.sessions : undefined))?.list
@@ -628,16 +629,25 @@
     const [creatingWorkspace, setCreatingWorkspace] = useState(null)
     const feedbackSeq = useRef(0)
     const { data: hostsData } = useProjectHosts()
-    const host = hostsData?.current ?? currentHost()
+    const workspaceDir = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    // The sidebar Worktree section always represents this device's local repositories,
+    // staying stable and functional even when an SSH session is open.
+    const host = 'local'
+    const activeHost = useSyncExternalStore(
+      fn => (typeof transport !== 'undefined' && typeof transport?.subscribe === 'function' ? transport.subscribe(fn) : NOOP_STORE_SUBSCRIBE()),
+      () => (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') : (hostsData?.current ?? 'local')),
+    )
     const { data: ledger, loaded } = useWorktreeLedgerState(host, { active: wide && !collapsed })
     const workspacesSvc = workspaces ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
-    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspacesSvc)
-    const sessionsById = useSessionCatalogById(sessions)
+    const catalogSource = workspaceDir?.hosts?.length ? workspaceDir : hostsData
+    const catalogWorkspaces = useCatalogWorkspacesForHost(host, catalogSource, workspacesSvc, activeHost)
+    const rawSessionsById = useSessionCatalogById(sessions)
+    const sessionsById = activeHost === host ? rawSessionsById : EMPTY_SESSIONS_SNAPSHOT.byId
     const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
     const sidebarModels = useMemo(() => models.filter(item => !isInternalBareStoreModel(item)), [models])
-    const worktreeParents = (hostsData?.hosts ?? []).find(row => row.id === host)?.worktreeParents ?? {}
+    const worktreeParents = (catalogSource?.hosts ?? []).find(row => row.id === host)?.worktreeParents ?? {}
     const createCandidates = useMemo(() => resolveCreateWorktreeCandidates(models, catalogWorkspaces, worktreeParents), [models, catalogWorkspaces, worktreeParents])
-    const canOpenCreateModal = host === currentHost() && Boolean(workspacesSvc)
+    const canOpenCreateModal = activeHost === host && Boolean(workspacesSvc)
     const totalWorktrees = sidebarModels.reduce((sum, item) => sum + item.nonPrimary.length, 0)
     const cleanableCount = sidebarModels.reduce((sum, item) => sum + item.cleanableCount, 0)
     const attentionCount = sidebarModels.reduce((sum, item) => sum + item.cleanableCount + (item.drifted || item.unsyncedCount > 0 ? 1 : 0), 0)

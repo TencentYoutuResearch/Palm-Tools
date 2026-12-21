@@ -900,7 +900,7 @@
         ),
         h('div', { className: 'kode-secondary-actions' },
           h(Button, { size: 'sm', variant: 'outline', onClick: () => closeRemoteDeviceSession(device.device_id) }, '返回设备会话列表'),
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'),
+          h(Button, { size: 'sm', variant: 'outline', onClick: () => { void returnToLocalDevice().catch(() => {}) } }, '切回此设备'),
         ),
       ),
       !canOperate && h(RemoteDeviceRecovery),

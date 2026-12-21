@@ -799,10 +799,26 @@
       actions.length > 0 && h('span', { className: 'kode-account-actions' }, ...actions))
   }
 
+  async function returnToLocalDevice() {
+    if (devicesSnapshot.activeDeviceId) selectAccountDevice(null)
+    if (typeof transport !== 'undefined' && transport && (transport.current ?? 'local') !== 'local') {
+      await switchHost('local')
+    }
+  }
+
   function SidebarSessionActions({ children, wide = true }) {
     const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
-    return h('div', { className: 'kode-sidebar-session-actions', 'data-collapsed': !wide, 'data-device-scope': snap.activeDeviceId ? 'remote' : 'local' },
-      h(DeviceSwitcherBar, { wide }), !snap.activeDeviceId && children)
+    const hostState = useSyncExternalStore(
+      fn => (typeof transport !== 'undefined' && typeof transport?.subscribe === 'function' ? transport.subscribe(fn) : emptyAvatarSubscribe(fn)),
+      () => (typeof transport !== 'undefined' ? (transport?.getSnapshot?.() ?? { current: transport?.current ?? 'local' }) : { current: 'local' }),
+    )
+    const sshRemote = !snap.activeDeviceId && (hostState?.current ?? 'local') !== 'local'
+    return h('div', {
+      className: 'kode-sidebar-session-actions',
+      'data-collapsed': !wide,
+      'data-device-scope': snap.activeDeviceId ? 'remote' : 'local',
+      'data-transport-scope': sshRemote ? 'ssh' : 'local',
+    }, h(DeviceSwitcherBar, { wide }), !snap.activeDeviceId && children)
   }
 
   // Which connection a node uses; preferred_transport wins, transports is the
@@ -822,18 +838,49 @@
   // Compact node/device switcher bar rendered at the top of the DSH sidebar.
   function DeviceSwitcherBar({ wide = true }) {
     const devicesSnap = useAccountDevices()
+    const hostState = useSyncExternalStore(
+      fn => (typeof transport !== 'undefined' && typeof transport?.subscribe === 'function' ? transport.subscribe(fn) : emptyAvatarSubscribe(fn)),
+      () => (typeof transport !== 'undefined' ? (transport?.getSnapshot?.() ?? { current: transport?.current ?? 'local', switching: false }) : { current: 'local', switching: false }),
+    )
+    const workspaceDir = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const [open, setOpen] = useState(false)
     const otherDevices = devicesSnap.devices.filter(d => d.device_id !== devicesSnap.selfDeviceId)
     const activeRemote = devicesSnap.activeDeviceId ? activeDirectoryDevice(devicesSnap) : null
-    const state = activeDeviceState(devicesSnap)
+    const transportHostId = hostState?.current ?? 'local'
+    const transportSwitching = Boolean(hostState?.switching)
+    const activeSshHost = !activeRemote && transportHostId !== 'local'
+      ? ((workspaceDir?.hosts ?? []).find(row => row.id === transportHostId)
+        ?? (typeof projectHostsCache === 'object' && projectHostsCache?.hosts
+          ? projectHostsCache.hosts.find(row => row.id === transportHostId)
+          : null)
+        ?? { id: transportHostId, name: transportHostId, status: 'online' })
+      : null
+    const isRemote = Boolean(activeRemote || activeSshHost)
+    const matchedSshNode = activeSshHost
+      ? otherDevices.find(d => d.device_id === activeSshHost.id || ((d.transport === 'ssh' || d.transports?.ssh) && d.name === activeSshHost.name))
+      : null
+    const state = activeRemote
+      ? activeDeviceState(devicesSnap)
+      : activeSshHost
+        ? (transportSwitching ? 'switching'
+          : activeSshHost.status === 'offline' ? 'offline'
+            : activeSshHost.status === 'connecting' ? 'syncing'
+              : 'online')
+        : transportSwitching ? 'switching' : 'ready'
     const directoryErrors = [devicesSnap.error, ...devicesSnap.sourceErrors.map(error =>
       `${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] || deviceStateLabel.degraded)}`)].filter(Boolean)
 
-    if (!otherDevices.length && !activeRemote && !directoryErrors.length) return null
+    if (!otherDevices.length && !isRemote && !directoryErrors.length) return null
 
     const selfName = devicesSnap.selfDeviceName
     const localLabel = selfName ? kodeT('此设备 · {name}', { name: selfName }) : kodeT('此设备')
-    const label = activeRemote ? activeRemote.name : localLabel
+    const label = activeRemote ? activeRemote.name : activeSshHost ? activeSshHost.name : localLabel
+    const activeTransportTag = activeRemote ? nodeTransportLabel(activeRemote) : activeSshHost ? kodeT('SSH 连接') : ''
+    const selectedId = activeRemote
+      ? activeRemote.device_id
+      : activeSshHost
+        ? (matchedSshNode?.device_id ?? `__ssh__:${activeSshHost.id}`)
+        : '__local__'
     const menuItems = [
       { id: '__local__', label: localLabel, icon: h('span', { className: 'kode-account-dot kode-dot-online' }) },
       ...otherDevices.map(d => ({
@@ -841,17 +888,29 @@
         label: h('span', { className: 'kode-device-switcher-item' },
           h('span', null, d.online ? d.name || d.device_id : kodeT('{name}（离线）', { name: d.name || d.device_id })),
           h('span', { className: 'kode-device-transport-tag' }, nodeTransportLabel(d))),
-        icon: deviceStateDot(d.device_id === devicesSnap.activeDeviceId ? state : directoryDeviceState(d, devicesSnap)),
-        disabled: !d.online && d.device_id !== devicesSnap.activeDeviceId,
+        icon: deviceStateDot(d.device_id === devicesSnap.activeDeviceId || (matchedSshNode && d.device_id === matchedSshNode.device_id) ? state : directoryDeviceState(d, devicesSnap)),
+        disabled: !d.online && d.device_id !== devicesSnap.activeDeviceId && !(matchedSshNode && d.device_id === matchedSshNode.device_id),
       })),
+      ...(activeSshHost && !matchedSshNode ? [{
+        id: `__ssh__:${activeSshHost.id}`,
+        label: h('span', { className: 'kode-device-switcher-item' },
+          h('span', null, activeSshHost.name),
+          h('span', { className: 'kode-device-transport-tag' }, kodeT('SSH 连接'))),
+        icon: deviceStateDot(state),
+      }] : []),
       ...directoryErrors.map((label, index) => ({ id: `__directory_error_${index}`, label, disabled: true })),
     ]
 
-    return h('div', { className: 'kode-device-switcher', 'data-remote': Boolean(activeRemote), 'data-collapsed': !wide },
+    return h('div', {
+      className: 'kode-device-switcher',
+      'data-remote': Boolean(isRemote),
+      'data-remote-kind': activeRemote ? 'device' : activeSshHost ? 'ssh' : 'local',
+      'data-collapsed': !wide,
+    },
       h(Menu, {
         open,
         portal: true,
-        selectedId: activeRemote ? activeRemote.device_id : '__local__',
+        selectedId,
         items: menuItems,
         footer: [
           { id: '__refresh__', label: '刷新设备列表' },
@@ -865,23 +924,40 @@
             openSettings(avatarContext.slots, 'kode-account')
             return
           }
-          selectAccountDevice(id === '__local__' ? null : id)
+          if (id === '__local__') {
+            void returnToLocalDevice().catch(() => {})
+            return
+          }
+          if (typeof id === 'string' && id.startsWith('__ssh__:')) return
+          if (activeSshHost && matchedSshNode && id === matchedSshNode.device_id) return
+          selectAccountDevice(id)
         },
         anchor: h('button', {
           type: 'button',
           className: 'kode-device-switcher-btn',
-          title: activeRemote ? kodeT('正在查看远端设备：{name}', { name: activeRemote.name }) : kodeT('切换其他节点与设备'),
-          'aria-label': [label, activeRemote && nodeTransportLabel(activeRemote), kodeT(deviceStateLabel[state])].filter(Boolean).join(' · '),
+          title: isRemote ? kodeT('正在查看远端设备：{name}', { name: label }) : kodeT('切换其他节点与设备'),
+          'aria-label': [label, activeTransportTag, kodeT(deviceStateLabel[state])].filter(Boolean).join(' · '),
           'aria-haspopup': 'menu',
           'aria-expanded': open,
+          disabled: transportSwitching,
           onClick: () => setOpen(v => !v),
         },
           deviceStateDot(state),
           wide && h('span', { className: 'kode-device-switcher-label' }, label),
-          activeRemote && h('span', { className: 'kode-device-transport-tag' }, nodeTransportLabel(activeRemote)),
-          wide && h(IconChevronDownOutlineRegular, { size: 12 }),
+          isRemote && activeTransportTag && h('span', { className: 'kode-device-transport-tag' }, activeTransportTag),
+          wide && h(IconChevronDownOutlineRegular, { size: 12, className: 'kode-device-switcher-chevron', 'aria-hidden': true }),
         ),
       }),
+      isRemote && wide && h('button', {
+        type: 'button',
+        className: 'kode-device-return-btn',
+        'data-kode-return-local': 'true',
+        title: kodeT('返回此设备'),
+        'aria-label': kodeT('返回此设备'),
+        disabled: transportSwitching,
+        onClick: () => { void returnToLocalDevice().catch(() => {}) },
+      }, h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M10 3.5 5.5 8l4.5 4.5' }))),
     )
   }
 
@@ -963,7 +1039,7 @@
 
     if (!wide) {
       return h('div', { className: 'kode-remote-sidebar-compact', 'data-device-scope': 'remote' },
-        h(Button, { size: 'sm', variant: 'outline', title: '返回此设备', onClick: () => selectAccountDevice(null) }, '←'),
+        h(Button, { size: 'sm', variant: 'outline', title: '返回此设备', onClick: () => { void returnToLocalDevice().catch(() => {}) } }, '←'),
         ...sessions.slice(0, 12).map(s => {
           const selected = activeTarget?.kind === 'remote-device' && activeTarget.deviceId === device.device_id && activeTarget.sessionId === s.id
           const label = s.bot_name || s.title || s.backend_key
@@ -978,19 +1054,28 @@
       )
     }
 
+    const busySync = state === 'switching' || state === 'syncing'
+    const showStatusEmpty = state !== 'online' || !sessions.length
     return h('div', { className: 'kode-remote-device-sidebar', 'data-device-scope': 'remote' },
-      h('div', { className: 'kode-remote-device-banner' },
+      h('div', { className: 'kode-remote-device-banner', 'data-state': state },
         h('div', { className: 'kode-remote-device-banner-title' },
           deviceStateDot(state),
-          h('strong', null, device.name || device.device_id),
+          h('span', { className: 'kode-remote-device-state-text' }, kodeT(deviceStateLabel[state])),
+          state === 'online' && sessions.length > 0 && h('span', { className: 'kode-remote-count-badge' }, String(sessions.length)),
         ),
         h('div', { className: 'kode-remote-device-banner-actions' },
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => void retryRemoteDevice() }, '重试'),
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '返回此设备'),
+          h('button', {
+            type: 'button',
+            className: 'kode-remote-icon-btn',
+            title: kodeT('重试'),
+            'aria-label': kodeT('重试'),
+            disabled: busySync,
+            onClick: () => void retryRemoteDevice(),
+          }, h(AccountRefreshIcon, { size: 13, className: busySync ? 'kode-spin' : undefined, 'aria-hidden': true })),
         ),
       ),
       error && h(Failure, { text: error }),
-      h('p', { className: 'kode-config-note kode-remote-empty', role: 'status' }, state === 'online' && !sessions.length ? '该设备暂无活跃会话。' : deviceStateLabel[state]),
+      showStatusEmpty && h('p', { className: 'kode-config-note kode-remote-empty', role: 'status' }, state === 'online' ? '该设备暂无活跃会话。' : deviceStateLabel[state]),
       botGroups.length > 0 && h('div', { className: 'kode-remote-group' },
         h('div', { className: 'kode-remote-group-head' }, '伙伴', h('span', null, botGroups.length)),
         ...botGroups.map(({ primary: s, sessions: list }) => {
@@ -1046,7 +1131,7 @@
     return h('div', { className: 'kode-secondary-actions' },
       h(Button, { size: 'sm', variant: 'outline', onClick: () => void retryRemoteDevice() }, '重试'),
       h(Button, { size: 'sm', variant: 'outline', onClick: () => openSettings(avatarContext.slots, 'kode-account') }, '账号与设备设置'),
-      h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'))
+      h(Button, { size: 'sm', variant: 'outline', onClick: () => { void returnToLocalDevice().catch(() => {}) } }, '切回此设备'))
   }
 
   function RemoteDeviceEmptyState({ device, state }) {
