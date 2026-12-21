@@ -109,6 +109,11 @@ for (const root of ['TurnUsagePanel_module_css_default.root', 'StatsPills_module
   replace(`ref: rootRef,\n\t\t\t\tclassName: ${root},`, `ref: rootRef,\n\t\t\t\tstyle: anchorStyle,\n\t\t\t\tclassName: ${root},`)
 }
 replace('const UserMessageNodeView = (0, react.memo)(function UserMessageNodeView(', 'const OriginalUserMessageNodeView = (0, react.memo)(function UserMessageNodeView(')
+// Finalized assistant text and clock reach session-scoped action slots, so a
+// quote reply can carry the whole message into the composer as context.
+replace('const messageId = closing.finalNode.messageId;\n\t\t\tconst assistantActions = messageId === void 0 ? null : renderSlot("conversation.chat.assistant-actions", { messageId });',
+  'const messageId = closing.finalNode.messageId;\n\t\t\tconst quoteReplyText = assistantText(closing.blocks);\n\t\t\tconst assistantActions = messageId === void 0 ? null : renderSlot("conversation.chat.assistant-actions", { messageId, text: quoteReplyText, time: closing.time });')
+replace('text: assistantText(closing.blocks),', 'text: quoteReplyText,')
 replace('function UserMessageNodeView({ node, renderFactorySlot, loadImage, t })', 'function UserMessageNodeView({ node, renderFactorySlot, loadImage, t, historyEditAction })')
 replace('text,\n\t\t\t\t\ttime: data.time,', 'text,\n\t\t\t\t\textraActions: historyEditAction,\n\t\t\t\t\ttime: data.time,')
 replace('/** Injected-context keyed Chat renderer. */', 'const UserMessageNodeView = (props) => react.createElement(HistoryEditableMessage, { ...props, native: OriginalUserMessageNodeView });\n/** Injected-context keyed Chat renderer. */')

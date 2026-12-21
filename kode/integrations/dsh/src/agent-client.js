@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const markdownLabels = { code: { get copyLabel() { return kodeT('复制') }, get copiedLabel() { return kodeT('已复制') }, toolbarLabels: markdownToolbarLabels }, get footnotes() { return kodeT('脚注') } }
   // @include agent-directory.js
   // @include composer.js
+  // @include quote-reply.js
   /* @localMarkdownFileLinks */
   // @include html-external-open.js
   // @include media-references.js
@@ -132,6 +133,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     })
     installInputPresentation(ctx)
     installMentionsEnhancement(ctx)
+    installQuoteReply(ctx)
     for (const seat of ['conversation.input.dock', 'conversation.composer.bar']) ctx.slots.inject(seat, () => {
       const adapted = new Map()
       const install = () => {

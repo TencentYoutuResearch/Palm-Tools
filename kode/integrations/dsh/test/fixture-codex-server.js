@@ -1,5 +1,7 @@
 /** Deterministic app-server protocol fixture; never runs an external model. */
 import readline from 'node:readline'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { appendFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 const send = message => process.stdout.write(JSON.stringify(message) + '\n')
@@ -33,6 +35,13 @@ async function receive(message) {
   }
   if (method === 'thread/sample') return result(id, { sourceTurnId: params.expectedTurnId, text: 'Bug-Workspace Selection' })
   if (method === 'thread/name/set') return result(id,{})
+  if (method === 'thread/resume' && process.env.KODE_FIXTURE_REQUIRE_ROLLOUT &&
+      !existsSync(join(process.env.CODEX_HOME, params.threadId))) {
+    return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_RESUME_ERROR ?? `no rollout found for thread id ${params.threadId}` } })
+  }
+  if (method === 'thread/start' && process.env.KODE_FIXTURE_START_ERROR) {
+    return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_START_ERROR } })
+  }
   if (method === 'thread/resume' && archived) return send({id,error:{code:-32600,message:`session ${params.threadId} is archived. Run codex unarchive ${params.threadId} to unarchive it first.`}})
   if (method === 'thread/fork' && archived) return send({id,error:{code:-32600,message:`session ${params.threadId} is archived. Run codex unarchive ${params.threadId} to unarchive it first.`}})
   if (method === 'thread/unarchive') { archived=false;return result(id,{thread:{id:params.threadId}}) }

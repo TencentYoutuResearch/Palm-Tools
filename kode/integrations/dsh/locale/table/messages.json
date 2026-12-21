@@ -23093,6 +23093,24 @@
       "ja": "セッションを選択すると完全なパスと ID が表示されます",
       "pt": "Selecione uma sessão para ver o caminho completo e o ID",
       "ru": "Выберите сессию, чтобы увидеть полный путь и ID"
+    },
+    "引用回复": {
+      "en": "Quote reply",
+      "ja": "引用して返信",
+      "es": "Responder citando",
+      "fr": "Répondre en citant",
+      "de": "Mit Zitat antworten",
+      "ru": "Ответить с цитатой",
+      "pt": "Responder citando"
+    },
+    "引用消息": {
+      "en": "Quoted message",
+      "ja": "引用したメッセージ",
+      "es": "Mensaje citado",
+      "fr": "Message cité",
+      "de": "Zitierte Nachricht",
+      "ru": "Цитируемое сообщение",
+      "pt": "Mensagem citada"
     }
   }
 }
