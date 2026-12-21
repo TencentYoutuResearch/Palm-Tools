@@ -103,6 +103,7 @@ test('islandDetailGroups and IslandRawDetails accumulate and display cost_usd al
   assert.match(text, /费用/)
   assert.match(text, /\$5\.00/)
   assert.match(text, /<\$0\.01/)
+  assert.match(text, /"data-icon":"group"/, 'group mode toggle renders unified linear group SVG icon')
 })
 
 test('usage-island quota CLI filter, agy/antigravity normalization, cost formatting and notch readout modes work end-to-end', () => {
@@ -127,7 +128,8 @@ test('usage-island quota CLI filter, agy/antigravity normalization, cost formatt
     excluded: ['cursor'],
     included: ['claude', 'codex'],
   })
-  assert.match(islandSource, /⚙ 显示项/, 'expanded quota section provides quick CLI visibility filter')
+  assert.match(islandSource, /renderIslandIcon\(h,\s*'gear'\)[\s\S]*显示项/, 'expanded quota section provides quick CLI visibility filter with unified linear gear SVG')
+  assert.doesNotMatch(islandSource, /[⚙✎ⓘ]/, 'usage-island drops legacy Unicode glyphs ⚙ / ✎ / ⓘ')
   assert.match(islandSource, /tokenMetric === 'cost'/, 'notch supports cost-only wing readout')
   assert.match(islandSource, /tokenMetric === 'tokens_cost'/, 'notch supports tokens + cost wing readout')
   assert.match(islandSource, /tokenMetric === 'none'/, 'notch supports halo-only mode')

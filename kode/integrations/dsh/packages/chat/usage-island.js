@@ -540,7 +540,7 @@ function renderC2HaloRingSvg(h, item, size = 23, preferences = null) {
   const gap = large ? 4.2 : 1.1
   const rOut = (size - sw) / 2
   const rIn = rOut - sw / 2 - gap - swInner / 2
-  const track = '#272f3a'
+  const track = 'var(--nb-ring-track,#272f3a)'
   const clampFrac = val => Math.max(0, Math.min(100, val)) / 100
   const finiteEntries = accountWindowEntries(item).filter(entry => Number.isFinite(entry.window?.remaining_percent))
   if (item.unauth || !(item.windows ?? []).some(w => Number.isFinite(w.remaining_percent))) {
@@ -649,6 +649,66 @@ function renderPaceMeter(h, entry, now) {
       pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
 }
 
+const islandIconPaths = {
+  pencil: h => [
+    h('path', { key: 'body', d: 'M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 8.1-8.1Z' }),
+    h('path', { key: 'band', d: 'M9.8 4.2l2 2' }),
+  ],
+  grid: h => [
+    h('rect', { key: 'tl', x: '2.5', y: '2.5', width: '4.5', height: '4.5', rx: '1' }),
+    h('rect', { key: 'tr', x: '9', y: '2.5', width: '4.5', height: '4.5', rx: '1' }),
+    h('rect', { key: 'bl', x: '2.5', y: '9', width: '4.5', height: '4.5', rx: '1' }),
+    h('rect', { key: 'br', x: '9', y: '9', width: '4.5', height: '4.5', rx: '1' }),
+  ],
+  gear: h => [
+    h('circle', { key: 'hub', cx: '8', cy: '8', r: '2.2' }),
+    h('path', { key: 'teeth', d: 'M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1' }),
+  ],
+  funnel: h => [
+    h('path', { key: 'body', d: 'M2.5 3.5h11l-4.2 4.8v4l-2.6 1.2V8.3L2.5 3.5Z' }),
+  ],
+  info: h => [
+    h('circle', { key: 'ring', cx: '8', cy: '8', r: '5.75' }),
+    h('path', { key: 'stem', d: 'M8 7.5v3.3' }),
+    h('path', { key: 'dot', d: 'M8 5.2h.01' }),
+  ],
+  refresh: h => [
+    h('path', { key: 'arc', d: 'M13.2 8a5.2 5.2 0 1 1-1.3-3.4M13.2 2.8v2.6h-2.6' }),
+  ],
+  close: h => [
+    h('path', { key: 'x', d: 'M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6' }),
+  ],
+  check: h => [
+    h('path', { key: 'v', d: 'M3 8.4l2.7 2.7 6.8-6.8' }),
+  ],
+  checkAll: h => [
+    h('path', { key: 'v1', d: 'M2.4 8.3l2.4 2.4 5.2-5.2' }),
+    h('path', { key: 'v2', d: 'M7.6 10.7l1.2 1.2 4.8-4.8' }),
+  ],
+  group: h => [
+    h('path', { key: 'bars', d: 'M2.5 4h11M2.5 8h7.5M2.5 12h5' }),
+  ],
+}
+
+export function renderIslandIcon(h, name, size = 12) {
+  const shapes = islandIconPaths[name]?.(h)
+  if (!shapes) return null
+  const cls = size === 13 ? 'kode-island-icon kode-island-icon-13' : size === 10 ? 'kode-island-icon kode-island-icon-10' : 'kode-island-icon'
+  return h('svg', {
+    className: cls,
+    'data-icon': name,
+    width: size,
+    height: size,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': 'true',
+  }, ...shapes)
+}
+
 function renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTab, setQuotaTab, selectBackend, selectedBackend, updatedText, canManage, cliPickerOpen, setCliPickerOpen, hiddenCount, resolveAvatar, preferences, haloInTabs = false }) {
   if (!accounts.length && !canManage) return null
   return h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
@@ -666,14 +726,18 @@ function renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTa
     }),
     accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
     accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
-      'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
-      onClick: () => setQuotaTab('all') }, '全部并排'),
+      'aria-selected': validTab === 'all', 'aria-label': '全部并排',
+      'data-kode-hud': updatedText ? `全部并排\n${updatedText}` : '全部并排\n同时对比查看全部本机订阅额度',
+      title: updatedText || '并排查看全部本机订阅',
+      onClick: () => setQuotaTab('all') }, renderIslandIcon(h, 'grid'), '全部并排'),
     canManage && h('button', {
       key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
       'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
-      title: '选择在刘海和此处显示的本机订阅 CLI',
+      'aria-label': hiddenCount > 0 ? `显示项（已隐藏 ${hiddenCount} 项）` : '显示项',
+      'data-kode-hud': hiddenCount > 0 ? `显示项设置（已隐藏 ${hiddenCount} 项）\n选择在刘海和此处显示的本机订阅 CLI` : '显示项设置\n选择在刘海和此处显示的本机订阅 CLI',
+      title: hiddenCount > 0 ? `选择在刘海和此处显示的本机订阅 CLI（已隐藏 ${hiddenCount} 项）` : '选择在刘海和此处显示的本机订阅 CLI',
       onClick: () => { setCliPickerOpen(value => !value) },
-    }, hiddenCount > 0 ? `⚙ 显示项 (已隐藏 ${hiddenCount})` : '⚙ 显示项'))
+    }, renderIslandIcon(h, 'gear'), hiddenCount > 0 ? `显示项·${hiddenCount}` : '显示项'))
 }
 
 function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}, options = {}) {
@@ -709,7 +773,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
   return h('section', { className: 'kode-quota kode-quota-n1', 'aria-label': '本机订阅额度' },
     !snapshot && loading && h('p', { className: 'kode-quota-note', role: 'status' }, '正在读取本机订阅额度…'),
     failed && !snapshot && !loading && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。',
-      onRetry && ' ', onRetry && h('button', { type: 'button', onClick: onRetry }, '重试')),
+      onRetry && h('button', { type: 'button', className: 'kode-token-retry-btn', onClick: onRetry }, renderIslandIcon(h, 'refresh'), '重试')),
     !failed && !loading && !allAccounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
     !hoistedTabs && renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTab, setQuotaTab, selectBackend, selectedBackend, updatedText, canManage, cliPickerOpen, setCliPickerOpen, hiddenCount, resolveAvatar, preferences, haloInTabs: false }),
     cliPickerOpen && canManage && h('div', { className: 'kode-n1-cli-popover', role: 'dialog', 'aria-label': '选择刘海显示的 CLI' },
@@ -732,7 +796,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
             'aria-checked': checked, 'data-absent': !account ? 'true' : undefined,
             onClick: () => onUpdatePreferences(toggleQuotaBackendPatch(preferences, key, detectedKeys)),
           },
-          h('span', { className: 'kode-n1-cli-check', 'aria-hidden': true }, checked ? '✓' : ''),
+          h('span', { className: 'kode-n1-cli-check', 'aria-hidden': true }, checked ? renderIslandIcon(h, 'check', 10) : ''),
           renderBackendAvatar(h, key, snapshot, 16, dot, resolveAvatar),
           h('span', { className: 'kode-n1-cli-name' }, label),
           h('small', { className: 'kode-n1-cli-status' }, status))
@@ -741,7 +805,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
         h('label', null,
           h('input', { type: 'checkbox', checked: autoIncludeNew, onChange: event => onUpdatePreferences({ quotaMode: 'custom', autoIncludeNew: event.target.checked }) }),
           h('span', null, '新装 CLI 默认显示')),
-        h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setCliPickerOpen(false) }, '完成'))),
+        h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setCliPickerOpen(false) }, renderIslandIcon(h, 'check'), '完成'))),
     validTab === 'all' && accounts.length > 1 && h('div', { className: 'kode-n1-all-grid' },
       ...accounts.map(account => {
         const entries = accountWindowEntries(account)
@@ -775,14 +839,15 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
             'aria-label': `编辑 ${chosen.name} 圆环显示`,
             title: `从 ${chosen.name} 的 ${chosenEntries.length} 项额度中选择 1~2 项上圆环`,
             onClick: () => { setRingEditorOpen(value => !value); if (!ringEditorOpen) setCliPickerOpen(false) },
-          }, ringEditorOpen ? '✎ 收起编辑' : '✎ 编辑圆环'),
+          }, renderIslandIcon(h, 'pencil'), ringEditorOpen ? '收起编辑' : '编辑圆环'),
           h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
             onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
+            renderIslandIcon(h, 'funnel'),
             selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量'))),
       ringEditorOpen && canEditRings && h('div', { className: 'kode-n1-ring-popover', role: 'dialog', 'aria-label': `${chosen.name} 双圈解剖` },
         h('div', { className: 'kode-n1-ring-pop-head' },
           h('strong', null, `${chosen.name} 双圈解剖（${chosenEntries.length} 选 1~2）`),
-          h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setRingEditorOpen(false) }, '完成')),
+          h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setRingEditorOpen(false) }, renderIslandIcon(h, 'check'), '完成')),
         h('div', { className: 'kode-n1-ring-anatomy' },
           h('div', { className: 'kode-n1-ring-zoom' },
             renderC2HaloRingSvg(h, chosen, 68, preferences),
@@ -838,10 +903,21 @@ function renderDshUsageSummary(h, totals, exact) {
 
 function renderDshTopFilters(h, groups, total, dimension, selected, selectDimension, toggle, exact, quotaSnapshot, resolveAvatar = null) {
   const label = usageDimensions[dimension]
+  const allSelected = selected === null || (groups.length > 0 && selected.length >= groups.length)
   return h('div', { className: 'kode-dsh-filter-head' },
-    h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' },
-      ...Object.entries(usageDimensions).map(([id, name]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => selectDimension(id) }, name)),
-      h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => selectDimension(dimension) }, '全选')),
+    h('div', { className: 'kode-token-dimensions' },
+      h('div', { className: 'kode-token-dim-group', role: 'group', 'aria-label': '统计维度' },
+        ...Object.entries(usageDimensions).map(([id, name]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => selectDimension(id) }, name))),
+      h('button', {
+        type: 'button',
+        className: 'kode-token-select-all',
+        'data-all': allSelected ? 'true' : undefined,
+        'aria-pressed': allSelected,
+        'aria-label': '全选',
+        'data-kode-hud': '全选当前维度下的全部筛选项',
+        title: '全选当前维度下的全部筛选项',
+        onClick: () => selectDimension(dimension),
+      }, renderIslandIcon(h, 'checkAll'), '全选')),
     groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
       ...groups.map(group => {
         const share = total ? Math.round(group.total_tokens / total * 100) + '%' : '0%'
@@ -1586,17 +1662,31 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
             onClick: () => setShowRange(value => !value),
           }, '自定义')),
         h('div', { className: 'kode-token-actions' },
-          h('button', { type: 'button', className: 'kode-token-info-btn', 'aria-label': '统计说明', 'data-kode-hud': infoHudText, title: infoHudText }, 'ⓘ'),
-          h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
-          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() } },
-            h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
-              h('path', { d: 'M18 6 6 18M6 6l12 12' }))))),
+          h('button', { type: 'button', className: 'kode-token-info-btn', 'aria-label': '统计说明', 'data-kode-hud': infoHudText, title: infoHudText }, renderIslandIcon(h, 'info', 13)),
+          h('button', {
+            className: 'kode-token-refresh',
+            type: 'button',
+            disabled: loading,
+            'data-loading': loading ? 'true' : undefined,
+            'aria-label': loading ? '正在刷新数据' : '刷新数据',
+            'data-kode-hud': '刷新数据\n立即拉取最新订阅额度与 Token 用量',
+            title: '刷新数据',
+            onClick: () => setRefresh(value => value + 1),
+          }, renderIslandIcon(h, 'refresh', 13)),
+          h('button', {
+            type: 'button',
+            className: 'kode-token-close',
+            'aria-label': '收起 token 统计',
+            'data-kode-hud': '收起面板 (Esc)',
+            title: '收起面板 (Esc)',
+            onClick: () => { closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() },
+          }, renderIslandIcon(h, 'close', 13)))),
       h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: !(showRange || period === 'custom') },
         ...[['start', '开始时间', startInput], ['end', '结束时间', endInput]].map(([edge, label, value]) => h('label', { key: edge }, label,
           h('input', { type: 'datetime-local', step: 1, value, onChange: event => changeRange(edge, event.target.value), 'aria-label': label, 'aria-invalid': !rangeValid || undefined }))),
         !rangeValid && h('span', { role: 'alert', className: 'kode-token-error' }, '开始时间不能晚于结束时间，结束时间不能晚于当前时间。')),
       snapshot && !error && renderDshUsageSummary(h, totals, exact),
-      error ? h('p', { role: 'alert', className: 'kode-token-error' }, error, ' ', h('button', { type: 'button', onClick: () => setRefresh(value => value + 1) }, '重试')) : !snapshot ? h('p', { role: 'status' }, '正在读取 CLI 历史…') : h(react.Fragment, null,
+      error ? h('p', { role: 'alert', className: 'kode-token-error' }, error, h('button', { type: 'button', className: 'kode-token-retry-btn', onClick: () => setRefresh(value => value + 1) }, renderIslandIcon(h, 'refresh'), '重试')) : !snapshot ? h('p', { role: 'status' }, '正在读取 CLI 历史…') : h(react.Fragment, null,
         renderDshTopFilters(h, view.groups, totals.total_tokens, dimension, selected, id => {
           setDimension(id)
           setSelected(null)
@@ -1610,12 +1700,12 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
               dualModeToggle),
             h(IslandHistory, { key: `dsh-${dotView.period}-${range?.since ?? 'preset'}-${range?.until ?? 'present'}`, react, desktopRead: desktop?.readUsage,
               end: range?.until ?? null, dimension, selected, refresh, format: usageNumber, active: open,
-              period: dotView.period, timeline: dotView.timeline, viewMax: dotView.max, exact, chartTime, inline: true }))
+              period: dotView.period, timeline: dotView.timeline, viewMax: dotView.max, exact, chartTime, inline: true, renderIcon: renderIslandIcon }))
           : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示历史点阵。')),
         h('details', { className: 'kode-token-disclosure kode-token-table-drawer' },
           h('summary', null, '用量明细表', h('small', null, `${dimensionLabel} · ${rows.length} 项`)),
           renderUsageTable(h, rows, totals.total_tokens, dimension, selected, exact),
-          h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber })),
+          h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber, renderIcon: renderIslandIcon })),
         snapshot.warnings?.length > 0 && h('details', { className: 'kode-token-disclosure' },
           h('summary', null, '统计状态', h('small', null, snapshot.warnings.length + ' 条提示')),
           ...snapshot.warnings.map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning))))),
