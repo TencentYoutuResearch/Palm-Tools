@@ -682,7 +682,8 @@
       : null
     const currentSessionId = typeof useCurrentSessionId === 'function' ? useCurrentSessionId() : undefined
     if (!wide) {
-      const ordered = [...bots].sort((a, b) => botLastActiveAt(b) - botLastActiveAt(a))
+      // The host view owns the stable roster order; activity only labels the cards.
+      const ordered = bots
       const openCompactBot = bot => {
         markBotNotificationsRead(bot)
         if (bot.main_session_id) openSession?.(bot.main_session_id)
@@ -1194,9 +1195,8 @@
         busy: Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status))),
       }
     })
-    // Order partner cards directly by latest activity; ignore any legacy server `pinned` fields harmlessly.
-    const byActivity = (a, b) => botLastActiveAt(b.bot) - botLastActiveAt(a.bot)
-    const ordered = [...rows].sort(byActivity)
+    // The host view already returns a stable roster order (pin/order first,
+    // then creation order); activity stamps only feed the displayed time label.
     const gearButton = row => h('button', {
       type: 'button',
       className: 'kode-bot-gear',
@@ -1253,8 +1253,8 @@
         h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
       row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }))
     const body = style === 'rail'
-      ? (ordered.length > 0 ? [h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'list', 'aria-label': '伙伴头像视图' }, ...ordered.map(railItem))] : [])
-      : ordered.map(card)
+      ? (rows.length > 0 ? [h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'list', 'aria-label': '伙伴头像视图' }, ...rows.map(railItem))] : [])
+      : rows.map(card)
     return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation() },
       ...body,
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
