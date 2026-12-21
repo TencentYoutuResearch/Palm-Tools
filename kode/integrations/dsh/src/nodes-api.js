@@ -28,6 +28,7 @@ function segment(raw) {
 }
 
 function sessionPath(tail, method) {
+  if (method === 'GET' && (tail === 'backends' || tail === 'workspaces')) return tail
   const parts = tail.split('/')
   if (parts[0] !== 'sessions' || parts.length > 3) return null
   if (parts.length === 3) {

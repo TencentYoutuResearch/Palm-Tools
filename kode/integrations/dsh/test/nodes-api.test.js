@@ -82,11 +82,22 @@ test('node session paths are canonicalized, allowlisted and forwarded with their
   assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/dev-box/sessions/7/interrupt', body: {} })
 })
 
+test('remote creation catalogs are owner-only and read-only', async () => {
+  const f = fixture()
+  for (const catalog of ['backends', 'workspaces']) {
+    const path = '/api/kode/nodes/dev-box/' + catalog
+    assert.equal((await f.request(path, { role: 'guest' })).status, 403)
+    assert.equal((await f.request(path, { method: 'POST', body: {} })).status, 400)
+    assert.equal((await f.request(path)).status, 200)
+    assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/dev-box/' + catalog, body: undefined })
+  }
+  assert.equal(f.calls.length, 2)
+})
+
 test('non-session and traversal paths are rejected before reaching the backend', async () => {
   const f = fixture()
   for (const path of [
     '/api/kode/nodes/dev-box',
-    '/api/kode/nodes/dev-box/backends',
     '/api/kode/nodes/dev-box/fs/list',
     '/api/kode/nodes/dev-box/sessions/7/delete',
     '/api/kode/nodes/dev-box/sessions/7/history/extra',
