@@ -1083,7 +1083,7 @@
       const visibleNative = id => !hidden.has(id) && (!priorSessionIds?.has(id) || verified.has(id))
       const byId = Object.fromEntries(Object.entries(source.byId).filter(([id]) => visibleNative(id)))
       const ids = new Set(source.ids.filter(visibleNative))
-      const items = [], routes = new Map(), remoteRows = []
+      const items = [], routes = new Map(), remoteRows = [], remoteProjectIds = new Set()
       // Archive state has two owners: the federated directory is authoritative
       // once its poll lands, the native store reacts first to its own menu.
       // Union them so a freshly archived id hides before the next poll, and drop
@@ -1144,17 +1144,30 @@
           }
           const grouped = groupProjectWorkspaces([...workspaces.values()], host.worktreeParents)
           items.push(...grouped)
-          if (host.id !== 'local') remoteRows.push(...grouped.map(w => ({ id: w.workspaceId, name: host.name })))
+          if (host.id !== 'local') {
+            for (const w of grouped) remoteProjectIds.add(w.workspaceId)
+          }
           continue
         }
         const key = id => foreignId(host.id, id)
         const visibleSessions = remoteSidebarSessions(host)
+        if (currentHost !== 'local') {
+          // Remote SSH view stays strictly isolated to the active SSH host:
+          // keep host-routed metadata for foreign ids without mixing local or
+          // other-host rows into the visible remote sidebar.
+          for (const session of visibleSessions) routes.set(key(session.id), { hostId: host.id, id: session.id })
+          pinnedSessionIds.push(...(host.pinnedSessionIds ?? []).map(key))
+          continue
+        }
         for (const session of visibleSessions) addDirectoryRow(session, host.id, key(session.id))
         for (const workspace of host.workspaces ?? []) {
           const id = key(workspace.id)
           items.push({ ...workspace, workspaceId: id, sessionIds: workspace.sessionIds.map(key) })
           routes.set(id, { hostId: host.id, id: workspace.id })
-          if (host.id !== 'local') remoteRows.push({ id, name: host.name })
+          if (host.id !== 'local') {
+            remoteRows.push({ id, name: host.name })
+            remoteProjectIds.add(id)
+          }
         }
         const accounted = new Set((host.workspaces ?? []).flatMap(workspace => workspace.sessionIds))
         const ungrouped = visibleSessions.filter(session => !accounted.has(session.id))
@@ -1201,10 +1214,9 @@
       const normalizeBotFolder = value => (typeof value === 'string' ? value.replace(/\/+$/, '') : '')
       const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.home, !bot.default_cwd && bot.workspace]).map(normalizeBotFolder).filter(Boolean))
       const workspaceOwnsHost = workspace => routes.get(workspace.workspaceId)?.hostId ?? currentHost
-      const remoteProjects = new Set(remoteRows.filter(row => !row.placeholder).map(row => row.id))
       const populated = items.filter(workspace => !(workspaceOwnsHost(workspace) === 'local' && botFolders.has(normalizeBotFolder(workspace.path))))
         .map(workspace => botSessions.size ? { ...workspace, sessionIds: workspace.sessionIds.filter(id => !botSessions.has(id)) } : workspace)
-        .filter(workspace => remoteProjects.has(workspace.workspaceId) || workspace.sessionIds.some(id => {
+        .filter(workspace => remoteProjectIds.has(workspace.workspaceId) || workspace.sessionIds.some(id => {
           const row = byId[id]
           return row && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archivedSessionIds.has(id))
         }))
@@ -1459,7 +1471,9 @@
     }, [decorated.foldedChildren, decorated.archivedIds, decorated.sessions, ownsNativeCatalog, currentHost, merged.workspaces.archivedSessionIds, merged.sessions.ids, linkedSessions])
     const { foldedChildParents, foldedCss, parentChildLinks } = foldState
     const wide = props.wide !== false
+    const isSshRemote = currentHost !== 'local'
     const workspacesHidden = useSidebarWorkspacesHidden()
+    const effectiveWorkspacesHidden = isSshRemote ? false : workspacesHidden
     const botsCollapsed = typeof botsCollapseStore?.subscribe === 'function'
       ? useSyncExternalStore(botsCollapseStore.subscribe, botsCollapseStore.getSnapshot)
       : false
@@ -1477,7 +1491,7 @@
     const noopSectionScroller = React.useMemo(() => ({ bindScrollerRef() {} }), [])
     const noopUseSectionScroller = React.useCallback(() => noopSectionScroller, [noopSectionScroller])
     const nativeUseSectionScroller = typeof props.useSectionScroller === 'function'
-      ? (wide && workspacesHidden ? noopUseSectionScroller : props.useSectionScroller)
+      ? (wide && effectiveWorkspacesHidden ? noopUseSectionScroller : props.useSectionScroller)
       : props.useSectionScroller
     const openPartnerSession = id => {
       if (!id) return
@@ -1492,54 +1506,113 @@
       if (typeof openBotChat === 'function') void openBotChat(rawId)
       else open(rawId)
     }
-    const waitingForTree = !workspacesHidden && !firstPaint && wide
+    const waitingForTree = !effectiveWorkspacesHidden && !firstPaint && wide
     useEffect(() => {
-      if (!wide) return undefined
+      if (!wide || isSshRemote) return undefined
       return attachSidebarSectionDrag({
         root: treeRoot,
         getOrder: () => sectionOrderRef.current,
         onReorder: setSidebarSectionOrder,
       })
-    }, [wide])
-    const botsOwnsScroller = wide && workspacesHidden && !botsCollapsed
+    }, [wide, isSshRemote])
+    const botsOwnsScroller = !isSshRemote && wide && effectiveWorkspacesHidden && !botsCollapsed
       && (worktreesCollapsed || orderIndex('bots') < orderIndex('worktrees'))
-    const worktreesOwnsScroller = wide && workspacesHidden && !worktreesCollapsed && !botsOwnsScroller
+    const worktreesOwnsScroller = !isSshRemote && wide && effectiveWorkspacesHidden && !worktreesCollapsed && !botsOwnsScroller
     const botsBindScrollerRef = botsOwnsScroller ? sectionScroller?.bindScrollerRef : undefined
     const worktreesBindScrollerRef = worktreesOwnsScroller ? sectionScroller?.bindScrollerRef : undefined
+    const sshHostInfo = isSshRemote
+      ? (data.hosts.find(host => host.id === currentHost) ?? { id: currentHost, name: currentHost, status: 'online' })
+      : null
+    const sshPairedDevice = isSshRemote && typeof pairedHost === 'function'
+      ? devices.devices.find(device => device.online && device.device_id !== devices.selfDeviceId && pairedHost(device, [sshHostInfo]))
+      : null
+    const sshState = !isSshRemote ? 'ready'
+      : hostState?.switching ? 'switching'
+        : sshHostInfo?.status === 'offline' ? 'offline'
+          : sshHostInfo?.status === 'connecting' ? 'syncing'
+            : 'online'
+    const sshBusySync = sshState === 'switching' || sshState === 'syncing'
+    const sshSessionCount = isSshRemote ? decorated.sessions.ids.length : 0
+    const startSshRemoteSession = () => {
+      if (sshPairedDevice) {
+        setRemoteCreation({ device: sshPairedDevice, path: '' })
+        return
+      }
+      const firstWorkspace = lifecycleWorkspaces.items[0]
+      if (firstWorkspace) {
+        closeLocalRemoteView()
+        props.startSession?.(firstWorkspace.workspaceId)
+        return
+      }
+      window.dispatchEvent?.(new CustomEvent('kode-create-project', { detail: {} }))
+    }
     return h('div', {
       className: 'kode-unified-workspaces',
       'aria-busy': busy || waitingForTree,
+      'data-device-scope': isSshRemote ? 'remote' : 'local',
+      'data-remote-kind': isSshRemote ? 'ssh' : 'local',
       'data-kode-tree-pending': waitingForTree || undefined,
-      'data-workspaces-hidden': workspacesHidden ? 'true' : undefined,
+      'data-workspaces-hidden': effectiveWorkspacesHidden ? 'true' : undefined,
       'data-sidebar-rail': wide ? undefined : 'true',
-      style: wide ? {
+      style: wide && !isSshRemote ? {
         '--kode-bots-section-order': String(orderIndex('bots')),
         '--kode-worktrees-section-order': String(orderIndex('worktrees')),
         '--kode-ws-section-order': String(orderIndex('workspaces')),
       } : undefined,
       ref: treeRoot,
     },
-      typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
+      isSshRemote && wide && h('div', { className: 'kode-remote-ssh-header' },
+        h('div', { className: 'kode-remote-device-banner', 'data-state': sshState },
+          h('div', { className: 'kode-remote-device-banner-title' },
+            typeof deviceStateDot === 'function' && deviceStateDot(sshState),
+            h('span', { className: 'kode-remote-device-state-text' }, `${kodeT('SSH 连接')} · ${kodeT(deviceStateLabel?.[sshState] ?? '在线')}`),
+            sshState === 'online' && sshSessionCount > 0 && h('span', { className: 'kode-remote-count-badge' }, String(sshSessionCount)),
+          ),
+          h('div', { className: 'kode-remote-device-banner-actions' },
+            h('button', {
+              type: 'button',
+              className: 'kode-remote-icon-btn',
+              title: kodeT('重试'),
+              'aria-label': kodeT('重试'),
+              disabled: sshBusySync,
+              onClick: () => void refreshWorkspaceDirectory({ invalidated: true }),
+            }, h(AccountRefreshIcon, { size: 13, className: sshBusySync ? 'kode-spin' : undefined, 'aria-hidden': true })),
+          ),
+        ),
+        sshState === 'online' && h('button', {
+          type: 'button',
+          className: 'kode-remote-new-session-btn',
+          'data-kode-remote-create': 'true',
+          title: kodeT('新建远端会话'),
+          'aria-label': kodeT('新建远端会话'),
+          onClick: startSshRemoteSession,
+        },
+          h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }),
+          h('span', null, '新建远端会话')),
+      ),
+      isSshRemote && !wide && h('div', { className: 'kode-remote-sidebar-compact', 'data-device-scope': 'remote' },
+        h(Button, { size: 'sm', variant: 'outline', title: kodeT('返回此设备'), 'aria-label': kodeT('返回此设备'), 'data-kode-return-local': 'true', onClick: () => { void returnToLocalDevice().catch(() => {}) } }, '←')),
+      !isSshRemote && typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
         wide,
         openSession: openPartnerSession,
         expandSidebar: props.expandSidebar,
-        workspacesHidden: wide && workspacesHidden,
+        workspacesHidden: wide && effectiveWorkspacesHidden,
         bindScrollerRef: botsBindScrollerRef,
       }),
-      typeof WorktreesSidebarSection === 'function' && h(WorktreesSidebarSection, {
+      !isSshRemote && typeof WorktreesSidebarSection === 'function' && h(WorktreesSidebarSection, {
         wide,
         expandSidebar: props.expandSidebar,
-        isSolo: wide && workspacesHidden,
+        isSolo: wide && effectiveWorkspacesHidden,
         bindScrollerRef: worktreesBindScrollerRef,
         openSession: openPartnerSession,
       }),
-      !workspacesHidden && waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
-      !workspacesHidden && h(MemoSessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items,
+      !effectiveWorkspacesHidden && waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
+      !effectiveWorkspacesHidden && h(MemoSessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items,
         archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks, foldedChildParents }),
-      h(WorkspaceHeaderCollapseControl, {
+      !isSshRemote && h(WorkspaceHeaderCollapseControl, {
         root: treeRoot,
         wide,
-        collapsed: workspacesHidden,
+        collapsed: effectiveWorkspacesHidden,
         onToggle: () => setSidebarWorkspacesHidden(!sidebarWorkspacesHiddenStore.getSnapshot()),
         onExpand: () => setSidebarWorkspacesHidden(false),
       }),
@@ -1552,9 +1625,6 @@
           if (route?.placeholder) return void navigate(route.hostId, { create: true })
           const workspacePath = merged.workspaces.items.find(workspace => workspace.workspaceId === id)?.path
             ?? data.hosts.find(host => host.id === currentHost)?.workspaces?.find(workspace => workspace.id === id)?.path
-          const remoteDevice = route?.hostId !== 'local' && workspacePath && devices.devices.find(device =>
-            device.online && device.device_id !== devices.selfDeviceId && pairedHost(device, data.hosts)?.id === route?.hostId)
-          if (remoteDevice) { setRemoteCreation({ device: remoteDevice, path: workspacePath }); return }
           const liveWorkspaces = ownsNativeCatalog
             ? avatarContext?.get?.('workspaces')?.list?.getSnapshot() ?? workspaceSource : workspaceSource
           if (route || (workspacePath && !liveWorkspaces.items.some(workspace => workspace.workspaceId === id))) {
@@ -1572,10 +1642,6 @@
         },
         unarchiveSession: id => { unarchivedIds.current.add(id); return merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id) },
       }),
-      wide && !workspacesHidden && devices.devices.some(device => device.device_id !== devices.selfDeviceId)
-        && h('div', { className: 'kode-remote-node-list' }, ...devices.devices
-          .filter(device => device.device_id !== devices.selfDeviceId)
-          .map(device => h(RemoteNodeSidebarEntry, { key: device.device_id, device }))),
       remoteCreation && h(RemoteSessionForm, {
         devices: [remoteCreation.device], initialPath: remoteCreation.path, onClose: () => setRemoteCreation(null),
       }),

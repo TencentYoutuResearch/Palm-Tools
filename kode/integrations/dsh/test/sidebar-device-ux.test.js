@@ -1,5 +1,6 @@
-/** Verify device/host scope separation, SSH session isolation from local bots/worktrees,
- *  explicit one-click return to this device, and clean remote device sidebar presentation. */
+/** Verify unified single-entry device switching, isolated remote sidebar views
+ *  for both SSH hosts and cloud/relay nodes, clean local view restoration,
+ *  remote-scoped session creation/navigation, and local partner/worktree isolation. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
@@ -37,16 +38,20 @@ function createSidebarHarness({
   botsData = { bots: [] },
   worktreeLedger = { effective_root_dir: '', settings: {}, repositories: [], supported: true },
   remoteSessions = [],
+  initialPanelId = null,
 } = {}) {
   let plugin
   let currentHost = initialHost
   let catalogHost = initialHost
   let switching = false
   let revision = 0
+  let activePanelId = initialPanelId
   const transportListeners = new Set()
+  const panelListeners = new Set()
   const selectCalls = []
   const fetchCalls = []
   const openedLocalSessions = []
+  const sidebarStyles = []
 
   const stateMap = new Map()
   let activeKey = 'root'
@@ -126,6 +131,9 @@ function createSidebarHarness({
     if (raw.endsWith('/sessions') && init?.method === 'POST') {
       return { ok: true, json: async () => ({ id: 'new-remote', title: 'New remote task', cwd: '/remote/app', backend_key: 'codex' }) }
     }
+    if (raw.includes('/api/kode/nodes/') && raw.includes('/history')) {
+      return { ok: true, json: async () => ({ events: [] }) }
+    }
     if (raw.includes('/api/kode/nodes') && !raw.includes('/sessions')) {
       return { ok: true, json: async () => ({ nodes }) }
     }
@@ -140,7 +148,7 @@ function createSidebarHarness({
         ok: true,
         json: async () => ({
           current: currentHost,
-          hosts: (directoryData?.hosts ?? []).map(h => ({ id: h.id, name: h.name })),
+          hosts: (directoryData?.hosts ?? []).map(h => ({ id: h.id, name: h.name, node_id: h.node_id })),
         }),
       }
     }
@@ -181,10 +189,13 @@ function createSidebarHarness({
       addEventListener() {},
       removeEventListener() {},
       documentElement: { classList: { toggle() {}, remove() {} } },
-      createElement: () => ({ remove() {} }),
-      head: { append() {} },
+      createElement: () => ({
+        textContent: '',
+        remove() {},
+      }),
+      head: { append(el) { if (el?.textContent) sidebarStyles.push(el.textContent) } },
     },
-    CustomEvent: class {},
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail } },
     requestAnimationFrame() {},
     cancelAnimationFrame() {},
     AbortController,
@@ -197,6 +208,19 @@ function createSidebarHarness({
     fetch: mockFetch,
   })
 
+  const layout = {
+    panelInfo: {
+      getSnapshot: () => ({ activePanelId }),
+      subscribe(fn) { panelListeners.add(fn); return () => panelListeners.delete(fn) },
+    },
+    selectPanel(id) {
+      activePanelId = id
+      for (const fn of panelListeners) fn()
+    },
+    beginNavigation() {},
+    closeRightbar() {},
+  }
+
   const ctx = {
     provide(k, v) { this[k] = v },
     get(k) { return this[k] },
@@ -205,7 +229,7 @@ function createSidebarHarness({
     remote: { $host: { isLoopback: true } },
     workspaces: { list: { subscribe: () => () => {}, getSnapshot: () => ({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }) } },
     uiWorkspace: { openSession: async id => { openedLocalSessions.push(id) } },
-    layout: { selectPanel() {}, beginNavigation() {}, closeRightbar() {} },
+    layout,
     slots: {
       entries: name => [
         ...(name === 'sidebar.workspaces' ? [sidebarShell] : []),
@@ -245,9 +269,12 @@ function createSidebarHarness({
 
   return {
     transport,
+    layout,
+    get activePanelId() { return activePanelId },
     selectCalls,
     fetchCalls,
     openedLocalSessions,
+    sidebarStyles,
     sidebarShell,
     mainShell,
     switcher: registry.find(r => r.options.id === 'kode-device-switcher').component,
@@ -265,7 +292,31 @@ function createSidebarHarness({
   }
 }
 
-test('opening a remote SSH session keeps local bots & worktrees pinned to local and never leaks local bots into Workspaces', async () => {
+function makeSidebarProps(nativeSessions, nativeWorkspaces, overrides = {}) {
+  return {
+    wide: true,
+    useSessions: sel => sel(nativeSessions),
+    useWorkspaces: sel => sel(nativeWorkspaces),
+    useStore: sel => sel({ archivedFilter: 'default', groupExpansion: {}, sessionOrderByAccount: {} }),
+    actions: {},
+    open() {},
+    startSession() {},
+    renderSlot: () => null,
+    requestSessionRename() {},
+    renameWorkspace() {},
+    deleteWorkspace() {},
+    insertWorkspaceBefore() {},
+    unarchiveSession() {},
+    ...overrides,
+  }
+}
+
+test('top switcher to SSH host enters isolated remote view (hiding local sections and panels) and returns cleanly to local', async () => {
+  const nodes = [
+    { node_id: 'self-mac', display_name: 'MARXWA', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
+    { node_id: 'ssh-marx', display_name: 'marx-cvm', is_local: false, online: true, preferred_transport: 'ssh', transports: { ssh: { host: 'marx-cvm' } } },
+    { node_id: 'cloud-studio', display_name: 'Mac Studio', is_local: false, online: true, preferred_transport: 'cloud', transports: { cloud: { kind: 'account_relay', device_id: 'cloud-studio' } } },
+  ]
   const botsData = {
     bots: [
       {
@@ -309,6 +360,7 @@ test('opening a remote SSH session keeps local bots & worktrees pinned to local 
       {
         id: 'ssh-marx',
         name: 'marx-cvm',
+        node_id: 'ssh-marx',
         status: 'online',
         workspaces: [
           { id: 'ws-cvm', title: 'cvm-test', path: '/home/marx/cvm-test', sessionIds: ['s-ssh-1'] },
@@ -337,24 +389,8 @@ test('opening a remote SSH session keeps local bots & worktrees pinned to local 
     ],
   }
 
-  const h = createSidebarHarness({ directoryData, botsData, worktreeLedger })
-  const makeSidebarProps = (nativeSessions, nativeWorkspaces) => ({
-    wide: true,
-    useSessions: sel => sel(nativeSessions),
-    useWorkspaces: sel => sel(nativeWorkspaces),
-    useStore: sel => sel({ archivedFilter: 'default', groupExpansion: {}, sessionOrderByAccount: {} }),
-    actions: {},
-    open() {},
-    startSession() {},
-    renderSlot: () => null,
-    requestSessionRename() {},
-    renameWorkspace() {},
-    deleteWorkspace() {},
-    insertWorkspaceBefore() {},
-    unarchiveSession() {},
-  })
-
-  // 1. Initial local render
+  const h = createSidebarHarness({ nodes, directoryData, botsData, worktreeLedger, initialPanelId: 'kode-memory' })
+  const newSessionBtn = { type: 'NewSessionButton', props: {}, children: [] }
   const localProps = makeSidebarProps(
     {
       ids: ['s-bot-main', 's-bot-side', 's-bot-shared', 's-local-work'],
@@ -377,79 +413,141 @@ test('opening a remote SSH session keeps local bots & worktrees pinned to local 
       state: 'idle',
     },
   )
+
+  // 1. Local view: single top switcher, native New Session only, NO New remote session button, NO expandable node list
+  h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
   h.render(() => h.sidebarShell.component(localProps), 'sidebar')
   await flush()
-  const localTree = h.render(() => h.sidebarShell.component(localProps), 'sidebar')
-  const localNative = findAll(localTree, n => n.type === 'NativeWorkspaces')[0]
-  const localWsItems = localNative.props.useWorkspaces(s => s.items)
-  assert.deepEqual(
-    plain(localWsItems.map(w => [w.workspaceId, w.sessionIds])),
-    [
-      ['ws-local-repo', ['s-local-work']],
-      ['kode-host:ssh-marx/ws-cvm', ['kode-host:ssh-marx/s-ssh-1']],
-    ],
-    'on local host, bot folders and bot sessions are excluded from Workspaces',
-  )
+  const localBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
+  const localSidebar = h.render(() => h.sidebarShell.component(localProps), 'sidebar')
 
-  // 2. Click the remote SSH session -> switches kodeTransport to ssh-marx
+  assert.equal(localBar.props['data-device-scope'], 'local')
+  assert.equal(localBar.props['data-transport-scope'], 'local')
+  assert.equal(findAll(localBar, n => n.type === 'NewSessionButton').length, 1)
+  assert.doesNotMatch(collectText(localBar), /新建远端会话/, 'local sidebar actions must not render New remote session button')
+  assert.equal(findAll(localBar, n => n.props?.['data-kode-return-local'] === 'true').length, 0)
+  assert.equal(findAll(localSidebar, n => n.type === 'details' || n.props?.className === 'kode-remote-node-list').length, 0,
+    'local sidebar must not render expandable remote device list below Workspaces')
+  assert.ok(findAll(localSidebar, n => n.props?.['data-kode-section-key'] === 'bots').length === 1)
+  assert.ok(findAll(localSidebar, n => n.props?.['data-kode-section-key'] === 'worktrees').length === 1)
+
+  // 2. Switch to marx-cvm (paired SSH host) via top switcher -> isolated remote SSH view
   h.fetchCalls.length = 0
-  localNative.props.open('kode-host:ssh-marx/s-ssh-1')
+  await findAll(localBar, n => n.type === 'Menu')[0].props.onSelect('ssh-marx')
   await flush()
-  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'ssh-marx', target: { sessionId: 's-ssh-1', refreshNative: false } })
+  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'ssh-marx', target: {} })
 
-  // Render sidebar now that transport.current === 'ssh-marx'
+  // Any open local panel is closed and blocked while in SSH remote scope
+  assert.equal(h.activePanelId, null, 'open local panel closes when switching to SSH host')
+  for (const panel of ['kode-memory', 'kode-bots', 'kode-worktrees', 'kode-hub', 'plugins', 'schedules', 'kode-panel:kode.team:team']) {
+    h.layout.selectPanel(panel)
+    assert.equal(h.activePanelId, null, `local panel ${panel} cannot stay open on SSH remote host`)
+  }
+
+  // CSS rules hide local panelList, footArea, and brand whenever data-device-scope="remote"
+  const css = h.sidebarStyles.join('\n')
+  assert.match(css, /:has\(\[data-device-scope="remote"\]\).*panelList/)
+  assert.match(css, /:has\(\[data-device-scope="remote"\]\).*footArea/)
+  assert.match(css, /:has\(\[data-device-scope="remote"\]\).*brand/)
+
+  const sshBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
+  assert.equal(sshBar.props['data-device-scope'], 'remote', 'SSH host enters isolated remote device scope')
+  assert.equal(sshBar.props['data-transport-scope'], 'ssh')
+  assert.equal(findAll(sshBar, n => n.type === 'NewSessionButton').length, 0, 'local New Session button is hidden in SSH remote view')
+  const sshSwitcher = findAll(sshBar, n => n.props?.className === 'kode-device-switcher')[0]
+  assert.equal(sshSwitcher.props['data-remote'], true)
+  assert.equal(sshSwitcher.props['data-remote-kind'], 'ssh')
+  assert.match(collectText(sshSwitcher), /marx-cvm/)
+  assert.doesNotMatch(collectText(sshSwitcher), /SSH 连接/, 'switcher trigger keeps full width for device name without inline transport pill')
+  const sshTrigger = findAll(sshSwitcher, n => n.type === 'Menu')[0].props.anchor
+  assert.match(sshTrigger.props['aria-label'], /marx-cvm · SSH 连接/)
+  assert.equal(findAll(sshBar, n => n.type === 'Menu')[0].props.selectedId, 'ssh-marx')
+  const returnBtn = findAll(sshBar, n => n.props?.['data-kode-return-local'] === 'true')[0]
+  assert.ok(returnBtn, 'dedicated return-to-local button is present in remote SSH switcher')
+  assert.equal(returnBtn.props['aria-label'], '返回此设备')
+
+  // Render sidebar on ssh-marx -> local Partners, Worktree, and local Workspaces are ALL hidden
   const sshProps = makeSidebarProps(
     { ids: ['s-ssh-1'], byId: { 's-ssh-1': { id: 's-ssh-1', title: 'SSH 任务', blank: false } }, phase: 'ready' },
     { items: [{ workspaceId: 'ws-cvm', title: 'cvm-test', path: '/home/marx/cvm-test', sessionIds: ['s-ssh-1'] }], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' },
   )
   h.render(() => h.sidebarShell.component(sshProps), 'sidebar')
   await flush()
-  const sshTree = h.render(() => h.sidebarShell.component(sshProps), 'sidebar')
+  const sshSidebar = h.render(() => h.sidebarShell.component(sshProps), 'sidebar')
+  assert.equal(sshSidebar.props['data-device-scope'], 'remote')
+  assert.equal(sshSidebar.props['data-remote-kind'], 'ssh')
+  assert.equal(findAll(sshSidebar, n => n.props?.['data-kode-section-key'] === 'bots').length, 0, 'local Partners section is hidden in SSH remote view')
+  assert.equal(findAll(sshSidebar, n => n.props?.['data-kode-section-key'] === 'worktrees').length, 0, 'local Worktree section is hidden in SSH remote view')
+  assert.match(collectText(sshSidebar), /SSH 连接 · 在线/)
 
-  // Local bots, watches, session-tree, and worktree ledger must NEVER hit /api/kode/transport/ssh-marx/...
+  // Only ssh-marx's own workspaces and sessions appear — zero local workspaces or local bot rows
+  const sshNative = findAll(sshSidebar, n => n.type === 'NativeWorkspaces')[0]
+  const sshWsItems = sshNative.props.useWorkspaces(s => s.items)
+  assert.deepEqual(
+    plain(sshWsItems.map(w => [w.workspaceId, w.sessionIds])),
+    [['ws-cvm', ['s-ssh-1']]],
+    'SSH remote sidebar shows ONLY active SSH host workspaces, never local workspaces',
+  )
+  const sshSessionIds = sshNative.props.useSessions(s => s.ids)
+  assert.deepEqual(plain(sshSessionIds), ['s-ssh-1'])
+
+  // Local bots, session-tree, and worktree ledger must NEVER hit /api/kode/transport/ssh-marx/...
   const leakedRemoteCalls = h.fetchCalls
     .map(c => c.url)
     .filter(url => url.startsWith('/api/kode/transport/ssh-marx/')
       && (/\/api\/kode\/(?:bots|session-tree|worktrees\/ledger)/.test(url)))
   assert.deepEqual(leakedRemoteCalls, [], 'local bots, session tree, and worktree ledger stay pinned to local')
 
-  // Local Bots section still renders local partners intact
-  const botSection = findAll(sshTree, n => n.props?.['data-kode-section-key'] === 'bots')[0]
-  assert.ok(botSection, 'local BotsSidebarSection stays mounted while viewing an SSH session')
-  assert.match(collectText(botSection), /小奏/)
-  assert.match(collectText(botSection), /助手/)
-
-  // Local Worktree section stays pinned to local repositories
-  const wtSection = findAll(sshTree, n => n.props?.['data-kode-section-key'] === 'worktrees')[0]
-  assert.ok(wtSection, 'local WorktreesSidebarSection stays mounted while viewing an SSH session')
-  assert.match(collectText(wtSection), /palm-tools/)
-  assert.match(collectText(wtSection), /feat-ux/)
-
-  // Local bots must NOT leak into Workspaces (neither bot home folder, shared workspace bot session, nor ungrouped local host status)
-  const sshNative = findAll(sshTree, n => n.type === 'NativeWorkspaces')[0]
-  const sshWsItems = sshNative.props.useWorkspaces(s => s.items)
-  assert.deepEqual(
-    plain(sshWsItems.map(w => [w.workspaceId, w.sessionIds])),
-    [
-      ['kode-host:local/ws-local-repo', ['kode-host:local/s-local-work']],
-      ['ws-cvm', ['s-ssh-1']],
-    ],
-    'on SSH host, local bot folders and foreign-qualified local bot sessions never leak into Workspaces',
-  )
-  const sshSessionIds = sshNative.props.useSessions(s => s.ids)
-  assert.ok(!sshSessionIds.includes('kode-host:local/s-bot-main'))
-  assert.ok(!sshSessionIds.includes('kode-host:local/s-bot-shared'))
-  assert.ok(!sshSessionIds.includes('kode-host:local/s-bot-side'))
-
-  // Clicking a local partner while on SSH host switches transport back to local with that partner's session
-  const botOpenBtn = findAll(botSection, n => n.type === 'button' && n.props?.className === 'kode-bot-open' && n.props?.['aria-label'] === '小奏')[0]
-  assert.ok(botOpenBtn, 'local partner card button renders')
-  botOpenBtn.props.onClick()
+  // 3. Create a remote session from inside the isolated SSH view -> stays on SSH host and opens RemoteDeviceConversation
+  const createTrigger = findAll(sshSidebar, n => n.props?.['data-kode-remote-create'] === 'true')[0]
+  assert.ok(createTrigger, 'remote SSH view provides clean remote-scoped session creation action')
+  createTrigger.props.onClick()
+  h.render(() => h.sidebarShell.component(sshProps), 'sidebar')
   await flush()
-  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: { sessionId: 's-bot-main' } })
+  const sshModalTree = h.render(() => h.sidebarShell.component(sshProps), 'sidebar')
+  assert.match(collectText(sshModalTree), /marx-cvm/)
+  assert.match(collectText(sshModalTree), /Remote app/)
+  findAll(sshModalTree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'Check remote build' } })
+  const createConfirm = findAll(h.render(() => h.sidebarShell.component(sshProps), 'sidebar'), n => n.type === 'Modal')[0].props.footer.children[1]
+  assert.equal(createConfirm.props.disabled, false)
+  await createConfirm.props.onClick()
+  assert.deepEqual(h.fetchCalls.find(call => call.method === 'POST' && call.url.endsWith('/ssh-marx/sessions')), {
+    url: '/api/kode/nodes/ssh-marx/sessions',
+    method: 'POST',
+    body: { cwd: '/remote/app', backend_key: 'codex', prompt: 'Check remote build' },
+  })
+  assert.equal(h.transport.current, 'ssh-marx', 'creating a session inside remote SSH view keeps remote SSH scope active')
+  const sshMain = h.render(() => h.mainShell.component({}), 'main')
+  assert.match(collectText(sshMain), /New remote task/)
+
+  // 4. Click return button -> restores local transport and full local sidebar (Partners, Worktree, Workspaces, New Session)
+  returnBtn.props.onClick()
+  await flush()
+  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: {} })
+
+  const restoredBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
+  assert.equal(restoredBar.props['data-device-scope'], 'local')
+  assert.equal(restoredBar.props['data-transport-scope'], 'local')
+  assert.equal(findAll(restoredBar, n => n.type === 'NewSessionButton').length, 1)
+  assert.equal(findAll(restoredBar, n => n.props?.['data-kode-return-local'] === 'true').length, 0)
+
+  const restoredSidebar = h.render(() => h.sidebarShell.component(localProps), 'sidebar')
+  assert.equal(restoredSidebar.props['data-device-scope'], 'local')
+  const restoredBots = findAll(restoredSidebar, n => n.props?.['data-kode-section-key'] === 'bots')[0]
+  const restoredWorktrees = findAll(restoredSidebar, n => n.props?.['data-kode-section-key'] === 'worktrees')[0]
+  assert.ok(restoredBots, 'local Partners section restores after returning to local device')
+  assert.match(collectText(restoredBots), /小奏/)
+  assert.match(collectText(restoredBots), /助手/)
+  assert.ok(restoredWorktrees, 'local Worktree section restores after returning to local device')
+  assert.match(collectText(restoredWorktrees), /palm-tools/)
+  assert.match(collectText(restoredWorktrees), /feat-ux/)
+  const restoredNative = findAll(restoredSidebar, n => n.type === 'NativeWorkspaces')[0]
+  assert.ok(restoredNative.props.useWorkspaces(s => s.items).some(w => w.workspaceId === 'ws-local-repo'))
+  const restoredMain = h.render(() => h.mainShell.component({}), 'main')
+  assert.equal(findAll(restoredMain, n => n.type === 'NativeMain').length, 1, 'returning to local clears remote conversation view')
 })
 
-test('DeviceSwitcherBar reflects active SSH host, provides one-click return to this device, and unifies cloud device return', async () => {
+test('cloud/relay device view isolates sidebar, opens and creates remote sessions without leaving device, and restores local cleanly', async () => {
   const nodes = [
     { node_id: 'self-mac', display_name: 'MARXWA', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
     { node_id: 'ssh-marx', display_name: 'marx-cvm', is_local: false, online: true, preferred_transport: 'ssh', transports: { ssh: { host: 'marx-cvm' } } },
@@ -458,7 +556,7 @@ test('DeviceSwitcherBar reflects active SSH host, provides one-click return to t
   const directoryData = {
     hosts: [
       { id: 'local', name: '此计算机', status: 'online', workspaces: [], sessions: [] },
-      { id: 'ssh-marx', name: 'marx-cvm', status: 'online', workspaces: [], sessions: [] },
+      { id: 'ssh-marx', name: 'marx-cvm', node_id: 'ssh-marx', status: 'online', workspaces: [], sessions: [] },
     ],
   }
   const remoteSessions = [
@@ -467,52 +565,12 @@ test('DeviceSwitcherBar reflects active SSH host, provides one-click return to t
   const h = createSidebarHarness({ nodes, directoryData, remoteSessions })
   const newSessionBtn = { type: 'NewSessionButton', props: {}, children: [] }
 
-  // 1. Local state: shows This device, no return button, New Session visible
+  // 1. Start from SSH host, then switch via top switcher to cloud-studio
+  h.setHost('ssh-marx')
   h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
   await flush()
-  const localBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
-  assert.equal(localBar.props['data-device-scope'], 'local')
-  assert.equal(localBar.props['data-transport-scope'], 'local')
-  const localSwitcher = findAll(localBar, n => n.props?.className === 'kode-device-switcher')[0]
-  assert.equal(localSwitcher.props['data-remote'], false)
-  assert.equal(localSwitcher.props['data-remote-kind'], 'local')
-  assert.match(collectText(localSwitcher), /此设备 · MARXWA/)
-  assert.equal(findAll(localBar, n => n.props?.['data-kode-return-local'] === 'true').length, 0)
-  assert.equal(findAll(localBar, n => n.type === 'NewSessionButton').length, 1)
-
-  // A paired device enters SSH transport and keeps the federated shell.
-  await findAll(localBar, n => n.type === 'Menu')[0].props.onSelect('ssh-marx')
-  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'ssh-marx', target: {} })
   const sshBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
-  assert.equal(sshBar.props['data-device-scope'], 'local', 'SSH session keeps federated local shell chrome')
-  assert.equal(sshBar.props['data-transport-scope'], 'ssh')
-  const sshSwitcher = findAll(sshBar, n => n.props?.className === 'kode-device-switcher')[0]
-  assert.equal(sshSwitcher.props['data-remote'], true)
-  assert.equal(sshSwitcher.props['data-remote-kind'], 'ssh')
-  assert.match(collectText(sshSwitcher), /marx-cvm/)
-  assert.match(collectText(sshSwitcher), /SSH 连接/)
-  const sshMenu = findAll(sshBar, n => n.type === 'Menu')[0]
-  assert.equal(sshMenu.props.selectedId, 'ssh-marx', 'dropdown highlights the active SSH host instead of local')
-
-  // Dedicated one-click return button returns transport to local without clicking another session
-  const returnBtn = findAll(sshBar, n => n.props?.['data-kode-return-local'] === 'true')[0]
-  assert.ok(returnBtn, 'one-click return button is visible when an SSH host is active')
-  assert.equal(returnBtn.props['aria-label'], '返回此设备')
-  returnBtn.props.onClick()
-  await flush()
-  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: {} })
-
-  // 3. Re-enter SSH host, then select __local__ from the dropdown menu -> also returns to local
-  h.setHost('ssh-marx')
-  const sshBar2 = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
-  findAll(sshBar2, n => n.type === 'Menu')[0].props.onSelect('__local__')
-  await flush()
-  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: {} })
-
-  // 4. From SSH host, switch to remote cloud device -> enters RemoteDeviceSidebar -> one-click return restores BOTH device scope and local transport
-  h.setHost('ssh-marx')
-  const sshBar3 = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
-  findAll(sshBar3, n => n.type === 'Menu')[0].props.onSelect('cloud-studio')
+  findAll(sshBar, n => n.type === 'Menu')[0].props.onSelect('cloud-studio')
   await flush()
 
   const remoteBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
@@ -522,7 +580,7 @@ test('DeviceSwitcherBar reflects active SSH host, provides one-click return to t
   assert.equal(remoteSwitcher.props['data-remote-kind'], 'device')
   assert.match(collectText(remoteSwitcher), /Mac Studio/)
 
-  // RemoteDeviceSidebar hides redundant "在线" empty text once sessions load
+  // 2. RemoteDeviceSidebar renders transport + online status, remote sessions, and clean remote create action
   const sidebarProps = {
     wide: true,
     useSessions: s => s({ ids: [], byId: {} }),
@@ -533,10 +591,38 @@ test('DeviceSwitcherBar reflects active SSH host, provides one-click return to t
   const remoteSidebar = h.render(() => h.sidebarShell.component(sidebarProps), 'remote-sidebar')
   assert.equal(findAll(remoteSidebar, n => n.props?.className?.includes?.('kode-remote-empty')).length, 0,
     'online remote sidebar with sessions omits redundant empty status paragraph')
+  assert.match(collectText(remoteSidebar), /Kode 账号 · 在线/)
   assert.match(collectText(remoteSidebar), /Studio task/)
 
-  // One-click return restores BOTH activeDeviceId=null AND transport='local'
-  const remoteReturnBtn = findAll(remoteBar, n => n.props?.['data-kode-return-local'] === 'true')[0]
+  // Open existing remote session from sidebar
+  const existingRow = findAll(remoteSidebar, n => n.props?.className === 'kode-remote-session-row')[0]
+  existingRow.props.onClick()
+  const activeSidebar = h.render(() => h.sidebarShell.component(sidebarProps), 'remote-sidebar')
+  assert.equal(findAll(activeSidebar, n => n.props?.className?.includes('kode-remote-session-row is-active')).length, 1)
+
+  // Create a new remote session from inside RemoteDeviceSidebar -> stays on cloud-studio
+  const createBtn = findAll(activeSidebar, n => n.props?.['data-kode-remote-create'] === 'true')[0]
+  assert.ok(createBtn, 'RemoteDeviceSidebar exposes remote-scoped New remote session action')
+  createBtn.props.onClick()
+  h.render(() => h.sidebarShell.component(sidebarProps), 'remote-sidebar')
+  await flush()
+  const modalSidebar = h.render(() => h.sidebarShell.component(sidebarProps), 'remote-sidebar')
+  assert.match(collectText(modalSidebar), /Remote app/)
+  findAll(modalSidebar, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'Hello cloud' } })
+  const confirmBtn = findAll(h.render(() => h.sidebarShell.component(sidebarProps), 'remote-sidebar'), n => n.type === 'Modal')[0].props.footer.children[1]
+  assert.equal(confirmBtn.props.disabled, false)
+  await confirmBtn.props.onClick()
+  assert.deepEqual(h.fetchCalls.find(call => call.method === 'POST' && call.url.endsWith('/cloud-studio/sessions')), {
+    url: '/api/kode/nodes/cloud-studio/sessions',
+    method: 'POST',
+    body: { cwd: '/remote/app', backend_key: 'codex', prompt: 'Hello cloud' },
+  })
+  const stillRemoteBar = h.render(() => h.switcher({ wide: true, children: newSessionBtn }), 'switcher')
+  assert.equal(stillRemoteBar.props['data-device-scope'], 'remote', 'creating a cloud session stays in that remote device view')
+  assert.match(collectText(stillRemoteBar), /Mac Studio/)
+
+  // 3. One-click return restores BOTH activeDeviceId=null AND transport='local'
+  const remoteReturnBtn = findAll(stillRemoteBar, n => n.props?.['data-kode-return-local'] === 'true')[0]
   assert.ok(remoteReturnBtn)
   remoteReturnBtn.props.onClick()
   await flush()
@@ -547,81 +633,57 @@ test('DeviceSwitcherBar reflects active SSH host, provides one-click return to t
   assert.equal(findAll(restoredBar, n => n.type === 'NewSessionButton').length, 1)
 })
 
-test('DeviceSwitcherBar still renders for an active standalone SSH host even when /api/kode/nodes has no remote nodes', async () => {
+test('standalone SSH host is switchable from DeviceSwitcherBar, enters isolated SSH view, and returns to local', async () => {
   const nodes = [
     { node_id: 'self-mac', display_name: 'MARXWA', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
   ]
   const directoryData = {
     hosts: [
       { id: 'local', name: '此计算机', status: 'online', workspaces: [], sessions: [] },
-      { id: 'ssh-standalone', name: 'build-box', status: 'online', workspaces: [], sessions: [] },
+      {
+        id: 'ssh-standalone',
+        name: 'build-box',
+        status: 'online',
+        workspaces: [{ id: 'ws-build', title: 'firmware', path: '/srv/firmware', sessionIds: ['s-b1'] }],
+        sessions: [{ id: 's-b1', title: 'Build job', cwd: '/srv/firmware' }],
+      },
     ],
   }
-  const h = createSidebarHarness({ initialHost: 'ssh-standalone', nodes, directoryData })
+  const h = createSidebarHarness({ initialHost: 'local', nodes, directoryData })
+  const startedWorkspaces = []
+
+  // Even with no remote nodes in /api/kode/nodes, standalone SSH host appears in top switcher
   h.render(() => h.switcher({ wide: true, children: null }), 'switcher')
   await flush()
-  const bar = h.render(() => h.switcher({ wide: true, children: null }), 'switcher')
-  const switcherEl = findAll(bar, n => n.props?.className === 'kode-device-switcher')[0]
-  assert.ok(switcherEl, 'switcher renders for an active standalone SSH host')
+  const localBar = h.render(() => h.switcher({ wide: true, children: null }), 'switcher')
+  const localMenu = findAll(localBar, n => n.type === 'Menu')[0]
+  assert.ok(localMenu.props.items.some(item => item.id === '__ssh__:ssh-standalone'), 'standalone SSH host is listed in top switcher')
+  await localMenu.props.onSelect('__ssh__:ssh-standalone')
+  await flush()
+  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'ssh-standalone', target: {} })
+
+  const sshBar = h.render(() => h.switcher({ wide: true, children: null }), 'switcher')
+  assert.equal(sshBar.props['data-device-scope'], 'remote')
+  const switcherEl = findAll(sshBar, n => n.props?.className === 'kode-device-switcher')[0]
   assert.match(collectText(switcherEl), /build-box/)
-  assert.match(collectText(switcherEl), /SSH 连接/)
-  const menu = findAll(bar, n => n.type === 'Menu')[0]
-  assert.equal(menu.props.selectedId, '__ssh__:ssh-standalone')
-  const returnBtn = findAll(bar, n => n.props?.['data-kode-return-local'] === 'true')[0]
-  assert.ok(returnBtn)
-  returnBtn.props.onClick()
+  const triggerBtn = findAll(switcherEl, n => n.type === 'Menu')[0].props.anchor
+  assert.match(triggerBtn.props['aria-label'], /build-box · SSH 连接/)
+  assert.equal(findAll(sshBar, n => n.type === 'Menu')[0].props.selectedId, '__ssh__:ssh-standalone')
+
+  // Clicking New remote session on standalone SSH host starts a native session in its remote workspace
+  const sshProps = makeSidebarProps(
+    { ids: ['s-b1'], byId: { 's-b1': { id: 's-b1', title: 'Build job', blank: false } }, phase: 'ready' },
+    { items: [{ workspaceId: 'ws-build', title: 'firmware', path: '/srv/firmware', sessionIds: ['s-b1'] }], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' },
+    { startSession: id => startedWorkspaces.push(id) },
+  )
+  const sshSidebar = h.render(() => h.sidebarShell.component(sshProps), 'standalone-ssh-sidebar')
+  const createBtn = findAll(sshSidebar, n => n.props?.['data-kode-remote-create'] === 'true')[0]
+  assert.ok(createBtn)
+  createBtn.props.onClick()
+  assert.deepEqual(startedWorkspaces, ['ws-build'])
+
+  // Return to this device via menu __local__
+  findAll(sshBar, n => n.type === 'Menu')[0].props.onSelect('__local__')
   await flush()
   assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: {} })
-})
-
-test('create on a selected node and open a sidebar node session with local transport intact', async () => {
-  const h = createSidebarHarness({
-    nodes: [
-      { node_id: 'local', is_local: true, online: true },
-      { node_id: 'ssh-box', display_name: 'Build box', online: true, preferred_transport: 'ssh' },
-      { node_id: 'cloud', display_name: 'Cloud machine', online: true, preferred_transport: 'cloud' },
-    ],
-    directoryData: { hosts: [{ id: 'local', sessions: [], workspaces: [] }] },
-    remoteSessions: [{ id: 'existing', title: 'Existing remote task', status: 'idle', cwd: '/remote/app' }],
-  })
-  const newSessionBtn = { type: 'NewSessionButton', props: {}, children: [] }
-  const bar = () => h.render(() => h.switcher({ children: newSessionBtn }), 'switcher')
-  const sidebar = () => h.render(() => h.sidebarShell.component({
-    wide: true,
-    useSessions: s => s({ ids: [], byId: {} }),
-    useWorkspaces: s => s({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
-  }), 'inline-sidebar')
-  const button = (tree, label) => findAll(tree, row => row.type === 'Button' && collectText(row) === label)[0]
-  bar()
-  await flush()
-  button(bar(), '新建远端会话').props.onClick()
-  const host = findAll(bar(), row => row.type === 'select')[0]
-  host.props.onChange({ target: { value: 'cloud' } })
-  bar()
-  await flush()
-  assert.match(collectText(bar()), /Remote app/)
-  findAll(bar(), row => row.type === 'textarea')[0].props.onChange({ target: { value: 'Hello' } })
-  const create = findAll(bar(), row => row.type === 'Modal')[0].props.footer.children[1]
-  assert.equal(create.props.disabled, false)
-  await create.props.onClick()
-  assert.deepEqual(h.fetchCalls.find(call => call.method === 'POST' && call.url.endsWith('/cloud/sessions')), {
-    url: '/api/kode/nodes/cloud/sessions', method: 'POST', body: { cwd: '/remote/app', backend_key: 'codex', prompt: 'Hello' },
-  })
-  assert.equal(h.transport.current, 'local')
-  assert.equal(bar().props['data-device-scope'], 'local')
-  assert.equal(findAll(bar(), row => row.type === 'NewSessionButton').length, 1)
-
-  const device = findAll(sidebar(), row => row.type === 'details' && collectText(row) === 'Build box')[0]
-  device.props.onToggle({ currentTarget: { open: true } })
-  sidebar()
-  await flush()
-  const session = findAll(sidebar(), row => row.props.className === 'kode-remote-session-row')[0]
-  assert.match(collectText(session), /Existing remote task/)
-  session.props.onClick()
-  assert.equal(findAll(sidebar(), row => row.props.className?.includes('kode-remote-session-row is-active')).length, 1)
-  assert.equal(bar().props['data-device-scope'], 'local')
-  assert.match(collectText(bar()), /Build box/)
-  findAll(bar(), row => row.props['data-kode-return-local'] === 'true')[0].props.onClick()
-  assert.equal(findAll(bar(), row => row.props['data-kode-return-local'] === 'true').length, 0)
-  assert.deepEqual(h.selectCalls, [])
 })
