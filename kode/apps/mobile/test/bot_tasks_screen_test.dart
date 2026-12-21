@@ -246,6 +246,14 @@ void main() {
     expect(find.text('Ship plan'), findsOneWidget);
     expect(find.text('Step one'), findsOneWidget);
     expect(find.text('Plan awaiting approval'), findsNothing);
+    expect(find.text('Decision needed'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('bot-task-approve-plan-1')),
+        matching: find.text('Approve & run'),
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('Pending action:'), findsNothing);
     expect(find.text('Suggestion'), findsNothing);
     expect(
@@ -261,7 +269,15 @@ void main() {
     await tester.tap(find.text('Ship plan'));
     await tester.pumpAndSettle();
     expect(find.text('Task details'), findsOneWidget);
-    expect(find.text('Plan awaiting approval'), findsOneWidget);
+    expect(find.text('Plan awaiting approval'), findsNothing);
+    expect(find.text('Decision needed'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('bot-task-detail-approve-plan-1')),
+        matching: find.text('Approve & run'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Step one'), findsOneWidget);
     expect(find.text('Do the work'), findsOneWidget);
     expect(find.text('Pending action'), findsOneWidget);
@@ -407,7 +423,7 @@ void main() {
     expect(find.text('Handle external event'), findsOneWidget);
     expect(find.text('Cancel this request'), findsOneWidget);
     expect(find.text('Prepare follow-up'), findsNothing);
-    expect(find.text('Approve'), findsNWidgets(2));
+    expect(find.text('Approve & continue'), findsNWidgets(2));
     expect(find.text('Reject'), findsNWidgets(2));
     expect(find.text('Suggestion'), findsNothing);
 
@@ -836,7 +852,8 @@ void main() {
     expect(find.text('2 条待你处理'), findsOneWidget);
     expect(find.text('待你处理 2'), findsOneWidget);
     expect(find.text('全部'), findsOneWidget);
-    expect(find.text('同意'), findsNWidgets(2));
+    expect(find.text('同意并执行'), findsOneWidget);
+    expect(find.text('同意并继续'), findsOneWidget);
     expect(find.text('拒绝'), findsNWidgets(2));
     await tester.tap(find.text('中文计划'));
     await tester.pumpAndSettle();

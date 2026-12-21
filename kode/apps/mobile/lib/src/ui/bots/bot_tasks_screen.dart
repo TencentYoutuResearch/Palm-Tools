@@ -112,7 +112,6 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
           title: s.botTasksTitle,
           subtitle: s.botTasksSubtitle(awaiting),
         ),
-        actions: awaiting > 0 ? [_AwaitingBadge(count: awaiting)] : const [],
       ),
       body: Column(
         children: [
@@ -225,44 +224,6 @@ class _AppBarTitle extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _AwaitingBadge extends StatelessWidget {
-  const _AwaitingBadge({required this.count});
-  final int count;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    final s = AppStrings.of(context);
-    return Semantics(
-      label: s.awaitingSemantics(count),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: colors.error.withValues(alpha: dark ? .20 : .12),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: colors.error.withValues(alpha: .5)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.pending_actions_rounded, size: 14, color: colors.error),
-            const SizedBox(width: 5),
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-                color: colors.error,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -500,7 +461,7 @@ typedef _PrimaryAction = ({
 _PrimaryAction? _primaryActionFor(BotTask task, AppStrings s) =>
     switch (task.status) {
       BotTaskStatus.needsUser => (
-        label: s.approve,
+        label: _approveLabel(task, s),
         status: BotTaskStatus.inProgress,
         reason: '',
         icon: Icons.check_circle_outline_rounded,
@@ -542,59 +503,48 @@ String _taskSummary(BotTask task) {
   return task.reason.trim();
 }
 
-IconData _decisionIcon(BotTask task) => switch (task.kind) {
-  BotTaskKind.plan => Icons.fact_check_outlined,
-  BotTaskKind.outbound => Icons.send_rounded,
-  _ => Icons.rule_rounded,
+String _approveLabel(BotTask task, AppStrings s) => switch (task.kind) {
+  BotTaskKind.plan => s.approvePlan,
+  BotTaskKind.outbound => s.approveSend,
+  _ => s.approveContinue,
 };
 
-String _decisionPrompt(BotTask task, AppStrings s) => switch (task.kind) {
-  BotTaskKind.plan => s.decisionApprovePlan,
-  BotTaskKind.outbound => s.decisionSendOutbound,
-  _ => s.decisionAcceptTask,
-};
-
-String _decisionHeadline(BotTask task) {
-  if (task.kind == BotTaskKind.plan) {
-    final first = task.steps.firstOrNull;
-    if (first != null) {
-      final title = first.title.trim();
-      if (title.isNotEmpty) return title;
-      final detail = first.detail.trim();
-      if (detail.isNotEmpty) return detail;
-    }
-  }
-  if (task.kind == BotTaskKind.outbound) {
-    final detail = task.detail.trim();
-    if (detail.isNotEmpty) return detail;
-    final reason = task.reason.trim();
-    if (reason.isNotEmpty) return reason;
-  }
-  return '';
+String _firstPlanStep(BotTask task) {
+  final first = task.steps.firstOrNull;
+  if (first == null) return '';
+  final title = first.title.trim();
+  return title.isNotEmpty ? title : first.detail.trim();
 }
 
-/// 老板视角：先给“为什么需要你”，而不是把大段执行背景全塞进列表。
-String _decisionBrief(BotTask task) {
+String _decisionHeadline(BotTask task, {bool detail = false}) {
   final reason = task.reason.trim();
   if (reason.isNotEmpty) return reason;
+  if (detail) return '';
+  final body = task.detail.trim();
+  if (task.kind == BotTaskKind.outbound) return body;
   if (task.kind == BotTaskKind.plan) {
-    final first = task.steps.firstOrNull;
-    if (first != null) {
-      final detail = first.detail.trim();
-      if (detail.isNotEmpty) return detail;
-    }
-    final more = task.steps
+    final first = _firstPlanStep(task);
+    if (first.isNotEmpty) return first;
+  }
+  return body;
+}
+
+String _decisionSupport(BotTask task, {bool detail = false}) {
+  if (detail) return '';
+  final reason = task.reason.trim();
+  if (task.kind == BotTaskKind.plan) {
+    final first = _firstPlanStep(task);
+    if (first.isNotEmpty && reason.isNotEmpty) return first;
+    return task.steps
         .skip(1)
         .map((step) => step.title.trim())
         .where((title) => title.isNotEmpty)
-        .join('；');
-    if (more.isNotEmpty) return more;
-    return task.detail.trim();
+        .join(' · ');
   }
   if (task.kind == BotTaskKind.outbound) {
-    return '';
+    return task.detail.trim().isNotEmpty ? reason : '';
   }
-  return task.detail.trim();
+  return '';
 }
 
 class _TaskCard extends StatelessWidget {
@@ -669,11 +619,8 @@ class _TaskCard extends StatelessWidget {
                   if (needsDecision) ...[
                     const SizedBox(height: 8),
                     _DecisionPanel(
-                      task: task,
-                      label: s.decisionNeeded,
-                      prompt: _decisionPrompt(task, s),
                       headline: _decisionHeadline(task),
-                      brief: _decisionBrief(task),
+                      support: _decisionSupport(task),
                       compact: true,
                     ),
                   ] else if (summary.isNotEmpty) ...[
@@ -716,22 +663,16 @@ class _TaskCard extends StatelessWidget {
   }
 }
 
-/// 决策摘要块：列表里给老板看“要决策什么”，详情页复用同一套视觉强调。
+/// 决策摘要块：直接展示任务内容，避免额外标题和泛化问题占空间。
 class _DecisionPanel extends StatelessWidget {
   const _DecisionPanel({
-    required this.task,
-    required this.label,
-    required this.prompt,
-    this.headline = '',
-    this.brief = '',
+    required this.headline,
+    this.support = '',
     this.compact = false,
   });
 
-  final BotTask task;
-  final String label;
-  final String prompt;
   final String headline;
-  final String brief;
+  final String support;
   final bool compact;
 
   @override
@@ -739,12 +680,14 @@ class _DecisionPanel extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
     final accent = colors.primary;
-    final promptMaxLines = compact ? 1 : 2;
-    final headlineMaxLines = compact ? 2 : 3;
-    final briefMaxLines = compact ? (headline.isEmpty ? 4 : 2) : null;
     return Container(
       width: double.infinity,
-      padding: EdgeInsets.fromLTRB(11, compact ? 8 : 12, 11, compact ? 9 : 13),
+      padding: EdgeInsets.fromLTRB(
+        12,
+        compact ? 10 : 14,
+        12,
+        compact ? 10 : 14,
+      ),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: dark ? .09 : .06),
         borderRadius: BorderRadius.circular(compact ? 12 : 14),
@@ -753,59 +696,23 @@ class _DecisionPanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(_decisionIcon(task), size: compact ? 14 : 16, color: accent),
-              const SizedBox(width: 5),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: compact ? 11 : 12,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: .1,
-                    color: accent,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 5),
           Text(
-            prompt,
-            maxLines: promptMaxLines,
-            overflow: TextOverflow.ellipsis,
+            headline,
+            maxLines: compact ? (support.isEmpty ? 5 : 4) : null,
+            overflow: compact ? TextOverflow.ellipsis : TextOverflow.visible,
             style: TextStyle(
-              fontSize: compact ? 13.5 : 16,
-              fontWeight: FontWeight.w700,
-              height: 1.3,
+              fontSize: compact ? 13.5 : 15,
+              fontWeight: FontWeight.w600,
+              height: 1.4,
               color: colors.onSurface,
             ),
           ),
-          if (headline.isNotEmpty) ...[
-            SizedBox(height: compact ? 3 : 6),
+          if (support.isNotEmpty) ...[
+            SizedBox(height: compact ? 5 : 8),
             Text(
-              headline,
-              maxLines: headlineMaxLines,
+              support,
+              maxLines: compact ? 1 : 3,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: compact ? 13 : 14.5,
-                fontWeight: FontWeight.w600,
-                height: 1.35,
-                color: colors.onSurface,
-              ),
-            ),
-          ],
-          if (brief.isNotEmpty) ...[
-            SizedBox(height: compact ? 3 : 6),
-            Text(
-              brief,
-              maxLines: briefMaxLines,
-              overflow: briefMaxLines == null
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: compact ? 12.5 : 13,
                 height: 1.4,
@@ -875,7 +782,7 @@ class _ApprovalActions extends StatelessWidget {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.check_rounded, size: 17),
-            label: Text(s.approve),
+            label: Text(_approveLabel(task, s)),
           ),
         ),
       ],
@@ -1223,6 +1130,8 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
     final colors = Theme.of(context).colorScheme;
     final title = _taskTitle(task, s);
     final quiet = _isQuietStatus(task.status);
+    final decisionHeadline = _decisionHeadline(task, detail: true);
+    final decisionSupport = _decisionSupport(task, detail: true);
     return GlassScaffold(
       appBar: GlassAppBar(
         title: Text(s.taskDetails),
@@ -1267,17 +1176,12 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                           color: colors.onSurface,
                         ),
                       ),
-                      if (task.status == BotTaskStatus.needsUser) ...[
+                      if (task.status == BotTaskStatus.needsUser &&
+                          decisionHeadline.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         _DecisionPanel(
-                          task: task,
-                          label: task.kind == BotTaskKind.plan
-                              ? s.planAwaitingApproval
-                              : s.decisionNeeded,
-                          prompt: _decisionPrompt(task, s),
-                          brief: task.reason.trim().isNotEmpty
-                              ? s.reasonPrefix(task.reason.trim())
-                              : '',
+                          headline: decisionHeadline,
+                          support: decisionSupport,
                         ),
                       ] else if (task.reason.isNotEmpty) ...[
                         const SizedBox(height: 12),
@@ -1616,7 +1520,7 @@ class _DetailActionBar extends StatelessWidget {
               style: actionStyle,
               onPressed: busy ? null : () => onReview(true),
               icon: const Icon(Icons.check_rounded, size: 18),
-              label: Text(s.approve),
+              label: Text(_approveLabel(task, s)),
             ),
           ),
         ],

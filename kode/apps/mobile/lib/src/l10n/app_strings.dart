@@ -33,13 +33,6 @@ class AppStrings {
     return _zh ? '全部任务与执行状态' : 'All tasks and progress';
   }
 
-  String awaitingSemantics(int count) {
-    if (_zh) return '$count 条任务待处理';
-    return count == 1
-        ? '1 task awaiting approval'
-        : '$count tasks awaiting approval';
-  }
-
   String get allFilter => _zh ? '全部' : 'All';
 
   String statusLabel(String status) => switch (status) {
@@ -53,7 +46,9 @@ class AppStrings {
   };
 
   String get reject => _zh ? '拒绝' : 'Reject';
-  String get approve => _zh ? '同意' : 'Approve';
+  String get approveContinue => _zh ? '同意并继续' : 'Approve & continue';
+  String get approvePlan => _zh ? '同意并执行' : 'Approve & run';
+  String get approveSend => _zh ? '同意发送' : 'Approve & send';
   String get start => _zh ? '开始' : 'Start';
   String get continueTask => _zh ? '继续' : 'Continue';
   String get complete => _zh ? '完成' : 'Complete';
@@ -84,11 +79,6 @@ class AppStrings {
       _zh ? '正在获取最新任务板状态。' : 'Fetching the latest board state.';
   String get taskNotOnBoard =>
       _zh ? '这个任务已不在任务板上。' : 'This task is no longer on the board.';
-  String get planAwaitingApproval => _zh ? '计划待批准' : 'Plan awaiting approval';
-  String get decisionNeeded => _zh ? '需要你决策' : 'Decision needed';
-  String get decisionApprovePlan => _zh ? '是否批准这个计划？' : 'Approve this plan?';
-  String get decisionSendOutbound => _zh ? '是否发送这条消息？' : 'Send this message?';
-  String get decisionAcceptTask => _zh ? '是否接受并继续处理？' : 'Accept and continue?';
   String get outboundDesktopOnlyHint => _zh
       ? '这条消息草稿请在 Kode 桌面端确认并发送。'
       : 'Send this draft from the Kode desktop app.';
