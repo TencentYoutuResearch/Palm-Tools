@@ -4,10 +4,10 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2750** 条（其中带占位符的模板 key 366 条）
+- 字典收录源文案：**2758** 条（其中带占位符的模板 key 366 条）
 - 尚未收录的 UI 文案：**137** 条（出现 141 次）
-- 需人工判断的中文字符串：**150** 条（出现 156 次）
-- 其中仍是模板串（`${…}`）：**146** 条（出现 152 次）
+- 需人工判断的中文字符串：**155** 条（出现 161 次）
+- 其中仍是模板串（`${…}`）：**151** 条（出现 157 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
 - SSH 部署进度/错误文案：**73** 条（未入字典 0 条）
 
@@ -223,7 +223,7 @@
 | src/agent-client/bot-profile.js | 27 | 打开 ${row.bot.name} 设置 / 已由插件 ${pluginProvider} 提供 |
 | src/agent-client/mentions.js | 19 | 更多匹配会话 (+${hiddenCount}) / 展开更多会话 (+${hiddenCount}) |
 | src/agent-client/remote-device-conversation.js | 16 | 命令第 ${n} 行 / 信号 ${value} |
-| src/agent-client/subagents-pill.js | 9 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 / ${sessionEntries.length} 个子会话 |
+| src/agent-client/subagents-pill.js | 14 | ${panelCounts.awaiting} 待审核 / ${panelCounts.failed} 失败 |
 | src/agent-client/bots-page.js | 7 | ${plugin.name}（仅限指定伙伴） / ${plugin.name}（全局继承） |
 | src/agent-client/cli-access-ui.js | 7 | 重试检查 ${profile.name} 登录状态 / ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/agent-appearance-and-model.js | 6 | ${selected?.name ?? '默认图标'}的背景预览 / ${target?.profile?.name ?? 'Agent'} 默认外观 |
@@ -258,13 +258,13 @@
 | src/agent-client/session-panel.js | 64 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 806 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
-| src/agent-client/subagents-pill.js | 322 | ${awaitingCount} 个等待审核 |
+| src/agent-client/subagents-pill.js | 393 | ${awaitingCount} 个等待审核 |
 | src/agent-client/session-appearance.js | 381 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 343 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/capability-hub.js | 381 | ${bot.name} 失败：${syncErr}（点击重试） |
 | src/agent-client/mentions.js | 318 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 2107 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
-| src/agent-client/subagents-pill.js | 320 | ${cliSubagentEntries.length} 个 Subagent |
+| src/agent-client/subagents-pill.js | 391 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 209 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 失败 |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 运行中 |
@@ -272,7 +272,7 @@
 | src/agent-client/bot-profile.js | 2474 | ${entry.name} 子会话与定时 Watch 继承 |
 | src/agent-client/bot-profile.js | 2505 | ${entry.skills.length} Skills · 全局生效（普通工作区与全部伙伴共享）；如需对「${bot.name}」单独控制，请前往插件中心切为「仅指定伙伴」。 |
 | src/agent-client/remote-device-conversation.js | 419 | ${entry.toolCount} 次工具调用 |
-| src/agent-client/subagents-pill.js | 322 | ${failedCount} 个失败 |
+| src/agent-client/subagents-pill.js | 393 | ${failedCount} 个失败 |
 | src/agent-client/helpers.js | 265 | ${files[0]} 等 ${files.length} 个文件 |
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/session-panel.js | 64 | ${hours} 小时前 |
@@ -292,24 +292,29 @@
 | src/agent-client/mentions.js | 473 | ${node.name} · 远程会话 |
 | src/agent-client/mentions.js | 447 | ${node.name} · 远程工作区 |
 | src/agent-client/mentions.js | 487 | ${node.name} · 远程机器 |
+| src/agent-client/subagents-pill.js | 381 | ${panelCounts.awaiting} 待审核 |
+| src/agent-client/subagents-pill.js | 383 | ${panelCounts.done} 未读 |
+| src/agent-client/subagents-pill.js | 382 | ${panelCounts.failed} 失败 |
+| src/agent-client/subagents-pill.js | 384 | ${panelCounts.running} 运行中 |
+| src/agent-client/subagents-pill.js | 387 | ${panelItems.length} 已完成 |
 | src/agent-client/bots-page.js | 153 | ${plugin.name}（仅限指定伙伴） |
 | src/agent-client/bots-page.js | 153 | ${plugin.name}（全局继承） |
 | src/agent-client/bots-page.js | 383 | ${pluginCount} 插件 |
 | src/agent-client/wecom-settings.js | 137 | ${row.bot_id} · ${kodeT({ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接')}${row.last_mention ? kodeT(' · 最近收到 {time}', { time: new Date(row.last_mention.at).toLocaleString() }) : ''} |
-| src/agent-client/subagents-pill.js | 318 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
-| src/agent-client/subagents-pill.js | 319 | ${runningSessions}/${sessionEntries.length} 子会话 |
-| src/agent-client/subagents-pill.js | 320 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
+| src/agent-client/subagents-pill.js | 389 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
+| src/agent-client/subagents-pill.js | 390 | ${runningSessions}/${sessionEntries.length} 子会话 |
+| src/agent-client/subagents-pill.js | 391 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 1367 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 66 | ${selected?.name ?? '默认图标'}的背景预览 |
 | src/agent-client/workspace-sidebar.js | 1447 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
-| src/agent-client/subagents-pill.js | 318 | ${sessionEntries.length} 个子会话 |
-| src/agent-client/subagents-pill.js | 319 | ${sessionEntries.length} 子会话 |
+| src/agent-client/subagents-pill.js | 389 | ${sessionEntries.length} 个子会话 |
+| src/agent-client/subagents-pill.js | 390 | ${sessionEntries.length} 子会话 |
 | src/agent-client/worktrees-page.js | 498 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
 | src/agent-client/capability-hub.js | 480 | ${skill.name \|\| skill.slug} 子会话与定时 Watch 继承 |
 | src/agent-client/agent-appearance-and-model.js | 141 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
 | src/agent-client/remote-device-conversation.js | 443 | ${title} · ${items.length} 次调用 |
 | src/agent-client/session-panel.js | 572 | ${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'} |
-| src/agent-client/subagents-pill.js | 322 | ${unreadDoneCount} 个已完成未读 |
+| src/agent-client/subagents-pill.js | 393 | ${unreadDoneCount} 个已完成未读 |
 | src/agent-client/mentions.js | 319 | ${wsCount} 工作区 |
 | src/agent-client/cli-access-ui.js | 231 | ) ? `安装 ${profile.name} CLI` : `登录 ${profile.name}`, className:  |
 | src/agent-client/bot-connectors.js | 730 | , { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy ===  |

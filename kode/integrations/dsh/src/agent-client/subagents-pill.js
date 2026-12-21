@@ -16,6 +16,7 @@
     return Object.values(children ?? {}).map(child => ({ id: child.id, title: child.name || child.task?.split('\n')[0]?.slice(0, 120) || 'Subagent',
       status: nativeStandardStatus[child.status] ?? 'working', kind: child.kind || 'agent', model: child.model,
       ...(child.agent ? { agent: child.agent } : {}), ...(child.agent_id ? { agent_id: child.agent_id } : {}), ...(child.agent_type ? { agent_type: child.agent_type } : {}),
+      ...(child.stage ? { stage: child.stage } : {}), ...(child.summary ? { summary: child.summary } : {}),
       started_at: child.startedAt, updated_at: child.updatedAt, seq: Math.max(child.startSeq ?? 0, child.seq ?? 0), prompt: child.task, output: child.output }))
   }
   function sessionEntryStatus(session) {
@@ -31,12 +32,14 @@
       ...children.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
         status: sessionEntryStatus(session), unread: session.unread === true,
         agent: session.agent ?? session.backend_key ?? undefined, agent_id: session.agent_id ?? undefined, agent_type: session.agent_type ?? undefined, model: session.model ?? undefined,
+        ...(session.stage ? { stage: session.stage } : {}), ...(session.summary ? { summary: session.summary } : {}),
         started_at: session.child_started_at ?? session.started_at, updated_at: session.updated_at,
         last_active_at: session.child_last_active_at ?? session.last_active_at, archived: session.child_archived ?? session.archived, recent_floor: session.child_recent_floor ?? session.recent_floor, childSessionId: session.id })),
       ...(Array.isArray(subagents) ? subagents : []).filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
         .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
           status: subagentStatusLabels[child.status] ? child.status : 'working', unread: child.unread === true,
           agent: child.agent ?? undefined, agent_id: child.agent_id ?? undefined, agent_type: child.agent_type ?? undefined, model: child.model,
+          ...(child.stage ? { stage: child.stage } : {}), ...(child.summary ? { summary: child.summary } : {}),
           started_at: child.started_at, updated_at: child.updated_at,
           last_active_at: child.updated_at, seq: child.seq, prompt: child.prompt, output: child.output, childSessionId: child.child_session_id ?? undefined })),
     ]
@@ -167,8 +170,40 @@
     const hasAgentIdentity = Boolean(agentInfo.type || agentInfo.profile?.monogram || resolvedProfile?.avatar?.id)
     return { directoryRow, agentInfo, agentLabel, resolvedProfile, hasAgentIdentity }
   }
-  function subagentRowLeading(entry, context) {
-    const { agentLabel, resolvedProfile, hasAgentIdentity } = resolveSubagentAvatar(entry, context)
+  const subagentRowStateMeta = {
+    awaiting: { label: '待审核', tone: 'warning' },
+    failed: { label: '失败', tone: 'error' },
+    done: { label: '未读完成', tone: 'success' },
+    running: { label: '运行中', tone: 'info' },
+    idle: { label: '空闲', tone: 'idle' },
+  }
+  function subagentStageSummary(entry) {
+    const raw = typeof entry.stage === 'string' && entry.stage.trim()
+      ? entry.stage
+      : typeof entry.summary === 'string' && entry.summary.trim()
+        ? entry.summary
+        : ''
+    if (!raw) return ''
+    const line = raw.split(/\r?\n/).map(part => part.trim()).find(Boolean) ?? ''
+    return line.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/, '').trim()
+  }
+  function subagentRowAction(entry, rowState, canOpenSession) {
+    const opensSession = entry.childSessionId != null && Boolean(canOpenSession)
+    if (rowState === 'awaiting') return { label: '去审核 ↗', kind: opensSession ? 'session' : 'output', opensSession }
+    if (!opensSession && entry.type === 'subagent') return { label: '查看输出 ▤', kind: 'output', opensSession: false }
+    return opensSession
+      ? { label: '进入会话 ↗', kind: 'session', opensSession: true }
+      : { label: '查看输出 ▤', kind: 'output', opensSession: false }
+  }
+  function subagentOutputIcon() {
+    return h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+      h('rect', { x: 3, y: 2.2, width: 10, height: 11.6, rx: 1.8 }),
+      h('path', { d: 'M5.5 6h5M5.5 8.6h5M5.5 11.2h3' }))
+  }
+  function subagentRowLeading(entry, context, rowState) {
+    const resolved = context?.resolved ?? resolveSubagentAvatar(entry, context)
+    const { agentLabel, resolvedProfile, hasAgentIdentity } = resolved
+    const avatarState = rowState ?? subagentRowAvatarState(entry)
     if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar === 'function') {
       return {
         isAvatar: true,
@@ -176,14 +211,15 @@
         node: h(AgentAvatar, {
           profile: resolvedProfile,
           size: 32,
-          status: subagentRowAvatarState(entry),
+          status: avatarState,
         }),
       }
     }
+    const FallbackIcon = entry.type === 'session' ? IconBranchOutlineRegular : IconUsersOutlineRegular
     return {
       isAvatar: false,
       agentLabel,
-      node: h(IconUsersOutlineRegular, { size: 16 }),
+      node: h(FallbackIcon, { size: 16 }),
     }
   }
   function subagentPillLeading(items, { cliSubagentCount }) {
@@ -222,8 +258,8 @@
         overflow > 0 && h('span', { className: 'kode-subagents-stack-overflow' }, `+${overflow}`)),
     }
   }
-  function subagentMetaTag(label, className, tone, title) {
-    const props = { className: `kode-settings-tag ${className}` }
+  function subagentMetaTag(label, className, tone, title, extraProps) {
+    const props = { className: `kode-settings-tag ${className}`, ...(extraProps ?? {}) }
     if (title) props.title = title
     if (typeof SettingsTag === 'function') return h(SettingsTag, { tone, ...props }, label)
     return h('span', { ...props, 'data-tone': tone }, label)
@@ -232,6 +268,7 @@
   function SubagentsPill({ entries, onOpenSession }) {
     const [open, setOpen] = useState(false), [selected, setSelected] = useState(null), [now, setNow] = useState(() => Date.now())
     const [seenDone, setSeenDone] = useState(() => new Map())
+    const [clickedDone, setClickedDone] = useState(() => new Map())
     const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const isRemoteHost = Boolean(typeof devicesSnapshot === 'object' && devicesSnapshot?.activeDeviceId)
@@ -248,7 +285,7 @@
     const running = runningSessions + runningSubagents
     const unreadSignature = entries.map(entry => `${entry.key}:${entry.status}:${entry.unread ? 1 : 0}:${subagentDoneStamp(entry)}`).join('|')
     useEffect(() => {
-      setSeenDone(prev => {
+      const prune = prev => {
         if (!prev.size) return prev
         const activeUnread = new Map()
         for (const entry of entries) {
@@ -261,7 +298,9 @@
           else changed = true
         }
         return changed ? next : prev
-      })
+      }
+      setSeenDone(prune)
+      setClickedDone(prune)
     }, [unreadSignature])
     useEffect(() => {
       if (!open || !running) return
@@ -281,12 +320,19 @@
       state: subagentPillEntryState(entry, seenDone),
       resolved: resolveSubagentAvatar(entry, avatarContextData),
     }))
+    const panelItems = resolvedItems.map(item => ({
+      ...item,
+      state: subagentPillEntryState(item.entry, clickedDone),
+    }))
     const aggState = aggregateSubagentsPillState(resolvedItems.map(item => item.state))
+    const panelAggState = aggregateSubagentsPillState(panelItems.map(item => item.state))
     const awaitingCount = resolvedItems.filter(item => item.state === 'awaiting').length
     const failedCount = resolvedItems.filter(item => item.state === 'failed').length
     const unreadDoneCount = resolvedItems.filter(item => item.state === 'done').length
-    const acknowledgeUnreadDone = targetEntries => {
-      setSeenDone(prev => {
+    const panelCounts = { awaiting: 0, failed: 0, done: 0, running: 0, idle: 0 }
+    for (const item of panelItems) panelCounts[item.state] = (panelCounts[item.state] ?? 0) + 1
+    const markUnreadIn = (setter, targetEntries) => {
+      setter(prev => {
         const next = new Map(prev)
         let changed = false
         for (const entry of targetEntries) {
@@ -301,8 +347,10 @@
         return changed ? next : prev
       })
     }
+    const acknowledgeUnreadDone = targetEntries => markUnreadIn(setSeenDone, targetEntries)
     const choose = entry => {
       acknowledgeUnreadDone([entry])
+      markUnreadIn(setClickedDone, [entry])
       if (entry.childSessionId != null && onOpenSession) { setOpen(false); onOpenSession(entry.childSessionId) }
       else setSelected(entry)
     }
@@ -312,9 +360,32 @@
       setOpen(value => !value)
     }
     const mixed = sessionEntries.length > 0 && cliSubagentEntries.length > 0
-    const groups = mixed
-      ? [['子会话', sessionEntries], ['Subagent', cliSubagentEntries]]
-      : [['运行中', entries.filter(isActiveEntry)], ['已完成', entries.filter(entry => !isActiveEntry(entry))]].filter(([, rows]) => rows.length)
+    const panelGroups = []
+    if (mixed) {
+      const sortedSessions = sortSubagentPillItems(panelItems.filter(item => item.entry.type === 'session'))
+      const sortedSubagents = sortSubagentPillItems(panelItems.filter(item => item.entry.type === 'subagent'))
+      if (sortedSessions.length) panelGroups.push({ key: 'sessions', title: '子会话', icon: IconBranchOutlineRegular, hint: '点击进入会话', items: sortedSessions })
+      if (sortedSubagents.length) panelGroups.push({ key: 'subagents', title: 'Subagent', icon: IconUsersOutlineRegular, hint: '点击查看输出', items: sortedSubagents })
+    } else {
+      const sorted = sortSubagentPillItems(panelItems)
+      const singleHint = cliSubagentEntries.length ? '点击查看输出' : '点击进入会话'
+      const runIcon = cliSubagentEntries.length ? IconUsersOutlineRegular : IconBranchOutlineRegular
+      const attention = sorted.filter(item => item.state === 'awaiting' || item.state === 'failed' || item.state === 'done')
+      const active = sorted.filter(item => item.state === 'running')
+      const finished = sorted.filter(item => item.state === 'idle')
+      if (attention.length) panelGroups.push({ key: 'attention', title: '需要关注', icon: IconWarningOutlineRegular, hint: singleHint, items: attention })
+      if (active.length) panelGroups.push({ key: 'running', title: '运行中', icon: runIcon, hint: singleHint, items: active })
+      if (finished.length) panelGroups.push({ key: 'completed', title: '已完成', icon: IconCheckOutlineRegular, hint: singleHint, items: finished })
+    }
+    const headerStats = [
+      panelCounts.awaiting > 0 && { key: 'awaiting', tone: 'awaiting', text: `${panelCounts.awaiting} 待审核` },
+      panelCounts.failed > 0 && { key: 'failed', tone: 'failed', text: `${panelCounts.failed} 失败` },
+      panelCounts.done > 0 && { key: 'done', tone: 'done', text: `${panelCounts.done} 未读` },
+      panelCounts.running > 0 && { key: 'running', tone: 'running', text: `${panelCounts.running} 运行中` },
+    ].filter(Boolean)
+    if (!headerStats.length && panelItems.length) {
+      headerStats.push({ key: 'idle', tone: 'idle', text: `${panelItems.length} 已完成` })
+    }
     const sessionFullLabel = runningSessions ? `${runningSessions}/${sessionEntries.length} 个子会话运行中` : `${sessionEntries.length} 个子会话`
     const sessionShortLabel = runningSessions ? `${runningSessions}/${sessionEntries.length} 子会话` : `${sessionEntries.length} 子会话`
     const subagentFullLabel = runningSubagents ? `${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中` : `${cliSubagentEntries.length} 个 Subagent`
@@ -325,25 +396,52 @@
     const panelLabel = mixed ? '子会话与 Subagent' : sessionEntries.length ? '子会话' : 'Subagent'
     const pillLeading = subagentPillLeading(resolvedItems, { cliSubagentCount: cliSubagentEntries.length })
     return h('div', { className: 'kode-subagents-dock', 'data-open': open ? '' : undefined },
-      open && h('div', { className: 'kode-subagents-panel', role: 'list', 'aria-label': panelLabel },
-        ...groups.map(([title, rows]) => h('section', { key: title, className: 'kode-subagents-group' },
-          h('h4', null, title),
-          ...rows.map(entry => {
-            const leading = subagentRowLeading(entry, avatarContextData)
-            const agentLabel = leading.agentLabel
-            const modelLabel = entry.model ? (typeof shortModelLabel === 'function' ? shortModelLabel(entry.model) : entry.model) : ''
-            return h('button', { key: entry.key, type: 'button', role: 'listitem', className: 'kode-subagents-row', 'data-status': entry.status, onClick: () => choose(entry) },
-              h('span', { className: 'kode-subagents-icon', 'data-avatar': leading.isAvatar ? '' : undefined, 'aria-hidden': true }, leading.node),
+      open && h('div', { className: 'kode-subagents-panel', 'data-agg': panelAggState, role: 'region', 'aria-label': panelLabel },
+        h('div', { className: 'kode-subagents-panel-head' },
+          h('span', { className: 'kode-subagents-panel-title' }, panelLabel),
+          h('span', { className: 'kode-subagents-panel-stats' },
+            ...headerStats.map(stat => h('span', { key: stat.key, className: 'kode-subagents-stat', 'data-tone': stat.tone }, stat.text)))),
+        h('div', { className: 'kode-subagents-panel-body', role: 'list', 'aria-label': panelLabel },
+          ...panelGroups.map(group => h('section', { key: group.key, className: 'kode-subagents-group' },
+            h('div', { className: 'kode-subagents-group-head' },
+              h('h4', null,
+                h(group.icon, { size: 12, 'aria-hidden': true }),
+                h('span', null, `${group.title} (${group.items.length})`)),
+              h('span', { className: 'kode-subagents-group-hint' }, group.hint)),
+            ...group.items.map(item => {
+              const { entry, state: rowState, resolved } = item
+              const leading = subagentRowLeading(entry, { ...avatarContextData, resolved }, rowState)
+              const agentLabel = leading.agentLabel
+              const modelLabel = entry.model ? (typeof shortModelLabel === 'function' ? shortModelLabel(entry.model) : entry.model) : ''
+              const stateMeta = subagentRowStateMeta[rowState] ?? subagentRowStateMeta.idle
+              const typeLabel = entry.type === 'subagent' ? 'Subagent' : '子会话'
+              const stageSummary = subagentStageSummary(entry)
+              const action = subagentRowAction(entry, rowState, onOpenSession)
+              return h('button', {
+                key: entry.key,
+                type: 'button',
+                role: 'listitem',
+                className: 'kode-subagents-row',
+                'data-status': entry.status,
+                'data-state': rowState,
+                'data-type': entry.type,
+                onClick: () => choose(entry),
+              },
+              h('span', { className: 'kode-subagents-icon', 'data-avatar': leading.isAvatar ? '' : undefined, 'data-state': rowState, 'aria-hidden': true }, leading.node),
               h('span', { className: 'kode-subagents-text' },
-                h('strong', { title: entry.title }, entry.title),
-                (agentLabel || modelLabel) && h('span', { className: 'kode-subagents-meta' },
-                  agentLabel && subagentMetaTag(agentLabel, 'kode-subagents-agent', 'kind'),
-                  modelLabel && subagentMetaTag(modelLabel, 'kode-subagents-model', 'version', entry.model))),
-              h('span', { className: 'kode-subagents-time' }, entryElapsed(entry, now)),
-              isActiveEntry(entry) ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-subagents-spinner', 'aria-hidden': true })
-                : entry.status === 'failed' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }),
-              h(IconChevronRightOutlineRegular, { size: 14, 'aria-hidden': true }))
-          })))),
+                h('strong', { className: 'kode-subagents-title', title: entry.title }, entry.title),
+                h('span', { className: 'kode-subagents-meta' },
+                  subagentMetaTag(stateMeta.label, 'kode-subagents-tag kode-subagents-state-tag', stateMeta.tone, undefined, { 'data-state': rowState }),
+                  subagentMetaTag(typeLabel, 'kode-subagents-tag kode-subagents-type-tag', entry.type === 'subagent' ? 'subagent' : 'session', undefined, { 'data-type': entry.type }),
+                  agentLabel && subagentMetaTag(agentLabel, 'kode-subagents-tag kode-subagents-agent', 'kind'),
+                  modelLabel && subagentMetaTag(modelLabel, 'kode-subagents-tag kode-subagents-model', 'version', entry.model)),
+                stageSummary && h('span', { className: 'kode-subagents-stage', title: stageSummary }, stageSummary)),
+              h('span', { className: 'kode-subagents-trail' },
+                h('span', { className: 'kode-subagents-time' }, entryElapsed(entry, now)),
+                h('span', { className: 'kode-subagents-dest-hint', 'aria-hidden': true },
+                  action.kind === 'output' ? subagentOutputIcon() : h(IconChevronRightOutlineRegular, { size: 13 })),
+                h('span', { className: 'kode-subagents-action', 'data-state': rowState, 'aria-hidden': true }, action.label)))
+            }))))),
       h('button', {
         type: 'button',
         className: 'kode-subagents-pill',
@@ -459,6 +557,8 @@
         agent_id: link.agent_id || rowAgentId || directoryRow?.agent?.id || botRow?.agent_id || botOwner?.agent_id || undefined,
         agent_type: link.agent_type || rowAgentType || directoryRow?.agent?.type || botRow?.agent_type || botOwner?.agent_type || undefined,
         model: link.model || rowModel || directoryRow?.model || botRow?.model || undefined,
+        ...(link.stage ? { stage: link.stage } : {}),
+        ...(link.summary ? { summary: link.summary } : {}),
         // `created`/`updatedAt` are link and directory times, not activity.
         started_at: link.started_at,
         updated_at: link.updated_at ?? row?.updatedAt ?? botRow?.updated_at,

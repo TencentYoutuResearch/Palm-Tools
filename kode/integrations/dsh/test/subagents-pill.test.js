@@ -239,23 +239,26 @@ test('local dock renders separate pills for Kode child sessions and CLI subagent
   assert.match(collectText(pills[0]), /1\/2 子会话 · 1 Subagent/)
   assert.equal(findAll(tree, node => className(node) === 'kode-subagents-panel').length, 0, 'the list starts collapsed')
 
-  // Expand unified pill: mixed panel groups into 子会话 and Subagent sections
+  // Expand unified pill: mixed panel groups into 子会话 and Subagent sections, with Proposal A compact tags & no trailing spinner
   pills[0].props.onClick()
   tree = h.render(() => expand(dock.component(props)))
+  const panel = findAll(tree, node => className(node) === 'kode-subagents-panel')[0]
+  assert.ok(panel, 'panel renders when pill is expanded')
+  assert.equal(panel.props['data-agg'], 'running')
+  assert.equal(findAll(panel, n => className(n).includes('kode-subagents-spinner')).length, 0, 'right-side spinner is removed')
+  assert.equal(findAll(panel, n => n.type === 'IconLoadingOutlineRegular').length, 0)
   let rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
   assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'completed', 'completed'])
+  assert.deepEqual(rows.map(row => row.props['data-state']), ['running', 'idle', 'idle'])
   assert.equal(findAll(tree, node => node.type === 'small').length, 0, 'redundant kind/status <small> copy is removed')
-  assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*1m \ds/)
-  assert.doesNotMatch(collectText(rows[0]), /子会话|运行中/)
-  assert.equal(findAll(rows[0], n => className(n) === 'kode-subagents-meta').length, 0)
-  assert.match(collectText(rows[1]), /Old task[\s\S]*5s/)
-  assert.doesNotMatch(collectText(rows[1]), /子会话|任务|已完成/)
-  assert.equal(findAll(rows[1], n => className(n) === 'kode-subagents-meta').length, 0)
-  assert.match(collectText(rows[2]), /Audit[\s\S]*gpt-5[\s\S]*3s/)
-  assert.doesNotMatch(collectText(rows[2]), /Subagent · Explore|已完成/)
+  assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*运行中[\s\S]*子会话[\s\S]*1m \ds[\s\S]*进入会话 ↗/)
+  assert.deepEqual(findAll(rows[0], n => className(n).includes('kode-subagents-tag')).map(n => collectText(n).trim()), ['运行中', '子会话'])
+  assert.match(collectText(rows[1]), /Old task[\s\S]*空闲[\s\S]*子会话[\s\S]*5s[\s\S]*进入会话 ↗/)
+  assert.deepEqual(findAll(rows[1], n => className(n).includes('kode-subagents-tag')).map(n => collectText(n).trim()), ['空闲', '子会话'])
+  assert.match(collectText(rows[2]), /Audit[\s\S]*空闲[\s\S]*Subagent[\s\S]*gpt-5[\s\S]*3s[\s\S]*查看输出 ▤/)
   assert.equal(findAll(rows[2], n => className(n).includes('kode-subagents-agent')).length, 0)
   assert.equal(collectText(findAll(rows[2], n => className(n).includes('kode-subagents-model'))[0]).trim(), 'gpt-5')
-  assert.match(collectText(findAll(tree, node => className(node) === 'kode-subagents-panel')[0]), /子会话[\s\S]*Subagent/)
+  assert.match(collectText(panel), /子会话[\s\S]*Subagent/)
 
   rows[0].props.onClick()
   await tick()
@@ -305,15 +308,16 @@ test('unopened running and awaiting child sessions reflect live status instead o
 
   pill.props.onClick()
   tree = h.render(() => expand(dock.component(props)))
+  const groups = findAll(tree, node => className(node) === 'kode-subagents-group')
+  assert.deepEqual(groups.map(g => collectText(findAll(g, n => n.type === 'h4')[0]).trim()), ['需要关注 (1)', '运行中 (3)'])
   const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
-  assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'working', 'working', 'waiting'])
+  assert.deepEqual(rows.map(row => row.props['data-status']), ['waiting', 'working', 'working', 'working'], 'awaiting sorts ahead of running via sortSubagentPillItems')
+  assert.deepEqual(rows.map(row => row.props['data-state']), ['awaiting', 'running', 'running', 'running'])
   assert.equal(findAll(tree, node => node.type === 'small').length, 0)
-  assert.match(collectText(rows[0]), /Feat-Console 用量页/)
-  assert.doesNotMatch(collectText(rows[0]), /子会话|任务|运行中/)
-  assert.match(collectText(rows[1]), /Feat-SuperAdmin Portal/)
-  assert.doesNotMatch(collectText(rows[1]), /子会话|任务|运行中/)
-  assert.match(collectText(rows[3]), /Needs approval/)
-  assert.doesNotMatch(collectText(rows[3]), /子会话|等待中/)
+  assert.match(collectText(rows[0]), /Needs approval[\s\S]*待审核[\s\S]*子会话[\s\S]*去审核 ↗/)
+  assert.match(collectText(rows[1]), /Feat-Console 用量页[\s\S]*运行中[\s\S]*子会话[\s\S]*进入会话 ↗/)
+  assert.match(collectText(rows[2]), /Feat-SuperAdmin Portal[\s\S]*运行中[\s\S]*子会话[\s\S]*进入会话 ↗/)
+  assert.equal(findAll(tree, n => className(n).includes('kode-subagents-spinner')).length, 0)
 })
 
 test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and runtime session status', () => {
@@ -696,7 +700,7 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
 
   const doneRow = byTitle('Done child')
   const doneAvatar = findAll(doneRow, n => className(n) === 'kode-agent-avatar')[0]
-  assert.equal(doneAvatar.props['data-avatar-state'], 'done')
+  assert.equal(doneAvatar.props['data-avatar-state'], 'idle', 'read completed child renders calm idle avatar without green ring')
   assert.equal(doneAvatar.props['data-avatar-compact'], undefined)
   assert.equal(doneAvatar.props.style.width, 32)
   assert.equal(doneAvatar.props.style['--kode-avatar-dot'], '9px')
@@ -707,13 +711,14 @@ test('SubagentsPill uses IconBranchOutlineRegular for session-only dock, enriche
   assert.equal(collectText(doneTag).trim(), 'deepseek-r1')
   assert.equal(doneTag.props.title, 'deepseek-reasoner')
 
-  // Styles keep the 32px icon slot unclipped and allow agent/model tags to wrap cleanly.
-  assert.match(source, /\.kode-subagents-row\{[^}]*gap:12px;[^}]*padding:8px 10px/)
+  // Styles keep the 32px icon slot unclipped, remove trailing spinner, and allow compact tags to wrap cleanly.
+  assert.match(source, /\.kode-subagents-row\{[^}]*grid-template-columns:auto minmax\(0,1fr\) auto;[^}]*gap:11px;[^}]*padding:8px 10px/)
   assert.match(source, /\.kode-subagents-icon\{[^}]*width:32px;height:32px;/)
   assert.match(source, /\.kode-subagents-icon\[data-avatar\]\{[^}]*overflow:visible/)
   assert.match(source, /\.kode-subagents-icon \.kode-agent-avatar-monogram\{font-size:11px\}/)
-  assert.match(source, /\.kode-subagents-meta\{[^}]*flex-wrap:wrap;gap:4px 6px;min-width:0/)
-  assert.match(source, /\.kode-subagents-agent,\.kode-subagents-model\{[^}]*max-width:min\(16em,100%\)/)
+  assert.match(source, /\.kode-subagents-meta\{[^}]*flex-wrap:wrap;gap:4px;min-width:0/)
+  assert.match(source, /\.kode-subagents-panel \.kode-subagents-meta \.kode-subagents-agent,\.kode-subagents-panel \.kode-subagents-meta \.kode-subagents-model\{max-width:min\(16em,100%\)\}/)
+  assert.doesNotMatch(source, /\.kode-subagents-spinner/)
 })
 
 test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no agent info is available, or AgentAvatar when agent info exists', async () => {
@@ -743,16 +748,20 @@ test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no a
 
   const unknownRow = rows.find(r => collectText(r).includes('Unknown Agent'))
   assert.equal(findAll(unknownRow, n => className(n) === 'kode-agent-avatar').length, 0)
+  const unknownIconBox = findAll(unknownRow, n => className(n) === 'kode-subagents-icon')[0]
+  assert.equal(unknownIconBox.props['data-state'], 'running', 'anonymous subagent fallback icon carries semantic state')
+  assert.equal(unknownIconBox.props['data-avatar'], undefined)
   const fallbackIcons = findAll(unknownRow, n => n.type === 'IconUsersOutlineRegular')
   assert.ok(fallbackIcons.length > 0, 'unknown CLI subagent falls back to IconUsersOutlineRegular')
   assert.equal(fallbackIcons[0].props.size, 16)
+  assert.equal(findAll(unknownRow, n => className(n).includes('kode-subagents-spinner')).length, 0, 'anonymous subagent does not overlay spinner')
   assert.equal(findAll(unknownRow, n => className(n).includes('kode-subagents-agent')).length, 0, 'no synthetic Agent tag when agent info is absent')
   assert.equal(collectText(findAll(unknownRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'sonnet-4.6')
 
   const codexRow = rows.find(r => collectText(r).includes('Codex Helper'))
   const codexAvatar = findAll(codexRow, n => className(n) === 'kode-agent-avatar')[0]
   assert.ok(codexAvatar, 'CLI subagent with agent info renders AgentAvatar')
-  assert.equal(codexAvatar.props['data-avatar-state'], 'done')
+  assert.equal(codexAvatar.props['data-avatar-state'], 'idle', 'read completed CLI subagent renders idle avatar')
   assert.equal(codexAvatar.props['data-avatar-compact'], undefined)
   assert.equal(codexAvatar.props.style.width, 32)
   assert.equal(codexAvatar.props.style.height, 32)
@@ -761,11 +770,11 @@ test('SubagentsPill CLI subagent falls back to IconUsersOutlineRegular when no a
   assert.equal(collectText(findAll(codexRow, n => className(n).includes('kode-subagents-model'))[0]).trim(), 'gpt-5.4')
 })
 
-test('SubagentsPill metadata renders full Agent and model tags without status copy or Agent/模型 titles', async () => {
+test('SubagentsPill metadata renders unified compact tags (status, type, Agent, model) without Agent:/模型: prefixes', async () => {
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
-      { child: 's-both-agy', parent: 'session-main', kind: 'subtask', title: 'Neon Task', status: 'busy', started_at: Date.now() - 15000, agent: 'Antigravity', agent_type: 'antigravity', model: 'gemini-4-neon' },
+      { child: 's-both-agy', parent: 'session-main', kind: 'subtask', title: 'Neon Task', status: 'busy', started_at: Date.now() - 15000, agent: 'Antigravity', agent_type: 'antigravity', model: 'gemini-4-neon', stage: '正在核对暗浅色对比度' },
       { child: 's-both-tcodex', parent: 'session-main', kind: 'helper', title: 'TCodex Task', status: 'idle', started_at: 1000, last_active_at: 6000, agent: 'TCodex', agent_type: 'codex', model: 'deepseek-v4.1-flash' },
       { child: 's-agent-only', parent: 'session-main', kind: 'helper', title: 'Agent Only', status: 'idle', started_at: 1000, last_active_at: 4000, agent: 'antigravity' },
       { child: 's-model-only', parent: 'session-main', kind: 'watch', title: 'Model Only', status: 'idle', started_at: 1000, last_active_at: 3000, model: 'gemini-4-neon' },
@@ -785,26 +794,28 @@ test('SubagentsPill metadata renders full Agent and model tags without status co
   assert.equal(findAll(tree, node => node.type === 'small').length, 0)
 
   const byTitle = title => rows.find(row => collectText(row).includes(title))
-  const tagTexts = row => findAll(row, n => className(n).includes('kode-settings-tag')).map(n => collectText(n).trim())
+  const tagTexts = row => findAll(row, n => className(n).includes('kode-subagents-tag')).map(n => collectText(n).trim())
 
   const agyRow = byTitle('Neon Task')
-  assert.deepEqual(tagTexts(agyRow), ['Antigravity', 'gemini-4-neon'])
+  assert.deepEqual(tagTexts(agyRow), ['运行中', '子会话', 'Antigravity', 'gemini-4-neon'])
+  const stageNode = findAll(agyRow, n => className(n) === 'kode-subagents-stage')[0]
+  assert.equal(collectText(stageNode).trim(), '正在核对暗浅色对比度', 'stage summary renders as readable separate line, not inside a tag')
 
   const tcodexRow = byTitle('TCodex Task')
-  assert.deepEqual(tagTexts(tcodexRow), ['TCodex', 'deepseek-v4.1-flash'])
+  assert.deepEqual(tagTexts(tcodexRow), ['空闲', '子会话', 'TCodex', 'deepseek-v4.1-flash'])
+  assert.equal(findAll(tcodexRow, n => className(n) === 'kode-subagents-stage').length, 0)
 
   const agentOnlyRow = byTitle('Agent Only')
-  assert.deepEqual(tagTexts(agentOnlyRow), ['Antigravity'])
+  assert.deepEqual(tagTexts(agentOnlyRow), ['空闲', '子会话', 'Antigravity'])
 
   const modelOnlyRow = byTitle('Model Only')
-  assert.deepEqual(tagTexts(modelOnlyRow), ['gemini-4-neon'])
+  assert.deepEqual(tagTexts(modelOnlyRow), ['空闲', '子会话', 'gemini-4-neon'])
 
   const neitherRow = byTitle('Plain Session')
-  assert.deepEqual(tagTexts(neitherRow), [])
-  assert.equal(findAll(neitherRow, n => className(n) === 'kode-subagents-meta').length, 0)
+  assert.deepEqual(tagTexts(neitherRow), ['空闲', '子会话'])
 
   for (const row of rows) {
-    assert.doesNotMatch(collectText(row), /子会话|运行中|已完成|等待中|失败|Agent:|模型:/)
+    assert.doesNotMatch(collectText(row), /Agent:|模型:/)
     for (const tag of findAll(row, n => className(n).includes('kode-settings-tag'))) {
       assert.doesNotMatch(collectText(tag), /Agent:|模型:/i)
       if (tag.props.title != null) {
@@ -812,6 +823,91 @@ test('SubagentsPill metadata renders full Agent and model tags without status co
       }
     }
   }
+})
+
+test('SubagentsPill Proposal A popover enforces single-source status, priority sorting/grouping, sticky header counts, and destination labels', async () => {
+  const source = await readAgentClientSource()
+  const sessionStatuses = new Map([['s-unread', { completionUnread: true }]])
+  const h = createHarness({
+    links: [
+      { child: 's-idle', parent: 'session-main', kind: 'helper', title: 'Idle Session', status: 'idle', agent_type: 'codex', model: 'gpt-5.4', started_at: 1000, last_active_at: 2000 },
+      { child: 's-run', parent: 'session-main', kind: 'helper', title: 'Running Session', status: 'busy', agent_type: 'claude', model: 'claude-opus-4-6', started_at: Date.now() - 25000, last_active_at: 5000 },
+      { child: 's-unread', parent: 'session-main', kind: 'helper', title: 'Unread Done Session', status: 'idle', agent_type: 'antigravity', model: 'gemini-3-pro', started_at: 1000, last_active_at: 4500 },
+      { child: 's-fail', parent: 'session-main', kind: 'watch', title: 'Failed Session', status: 'failed', agent_type: 'cursor', started_at: 1000, last_active_at: 4800, stage: 'Exit 1 · 窄屏溢出校验失败' },
+      { child: 's-await', parent: 'session-main', kind: 'subtask', title: 'Awaiting Session', status: 'waiting', agent_type: 'claude', started_at: Date.now() - 90000, last_active_at: 4200, stage: '等待确认：移除右侧 Spinner' },
+    ],
+    sessionStatuses,
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  const pill = findAll(tree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
+  pill.props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+
+  const panel = findAll(tree, n => className(n) === 'kode-subagents-panel')[0]
+  assert.equal(panel.props['data-agg'], 'awaiting')
+
+  // Sticky header summary counts
+  const stats = findAll(panel, n => className(n) === 'kode-subagents-stat')
+  assert.deepEqual(
+    stats.map(s => [s.props['data-tone'], collectText(s).trim()]),
+    [['awaiting', '1 待审核'], ['failed', '1 失败'], ['done', '1 未读'], ['running', '1 运行中']],
+  )
+
+  // Single-type grouping: waiting/failed/unread-done -> 需要关注, working -> 运行中, read-completed -> 已完成
+  const groups = findAll(panel, n => className(n) === 'kode-subagents-group')
+  assert.deepEqual(
+    groups.map(g => collectText(findAll(g, n => n.type === 'h4')[0]).trim()),
+    ['需要关注 (3)', '运行中 (1)', '已完成 (1)'],
+  )
+
+  // Strict priority order: awaiting > failed > unread done > running > idle
+  const rows = findAll(panel, n => className(n) === 'kode-subagents-row')
+  assert.deepEqual(rows.map(r => r.props['data-state']), ['awaiting', 'failed', 'done', 'running', 'idle'])
+  assert.deepEqual(rows.map(r => collectText(findAll(r, n => className(n) === 'kode-subagents-title')[0]).trim()), [
+    'Awaiting Session', 'Failed Session', 'Unread Done Session', 'Running Session', 'Idle Session',
+  ])
+
+  // Compact state tags and avatar states are 100% synchronized
+  assert.deepEqual(
+    rows.map(r => collectText(findAll(r, n => className(n).includes('kode-subagents-state-tag'))[0]).trim()),
+    ['待审核', '失败', '未读完成', '运行中', '空闲'],
+  )
+  assert.deepEqual(
+    rows.map(r => findAll(r, n => className(n) === 'kode-agent-avatar')[0]?.props?.['data-avatar-state']),
+    ['awaiting', 'failed', 'done', 'running', 'idle'],
+  )
+
+  // Zero duplicate trailing status icons / spinner in any row
+  for (const row of rows) {
+    assert.equal(findAll(row, n => className(n).includes('kode-subagents-spinner')).length, 0)
+    assert.equal(findAll(row, n => n.type === 'IconLoadingOutlineRegular').length, 0)
+    assert.equal(findAll(row, n => n.type === 'IconWarningOutlineRegular').length, 0)
+    assert.equal(findAll(row, n => n.type === 'IconCheckOutlineRegular').length, 0)
+  }
+
+  // Hover destination labels
+  assert.deepEqual(
+    rows.map(r => collectText(findAll(r, n => className(n) === 'kode-subagents-action')[0]).trim()),
+    ['去审核 ↗', '进入会话 ↗', '进入会话 ↗', '进入会话 ↗', '进入会话 ↗'],
+  )
+
+  // Clicking unread row opens child session and acknowledges unread state inside panel
+  rows[2].props.onClick()
+  await tick()
+  assert.deepEqual(h.opened, ['s-unread'])
+  tree = h.render(() => expand(dock.component(props)))
+  // Reopen panel -> s-unread is now idle in 已完成
+  findAll(tree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0].props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const reopenedRows = findAll(tree, n => className(n) === 'kode-subagents-row')
+  const reopenedUnread = reopenedRows.find(r => collectText(r).includes('Unread Done Session'))
+  assert.equal(reopenedUnread.props['data-state'], 'idle')
+  assert.equal(collectText(findAll(reopenedUnread, n => className(n).includes('kode-subagents-state-tag'))[0]).trim(), '空闲')
 })
 
 test('SubagentsPill resolves avatarRules for child sessions and CLI subagents while keeping partner and explicit session avatars prioritized', async () => {
@@ -1092,9 +1188,14 @@ test('SubagentsPill CSS declares A1 center-symmetric dual-stream aura, B1 20px o
   assert.match(source, /\.kode-subagents-stack \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
   assert.match(source, /\.kode-subagents-stack \.kode-agent-avatar>\.kode-agent-avatar-dot\{[^}]*width:6px;height:6px;border-radius:50%;corner-shape:round;/)
 
-  // Motion-paused and prefers-reduced-motion coverage
-  assert.match(source, /\.kode-motion-paused \.kode-subagents-aura-rim,\.kode-motion-paused \.kode-subagents-aura-rim::before,\.kode-motion-paused \.kode-subagents-aura-rim::after,\.kode-motion-paused \.kode-subagents-aura-wash,\.kode-motion-paused \.kode-subagents-aura-wash::before,\.kode-motion-paused \.kode-subagents-stack-dot,\.kode-motion-paused \.kode-subagents-spinner\{animation-play-state:paused !important\}/)
-  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{\.kode-subagents-spinner,\.kode-subagents-aura-rim,\.kode-subagents-aura-rim::before,\.kode-subagents-aura-rim::after,\.kode-subagents-aura-wash,\.kode-subagents-aura-wash::before,\.kode-subagents-stack-dot\{animation:none !important;transition:none\}/)
+  // Motion-paused and prefers-reduced-motion coverage (with trailing spinner removed and Proposal A panel covered)
+  assert.doesNotMatch(source, /\.kode-subagents-spinner/)
+  assert.match(source, /\.kode-subagents-panel::before\{[^}]*height:1\.5px;/)
+  assert.match(source, /\.kode-subagents-panel-head\{[^}]*flex:none;/)
+  assert.match(source, /\.kode-subagents-panel-body\{[^}]*max-height:min\(360px,50vh\);overflow-y:auto;overflow-x:hidden/)
+  assert.match(source, /\.kode-subagents-panel \.kode-subagents-meta \.kode-subagents-tag\{[^}]*height:18px;[^}]*border-radius:5px;/)
+  assert.match(source, /\.kode-motion-paused \.kode-subagents-aura-rim,\.kode-motion-paused \.kode-subagents-aura-rim::before,\.kode-motion-paused \.kode-subagents-aura-rim::after,\.kode-motion-paused \.kode-subagents-aura-wash,\.kode-motion-paused \.kode-subagents-aura-wash::before,\.kode-motion-paused \.kode-subagents-stack-dot,\.kode-motion-paused \.kode-subagents-panel\{animation-play-state:paused !important\}/)
+  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{\.kode-subagents-panel,\.kode-subagents-aura-rim,\.kode-subagents-aura-rim::before,\.kode-subagents-aura-rim::after,\.kode-subagents-aura-wash,\.kode-subagents-aura-wash::before,\.kode-subagents-stack-dot\{animation:none !important;transition:none\}/)
 })
 
 const CHROME_PATH = resolveChrome()
@@ -1294,6 +1395,284 @@ test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar
         doneOpacity: '0.78',
       })
     }
+  } finally {
+    ws?.close()
+    if (chrome.exitCode === null) {
+      const exited = new Promise(resolve => chrome.once('exit', resolve))
+      chrome.kill('SIGTERM')
+      await exited
+    }
+    await rm(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('headless Chrome: Proposal A popover panel renders compact tags, sticky header, mixed states, long titles, and 390px narrow viewport without overflow or console errors', { skip: !CHROME_PATH }, async () => {
+  const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const chunks = []
+  const re = /style\.textContent\s*\+?=\s*`([\s\S]*?)`/g
+  let m
+  while ((m = re.exec(stylesSource))) {
+    chunks.push(m[1]
+      .replaceAll('${sidebarIconSize}', '16')
+      .replaceAll('${automationMask}', '')
+      .replaceAll('${pluginMask}', ''))
+  }
+  const css = chunks.join('\n')
+
+  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-subagents-popover-chrome-'))
+  const chrome = spawn(CHROME_PATH, [
+    ...headlessArgs,
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+
+  let ws
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
+      let stderr = ''
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString()
+        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+        if (match) { clearTimeout(timeout); resolve(match[1]) }
+      })
+      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
+    })
+    const port = new URL(wsUrl).port
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
+    ws = new WebSocket((targets.find(t => t.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    const consoleErrors = []
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.method === 'Runtime.exceptionThrown') consoleErrors.push(msg.params?.exceptionDetails?.text || 'exception')
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        consoleErrors.push((msg.params.args ?? []).map(a => a.value ?? a.description).join(' '))
+      }
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evalJson = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression: `JSON.stringify((() => { ${expression} })())`, returnByValue: true })
+      return JSON.parse(res.result.value)
+    }
+
+    await cdp('Page.enable')
+    await cdp('Runtime.enable')
+
+    const panelHtml = `
+      <div style="padding-top:420px;display:flex;justify-content:center;">
+        <div class="kode-subagents-dock" data-open="">
+          <div class="kode-subagents-panel" data-agg="awaiting" role="region" aria-label="子会话与 Subagent">
+            <div class="kode-subagents-panel-head">
+              <span class="kode-subagents-panel-title">子会话与 Subagent</span>
+              <span class="kode-subagents-panel-stats">
+                <span class="kode-subagents-stat" data-tone="awaiting">1 待审核</span>
+                <span class="kode-subagents-stat" data-tone="failed">1 失败</span>
+                <span class="kode-subagents-stat" data-tone="done">1 未读</span>
+                <span class="kode-subagents-stat" data-tone="running">1 运行中</span>
+              </span>
+            </div>
+            <div class="kode-subagents-panel-body" role="list">
+              <section class="kode-subagents-group">
+                <div class="kode-subagents-group-head">
+                  <h4><span>子会话 (3)</span></h4>
+                  <span class="kode-subagents-group-hint">点击进入会话</span>
+                </div>
+                <button type="button" class="kode-subagents-row" data-status="waiting" data-state="awaiting" data-type="session">
+                  <span class="kode-subagents-icon" data-avatar="" data-state="awaiting">
+                    <span class="kode-agent-avatar" style="width:32px;height:32px;--kode-avatar-dot:9px" data-avatar-state="awaiting" data-avatar-artwork="monogram">
+                      <span class="kode-agent-avatar-art"><span class="kode-agent-avatar-monogram">FX</span></span>
+                      <span class="kode-agent-avatar-face"></span><span class="kode-agent-avatar-dot"></span>
+                    </span>
+                  </span>
+                  <span class="kode-subagents-text">
+                    <strong class="kode-subagents-title">【超长标题压测】Feat-Subsession-Popover-Redesign：消除左侧 AgentAvatar 旋转光环与右侧 Spinner 双重冲突并校验窄屏换行</strong>
+                    <span class="kode-subagents-meta">
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="warning" data-state="awaiting">待审核</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-tone="session" data-type="session">子会话</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-agent" data-tone="kind">Architect-Orchestrator-Ultra</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-model" data-tone="version">claude-opus-4-6-20261201-extended</span>
+                    </span>
+                    <span class="kode-subagents-stage">等待确认：当标题、阶段摘要与长模型名同时超过 390px 窄容器时，任何列都不应撑破浮层</span>
+                  </span>
+                  <span class="kode-subagents-trail">
+                    <span class="kode-subagents-time">2m 22s</span>
+                    <span class="kode-subagents-dest-hint">›</span>
+                    <span class="kode-subagents-action" data-state="awaiting">去审核 ↗</span>
+                  </span>
+                </button>
+                <button type="button" class="kode-subagents-row" data-status="completed" data-state="done" data-type="session">
+                  <span class="kode-subagents-icon" data-avatar="" data-state="done">
+                    <span class="kode-agent-avatar" style="width:32px;height:32px;--kode-avatar-dot:9px" data-avatar-state="done" data-avatar-artwork="monogram">
+                      <span class="kode-agent-avatar-art"><span class="kode-agent-avatar-monogram">QA</span></span>
+                      <span class="kode-agent-avatar-face"></span><span class="kode-agent-avatar-dot"></span>
+                    </span>
+                  </span>
+                  <span class="kode-subagents-text">
+                    <strong class="kode-subagents-title">盘点未读完成单测</strong>
+                    <span class="kode-subagents-meta">
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="success" data-state="done">未读完成</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-tone="session" data-type="session">子会话</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-agent" data-tone="kind">Codex</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-model" data-tone="version">gpt-5.4</span>
+                    </span>
+                  </span>
+                  <span class="kode-subagents-trail">
+                    <span class="kode-subagents-time">45s</span>
+                    <span class="kode-subagents-dest-hint">›</span>
+                    <span class="kode-subagents-action" data-state="done">进入会话 ↗</span>
+                  </span>
+                </button>
+                <button type="button" class="kode-subagents-row" data-status="completed" data-state="idle" data-type="session">
+                  <span class="kode-subagents-icon" data-avatar="" data-state="idle">
+                    <span class="kode-agent-avatar" style="width:32px;height:32px;--kode-avatar-dot:9px" data-avatar-state="idle" data-avatar-artwork="monogram">
+                      <span class="kode-agent-avatar-art"><span class="kode-agent-avatar-monogram">CD</span></span>
+                    </span>
+                  </span>
+                  <span class="kode-subagents-text">
+                    <strong class="kode-subagents-title">已归档基线核对</strong>
+                    <span class="kode-subagents-meta">
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="idle" data-state="idle">空闲</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-tone="session" data-type="session">子会话</span>
+                    </span>
+                  </span>
+                  <span class="kode-subagents-trail">
+                    <span class="kode-subagents-time">1m 10s</span>
+                    <span class="kode-subagents-dest-hint">›</span>
+                    <span class="kode-subagents-action" data-state="idle">进入会话 ↗</span>
+                  </span>
+                </button>
+              </section>
+              <section class="kode-subagents-group">
+                <div class="kode-subagents-group-head">
+                  <h4><span>Subagent (2)</span></h4>
+                  <span class="kode-subagents-group-hint">点击查看输出</span>
+                </div>
+                <button type="button" class="kode-subagents-row" data-status="failed" data-state="failed" data-type="subagent">
+                  <span class="kode-subagents-icon" data-state="failed">!</span>
+                  <span class="kode-subagents-text">
+                    <strong class="kode-subagents-title">cli_subagent_deep_codebase_index_and_css_specificity_regression_verifier_v2</strong>
+                    <span class="kode-subagents-meta">
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="error" data-state="failed">失败</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-tone="subagent" data-type="subagent">Subagent</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-model" data-tone="version">gpt-5.4-codex-high-reasoning</span>
+                    </span>
+                    <span class="kode-subagents-stage">Exit 1 · 390px 窄屏校验</span>
+                  </span>
+                  <span class="kode-subagents-trail">
+                    <span class="kode-subagents-time">39s</span>
+                    <span class="kode-subagents-dest-hint">▤</span>
+                    <span class="kode-subagents-action" data-state="failed">查看输出 ▤</span>
+                  </span>
+                </button>
+                <button type="button" class="kode-subagents-row" data-status="working" data-state="running" data-type="subagent">
+                  <span class="kode-subagents-icon" data-state="running">U</span>
+                  <span class="kode-subagents-text">
+                    <strong class="kode-subagents-title">grep-scan: 检索全仓引用</strong>
+                    <span class="kode-subagents-meta">
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="info" data-state="running">运行中</span>
+                      <span class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-tone="subagent" data-type="subagent">Subagent</span>
+                    </span>
+                  </span>
+                  <span class="kode-subagents-trail">
+                    <span class="kode-subagents-time">21s</span>
+                    <span class="kode-subagents-dest-hint">▤</span>
+                    <span class="kode-subagents-action" data-state="running">查看输出 ▤</span>
+                  </span>
+                </button>
+              </section>
+            </div>
+          </div>
+          <button type="button" class="kode-subagents-pill" data-pill-state="awaiting">
+            <span class="kode-subagents-pill-content"><span class="kode-subagents-pill-label">1/3 子会话 · 1/2 Subagent</span></span>
+          </button>
+        </div>
+      </div>`
+
+    for (const viewportWidth of [1280, 390]) {
+      await cdp('Emulation.setDeviceMetricsOverride', { width: viewportWidth, height: 760, deviceScaleFactor: 2, mobile: viewportWidth <= 420 })
+      for (const dark of [true, false]) {
+        await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+        const frameTree = await cdp('Page.getFrameTree')
+        await cdp('Page.setDocumentContent', {
+          frameId: frameTree.frameTree.frame.id,
+          html: `<!doctype html><html><head><meta charset="utf-8" /><style>
+            :root{--dsw-alias-bg-layer-1:${dark ? '#171c27' : '#fff'};--dsw-alias-bg-layer-2:${dark ? '#1e2536' : '#f2f5fb'};--dsw-alias-bg-module-platform:${dark ? '#232a3b' : '#eef2f8'};--dsw-alias-label-primary:${dark ? '#eef2f9' : '#141926'};--dsw-alias-label-secondary:${dark ? '#9ea8bd' : '#4e5970'};--dsw-alias-label-tertiary:${dark ? '#6c778f' : '#7f8aa1'};--dsw-alias-border-l1:${dark ? 'rgba(255,255,255,.14)' : 'rgba(15,23,42,.14)'};--dsw-alias-border-l2:${dark ? 'rgba(255,255,255,.08)' : 'rgba(15,23,42,.08)'};--dsw-alias-border-l3:${dark ? 'rgba(255,255,255,.16)' : 'rgba(15,23,42,.16)'};--dsw-alias-state-business-primary:${dark ? '#5596ff' : '#3b71e8'};--dsw-alias-state-warning-primary:#d97706;--dsw-static-amber-400:#f7ad31;--dsw-alias-state-success-primary:#16a34a;--dsw-alias-state-success-secondary:#4ed17e;--dsw-alias-state-error-primary:#dc2626}
+            body{margin:0;background:${dark ? '#0c0f16' : '#eef2f8'};font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+            ${css}
+          </style></head><body${dark ? ' data-ds-dark-theme="true"' : ''}>${panelHtml}</body></html>`,
+        })
+
+        const audit = await evalJson(`
+          const panel = document.querySelector('.kode-subagents-panel');
+          const head = document.querySelector('.kode-subagents-panel-head');
+          const body = document.querySelector('.kode-subagents-panel-body');
+          const rows = [...document.querySelectorAll('.kode-subagents-row')];
+          const tags = [...document.querySelectorAll('.kode-subagents-tag')];
+          const pRect = panel.getBoundingClientRect();
+          const rowOverflows = rows.filter(r => r.scrollWidth > r.clientWidth + 1 || r.getBoundingClientRect().right > pRect.right + 1).length;
+          const tagHeights = [...new Set(tags.map(t => Math.round(t.getBoundingClientRect().height)))];
+          const tagRadii = [...new Set(tags.map(t => getComputedStyle(t).borderRadius))];
+          const tagOverflows = tags.filter(t => t.getBoundingClientRect().right > pRect.right + 1).length;
+          const anonFailedBg = getComputedStyle(document.querySelector('.kode-subagents-icon[data-state="failed"]')).backgroundColor;
+          const anonRunBg = getComputedStyle(document.querySelector('.kode-subagents-icon[data-state="running"]')).backgroundColor;
+          const subTagBg = getComputedStyle(document.querySelector('.kode-subagents-type-tag[data-type="subagent"]')).backgroundColor;
+          const awaitingStateColor = getComputedStyle(document.querySelector('.kode-subagents-state-tag[data-state="awaiting"]')).color;
+          const panelHairline = getComputedStyle(panel, '::before');
+          return {
+            viewportOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            panelOverflow: pRect.left < -1 || pRect.right > window.innerWidth + 1 || panel.scrollWidth > panel.clientWidth + 1,
+            bodyOverflowX: body.scrollWidth > body.clientWidth + 1,
+            rowOverflows,
+            tagOverflows,
+            tagHeights,
+            tagRadii,
+            headAboveBody: head.getBoundingClientRect().bottom <= body.getBoundingClientRect().top + 1,
+            hairlineHeight: panelHairline.height,
+            anonDistinct: anonFailedBg !== anonRunBg,
+            subTagHasBg: subTagBg !== 'rgba(0, 0, 0, 0)',
+            awaitingStateColor,
+            spinnerCount: document.querySelectorAll('.kode-subagents-spinner').length,
+          };
+        `)
+        assert.equal(audit.viewportOverflow, false, `viewport ${viewportWidth} dark=${dark} must not overflow horizontally`)
+        assert.equal(audit.panelOverflow, false, `panel at ${viewportWidth} dark=${dark} must stay within viewport`)
+        assert.equal(audit.bodyOverflowX, false, `panel body at ${viewportWidth} dark=${dark} must not overflow horizontally`)
+        assert.equal(audit.rowOverflows, 0, `no row may overflow panel at ${viewportWidth} dark=${dark}`)
+        assert.equal(audit.tagOverflows, 0, `no compact tag may overflow panel at ${viewportWidth} dark=${dark}`)
+        assert.deepEqual(audit.tagHeights, [18], 'all compact sub-info tags share unified 18px height')
+        assert.deepEqual(audit.tagRadii, ['5px'], 'all compact sub-info tags share unified 5px radius')
+        assert.equal(audit.headAboveBody, true, 'sticky summary header sits cleanly above scrollable body')
+        assert.equal(audit.hairlineHeight, '1.5px', 'top semantic hairline renders at 1.5px')
+        assert.equal(audit.anonDistinct, true, 'anonymous fallback icons use distinct semantic colors per state')
+        assert.equal(audit.subTagHasBg, true, 'Subagent type tag carries subtle semantic tint')
+        assert.equal(audit.spinnerCount, 0, 'zero legacy spinners in Proposal A panel')
+
+        // Reduced motion disables panel entrance animation
+        await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+        const reducedAnim = await evalJson(`return getComputedStyle(document.querySelector('.kode-subagents-panel')).animationName`)
+        assert.equal(reducedAnim, 'none', 'prefers-reduced-motion disables panel animation')
+      }
+    }
+    assert.deepEqual(consoleErrors, [], 'no console errors in headless Chrome')
   } finally {
     ws?.close()
     if (chrome.exitCode === null) {

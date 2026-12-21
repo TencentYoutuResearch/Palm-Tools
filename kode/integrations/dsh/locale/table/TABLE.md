@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2750 / 2750 | 100.0% |
-| en | English | 2750 / 2750 | 100.0% |
-| ja | 日本語 | 2646 / 2750 | 96.2% |
-| es | Español | 2641 / 2750 | 96.0% |
-| fr | Français | 2641 / 2750 | 96.0% |
-| de | Deutsch | 2641 / 2750 | 96.0% |
-| ru | Русский | 2641 / 2750 | 96.0% |
-| pt | Português (Brasil) | 2641 / 2750 | 96.0% |
+| zh | 中文 | 2758 / 2758 | 100.0% |
+| en | English | 2758 / 2758 | 100.0% |
+| ja | 日本語 | 2654 / 2758 | 96.2% |
+| es | Español | 2649 / 2758 | 96.0% |
+| fr | Français | 2649 / 2758 | 96.0% |
+| de | Deutsch | 2649 / 2758 | 96.0% |
+| ru | Русский | 2649 / 2758 | 96.0% |
+| pt | Português (Brasil) | 2649 / 2758 | 96.0% |
 
-源文案 2750 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2758 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2778,3 +2778,11 @@
 | {name} 的 {target}：{action}，{hint} | {name} · {target}: {action}, {hint} | {name} の {target}：{action}、{hint} | {name} · {target}: {action}, {hint} | {name} · {target} : {action}, {hint} | {name} · {target}: {action}, {hint} | {name} · {target}: {action}, {hint} | {name} · {target}: {action}, {hint} |
 | 新建远端会话 | New remote session | 新しいリモートセッション | Nueva sesión remota | Nouvelle session distante | Neue Remotesitzung | Новый удалённый сеанс | Nova sessão remota |
 | 首条消息 | First message | 最初のメッセージ | Primer mensaje | Premier message | Erste Nachricht | Первое сообщение | Primeira mensagem |
+| 待审核 | Awaiting review | 確認待ち | Pendiente de revisión | En attente de validation | Prüfung ausstehend | Ожидает проверки | Aguardando revisão |
+| 未读完成 | Unread done | 未読の完了 | Completado sin leer | Terminé non lu | Ungelesen abgeschlossen | Непрочитано | Concluído não lido |
+| 需要关注 | Needs attention | 要確認 | Requiere atención | À vérifier | Erfordert Aufmerksamkeit | Требует внимания | Requer atenção |
+| 去审核 ↗ | Review ↗ | 確認へ ↗ | Revisar ↗ | Vérifier ↗ | Prüfen ↗ | Проверить ↗ | Revisar ↗ |
+| 进入会话 ↗ | Open session ↗ | セッションを開く ↗ | Abrir sesión ↗ | Ouvrir la session ↗ | Sitzung öffnen ↗ | Открыть сессию ↗ | Abrir sessão ↗ |
+| 查看输出 ▤ | View output ▤ | 出力を見る ▤ | Ver salida ▤ | Voir la sortie ▤ | Ausgabe anzeigen ▤ | Показать вывод ▤ | Ver saída ▤ |
+| 点击进入会话 | Click to open session | クリックしてセッションを開く | Clic para abrir sesión | Cliquer pour ouvrir la session | Zum Öffnen der Sitzung klicken | Нажмите, чтобы открыть сессию | Clique para abrir a sessão |
+| 点击查看输出 | Click to view output | クリックして出力を表示 | Clic para ver la salida | Cliquer pour voir la sortie | Zum Anzeigen der Ausgabe klicken | Нажмите, чтобы открыть вывод | Clique para ver a saída |

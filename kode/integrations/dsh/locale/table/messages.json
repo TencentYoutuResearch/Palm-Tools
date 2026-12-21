@@ -24122,6 +24122,78 @@
       "de": "Erste Nachricht",
       "ru": "Первое сообщение",
       "pt": "Primeira mensagem"
+    },
+    "待审核": {
+      "en": "Awaiting review",
+      "ja": "確認待ち",
+      "es": "Pendiente de revisión",
+      "fr": "En attente de validation",
+      "de": "Prüfung ausstehend",
+      "ru": "Ожидает проверки",
+      "pt": "Aguardando revisão"
+    },
+    "未读完成": {
+      "en": "Unread done",
+      "ja": "未読の完了",
+      "es": "Completado sin leer",
+      "fr": "Terminé non lu",
+      "de": "Ungelesen abgeschlossen",
+      "ru": "Непрочитано",
+      "pt": "Concluído não lido"
+    },
+    "需要关注": {
+      "en": "Needs attention",
+      "ja": "要確認",
+      "es": "Requiere atención",
+      "fr": "À vérifier",
+      "de": "Erfordert Aufmerksamkeit",
+      "ru": "Требует внимания",
+      "pt": "Requer atenção"
+    },
+    "去审核 ↗": {
+      "en": "Review ↗",
+      "ja": "確認へ ↗",
+      "es": "Revisar ↗",
+      "fr": "Vérifier ↗",
+      "de": "Prüfen ↗",
+      "ru": "Проверить ↗",
+      "pt": "Revisar ↗"
+    },
+    "进入会话 ↗": {
+      "en": "Open session ↗",
+      "ja": "セッションを開く ↗",
+      "es": "Abrir sesión ↗",
+      "fr": "Ouvrir la session ↗",
+      "de": "Sitzung öffnen ↗",
+      "ru": "Открыть сессию ↗",
+      "pt": "Abrir sessão ↗"
+    },
+    "查看输出 ▤": {
+      "en": "View output ▤",
+      "ja": "出力を見る ▤",
+      "es": "Ver salida ▤",
+      "fr": "Voir la sortie ▤",
+      "de": "Ausgabe anzeigen ▤",
+      "ru": "Показать вывод ▤",
+      "pt": "Ver saída ▤"
+    },
+    "点击进入会话": {
+      "en": "Click to open session",
+      "ja": "クリックしてセッションを開く",
+      "es": "Clic para abrir sesión",
+      "fr": "Cliquer pour ouvrir la session",
+      "de": "Zum Öffnen der Sitzung klicken",
+      "ru": "Нажмите, чтобы открыть сессию",
+      "pt": "Clique para abrir a sessão"
+    },
+    "点击查看输出": {
+      "en": "Click to view output",
+      "ja": "クリックして出力を表示",
+      "es": "Clic para ver la salida",
+      "fr": "Cliquer pour voir la sortie",
+      "de": "Zum Anzeigen der Ausgabe klicken",
+      "ru": "Нажмите, чтобы открыть вывод",
+      "pt": "Clique para ver a saída"
     }
   }
 }
