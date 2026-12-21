@@ -993,13 +993,17 @@
     } : null,
   }
   function DigestCapsule({ node }) {
-    const { trigger, reason, preview, energy } = node.data
+    const { trigger, reason, preview, energy, used, max } = node.data
     const submitted = reason === 'submitted'
+    const globalQuota = ['daily_limit', 'quota_exceeded'].includes(reason)
     const text = submitted
       ? trigger === 'child_report' ? kodeT('已从子会话排障轨迹提炼 1 条待审经验') : kodeT('已提炼 1 条待审经验')
       : reason === 'duplicate' ? kodeT('已扫描子会话汇报，已有相似记忆')
         : reason === 'cooldown' ? kodeT('记忆总结正处于拒绝冷却期')
-          : ['daily_limit', 'quota_exceeded'].includes(reason) ? kodeT('滚动 24 小时配额已满')
+          : globalQuota ? Number.isFinite(used) && Number.isFinite(max)
+            ? kodeT('滚动 24 小时配额已满（{used}/{max}）。审批待审记忆可立即释放配额。', { used, max })
+            : kodeT('滚动 24 小时配额已满')
+          : reason === 'session_quota_exceeded' ? kodeT('此会话的待审记忆已达上限（{used}/{max}）', { used, max })
             : reason === 'out_of_energy' ? Number.isFinite(energy)
               ? kodeT('自动总结能量不足（{energy}/15）', { energy: energy.toFixed(1) }) : kodeT('自动总结能量不足')
             : ['model_empty', 'low_confidence', 'low_signal'].includes(reason) ? kodeT('已扫描子会话汇报，未发现需新增的高置信排障规则')
@@ -1007,7 +1011,7 @@
     return h('div', { className: 'kode-digest-capsule', role: 'status' },
       h('span', null, h('span', { 'aria-hidden': true }, '✦ '), kodeT('自动总结记忆'), ' · ', text),
       submitted && preview && h('span', { className: 'kode-digest-preview', title: preview }, h(MemoryText, { value: preview })),
-      submitted && h('button', { type: 'button', className: 'kode-memory-session-link',
+      (submitted || globalQuota || reason === 'session_quota_exceeded') && h('button', { type: 'button', className: 'kode-memory-session-link',
         onClick: () => openMemoryPage?.({ tab: 'pending' }) }, kodeT('打开审批')))
   }
 

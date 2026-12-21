@@ -10,23 +10,40 @@
 .kode-digest-dot[data-enabled=true]{background:var(--kode-mem-green,var(--dsw-alias-state-success-primary))}
 .kode-digest-trigger-summary{color:var(--dsw-alias-label-secondary)}
 .kode-scope-popover.kode-digest-popover{box-sizing:border-box;width:min(400px,calc(100vw - 32px));max-height:min(520px,65dvh);overflow:auto}
-.kode-digest-inline,.kode-digest-popover{display:grid;gap:8px}
-.kode-host-memory-children{margin:0 0 12px 4px;padding-inline-start:12px;border-inline-start:2px solid var(--dsw-alias-border-l2)}
+.kode-digest-inline,.kode-digest-popover{display:grid;gap:10px}
+/* Status belongs to the switch; the two groups below own the knobs, so the head
+   stays one row at any width instead of wrapping a long sentence into the pill. */
+.kode-digest-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.kode-digest-head-copy{display:grid;gap:2px;min-width:0}
+.kode-digest-head-copy strong{font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
+.kode-digest-head-status{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
+.kode-digest-head-status[data-enabled=true]{color:var(--kode-mem-green,var(--dsw-alias-state-success-primary))}
+.kode-digest-description{line-height:1.6}
+.kode-digest-loading{display:grid;gap:8px;padding:8px 0}
+.kode-host-memory-children{margin:0;padding:0 0 0 12px;border-inline-start:2px solid var(--dsw-alias-border-l2)}
 .kode-host-memory-children .kode-digest-inline{padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-module-platform)}
 .kode-digest-inline .kode-config-note{margin:0}
 .kode-digest-inline[data-inactive=true]{opacity:.55}
 .kode-digest-disabled-note{margin:6px 0 0}
 .kode-host-memory-children .kode-integration-row strong{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.kode-host-memory-children .kode-integration-row:last-child{padding-bottom:0}
-.kode-digest-group{display:grid;gap:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l3)}
+.kode-host-memory-children .kode-integration-row:last-child{padding-bottom:0;border-bottom:0}
+.kode-host-memory-settings>.kode-integration-row:last-child{border-bottom:0}
+.kode-memory-approval-note{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.kode-digest-group{display:grid;gap:10px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l3)}
 .kode-digest-group h4,.kode-digest-group p,.kode-digest-popover p{margin:0}
-.kode-digest-group h4{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.kode-digest-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
-.kode-digest-row .kode-fast-switch,.kode-digest-row .kode-segmented{flex:none}
+.kode-digest-group h4{font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--dsw-alias-label-secondary)}
+.kode-digest-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;font-size:12px}
+.kode-digest-row-copy{flex:1 1 220px;min-width:0;display:grid;gap:2px;color:var(--dsw-alias-label-primary)}
+.kode-digest-row-copy .kode-config-note{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
+.kode-digest-row .kode-fast-switch,.kode-digest-row .kode-segmented,.kode-digest-row .kode-digest-select{flex:none}
+.kode-digest-choices{border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-surface-l1,var(--dsw-alias-bg-module-platform))}
+.kode-digest-choices>button{border-radius:999px;padding:4px 9px;font-size:12px}
 .kode-digest-row .kode-segmented button[aria-pressed=true]{background:var(--dsw-alias-bg-surface-l1);color:var(--dsw-alias-label-primary)}
+.kode-digest-select{min-width:72px;height:28px;padding:4px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-surface-l1,var(--dsw-alias-bg-module-platform));color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+.kode-digest-select:disabled{opacity:.55;cursor:default}
 .kode-digest-capsule{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;width:fit-content;max-width:100%;margin:4px auto;padding:4px 10px;border:1px solid var(--dsw-alias-border-l3);border-radius:12px;color:var(--dsw-alias-label-secondary);font-size:12px}
 .kode-digest-preview{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-@media(max-width:600px){.kode-digest-trigger-summary{display:none}}
+@media(max-width:600px){.kode-digest-trigger-summary{display:none}.kode-digest-row{align-items:flex-start}.kode-digest-row-copy{flex-basis:100%}.kode-digest-inline,.kode-digest-popover{padding:10px}}
 /* Card parts inside the audit comparison: flat body text with inline code and diff marks. */
 .kode-audit .kode-memory-body{padding:0;border-radius:0;background:none;line-height:1.65}
 .kode-audit .kode-memory-body[data-clamped]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;max-height:none;overflow:hidden}

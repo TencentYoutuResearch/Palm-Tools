@@ -151,35 +151,41 @@
         </div>
         {#if digest.enabled}
           <div class="digest-options" role="group" aria-labelledby="digest">
-            <div class="digest-row">
-              <span id="digest-child-report">{tr('settings.integrations.digestChildReport')}</span>
-              <button class="toggle" class:enabled={digest.on_child_report !== false} type="button" role="switch"
-                aria-checked={digest.on_child_report !== false} aria-labelledby="digest-child-report" disabled={busy}
-                onclick={() => digest && saveDigest({ on_child_report: digest.on_child_report === false })}><span></span></button>
-            </div>
-            {#each DIGEST_CHOICES as { field, label, options } (field)}
+            <section class="digest-group" aria-label={tr('settings.integrations.digestTriggers')}>
+              <h4>{tr('settings.integrations.digestTriggers')}</h4>
               <div class="digest-row">
-                <span id={`digest-${field}`}>{tr(`settings.integrations.${label}`)}</span>
-                <div class="digest-segmented" role="group" aria-labelledby={`digest-${field}`}>
-                  {#each [...new Set([...options, digest[field]])].sort((a, b) => a - b) as value (value)}
-                    <button type="button" disabled={busy} aria-pressed={digest[field] === value}
-                      onclick={() => digest && saveDigest({ [field]: value })}>{tr('settings.integrations.digestMinutesShort', { value })}</button>
-                  {/each}
+                <span id="digest-child-report">{tr('settings.integrations.digestChildReport')}</span>
+                <button class="toggle" class:enabled={digest.on_child_report !== false} type="button" role="switch"
+                  aria-checked={digest.on_child_report !== false} aria-labelledby="digest-child-report" disabled={busy}
+                  onclick={() => digest && saveDigest({ on_child_report: digest.on_child_report === false })}><span></span></button>
+              </div>
+              {#each DIGEST_CHOICES as { field, label, options } (field)}
+                <div class="digest-row">
+                  <span id={`digest-${field}`}>{tr(`settings.integrations.${label}`)}</span>
+                  <div class="digest-segmented" role="group" aria-labelledby={`digest-${field}`}>
+                    {#each [...new Set([...options, digest[field]])].sort((a, b) => a - b) as value (value)}
+                      <button type="button" disabled={busy} aria-pressed={digest[field] === value}
+                        onclick={() => digest && saveDigest({ [field]: value })}>{tr('settings.integrations.digestMinutesShort', { value })}</button>
+                    {/each}
+                  </div>
                 </div>
+              {/each}
+            </section>
+            <section class="digest-group" aria-label={tr('settings.integrations.digestQuota')}>
+              <h4>{tr('settings.integrations.digestQuota')}</h4>
+              <div class="digest-row">
+                <div class="digest-row-copy">
+                  <label for="digest-max_daily_proposals">{tr('settings.integrations.digestDailyLimit')}</label>
+                  <p class="row-desc">{tr('settings.integrations.digestQuotaHelp')}</p>
+                </div>
+                <select id="digest-max_daily_proposals" class="digest-select" disabled={busy} value={digest.max_daily_proposals}
+                  onchange={(event) => saveDigest({ max_daily_proposals: Number(event.currentTarget.value) })}>
+                  {#each Array.from({ length: 50 }, (_, index) => index + 1) as value (value)}
+                    <option {value}>{value}</option>
+                  {/each}
+                </select>
               </div>
-            {/each}
-            <div class="digest-row">
-              <div>
-                <label for="digest-max_daily_proposals">{tr('settings.integrations.digestDailyLimit')}</label>
-                <p class="row-desc">{tr('settings.integrations.digestQuotaHelp')}</p>
-              </div>
-              <select id="digest-max_daily_proposals" disabled={busy} value={digest.max_daily_proposals}
-                onchange={(event) => saveDigest({ max_daily_proposals: Number(event.currentTarget.value) })}>
-                {#each Array.from({ length: 50 }, (_, index) => index + 1) as value (value)}
-                  <option {value}>{value}</option>
-                {/each}
-              </select>
-            </div>
+            </section>
           </div>
         {/if}
       </div>
@@ -300,13 +306,24 @@
   .feature.stack { flex-direction: column; align-items: stretch; gap: 12px; }
   .feature > div { min-width: 0; }
   .digest-heading, .digest-row { display: flex; justify-content: space-between; align-items: center; gap: 12px 24px; }
-  .digest-options { margin-inline-start: 4px; padding: 2px 12px; border-inline-start: 2px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); }
+  .digest-options { margin-inline-start: 4px; padding: 8px 12px; border-inline-start: 2px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); }
+  .digest-group + .digest-group { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--bd-default); }
+  .digest-group h4 { margin: 0 0 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--fg-tertiary); }
   .digest-row { flex-wrap: wrap; min-height: 44px; padding: 6px 0; font-size: 13px; }
+  .digest-row > span, .digest-row-copy { flex: 1 1 220px; min-width: 0; }
+  .digest-row-copy { display: grid; gap: 2px; }
+  .digest-row-copy .row-desc { font-size: 12px; line-height: 1.5; color: var(--fg-tertiary); }
   .digest-row + .digest-row { border-top: 1px solid var(--bd-default); }
+  .digest-group:first-child .digest-row:first-of-type { border-top: 0; }
   .digest-segmented { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--bd-default); border-radius: 999px; background: var(--bg-base); }
   .digest-segmented button { min-width: 32px; padding: 4px 8px; border: 1px solid transparent; border-radius: 999px; background: none; color: var(--fg-secondary); font: inherit; cursor: pointer; }
   .digest-segmented button:hover:not(:disabled) { color: inherit; }
   .digest-segmented button[aria-pressed="true"] { border-color: var(--bd-default); background: var(--bg-elevated); color: inherit; }
+  .digest-select { flex: none; padding: 6px 10px; border: 1px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); color: inherit; font-size: 13px; }
+  @media (max-width: 520px) {
+    .digest-row { align-items: flex-start; }
+    .digest-row > span, .digest-row-copy { flex-basis: 100%; }
+  }
   .path-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .number-row { flex: none; display: flex; gap: 8px; align-items: center; }
   .number-input { width: 82px; padding: 6px 10px; border: 1px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); color: inherit; font-size: 13px; }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-import { check, deployDisplayTexts, dictionaries, readTable, templateDisplayTexts } from '../scripts/i18n-table.js'
+import { check, deployDisplayTexts, dictionaries, isUiCopy, readTable, scanChinese, templateDisplayTexts } from '../scripts/i18n-table.js'
 
 const table = await readTable()
 const source = await readAgentClientSource()
@@ -181,4 +181,26 @@ test('the package ships localized plugin metadata for every declared language', 
   assert.match(await readFile(new URL(`../${zh.meta.detail}`, import.meta.url), 'utf8'), /界面语言/)
   const en = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'))
   assert.equal(en.meta.detail, 'README.md')
+})
+
+test('settings surfaces carry every interface language and no untranslated static copy', async () => {
+  const files = ['settings-page.js', 'host-settings.js', 'capability-hub.js', 'integration-hub.js', 'workspace-sidebar.js', 'memory-page.js']
+    .map(name => `src/agent-client/${name}`)
+  const languages = table.$languages.filter(language => language !== table.$source)
+  for (const file of files) {
+    const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8')
+    for (const [, key] of source.matchAll(/\bkodeT\('([^']+)'/g)) {
+      assert.ok(table.messages[key], `${file}: kodeT("${key}") has no row`)
+      for (const language of languages) assert.ok(table.messages[key][language], `${file}: "${key}" has no ${language}`)
+    }
+  }
+  // The code fragment below is a regex literal, not display copy.
+  const leftovers = (await scanChinese()).filter(entry => files.includes(entry.file) && isUiCopy(entry.text)
+    && !(entry.text in table.messages) && !entry.text.includes('Unknown operation'))
+  assert.deepEqual(leftovers.map(entry => `${entry.file}:${entry.line} ${entry.text}`), [])
+  for (const key of ['SSH 远端主机', '每日提议上限', '审批通过会释放配额，拒绝冷却单独计算。', '{name} 安装作用域', '{name} 的 {target}：{action}']) {
+    for (const language of languages) assert.ok(table.messages[key]?.[language], `${key}/${language}`)
+  }
+  assert.equal(table.messages['SSH 远端主机'].en, 'Remote SSH hosts')
+  assert.equal(table.messages['{name} 安装作用域'].en, '{name} install scope')
 })

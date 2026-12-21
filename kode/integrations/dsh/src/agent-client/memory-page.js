@@ -295,6 +295,7 @@
     const childLabel = kodeT('子会话汇报时立即总结')
     const childEnabled = config?.on_child_report !== false
     const inactive = busy || disabled || memoryDisabled
+    const optionsInactive = inactive || !config?.enabled
     const summary = config && (config.enabled
       ? childEnabled ? kodeT('已开启 · 子会话 + 空闲 {n}m', { n: config.idle_minutes }) : kodeT('已开启 · 空闲 {n}m', { n: config.idle_minutes })
       : kodeT('已关闭'))
@@ -314,32 +315,42 @@
           void save({ bot_overrides })
         },
       }))
-    const choices = (label, field, values, unit = '') => h('div', { className: 'kode-segmented', role: 'group', 'aria-label': label },
+    const choices = (label, field, values, unit = '') => h('div', { className: 'kode-segmented kode-digest-choices', role: 'group', 'aria-label': label },
       ...[...new Set([...values, config[field]])].sort((a, b) => a - b).map(value =>
-        h('button', { key: value, type: 'button', disabled: inactive, 'aria-pressed': config[field] === value,
+        h('button', { key: value, type: 'button', disabled: optionsInactive, 'aria-pressed': config[field] === value,
           onClick: () => save({ [field]: value }) }, value + unit)))
     const idleLabel = kodeT('对话空闲自动总结')
     const limitLabel = kodeT('滚动 24 小时配额')
+    const triggerLabel = kodeT('触发时机')
+    // One status line belongs to the switch, while the groups below own the knobs: a long
+    // sentence in the pill (or a bare select next to it) is what made this block hard to read.
     const content = [
-      h('div', { key: 'head', className: 'kode-scope-popover-head' }, h('strong', null, title),
+      h('div', { key: 'head', className: 'kode-digest-head' },
+        h('span', { className: 'kode-digest-head-copy' },
+          h('strong', null, title),
+          summary && h('span', { className: 'kode-digest-head-status', 'data-enabled': config.enabled }, summary)),
         config ? h(FastSwitch, { label: title, checked: config.enabled, disabled: inactive, onChange: enabled => save({ enabled }) })
           : h('span', { className: 'kode-skeleton-control', 'data-control': 'switch', 'aria-hidden': true })),
-      h('p', { key: 'description', className: 'kode-config-note' }, kodeT('支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。')),
+      h('p', { key: 'description', className: 'kode-config-note kode-digest-description' }, kodeT('支持全部 Agent 后端。父会话在子会话汇报，或空闲、压缩、关闭时提炼可复用经验，送入待审批队列；低信号内容自动跳过。')),
       error && h('p', { key: 'error', role: 'alert' }, error),
-      config && h(React.Fragment, { key: 'settings' },
-        h('section', { className: 'kode-digest-group', 'aria-label': kodeT('触发时机') },
-          h('h4', null, kodeT('触发时机')),
+      config ? h(React.Fragment, { key: 'settings' },
+        h('section', { className: 'kode-digest-group', 'aria-label': triggerLabel },
+          h('h4', null, triggerLabel),
           h('div', { className: 'kode-digest-row' },
-            h('div', null, h('span', null, childLabel),
+            h('div', { className: 'kode-digest-row-copy' }, h('span', null, childLabel),
               h('p', { className: 'kode-config-note' }, kodeT('收到子会话完成、受阻或任务板汇报后，读取其排障轨迹提炼经验并在会话内提示'))),
-            h(FastSwitch, { label: childLabel, checked: childEnabled, disabled: inactive, onChange: on_child_report => save({ on_child_report }) })),
-          h('div', { className: 'kode-digest-row' }, h('span', null, idleLabel), choices(idleLabel, 'idle_minutes', [5, 10, 15, 30], 'm'))),
+            h(FastSwitch, { label: childLabel, checked: childEnabled, disabled: optionsInactive, onChange: on_child_report => save({ on_child_report }) })),
+          h('div', { className: 'kode-digest-row' },
+            h('span', { className: 'kode-digest-row-copy' }, idleLabel), choices(idleLabel, 'idle_minutes', [5, 10, 15, 30], 'm'))),
         h('section', { className: 'kode-digest-group', 'aria-label': limitLabel },
-          h('div', { className: 'kode-digest-row' }, h('span', null, limitLabel),
-            h('select', { 'aria-label': limitLabel, value: config.max_daily_proposals, disabled: inactive,
+          h('h4', null, limitLabel),
+          h('div', { className: 'kode-digest-row' }, h('span', { className: 'kode-digest-row-copy' }, kodeT('每日提议上限')),
+            h('select', { className: 'kode-digest-select', 'aria-label': limitLabel, value: config.max_daily_proposals, disabled: optionsInactive,
               onChange: event => save({ max_daily_proposals: Number(event.target.value) }) },
             ...Array.from({ length: 50 }, (_, index) => h('option', { key: index + 1, value: index + 1 }, index + 1)))),
-          h('p', { className: 'kode-config-note' }, kodeT('审批通过会释放配额。能量（满格 15）和拒绝冷却单独计算。')))),
+          h('p', { className: 'kode-config-note' }, kodeT('审批通过会释放配额，拒绝冷却单独计算。'))))
+        : h('div', { key: 'loading', className: 'kode-digest-loading', 'aria-busy': true },
+          h(SkeletonBar, { width: '70%' }), h(SkeletonBar, { width: '45%' })),
     ]
     if (variant === 'inline') return h(React.Fragment, null,
       h('div', { className: 'kode-digest-inline', 'data-inactive': memoryDisabled || undefined }, ...content),

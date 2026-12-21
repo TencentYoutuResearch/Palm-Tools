@@ -865,7 +865,7 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.equal(byAgent('silent').Codex.props['data-status'], 'unreported')
   // Login-required is a real button with an explicit accessible name, so Tab + Enter/Space starts the CLI login.
   const docs = byAgent('docs')
-  assert.equal(docs.Codex.type, 'button'); assert.equal(docs.Codex.props.type, 'button'); assert.match(docs.Codex.props['aria-label'], /Codex：docs 需要登录，点击登录/)
+  assert.equal(docs.Codex.type, 'button'); assert.equal(docs.Codex.props.type, 'button'); assert.match(docs.Codex.props['aria-label'], /Codex 的 docs：需要登录，点击登录/)
   assert.ok(!findNode(tree, node => node.type === 'details'), 'the manual-configuration fold is gone')
   const all = findNode(tree, node => node.props?.className === 'kode-mcp-authorize-all')
   assert.deepEqual(all.children, ['一键授权 2 项'], 'docs on Codex is listed twice but counts once; other packages are excluded')
