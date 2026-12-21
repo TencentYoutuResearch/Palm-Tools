@@ -36,6 +36,8 @@ function createSidebarHarness({
   nodes = [],
   directoryData,
   botsData = { bots: [] },
+  botsByHost = {},
+  greetSessionId = null,
   worktreeLedger = { effective_root_dir: '', settings: {}, repositories: [], supported: true },
   remoteSessions = [],
   initialPanelId = null,
@@ -156,6 +158,15 @@ function createSidebarHarness({
       return { ok: true, json: async () => ({ watches: [], runs: [], tasks: [], revision: 1 }) }
     }
     if (raw.includes('/api/kode/bots')) {
+      if (init?.method === 'POST' && init.body) {
+        const action = JSON.parse(init.body).action
+        if (action === 'greet') return { ok: true, json: async () => ({ bots: [], sessionId: greetSessionId }) }
+        return { ok: true, json: async () => ({ bots: [] }) }
+      }
+      // The local roster and every SSH host's roster are distinct fixtures; a
+      // transport-prefixed read must resolve to that host's own partners.
+      const remoteBots = /^\/api\/kode\/transport\/([^/]+)\/api\/kode\/bots$/.exec(raw)
+      if (remoteBots) return { ok: true, json: async () => (botsByHost[decodeURIComponent(remoteBots[1])] ?? { bots: [] }) }
       return { ok: true, json: async () => botsData }
     }
     if (raw.includes('/api/kode/session-tree')) {
@@ -338,6 +349,18 @@ test('top switcher to SSH host enters isolated remote view (hiding local section
       },
     ],
   }
+  const remoteBotsData = {
+    bots: [
+      {
+        id: 'bot-cvm',
+        name: 'CVM 值守',
+        home: '/home/marx/.kode/bots/bot-cvm',
+        workspace: '/home/marx/.kode/bots/bot-cvm',
+        main_session_id: 's-cvm-bot',
+        sessions: [{ id: 's-cvm-bot' }, { id: 's-cvm-side' }],
+      },
+    ],
+  }
   const directoryData = {
     hosts: [
       {
@@ -363,9 +386,12 @@ test('top switcher to SSH host enters isolated remote view (hiding local section
         node_id: 'ssh-marx',
         status: 'online',
         workspaces: [
+          { id: 'ws-cvm-bot', title: 'CVM 值守', path: '/home/marx/.kode/bots/bot-cvm', sessionIds: ['s-cvm-bot'] },
           { id: 'ws-cvm', title: 'cvm-test', path: '/home/marx/cvm-test', sessionIds: ['s-ssh-1'] },
         ],
         sessions: [
+          { id: 's-cvm-bot', title: 'CVM 值守主会话', cwd: '/home/marx/.kode/bots/bot-cvm' },
+          { id: 's-cvm-side', title: 'CVM 值守子会话', cwd: '/home/marx/.kode/bots/bot-cvm' },
           { id: 's-ssh-1', title: 'SSH 任务', cwd: '/home/marx/cvm-test' },
         ],
         pinnedSessionIds: [],
@@ -389,7 +415,7 @@ test('top switcher to SSH host enters isolated remote view (hiding local section
     ],
   }
 
-  const h = createSidebarHarness({ nodes, directoryData, botsData, worktreeLedger, initialPanelId: 'kode-memory' })
+  const h = createSidebarHarness({ nodes, directoryData, botsData, botsByHost: { 'ssh-marx': remoteBotsData }, worktreeLedger, initialPanelId: 'kode-memory' })
   const newSessionBtn = { type: 'NewSessionButton', props: {}, children: [] }
   const localProps = makeSidebarProps(
     {
@@ -430,6 +456,10 @@ test('top switcher to SSH host enters isolated remote view (hiding local section
     'local sidebar must not render expandable remote device list below Workspaces')
   assert.ok(findAll(localSidebar, n => n.props?.['data-kode-section-key'] === 'bots').length === 1)
   assert.ok(findAll(localSidebar, n => n.props?.['data-kode-section-key'] === 'worktrees').length === 1)
+  const localBots = findAll(localSidebar, n => n.props?.['data-kode-section-key'] === 'bots')[0]
+  assert.match(collectText(localBots), /小奏/)
+  assert.match(collectText(localBots), /助手/)
+  assert.doesNotMatch(collectText(localBots), /CVM 值守/, 'local Partners show this device\'s roster only')
 
   // 2. Switch to marx-cvm (paired SSH host) via top switcher -> isolated remote SSH view
   h.fetchCalls.length = 0
@@ -466,7 +496,8 @@ test('top switcher to SSH host enters isolated remote view (hiding local section
   assert.ok(returnBtn, 'dedicated return-to-local button is present in remote SSH switcher')
   assert.equal(returnBtn.props['aria-label'], '返回此设备')
 
-  // Render sidebar on ssh-marx -> local Partners, Worktree, and local Workspaces are ALL hidden
+  // Render sidebar on ssh-marx -> the host's own Partners section is present,
+  // while local Worktree and local management actions stay hidden.
   const sshProps = makeSidebarProps(
     { ids: ['s-ssh-1'], byId: { 's-ssh-1': { id: 's-ssh-1', title: 'SSH 任务', blank: false } }, phase: 'ready' },
     { items: [{ workspaceId: 'ws-cvm', title: 'cvm-test', path: '/home/marx/cvm-test', sessionIds: ['s-ssh-1'] }], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' },
@@ -476,27 +507,40 @@ test('top switcher to SSH host enters isolated remote view (hiding local section
   const sshSidebar = h.render(() => h.sidebarShell.component(sshProps), 'sidebar')
   assert.equal(sshSidebar.props['data-device-scope'], 'remote')
   assert.equal(sshSidebar.props['data-remote-kind'], 'ssh')
-  assert.equal(findAll(sshSidebar, n => n.props?.['data-kode-section-key'] === 'bots').length, 0, 'local Partners section is hidden in SSH remote view')
+  const sshBots = findAll(sshSidebar, n => n.props?.['data-kode-section-key'] === 'bots')
+  assert.equal(sshBots.length, 1, 'SSH remote view shows the active host\'s own Partners section')
+  assert.match(collectText(sshBots[0]), /CVM 值守/, 'SSH roster comes from that host\'s /api/kode/bots')
+  assert.doesNotMatch(collectText(sshBots[0]), /小奏|助手/, 'local partners never leak into the SSH roster')
+  assert.equal(findAll(sshBots[0], n => n.props?.['aria-label'] === '全部伙伴').length, 0, 'kode-bots panel button is hidden on a remote host')
+  assert.equal(findAll(sshBots[0], n => n.props?.['aria-label'] === '新建伙伴').length, 0, 'partner creation is hidden on a remote host')
+  assert.equal(findAll(sshBots[0], n => n.props?.className === 'kode-bot-gear').length, 0, 'partner settings remain local-only')
   assert.equal(findAll(sshSidebar, n => n.props?.['data-kode-section-key'] === 'worktrees').length, 0, 'local Worktree section is hidden in SSH remote view')
   assert.match(collectText(sshSidebar), /SSH 连接 · 在线/)
 
-  // Only ssh-marx's own workspaces and sessions appear — zero local workspaces or local bot rows
+  // Only ssh-marx's own workspaces and sessions appear — zero local workspaces,
+  // and that host's partner-owned folder/sessions are folded out of Workspaces.
   const sshNative = findAll(sshSidebar, n => n.type === 'NativeWorkspaces')[0]
   const sshWsItems = sshNative.props.useWorkspaces(s => s.items)
   assert.deepEqual(
     plain(sshWsItems.map(w => [w.workspaceId, w.sessionIds])),
     [['ws-cvm', ['s-ssh-1']]],
-    'SSH remote sidebar shows ONLY active SSH host workspaces, never local workspaces',
+    'SSH remote sidebar shows ONLY active SSH host workspaces, never local workspaces or its partner folder',
   )
   const sshSessionIds = sshNative.props.useSessions(s => s.ids)
-  assert.deepEqual(plain(sshSessionIds), ['s-ssh-1'])
+  assert.deepEqual(plain(sshSessionIds), ['s-ssh-1'], 'partner-owned conversations are not duplicated under Workspaces')
 
-  // Local bots, session-tree, and worktree ledger must NEVER hit /api/kode/transport/ssh-marx/...
+  // The SSH view reads exactly one host-routed roster and never rereads the
+  // local roster, opens a cross-host watches poll, or transports local-only data.
+  const remoteBotsReads = h.fetchCalls.filter(c => c.method === 'GET' && c.url === '/api/kode/transport/ssh-marx/api/kode/bots')
+  assert.equal(remoteBotsReads.length, 1, 'one host-routed roster read for the active SSH host')
+  assert.equal(h.fetchCalls.filter(c => c.method === 'GET' && c.url === '/api/kode/bots').length, 0, 'local roster is not read while on an SSH host')
   const leakedRemoteCalls = h.fetchCalls
     .map(c => c.url)
     .filter(url => url.startsWith('/api/kode/transport/ssh-marx/')
-      && (/\/api\/kode\/(?:bots|session-tree|worktrees\/ledger)/.test(url)))
-  assert.deepEqual(leakedRemoteCalls, [], 'local bots, session tree, and worktree ledger stay pinned to local')
+      && (/\/api\/kode\/(?:session-tree|worktrees\/ledger)/.test(url) || url.includes('watches=1')))
+  assert.deepEqual(leakedRemoteCalls, [], 'session tree, worktree ledger and watches long poll stay pinned to local')
+  assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/kode/transport/') && c.url.includes('bots?watches=1')).length, 0,
+    'no cross-host watches long connection')
 
   // 3. Create a remote session from inside the isolated SSH view -> stays on SSH host and opens RemoteDeviceConversation
   const createTrigger = findAll(sshSidebar, n => n.props?.['data-kode-remote-create'] === 'true')[0]
@@ -538,6 +582,8 @@ test('top switcher to SSH host enters isolated remote view (hiding local section
   assert.ok(restoredBots, 'local Partners section restores after returning to local device')
   assert.match(collectText(restoredBots), /小奏/)
   assert.match(collectText(restoredBots), /助手/)
+  assert.doesNotMatch(collectText(restoredBots), /CVM 值守/, 'returning to this device swaps back to the local roster')
+  assert.equal(findAll(restoredBots, n => n.props?.['aria-label'] === '全部伙伴').length, 1, 'local management buttons restore')
   assert.ok(restoredWorktrees, 'local Worktree section restores after returning to local device')
   assert.match(collectText(restoredWorktrees), /palm-tools/)
   assert.match(collectText(restoredWorktrees), /feat-ux/)
@@ -686,4 +732,131 @@ test('standalone SSH host is switchable from DeviceSwitcherBar, enters isolated 
   findAll(sshBar, n => n.type === 'Menu')[0].props.onSelect('__local__')
   await flush()
   assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: {} })
+})
+
+test('SSH device switches to its own partner roster, opens remote conversations and keeps local partner management local', async () => {
+  const nodes = [
+    { node_id: 'self-mac', display_name: 'MARXWA', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
+    { node_id: 'ssh-marx', display_name: 'marx-cvm', is_local: false, online: true, preferred_transport: 'ssh', transports: { ssh: { host: 'marx-cvm' } } },
+    { node_id: 'ssh-build', display_name: 'build-box', is_local: false, online: true, preferred_transport: 'ssh', transports: { ssh: { host: 'ssh-build' } } },
+  ]
+  const botsData = { bots: [
+    { id: 'local-bot', name: '本机伙伴', home: '/local/bots/local-bot', workspace: '/local/bots/local-bot', main_session_id: 's-local-bot', sessions: [{ id: 's-local-bot' }] },
+  ] }
+  const botsByHost = {
+    'ssh-marx': { bots: [
+      { id: 'cvm-bot', name: 'CVM 值守', home: '/home/marx/.kode/bots/cvm-bot', workspace: '/home/marx/.kode/bots/cvm-bot', main_session_id: 's-cvm-bot', sessions: [{ id: 's-cvm-bot' }, { id: 's-cvm-side' }] },
+      { id: 'cvm-greet', name: 'CVM 校对', home: '/home/marx/.kode/bots/cvm-greet', workspace: '/home/marx/.kode/bots/cvm-greet', main_session_recoverable: true, sessions: [] },
+    ] },
+    'ssh-build': { bots: [
+      { id: 'build-bot', name: '构建值守', home: '/srv/bots/build-bot', workspace: '/srv/bots/build-bot', main_session_id: 's-build-bot', sessions: [{ id: 's-build-bot' }] },
+    ] },
+  }
+  const directoryData = { hosts: [
+    {
+      id: 'local', name: '此计算机', status: 'online',
+      workspaces: [{ id: 'ws-local', title: 'local-app', path: '/local/app', sessionIds: ['s-local'] }],
+      sessions: [{ id: 's-local', title: '本地任务', cwd: '/local/app' }], pinnedSessionIds: [], archivedSessionIds: [],
+    },
+    {
+      id: 'ssh-marx', name: 'marx-cvm', node_id: 'ssh-marx', status: 'online',
+      workspaces: [
+        { id: 'ws-cvm-bot', title: 'CVM 值守', path: '/home/marx/.kode/bots/cvm-bot', sessionIds: ['s-cvm-bot'] },
+        { id: 'ws-cvm', title: 'cvm-test', path: '/home/marx/cvm-test', sessionIds: ['s-ssh-1'] },
+      ],
+      sessions: [
+        { id: 's-cvm-bot', title: 'CVM 值守主会话', cwd: '/home/marx/.kode/bots/cvm-bot' },
+        { id: 's-cvm-side', title: 'CVM 值守子会话', cwd: '/home/marx/.kode/bots/cvm-bot' },
+        { id: 's-ssh-1', title: 'SSH 任务', cwd: '/home/marx/cvm-test' },
+      ], pinnedSessionIds: [], archivedSessionIds: [],
+    },
+    {
+      id: 'ssh-build', name: 'build-box', node_id: 'ssh-build', status: 'online',
+      workspaces: [{ id: 'ws-build', title: 'firmware', path: '/srv/firmware', sessionIds: ['s-b1'] }],
+      sessions: [{ id: 's-b1', title: 'Build job', cwd: '/srv/firmware' }], pinnedSessionIds: [], archivedSessionIds: [],
+    },
+  ] }
+  const opened = []
+  const propsFor = (ids, items) => makeSidebarProps(
+    { ids, byId: Object.fromEntries(ids.map(id => [id, { id, title: id, blank: false }])), phase: 'ready' },
+    { items, archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' },
+    { open: id => opened.push(id) },
+  )
+  const h = createSidebarHarness({ nodes, directoryData, botsData, botsByHost, greetSessionId: 's-cvm-greeted' })
+  const renderSidebar = async props => {
+    h.render(() => h.sidebarShell.component(props), 'sidebar')
+    await flush()
+    return h.render(() => h.sidebarShell.component(props), 'sidebar')
+  }
+  const rosterOf = sidebar => findAll(sidebar, n => n.props?.['data-kode-section-key'] === 'bots')[0]
+  const rosterReads = () => h.fetchCalls.filter(c => c.method === 'GET' && c.url.includes('/api/kode/bots') && !c.url.includes('watches=1')).map(c => c.url)
+  const localProps = propsFor(['s-local'], [{ workspaceId: 'ws-local', title: 'local-app', path: '/local/app', sessionIds: ['s-local'] }])
+
+  // 1. This device reads its local roster, with the local management actions.
+  const localSidebar = await renderSidebar(localProps)
+  assert.equal(localSidebar.props['data-device-scope'], 'local')
+  assert.match(collectText(rosterOf(localSidebar)), /本机伙伴/)
+  assert.equal(findAll(rosterOf(localSidebar), n => n.props?.['aria-label'] === '全部伙伴').length, 1)
+  assert.equal(findAll(rosterOf(localSidebar), n => n.props?.['aria-label'] === '新建伙伴').length, 1)
+
+  // 2. Switch to marx-cvm -> only that host's roster is read and rendered.
+  h.fetchCalls.length = 0
+  const switcher = h.render(() => h.switcher({ wide: true, children: null }), 'switcher')
+  await findAll(switcher, n => n.type === 'Menu')[0].props.onSelect('ssh-marx')
+  await flush()
+  const sshProps = propsFor(['s-ssh-1'], [{ workspaceId: 'ws-cvm', title: 'cvm-test', path: '/home/marx/cvm-test', sessionIds: ['s-ssh-1'] }])
+  const sshSidebar = await renderSidebar(sshProps)
+  const sshRoster = rosterOf(sshSidebar)
+  assert.ok(sshRoster)
+  assert.match(collectText(sshRoster), /CVM 值守/)
+  assert.match(collectText(sshRoster), /CVM 校对/)
+  assert.doesNotMatch(collectText(sshRoster), /本机伙伴|构建值守/, 'SSH roster never mixes this device or another host\'s partners')
+  assert.deepEqual(rosterReads(), ['/api/kode/transport/ssh-marx/api/kode/bots'], 'the only roster read is the active host\'s transport bots endpoint')
+  assert.equal(findAll(sshRoster, n => n.props?.['aria-label'] === '全部伙伴').length, 0)
+  assert.equal(findAll(sshRoster, n => n.props?.['aria-label'] === '新建伙伴').length, 0)
+  assert.equal(findAll(sshRoster, n => n.props?.className === 'kode-bot-gear').length, 0)
+  assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/kode/transport/') && c.url.includes('watches=1')).length, 0,
+    'remote rosters do not open a cross-host watches long poll')
+  const sshNative = findAll(sshSidebar, n => n.type === 'NativeWorkspaces')[0]
+  assert.deepEqual(plain(sshNative.props.useWorkspaces(s => s.items).map(w => [w.workspaceId, w.sessionIds])), [['ws-cvm', ['s-ssh-1']]],
+    'this host\'s partner folder and conversations are folded out of Workspaces')
+
+  // 3. Clicking a remote partner opens that host's conversation; greeting a
+  // partner without a main session wakes it on the same host.
+  const openCard = name => findAll(sshRoster, n => n.props?.className === 'kode-bot-open' && n.props?.['aria-label'] === name)[0]
+  assert.ok(openCard('CVM 值守'))
+  openCard('CVM 值守').props.onClick()
+  const openedRemote = h.selectCalls.at(-1)
+  assert.equal(openedRemote?.host, 'ssh-marx', 'remote partner card opens a conversation on the active SSH host')
+  assert.equal(openedRemote?.target?.sessionId ?? opened.at(-1), 's-cvm-bot')
+  assert.deepEqual(plain(h.selectCalls.filter(c => c.host === 'local')), [], 'opening a remote partner never switches back to this device')
+  assert.ok(openCard('CVM 校对'))
+  openCard('CVM 校对').props.onClick()
+  await flush()
+  const greetCall = h.fetchCalls.find(c => c.method === 'POST' && c.body?.action === 'greet')
+  assert.equal(greetCall?.url, '/api/kode/transport/ssh-marx/api/kode/bots', 'greet wakes the partner on its own host')
+  assert.equal(greetCall?.body?.id, 'cvm-greet')
+  assert.ok(opened.includes('s-cvm-greeted'), 'a greeted remote session opens in the SSH scope')
+
+  // 4. Switch to another SSH host -> its own roster; return to this device -> local roster.
+  h.fetchCalls.length = 0
+  h.setHost('ssh-build')
+  const buildProps = propsFor(['s-b1'], [{ workspaceId: 'ws-build', title: 'firmware', path: '/srv/firmware', sessionIds: ['s-b1'] }])
+  const buildSidebar = await renderSidebar(buildProps)
+  const buildRoster = rosterOf(buildSidebar)
+  assert.match(collectText(buildRoster), /构建值守/)
+  assert.doesNotMatch(collectText(buildRoster), /CVM 值守|本机伙伴/)
+  assert.deepEqual(rosterReads(), ['/api/kode/transport/ssh-build/api/kode/bots'])
+
+  const remoteBar = h.render(() => h.switcher({ wide: true, children: null }), 'switcher')
+  const returnBtn = findAll(remoteBar, n => n.props?.['data-kode-return-local'] === 'true')[0]
+  assert.ok(returnBtn)
+  returnBtn.props.onClick()
+  await flush()
+  assert.deepEqual(plain(h.selectCalls.at(-1)), { host: 'local', target: {} })
+  const restored = await renderSidebar(localProps)
+  assert.match(collectText(rosterOf(restored)), /本机伙伴/)
+  assert.doesNotMatch(collectText(rosterOf(restored)), /CVM 值守|构建值守/)
+  assert.equal(findAll(rosterOf(restored), n => n.props?.['aria-label'] === '全部伙伴').length, 1,
+    'local management buttons restore after returning to this device')
 })

@@ -278,6 +278,11 @@
     { id: 'preset:amber', label: '鎏金暖阳', css: 'linear-gradient(105deg, rgba(245,158,11,.18) 0%, rgba(234,88,12,.34) 55%, rgba(217,119,6,.46) 100%)' },
   ]
   const BOTS_COLLAPSED_KEY = 'kode.dsh.botsCollapsed'
+  // Watches are a local long poll. An SSH host's roster uses this inert store so
+  // switching devices neither starts another poll nor mixes local badge facts in.
+  const EMPTY_BOTS_WATCHES = Object.freeze({ data: null, error: '' })
+  const emptyBotsWatchesStore = { subscribe: () => () => {}, getSnapshot: () => EMPTY_BOTS_WATCHES }
+  const EMPTY_AVATAR_LIBRARY = Object.freeze({ avatars: [], loaded: true, error: '' })
   let botsCollapsed = (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem(BOTS_COLLAPSED_KEY) === '1' } catch { return false } })()
   const botsCollapseListeners = new Set()
   const botsCollapseStore = { subscribe: fn => { botsCollapseListeners.add(fn); return () => botsCollapseListeners.delete(fn) }, getSnapshot: () => botsCollapsed }
@@ -545,15 +550,17 @@
       explicitUnread(watches?.unread_notifications?.[bot?.id]),
     )
   }
-  /** 3A: opening a partner clears all of its unread notifications on the server. */
+  /** 3A: opening a partner clears all of its unread notifications on its own host. */
   const markingRead = new Set()
-  function markBotNotificationsRead(bot) {
-    if (!bot?.id || markingRead.has(bot.id) || botNotificationUnread(bot) <= 0) return
-    markingRead.add(bot.id)
-    void botsCall({ action: 'mark_notifications_read', id: bot.id })
-      .then(value => { if (value?.bots) publishBots({ data: value, error: '' }) })
+  function markBotNotificationsRead(bot, host) {
+    const targetHost = host && host !== 'local' ? host : 'local'
+    const key = `${targetHost}:${bot?.id}`
+    if (!bot?.id || markingRead.has(key) || botNotificationUnread(bot) <= 0) return
+    markingRead.add(key)
+    void botsCall({ action: 'mark_notifications_read', id: bot.id }, targetHost)
+      .then(value => { if (value?.bots) publishBots({ data: value, error: '' }, targetHost) })
       .catch(() => { /* The badge stays until the service confirms; the next open retries. */ })
-      .finally(() => markingRead.delete(bot.id))
+      .finally(() => markingRead.delete(key))
   }
   /** The bot's sessions waiting on you (approval, plan review, question), main first. */
   function botSessionIds(bot, catalogById) {
@@ -650,20 +657,21 @@
     ].filter(Boolean).join(' · ')
     return { state, ongoing, delegating, label }
   }
-  function BotsSidebarSection({ wide = true, openSession, expandSidebar, workspacesHidden = false, bindScrollerRef } = {}) {
+  function BotsSidebarSection({ wide = true, openSession, expandSidebar, workspacesHidden = false, bindScrollerRef, host } = {}) {
+    const targetHost = host && host !== 'local' ? host : 'local'
+    const isLocalHost = targetHost === 'local'
     const collapsed = useBotsCollapsed()
     const style = useBotsSidebarStyle()
-    const { data, error } = useBots()
-    const watches = useWatches().data
-    const activeTransportHost = useSyncExternalStore(
-      fn => (typeof transport !== 'undefined' && typeof transport?.subscribe === 'function' ? transport.subscribe(fn) : emptyAvatarSubscribe(fn)),
-      () => (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') : 'local'),
-    )
-    const isLocalHost = activeTransportHost === 'local'
+    const { data, error } = useBots(targetHost)
+    const watchesStoreForHost = isLocalHost && typeof watchesStore === 'object' && watchesStore ? watchesStore : emptyBotsWatchesStore
+    const watches = useSyncExternalStore(watchesStoreForHost.subscribe, watchesStoreForHost.getSnapshot).data
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
     const readStatuses = () => (isLocalHost ? (source?.getSnapshot?.() ?? emptyAvatarStatuses) : emptyAvatarStatuses)
     const readCatalog = () => (isLocalHost ? catalog?.getSnapshot?.()?.byId : undefined)
+    // Local link/status sources never decorate a remote host's roster.
+    const rosterLinks = isLocalHost ? undefined : []
+    const rosterDirSessions = isLocalHost ? undefined : []
     const subscribe = listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
@@ -675,14 +683,14 @@
     // Native list updates for unrelated sessions no longer rerender the section.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches), botVisualState(bot, statuses, rows, watches)]))
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches, rosterLinks), botVisualState(bot, statuses, rows, watches, rosterLinks, rosterDirSessions)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
     const bots = data?.bots ?? []
     const totalUnseen = bots.reduce((sum, bot) => sum + botNotificationUnread(bot, watches), 0)
     const pending = bots.flatMap(bot => botPendingSessions(bot, statuses, catalogById))
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
-    const activity = botsActivitySummary(bots, statuses, catalogById, watches)
+    const activity = botsActivitySummary(bots, statuses, catalogById, watches, rosterLinks)
     const activityDot = activity.state
       ? h('span', { className: 'kode-bots-activity-dot', 'data-status': activity.state, role: 'img', 'aria-label': activity.label, title: activity.label })
       : null
@@ -692,10 +700,10 @@
       // The host view owns the stable roster order; activity only labels the cards.
       const ordered = bots
       const openCompactBot = bot => {
-        markBotNotificationsRead(bot)
+        markBotNotificationsRead(bot, targetHost)
         if (bot.main_session_id) openSession?.(bot.main_session_id)
-        else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession)
-        else openBotStart?.(bot.id)
+        else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, targetHost)
+        else if (isLocalHost) openBotStart?.(bot.id)
       }
       const railSummaryBadge = pendingBadge || (totalUnseen > 0
         ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
@@ -712,7 +720,7 @@
             const botPending = botPendingSessions(bot, statuses, catalogById)
             const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
             const busy = Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)))
-            const state = botVisualState(bot, statuses, catalogById, watches)
+            const state = botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
             return h('button', {
               key: bot.id,
               type: 'button',
@@ -725,14 +733,14 @@
               onClick: () => openCompactBot(bot),
             },
               h('span', { className: 'kode-bot-avatar-frame' },
-                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
+                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state, host: targetHost }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
               botPending.length > 0
                 ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
                 : unread > 0
                   ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread))
                   : busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' }))
           }),
-          h('button', {
+          isLocalHost && h('button', {
             type: 'button',
             className: 'kode-bots-rail-hub',
             title: kodeT('全部伙伴'),
@@ -780,21 +788,21 @@
           }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
             h('rect', { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.4 }),
             h('rect', { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }))),
-          h('button', {
+          isLocalHost && h('button', {
             type: 'button', className: 'kode-bots-header-button', title: kodeT('全部伙伴'), 'aria-label': kodeT('全部伙伴'),
             onClick: event => { event.stopPropagation(); openBotsPage?.() },
           }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
             h('line', { x1: 4, y1: 6.5, x2: 20, y2: 6.5 }),
             h('line', { x1: 4, y1: 12, x2: 20, y2: 12 }),
             h('line', { x1: 4, y1: 17.5, x2: 20, y2: 17.5 }))),
-          h('button', {
+          isLocalHost && h('button', {
             type: 'button', className: 'kode-bots-header-button', title: kodeT('新建伙伴'), 'aria-label': kodeT('新建伙伴'),
             onClick: event => { event.stopPropagation(); openBotStart(null) },
           }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
-        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost })))
+        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost, host: targetHost })))
   }
-  function botBannerStyle(library, bot) {
+  function botBannerStyle(library, bot, host = 'local') {
     const raw = (bot?.banner ?? '').trim()
     if (raw === 'none') return null
     if (raw.startsWith('preset:')) {
@@ -807,13 +815,13 @@
     }
     const art = botArtwork(library, bot)
     const img = art?.banner ?? art?.background
-    if (img) return { kind: 'image', url: sceneUrl(img) }
+    if (img) return { kind: 'image', url: sceneUrl(img, host) }
     return null
   }
   // A bot wears a Kode avatar (animated by its main conversation's state),
   // else its Agent's icon.
   function botArtwork(library, bot) { return bot?.avatar ? library.avatars.find(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar)) : undefined }
-  function sceneUrl(path) { return path && (transport ? transport.path(path, 'local') : path) }
+  function sceneUrl(path, host = 'local') { return path && (transport ? transport.path(path, host) : path) }
   function botOfSession(data, sessionId, catalogById, links) {
     if (!sessionId || !Array.isArray(data?.bots) || !data.bots.length) return undefined
     const byId = catalogById ?? avatarContext?.sessions?.list?.getSnapshot?.()?.byId
@@ -855,8 +863,9 @@
     const mapped = BOT_SETTINGS_TAB_IDS[tab] ?? tab
     return BOT_SETTINGS_TABS.some(([id]) => id === mapped) ? mapped : 'identity'
   }
-  function bindBotMainSession(botId, sessionId) {
-    const data = botsSnapshot.data
+  function bindBotMainSession(botId, sessionId, host) {
+    const snapshot = getBotsSnapshot(host)
+    const data = snapshot.data
     if (!botId || !sessionId || !Array.isArray(data?.bots)) return
     let changed = false
     const bots = data.bots.map(row => {
@@ -867,28 +876,29 @@
       const sessions = hasSession ? row.sessions : [{ id: sessionId }, ...(row.sessions ?? [])]
       return { ...row, main_session_id: sessionId, sessions }
     })
-    if (changed) publishBots({ ...botsSnapshot, data: { ...data, bots } })
+    if (changed) publishBots({ ...snapshot, data: { ...data, bots } }, host)
   }
   const partnerGreetings = new Map()
   let settingsIntent = null
-  function greetPartner(botId) {
-    const pending = partnerGreetings.get(botId)
+  function greetPartner(botId, host) {
+    const key = `${host && host !== 'local' ? host : 'local'}:${botId}`
+    const pending = partnerGreetings.get(key)
     if (pending) return pending
-    const result = botsCall({ action: 'greet', id: botId, idempotency_key: 'bot-greet-' + botId + '-' + Date.now() })
+    const result = botsCall({ action: 'greet', id: botId, idempotency_key: 'bot-greet-' + botId + '-' + Date.now() }, host)
       .then(greeted => {
-        if (greeted?.sessionId) bindBotMainSession(botId, greeted.sessionId)
+        if (greeted?.sessionId) bindBotMainSession(botId, greeted.sessionId, host)
         return greeted
-      }).finally(() => partnerGreetings.delete(botId))
-    partnerGreetings.set(botId, result)
+      }).finally(() => partnerGreetings.delete(key))
+    partnerGreetings.set(key, result)
     return result
   }
 
-  async function recoverPartnerConversation(bot, openSession) {
+  async function recoverPartnerConversation(bot, openSession, host) {
     try {
-      const opened = await greetPartner(bot.id)
+      const opened = await greetPartner(bot.id, host)
       if (opened?.sessionId) await openSession?.(opened.sessionId)
     } catch (error) {
-      openBotStart?.(bot.id, { error: error.message })
+      if (!host || host === 'local') openBotStart?.(bot.id, { error: error.message })
     }
   }
 
@@ -1014,11 +1024,14 @@
     const url = value?.startsWith('data:image/') ? value : value ? `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle` : null
     return { type, avatar: url ? { id: value, url } : null }
   }
-  function useBotAvatarStatus(bot, enabled = true) {
+  function useBotAvatarStatus(bot, enabled = true, host = 'local') {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
+    const remote = host && host !== 'local'
     const subscribe = listener => {
-      if (!enabled) return () => {}
+      // A remote roster has no local status, catalog or watch feed: its badge
+      // state comes from the remote roster's own unread/activity fields.
+      if (!enabled || remote) return () => {}
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       const watches = typeof watchesListeners === 'object' ? watchesListeners : undefined
@@ -1033,7 +1046,7 @@
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
-      if (!enabled || !bot) return 'idle'
+      if (!enabled || !bot || remote) return 'idle'
       const rosterSnap = typeof botsStore === 'object'
         ? botsStore?.getSnapshot?.()
         : (typeof botsSnapshot === 'object' ? botsSnapshot : undefined)
@@ -1046,10 +1059,10 @@
       return botVisualState(currentBot, statuses, byId, watches, undefined, dirSessions)
     })
   }
-  function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus }) {
-    const liveStatus = useBotAvatarStatus(bot, showStatus && explicitStatus === undefined)
+  function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus, host = 'local' }) {
+    const liveStatus = useBotAvatarStatus(bot, showStatus && explicitStatus === undefined, host)
     const status = !showStatus ? 'idle' : (explicitStatus ?? liveStatus ?? 'idle')
-    return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status, preview })
+    return h(AgentAvatar, { profile: botProfile(bot), host, size, status, preview })
   }
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {
@@ -1083,8 +1096,13 @@
     }
     return [...children.values()]
   }
-  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost = (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') === 'local' : true) }) {
-    const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
+  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession, host = 'local', isLocalHost = (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') === 'local' : true) }) {
+    // Avatars and banners live on the roster's own host. The library is a local
+    // service, so a remote roster renders its host-routed media without it.
+    const localLibrary = useAvatarLibrary(isLocalHost && Boolean(data?.bots?.some(bot => bot.avatar)))
+    const library = isLocalHost ? localLibrary : EMPTY_AVATAR_LIBRARY
+    const rosterLinks = isLocalHost ? undefined : []
+    const rosterDirSessions = isLocalHost ? undefined : []
     const style = useBotsSidebarStyle()
     const rawCurrentSessionId = useCurrentSessionId()
     const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
@@ -1099,7 +1117,7 @@
     useEffect(() => { if (collapsed) { clearHoverTimers(); setHovered(null) } }, [collapsed])
     // 3A: switching to a partner's main conversation or one of its child sessions clears its notifications.
     const currentBot = currentSessionId ? (data?.bots ?? []).find(row => row.main_session_id === currentSessionId || (row.sessions ?? []).some(item => item.id === currentSessionId)) : undefined
-    useEffect(() => { if (currentBot) markBotNotificationsRead(currentBot) }, [currentBot?.id, currentBot?.notification_unread])
+    useEffect(() => { if (currentBot) markBotNotificationsRead(currentBot, host) }, [currentBot?.id, currentBot?.notification_unread, host])
     useEffect(() => {
       if (collapsed || !data || !listRoot.current || typeof markDshStartup !== 'function') return
       markDshStartup('partners-rendered', `count=${data.bots.length}`)
@@ -1116,10 +1134,16 @@
     if (collapsed) return null
     if (!data) return h('div', { className: 'kode-bots-list' },
       error
-        ? h('button', { type: 'button', className: 'kode-bot-row', title: error, onClick: event => { event.stopPropagation(); void refreshBots() } }, '伙伴读取失败，点击重试')
+        ? h('button', { type: 'button', className: 'kode-bot-row', title: error, onClick: event => { event.stopPropagation(); void refreshBots(isLocalHost ? undefined : { host }) } }, '伙伴读取失败，点击重试')
         : h('div', { className: 'kode-skeleton', 'aria-busy': true }, h(LoadingStatus, { label: '正在读取伙伴' }),
           h('span', { className: 'kode-bot-row kode-bot-item', 'aria-hidden': true }, h('span', { className: 'kode-bot-avatar-frame' }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '24' })), h('span', { className: 'kode-bot-meta' }, h(SkeletonBar, { width: '5em' }), h(SkeletonBar, { width: '8em', className: 'is-note' })))))
-    const start = bot => openBotStart(bot?.id ?? null)
+    // A remote host has no local Bots page: waking a partner is a conversation
+    // on that host (greet), not a management panel on this device.
+    const start = bot => {
+      if (isLocalHost) openBotStart(bot?.id ?? null)
+      else void recoverPartnerConversation(bot, openSession, host)
+    }
+    const refreshRoster = () => void refreshBots(isLocalHost ? undefined : { host })
     const measurePopover = element => {
       const rect = element?.getBoundingClientRect?.()
       if (!rect) return null
@@ -1132,6 +1156,7 @@
       }
     }
     const scheduleHoverOpen = (botId, element) => {
+      if (!isLocalHost) return
       if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null }
       const coords = measurePopover(element)
       if (!coords) return
@@ -1150,23 +1175,23 @@
         setHovered(null)
       }, 220)
     }
-    const hoveredBot = hovered && data.bots.find(row => row.id === hovered.id)
+    const hoveredBot = isLocalHost && hovered ? data.bots.find(row => row.id === hovered.id) : undefined
     const openHoverChat = async target => {
       clearHoverTimers(); setHovered(null)
-      markBotNotificationsRead(target)
+      markBotNotificationsRead(target, host)
       if (target.main_session_id) { await openSession(target.main_session_id); return }
       if (hoverBusy) return
       setHoverBusy(true)
       try {
-        const greeted = await greetPartner(target.id)
+        const greeted = await greetPartner(target.id, host)
         if (greeted?.sessionId) {
-          bindBotMainSession(target.id, greeted.sessionId)
-          void refreshBots()
+          bindBotMainSession(target.id, greeted.sessionId, host)
+          refreshRoster()
           if (!partnerSettingsPending(target.id)) await openSession(greeted.sessionId)
           return
         }
         if (greeted?.guiSessionId) return
-        void refreshBots()
+        refreshRoster()
       } catch { /* Fall back to opening the bot page if greet is unavailable. */ }
       finally { setHoverBusy(false) }
       start(target)
@@ -1175,17 +1200,17 @@
       clearHoverTimers(); setHovered(null)
       void openBotSettings(target, tab)
     }
-    const openBot = bot => { clearHoverTimers(); setHovered(null); markBotNotificationsRead(bot)
+    const openBot = bot => { clearHoverTimers(); setHovered(null); markBotNotificationsRead(bot, host)
       if (bot.main_session_id) openSession(bot.main_session_id)
-      else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession)
+      else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, host)
       else start(bot)
     }
     const rows = data.bots.map(bot => {
       const main = bot.main_session_id
       const pending = botPendingSessions(bot, statuses, catalogById)
-      const banner = botBannerStyle(library, bot)
+      const banner = botBannerStyle(library, bot, host)
       const state = typeof botVisualState === 'function'
-        ? botVisualState(bot, statuses, catalogById, watches)
+        ? botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
         : (pending.length > 0 ? 'awaiting'
           : watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)) ? 'delegating'
           : botNotificationUnread(bot, watches) > 0 ? 'done' : 'idle')
@@ -1233,7 +1258,7 @@
           'aria-current': row.selected ? 'page' : undefined,
           onClick: () => openBot(row.bot),
         }),
-        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32, status: row.state })),
+        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32, status: row.state, host })),
         h('span', { className: 'kode-bot-meta' },
           h('span', { className: 'kode-bot-meta-top' },
             h('span', { className: 'kode-bot-name' }, row.bot.name),
@@ -1244,7 +1269,7 @@
             row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
             row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
             row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))),
-      gearButton(row))
+      isLocalHost && gearButton(row))
     const railItem = row => h('div', {
       key: row.bot.id,
       className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
@@ -1255,7 +1280,7 @@
     },
       h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
         h('span', { className: 'kode-bot-avatar-frame' },
-          h(BotAvatar, { bot: row.bot, size: 36, status: row.state }),
+          h(BotAvatar, { bot: row.bot, size: 36, status: row.state, host }),
           row.pending.length === 0 && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
           row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
         h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
