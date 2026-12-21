@@ -48,6 +48,7 @@ import { assignCreatedSession, linkCreatedSession } from './session-tree-link.js
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
+import { readSessionListSnapshot } from './session-list-read.js'
 import { previewSessionLineage, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from './attachment-preview-api.js'
 import { expandWorktreeRoot } from './worktree-api.js'
 import { registerBotDispatchApi } from './bot-dispatch-api.js'
@@ -57,7 +58,11 @@ export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
 const PREFIX = '/api/v1/messaging/'
 const READ_REPLY_LIMIT = 1024
-const INACTIVE_BACKOFF = [1, 5, 15, 60]
+const INACTIVE_BACKOFF = [1, 5, 15, 60, 180, 450, 900]
+const ACTIVE_INACTIVE_MAX_TIER = INACTIVE_BACKOFF.length - 1
+const ORPHAN_INACTIVE_TIER = INACTIVE_BACKOFF.length
+const DISPOSED_INACTIVE_TIER = 2
+const ORPHAN_PRUNE_STRIKES = 2
 const INACTIVE_POLL_BUDGET = 48
 const sleep = (ms, signal) => new Promise(resolve => {
   if (signal?.aborted) return resolve()
@@ -192,18 +197,85 @@ export async function apply(ctx, config = {}) {
   let wakeTask
   const resumeInactive = runtimeConfig.resumeInactive !== false && Boolean(ctx.get)
   const resumePollMs = runtimeConfig.resumePollMs ?? 2000
+  const orphanDirectoryTtlMs = Math.min(60_000, Math.max(resumePollMs * 30, 50))
   // Each tier has a fixed delay, so its first entry is always the next due.
   const inactiveQueues = [new Map(), ...INACTIVE_BACKOFF.map(() => new Map())]
   const inactiveProbes = new Map()
+  const tokenRegisteredAt = new Map()
+  const orphanState = new Map()
+  let directoryView = null
   let prunedTokens = false
   if (resumeInactive) for (const id of Object.keys(tokens)) inactiveQueues[0].set(id, 0)
   function removeInactive(id) {
     for (const queue of inactiveQueues) queue.delete(id)
   }
+  function inactiveTier(id) {
+    for (let tier = 0; tier < inactiveQueues.length; tier++) {
+      if (inactiveQueues[tier].has(id)) return tier
+    }
+    return -1
+  }
   function scheduleInactive(id, tier = 0) {
     if (!resumeInactive) return
     removeInactive(id)
     inactiveQueues[tier].set(id, Date.now() + (INACTIVE_BACKOFF[tier - 1] ?? 0) * resumePollMs)
+  }
+  function scheduleDisposedInactive(id) {
+    if (!resumeInactive || !tokens[id]) return
+    if (inactiveTier(id) >= DISPOSED_INACTIVE_TIER) return
+    scheduleInactive(id, DISPOSED_INACTIVE_TIER)
+  }
+  function pruneInactiveToken(id) {
+    delete tokens[id]
+    removeInactive(id)
+    orphanState.delete(id)
+    tokenRegisteredAt.delete(id)
+    prunedTokens = true
+  }
+  function isArchivedSession(id) {
+    const registry = ctx.get?.('workspaceRegistry') ?? ctx.workspaceRegistry
+    return Boolean(registry?.archivedSessionIds?.includes(String(id)))
+  }
+  function isLiveSession(id) {
+    return Boolean(active.has(id) || installing.has(id) || ctx.agents.get?.(id) || ctx.sessions?.get?.(id) || ctx.get?.('sessions')?.get?.(id))
+  }
+  async function classifyOrphanToken(id, controller) {
+    if (typeof controller?.list !== 'function') return 'unknown'
+    const registry = ctx.get?.('workspaceRegistry') ?? ctx.workspaceRegistry
+    if (!Array.isArray(registry?.archivedSessionIds)) return 'unknown'
+    const sessionId = String(id)
+    if (isLiveSession(id) || registry.archivedSessionIds.includes(sessionId)) {
+      orphanState.delete(id)
+      return 'known'
+    }
+    let snap
+    try {
+      snap = await readSessionListSnapshot(controller, stop.signal, {
+        maxAgeMs: orphanDirectoryTtlMs,
+        source: 'kode:wake-inactive',
+      })
+    } catch {
+      return 'unknown'
+    }
+    if (!snap || snap.stale || !Array.isArray(snap.directory?.items)) return 'unknown'
+    if (isLiveSession(id) || isArchivedSession(id)) {
+      orphanState.delete(id)
+      return 'known'
+    }
+    if (!directoryView || directoryView.owner !== snap.owner || directoryView.revision !== snap.revision || directoryView.at !== snap.at) {
+      directoryView = {
+        owner: snap.owner,
+        revision: snap.revision,
+        at: snap.at,
+        ids: new Set(snap.directory.items.map(item => item?.sessionId).filter(Boolean)),
+      }
+    }
+    if (directoryView.ids.has(sessionId)) {
+      orphanState.delete(id)
+      return 'known'
+    }
+    if ((tokenRegisteredAt.get(id) ?? 0) > snap.at) return 'unknown'
+    return { orphan: true, snapshotAt: snap.at }
   }
   let runtimeReady = !(runtimeConfig.agentRuntime !== false && ctx.inject && ctx.get?.('llm'))
   let saving = Promise.resolve()
@@ -392,7 +464,9 @@ export async function apply(ctx, config = {}) {
       runtime: 'dsh', owner_token: tokens[agent.id] ?? null,
     }, stop.signal)
     tokens[agent.id] = registration.owner_token
-    scheduleInactive(agent.id)
+    tokenRegisteredAt.set(agent.id, Date.now())
+    orphanState.delete(agent.id)
+    scheduleDisposedInactive(agent.id)
     await persist()
     const client = admin.forSession(registration.owner_token)
     // All sessions attached at startup can share the initial hint. A subsequent
@@ -965,7 +1039,7 @@ export async function apply(ctx, config = {}) {
   ctx.on('agent/disposed', ({ agent }) => {
     installRetryAt.delete(agent.id)
     const entry = active.get(agent.id)
-    if (tokens[agent.id] && (!entry || entry.agent === agent)) scheduleInactive(agent.id)
+    if (tokens[agent.id] && (!entry || entry.agent === agent)) scheduleDisposedInactive(agent.id)
     if (!entry || entry.agent !== agent) return
     active.delete(agent.id); disposeEntry(entry)
     void entry.client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {}).catch(() => {})
@@ -1073,7 +1147,8 @@ export async function apply(ctx, config = {}) {
   async function resumeSession(id, tier, controller) {
     const token = tokens[id]
     const current = () => canWake(id) && tokens[id] === token
-    const backoff = () => { if (current()) scheduleInactive(id, Math.min(tier + 1, INACTIVE_BACKOFF.length)) }
+    const nextTier = tier >= ORPHAN_INACTIVE_TIER ? ORPHAN_INACTIVE_TIER : Math.min(tier + 1, ACTIVE_INACTIVE_MAX_TIER)
+    const backoff = () => { if (current()) scheduleInactive(id, nextTier) }
     let pending
     try {
       pending = await admin.forSession(token).call(`${PREFIX}sessions/${encodeURIComponent(id)}/pending`, undefined, stop.signal)
@@ -1084,14 +1159,28 @@ export async function apply(ctx, config = {}) {
       if ((error.status === 401 && error.message === 'kode backend (401): unauthorized')
         || (error.status === 403 && error.message === 'kode backend (403): foreign session')
         || (error.status === 404 && /^kode backend \(404\): (unknown session|session not found|session deleted)$/.test(error.message))) {
-        delete tokens[id]
-        removeInactive(id)
-        prunedTokens = true
+        pruneInactiveToken(id)
       } else backoff()
       return
     }
     if (!current()) return
-    if (!pending?.pending) { backoff(); return }
+    if (!pending?.pending) {
+      const status = await classifyOrphanToken(id, controller)
+      if (!current()) return
+      if (status && typeof status === 'object' && status.orphan) {
+        const prev = orphanState.get(id)
+        const strikes = !prev?.strikes ? 1 : (status.snapshotAt > prev.snapshotAt ? prev.strikes + 1 : prev.strikes)
+        if (strikes >= ORPHAN_PRUNE_STRIKES) {
+          pruneInactiveToken(id)
+          return
+        }
+        orphanState.set(id, { ...prev, strikes, snapshotAt: status.snapshotAt })
+        scheduleInactive(id, ORPHAN_INACTIVE_TIER)
+        return
+      }
+      backoff()
+      return
+    }
     try {
       await ensureUnarchivedForWake(id)
       if (!current()) return
@@ -1105,10 +1194,36 @@ export async function apply(ctx, config = {}) {
       try { result = await Promise.race([controller.resolveAgent(id), cancelled]) }
       finally { stop.signal.removeEventListener('abort', aborted) }
       if (stop.signal.aborted) return
-      if (!result?.agent) throw new Error(result?.error?.message ?? 'Session controller did not return an agent')
+      if (!result?.agent) {
+        throw Object.assign(
+          new Error(result?.error?.message ?? 'Session controller did not return an agent'),
+          result?.error?.code ? { code: result.error.code } : {},
+        )
+      }
+      orphanState.delete(id)
       await install(result.agent)
     } catch (error) {
       if (stop.signal.aborted) return
+      if ((error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') && !isArchivedSession(id)) {
+        const status = await classifyOrphanToken(id, controller)
+        if (!current()) return
+        if (status && typeof status === 'object' && status.orphan) {
+          pruneInactiveToken(id)
+          ctx.logger.warn('Kode pruned missing inactive session token %s: %s', id, error.message)
+          return
+        }
+        const prev = orphanState.get(id)
+        const missingStrikes = (prev?.missingStrikes ?? 0) + 1
+        if (missingStrikes >= ORPHAN_PRUNE_STRIKES) {
+          pruneInactiveToken(id)
+          ctx.logger.warn('Kode pruned missing inactive session token %s: %s', id, error.message)
+          return
+        }
+        orphanState.set(id, { ...prev, missingStrikes })
+        scheduleInactive(id, ORPHAN_INACTIVE_TIER)
+        ctx.logger.warn('Kode could not resume session %s: %s', id, error.message)
+        return
+      }
       backoff()
       ctx.logger.warn('Kode could not resume session %s: %s', id, error.message)
     }

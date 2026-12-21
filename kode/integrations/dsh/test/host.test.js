@@ -1080,3 +1080,290 @@ test('catalog retains complete entries within a 10KB response', () => {
   assert.equal(compact.sessions, undefined)
   assert.deepEqual(compact.delegationRoles, large.delegationRoles.slice(0, compact.delegationRoles.length))
 })
+
+test('wakeInactive reaches 15-minute long-tail backoff ceiling and agent/disposed starts conservatively without resetting higher tiers', async t => {
+  let now = 200_000
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-wake-longtail-'))
+  const tokenPath = join(root, 'token'), statePath = join(root, 'state.json')
+  await writeFile(tokenPath, 'admin')
+  await writeFile(statePath, JSON.stringify({
+    'cold-long': 'tok-cold-long',
+    'cold-preserve': 'tok-cold-preserve',
+  }))
+  const disposers = [], listeners = new Map(), counts = new Map()
+  const liveAgents = new Map()
+  const makeAgent = id => ({
+    id,
+    isKodeNativeAgent: true,
+    disposed: false,
+    session: { header: { title: id }, snapshotEvents: () => [] },
+    followup() {},
+    ctx: { tools: { register: () => () => {} }, parallel: async () => {} },
+  })
+  const liveTab = makeAgent('live-tab')
+  liveAgents.set(liveTab.id, liveTab)
+
+  let midDisposeAgent = null
+  t.mock.method(BackendClient.prototype, 'call', async function (path, body, signal) {
+    if (path.endsWith('/node')) return { node_id: 'local' }
+    if (path.endsWith('/sessions') && body) {
+      if (midDisposeAgent && body.session_id === midDisposeAgent.id) {
+        midDisposeAgent.disposed = true
+        liveAgents.delete(midDisposeAgent.id)
+      }
+      return { owner_token: `tok-${body.session_id}`, session: { title: body.title } }
+    }
+    if (path.endsWith('/claim')) return { messages: [] }
+    if (path.endsWith('/offline') || path.endsWith('/session-tools') || path.endsWith('/title')) return {}
+    const match = /\/sessions\/([^/]+)\/pending$/.exec(path)
+    if (match) {
+      const [, id] = match
+      counts.set(id, (counts.get(id) ?? 0) + 1)
+      return { pending: false }
+    }
+    if (path.includes('/events?')) {
+      await delay(30, null, { signal })
+      return { cursor: 0, events: [] }
+    }
+    return {}
+  })
+
+  const controller = {
+    list: async () => ({
+      items: ['cold-long', 'cold-preserve', 'live-tab', 'mid-disposed'].map(sessionId => ({ sessionId })),
+    }),
+    resolveAgent: async id => ({ agent: makeAgent(id) }),
+  }
+  const services = {
+    sessionController: controller,
+    workspaceRegistry: { archivedSessionIds: [] },
+  }
+  const ctx = {
+    agents: { list: () => [...liveAgents.values()], get: id => liveAgents.get(id) },
+    get: name => services[name],
+    logger: { warn() {} },
+    on: (event, callback) => {
+      const list = listeners.get(event) ?? []
+      list.push(callback)
+      listeners.set(event, list)
+      return () => {}
+    },
+    effect: callback => disposers.push(callback()),
+  }
+
+  try {
+    await apply(ctx, {
+      url: 'http://127.0.0.1:1',
+      tokenFile: tokenPath,
+      stateFile: statePath,
+      pollMs: 20,
+      resumePollMs: 20,
+      agentRuntime: false,
+      runtimeBridge: false,
+      wecomBridge: false,
+      tapdBridge: false,
+    })
+
+    // Initial tier 0 probe runs immediately for both cold sessions, not for live-tab.
+    await waitFor(() => counts.get('cold-long') === 1 && counts.get('cold-preserve') === 1, 'initial cold sweep did not complete')
+    await delay(5)
+    assert.equal(counts.get('live-tab'), undefined)
+
+    // Step through tiers [1, 5, 15, 60, 180, 450] * 20ms -> [20, 100, 300, 1200, 3600, 9000].
+    const steps = [20, 100, 300, 1200, 3600, 9000]
+    for (let i = 0; i < steps.length; i++) {
+      const delta = steps[i]
+      t.mock.timers.setTime(now + delta - 1)
+      await delay(35)
+      assert.equal(counts.get('cold-long'), i + 1, `cold-long probed early before tier ${i + 1}`)
+      now += delta
+      t.mock.timers.setTime(now)
+      await waitFor(() => counts.get('cold-long') === i + 2 && counts.get('cold-preserve') === i + 2, `tier ${i + 1} did not fire at +${delta}ms`)
+      await delay(5)
+    }
+
+    // Disposing an active tab at `now` starts at DISPOSED_INACTIVE_TIER (5x = 100ms, 10s at 2000ms), never tier 0/1 (0-2s).
+    liveTab.disposed = true
+    liveAgents.delete(liveTab.id)
+    for (const fn of listeners.get('agent/disposed') ?? []) fn({ agent: liveTab })
+
+    // Also fire agent/disposed for a stale/uninstalled instance of cold-preserve while it sits at tier 6 (now + 9000ms).
+    for (const fn of listeners.get('agent/disposed') ?? []) fn({ agent: makeAgent('cold-preserve') })
+
+    // Also trigger agent/created for an agent that disposes mid-install (line 395 path).
+    midDisposeAgent = makeAgent('mid-disposed')
+    liveAgents.set(midDisposeAgent.id, midDisposeAgent)
+    for (const fn of listeners.get('agent/created') ?? []) await fn({ agent: midDisposeAgent })
+
+    // At +25ms (> tier 0 and tier 1 = 20ms, < tier 2 = 100ms): neither live-tab, mid-disposed, nor cold-preserve may probe!
+    t.mock.timers.setTime(now + 25)
+    await delay(40)
+    assert.equal(counts.get('live-tab'), undefined, 'agent/disposed must not reset to tier 0/1 (2s)')
+    assert.equal(counts.get('mid-disposed'), undefined, 'mid-install disposed agent must not land in tier 0/1 (2s)')
+    assert.equal(counts.get('cold-preserve'), 7, 'agent/disposed must preserve existing higher backoff tier')
+
+    // At +100ms (5x resumePollMs = tier 2): live-tab and mid-disposed run their first conservative background probe,
+    // while cold-preserve still waits for its tier 6 (+9000ms) deadline.
+    t.mock.timers.setTime(now + 100)
+    await waitFor(() => counts.get('live-tab') === 1 && counts.get('mid-disposed') === 1, 'disposed agents did not probe at tier 2')
+    assert.equal(counts.get('cold-preserve'), 7, 'cold-preserve higher backoff tier was unexpectedly downgraded')
+
+    // Ceiling holds right up to +8999ms, then fires at +9000ms (450x resumePollMs = 15 minutes at 2000ms default).
+    t.mock.timers.setTime(now + 8999)
+    await delay(35)
+    assert.equal(counts.get('cold-long'), 7, 'long-tail ceiling must hold at 450x resumePollMs')
+    assert.equal(counts.get('cold-preserve'), 7, 'cold-preserve ceiling must hold at 450x resumePollMs')
+
+    now += 9000
+    t.mock.timers.setTime(now)
+    await waitFor(() => counts.get('cold-long') === 8 && counts.get('cold-preserve') === 8, 'ceiling repeat probe did not fire at +9000ms')
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('wakeInactive demotes and prunes confirmed ghost/invalid tokens while preserving resumable archived sessions', async t => {
+  let now = 500_000
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-wake-ghosts-'))
+  const tokenPath = join(root, 'token'), statePath = join(root, 'state.json')
+  const initialTokens = {
+    'known-cold': 'tok-known',
+    'archived-listed': 'tok-arch-listed',
+    'archived-only': 'tok-arch-only',
+    'forbidden': 'tok-forbidden',
+    'ghost-empty': 'tok-ghost-empty',
+    'ghost-pending-missing': 'tok-ghost-missing',
+  }
+  await writeFile(tokenPath, 'admin')
+  await writeFile(statePath, JSON.stringify(initialTokens))
+
+  const disposers = [], counts = new Map(), unarchived = [], resolved = []
+  const archived = new Set(['archived-listed', 'archived-only'])
+  const liveAgents = new Map()
+  let wakeArchivedOnly = false
+
+  t.mock.method(BackendClient.prototype, 'call', async function (path, body) {
+    if (path.endsWith('/node')) return { node_id: 'local' }
+    if (path.endsWith('/sessions') && body) {
+      return { owner_token: `resumed-${body.session_id}`, session: { title: body.title } }
+    }
+    if (path.endsWith('/claim')) return { messages: [] }
+    if (path.endsWith('/offline') || path.endsWith('/session-tools') || path.endsWith('/title')) return {}
+    const match = /\/sessions\/([^/]+)\/pending$/.exec(path)
+    if (!match) return {}
+    const [, id] = match
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+    if (id === 'forbidden') throw Object.assign(new Error('kode backend (403): foreign session'), { status: 403 })
+    if (id === 'ghost-pending-missing') return { pending: 1 }
+    if (id === 'archived-only' && wakeArchivedOnly) return { pending: 1 }
+    return { pending: false }
+  })
+
+  const controller = {
+    list: async () => ({
+      // Intentionally omit 'archived-only' from controller.list to verify workspaceRegistry.archivedSessionIds
+      // independently protects archived sessions from orphan classification/pruning.
+      items: [{ sessionId: 'known-cold' }, { sessionId: 'archived-listed' }],
+    }),
+    resolveAgent: async id => {
+      resolved.push(id)
+      if (id === 'ghost-pending-missing') {
+        return { error: Object.assign(new Error(`session "${id}" not found`), { code: 'session/not-found' }) }
+      }
+      const agent = {
+        id,
+        isKodeNativeAgent: true,
+        session: { header: { title: id }, snapshotEvents: () => [] },
+        followup() {},
+        ctx: { tools: { register: () => () => {} }, parallel: async () => {} },
+      }
+      liveAgents.set(id, agent)
+      return { agent }
+    },
+  }
+  const services = {
+    sessionController: controller,
+    workspaceRegistry: {
+      get archivedSessionIds() { return [...archived] },
+      unarchiveSession: async id => {
+        unarchived.push(id)
+        archived.delete(id)
+      },
+    },
+  }
+  const ctx = {
+    agents: { list: () => [...liveAgents.values()], get: id => liveAgents.get(id) },
+    get: name => services[name],
+    logger: { warn() {} },
+    on: () => () => {},
+    effect: callback => disposers.push(callback()),
+  }
+
+  try {
+    await apply(ctx, {
+      url: 'http://127.0.0.1:1',
+      tokenFile: tokenPath,
+      stateFile: statePath,
+      pollMs: 20,
+      resumePollMs: 20,
+      agentRuntime: false,
+      runtimeBridge: false,
+      wecomBridge: false,
+      tapdBridge: false,
+    })
+
+    // Sweep 1 probes all 6 tokens once.
+    await waitFor(() => Object.keys(initialTokens).every(id => counts.get(id) === 1), 'initial sweep did not probe all tokens')
+
+    // 'forbidden' (403) and 'ghost-pending-missing' (resolveAgent session/not-found + unlisted) prune immediately.
+    await waitFor(async () => {
+      const saved = JSON.parse(await readFile(statePath, 'utf8'))
+      return !('forbidden' in saved) && !('ghost-pending-missing' in saved)
+    }, 'definitive invalid and missing-session tokens were not pruned on first sweep')
+    assert.deepEqual(resolved, ['ghost-pending-missing'])
+
+    // 'ghost-empty' returned HTTP 200 { pending: false }, so Strike 1 demotes it directly to ORPHAN_INACTIVE_TIER
+    // (900 * 20ms = 18_000ms, i.e., 30 minutes at 2000ms), skipping intermediate tiers.
+    for (const step of [20, 120, 420, 1620, 5220, 17_999]) {
+      t.mock.timers.setTime(now + step)
+      await delay(30)
+      assert.equal(counts.get('ghost-empty'), 1, `ghost-empty must stay in 30m orphan tier at +${step}ms`)
+    }
+    assert.ok((counts.get('archived-listed') ?? 0) >= 4, 'archived-listed continues normal backoff')
+    assert.ok((counts.get('archived-only') ?? 0) >= 4, 'archived-only continues normal backoff')
+
+    // At +18_000ms (ORPHAN_INACTIVE_TIER): Strike 2 runs against a fresh directory snapshot and prunes 'ghost-empty',
+    // while both archived sessions and 'known-cold' remain intact in state.json.
+    now += 18_000
+    t.mock.timers.setTime(now)
+    await waitFor(() => counts.get('ghost-empty') === 2, 'ghost-empty second orphan verification probe did not run')
+    await waitFor(async () => !('ghost-empty' in JSON.parse(await readFile(statePath, 'utf8'))), 'confirmed ghost-empty token was not pruned')
+
+    const afterPrune = JSON.parse(await readFile(statePath, 'utf8'))
+    assert.deepEqual(afterPrune, {
+      'known-cold': 'tok-known',
+      'archived-listed': 'tok-arch-listed',
+      'archived-only': 'tok-arch-only',
+    })
+
+    // Even after another full 30-minute orphan cycle, archived sessions stay retained and remain resumable on wake!
+    wakeArchivedOnly = true
+    now += 18_000
+    t.mock.timers.setTime(now)
+    await waitFor(() => liveAgents.has('archived-only'), 'archived-only session did not wake when pending message arrived')
+    assert.deepEqual(unarchived, ['archived-only'])
+    await waitFor(async () => JSON.parse(await readFile(statePath, 'utf8'))['archived-only'] === 'resumed-archived-only', 'woken archived session token was not updated')
+    const finalTokens = JSON.parse(await readFile(statePath, 'utf8'))
+    assert.deepEqual(finalTokens, {
+      'known-cold': 'tok-known',
+      'archived-listed': 'tok-arch-listed',
+      'archived-only': 'resumed-archived-only',
+    })
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
