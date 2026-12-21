@@ -559,7 +559,7 @@
               type: 'button',
               className: 'kode-session-bot-item-act',
               disabled: busy,
-              onClick: event => { event.stopPropagation(); void taskAct({ action: 'task_upsert', task: { id: item.task.id, status: 'in_progress', reason: '' } }) },
+              onClick: event => { event.stopPropagation(); void taskAct({ action: 'task_upsert', task: { id: item.task.id, status: 'in_progress' } }) },
             }, '继续') })
         } }))
         : h('p', { className: 'kode-secondary kode-session-bot-empty' }, filter ? '当前筛选状态下没有条目。' : '看板暂无待办。'))

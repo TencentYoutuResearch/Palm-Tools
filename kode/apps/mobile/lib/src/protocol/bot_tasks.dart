@@ -127,6 +127,9 @@ class BotTask {
       status == BotTaskStatus.needsUser &&
       (kind == BotTaskKind.plan || kind == BotTaskKind.outbound);
 
+  /// Outbound drafts are sent from the desktop; mobile can only reject them.
+  bool get canApproveOnMobile => needsApproval && kind == BotTaskKind.plan;
+
   List<BotTaskStep> get steps => BotTaskStep.listFrom(payload['steps']);
 
   /// 分级策略门控留下的待放行操作(可选,旧任务没有)。

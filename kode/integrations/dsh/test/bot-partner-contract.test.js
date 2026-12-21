@@ -1083,7 +1083,7 @@ test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/e
   continueBtn.props.onClick({ stopPropagation: () => { stopped = true } })
   assert.equal(stopped, true)
   assert.equal(opened.length, 0)
-  assert.deepEqual(JSON.parse(JSON.stringify(acts)), [{ action: 'task_upsert', task: { id: 't1', status: 'in_progress', reason: '' } }])
+  assert.deepEqual(JSON.parse(JSON.stringify(acts)), [{ action: 'task_upsert', task: { id: 't1', status: 'in_progress' } }])
 
   // 2. Right-panel bot board CSS: zero-gap list wrapper, 6px horizontal padding on counts/empty, dead item styles removed
   assert.match(source, /\.kode-session-bot-list\{display:flex;flex-direction:column;gap:0;min-width:0\}/)

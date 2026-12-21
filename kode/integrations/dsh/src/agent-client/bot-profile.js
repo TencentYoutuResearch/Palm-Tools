@@ -1528,7 +1528,7 @@
       (task.reason || task.detail) && h('p', { className: 'kode-secondary kode-inbox-text' }, task.reason || task.detail),
       h('div', { className: 'kode-bot-actions' },
         task.session_uuid && h(Button, { variant: 'primary', onClick: () => void ui()?.openSession(task.session_uuid) }, '打开会话'),
-        h(Button, { disabled: busy, onClick: () => void act({ action: 'task_upsert', task: { id: task.id, status: 'in_progress', reason: '' } }) }, '我处理好了，让伙伴继续'),
+        h(Button, { disabled: busy, onClick: () => void act({ action: 'task_upsert', task: { id: task.id, status: 'in_progress' } }) }, '我处理好了，让伙伴继续'),
         h(Button, { variant: 'ghost', disabled: busy, onClick: () => void act({ action: 'task_upsert', task: { id: task.id, status: 'done' } }) }, '标为完成')),
       h(Failure, { text: error }))
   }

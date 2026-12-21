@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../api/api_client.dart';
+import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
@@ -272,6 +273,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
     final rows = sessions.valueOrNull ?? <SessionDto>[];
 
     final colors = Theme.of(context).colorScheme;
+    final s = AppStrings.of(context);
     final totalCount = sessions.valueOrNull?.length ?? 0;
     final pendingCount = ref.watch(memoryPendingCountProvider);
     final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
@@ -388,11 +390,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                     PopupMenuItem(
                       value: _SessionAction.botTasks,
                       enabled: endpoint != null,
-                      child: Text(
-                        botTaskPendingCount > 0
-                            ? 'Bot tasks ($botTaskPendingCount)'
-                            : 'Bot tasks',
-                      ),
+                      child: Text(s.botTasksMenuLabel(botTaskPendingCount)),
                     ),
                     PopupMenuItem(
                       value: _SessionAction.memory,
@@ -422,9 +420,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
             : [
                 IconButton(
                   key: const ValueKey('sessions-bot-tasks-button'),
-                  tooltip: botTaskPendingCount > 0
-                      ? 'Bot tasks ($botTaskPendingCount pending)'
-                      : 'Bot tasks',
+                  tooltip: s.botTasksTooltip(botTaskPendingCount),
                   onPressed: endpoint == null
                       ? null
                       : () => context.push('/bots/tasks'),
@@ -601,7 +597,10 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                   if (botGroups.isNotEmpty) ...[
                     (
                       'bots-label',
-                      () => _SectionLabel(title: '伙伴', count: botGroups.length),
+                      () => _SectionLabel(
+                        title: s.partnersSection,
+                        count: botGroups.length,
+                      ),
                     ),
                     ('bots-gap', () => const SizedBox(height: 8)),
                     for (var i = 0; i < botGroups.length; i++) ...[
@@ -627,7 +626,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                       (
                         'workspace-label',
                         () => _SectionLabel(
-                          title: '工作区',
+                          title: s.workspacesSection,
                           count: workspaceSessions.length,
                         ),
                       ),

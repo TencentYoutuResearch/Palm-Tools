@@ -9,14 +9,21 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../protocol/bot_roster.dart';
 import '../../state/providers.dart';
 import '../sessions/session_appearance.dart' show resolveBannerGradient;
 import '../sessions/synced_image.dart';
 
 /// 名册里没有这个 id 时的稳定兜底名,绝不退回到 id 字符串。
-String botDisplayName(BotRoster? roster, String botId) =>
-    roster?.byId(botId)?.displayName ?? botFallbackName;
+String botDisplayName(
+  BotRoster? roster,
+  String botId, {
+  String fallback = botFallbackName,
+}) {
+  final name = roster?.byId(botId)?.name.trim() ?? '';
+  return name.isEmpty ? fallback : name;
+}
 
 class BotAvatar extends ConsumerWidget {
   const BotAvatar({super.key, required this.botId, this.size = 36});
@@ -28,18 +35,22 @@ class BotAvatar extends ConsumerWidget {
     final id = botId.trim();
     final roster = ref.watch(botRosterProvider).valueOrNull;
     final entry = roster?.byId(id);
-    final name = botDisplayName(roster, id);
+    final s = AppStrings.of(context);
+    final name = botDisplayName(roster, id, fallback: s.partnerFallbackName);
+    final initial = name.isEmpty
+        ? ''
+        : String.fromCharCode(name.runes.first).toUpperCase();
     final colors = Theme.of(context).colorScheme;
     final accent = _accent(entry, name, colors);
     final placeholder = _BotAvatarPlaceholder(
-      initial: (entry ?? const BotRosterEntry(id: '')).initial,
+      initial: initial,
       accent: accent,
       size: size,
     );
     final image = ref.watch(botAvatarImagesProvider)[id] ?? entry?.avatarImage;
 
     return Semantics(
-      label: '$name avatar',
+      label: s.botAvatarSemantics(name),
       image: true,
       child: ExcludeSemantics(
         child: SizedBox(
@@ -76,13 +87,14 @@ class BotIdentityLabel extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final roster = ref.watch(botRosterProvider).valueOrNull;
     final entry = roster?.byId(botId);
+    final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          botDisplayName(roster, botId),
+          botDisplayName(roster, botId, fallback: s.partnerFallbackName),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
