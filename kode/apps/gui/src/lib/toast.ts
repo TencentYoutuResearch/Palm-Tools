@@ -3,6 +3,7 @@ import { get, writable } from 'svelte/store'
 export type ToastSeverity = 'info' | 'success' | 'warning' | 'error'
 export type ToastStatus = 'running' | 'done' | 'awaiting' | 'failed' | 'system'
 export type ToastSourceKind = 'partner' | 'subagent' | 'extension' | 'system'
+export type ToastTextFormat = 'plain' | 'markdown'
 
 export interface ToastAvatar {
   avatarId?: string | null
@@ -15,6 +16,7 @@ export interface ToastInput {
   title: string
   detail?: string
   durationMs?: number
+  format?: ToastTextFormat
   status?: ToastStatus
   avatar?: ToastAvatar
   sourceKind?: ToastSourceKind
@@ -30,6 +32,7 @@ export interface ToastInput {
 
 export interface Toast extends ToastInput {
   id: number
+  format: ToastTextFormat
   status: ToastStatus
   sourceKind: ToastSourceKind
   durationMs: number
@@ -180,6 +183,7 @@ export function pushToast(input: ToastInput): number {
   const toast: Toast = {
     ...input,
     id: nextId++,
+    format: input.format ?? 'plain',
     status,
     sourceKind,
     durationMs: duration,

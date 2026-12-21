@@ -130,6 +130,7 @@ export function buildKodeNotifyToast(
   })
   return {
     severity: message.severity,
+    format: 'markdown',
     status,
     title: message.title,
     detail: message.body || undefined,

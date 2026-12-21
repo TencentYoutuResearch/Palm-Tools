@@ -21,9 +21,17 @@ import {
   toasts,
 } from '../src/lib/toast.ts'
 import { buildKodeNotifyToast } from '../src/lib/extensions.ts'
+import {
+  renderToastInlineMarkdown,
+  toastMarkdownToPlainText,
+} from '../src/lib/toast_markdown.ts'
 
 const toastHostSource = readFileSync(
   new URL('../src/lib/ToastHost.svelte', import.meta.url),
+  'utf8',
+)
+const appSource = readFileSync(
+  new URL('../src/App.svelte', import.meta.url),
   'utf8',
 )
 
@@ -106,6 +114,7 @@ test('pushToast keeps backward compatibility with legacy calls and resolves stat
     assert.equal(list.length, 1)
     assert.equal(list[0].id, id)
     assert.equal(list[0].severity, 'info')
+    assert.equal(list[0].format, 'plain')
     assert.equal(list[0].status, 'system')
     assert.equal(list[0].sourceKind, 'system')
     assert.equal(list[0].durationMs, DEFAULT_DURATION_BY_STATUS.system)
@@ -272,6 +281,7 @@ test('toastAvatarFromSpec and buildKodeNotifyToast map partner and system notice
   })
   assert.deepEqual(partnerToast, {
     severity: 'success',
+    format: 'markdown',
     status: 'done',
     title: '任务已完成',
     detail: '设计稿和单测已验证完毕',
@@ -291,6 +301,7 @@ test('toastAvatarFromSpec and buildKodeNotifyToast map partner and system notice
   })
   assert.deepEqual(systemToast, {
     severity: 'info',
+    format: 'markdown',
     status: 'system',
     title: '系统提醒',
     detail: undefined,
@@ -301,7 +312,61 @@ test('toastAvatarFromSpec and buildKodeNotifyToast map partner and system notice
   })
 })
 
-test('ToastHost compiles cleanly with Proposal B pill contract, plain-text body, and zero nested interactives', () => {
+test('opt-in inline Markdown keeps plain toasts literal and renders safe inline subset when format=markdown', () => {
+  clearToasts()
+  try {
+    // Default format is plain: raw Markdown tokens & underscores stay untouched.
+    const plainId = pushToast({
+      severity: 'error',
+      title: '构建失败',
+      detail: 'error in **my_module_name** near _foo_bar_ (`exit 1`)',
+    })
+    const plainToast = get(toasts).find((t) => t.id === plainId)!
+    assert.equal(plainToast.format, 'plain')
+    assert.equal(plainToast.detail, 'error in **my_module_name** near _foo_bar_ (`exit 1`)')
+
+    // Explicit opt-in markdown formatting
+    const formatted = renderToastInlineMarkdown(
+      '已完成 **构建**、*检查*、`pnpm test`、~~旧路径~~，查看 [设计稿](https://example.com/spec)',
+    )
+    assert.equal(
+      formatted,
+      '已完成 <strong>构建</strong>、<em>检查</em>、<code>pnpm test</code>、<del>旧路径</del>，查看 <span>设计稿</span>',
+    )
+    assert.doesNotMatch(formatted, /<a\b/i, 'must never render nested <a> links inside clickable toasts')
+
+    // Plain-text tooltip strips Markdown delimiters without exposing ** or `
+    assert.equal(
+      toastMarkdownToPlainText('已完成 **构建** 与 `pnpm test` [查看](https://example.com)'),
+      '已完成 构建 与 pnpm test 查看',
+    )
+
+    // Fenced code blocks preserve code content, strip fences, and flatten to a single line
+    const fenced = renderToastInlineMarkdown('运行结果：\n```ts\nconst ok = true\nconsole.log(ok)\n```')
+    assert.equal(fenced, '运行结果： <code>const ok = true console.log(ok)</code>')
+
+    // Headings, lists, quotes, and tables flatten to single-line inline text
+    const blocks = renderToastInlineMarkdown('# 标题\n- 第一项\n- 第二项\n> 引用')
+    assert.doesNotMatch(blocks, /<(?:h1|ul|ol|li|blockquote|p|br|table|pre)\b/i)
+    assert.match(blocks, /标题.*第一项 · 第二项.*引用/)
+
+    // Strict XSS / raw HTML / media blocking
+    const xss = renderToastInlineMarkdown(
+      '安全文本 <script>alert(1)</script> <img src=x onerror=alert(2)> <iframe src="https://evil.test"></iframe> ![pic](https://evil.test/a.png) [点击](javascript:alert(3)) [](javascript:alert(4)) <style>body{display:none}</style>',
+    )
+    assert.doesNotMatch(xss, /<(?:script|img|iframe|video|audio|style|a)\b/i)
+    assert.doesNotMatch(xss, /onerror|javascript:|alert\(/i)
+    assert.equal(xss, '安全文本 <span>点击</span>')
+
+    // Inline code containing HTML stays safely escaped as code text
+    const safeCode = renderToastInlineMarkdown('检查 `<script>` 标签')
+    assert.equal(safeCode, '检查 <code>&lt;script&gt;</code> 标签')
+  } finally {
+    clearToasts()
+  }
+})
+
+test('ToastHost compiles cleanly with Proposal B pill contract, opt-in Markdown gating, and zero nested interactives', () => {
   const compiled = compile(toastHostSource, {
     filename: 'ToastHost.svelte',
     generate: 'client',
@@ -317,8 +382,12 @@ test('ToastHost compiles cleanly with Proposal B pill contract, plain-text body,
     'ToastHost.svelte must not nest interactive elements',
   )
 
-  // Plain-text rendering only (no {@html} injection in toast body)
-  assert.doesNotMatch(toastHostSource, /\{@html\b/)
+  // {@html} must ONLY appear for opt-in markdownHtml produced by renderToastInlineMarkdown
+  const htmlTags = toastHostSource.match(/\{@html[^}]*\}/g) ?? []
+  assert.deepEqual(htmlTags, ['{@html markdownHtml}'])
+  assert.match(toastHostSource, /t\.format === 'markdown'/)
+  assert.match(toastHostSource, /renderToastInlineMarkdown\(/)
+  assert.match(toastHostSource, /toastMarkdownToPlainText\(/)
 
   // Proposal B compact pill geometry, glassmorphism, corner-shape, 4-level fallback, pause & reduced-motion
   assert.match(toastHostSource, /min\(320px,\s*calc\(100vw - 32px\)\)/)
@@ -333,4 +402,9 @@ test('ToastHost compiles cleanly with Proposal B pill contract, plain-text body,
   assert.match(toastHostSource, /toast-hover-actions/)
   assert.match(toastHostSource, /toast-progress-track/)
   assert.match(toastHostSource, /@media \(prefers-reduced-motion: reduce\)/)
+})
+
+test('App.svelte bot-notification-click falls back cleanly when numeric tab id is not open', () => {
+  assert.match(appSource, /listen<number>\('bot-notification-click',\s*\(\{\s*payload:\s*id\s*\}\)\s*=>\s*\{\s*handleBotNotificationTabClick\(id\)\s*\}\)/)
+  assert.match(appSource, /function handleBotNotificationTabClick\(id: number\)[\s\S]*?botMainAliases\(candidate\)\.includes\(key\)[\s\S]*?openBot\(bot\)[\s\S]*?extensions\.panel\.sessionMissing/)
 })

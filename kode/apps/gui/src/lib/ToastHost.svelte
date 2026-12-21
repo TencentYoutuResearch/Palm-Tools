@@ -13,6 +13,7 @@
   } from './toast'
   import { avatarLibrary, findGalleryAvatar, loadAvatarLibrary, type AvatarStatus } from './avatars'
   import { currentLocale } from './i18n'
+  import { renderToastInlineMarkdown, toastMarkdownToPlainText } from './toast_markdown'
   import AvatarSprite from './AvatarSprite.svelte'
   import BackendIcon from './BackendIcon.svelte'
   import Icon, { type IconName } from './Icon.svelte'
@@ -190,7 +191,11 @@
     {@const tier = resolveAvatarTier(t, $avatarLibrary)}
     {@const isSystemPill = t.sourceKind === 'system' && tier === 'system'}
     {@const showLineage = t.sourceKind === 'subagent' && Boolean(t.parentSessionTitle?.trim())}
-    {@const plainSubtitle = !showLineage ? (t.detail?.trim() || (t.sourceKind !== 'system' ? t.sourceLabel?.trim() : '')) : ''}
+    {@const rawDetail = !showLineage ? (t.detail?.trim() || '') : ''}
+    {@const useMarkdownDetail = Boolean(rawDetail) && t.format === 'markdown'}
+    {@const markdownHtml = useMarkdownDetail ? renderToastInlineMarkdown(rawDetail) : ''}
+    {@const plainSubtitle = !showLineage ? (rawDetail || (t.sourceKind !== 'system' ? t.sourceLabel?.trim() : '')) : ''}
+    {@const subtitleTooltip = useMarkdownDetail ? toastMarkdownToPlainText(rawDetail) : plainSubtitle}
     {@const pct = toastProgressPercent(t, now)}
 
     <div
@@ -213,6 +218,7 @@
           type="button"
           class="toast-card-hit"
           aria-label={cardAriaLabel(t, isZh)}
+          title={subtitleTooltip || undefined}
           onclick={() => handleActivate(t)}
         ></button>
       {/if}
@@ -269,8 +275,12 @@
           <div class="toast-sub">
             <span>{subagentPrefix(t, isZh)}</span><span class="toast-arrow">→</span><span>{subagentTarget(t.parentSessionTitle, isZh)}</span>
           </div>
+        {:else if useMarkdownDetail}
+          {#if markdownHtml}
+            <div class="toast-sub" title={subtitleTooltip || undefined}>{@html markdownHtml}</div>
+          {/if}
         {:else if plainSubtitle}
-          <div class="toast-sub">{plainSubtitle}</div>
+          <div class="toast-sub" title={subtitleTooltip || undefined}>{plainSubtitle}</div>
         {/if}
       </div>
 
@@ -706,6 +716,25 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .toast-sub :global(strong) {
+    font-weight: 650;
+    color: var(--toast-text);
+  }
+  .toast-sub :global(em) {
+    font-style: italic;
+  }
+  .toast-sub :global(del) {
+    text-decoration: line-through;
+    opacity: 0.72;
+  }
+  .toast-sub :global(code) {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--toast-text) 9%, transparent);
+    color: var(--toast-text);
   }
   .toast-arrow {
     color: var(--accent-tx);

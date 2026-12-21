@@ -334,6 +334,23 @@
     void openBot(bot)
   }
 
+  function handleBotNotificationTabClick(id: number) {
+    const key = String(id)
+    const direct = $tabs.find(
+      (tab) => tab.id === id || tab.dshSessionId === key || tab.sessionId === key || tab.guiRuntimeSessionId === key,
+    )
+    if (direct) {
+      activateTab(direct.id)
+      return
+    }
+    const bot = (botRoster.bots ?? []).find((candidate) => botMainAliases(candidate).includes(key))
+    if (bot) {
+      void openBot(bot)
+      return
+    }
+    pushToast({ severity: 'warning', title: tr('extensions.panel.sessionMissing'), durationMs: 5000 })
+  }
+
   function manageBots() {
     if ($uiMode === 'tui') botManagerOpen = true
     else postToHost({ type: 'kode-open-panel', panel: 'kode-bots' })
@@ -2216,7 +2233,7 @@
   // Slow remote services should never delay the mode picker.
   async function loadOptionalServices() {
     unlistenBotNotification = await listen<number>('bot-notification-click', ({ payload: id }) => {
-      if ($tabs.some((tab) => tab.id === id)) activateTab(id)
+      handleBotNotificationTabClick(id)
     }).catch((e) => { console.warn('notification listener unavailable:', e); return undefined })
     await syncScreenshotShortcutRegistration()
     screenshotSettingsUnlisten = onScreenshotSettingsChanged((detail) => {
