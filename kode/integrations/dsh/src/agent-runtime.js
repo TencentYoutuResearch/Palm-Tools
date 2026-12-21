@@ -823,7 +823,23 @@ export class AgentRuntimeAdapter {
       let threadPatch
       if (!runtime) {
         const generation = this.extensionGeneration
-        const opened = await this.createRuntime(agent, binding, tools, signal, rewind)
+        let opened
+        try {
+          opened = await this.createRuntime(agent, binding, tools, signal, rewind)
+        } catch (error) {
+          if (!codex || !binding.threadId || !error.rpcRejected ||
+            error.message !== `Agent RPC thread/resume: no rollout found for thread id ${binding.threadId}`) throw error
+          signal.throwIfAborted()
+          // Resume failed before prompt submission. Persist retirement before
+          // starting the replacement so a failed start cannot reuse this ID.
+          binding = await this.profiles.patchBinding(agent.id, {
+            threadId: null,
+            supersededThreads: [...new Set([...(binding.supersededThreads ?? []), binding.threadId])],
+            agentSwitchBootstrap: true,
+            historyBootstrapped: false,
+          })
+          opened = await this.createRuntime(agent, binding, tools, signal)
+        }
         runtime = opened.runtime
         if (generation !== this.extensionGeneration) runtime.extensionsStale = true
         threadPatch = opened.threadPatch

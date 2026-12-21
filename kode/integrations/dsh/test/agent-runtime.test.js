@@ -499,3 +499,64 @@ test('partner skills reach the model through the session proxy and disappear aft
     assert.doesNotMatch(JSON.stringify(events), /\[Kode partner skills\]/)
   } finally { await adapter.close() }
 })
+
+for (const scenario of ['original home', 'missing rollout', 'wrong thread', 'extra text', 'permission denied', 'replacement rejected']) {
+  test(`Codex rollout recovery with ${scenario}`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'kode-rollout-recovery-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const legacyHome = join(root, 'bots-runtime', 'bot', 'main', 'target')
+    const currentHome = join(root, 'codex')
+    const previous = '01a26501-67cb-79b2-a222-f786112b7b07'
+    await mkdir(legacyHome, { recursive: true })
+    await writeFile(join(legacyHome, previous), 'old rollout')
+    const log = join(root, 'wire.jsonl')
+    const profiles = await new AgentProfiles(join(root, 'agents.json')).open([{
+      id: 'codex', name: 'Codex', type: 'codex', executable: process.execPath, args: [fixture],
+      env: {
+        CODEX_HOME: scenario === 'original home' ? legacyHome : currentHome,
+        KODE_FIXTURE_REQUIRE_ROLLOUT: '1', KODE_FIXTURE_RPC_LOG: log,
+        ...(scenario === 'wrong thread' ? { KODE_FIXTURE_RESUME_ERROR: 'no rollout found for thread id other' } : {}),
+        ...(scenario === 'extra text' ? { KODE_FIXTURE_RESUME_ERROR: `no rollout found for thread id ${previous} (permission denied)` } : {}),
+        ...(scenario === 'permission denied' ? { KODE_FIXTURE_RESUME_ERROR: 'permission denied' } : {}),
+        ...(scenario === 'replacement rejected' ? { KODE_FIXTURE_START_ERROR: `no rollout found for thread id ${previous}` } : {}),
+      },
+    }])
+    await profiles.bindNative('recovery', 'codex', previous)
+    await profiles.patchBinding('recovery', { supersededThreads: ['older'] })
+    const prior = { id: 'prior', role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text: 'Prior conversation context' }] }
+    const incoming = { ...prior, id: 'current', content: [{ type: 'text', text: 'Current question' }] }
+    const events = [prior, incoming].map((data, seq) => ({ seq, type: 'user/message', data }))
+    const agent = {
+      id: 'recovery',
+      session: { header: { cwd: root }, append: () => {}, snapshotEvents: () => events,
+        surface: { nodes: [0, 1] }, eventAt: seq => events[seq] },
+      ctx: { parallel: async () => {}, get: () => undefined },
+    }
+    const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: () => ({ lastTurn: 1, lastStepBoundary: { kind: 'start' } }) } }
+    const adapter = new AgentRuntimeAdapter(ctx, profiles, { recordNative: () => {} })
+    try {
+      const turn = consume(adapter.stream({ sessionId: agent.id, provider: profileRoute('codex'), model: 'fixture',
+        messages: [incoming], tools: [], signal: AbortSignal.timeout(5000) }))
+      const success = ['original home', 'missing rollout'].includes(scenario)
+      const recovered = ['missing rollout', 'replacement rejected'].includes(scenario)
+      if (success) await turn
+      else await assert.rejects(turn, scenario === 'replacement rejected' ? /Agent RPC thread\/start:/ : /Agent RPC thread\/resume:/)
+      const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+      assert.deepEqual(rows.filter(row => /^thread\/(resume|start|unarchive)$|^turn\/start$/.test(row.method)).map(row => row.method),
+        ['thread/resume', ...(recovered ? ['thread/start'] : []), ...(success ? ['turn/start'] : [])])
+      const saved = (await new AgentProfiles(profiles.path).open()).binding(agent.id)
+      assert.deepEqual(saved.supersededThreads, recovered ? ['older', previous] : ['older'])
+      assert.equal(saved.threadId, scenario === 'missing rollout' ? 'same-native-id' : recovered ? null : previous)
+      if (recovered) assert.equal(saved.agentSwitchBootstrap, !success)
+      if (scenario === 'missing rollout') {
+        const input = rows.find(row => row.method === 'turn/start').params.input
+        assert.match(input[0].text, /Prior conversation context/)
+        assert.doesNotMatch(input[0].text, /Current question/)
+        assert.equal(input[1].text, 'Current question')
+      }
+      assert.equal(await readFile(join(legacyHome, previous), 'utf8'), 'old rollout')
+    } finally {
+      await adapter.close()
+    }
+  })
+}

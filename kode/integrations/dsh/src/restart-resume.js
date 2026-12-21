@@ -15,7 +15,7 @@ const repairWindowMs = 24 * 60 * 60 * 1000
 function failedResume(events, start, end) {
   const error = end?.data?.reason?.error
   if (!start || end?.data?.reason?.kind !== 'error' || error?.code !== 'NATIVE_AGENT'
-    || !/^(?:Agent RPC thread\/resume: no rollout found for thread id |Failed to read session .*load it with session\/load|This ACP Agent does not advertise model selection$|Antigravity 重连后仍未返回模型列表)/.test(error.message)) return false
+    || !/^(?:Agent RPC thread\/resume: no rollout found for thread id [\w-]+$|Failed to read session .*load it with session\/load|This ACP Agent does not advertise model selection$|Antigravity 重连后仍未返回模型列表)/.test(error.message)) return false
   const inputs = events.filter(event => event.seq > start.seq && event.type === 'user/message')
   const input = inputs[0]?.data
   return inputs.length === 1 && input?.source?.kind === 'system' && input.content?.length === 1 && input.content[0]?.text === resumeReminder
