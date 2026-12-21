@@ -1068,7 +1068,9 @@
     const unarchivedIds = React.useRef(new Set())
     const firstPaint = useWorkspaceFirstPaint(currentHost, source, workspaceSource, data)
     const rememberHost = ownsNativeCatalog && !hostState?.switching ? currentHost : null
-    const bots = useBots()
+    // The roster belongs to the device we switched to: each host keeps its own
+    // cache, so the SSH view never reads or renders this device's partners.
+    const bots = useBots(currentHost)
     const archivedFilter = props.useStore?.(state => state.archivedFilter) ?? 'default'
     const savedWorkspaceKeys = props.useStore?.(workspacePreferenceKeys) ?? '[]'
     const workspaceActions = React.useMemo(() => workspacePreferenceActions(props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys),
@@ -1196,25 +1198,25 @@
         }
       }
       // Keep registered SSH projects available even before their first session.
-      // The partner sidebar renders its owned and linked conversations.
-      // Partners are always local-device owned: when an SSH host is active,
-      // local workspace & session ids are foreign-qualified (`kode-host:local/...`),
-      // so filter local bot folders and sessions in the matching namespace.
-      const localLinkedSessions = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links)
-        ? sessionTreeStore.links
-        : (ownsNativeCatalog ? linkedSessions : [])
+      // The partner sidebar renders the active host's owned and linked
+      // conversations, so fold those out of Workspaces to avoid duplicates.
+      // Local link metadata belongs to this device only; a remote roster already
+      // carries its host's owned sessions from that host's bots view.
+      const rosterLinkedSessions = currentHost === 'local'
+        ? (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links)
+          ? sessionTreeStore.links
+          : (ownsNativeCatalog ? linkedSessions : []))
+        : []
       const rawBotSessionIds = (bots.data?.bots ?? []).flatMap(bot => [
         bot.main_session_id,
         ...(bot.sessions ?? []).map(row => row?.id),
-        ...botChildSessions(bot, localLinkedSessions).map(row => row.id),
+        ...botChildSessions(bot, rosterLinkedSessions).map(row => row.id),
       ]).filter(Boolean)
-      const botSessions = new Set(currentHost === 'local'
-        ? rawBotSessionIds
-        : rawBotSessionIds.map(id => foreignId('local', id)))
+      const botSessions = new Set(rawBotSessionIds)
       const normalizeBotFolder = value => (typeof value === 'string' ? value.replace(/\/+$/, '') : '')
       const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.home, !bot.default_cwd && bot.workspace]).map(normalizeBotFolder).filter(Boolean))
       const workspaceOwnsHost = workspace => routes.get(workspace.workspaceId)?.hostId ?? currentHost
-      const populated = items.filter(workspace => !(workspaceOwnsHost(workspace) === 'local' && botFolders.has(normalizeBotFolder(workspace.path))))
+      const populated = items.filter(workspace => !(workspaceOwnsHost(workspace) === currentHost && botFolders.has(normalizeBotFolder(workspace.path))))
         .map(workspace => botSessions.size ? { ...workspace, sessionIds: workspace.sessionIds.filter(id => !botSessions.has(id)) } : workspace)
         .filter(workspace => remoteProjectIds.has(workspace.workspaceId) || workspace.sessionIds.some(id => {
           const row = byId[id]
@@ -1499,10 +1501,9 @@
       const rawId = typeof id === 'string' && id.startsWith('kode-host:local/')
         ? decodeURIComponent(id.slice('kode-host:local/'.length))
         : id
-      if (currentHost !== 'local') {
-        void navigate('local', { sessionId: rawId })
-        return
-      }
+      // A remote partner's conversation lives on that remote host; opening it
+      // must stay in the SSH scope instead of switching back to this device.
+      if (currentHost !== 'local') { open(rawId); return }
       if (typeof openBotChat === 'function') void openBotChat(rawId)
       else open(rawId)
     }
@@ -1592,8 +1593,9 @@
       ),
       isSshRemote && !wide && h('div', { className: 'kode-remote-sidebar-compact', 'data-device-scope': 'remote' },
         h(Button, { size: 'sm', variant: 'outline', title: kodeT('返回此设备'), 'aria-label': kodeT('返回此设备'), 'data-kode-return-local': 'true', onClick: () => { void returnToLocalDevice().catch(() => {}) } }, '←')),
-      !isSshRemote && typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
+      typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
         wide,
+        host: currentHost,
         openSession: openPartnerSession,
         expandSidebar: props.expandSidebar,
         workspacesHidden: wide && effectiveWorkspacesHidden,

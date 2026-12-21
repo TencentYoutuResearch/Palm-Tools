@@ -160,8 +160,8 @@ test('3A: opening or switching to a partner marks its notifications read', async
   await new Promise(resolve => setImmediate(resolve))
   scope.markBotNotificationsRead({ id: 'b2', notification_unread: 0 })
   assert.equal(calls.length, 1, 'nothing unread means nothing to clear')
-  assert.match(source, /const openBot = bot => \{ clearHoverTimers\(\); setHovered\(null\); markBotNotificationsRead\(bot\)/)
-  assert.match(source, /useEffect\(\(\) => \{ if \(currentBot\) markBotNotificationsRead\(currentBot\) \}, \[currentBot\?\.id, currentBot\?\.notification_unread\]\)/)
+  assert.match(source, /const openBot = bot => \{ clearHoverTimers\(\); setHovered\(null\); markBotNotificationsRead\(bot, host\)/)
+  assert.match(source, /useEffect\(\(\) => \{ if \(currentBot\) markBotNotificationsRead\(currentBot, host\) \}, \[currentBot\?\.id, currentBot\?\.notification_unread, host\]\)/)
 })
 
 test('4A: ordinary workspace sessions keep their own completion badge while partner child completionUnread stays idle and only main completionUnread turns done', () => {
