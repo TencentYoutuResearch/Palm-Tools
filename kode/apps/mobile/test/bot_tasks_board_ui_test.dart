@@ -198,7 +198,7 @@ void main() {
     expect(find.text('Accept and continue?'), findsNothing);
     expect(find.text('Outbound message awaiting approval'), findsNothing);
     expect(find.text('Step one'), findsOneWidget);
-    expect(find.text('Approve & run'), findsOneWidget);
+    expect(find.text('Approve'), findsOneWidget);
     expect(find.textContaining('Pending action:'), findsNothing);
     expect(
       find.byKey(const ValueKey('bot-task-approve-plan-1')),
@@ -223,7 +223,7 @@ void main() {
     expect(find.text('随行研发伙伴'), findsOneWidget);
     expect(find.text('Plan awaiting approval'), findsNothing);
     expect(find.text('Decision needed'), findsNothing);
-    expect(find.text('Approve & run'), findsOneWidget);
+    expect(find.text('Approve'), findsOneWidget);
     expect(find.text('Step one'), findsOneWidget);
     expect(find.textContaining('kode_node_session_control'), findsOneWidget);
     expect(

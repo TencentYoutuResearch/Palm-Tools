@@ -461,7 +461,7 @@ typedef _PrimaryAction = ({
 _PrimaryAction? _primaryActionFor(BotTask task, AppStrings s) =>
     switch (task.status) {
       BotTaskStatus.needsUser => (
-        label: _approveLabel(task, s),
+        label: s.approve,
         status: BotTaskStatus.inProgress,
         reason: '',
         icon: Icons.check_circle_outline_rounded,
@@ -502,12 +502,6 @@ String _taskSummary(BotTask task) {
   if (detail.isNotEmpty) return detail;
   return task.reason.trim();
 }
-
-String _approveLabel(BotTask task, AppStrings s) => switch (task.kind) {
-  BotTaskKind.plan => s.approvePlan,
-  BotTaskKind.outbound => s.approveSend,
-  _ => s.approveContinue,
-};
 
 String _firstPlanStep(BotTask task) {
   final first = task.steps.firstOrNull;
@@ -782,7 +776,7 @@ class _ApprovalActions extends StatelessWidget {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.check_rounded, size: 17),
-            label: Text(_approveLabel(task, s)),
+            label: Text(s.approve),
           ),
         ),
       ],
@@ -1520,7 +1514,7 @@ class _DetailActionBar extends StatelessWidget {
               style: actionStyle,
               onPressed: busy ? null : () => onReview(true),
               icon: const Icon(Icons.check_rounded, size: 18),
-              label: Text(_approveLabel(task, s)),
+              label: Text(s.approve),
             ),
           ),
         ],

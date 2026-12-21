@@ -46,9 +46,7 @@ class AppStrings {
   };
 
   String get reject => _zh ? '拒绝' : 'Reject';
-  String get approveContinue => _zh ? '同意并继续' : 'Approve & continue';
-  String get approvePlan => _zh ? '同意并执行' : 'Approve & run';
-  String get approveSend => _zh ? '同意发送' : 'Approve & send';
+  String get approve => _zh ? '同意' : 'Approve';
   String get start => _zh ? '开始' : 'Start';
   String get continueTask => _zh ? '继续' : 'Continue';
   String get complete => _zh ? '完成' : 'Complete';
