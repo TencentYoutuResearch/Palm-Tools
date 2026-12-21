@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use crate::bot_notifications::{self, Notice};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,59 +37,53 @@ pub fn take_bot_notification_clicks(
 }
 
 pub fn show_from_feed(app: &AppHandle, message: &Value) {
+    if message["extension"] == "kode"
+        && message["type"] == "bot-notifications-updated"
+        && message["notification_unread"].as_u64() == Some(0)
+    {
+        let group = message["threadIdentifier"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| message["group"].as_str().filter(|s| !s.is_empty()))
+            .map(str::to_owned)
+            .or_else(|| message["bot"].as_str().map(|bot| format!("bot:{bot}")));
+        let _ = bot_notifications::close(app, None, group);
+        return;
+    }
     if let Some(notice) = Notice::from_feed(message) {
-        notice.show(app);
+        let _ = bot_notifications::show(app, notice);
     }
 }
 
-struct Notice {
-    pub route: ClickRoute,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    title: String,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    body: String,
-}
-
-impl Notice {
-    fn from_feed(message: &Value) -> Option<Self> {
-        if message["extension"] != "kode" || message["type"] != "notify" {
-            return None;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn route_click(app: &AppHandle, route: ClickRoute) {
+    use tauri::Emitter;
+    let clicks = app.state::<PendingClicks>();
+    {
+        let mut queue = clicks.0.lock();
+        if queue.len() >= 64 {
+            queue.pop_front();
         }
-        let route = serde_json::from_value::<ClickRoute>(message.clone()).ok()?;
-        if route.bot.is_empty() || route.notification_id.is_empty() {
-            return None;
-        }
-        Some(Self {
-            route,
-            title: message["title"].as_str()?.into(),
-            body: message["body"].as_str()?.into(),
-        })
+        queue.push_back(route.clone());
     }
-
-    fn show(self, app: &AppHandle) {
-        #[cfg(target_os = "macos")]
-        macos::show(app, self);
-        #[cfg(not(target_os = "macos"))]
-        let _ = (self, app);
+    if let Err(error) = crate::commands::ensure_main_window(app) {
+        tracing::warn!(%error, "could not focus the bot notification window");
     }
+    let _ = app.emit_to("main", "bot-notification-clicked", route);
 }
 
 #[cfg(target_os = "macos")]
 mod macos {
     use std::cell::OnceCell;
 
-    use block2::{DynBlock, RcBlock};
+    use block2::DynBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{Bool, ProtocolObject};
+    use objc2::runtime::ProtocolObject;
     use objc2::{define_class, msg_send, AnyThread, DefinedClass};
-    use objc2_foundation::{
-        ns_string, NSBundle, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString,
-    };
+    use objc2_foundation::{ns_string, NSBundle, NSObject, NSObjectProtocol, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
-        UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
-        UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
-        UNUserNotificationCenterDelegate,
+        UNNotification, UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+        UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
     use tauri::Emitter;
 
@@ -112,10 +107,10 @@ mod macos {
             fn present(
                 &self,
                 _center: &UNUserNotificationCenter,
-                _notice: &UNNotification,
+                notice: &UNNotification,
                 completion: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
             ) {
-                let options = if objc2::available!(macos = 11.0) {
+                let mut options = if objc2::available!(macos = 11.0) {
                     UNNotificationPresentationOptions::Banner
                         | UNNotificationPresentationOptions::List
                 } else {
@@ -124,6 +119,9 @@ mod macos {
                         UNNotificationPresentationOptions::Alert
                     }
                 };
+                if notice.request().content().sound().is_some() {
+                    options |= UNNotificationPresentationOptions::Sound;
+                }
                 completion.call((options,));
             }
 
@@ -147,10 +145,21 @@ mod macos {
                         let app = self.ivars().clone();
                         let window_app = app.clone();
                         let _ = app.run_on_main_thread(move || route_click(&window_app, route));
-                    } else if let Some((_, session)) = response.notification().request().identifier().to_string()
-                        .strip_prefix("kode.bot.").and_then(|id| id.rsplit_once('.'))
+                    } else if let Some(session) = info
+                        .objectForKey(ns_string!("kode.report-session"))
+                        .and_then(|value| value.downcast::<NSString>().ok())
+                        .map(|value| value.to_string())
+                        .or_else(|| {
+                            response
+                                .notification()
+                                .request()
+                                .identifier()
+                                .to_string()
+                                .strip_prefix("kode.bot.")
+                                .and_then(|id| id.rsplit_once('.'))
+                                .map(|(_, id)| id.to_owned())
+                        })
                     {
-                        // Rich main-turn reports use the runtime's numeric session id.
                         let id = session.parse::<u64>().ok().filter(|id| *id != 0);
                         let app = self.ivars().clone();
                         let window_app = app.clone();
@@ -186,74 +195,6 @@ mod macos {
                 .setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
         });
     }
-
-    fn route_click(app: &AppHandle, route: ClickRoute) {
-        let clicks = app.state::<PendingClicks>();
-        {
-            let mut queue = clicks.0.lock();
-            if queue.len() >= 32 {
-                queue.pop_front();
-            }
-            queue.push_back(route.clone());
-        }
-        if let Err(error) = crate::commands::ensure_main_window(app) {
-            tracing::warn!(%error, "could not focus the bot notification window");
-        }
-        let _ = app.emit_to("main", "bot-notification-clicked", route);
-    }
-
-    pub(super) fn show(app: &AppHandle, notice: Notice) {
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if !DELEGATE.with(|delegate| delegate.get().is_some()) {
-                return;
-            }
-            let authorization = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
-                if granted.as_bool() {
-                    let notice = Notice {
-                        route: notice.route.clone(),
-                        title: notice.title.clone(),
-                        body: notice.body.clone(),
-                    };
-                    let _ = handle.run_on_main_thread(move || deliver(notice));
-                }
-            });
-            UNUserNotificationCenter::currentNotificationCenter()
-                .requestAuthorizationWithOptions_completionHandler(
-                    UNAuthorizationOptions::Alert,
-                    &authorization,
-                );
-        });
-    }
-
-    fn deliver(notice: Notice) {
-        let Ok(route) = serde_json::to_string(&notice.route) else {
-            return;
-        };
-        let value = NSString::from_str(&route);
-        // String keys and values are valid property list types for persistent userInfo.
-        let info = NSDictionary::<NSString, NSString>::from_slices(
-            &[ns_string!("kode.bot-notification")],
-            &[&value],
-        );
-        let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(&notice.title));
-        content.setBody(&NSString::from_str(&notice.body));
-        unsafe { content.setUserInfo(info.cast_unchecked()) };
-        let identifier = NSString::from_str(&notice.route.notification_id);
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-            &identifier,
-            &content,
-            None,
-        );
-        let on_error = RcBlock::new(|error: *mut NSError| {
-            if let Some(error) = unsafe { error.as_ref() } {
-                tracing::debug!(%error, "macOS bot notification could not be delivered");
-            }
-        });
-        UNUserNotificationCenter::currentNotificationCenter()
-            .addNotificationRequest_withCompletionHandler(&request, Some(&on_error));
-    }
 }
 
 #[cfg(test)]
@@ -266,8 +207,11 @@ mod tests {
         let mut message = json!({"extension":"kode","type":"notify","bot":"bot_x",
             "session_id":null,"notification_id":"notice_x","title":"Title","body":"Body"});
         let notice = Notice::from_feed(&message).unwrap();
+        let crate::bot_notifications::Route::Keyed(route) = notice.route else {
+            panic!("expected keyed route")
+        };
         assert_eq!(
-            notice.route,
+            route,
             ClickRoute {
                 bot: "bot_x".into(),
                 session_id: None,
@@ -275,8 +219,8 @@ mod tests {
             }
         );
         assert_eq!(
-            serde_json::from_value::<ClickRoute>(json!(notice.route)).unwrap(),
-            notice.route
+            serde_json::from_value::<ClickRoute>(json!(route)).unwrap(),
+            route
         );
         message["extension"] = json!("third-party");
         assert!(Notice::from_feed(&message).is_none());

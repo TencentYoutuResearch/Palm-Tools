@@ -5,20 +5,51 @@ import { notificationAvatar } from './bot_notification_avatar.ts'
 import { hostBridge } from './host_bridge.ts'
 import type { ExtensionUiMessage } from './ipc.ts'
 
-function summary(text: string): string {
-  const source = text.trimStart().replace(/^【[^】\n]+】\s*/u, '')
-  const plain = document.createElement('template')
-  plain.innerHTML = marked.parse(source, { async: false })
-  plain.content.querySelectorAll('script, style, pre').forEach((node) => node.remove())
-  // Keep adjacent Markdown blocks from merging into a single word.
-  plain.content.querySelectorAll('br, p, li, h1, h2, h3, h4, h5, h6').forEach((node) => node.after(' '))
-  const chars = Array.from((plain.content.textContent ?? '').replace(/\s+/gu, ' ').trim())
-  return chars.length > 220 ? chars.slice(0, 219).join('') + '…' : chars.join('')
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+function clip(text: string, limit: number): string {
+  let count = 0
+  let last = 0
+  for (const { index } of graphemes.segment(text)) {
+    if (++count > limit) return text.slice(0, last) + '…'
+    last = index
+  }
+  return text
 }
 
-export async function notifyBotOnDesktop(message: Extract<ExtensionUiMessage, { type: 'notify' }>) {
+export function reportNotificationSummary(text: string): string {
+  const source = text.trimStart().replace(/^【[^】\r\n]+】\s*/u, '')
+  const plain = document.createElement('template')
+  plain.innerHTML = marked.parse(source, { async: false })
+  plain.content.querySelectorAll('script, style').forEach(node => node.remove())
+  plain.content.querySelectorAll('img').forEach(node => node.replaceWith(node.alt))
+  plain.content.querySelectorAll('li').forEach(node => node.prepend(' • '))
+  plain.content.querySelectorAll('br, p, pre, li, td, th, div, blockquote, h1, h2, h3, h4, h5, h6')
+    .forEach(node => node.after(' '))
+  return cleanReportText(plain.content.textContent ?? '')
+}
+
+function cleanReportText(text: string): string {
+  return clip(text.trimStart().replace(/^【[^】\r\n]+】\s*/u, '').replace(/\s+/gu, ' ').trim(), 220)
+}
+
+type Report = Extract<ExtensionUiMessage, { type: 'notify' }> & {
+  id?: string
+  subtitle?: string
+  group?: string
+  threadIdentifier?: string
+  silent?: boolean
+  body_plain?: string
+}
+
+export async function notifyBotOnDesktop(
+  message: Report,
+  isTargetSessionVisible?: (sessionId: NonNullable<Report['session_id']>) => boolean,
+) {
+  const sessionId = message.session_id
+  const suppressed = () => document.hasFocus() && sessionId != null && isTargetSessionVisible?.(sessionId) === true
   // Keyed notices are already shown by the native feed with a durable click route.
-  if (message.notification_id || document.hasFocus() || !navigator.platform.startsWith('Mac')) return
+  if (message.notification_id || suppressed()) return
   const avatar = await notificationAvatar(message.avatar, message.bot_agent_type, async id => {
     const resolved = await hostBridge()
       .invoke<string | null>('resolve_bot_notification_avatar', { avatar: id })
@@ -28,11 +59,18 @@ export async function notifyBotOnDesktop(message: Extract<ExtensionUiMessage, { 
     const cached = get(avatarLibrary)
     return cached.gallery.length > 0 ? findGalleryAvatar(cached, id)?.frames[0] : undefined
   }, path => hostBridge().invoke<string | null>('bot_notification_svg', { path }))
-  if (document.hasFocus()) return
+  if (suppressed()) return
   await hostBridge().invoke('bot_notification', {
-    title: message.title || message.bot_name || 'Kode',
-    body: summary(message.body),
+    title: clip((message.title || message.bot_name || 'Kode').replace(/\s+·\s+Kode\s*$/u, ''), 80),
+    subtitle: typeof message.subtitle === 'string' ? clip(message.subtitle, 80) : undefined,
+    body: typeof message.body_plain === 'string' ? cleanReportText(message.body_plain) : reportNotificationSummary(message.body),
+    id: message.id,
+    group: message.threadIdentifier || message.group || (message.bot_id ? `bot:${message.bot_id}` : undefined),
+    silent: message.silent === true,
     avatar,
-    sessionId: typeof message.session_id === 'number' ? message.session_id : null,
+    botName: message.bot_name,
+    botAgentType: message.bot_agent_type,
+    severity: message.severity,
+    sessionId: typeof sessionId === 'number' ? sessionId : null,
   })
 }

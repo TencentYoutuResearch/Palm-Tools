@@ -2,7 +2,42 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { extname, isAbsolute } from 'node:path'
 
-const limit = 32
+const limit = 64
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+export function clipNotificationText(text, limit) {
+  let count = 0
+  let last = 0
+  for (const { index } of graphemes.segment(text)) {
+    if (++count > limit) return text.slice(0, last) + '…'
+    last = index
+  }
+  return text
+}
+
+export function notificationGroup(data) {
+  return [data.threadIdentifier, data.group].find(value => typeof value === 'string' && value.length > 0)
+}
+
+export function notificationContent(data, platform = process.platform) {
+  const title = data.title.replace(/\s+·\s+Kode\s*$/u, '')
+  const subtitle = typeof data.subtitle === 'string' ? clipNotificationText(data.subtitle, 80) : ''
+  const body = (typeof data.body_plain === 'string' ? data.body_plain : data.body)
+    .trimStart().replace(/^【[^】\r\n]+】\s*/u, '')
+  const content = {
+    title: clipNotificationText(title, 80),
+    body: clipNotificationText(platform !== 'darwin' && subtitle
+      ? subtitle + (body ? '\n' + body : '') : body, 220),
+    silent: data.silent === true,
+  }
+  if (platform === 'darwin' && subtitle) content.subtitle = subtitle
+  const group = notificationGroup(data)
+  if (group) content.threadIdentifier = group
+  for (const key of ['id', 'avatar', 'bot_name', 'bot_agent_type', 'severity']) {
+    if (typeof data[key] === 'string') content[key] = data[key]
+  }
+  return content
+}
 
 // Match the GUI's backend icon assets, never interpolate a profile or avatar
 // supplied by a partner directly into a local URL.
@@ -85,11 +120,12 @@ async function drawIcon(source, fallback) {
   return null
 }
 
-export function showBotNotice(content, attachments, click, fallback) {
+export function submitBotNotice(content, attachments, click, fallback, onSubmitted) {
   try {
-    if (content.icon && attachments?.show(content.title, content.body, content.icon.toPNG(), click, fallback)) return
+    const native = attachments?.submit(content, content.icon?.toPNG(), click, fallback, onSubmitted)
+    if (native) return native
   } catch (error) { console.warn('Could not attach partner icon:', error.message) }
-  fallback()
+  return fallback()
 }
 
 // A stalled RPC or renderer must not suppress an alert.
@@ -103,21 +139,36 @@ export async function prepareNotice(prepare) {
 }
 
 // Native notifications may be clicked before the renderer has mounted.
-export function createBotNotifications(createNotification, wake, prepare) {
+export function createBotNotifications(createNotification, wake, prepare, nativeClose) {
   const shown = new Map()
   const clicks = []
+  const close = ({ id, group }) => {
+    for (const [key, entry] of shown) {
+      if ((id && (key === id || entry.id === id)) || (group && entry.group === group)) entry.close()
+    }
+    nativeClose?.({ id, group })
+  }
   return {
+    close,
     async show(message) {
-      if (message?.extension !== 'kode' || message.type !== 'notify') return
-      const { bot, notification_id, session_id = null, title, body } = message
+      if (message?.extension !== 'kode') return
+      if (message.type === 'bot-notifications-updated' && message.notification_unread === 0 && typeof message.bot === 'string') {
+        close({ group: notificationGroup(message) ?? `bot:${message.bot}` })
+        return
+      }
+      if (message.type !== 'notify') return
+      const { bot, notification_id, session_id = null, body } = message
       if (typeof bot !== 'string' || !bot || typeof notification_id !== 'string' || !notification_id ||
-          (session_id !== null && typeof session_id !== 'string') || typeof title !== 'string' ||
-          typeof body !== 'string' || shown.has(notification_id)) return
-      // Reserve before awaiting the engine. Retries can arrive mid-decode.
-      const entry = {}
+          (session_id !== null && typeof session_id !== 'string') ||
+          (typeof body !== 'string' && typeof message.body_plain !== 'string')) return
+      const id = typeof message.id === 'string' && message.id ? message.id : notification_id
+      const group = notificationGroup(message) ?? `bot:${bot}`
+      shown.get(notification_id)?.close()
+      const entry = { id, group, close() { release(); entry.notice?.close() } }
       const current = () => shown.get(notification_id) === entry
       const release = () => { if (current()) shown.delete(notification_id) }
       const click = () => {
+        if (!current()) return
         release()
         const route = { bot, session_id, notification_id }
         if (clicks.length >= limit) clicks.shift()
@@ -125,12 +176,9 @@ export function createBotNotifications(createNotification, wake, prepare) {
         wake(route)
       }
       shown.set(notification_id, entry)
-      if (shown.size > limit) {
-        const [oldId, oldNotice] = shown.entries().next().value
-        shown.delete(oldId)
-        oldNotice.notice?.close()
-      }
-      const content = { title: title.slice(0, 180), body: body.slice(0, 160) }
+      if (shown.size > limit) shown.values().next().value.close()
+      const title = [message.title, message.bot_name].find(value => typeof value === 'string' && value) ?? 'Kode'
+      const content = notificationContent({ ...message, title, id, threadIdentifier: group })
       let artwork
       if (prepare) {
         artwork = await prepareNotice(() => prepare(message))
@@ -146,12 +194,13 @@ export function createBotNotifications(createNotification, wake, prepare) {
           notice.once('failed', release)
           notice.once('click', click)
           notice.show()
+          return notice
         } catch (error) {
           release()
           console.warn('Could not show partner notification:', error.message)
         }
       }
-      showBotNotice(content, artwork?.attachments, click, fallback)
+      entry.notice = submitBotNotice(content, artwork?.attachments, click, fallback)
     },
     takeClicks: () => clicks.splice(0),
   }

@@ -4,6 +4,17 @@ import { fileURLToPath } from 'node:url'
 import { findDevelopmentRuntime } from './desktop-runtime.js'
 
 const MIN_ISLAND_WIDTH = 96
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+function clipNotice(text, limit) {
+  let count = 0
+  let last = 0
+  for (const { index } of graphemes.segment(text)) {
+    if (++count > limit) return text.slice(0, last) + '…'
+    last = index
+  }
+  return text
+}
 
 function readScreenLayout() {
   if (process.platform !== 'darwin') return []
@@ -19,7 +30,7 @@ export function screenCutouts(rows, previous = new Map()) {
     return cutout ? [[row.id, cutout]] : []
   }))
 }
-export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notification, shell, Menu }, readLayout = readScreenLayout) {
+export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notification, nativeImage, shell, Menu }, readLayout = readScreenLayout) {
   const executable = process.platform === 'darwin' ? findDevelopmentRuntime(process.execPath) : null
   if (executable) {
     void app.whenReady().then(() => {
@@ -127,31 +138,67 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
   })
   ipcMain.handle('kode-desktop:notification', async (event, data) => {
     const parent = owner(event)
-    if (!parent || !data || typeof data.key !== 'string' || data.key.length > 300) throw new Error('Invalid notification')
+    if (!parent || !data) throw new Error('Invalid notification')
+    const route = data.key ?? data.id
+    const id = data.id ?? route
+    const group = [data.threadIdentifier, data.group].find(value => typeof value === 'string' && value)
+    const close = ({ all = false, matchingGroup } = {}) => {
+      for (const entry of notices.values()) {
+        if (entry.parent === parent && (all || (id && entry.id === id) || (route && entry.route === route) ||
+            (matchingGroup && entry.group === matchingGroup))) entry.close()
+      }
+    }
+    if (data.close && (typeof route === 'string' || group)) { close({ matchingGroup: group }); return }
+    if (typeof route !== 'string' || !route || route.length > 300 ||
+        typeof id !== 'string' || !id || id.length > 300) throw new Error('Invalid notification')
+    const text = typeof data.body_plain === 'string' ? data.body_plain : data.body
+    if (typeof data.title !== 'string' || typeof text !== 'string') throw new Error('Invalid notification text')
     if (!noticeOwners.has(parent)) {
       noticeOwners.add(parent)
-      parent.once('closed', () => { for (const [key, note] of notices) if (key.startsWith(parent.id + ':')) { note.close(); notices.delete(key) } })
+      parent.once('closed', () => close({ all: true }))
     }
-    const key = parent.id + ':' + data.key
-    notices.get(key)?.close()
-    if (data.close) { notices.delete(key); return }
-    if (typeof data.title !== 'string' || typeof data.body !== 'string') throw new Error('Invalid notification text')
-    const note = new Notification({ title: data.title.slice(0, 180), body: data.body.slice(0, 160) })
-    notices.set(key, note)
+    close()
+    const key = parent.id + ':' + id
+    const subtitle = typeof data.subtitle === 'string' ? clipNotice(data.subtitle, 80) : ''
+    const body = text.trimStart().replace(/^【[^】\r\n]+】\s*/u, '')
+    const options = {
+      id, threadIdentifier: group, silent: data.silent === true,
+      title: clipNotice(data.title.replace(/\s+·\s+Kode\s*$/u, ''), 80),
+      body: clipNotice(process.platform !== 'darwin' && subtitle ? subtitle + (body ? '\n' + body : '') : body, 220),
+    }
+    if (process.platform === 'darwin' && subtitle) options.subtitle = subtitle
+    for (const field of ['avatar', 'bot_name', 'bot_agent_type', 'severity']) {
+      if (typeof data[field] === 'string') options[field] = data[field]
+    }
+    if (nativeImage && options.avatar?.length < 2_000_000 && options.avatar.startsWith('data:image/')) {
+      const icon = nativeImage.createFromDataURL(options.avatar)
+      if (!icon.isEmpty()) options.icon = icon
+    }
+    const note = new Notification(options)
+    const result = Promise.withResolvers()
+    const current = () => notices.get(key) === entry
+    const release = status => {
+      if (current()) notices.delete(key)
+      clearTimeout(timer)
+      result.resolve(status)
+    }
+    const entry = { parent, id, route, group, close() { release({ status: 'suppressed' }); note.close() } }
+    notices.set(key, entry)
+    if (notices.size > 64) notices.values().next().value.close()
+    const timer = setTimeout(() => result.resolve({ status: 'pending' }), 5000)
     note.once('click', () => {
-      if (parent.isDestroyed()) return
+      if (!current() || parent.isDestroyed()) return
+      release({ status: 'shown' })
       if (parent.isMinimized()) parent.restore()
       parent.show()
       parent.focus()
-      parent.webContents.send('kode-desktop:notification-click', data.key)
+      parent.webContents.send('kode-desktop:notification-click', route)
     })
-    note.once('close', () => { if (notices.get(key) === note) notices.delete(key) })
-    return new Promise(resolve => {
-      const timer = setTimeout(() => resolve({ status: 'pending' }), 5000)
-      note.once('show', () => { clearTimeout(timer); resolve({ status: 'shown' }) })
-      note.once('failed', (_event, error) => { clearTimeout(timer); if (notices.get(key) === note) notices.delete(key); resolve({ status: 'failed', error: String(error) }) })
-      note.show()
-    })
+    note.once('close', () => release({ status: 'suppressed' }))
+    note.once('show', () => { clearTimeout(timer); result.resolve({ status: 'shown' }) })
+    note.once('failed', (_event, error) => release({ status: 'failed', error: String(error) }))
+    try { note.show() } catch (error) { release({ status: 'failed', error: String(error) }) }
+    return result.promise
   })
   ipcMain.on('kode-desktop:island-size', (event, size) => {
     const parent = owner(event), child = parent && islands.get(parent)

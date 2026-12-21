@@ -39,6 +39,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 url = "2"
+unicode-segmentation = "1"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+dom_query = "0.27"
 
 # 修双击 .app 启动时 PATH 只有 launchd 最小集(/usr/bin:/bin:...)的问题。
 # Tauri 官方维护的 crate,会读 login shell(.zshrc / .bash_profile)拿到
@@ -46,6 +49,9 @@ url = "2"
 # claude 这种装在 /opt/homebrew/bin、~/.cargo/bin、~/.local/bin 的命令才能找到。
 # 必须在 tauri::Builder 创建之前调用,因为 portable_pty 拿的是当前进程 env 快照。
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Data_Xml_Dom", "UI_Notifications"] }
 
 # macOS-only:进程内写 NSUserDefaults(关 ApplePressAndHoldEnabled,
 # 修复"长按字母不重复 + 快连打丢字符"问题)。
@@ -57,9 +63,8 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSUserDefaults"] }
 objc2-app-kit = { version = "0.3", features = ["block2", "NSEvent", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow"] }
 core-graphics = "0.25"
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAttachment", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAttachment", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 tempfile = "3"
-uuid = { version = "1", features = ["v4"] }
 
 [features]
 # 默认关闭所有 Tauri allowlist,只显式开启用得到的

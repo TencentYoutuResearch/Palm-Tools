@@ -64,7 +64,7 @@ test('native Desktop forwards single-click island dismiss on panel blur, owner f
     .replace(/\bexport\s+(?=class)/g, '')
   const makeDesktop = compileFunction(
     `${body}\nreturn Desktop`,
-    ['execFileSync', 'app', 'Menu', 'nativeImage', 'Notification', 'screen', 'shell', 'loadBotAttachments', 'showBotNotice', 'createSessionNotifications', 'islandLayout'],
+    ['execFileSync', 'app', 'Menu', 'nativeImage', 'Notification', 'screen', 'shell', 'loadBotAttachments', 'notificationGroup', 'createSessionNotifications', 'islandLayout'],
   )
   const screen = Object.assign(new EventEmitter(), {
     getDisplayMatching: () => notched,

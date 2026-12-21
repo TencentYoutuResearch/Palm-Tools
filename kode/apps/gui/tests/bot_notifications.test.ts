@@ -382,6 +382,40 @@ test('notifyBotOnDesktop resolves gallery avatars via resolve_bot_notification_a
   })
 })
 
+test('only the focused, visible target suppresses a report, including after avatar resolution', async () => {
+  const calls: string[] = []
+  const message = {
+    type: 'notify', extension: 'kode', title: 'Kit', body: 'Done', session_id: 42,
+    severity: 'success', panel: null,
+  } as const
+  let visible: number | undefined = 42
+  let focus = true
+  await withMockHost(async command => {
+    calls.push(command)
+    if (command === 'resolve_bot_notification_avatar') {
+      visible = 42
+      return 'data:image/png;base64,fixture'
+    }
+    return null
+  }, async () => {
+    await withMockDesktopDom(async () => {
+      document.hasFocus = () => focus
+      const targetVisible = (id: number | string) => id === visible
+      await notifyBotOnDesktop(message, targetVisible)
+      assert.deepEqual(calls, [])
+      await notifyBotOnDesktop(message)
+      await notifyBotOnDesktop({ ...message, session_id: 43 }, targetVisible)
+      focus = false
+      await notifyBotOnDesktop(message, targetVisible)
+      assert.deepEqual(calls, Array(3).fill('bot_notification'))
+      visible = 43
+      focus = true
+      await notifyBotOnDesktop({ ...message, avatar: 'gallery/kit' }, targetVisible)
+      assert.deepEqual(calls, [...Array(3).fill('bot_notification'), 'resolve_bot_notification_avatar'])
+    })
+  })
+})
+
 test('notifyBotOnDesktop falls back to in-memory cache or agentIcon when resolve_bot_notification_avatar returns null or throws', async () => {
   const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
   let shouldThrow = false

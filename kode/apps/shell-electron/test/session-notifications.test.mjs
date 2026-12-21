@@ -59,12 +59,13 @@ function fixture() {
   }
   const attachments = createBotAttachments({
     configure(callback) { receive = callback },
-    show(id) { submitted.push(id); return true },
+    show(id, _title, _body, _path, _subtitle, _group, _silent, token) { submitted.push({ id, token }); return true },
     close(id) { removed.push(id) },
   })
   const prepare = () => ({ icon: { toPNG: () => Buffer.from('png') }, attachments })
   const service = createSessionNotifications(Notification, (owner, key) => clicks.push([owner, key]))
-  return { service, prepare, receive, clicks, notes, removed, submitted }
+  const emit = ({ id, token }, kind) => receive(id, kind, token)
+  return { service, prepare, receive: emit, clicks, notes, removed, submitted }
 }
 
 test('attachments route the original owner/key, including after native rejection and fallback', async () => {
@@ -106,7 +107,7 @@ test('resolve, replacement or teardown cancels in-flight and delivered attachmen
   assert.deepEqual(await replaced, { status: 'suppressed' })
   assert.deepEqual(await latest, { status: 'shown' })
   service.closeOwner(owner)
-  assert.deepEqual(removed, submitted)
+  assert.deepEqual(removed, Array(3).fill(submitted[0].id))
   receive(submitted[1], 'click')
   receive(submitted[0], 'failed')
   assert.deepEqual(clicks, [])
@@ -118,7 +119,27 @@ test('suppressed reports do not show, missing artwork retains ordinary notificat
   assert.deepEqual(await service.notify(owner, data, () => ({ suppressed: true })), { status: 'suppressed' })
   assert.equal(notes.length, 0)
   assert.deepEqual(await service.notify(owner, data), { status: 'shown' })
-  assert.deepEqual(notes[0].options, { title: data.title, body: data.body })
+  assert.deepEqual(notes[0].options, {
+    title: data.title, body: data.body, silent: false, id: 'session:[7,null]:' + data.key,
+  })
   notes[0].emit('click')
   assert.deepEqual(clicks, [[owner, data.key]])
+})
+
+test('session notices forward metadata and close only matching notices owned by the caller', async () => {
+  const { service, notes, clicks } = fixture()
+  const other = { view: { webContents: { id: 8 } } }
+  const payload = { ...data, id: 'approval-1', group: 'thread', subtitle: 'Kit', silent: true }
+  await service.notify(owner, payload)
+  await service.notify(other, payload)
+  await service.notify(owner, { group: 'thread', close: true })
+  assert.equal(notes[0].options.silent, true)
+  assert.equal(notes[0].options.threadIdentifier, 'session:[7,null]:thread')
+  notes[0].emit('click')
+  notes[1].emit('click')
+  assert.deepEqual(clicks, [[other, data.key]])
+  await service.notify(owner, payload)
+  await service.notify(owner, { id: 'approval-1', close: true })
+  notes[2].emit('click')
+  assert.equal(clicks.length, 1)
 })

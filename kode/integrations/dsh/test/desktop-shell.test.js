@@ -98,6 +98,32 @@ test('native notification bridge rejects foreign frames, reports delivery and se
   await notify(f.event, { key: 'turn1', close: true })
 })
 
+test('desktop notifications format metadata and close by stable id or group', async () => {
+  const f = await fixture(), notify = f.handlers.get('kode-desktop:notification')
+  const emoji = '👩🏽‍💻'
+  const payload = {
+    id: 'stable', key: 'turn', group: 'thread', silent: true,
+    title: emoji.repeat(81) + ' · Kode', subtitle: 'Kit', body: '【Envelope】 ' + emoji.repeat(221),
+    avatar: 'gallery/kit', bot_name: 'Kit', bot_agent_type: 'codex', severity: 'warning',
+  }
+  await notify(f.event, payload)
+  const mac = process.platform === 'darwin'
+  assert.deepEqual(f.notes[0].data, {
+    id: 'stable', title: emoji.repeat(79) + '…', ...(mac ? { subtitle: 'Kit' } : {}),
+    body: (mac ? '' : 'Kit\n') + emoji.repeat(mac ? 219 : 215) + '…',
+    threadIdentifier: 'thread', silent: true,
+    avatar: 'gallery/kit', bot_name: 'Kit', bot_agent_type: 'codex', severity: 'warning',
+  })
+  await notify(f.event, { ...payload, body: 'Replacement' })
+  f.notes[0].emit('click')
+  await notify(f.event, { id: 'stable', close: true })
+  f.notes[1].emit('click')
+  await notify(f.event, payload)
+  await notify(f.event, { threadIdentifier: 'thread', close: true })
+  f.notes[2].emit('click')
+  assert.equal(f.event.sender.sent, undefined)
+})
+
 
 test('full-screen menu hiding preserves the measured camera gap and disconnected displays are removed', () => {
   const cutout = { id: 1, left: 663, right: 848, height: 32 }
