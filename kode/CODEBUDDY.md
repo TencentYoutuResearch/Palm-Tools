@@ -75,6 +75,8 @@ Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。Electron shell �
 - `crates/kode-engine/src/memory*.rs`:GUI memory 审核/搜索/MCP setup。
 - `apps/gui/src/lib/`:Svelte 组件和 IPC glue(`host_bridge.ts` 是唯一 shell 抽象)。
 - `docs/DESIGN.md` / `docs/UX-CONTRACT.md`:GUI 视觉意图与行为契约。
+- [docs/arch/mobile-emulator-tunnel.md](./docs/arch/mobile-emulator-tunnel.md):Android 模拟器经
+  `adb reverse` 直连本机 Kode workbench bridge 的配对流程，避免 IOA/WOA 拦截域名访问。
 
 ## Backend 规则
 

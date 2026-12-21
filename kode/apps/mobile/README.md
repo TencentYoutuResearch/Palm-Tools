@@ -37,6 +37,10 @@ flutter run
 flutter analyze
 ```
 
+Android 模拟器无法直接访问本机 Kode bridge 或受到 IOA/WOA 拦截时，使用
+[adb reverse 隧道配对](../../docs/arch/mobile-emulator-tunnel.md) 直连本机
+`kode --kode-workbench-server`。
+
 ## 手机创建 session
 
 在 session 列表右上角点 **+ / New session**，选择桌面已启用的 backend、模型和工作目录。
