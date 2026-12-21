@@ -1018,6 +1018,8 @@
             }, nativePage.loading ? '加载中…' : '加载更多会话')))))
   }
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
+    const devices = useAccountDevices()
+    const [remoteCreation, setRemoteCreation] = useState(null)
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState(''), [resumeStatusFilter, setResumeStatusFilter] = useState('all'), [resumeSort, setResumeSort] = useState({ key: 'updatedAt', dir: 'desc' })
     const lifecycle = useSessionLifecycle()
@@ -1180,8 +1182,7 @@
           if (byId[id] && !byId[id].blank) memberRows.set(id, byId[id])
         }
       }
-      // Sidebar presence follows visible conversations; the complete project
-      // catalog remains available in the workspace picker and creation flow.
+      // Keep registered SSH projects available even before their first session.
       // The partner sidebar renders its owned and linked conversations.
       // Partners are always local-device owned: when an SSH host is active,
       // local workspace & session ids are foreign-qualified (`kode-host:local/...`),
@@ -1200,9 +1201,10 @@
       const normalizeBotFolder = value => (typeof value === 'string' ? value.replace(/\/+$/, '') : '')
       const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.home, !bot.default_cwd && bot.workspace]).map(normalizeBotFolder).filter(Boolean))
       const workspaceOwnsHost = workspace => routes.get(workspace.workspaceId)?.hostId ?? currentHost
+      const remoteProjects = new Set(remoteRows.filter(row => !row.placeholder).map(row => row.id))
       const populated = items.filter(workspace => !(workspaceOwnsHost(workspace) === 'local' && botFolders.has(normalizeBotFolder(workspace.path))))
         .map(workspace => botSessions.size ? { ...workspace, sessionIds: workspace.sessionIds.filter(id => !botSessions.has(id)) } : workspace)
-        .filter(workspace => workspace.sessionIds.some(id => {
+        .filter(workspace => remoteProjects.has(workspace.workspaceId) || workspace.sessionIds.some(id => {
           const row = byId[id]
           return row && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archivedSessionIds.has(id))
         }))
@@ -1479,6 +1481,7 @@
       : props.useSectionScroller
     const openPartnerSession = id => {
       if (!id) return
+      closeLocalRemoteView()
       const rawId = typeof id === 'string' && id.startsWith('kode-host:local/')
         ? decodeURIComponent(id.slice('kode-host:local/'.length))
         : id
@@ -1549,11 +1552,15 @@
           if (route?.placeholder) return void navigate(route.hostId, { create: true })
           const workspacePath = merged.workspaces.items.find(workspace => workspace.workspaceId === id)?.path
             ?? data.hosts.find(host => host.id === currentHost)?.workspaces?.find(workspace => workspace.id === id)?.path
+          const remoteDevice = route?.hostId !== 'local' && workspacePath && devices.devices.find(device =>
+            device.online && device.device_id !== devices.selfDeviceId && pairedHost(device, data.hosts)?.id === route?.hostId)
+          if (remoteDevice) { setRemoteCreation({ device: remoteDevice, path: workspacePath }); return }
           const liveWorkspaces = ownsNativeCatalog
             ? avatarContext?.get?.('workspaces')?.list?.getSnapshot() ?? workspaceSource : workspaceSource
           if (route || (workspacePath && !liveWorkspaces.items.some(workspace => workspace.workspaceId === id))) {
             return void navigate(route?.hostId ?? currentHost, { workspaceId: route?.id ?? id, workspacePath, startSession: true, options })
           }
+          closeLocalRemoteView()
           props.startSession(id, options)
         },
         renameWorkspace: (id, title) => merged.routes.has(id) ? mutate(id, 'rename-workspace', { workspaceId: merged.routes.get(id).id, title }) : props.renameWorkspace(id, title),
@@ -1564,6 +1571,13 @@
           return route ? mutate(id, 'reorder-workspace', { workspaceId: route.id, beforeWorkspaceId: anchor?.id }) : props.insertWorkspaceBefore(id, before)
         },
         unarchiveSession: id => { unarchivedIds.current.add(id); return merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id) },
+      }),
+      wide && !workspacesHidden && devices.devices.some(device => device.device_id !== devices.selfDeviceId)
+        && h('div', { className: 'kode-remote-node-list' }, ...devices.devices
+          .filter(device => device.device_id !== devices.selfDeviceId)
+          .map(device => h(RemoteNodeSidebarEntry, { key: device.device_id, device }))),
+      remoteCreation && h(RemoteSessionForm, {
+        devices: [remoteCreation.device], initialPath: remoteCreation.path, onClose: () => setRemoteCreation(null),
       }),
       h(ImportSessionModal, {
         open: Boolean(resumeTarget),

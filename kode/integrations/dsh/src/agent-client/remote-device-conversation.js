@@ -756,7 +756,8 @@
     }, [rows.length, sessionBusy])
 
     const operate = async (op, body) => {
-      if (devicesSnapshot.activeDeviceId !== device.device_id || activeDeviceState(devicesSnapshot) !== 'online'
+      if ((devicesSnapshot.activeDeviceId ? activeDeviceState(devicesSnapshot) : directoryDeviceState(device, devicesSnapshot)) !== 'online'
+        || sharedTarget?.deviceId !== device.device_id
         || sharedTarget?.sessionId !== session.id) throw new Error('远端会话当前不可操作')
       const res = await kodeAccountFetch(nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/${op}`), body)
       void poll()

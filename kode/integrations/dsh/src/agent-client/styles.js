@@ -1769,6 +1769,8 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-device-switcher-item{display:flex;align-items:center;gap:8px;min-width:0}
 .kode-device-switcher-item>span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-device-transport-tag{flex:none;padding:1px 6px;border-radius:999px;border:.5px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 80%,transparent);color:var(--dsw-alias-label-secondary);font-size:10px;font-weight:500;line-height:15px;white-space:nowrap}
+.kode-remote-node-list{order:var(--kode-ws-section-order);padding:0 8px}
+.kode-remote-node-entry>summary{cursor:pointer;padding:4px 6px;overflow-wrap:anywhere}
 .kode-remote-device-sidebar{display:flex;flex-direction:column;gap:8px;padding:2px 6px 16px}
 .kode-remote-device-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;padding:4px 8px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 65%,transparent);border:.5px solid var(--dsw-alias-border-l2)}
 .kode-remote-device-banner-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
