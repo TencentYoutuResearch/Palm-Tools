@@ -192,16 +192,13 @@ void main() {
     expect(find.text('plan-1'), findsNothing);
     expect(find.text('out-2'), findsNothing);
     expect(find.text('Untitled task'), findsOneWidget);
-    expect(
-      find.byWidgetPredicate(
-        (w) =>
-            w is Semantics && w.properties.label == '2 tasks awaiting approval',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('Plan awaiting approval'), findsNothing);
+    expect(find.byIcon(Icons.pending_actions_rounded), findsNothing);
+    expect(find.text('Needs you 2'), findsOneWidget);
+    expect(find.text('Decision needed'), findsNothing);
+    expect(find.text('Accept and continue?'), findsNothing);
     expect(find.text('Outbound message awaiting approval'), findsNothing);
     expect(find.text('Step one'), findsOneWidget);
+    expect(find.text('Approve'), findsOneWidget);
     expect(find.textContaining('Pending action:'), findsNothing);
     expect(
       find.byKey(const ValueKey('bot-task-approve-plan-1')),
@@ -224,7 +221,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Task details'), findsOneWidget);
     expect(find.text('随行研发伙伴'), findsOneWidget);
-    expect(find.text('Plan awaiting approval'), findsOneWidget);
+    expect(find.text('Plan awaiting approval'), findsNothing);
+    expect(find.text('Decision needed'), findsNothing);
+    expect(find.text('Approve'), findsOneWidget);
     expect(find.text('Step one'), findsOneWidget);
     expect(find.textContaining('kode_node_session_control'), findsOneWidget);
     expect(

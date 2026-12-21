@@ -112,7 +112,6 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
           title: s.botTasksTitle,
           subtitle: s.botTasksSubtitle(awaiting),
         ),
-        actions: awaiting > 0 ? [_AwaitingBadge(count: awaiting)] : const [],
       ),
       body: Column(
         children: [
@@ -225,44 +224,6 @@ class _AppBarTitle extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _AwaitingBadge extends StatelessWidget {
-  const _AwaitingBadge({required this.count});
-  final int count;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    final s = AppStrings.of(context);
-    return Semantics(
-      label: s.awaitingSemantics(count),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: colors.error.withValues(alpha: dark ? .20 : .12),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: colors.error.withValues(alpha: .5)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.pending_actions_rounded, size: 14, color: colors.error),
-            const SizedBox(width: 5),
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-                color: colors.error,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -542,6 +503,44 @@ String _taskSummary(BotTask task) {
   return task.reason.trim();
 }
 
+String _firstPlanStep(BotTask task) {
+  final first = task.steps.firstOrNull;
+  if (first == null) return '';
+  final title = first.title.trim();
+  return title.isNotEmpty ? title : first.detail.trim();
+}
+
+String _decisionHeadline(BotTask task, {bool detail = false}) {
+  final reason = task.reason.trim();
+  if (reason.isNotEmpty) return reason;
+  if (detail) return '';
+  final body = task.detail.trim();
+  if (task.kind == BotTaskKind.outbound) return body;
+  if (task.kind == BotTaskKind.plan) {
+    final first = _firstPlanStep(task);
+    if (first.isNotEmpty) return first;
+  }
+  return body;
+}
+
+String _decisionSupport(BotTask task, {bool detail = false}) {
+  if (detail) return '';
+  final reason = task.reason.trim();
+  if (task.kind == BotTaskKind.plan) {
+    final first = _firstPlanStep(task);
+    if (first.isNotEmpty && reason.isNotEmpty) return first;
+    return task.steps
+        .skip(1)
+        .map((step) => step.title.trim())
+        .where((title) => title.isNotEmpty)
+        .join(' · ');
+  }
+  if (task.kind == BotTaskKind.outbound) {
+    return task.detail.trim().isNotEmpty ? reason : '';
+  }
+  return '';
+}
+
 class _TaskCard extends StatelessWidget {
   const _TaskCard({
     super.key,
@@ -564,6 +563,7 @@ class _TaskCard extends StatelessWidget {
     final title = _taskTitle(task, s);
     final summary = _taskSummary(task);
     final primary = _primaryActionFor(task, s);
+    final needsDecision = task.status == BotTaskStatus.needsUser;
     return GlassSurface(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       child: Column(
@@ -600,7 +600,7 @@ class _TaskCard extends StatelessWidget {
                   const SizedBox(height: 7),
                   Text(
                     title,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 15.5,
@@ -610,11 +610,18 @@ class _TaskCard extends StatelessWidget {
                       color: colors.onSurface,
                     ),
                   ),
-                  if (summary.isNotEmpty) ...[
+                  if (needsDecision) ...[
+                    const SizedBox(height: 8),
+                    _DecisionPanel(
+                      headline: _decisionHeadline(task),
+                      support: _decisionSupport(task),
+                      compact: true,
+                    ),
+                  ] else if (summary.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(
                       summary,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12.5,
@@ -644,6 +651,69 @@ class _TaskCard extends StatelessWidget {
               primary: primary,
               onPrimary: onStatus,
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 决策摘要块：直接展示任务内容，避免额外标题和泛化问题占空间。
+class _DecisionPanel extends StatelessWidget {
+  const _DecisionPanel({
+    required this.headline,
+    this.support = '',
+    this.compact = false,
+  });
+
+  final String headline;
+  final String support;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final accent = colors.primary;
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(
+        12,
+        compact ? 10 : 14,
+        12,
+        compact ? 10 : 14,
+      ),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: dark ? .09 : .06),
+        borderRadius: BorderRadius.circular(compact ? 12 : 14),
+        border: Border.all(color: accent.withValues(alpha: dark ? .38 : .30)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            headline,
+            maxLines: compact ? (support.isEmpty ? 5 : 4) : null,
+            overflow: compact ? TextOverflow.ellipsis : TextOverflow.visible,
+            style: TextStyle(
+              fontSize: compact ? 13.5 : 15,
+              fontWeight: FontWeight.w600,
+              height: 1.4,
+              color: colors.onSurface,
+            ),
+          ),
+          if (support.isNotEmpty) ...[
+            SizedBox(height: compact ? 5 : 8),
+            Text(
+              support,
+              maxLines: compact ? 1 : 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: compact ? 12.5 : 13,
+                height: 1.4,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1054,6 +1124,8 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
     final colors = Theme.of(context).colorScheme;
     final title = _taskTitle(task, s);
     final quiet = _isQuietStatus(task.status);
+    final decisionHeadline = _decisionHeadline(task, detail: true);
+    final decisionSupport = _decisionSupport(task, detail: true);
     return GlassScaffold(
       appBar: GlassAppBar(
         title: Text(s.taskDetails),
@@ -1087,35 +1159,6 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                           _StatusBadge(status: task.status),
                         ],
                       ),
-                      if (task.needsApproval) ...[
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Icon(
-                              task.kind == BotTaskKind.plan
-                                  ? Icons.fact_check_outlined
-                                  : Icons.send_rounded,
-                              size: 15,
-                              color: colors.secondary,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                task.kind == BotTaskKind.plan
-                                    ? s.planAwaitingApproval
-                                    : s.outboundDesktopOnlyHint,
-                                maxLines: 3,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: colors.secondary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
                       const SizedBox(height: 10),
                       Text(
                         title,
@@ -1127,18 +1170,14 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                           color: colors.onSurface,
                         ),
                       ),
-                      if (task.detail.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          task.detail,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            height: 1.5,
-                            color: colors.onSurfaceVariant,
-                          ),
+                      if (task.status == BotTaskStatus.needsUser &&
+                          decisionHeadline.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        _DecisionPanel(
+                          headline: decisionHeadline,
+                          support: decisionSupport,
                         ),
-                      ],
-                      if (task.reason.isNotEmpty) ...[
+                      ] else if (task.reason.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1165,9 +1204,37 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                           ],
                         ),
                       ],
+                      if (task.needsApproval && !task.canApproveOnMobile) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          s.outboundDesktopOnlyHint,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.4,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
+                if (task.kind == BotTaskKind.outbound &&
+                    task.detail.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _DetailSection(
+                    title: s.outboundMessageSection,
+                    icon: Icons.send_rounded,
+                    accent: colors.primary,
+                    child: Text(
+                      task.detail,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.5,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
                 if (task.steps.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   _DetailSection(
@@ -1235,6 +1302,8 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                   const SizedBox(height: 10),
                   _DetailSection(
                     title: s.pendingActionSection,
+                    icon: Icons.warning_amber_rounded,
+                    accent: colors.secondary,
                     child: Text(
                       _describePendingAction(task.pendingAction),
                       style: TextStyle(
@@ -1245,34 +1314,25 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                     ),
                   ),
                 ],
+                if (task.detail.isNotEmpty &&
+                    task.kind != BotTaskKind.outbound) ...[
+                  const SizedBox(height: 10),
+                  _BackgroundSection(detail: task.detail),
+                ],
                 if (!quiet) ...[
                   const SizedBox(height: 10),
-                  GlassSurface(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          s.suggestion,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                            color: colors.onSurface,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          key: ValueKey('bot-task-note-${task.id}'),
-                          controller: _note,
-                          maxLines: 4,
-                          maxLength: 2000,
-                          decoration: InputDecoration(
-                            labelText: s.suggestionHint,
-                            alignLabelWithHint: true,
-                            counterText: '',
-                          ),
-                        ),
-                      ],
+                  _DetailSection(
+                    title: s.suggestion,
+                    child: TextField(
+                      key: ValueKey('bot-task-note-${task.id}'),
+                      controller: _note,
+                      maxLines: 3,
+                      maxLength: 2000,
+                      decoration: InputDecoration(
+                        labelText: s.suggestionHint,
+                        alignLabelWithHint: true,
+                        counterText: '',
+                      ),
                     ),
                   ),
                 ],
@@ -1293,29 +1353,118 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
 }
 
 class _DetailSection extends StatelessWidget {
-  const _DetailSection({required this.title, required this.child});
+  const _DetailSection({
+    required this.title,
+    required this.child,
+    this.icon,
+    this.accent,
+  });
 
   final String title;
   final Widget child;
+  final IconData? icon;
+  final Color? accent;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final headingColor = accent ?? colors.onSurface;
     return GlassSurface(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: colors.onSurface,
-            ),
+          Row(
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 15, color: headingColor),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: headingColor,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 10),
           child,
+        ],
+      ),
+    );
+  }
+}
+
+class _BackgroundSection extends StatefulWidget {
+  const _BackgroundSection({required this.detail});
+
+  final String detail;
+
+  @override
+  State<_BackgroundSection> createState() => _BackgroundSectionState();
+}
+
+class _BackgroundSectionState extends State<_BackgroundSection> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final s = AppStrings.of(context);
+    return GlassSurface(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.article_outlined,
+                size: 15,
+                color: colors.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  s.backgroundInfo,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const ValueKey('bot-task-background-toggle'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                ),
+                onPressed: () => setState(() => _expanded = !_expanded),
+                child: Text(_expanded ? s.showLess : s.showMore),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            widget.detail,
+            maxLines: _expanded ? null : 10,
+            overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.45,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
         ],
       ),
     );
@@ -1338,12 +1487,19 @@ class _DetailActionBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
+    final actionStyle = _compactButtonStyle.copyWith(
+      minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+    );
+    final rejectStyle = _dangerButtonStyle(
+      context,
+    ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 44)));
     if (task.needsApproval) {
-      final reject = OutlinedButton(
+      final reject = OutlinedButton.icon(
         key: ValueKey('bot-task-detail-reject-${task.id}'),
-        style: _dangerButtonStyle(context),
+        style: rejectStyle,
         onPressed: busy ? null : () => onReview(false),
-        child: Text(s.reject),
+        icon: const Icon(Icons.close_rounded, size: 16),
+        label: Text(s.reject),
       );
       if (!task.canApproveOnMobile) {
         return _bar(children: [Expanded(child: reject)]);
@@ -1353,11 +1509,12 @@ class _DetailActionBar extends StatelessWidget {
           Expanded(child: reject),
           const SizedBox(width: 10),
           Expanded(
-            child: FilledButton(
+            child: FilledButton.icon(
               key: ValueKey('bot-task-detail-approve-${task.id}'),
-              style: _compactButtonStyle,
+              style: actionStyle,
               onPressed: busy ? null : () => onReview(true),
-              child: Text(s.approve),
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: Text(s.approve),
             ),
           ),
         ],
@@ -1372,23 +1529,24 @@ class _DetailActionBar extends StatelessWidget {
       return _bar(
         children: [
           Expanded(
-            child: OutlinedButton(
+            child: OutlinedButton.icon(
               key: ValueKey('bot-task-detail-reject-${task.id}'),
-              style: _dangerButtonStyle(context),
+              style: rejectStyle,
               onPressed: busy
                   ? null
                   : () => onStatus(
                       BotTaskStatus.cancelled,
                       defaultReason: s.rejectedReason,
                     ),
-              child: Text(s.reject),
+              icon: const Icon(Icons.close_rounded, size: 16),
+              label: Text(s.reject),
             ),
           ),
           const SizedBox(width: 10),
           Expanded(
             child: FilledButton.icon(
               key: ValueKey('bot-task-detail-accept-${task.id}'),
-              style: _compactButtonStyle,
+              style: actionStyle,
               onPressed: busy
                   ? null
                   : () =>
@@ -1405,7 +1563,7 @@ class _DetailActionBar extends StatelessWidget {
         Expanded(
           child: FilledButton.icon(
             key: ValueKey('bot-task-detail-primary-${task.id}'),
-            style: _compactButtonStyle,
+            style: actionStyle,
             onPressed: busy
                 ? null
                 : () => onStatus(primary.status, defaultReason: primary.reason),

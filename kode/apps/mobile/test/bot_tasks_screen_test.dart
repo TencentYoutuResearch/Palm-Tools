@@ -246,6 +246,14 @@ void main() {
     expect(find.text('Ship plan'), findsOneWidget);
     expect(find.text('Step one'), findsOneWidget);
     expect(find.text('Plan awaiting approval'), findsNothing);
+    expect(find.text('Decision needed'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('bot-task-approve-plan-1')),
+        matching: find.text('Approve'),
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('Pending action:'), findsNothing);
     expect(find.text('Suggestion'), findsNothing);
     expect(
@@ -261,7 +269,15 @@ void main() {
     await tester.tap(find.text('Ship plan'));
     await tester.pumpAndSettle();
     expect(find.text('Task details'), findsOneWidget);
-    expect(find.text('Plan awaiting approval'), findsOneWidget);
+    expect(find.text('Plan awaiting approval'), findsNothing);
+    expect(find.text('Decision needed'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('bot-task-detail-approve-plan-1')),
+        matching: find.text('Approve'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Step one'), findsOneWidget);
     expect(find.text('Do the work'), findsOneWidget);
     expect(find.text('Pending action'), findsOneWidget);
@@ -841,5 +857,52 @@ void main() {
     await tester.tap(find.text('中文计划'));
     await tester.pumpAndSettle();
     expect(find.text('任务详情'), findsOneWidget);
+  });
+
+  testWidgets('background stays collapsed to ten lines until expanded', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final detail =
+        'Long background detail that needs more than one screen. ' * 12;
+    final api = _BoardApi([
+      BotTask(
+        id: 'long-bg',
+        bot: 'fox',
+        title: 'Long background task',
+        detail: detail,
+        reason: 'Needs a decision before continuing',
+        status: BotTaskStatus.needsUser,
+      ),
+    ]);
+    final events = StreamController<Envelope>.broadcast();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: BotTasksScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Long background task'));
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Text>(find.text(detail)).maxLines, 10);
+    await tester.tap(find.byKey(const ValueKey('bot-task-background-toggle')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text(detail)).maxLines, isNull);
   });
 }

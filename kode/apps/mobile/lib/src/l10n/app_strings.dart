@@ -33,13 +33,6 @@ class AppStrings {
     return _zh ? '全部任务与执行状态' : 'All tasks and progress';
   }
 
-  String awaitingSemantics(int count) {
-    if (_zh) return '$count 条任务待处理';
-    return count == 1
-        ? '1 task awaiting approval'
-        : '$count tasks awaiting approval';
-  }
-
   String get allFilter => _zh ? '全部' : 'All';
 
   String statusLabel(String status) => switch (status) {
@@ -84,16 +77,19 @@ class AppStrings {
       _zh ? '正在获取最新任务板状态。' : 'Fetching the latest board state.';
   String get taskNotOnBoard =>
       _zh ? '这个任务已不在任务板上。' : 'This task is no longer on the board.';
-  String get planAwaitingApproval => _zh ? '计划待批准' : 'Plan awaiting approval';
   String get outboundDesktopOnlyHint => _zh
       ? '这条消息草稿请在 Kode 桌面端确认并发送。'
       : 'Send this draft from the Kode desktop app.';
+  String get outboundMessageSection => _zh ? '待发送消息' : 'Message to send';
   String reasonPrefix(String reason) => _zh ? '原因：$reason' : 'Reason: $reason';
   String get suggestedSteps => _zh ? '建议步骤' : 'Suggested steps';
   String get pendingActionSection => _zh ? '待放行操作' : 'Pending action';
   String get suggestion => _zh ? '建议' : 'Suggestion';
   String get suggestionHint =>
       _zh ? '补充或修正建议（可选）' : 'Add or revise a suggestion (optional)';
+  String get backgroundInfo => _zh ? '背景信息' : 'Background';
+  String get showMore => _zh ? '展开全部' : 'Show all';
+  String get showLess => _zh ? '收起' : 'Show less';
 
   // Task edit sheet and delete dialog
   String get updateTask => _zh ? '更新任务' : 'Update task';
