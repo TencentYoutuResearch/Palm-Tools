@@ -180,12 +180,12 @@
           sharedMemory(),
           h('div', { className: 'kode-host-memory-children', 'aria-hidden': true },
             h('div', { className: 'kode-digest-inline' },
-              h('div', { className: 'kode-scope-popover-head' }, h('strong', null, kodeT('自动总结记忆')),
+              h('div', { className: 'kode-digest-head' }, h('strong', null, kodeT('自动总结记忆')),
                 h('span', { className: 'kode-skeleton-control', 'data-control': 'switch' })),
-              h(SkeletonBar, { width: '70%' })),
-            typeof openMemoryPage === 'function' && h('div', { className: 'kode-integration-row' },
+              h(SkeletonBar, { width: '70%' }))),
+          typeof openMemoryPage === 'function' && h('div', { className: 'kode-integration-row' },
               h('span', null, h('strong', null, '记忆审批'), h(SkeletonBar, { width: '8em' })),
-              h('span', { className: 'kode-skeleton-control', 'data-control': 'button' })))),
+              h('span', { className: 'kode-skeleton-control', 'data-control': 'button' }))),
         data && h('div', { className: 'kode-settings-card' },
           h('div', { className: 'kode-messaging-settings', role: 'group', 'aria-label': '会话通信' },
             communication(),
@@ -199,8 +199,10 @@
             h('div', { className: 'kode-host-memory-children' },
               typeof DigestSettings === 'function' && h(DigestSettings, {
                 key: host, host, variant: 'inline', disabled: busy, memoryDisabled: data.settings.memory_enabled === false,
-              }),
-              typeof openMemoryPage === 'function' && h(MemoryApprovalRow, { key: host, host })))),
+              })),
+            // The approval queue is a top-level action, not another digest knob:
+            // keep it out of the indented configuration block and its border stack.
+            typeof openMemoryPage === 'function' && h(MemoryApprovalRow, { key: host, host }))),
         h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })))
   }
   function MemoryApprovalRow({ host }) {
@@ -218,17 +220,19 @@
     }, [host])
     const data = host === 'local' ? local.data : remote?.host === host ? remote.data : null
     const pending = data?.stats?.pending ?? data?.pending?.length
-    return h('div', { className: 'kode-integration-row' },
+    return h('div', { className: 'kode-integration-row kode-memory-approval-row' },
       h('span', null,
-        h('strong', null, '记忆审批', pending != null && h(SettingsTag, { tone: pending > 0 ? 'warning' : 'kind' }, kodeT('{n} 条待审', { n: pending }))),
-        h('span', { className: 'kode-config-note' }, kodeT('审批通过的提议会加入共享记忆。'))),
+        h('strong', null, '记忆审批'),
+        h('span', { className: 'kode-config-note kode-memory-approval-note' },
+          pending != null && h(SettingsTag, { tone: 'kind' }, kodeT('{n} 条待审', { n: pending })),
+          kodeT('审批通过的提议会加入共享记忆。'))),
       h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openMemoryPage?.({ host, tab: 'pending' }) }, '打开审批'))
   }
   function SessionNamingSettings({ maxWords = 4, ...props }) {
     return h(SessionRuleSettings, { ...props, setting: 'session_naming_prompt', labelId: 'kode-session-naming-label',
       title: '自定义会话命名规则', editTitle: '编辑自定义会话命名规则',
       note: kodeT('用于新会话的 AI 命名 · 最多 {n} 词', { n: maxWords }),
-      editHint: '。用自然语言描述格式与示例；与默认相同即使用默认。',
+      editHint: kodeT('用自然语言描述格式与示例；与默认相同即使用默认。'),
     })
   }
   // Editing is separate from the read-only view for both model-facing rules.
@@ -258,7 +262,7 @@
       h('label', { className: 'kode-field' },
         h('span', { className: 'kode-session-naming-title' }, h('strong', null, editTitle),
           h(SettingsTag, { tone: custom ? 'custom' : 'kind' }, custom ? '自定义' : '默认')),
-        h('span', { className: 'kode-config-note' }, note, editHint),
+        h('span', { className: 'kode-config-note' }, note, ' ', editHint),
         h('textarea', { ref: field, rows: Math.min(10, Math.max(4, value.split('\n').length + 1)), value, maxLength: 2000, disabled: busy, spellCheck: false,
           onChange: event => { setDraft(event.target.value); setSaved(false) } })),
       h('div', { className: 'kode-session-naming-actions' },

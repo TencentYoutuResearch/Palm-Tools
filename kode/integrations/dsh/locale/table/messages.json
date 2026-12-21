@@ -59,13 +59,31 @@
       "en": "Associated project memory: {scope}"
     },
     "允许会话互发消息并接收子会话汇报。": {
-      "en": "Let sessions exchange messages and receive child-session reports."
+      "en": "Let sessions exchange messages and receive child-session reports.",
+      "ja": "セッション同士のメッセージ交換と子セッションの報告受信を許可します。",
+      "es": "Permite que las sesiones intercambien mensajes y reciban informes de sesiones secundarias.",
+      "fr": "Permet aux sessions d’échanger des messages et de recevoir les rapports des sessions enfants.",
+      "de": "Erlaubt Sitzungen, Nachrichten auszutauschen und Berichte von Untersitzungen zu empfangen.",
+      "ru": "Позволяет сеансам обмениваться сообщениями и получать отчёты дочерних сеансов.",
+      "pt": "Permite que as sessões troquem mensagens e recebam relatórios de sessões filhas."
     },
     "让会话检索已审批的经验，并提交新记忆供审批。": {
-      "en": "Let sessions recall approved lessons and submit new memories for review."
+      "en": "Let sessions recall approved lessons and submit new memories for review.",
+      "ja": "セッションが承認済みの知見を検索し、新しいメモリを承認待ちとして提出できるようにします。",
+      "es": "Permite que las sesiones consulten lecciones aprobadas y envíen nuevas memorias para su revisión.",
+      "fr": "Permet aux sessions de consulter les enseignements approuvés et de soumettre de nouvelles mémoires à validation.",
+      "de": "Erlaubt Sitzungen, genehmigte Erkenntnisse abzurufen und neue Erinnerungen zur Prüfung einzureichen.",
+      "ru": "Позволяет сеансам искать одобренный опыт и отправлять новые записи памяти на проверку.",
+      "pt": "Permite que as sessões consultem lições aprovadas e enviem novas memórias para revisão."
     },
     "审批通过的提议会加入共享记忆。": {
-      "en": "Approved proposals are added to shared memory."
+      "en": "Approved proposals are added to shared memory.",
+      "ja": "承認された提案は共有メモリに追加されます。",
+      "es": "Las propuestas aprobadas se añaden a la memoria compartida.",
+      "fr": "Les propositions approuvées sont ajoutées à la mémoire partagée.",
+      "de": "Genehmigte Vorschläge werden dem gemeinsamen Speicher hinzugefügt.",
+      "ru": "Одобренные предложения добавляются в общую память.",
+      "pt": "As propostas aprovadas são adicionadas à memória compartilhada."
     },
     "控制该伙伴是否按全局规则自动提议记忆。": {
       "en": "Choose whether this partner automatically drafts memories using global rules.",
@@ -102,15 +120,6 @@
       "ja": "自動要約",
       "pt": "Resumo automático",
       "ru": "Автосводка"
-    },
-    "支持全部 Agent 后端。父会话在收到子会话汇报（立即读取报错与排障轨迹），或自身空闲、压缩、关闭时，于后台提炼可复用工程经验并送入待审批队列（不会自动入库）。低信号内容自动跳过。": {
-      "en": "Works across all Agent backends. Drafts reusable engineering lessons in parent sessions when child sessions report back (reading troubleshooting traces) or on idle, compaction, and close. Proposals enter the review queue and are never auto-approved.",
-      "de": "Unterstützt alle Agent-Backends. Erstellt in Elternsitzungen wiederverwendbare Erkenntnisse aus Berichten von Untersitzungen oder bei Leerlauf, Komprimierung und Schließen. Vorschläge werden zur Prüfung eingereicht.",
-      "es": "Compatible con todos los backends de agentes. Genera propuestas reutilizables en la sesión principal al recibir informes de sesiones secundarias o durante inactividad, compactación y cierre. Las propuestas quedan pendientes de revisión.",
-      "fr": "Compatible avec tous les backends d’agents. La session parente tire des enseignements des rapports des sessions enfants ou lors de l’inactivité, de la compaction et de la fermeture. Les propositions sont soumises à validation.",
-      "ja": "すべてのエージェントバックエンドに対応します。子セッションの報告時やアイドル、圧縮、終了時に、親セッションで再利用できる知見を抽出します。提案は承認待ちになります。",
-      "pt": "Compatível com todos os backends de agentes. A sessão pai extrai lições reutilizáveis de relatórios de sessões filhas ou ao ficar inativa, compactar ou fechar. As propostas aguardam revisão.",
-      "ru": "Работает со всеми бэкендами агентов. Родительский сеанс извлекает полезные выводы из отчётов дочерних сеансов, а также при простое, сжатии и закрытии. Предложения отправляются на проверку."
     },
     "已开启 · 子会话 + 空闲 {n}m": {
       "en": "On · child reports + {n}m idle",
@@ -174,15 +183,6 @@
       "ja": "直近24時間の上限",
       "pt": "Cota em 24 horas móveis",
       "ru": "Квота за последние 24 часа"
-    },
-    "审批通过会释放配额。能量（满格 15）和拒绝冷却单独计算。": {
-      "en": "Approvals free up quota. Energy (15 at full capacity) and rejection cooldown are tracked separately.",
-      "de": "Genehmigungen geben Kontingent frei. Energie (maximal 15) und die Sperrfrist nach Ablehnungen werden separat erfasst.",
-      "es": "Las aprobaciones liberan cupo. La energía (máximo 15) y la espera tras los rechazos se controlan por separado.",
-      "fr": "Les approbations libèrent des places. L’énergie (15 au maximum) et le délai après les refus sont suivis séparément.",
-      "ja": "承認されると枠が空きます。エネルギー（最大15）と却下後の待機時間は別々に管理されます。",
-      "pt": "As aprovações liberam vagas. A energia (máximo de 15) e a pausa após rejeições são controladas separadamente.",
-      "ru": "Одобрения освобождают места. Энергия (максимум 15) и пауза после отклонений учитываются отдельно."
     },
     "已从子会话排障轨迹提炼 1 条待审经验": {
       "en": "Drafted 1 proposal from child troubleshooting"
@@ -470,7 +470,13 @@
       "en": "Copy file path"
     },
     "复制路径": {
-      "en": "Copy path"
+      "en": "Copy path",
+      "ja": "パスをコピー",
+      "es": "Copiar ruta",
+      "fr": "Copier le chemin",
+      "de": "Pfad kopieren",
+      "ru": "Копировать путь",
+      "pt": "Copiar caminho"
     },
     "下载原文件": {
       "en": "Download original"
@@ -2835,15 +2841,6 @@
       "de": " Details",
       "ru": " подробности",
       "pt": " detalhes"
-    },
-    "。用自然语言描述格式与示例；与默认相同即使用默认。": {
-      "en": ". Describe the format and examples in natural language; if it matches the default, the default is used.",
-      "ja": "。形式と例を自然言語で記述してください。デフォルトと同じ場合はデフォルトを使用します。",
-      "es": ". Describe el formato y los ejemplos en lenguaje natural; si coincide con el valor predeterminado, se usa el predeterminado.",
-      "fr": ". Décrivez le format et les exemples en langage naturel ; si c’est identique au texte par défaut, la valeur par défaut est utilisée.",
-      "de": ". Format und Beispiele in natürlicher Sprache beschreiben; entspricht die Angabe dem Standard, wird der Standard verwendet.",
-      "ru": ". Опишите формат и примеры обычным языком; если они совпадают с вариантом по умолчанию, используется он.",
-      "pt": ". Descreva o formato e os exemplos em linguagem natural; se for igual ao padrão, o padrão será usado."
     },
     "‹ 伙伴": {
       "en": "‹ Partner",
@@ -5856,11 +5853,21 @@
     },
     "自动清理会话": {
       "en": "Automatically archive delegated sessions",
-      "ja": "委任したセッションの自動アーカイブ"
+      "ja": "委任したセッションの自動アーカイブ",
+      "es": "Archivar sesiones delegadas automáticamente",
+      "fr": "Archiver automatiquement les sessions déléguées",
+      "de": "Delegierte Sitzungen automatisch archivieren",
+      "ru": "Автоматически архивировать делегированные сеансы",
+      "pt": "Arquivar sessões delegadas automaticamente"
     },
     "更新 Kode 服务后即可设置。": {
       "en": "Update the Kode service to change this setting.",
-      "ja": "設定を変更するには Kode サービスを更新してください。"
+      "ja": "設定を変更するには Kode サービスを更新してください。",
+      "es": "Actualiza el servicio Kode para poder configurarlo.",
+      "fr": "Mettez à jour le service Kode pour pouvoir le configurer.",
+      "de": "Aktualisiere den Kode-Dienst, um diese Einstellung zu ändern.",
+      "ru": "Обновите службу Kode, чтобы изменить этот параметр.",
+      "pt": "Atualize o serviço Kode para alterar esta configuração."
     },
     "委派触发规则": {
       "en": "Delegation trigger rule",
@@ -5884,7 +5891,12 @@
     },
     "协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。": {
       "en": "Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar.",
-      "ja": "委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。"
+      "ja": "委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。",
+      "es": "Archiva las sesiones de ayuda inactivas cuando su trabajo termina y esta conversación ha procesado su informe. Las sesiones fijadas permanecen visibles y las archivadas se pueden restaurar desde la barra lateral.",
+      "fr": "Archive les sessions auxiliaires inactives une fois leur travail terminé et leur rapport traité par cette conversation. Les sessions épinglées restent visibles et les sessions archivées se restaurent depuis la barre latérale.",
+      "de": "Archiviert ruhende Hilfssitzungen, sobald ihre Arbeit abgeschlossen und ihr Bericht in dieser Unterhaltung verarbeitet wurde. Angeheftete Sitzungen bleiben sichtbar; archivierte lassen sich über die Seitenleiste wiederherstellen.",
+      "ru": "Архивирует простаивающие вспомогательные сеансы после завершения их работы и обработки отчёта в этом разговоре. Закреплённые сеансы остаются видимыми, архивные можно восстановить из боковой панели.",
+      "pt": "Arquiva sessões auxiliaires inativas após a conclusão do trabalho e o processamento do relatório nesta conversa. Sessões fixadas permanecem visíveis e as arquivadas podem ser restauradas pela barra lateral."
     },
     "会话行为": {
       "en": "Session behavior",
@@ -17704,7 +17716,13 @@
       "en": "Update the remote Kode plugin to delegate by role or select a reasoning effort."
     },
     "{label} 需为 {min}–{max} 之间的整数": {
-      "en": "{label} must be an integer between {min} and {max}"
+      "en": "{label} must be an integer between {min} and {max}",
+      "ja": "{label} は {min}～{max} の整数で指定してください",
+      "es": "{label} debe ser un entero entre {min} y {max}",
+      "fr": "{label} doit être un entier compris entre {min} et {max}",
+      "de": "{label} muss eine ganze Zahl zwischen {min} und {max} sein",
+      "ru": "{label} должно быть целым числом от {min} до {max}",
+      "pt": "{label} deve ser um inteiro entre {min} e {max}"
     },
     "更多会话": {
       "en": "More sessions"
@@ -17713,7 +17731,13 @@
       "en": "Cloud"
     },
     "本机": {
-      "en": "This computer"
+      "en": "This computer",
+      "ja": "このコンピューター",
+      "es": "Este equipo",
+      "fr": "Cet ordinateur",
+      "de": "Dieser Computer",
+      "ru": "Этот компьютер",
+      "pt": "Este computador"
     },
     "更多远程会话": {
       "en": "More remote sessions"
@@ -17827,16 +17851,40 @@
       "en": "Switch to compact avatar view"
     },
     "侧边栏布局": {
-      "en": "Sidebar Layout"
+      "en": "Sidebar Layout",
+      "ja": "サイドバーのレイアウト",
+      "es": "Diseño de la barra lateral",
+      "fr": "Disposition de la barre latérale",
+      "de": "Seitenleisten-Layout",
+      "ru": "Расположение боковой панели",
+      "pt": "Layout da barra lateral"
     },
     "控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。": {
-      "en": "Control how top-level sidebar sections are shown, synced in real time with sidebar header actions."
+      "en": "Control how top-level sidebar sections are shown, synced in real time with sidebar header actions.",
+      "ja": "サイドバーの最上位セクションの表示方法を制御します。サイドバーの見出し操作とリアルタイムに同期します。",
+      "es": "Controla cómo se muestran las secciones principales de la barra lateral, sincronizado en tiempo real con las acciones de su encabezado.",
+      "fr": "Contrôle l’affichage des sections principales de la barre latérale, synchronisé en temps réel avec les actions de son en-tête.",
+      "de": "Steuert die Anzeige der übergeordneten Seitenleistenbereiche, synchron mit den Aktionen in der Seitenleisten-Kopfzeile.",
+      "ru": "Управляет отображением разделов верхнего уровня боковой панели, синхронно с действиями в её заголовке.",
+      "pt": "Controla como as seções principais da barra lateral são exibidas, sincronizado em tempo real com as ações do cabeçalho."
     },
     "在侧边栏展开工作区": {
-      "en": "Expand workspaces in sidebar"
+      "en": "Expand workspaces in sidebar",
+      "ja": "サイドバーでワークスペースを展開",
+      "es": "Expandir espacios de trabajo en la barra lateral",
+      "fr": "Développer les espaces de travail dans la barre latérale",
+      "de": "Arbeitsbereiche in der Seitenleiste ausklappen",
+      "ru": "Разворачивать рабочие пространства в боковой панели",
+      "pt": "Expandir espaços de trabalho na barra lateral"
     },
     "关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。": {
-      "en": "When turned off, collapses the workspace list in place and keeps its header. Use the toggle on the right of the Workspaces header or here to expand at any time."
+      "en": "When turned off, collapses the workspace list in place and keeps its header. Use the toggle on the right of the Workspaces header or here to expand at any time.",
+      "ja": "オフにするとワークスペース一覧はその場で折りたたまれ、見出しだけが残ります。サイドバーの「ワークスペース」見出し右側、またはここからいつでも展開できます。",
+      "es": "Al desactivarlo, la lista de espacios de trabajo se pliega y solo queda el encabezado. Puedes volver a expandirla desde el control a la derecha del encabezado «Espacios de trabajo» o desde aquí.",
+      "fr": "Une fois désactivé, la liste des espaces de travail se replie sur place et seul l’en-tête reste. Vous pouvez la rouvrir à tout moment depuis l’en-tête « Espaces de travail » de la barre latérale ou ici.",
+      "de": "Wenn deaktiviert, wird die Arbeitsbereichsliste an Ort und Stelle eingeklappt; nur die Kopfzeile bleibt. Über die Kopfzeile „Arbeitsbereiche“ oder hier lässt sie sich jederzeit wieder ausklappen.",
+      "ru": "Если выключено, список рабочих пространств сворачивается на месте, остаётся только заголовок. Развернуть можно в любой момент в заголовке «Рабочие пространства» боковой панели или здесь.",
+      "pt": "Ao desativar, a lista de espaços de trabalho é recolhida no lugar e apenas o cabeçalho permanece. Você pode expandi-la a qualquer momento pelo cabeçalho «Espaços de trabalho» ou aqui."
     },
     "折叠伙伴": {
       "en": "Collapse partners"
@@ -17845,10 +17893,22 @@
       "en": "Expand partners"
     },
     "折叠工作区": {
-      "en": "Collapse workspaces"
+      "en": "Collapse workspaces",
+      "ja": "ワークスペースを折りたたむ",
+      "es": "Plegar espacios de trabajo",
+      "fr": "Replier les espaces de travail",
+      "de": "Arbeitsbereiche einklappen",
+      "ru": "Свернуть рабочие пространства",
+      "pt": "Recolher espaços de trabalho"
     },
     "展开工作区": {
-      "en": "Expand workspaces"
+      "en": "Expand workspaces",
+      "ja": "ワークスペースを展開",
+      "es": "Expandir espacios de trabajo",
+      "fr": "Développer les espaces de travail",
+      "de": "Arbeitsbereiche ausklappen",
+      "ru": "Развернуть рабочие пространства",
+      "pt": "Expandir espaços de trabalho"
     },
     "无法在外部浏览器打开该 HTML 文件（HTTP {status}）。": {
       "en": "Could not open this HTML file in an external browser (HTTP {status})."
@@ -18166,7 +18226,13 @@
       "en": "Clean up {name}"
     },
     "查看 {name} 详情": {
-      "en": "Inspect {name}"
+      "en": "Inspect {name}",
+      "ja": "{name} の詳細を表示",
+      "es": "Ver detalles de {name}",
+      "fr": "Voir les détails de {name}",
+      "de": "Details zu {name} ansehen",
+      "ru": "Подробнее о {name}",
+      "pt": "Ver detalhes de {name}"
     },
     "展开 Worktree": {
       "en": "Expand Worktree"
@@ -23111,6 +23177,897 @@
       "de": "Zitierte Nachricht",
       "ru": "Цитируемое сообщение",
       "pt": "Mensagem citada"
+    },
+    "全局生效 · 含普通工作区": {
+      "en": "Global · includes regular workspaces",
+      "ja": "全体適用 · 通常ワークスペースを含む",
+      "es": "Global · incluye espacios de trabajo normales",
+      "fr": "Global · inclut les espaces de travail normaux",
+      "de": "Global · inkl. normaler Arbeitsbereiche",
+      "ru": "Глобально · включая обычные рабочие пространства",
+      "pt": "Global · inclui espaços de trabalho comuns"
+    },
+    "清理重复副本": {
+      "en": "Clean up duplicates",
+      "ja": "重複コピーを整理",
+      "es": "Limpiar copias duplicadas",
+      "fr": "Nettoyer les copies en double",
+      "de": "Doppelte Kopien bereinigen",
+      "ru": "Удалить повторяющиеся копии",
+      "pt": "Limpar cópias duplicadas"
+    },
+    "已更新伙伴插件配置": {
+      "en": "Partner plugin configuration updated",
+      "ja": "パートナーのプラグイン設定を更新しました",
+      "es": "Configuración de plugins del compañero actualizada",
+      "fr": "Configuration des plugins du partenaire mise à jour",
+      "de": "Partner-Plugin-Konfiguration aktualisiert",
+      "ru": "Конфигурация плагинов партнёра обновлена",
+      "pt": "Configuração de plugins do parceiro atualizada"
+    },
+    "正在重载…": {
+      "en": "Reloading…",
+      "ja": "再読み込み中…",
+      "es": "Recargando…",
+      "fr": "Rechargement…",
+      "de": "Wird neu geladen…",
+      "ru": "Перезагрузка…",
+      "pt": "Recarregando…"
+    },
+    "重载会话进程": {
+      "en": "Reload session process",
+      "ja": "セッションプロセスを再読み込み",
+      "es": "Recargar proceso de sesión",
+      "fr": "Recharger le processus de session",
+      "de": "Sitzungsprozess neu laden",
+      "ru": "Перезапустить процесс сеанса",
+      "pt": "Recarregar processo da sessão"
+    },
+    "稍后": {
+      "en": "Later",
+      "ja": "後で",
+      "es": "Más tarde",
+      "fr": "Plus tard",
+      "de": "Später",
+      "ru": "Позже",
+      "pt": "Depois"
+    },
+    "此主机的 Kode 服务版本较旧，更新 Kode 服务后才能调整插件作用域。": {
+      "en": "The Kode service on this host is outdated; update it before changing plugin scopes.",
+      "ja": "このホストの Kode サービスは古いため、プラグインの適用範囲を変更するには更新が必要です。",
+      "es": "El servicio Kode de este host es antiguo; actualízalo antes de ajustar el ámbito de los plugins.",
+      "fr": "Le service Kode de cet hôte est obsolète ; mettez-le à jour avant de modifier la portée des plugins.",
+      "de": "Der Kode-Dienst auf diesem Host ist veraltet; aktualisiere ihn, bevor du Plugin-Scopes änderst.",
+      "ru": "Служба Kode на этом узле устарела; обновите её, чтобы изменять область действия плагинов.",
+      "pt": "O serviço Kode neste host está desatualizado; atualize-o antes de alterar os escopos dos plugins."
+    },
+    "重载失败": {
+      "en": "Reload failed",
+      "ja": "再読み込みに失敗",
+      "es": "Error al recargar",
+      "fr": "Échec du rechargement",
+      "de": "Neuladen fehlgeschlagen",
+      "ru": "Не удалось перезагрузить",
+      "pt": "Falha ao recarregar"
+    },
+    "安装作用域": {
+      "en": "Install scope",
+      "ja": "インストール範囲",
+      "es": "Ámbito de instalación",
+      "fr": "Portée de l’installation",
+      "de": "Installationsscope",
+      "ru": "Область установки",
+      "pt": "Escopo de instalação"
+    },
+    "全局": {
+      "en": "Global",
+      "ja": "全体",
+      "es": "Global",
+      "fr": "Global",
+      "de": "Global",
+      "ru": "Глобально",
+      "pt": "Global"
+    },
+    "仅面向指定伙伴安装，普通工作区不加载": {
+      "en": "Install only for selected partners; regular workspaces do not load it",
+      "ja": "指定したパートナーのみにインストールし、通常ワークスペースには読み込みません",
+      "es": "Se instala solo para los compañeros seleccionados; los espacios de trabajo normales no lo cargan",
+      "fr": "Installé uniquement pour les partenaires choisis ; les espaces de travail normaux ne le chargent pas",
+      "de": "Nur für ausgewählte Partner installiert; normale Arbeitsbereiche laden es nicht",
+      "ru": "Устанавливается только для выбранных партнёров; обычные рабочие пространства не загружают его",
+      "pt": "Instalado apenas para os parceiros selecionados; espaços de trabalho comuns não o carregam"
+    },
+    "更新 Kode 服务后支持分伙伴安装插件": {
+      "en": "Update the Kode service to install plugins per partner",
+      "ja": "Kode サービスを更新すると、パートナーごとのプラグインインストールに対応します",
+      "es": "Actualiza el servicio Kode para instalar plugins por compañero",
+      "fr": "Mettez à jour le service Kode pour installer des plugins par partenaire",
+      "de": "Aktualisiere den Kode-Dienst, um Plugins pro Partner zu installieren",
+      "ru": "Обновите службу Kode для установки плагинов по партнёрам",
+      "pt": "Atualize o serviço Kode para instalar plugins por parceiro"
+    },
+    "仅指定伙伴": {
+      "en": "Selected partners only",
+      "ja": "指定パートナーのみ",
+      "es": "Solo compañeros seleccionados",
+      "fr": "Partenaires sélectionnés uniquement",
+      "de": "Nur ausgewählte Partner",
+      "ru": "Только выбранные партнёры",
+      "pt": "Apenas parceiros selecionados"
+    },
+    "旧版服务仅支持全局启停": {
+      "en": "The older service only supports global on/off",
+      "ja": "旧版サービスは全体の有効・無効切り替えのみ対応",
+      "es": "El servicio antiguo solo admite activación y desactivación globales",
+      "fr": "L’ancien service ne permet que l’activation globale",
+      "de": "Der ältere Dienst unterstützt nur globales Ein-/Ausschalten",
+      "ru": "Старая служба поддерживает только глобальное включение и выключение",
+      "pt": "O serviço antigo só permite ativar e desativar globalmente"
+    },
+    "生效对象": {
+      "en": "Applies to",
+      "ja": "適用対象",
+      "es": "Se aplica a",
+      "fr": "S’applique à",
+      "de": "Gilt für",
+      "ru": "Действует для",
+      "pt": "Aplica-se a"
+    },
+    "普通工作区": {
+      "en": "Regular workspaces",
+      "ja": "通常ワークスペース",
+      "es": "Espacios de trabajo normales",
+      "fr": "Espaces de travail normaux",
+      "de": "Normale Arbeitsbereiche",
+      "ru": "Обычные рабочие пространства",
+      "pt": "Espaços de trabalho comuns"
+    },
+    "全局生效中，切为「仅指定伙伴」可单独裁剪": {
+      "en": "Currently global; switch to “Selected partners only” to narrow it down",
+      "ja": "現在は全体に適用中です。「指定パートナーのみ」に切り替えると個別に絞り込めます",
+      "es": "Actualmente es global; cambia a «Solo compañeros seleccionados» para ajustarlo",
+      "fr": "Actuellement global ; passez à « Partenaires sélectionnés uniquement » pour le restreindre",
+      "de": "Derzeit global; wechsle zu „Nur ausgewählte Partner“, um es einzuschränken",
+      "ru": "Сейчас действует глобально; переключите на «Только выбранные партнёры», чтобы сузить область",
+      "pt": "Atualmente global; mude para «Apenas parceiros selecionados» para restringir"
+    },
+    "对普通工作区及本机所有伙伴生效": {
+      "en": "Applies to regular workspaces and every partner on this machine",
+      "ja": "通常ワークスペースと本機のすべてのパートナーに適用されます",
+      "es": "Se aplica a los espacios de trabajo normales y a todos los compañeros de este equipo",
+      "fr": "S’applique aux espaces de travail normaux et à tous les partenaires de cet ordinateur",
+      "de": "Gilt für normale Arbeitsbereiche und alle Partner auf diesem Rechner",
+      "ru": "Действует для обычных рабочих пространств и всех партнёров на этом компьютере",
+      "pt": "Aplica-se aos espaços de trabalho comuns e a todos os parceiros neste computador"
+    },
+    "选择伙伴": {
+      "en": "Select partners",
+      "ja": "パートナーを選択",
+      "es": "Seleccionar compañeros",
+      "fr": "Sélectionner des partenaires",
+      "de": "Partner auswählen",
+      "ru": "Выбрать партнёров",
+      "pt": "Selecionar parceiros"
+    },
+    "安装伙伴": {
+      "en": "Install for partner",
+      "ja": "パートナーにインストール",
+      "es": "Instalar para el compañero",
+      "fr": "Installer pour le partenaire",
+      "de": "Für Partner installieren",
+      "ru": "Установить для партнёра",
+      "pt": "Instalar para o parceiro"
+    },
+    "点选激活": {
+      "en": "Click to activate",
+      "ja": "クリックして有効化",
+      "es": "Haz clic para activar",
+      "fr": "Cliquer pour activer",
+      "de": "Zum Aktivieren klicken",
+      "ru": "Нажмите для активации",
+      "pt": "Clique para ativar"
+    },
+    "当前还没有伙伴，请先到「伙伴」页创建。": {
+      "en": "No partners yet. Create one on the Partner page first.",
+      "ja": "パートナーがまだいません。先に「パートナー」ページで作成してください。",
+      "es": "Aún no hay compañeros. Crea uno primero en la página «Compañero».",
+      "fr": "Aucun partenaire pour l’instant. Créez-en un d’abord dans la page « Partenaire ».",
+      "de": "Noch keine Partner vorhanden. Erstelle zuerst einen auf der Seite „Partner“.",
+      "ru": "Партнёров пока нет. Сначала создайте его на странице «Партнёр».",
+      "pt": "Ainda não há parceiros. Crie um primeiro na página «Parceiro»."
+    },
+    "请点选至少 1 位伙伴以仅面向指定伙伴生效（普通工作区只加载全局能力，不加载伙伴专属插件）。": {
+      "en": "Select at least 1 partner for partner-only scope (regular workspaces load only global capabilities, not partner-specific plugins).",
+      "ja": "指定パートナーのみに適用するには、1 人以上選択してください（通常ワークスペースは全体能力のみ読み込み、パートナー専用プラグインは読み込みません）。",
+      "es": "Selecciona al menos 1 compañero para un ámbito exclusivo (los espacios de trabajo normales solo cargan capacidades globales, no plugins exclusivos del compañero).",
+      "fr": "Sélectionnez au moins 1 partenaire pour une portée exclusive (les espaces de travail normaux chargent uniquement les capacités globales, pas les plugins propres au partenaire).",
+      "de": "Wähle mindestens 1 Partner für einen exklusiven Scope (normale Arbeitsbereiche laden nur globale Fähigkeiten, keine partnerspezifischen Plugins).",
+      "ru": "Выберите хотя бы 1 партнёра для эксклюзивной области (обычные рабочие пространства загружают только глобальные возможности, а не плагины конкретного партнёра).",
+      "pt": "Selecione pelo menos 1 parceiro para um escopo exclusivo (espaços de trabalho comuns carregam apenas capacidades globais, não plugins específicos do parceiro)."
+    },
+    "确认停用": {
+      "en": "Confirm deactivation",
+      "ja": "無効化を確認",
+      "es": "Confirmar desactivación",
+      "fr": "Confirmer la désactivation",
+      "de": "Deaktivierung bestätigen",
+      "ru": "Подтвердить отключение",
+      "pt": "Confirmar desativação"
+    },
+    "选择安装作用域": {
+      "en": "Choose install scope",
+      "ja": "インストール範囲を選択",
+      "es": "Elegir ámbito de instalación",
+      "fr": "Choisir la portée de l’installation",
+      "de": "Installationsscope wählen",
+      "ru": "Выберите область установки",
+      "pt": "Escolher escopo de instalação"
+    },
+    "全局安装": {
+      "en": "Install globally",
+      "ja": "全体にインストール",
+      "es": "Instalar globalmente",
+      "fr": "Installer globalement",
+      "de": "Global installieren",
+      "ru": "Установить глобально",
+      "pt": "Instalar globalmente"
+    },
+    "普通工作区与全部伙伴均可用": {
+      "en": "Available to regular workspaces and all partners",
+      "ja": "通常ワークスペースとすべてのパートナーで利用可能",
+      "es": "Disponible para espacios de trabajo normales y todos los compañeros",
+      "fr": "Disponible pour les espaces de travail normaux et tous les partenaires",
+      "de": "Für normale Arbeitsbereiche und alle Partner verfügbar",
+      "ru": "Доступно обычным рабочим пространствам и всем партнёрам",
+      "pt": "Disponível para espaços de trabalho comuns e todos os parceiros"
+    },
+    "仅安装给指定伙伴": {
+      "en": "Install for selected partners only",
+      "ja": "指定パートナーのみにインストール",
+      "es": "Instalar solo para los compañeros seleccionados",
+      "fr": "Installer uniquement pour les partenaires sélectionnés",
+      "de": "Nur für ausgewählte Partner installieren",
+      "ru": "Установить только выбранным партнёрам",
+      "pt": "Instalar apenas para os parceiros selecionados"
+    },
+    "普通工作区不加载，隔离生效": {
+      "en": "Isolated; regular workspaces do not load it",
+      "ja": "通常ワークスペースには読み込まず、分離して適用",
+      "es": "Aislado; los espacios de trabajo normales no lo cargan",
+      "fr": "Isolé ; les espaces de travail normaux ne le chargent pas",
+      "de": "Isoliert; normale Arbeitsbereiche laden es nicht",
+      "ru": "Изолированно; обычные рабочие пространства не загружают его",
+      "pt": "Isolado; espaços de trabalho comuns não o carregam"
+    },
+    "当前还没有可安装的伙伴。": {
+      "en": "No partners available for installation.",
+      "ja": "インストール可能なパートナーがいません。",
+      "es": "No hay compañeros disponibles para instalar.",
+      "fr": "Aucun partenaire disponible pour l’installation.",
+      "de": "Keine Partner für die Installation verfügbar.",
+      "ru": "Нет партнёров, доступных для установки.",
+      "pt": "Nenhum parceiro disponível para instalação."
+    },
+    "能力项（插件包 / 单体技能）": {
+      "en": "Capabilities (plugin packages / standalone skills)",
+      "ja": "能力項目（プラグインパッケージ / 単体スキル）",
+      "es": "Capacidades (paquetes de plugins / habilidades independientes)",
+      "fr": "Capacités (packages de plugins / compétences autonomes)",
+      "de": "Fähigkeiten (Plugin-Pakete / eigenständige Skills)",
+      "ru": "Возможности (пакеты плагинов / отдельные навыки)",
+      "pt": "Capacidades (pacotes de plugins / habilidades autônomas)"
+    },
+    "含普通工作区": {
+      "en": "Includes regular workspaces",
+      "ja": "通常ワークスペースを含む",
+      "es": "Incluye espacios de trabajo normales",
+      "fr": "Inclut les espaces de travail normaux",
+      "de": "Inkl. normaler Arbeitsbereiche",
+      "ru": "Включая обычные рабочие пространства",
+      "pt": "Inclui espaços de trabalho comuns"
+    },
+    "子会话 / Watch": {
+      "en": "Child / Watch",
+      "ja": "子セッション / Watch",
+      "es": "Sesión hija / Watch",
+      "fr": "Session enfant / Watch",
+      "de": "Kind / Watch",
+      "ru": "Дочерний сеанс / Watch",
+      "pt": "Sessão filha / Watch"
+    },
+    "请点选至少 1 位伙伴以仅面向指定伙伴生效": {
+      "en": "Select at least 1 partner for partner-only scope",
+      "ja": "指定パートナーのみに適用するには、1 人以上選択してください",
+      "es": "Selecciona al menos 1 compañero para un ámbito exclusivo",
+      "fr": "Sélectionnez au moins 1 partenaire pour une portée exclusive",
+      "de": "Wähle mindestens 1 Partner für einen exklusiven Scope",
+      "ru": "Выберите хотя бы 1 партнёра для эксклюзивной области",
+      "pt": "Selecione pelo menos 1 parceiro para um escopo exclusivo"
+    },
+    "查看详情": {
+      "en": "View details",
+      "ja": "詳細を表示",
+      "es": "Ver detalles",
+      "fr": "Voir les détails",
+      "de": "Details ansehen",
+      "ru": "Подробнее",
+      "pt": "Ver detalhes"
+    },
+    "说明：普通工作区只加载全局能力，不加载伙伴专属插件；取消「全局」将自动恢复此前的指定伙伴勾选记录，首次切换可直接点选目标伙伴。": {
+      "en": "Note: regular workspaces load only global capabilities, not partner-specific plugins. Turning off “Global” restores your previous partner selection; on first switch you can pick partners directly.",
+      "ja": "説明：通常ワークスペースは全体能力のみ読み込み、パートナー専用プラグインは読み込みません。「全体」をオフにすると前回のパートナー選択が復元され、初回切り替えでは直接パートナーを選べます。",
+      "es": "Nota: los espacios de trabajo normales solo cargan capacidades globales, no plugins exclusivos del compañero. Al desactivar «Global» se restaura la selección anterior de compañeros; en el primer cambio puedes elegirlos directamente.",
+      "fr": "Remarque : les espaces de travail normaux chargent uniquement les capacités globales, pas les plugins propres au partenaire. Désactiver « Global » restaure votre sélection précédente ; au premier changement, vous pouvez choisir les partenaires directement.",
+      "de": "Hinweis: Normale Arbeitsbereiche laden nur globale Fähigkeiten, keine partnerspezifischen Plugins. „Global“ deaktivieren stellt die vorherige Partnerauswahl wieder her; beim ersten Wechsel kannst du Partner direkt wählen.",
+      "ru": "Примечание: обычные рабочие пространства загружают только глобальные возможности, а не плагины конкретного партнёра. Отключение «Глобально» восстанавливает прежний выбор партнёров; при первом переключении можно выбрать их сразу.",
+      "pt": "Observação: espaços de trabalho comuns carregam apenas capacidades globais, não plugins específicos do parceiro. Desativar «Global» restaura a seleção anterior de parceiros; na primeira troca você pode escolhê-los diretamente."
+    },
+    "✓ 已同步": {
+      "en": "✓ Synced",
+      "ja": "✓ 同期済み",
+      "es": "✓ Sincronizado",
+      "fr": "✓ Synchronisé",
+      "de": "✓ Synchronisiert",
+      "ru": "✓ Синхронизировано",
+      "pt": "✓ Sincronizado"
+    },
+    "插件包": {
+      "en": "Plugin package",
+      "ja": "プラグインパッケージ",
+      "es": "Paquete de plugins",
+      "fr": "Package de plugins",
+      "de": "Plugin-Paket",
+      "ru": "Пакет плагинов",
+      "pt": "Pacote de plugins"
+    },
+    "SkillHub 暂不可用": {
+      "en": "SkillHub unavailable",
+      "ja": "SkillHub は利用できません",
+      "es": "SkillHub no disponible",
+      "fr": "SkillHub indisponible",
+      "de": "SkillHub nicht verfügbar",
+      "ru": "SkillHub недоступен",
+      "pt": "SkillHub indisponível"
+    },
+    "无法扫描本机技能": {
+      "en": "Could not scan local skills",
+      "ja": "本機のスキルをスキャンできません",
+      "es": "No se pudieron analizar las habilidades locales",
+      "fr": "Impossible d’analyser les compétences locales",
+      "de": "Lokale Skills konnten nicht durchsucht werden",
+      "ru": "Не удалось просканировать локальные навыки",
+      "pt": "Não foi possível analisar as habilidades locais"
+    },
+    "主机：此计算机": {
+      "en": "Host: This computer",
+      "ja": "ホスト：このコンピューター",
+      "es": "Host: este equipo",
+      "fr": "Hôte : cet ordinateur",
+      "de": "Host: Dieser Computer",
+      "ru": "Узел: этот компьютер",
+      "pt": "Host: este computador"
+    },
+    "无法打开主机与服务设置": {
+      "en": "Could not open host and service settings",
+      "ja": "ホストとサービスの設定を開けません",
+      "es": "No se pudo abrir la configuración de host y servicios",
+      "fr": "Impossible d’ouvrir les paramètres de l’hôte et des services",
+      "de": "Host- und Diensteinstellungen konnten nicht geöffnet werden",
+      "ru": "Не удалось открыть настройки узла и служб",
+      "pt": "Não foi possível abrir as configurações de host e serviços"
+    },
+    "更新作用域失败，请重试。": {
+      "en": "Failed to update scope, please retry.",
+      "ja": "適用範囲の更新に失敗しました。再試行してください。",
+      "es": "No se pudo actualizar el ámbito, inténtalo de nuevo.",
+      "fr": "Échec de la mise à jour de la portée, réessayez.",
+      "de": "Scope konnte nicht aktualisiert werden, bitte erneut versuchen.",
+      "ru": "Не удалось обновить область действия, повторите попытку.",
+      "pt": "Falha ao atualizar o escopo, tente novamente."
+    },
+    "清理旧伙伴副本失败": {
+      "en": "Failed to clean up old partner copies",
+      "ja": "古いパートナーコピーの整理に失敗",
+      "es": "Error al limpiar copias antiguas del compañero",
+      "fr": "Échec du nettoyage des anciennes copies du partenaire",
+      "de": "Alte Partnerkopien konnten nicht bereinigt werden",
+      "ru": "Не удалось очистить старые копии партнёра",
+      "pt": "Falha ao limpar cópias antigas do parceiro"
+    },
+    "安装失败": {
+      "en": "Install failed",
+      "ja": "インストールに失敗",
+      "es": "Error de instalación",
+      "fr": "Échec de l’installation",
+      "de": "Installation fehlgeschlagen",
+      "ru": "Установка не удалась",
+      "pt": "Falha na instalação"
+    },
+    "移出失败": {
+      "en": "Removal failed",
+      "ja": "取り出しに失敗",
+      "es": "Error al retirar",
+      "fr": "Échec du retrait",
+      "de": "Entfernen fehlgeschlagen",
+      "ru": "Не удалось исключить",
+      "pt": "Falha ao remover"
+    },
+    "此插件尚未分配给任何伙伴，请先点选至少 1 位伙伴。": {
+      "en": "This plugin is not assigned to any partner yet. Select at least 1 partner first.",
+      "ja": "このプラグインはまだどのパートナーにも割り当てられていません。先に 1 人以上選択してください。",
+      "es": "Este plugin aún no está asignado a ningún compañero. Selecciona al menos 1 primero.",
+      "fr": "Ce plugin n’est encore attribué à aucun partenaire. Sélectionnez-en au moins 1 d’abord.",
+      "de": "Dieses Plugin ist noch keinem Partner zugewiesen. Wähle zuerst mindestens 1 Partner.",
+      "ru": "Этот плагин ещё не назначен ни одному партнёру. Сначала выберите хотя бы 1 партнёра.",
+      "pt": "Este plugin ainda não foi atribuído a nenhum parceiro. Selecione pelo menos 1 primeiro."
+    },
+    "更新插件启停状态失败，请重试。": {
+      "en": "Failed to toggle the plugin, please retry.",
+      "ja": "プラグインの有効・無効の更新に失敗しました。再試行してください。",
+      "es": "No se pudo cambiar el estado del plugin, inténtalo de nuevo.",
+      "fr": "Échec de l’activation ou désactivation du plugin, réessayez.",
+      "de": "Plugin-Status konnte nicht geändert werden, bitte erneut versuchen.",
+      "ru": "Не удалось изменить состояние плагина, повторите попытку.",
+      "pt": "Falha ao alterar o estado do plugin, tente novamente."
+    },
+    "清理重复技能失败": {
+      "en": "Failed to clean up duplicate skills",
+      "ja": "重複スキルの整理に失敗",
+      "es": "Error al limpiar habilidades duplicadas",
+      "fr": "Échec du nettoyage des compétences en double",
+      "de": "Doppelte Skills konnten nicht bereinigt werden",
+      "ru": "Не удалось очистить повторяющиеся навыки",
+      "pt": "Falha ao limpar habilidades duplicadas"
+    },
+    "同步失败，请重试。": {
+      "en": "Sync failed, please retry.",
+      "ja": "同期に失敗しました。再試行してください。",
+      "es": "Sincronización fallida, inténtalo de nuevo.",
+      "fr": "Échec de la synchronisation, réessayez.",
+      "de": "Synchronisierung fehlgeschlagen, bitte erneut versuchen.",
+      "ru": "Синхронизация не удалась, повторите попытку.",
+      "pt": "Falha na sincronização, tente novamente."
+    },
+    "SkillHub 搜索失败": {
+      "en": "SkillHub search failed",
+      "ja": "SkillHub の検索に失敗",
+      "es": "Error en la búsqueda de SkillHub",
+      "fr": "Échec de la recherche SkillHub",
+      "de": "SkillHub-Suche fehlgeschlagen",
+      "ru": "Поиск в SkillHub не удался",
+      "pt": "Falha na busca do SkillHub"
+    },
+    "读取失败": {
+      "en": "Failed to load",
+      "ja": "読み込みに失敗",
+      "es": "Error de lectura",
+      "fr": "Échec de la lecture",
+      "de": "Lesen fehlgeschlagen",
+      "ru": "Не удалось прочитать",
+      "pt": "Falha ao ler"
+    },
+    "请在「插件来源」页中打开 agy 授权终端完成登录。": {
+      "en": "Open the agy authorization terminal on the Plugin sources page to sign in.",
+      "ja": "「プラグインソース」ページで agy 認証ターミナルを開き、ログインを完了してください。",
+      "es": "Abre el terminal de autorización de agy en la página «Orígenes de plugins» para iniciar sesión.",
+      "fr": "Ouvrez le terminal d’autorisation agy dans la page « Sources de plugins » pour vous connecter.",
+      "de": "Öffne das agy-Autorisierungsterminal auf der Seite „Plugin-Quellen“, um dich anzumelden.",
+      "ru": "Откройте терминал авторизации agy на странице «Источники плагинов», чтобы выполнить вход.",
+      "pt": "Abra o terminal de autorização agy na página «Fontes de plugins» para entrar."
+    },
+    "登录失败": {
+      "en": "Sign-in failed",
+      "ja": "ログインに失敗",
+      "es": "Error de inicio de sesión",
+      "fr": "Échec de la connexion",
+      "de": "Anmeldung fehlgeschlagen",
+      "ru": "Не удалось войти",
+      "pt": "Falha ao entrar"
+    },
+    "统一管理团队插件包与 SkillHub 技能，支持按全局或指定伙伴隔离安装与 MCP 授权": {
+      "en": "Manage team plugin packages and SkillHub skills together, with global or partner-isolated installation and MCP authorization",
+      "ja": "チームのプラグインパッケージと SkillHub スキルを一元管理し、全体または指定パートナー向けの分離インストールと MCP 認可に対応",
+      "es": "Gestiona de forma unificada los paquetes de plugins del equipo y las habilidades de SkillHub, con instalación global o aislada por compañero y autorización MCP",
+      "fr": "Gérez ensemble les packages de plugins de l’équipe et les compétences SkillHub, avec une installation globale ou isolée par partenaire et l’autorisation MCP",
+      "de": "Team-Plugin-Pakete und SkillHub-Skills zentral verwalten, mit globaler oder partnerisolierter Installation und MCP-Autorisierung",
+      "ru": "Единое управление пакетами плагинов команды и навыками SkillHub с глобальной или изолированной по партнёрам установкой и авторизацией MCP",
+      "pt": "Gerencie em um só lugar os pacotes de plugins da equipe e as habilidades do SkillHub, com instalação global ou isolada por parceiro e autorização MCP"
+    },
+    "全部同步": {
+      "en": "Sync all",
+      "ja": "すべて同期",
+      "es": "Sincronizar todo",
+      "fr": "Tout synchroniser",
+      "de": "Alle synchronisieren",
+      "ru": "Синхронизировать всё",
+      "pt": "Sincronizar tudo"
+    },
+    "插件与技能视图": {
+      "en": "Plugin & skill views",
+      "ja": "プラグインとスキルの表示",
+      "es": "Vistas de plugins y habilidades",
+      "fr": "Vues des plugins et compétences",
+      "de": "Plugin- und Skill-Ansichten",
+      "ru": "Виды плагинов и навыков",
+      "pt": "Visualizações de plugins e habilidades"
+    },
+    "已安装与分配": {
+      "en": "Installed & assigned",
+      "ja": "インストール済みと割り当て",
+      "es": "Instalados y asignados",
+      "fr": "Installés et attribués",
+      "de": "Installiert & zugewiesen",
+      "ru": "Установленные и назначенные",
+      "pt": "Instalados e atribuídos"
+    },
+    "SkillHub 市场": {
+      "en": "SkillHub marketplace",
+      "ja": "SkillHub マーケット",
+      "es": "Mercado SkillHub",
+      "fr": "Marché SkillHub",
+      "de": "SkillHub-Marktplatz",
+      "ru": "Маркетплейс SkillHub",
+      "pt": "Mercado SkillHub"
+    },
+    "插件来源": {
+      "en": "Plugin sources",
+      "ja": "プラグインソース",
+      "es": "Orígenes de plugins",
+      "fr": "Sources de plugins",
+      "de": "Plugin-Quellen",
+      "ru": "Источники плагинов",
+      "pt": "Fontes de plugins"
+    },
+    "切换展示视图": {
+      "en": "Switch view",
+      "ja": "表示を切り替え",
+      "es": "Cambiar de vista",
+      "fr": "Changer de vue",
+      "de": "Ansicht wechseln",
+      "ru": "Переключить вид",
+      "pt": "Alternar visualização"
+    },
+    "卡片": {
+      "en": "Cards",
+      "ja": "カード",
+      "es": "Tarjetas",
+      "fr": "Cartes",
+      "de": "Karten",
+      "ru": "Карточки",
+      "pt": "Cartões"
+    },
+    "矩阵": {
+      "en": "Matrix",
+      "ja": "マトリクス",
+      "es": "Matriz",
+      "fr": "Matrice",
+      "de": "Matrix",
+      "ru": "Матрица",
+      "pt": "Matriz"
+    },
+    "当前主机的 Kode 服务尚未启用分伙伴插件作用域（botScopedPlugins），已降级为全局模式；更新 Kode 服务后即可按指定伙伴隔离安装。": {
+      "en": "The Kode service on this host has not enabled partner-scoped plugins (botScopedPlugins), so it falls back to global mode; update the Kode service to install per partner.",
+      "ja": "このホストの Kode サービスはパートナー別プラグイン範囲（botScopedPlugins）が未対応のため、全体モードに降格しています。更新すると指定パートナー向けに分離インストールできます。",
+      "es": "El servicio Kode de este host aún no admite ámbitos de plugins por compañero (botScopedPlugins) y usa el modo global; actualízalo para instalar por compañero.",
+      "fr": "Le service Kode de cet hôte n’a pas activé les plugins par partenaire (botScopedPlugins) et fonctionne en mode global ; mettez-le à jour pour installer par partenaire.",
+      "de": "Der Kode-Dienst auf diesem Host unterstützt partnerbezogene Plugin-Scopes (botScopedPlugins) noch nicht und nutzt den globalen Modus; aktualisiere ihn für die Installation pro Partner.",
+      "ru": "Служба Kode на этом узле ещё не включила области плагинов по партнёрам (botScopedPlugins) и работает в глобальном режиме; обновите службу для установки по партнёрам.",
+      "pt": "O serviço Kode neste host ainda não habilitou plugins com escopo por parceiro (botScopedPlugins) e usa o modo global; atualize-o para instalar por parceiro."
+    },
+    "作用域隔离规则：": {
+      "en": "Scope isolation rules:",
+      "ja": "範囲の分離ルール：",
+      "es": "Reglas de aislamiento del ámbito:",
+      "fr": "Règles d’isolement de la portée :",
+      "de": "Regeln zur Scope-Isolierung:",
+      "ru": "Правила изоляции области:",
+      "pt": "Regras de isolamento de escopo:"
+    },
+    "普通工作区只加载全局能力，不加载伙伴专属插件；「子会话 / 定时 Watch 继承」默认关闭，可按能力单独开启。": {
+      "en": "Regular workspaces load only global capabilities, not partner-specific plugins; “Child / scheduled Watch inheritance” is off by default and can be enabled per capability.",
+      "ja": "通常ワークスペースは全体能力のみ読み込み、パートナー専用プラグインは読み込みません。「子セッション / 定时 Watch 継承」は既定でオフで、能力ごとに有効化できます。",
+      "es": "Los espacios de trabajo normales solo cargan capacidades globales, no plugins exclusivos del compañero; «Herencia de sesión hija / Watch programado» está desactivada por defecto y se puede activar por capacidad.",
+      "fr": "Les espaces de travail normaux chargent uniquement les capacités globales, pas les plugins propres au partenaire ; « Héritage enfant / Watch planifié » est désactivé par défaut et peut être activé par capacité.",
+      "de": "Normale Arbeitsbereiche laden nur globale Fähigkeiten, keine partnerspezifischen Plugins; „Kind / geplante Watch-Vererbung“ ist standardmäßig aus und kann pro Fähigkeit aktiviert werden.",
+      "ru": "Обычные рабочие пространства загружают только глобальные возможности, а не плагины конкретного партнёра; «Наследование дочерним сеансом / запланированным Watch» по умолчанию выключено и включается для каждой возможности отдельно.",
+      "pt": "Espaços de trabalho comuns carregam apenas capacidades globais, não plugins específicos do parceiro; «Herança de sessão filha / Watch agendado» vem desativada e pode ser ativada por capacidade."
+    },
+    "单体技能": {
+      "en": "Standalone skill",
+      "ja": "単体スキル",
+      "es": "Habilidad independiente",
+      "fr": "Compétence autonome",
+      "de": "Eigenständiger Skill",
+      "ru": "Отдельный навык",
+      "pt": "Habilidade autônoma"
+    },
+    "搜索插件或技能": {
+      "en": "Search plugins or skills",
+      "ja": "プラグインまたはスキルを検索",
+      "es": "Buscar plugins o habilidades",
+      "fr": "Rechercher des plugins ou compétences",
+      "de": "Plugins oder Skills suchen",
+      "ru": "Поиск плагинов или навыков",
+      "pt": "Buscar plugins ou habilidades"
+    },
+    "搜索插件、技能或来源名称…": {
+      "en": "Search plugins, skills or source names…",
+      "ja": "プラグイン、スキル、ソース名を検索…",
+      "es": "Buscar plugins, habilidades o nombres de origen…",
+      "fr": "Rechercher plugins, compétences ou noms de sources…",
+      "de": "Plugins, Skills oder Quellennamen suchen…",
+      "ru": "Поиск плагинов, навыков или названий источников…",
+      "pt": "Buscar plugins, habilidades ou nomes de fontes…"
+    },
+    "按伙伴": {
+      "en": "By partner",
+      "ja": "パートナー別",
+      "es": "Por compañero",
+      "fr": "Par partenaire",
+      "de": "Nach Partner",
+      "ru": "По партнёру",
+      "pt": "Por parceiro"
+    },
+    "仅全局": {
+      "en": "Global only",
+      "ja": "全体のみ",
+      "es": "Solo global",
+      "fr": "Global uniquement",
+      "de": "Nur global",
+      "ru": "Только глобальные",
+      "pt": "Apenas global"
+    },
+    "正在读取插件与技能": {
+      "en": "Loading plugins and skills",
+      "ja": "プラグインとスキルを読み込み中",
+      "es": "Leyendo plugins y habilidades",
+      "fr": "Lecture des plugins et compétences",
+      "de": "Plugins und Skills werden gelesen",
+      "ru": "Чтение плагинов и навыков",
+      "pt": "Lendo plugins e habilidades"
+    },
+    "当前筛选条件下没有匹配的插件或技能。": {
+      "en": "No plugins or skills match the current filters.",
+      "ja": "現在の絞り込み条件に一致するプラグインやスキルはありません。",
+      "es": "Ningún plugin o habilidad coincide con los filtros actuales.",
+      "fr": "Aucun plugin ni compétence ne correspond aux filtres actuels.",
+      "de": "Keine Plugins oder Skills entsprechen den aktuellen Filtern.",
+      "ru": "Текущим фильтрам не соответствуют ни плагины, ни навыки.",
+      "pt": "Nenhum plugin ou habilidade corresponde aos filtros atuais."
+    },
+    "还没有已安装的插件或技能；可前往「SkillHub 市场」挑选，或在「插件来源」中添加 Git / 本地仓库。": {
+      "en": "No plugins or skills installed yet. Pick one in the SkillHub marketplace, or add a Git / local repository in Plugin sources.",
+      "ja": "インストール済みのプラグインやスキルはまだありません。「SkillHub マーケット」で選ぶか、「プラグインソース」で Git / ローカルリポジトリを追加してください。",
+      "es": "Aún no hay plugins ni habilidades instalados. Elige uno en el mercado SkillHub o añade un repositorio Git / local en «Orígenes de plugins».",
+      "fr": "Aucun plugin ni compétence installé pour l’instant. Choisissez-en un dans le marché SkillHub ou ajoutez un dépôt Git / local dans « Sources de plugins ».",
+      "de": "Noch keine Plugins oder Skills installiert. Wähle einen im SkillHub-Marktplatz oder füge ein Git-/lokales Repository unter „Plugin-Quellen“ hinzu.",
+      "ru": "Плагины и навыки ещё не установлены. Выберите их в маркетплейсе SkillHub или добавьте Git / локальный репозиторий в «Источниках плагинов».",
+      "pt": "Ainda não há plugins ou habilidades instalados. Escolha um no mercado SkillHub ou adicione um repositório Git / local em «Fontes de plugins»."
+    },
+    "技能来源": {
+      "en": "Skill sources",
+      "ja": "スキルのソース",
+      "es": "Orígenes de habilidades",
+      "fr": "Sources de compétences",
+      "de": "Skill-Quellen",
+      "ru": "Источники навыков",
+      "pt": "Fontes de habilidades"
+    },
+    "SkillHub 在线市场": {
+      "en": "SkillHub online marketplace",
+      "ja": "SkillHub オンラインマーケット",
+      "es": "Mercado en línea SkillHub",
+      "fr": "Marché en ligne SkillHub",
+      "de": "SkillHub-Online-Marktplatz",
+      "ru": "Онлайн-маркетплейс SkillHub",
+      "pt": "Mercado online SkillHub"
+    },
+    "搜索 SkillHub 技能（例如：代码审查、周报、testx-api…）": {
+      "en": "Search SkillHub skills (e.g. code review, weekly report, testx-api…)",
+      "ja": "SkillHub スキルを検索（例：コードレビュー、週報、testx-api…）",
+      "es": "Buscar habilidades de SkillHub (p. ej.: revisión de código, informe semanal, testx-api…)",
+      "fr": "Rechercher des compétences SkillHub (p. ex. revue de code, rapport hebdomadaire, testx-api…)",
+      "de": "SkillHub-Skills suchen (z. B. Code-Review, Wochenbericht, testx-api…)",
+      "ru": "Поиск навыков SkillHub (например: код-ревью, еженедельный отчёт, testx-api…)",
+      "pt": "Buscar habilidades do SkillHub (ex.: revisão de código, relatório semanal, testx-api…)"
+    },
+    "正在读取技能列表": {
+      "en": "Loading skill list",
+      "ja": "スキル一覧を読み込み中",
+      "es": "Leyendo lista de habilidades",
+      "fr": "Lecture de la liste des compétences",
+      "de": "Skill-Liste wird gelesen",
+      "ru": "Чтение списка навыков",
+      "pt": "Lendo lista de habilidades"
+    },
+    "已装: 全局 ▾": {
+      "en": "Installed: Global ▾",
+      "ja": "導入済み: 全体 ▾",
+      "es": "Instalado: Global ▾",
+      "fr": "Installé : Global ▾",
+      "de": "Installiert: Global ▾",
+      "ru": "Установлено: Глобально ▾",
+      "pt": "Instalado: Global ▾"
+    },
+    "安装给… ▾": {
+      "en": "Install for… ▾",
+      "ja": "インストール先… ▾",
+      "es": "Instalar para… ▾",
+      "fr": "Installer pour… ▾",
+      "de": "Installieren für… ▾",
+      "ru": "Установить для… ▾",
+      "pt": "Instalar para… ▾"
+    },
+    "插件详情": {
+      "en": "Plugin details",
+      "ja": "プラグインの詳細",
+      "es": "Detalles del plugin",
+      "fr": "Détails du plugin",
+      "de": "Plugin-Details",
+      "ru": "Сведения о плагине",
+      "pt": "Detalhes do plugin"
+    },
+    "同名技能冲突：{name} 私有目录已有 {source} · {slug}，当前优先加载插件版本（优先级：伙伴插件 > 伙伴独立技能 > 全局技能）。": {
+      "en": "Duplicate skill: {name}'s private directory already has {source} · {slug}; the plugin version takes precedence (partner plugin > standalone partner skill > global skill).",
+      "ja": "同名スキルの競合：{name} のプライベートディレクトリに {source} · {slug} が既にあり、現在はプラグイン版が優先されます（優先順位：パートナープラグイン > パートナー個別スキル > 全体スキル）。",
+      "es": "Conflicto de habilidades con el mismo nombre: el directorio privado de {name} ya contiene {source} · {slug}; se prioriza la versión del plugin (plugin del compañero > habilidad independiente del compañero > habilidad global).",
+      "fr": "Conflit de compétences homonymes : le répertoire privé de {name} contient déjà {source} · {slug} ; la version du plugin est prioritaire (plugin du partenaire > compétence autonome du partenaire > compétence globale).",
+      "de": "Konflikt mit gleichnamigem Skill: Im privaten Verzeichnis von {name} liegt bereits {source} · {slug}; die Plugin-Version hat Vorrang (Partner-Plugin > eigenständiger Partner-Skill > globaler Skill).",
+      "ru": "Конфликт одноимённых навыков: в личном каталоге {name} уже есть {source} · {slug}; приоритет у версии из плагина (плагин партнёра > отдельный навык партнёра > глобальный навык).",
+      "pt": "Conflito de habilidades com o mesmo nome: o diretório privado de {name} já contém {source} · {slug}; a versão do plugin tem precedência (plugin do parceiro > habilidade autônoma do parceiro > habilidade global)."
+    },
+    "「{names}」有运行中的主对话：新会话将立即生效，当前主对话需重载会话进程后加载最新插件。": {
+      "en": "{names} has a running main conversation: new sessions apply the change immediately; reload the session process to load the latest plugins in the current one.",
+      "ja": "「{names}」のメイン対話は実行中です。新しいセッションには即時反映され、現在のメイン対話はセッションプロセスを再読み込みすると最新のプラグインが読み込まれます。",
+      "es": "«{names}» tiene una conversación principal en curso: las sesiones nuevas aplican el cambio de inmediato; recarga el proceso de la conversación actual para cargar los plugins más recientes.",
+      "fr": "« {names} » a une conversation principale en cours : les nouvelles sessions appliquent le changement immédiatement ; rechargez le processus de la conversation actuelle pour charger les derniers plugins.",
+      "de": "„{names}“ hat eine laufende Hauptunterhaltung: Neue Sitzungen übernehmen die Änderung sofort; lade den Sitzungsprozess der aktuellen Unterhaltung neu, um die neuesten Plugins zu laden.",
+      "ru": "У «{names}» есть активный основной разговор: новые сеансы применяют изменения сразу; перезагрузите процесс текущего разговора, чтобы загрузить последние плагины.",
+      "pt": "«{names}» tem uma conversa principal em execução: novas sessões aplicam a alteração imediatamente; recarregue o processo da conversa atual para carregar os plugins mais recentes."
+    },
+    "{name} 安装作用域": {
+      "en": "{name} install scope",
+      "ja": "{name} のインストール範囲",
+      "es": "Ámbito de instalación de {name}",
+      "fr": "Portée d’installation de {name}",
+      "de": "Installationsbereich von {name}",
+      "ru": "Область установки {name}",
+      "pt": "Escopo de instalação de {name}"
+    },
+    "选择 {name} 安装范围": {
+      "en": "Choose install scope for {name}",
+      "ja": "{name} のインストール範囲を選択",
+      "es": "Elegir el ámbito de instalación de {name}",
+      "fr": "Choisir la portée d’installation de {name}",
+      "de": "Installationsbereich für {name} wählen",
+      "ru": "Выберите область установки {name}",
+      "pt": "Escolher o escopo de instalação de {name}"
+    },
+    "确认安装 ({n})": {
+      "en": "Confirm install ({n})",
+      "ja": "インストールを確認 ({n})",
+      "es": "Confirmar instalación ({n})",
+      "fr": "Confirmer l’installation ({n})",
+      "de": "Installation bestätigen ({n})",
+      "ru": "Подтвердить установку ({n})",
+      "pt": "Confirmar instalação ({n})"
+    },
+    "主机：{name}": {
+      "en": "Host: {name}",
+      "ja": "ホスト：{name}",
+      "es": "Host: {name}",
+      "fr": "Hôte : {name}",
+      "de": "Host: {name}",
+      "ru": "Узел: {name}",
+      "pt": "Host: {name}"
+    },
+    "已装: {n} 伙伴 ▾": {
+      "en": "Installed: {n} partners ▾",
+      "ja": "導入済み: {n} パートナー ▾",
+      "es": "Instalado: {n} compañeros ▾",
+      "fr": "Installé : {n} partenaires ▾",
+      "de": "Installiert: {n} Partner ▾",
+      "ru": "Установлено: {n} партнёров ▾",
+      "pt": "Instalado: {n} parceiros ▾"
+    },
+    "插件 {name} 已内置": {
+      "en": "Plugin {name} is bundled",
+      "ja": "プラグイン {name} は組み込み済み",
+      "es": "El plugin {name} ya está integrado",
+      "fr": "Le plugin {name} est intégré",
+      "de": "Plugin {name} ist bereits enthalten",
+      "ru": "Плагин {name} уже встроен",
+      "pt": "O plugin {name} já vem integrado"
+    },
+    "★ {stars} · 下载 {downloads} · SkillHub": {
+      "en": "★ {stars} · {downloads} downloads · SkillHub",
+      "ja": "★ {stars} · ダウンロード {downloads} · SkillHub",
+      "es": "★ {stars} · {downloads} descargas · SkillHub",
+      "fr": "★ {stars} · {downloads} téléchargements · SkillHub",
+      "de": "★ {stars} · {downloads} Downloads · SkillHub",
+      "ru": "★ {stars} · загрузок: {downloads} · SkillHub",
+      "pt": "★ {stars} · {downloads} downloads · SkillHub"
+    },
+    "支持全部 Agent 后端。父会话在子会话汇报，或空闲、压缩、关闭时提炼可复用经验，送入待审批队列；低信号内容自动跳过。": {
+      "en": "Works across all Agent backends. Parent sessions distill reusable lessons from child reports or when idle, compacting, or closing, then submit them for review. Low-signal content is skipped.",
+      "ja": "すべての Agent バックエンドに対応します。親セッションは子セッションの報告時、またはアイドル・圧縮・終了時に再利用できる知見を抽出して承認待ちに送ります。情報量の少ない内容は自動的に除外されます。",
+      "es": "Compatible con todos los backends de Agent. La sesión principal extrae lecciones reutilizables de los informes de sesiones secundarias o al estar inactiva, compactarse o cerrarse, y las envía a revisión. El contenido de poco valor se omite automáticamente.",
+      "fr": "Compatible avec tous les backends d’agents. La session parente extrait des enseignements réutilisables des rapports des sessions enfants, ou lors d’inactivité, de compaction et de fermeture, puis les soumet à validation. Le contenu peu pertinent est ignoré.",
+      "de": "Funktioniert mit allen Agent-Backends. Die Elternsitzung zieht aus Berichten von Untersitzungen oder bei Leerlauf, Komprimierung und Schließen wiederverwendbare Erkenntnisse und stellt sie zur Prüfung vor. Inhalte mit geringem Signal werden übersprungen.",
+      "ru": "Работает со всеми бэкендами агентов. Родительский сеанс извлекает полезные выводы из отчётов дочерних сеансов, а также при простое, сжатии и закрытии, и отправляет их на проверку. Малоинформативные записи пропускаются.",
+      "pt": "Compatível com todos os backends de Agent. A sessão pai extrai lições reutilizáveis dos relatórios das sessões filhas ou ao ficar inativa, compactar ou fechar, e as envia para revisão. Conteúdo de baixo sinal é ignorado."
+    },
+    "审批通过会释放配额，拒绝冷却单独计算。": {
+      "en": "Approvals free up quota; rejection cooldown is tracked separately.",
+      "ja": "承認すると枠が空きます。却下後の待機時間は別々に管理されます。",
+      "es": "Las aprobaciones liberan cupo; la espera tras los rechazos se controla por separado.",
+      "fr": "Les approbations libèrent des places ; le délai après les refus est suivi séparément.",
+      "de": "Genehmigungen geben Kontingent frei; die Sperrfrist nach Ablehnungen wird separat erfasst.",
+      "ru": "Одобрения освобождают места; пауза после отклонений учитывается отдельно.",
+      "pt": "As aprovações liberam vagas; a pausa após rejeições é controlada separadamente."
+    },
+    "每日提议上限": {
+      "en": "Daily proposal limit",
+      "ja": "1 日の提案上限",
+      "es": "Límite diario de propuestas",
+      "fr": "Limite quotidienne de propositions",
+      "de": "Tägliches Limit für Vorschläge",
+      "ru": "Дневной лимит предложений",
+      "pt": "Limite diário de propostas"
+    },
+    "用自然语言描述格式与示例；与默认相同即使用默认。": {
+      "en": "Describe the format and examples in plain language; matching the default uses the default.",
+      "ja": "形式と例を自然言語で記述してください。デフォルトと同じ場合はデフォルトを使用します。",
+      "es": "Describe el formato y los ejemplos en lenguaje natural; si coincide con el valor predeterminado, se usa el predeterminado.",
+      "fr": "Décrivez le format et les exemples en langage naturel ; si le texte correspond au modèle par défaut, celui-ci est utilisé.",
+      "de": "Format und Beispiele in natürlicher Sprache beschreiben; entspricht die Angabe dem Standard, wird dieser verwendet.",
+      "ru": "Опишите формат и примеры обычным языком; если они совпадают с вариантом по умолчанию, используется он.",
+      "pt": "Descreva o formato e os exemplos em linguagem natural; se for igual ao padrão, o padrão será usado."
+    },
+    "SSH 远端主机": {
+      "en": "Remote SSH hosts",
+      "ja": "SSH リモートホスト",
+      "es": "Hosts SSH remotos",
+      "fr": "Hôtes SSH distants",
+      "de": "Entfernte SSH-Hosts",
+      "ru": "Удалённые SSH-узлы",
+      "pt": "Hosts SSH remotos"
+    },
+    "使用已有 SSH 密钥部署、连接与管理远端 Kode 服务。": {
+      "en": "Deploy, connect to, and manage remote Kode services using existing SSH keys.",
+      "ja": "既存の SSH 鍵を使ってリモートの Kode サービスをデプロイ・接続・管理します。",
+      "es": "Implementa, conecta y administra servicios Kode remotos con las claves SSH existentes.",
+      "fr": "Déployez, connectez et gérez les services Kode distants avec les clés SSH existantes.",
+      "de": "Remote Kode-Dienste mit vorhandenen SSH-Schlüsseln bereitstellen, verbinden und verwalten.",
+      "ru": "Развёртывайте, подключайте и администрируйте удалённые службы Kode с помощью существующих SSH-ключей.",
+      "pt": "Implante, conecte e gerencie serviços Kode remotos usando chaves SSH existentes."
+    },
+    "会话生命周期暂不可用": {
+      "en": "Session lifecycle settings unavailable",
+      "ja": "セッションライフサイクル設定は利用できません",
+      "es": "Ajustes del ciclo de vida de sesiones no disponibles",
+      "fr": "Paramètres du cycle de vie des sessions indisponibles",
+      "de": "Einstellungen zum Sitzungslebenszyklus nicht verfügbar",
+      "ru": "Настройки жизненного цикла сеансов недоступны",
+      "pt": "Configurações do ciclo de vida das sessões indisponíveis"
+    },
+    "{name} 的 {target}：{action}": {
+      "en": "{name} · {target}: {action}",
+      "ja": "{name} の {target}：{action}",
+      "es": "{name} · {target}: {action}",
+      "fr": "{name} · {target} : {action}",
+      "de": "{name} · {target}: {action}",
+      "ru": "{name} · {target}: {action}",
+      "pt": "{name} · {target}: {action}"
+    },
+    "{name} 的 {target}：{action}，{hint}": {
+      "en": "{name} · {target}: {action}, {hint}",
+      "ja": "{name} の {target}：{action}、{hint}",
+      "es": "{name} · {target}: {action}, {hint}",
+      "fr": "{name} · {target} : {action}, {hint}",
+      "de": "{name} · {target}: {action}, {hint}",
+      "ru": "{name} · {target}: {action}, {hint}",
+      "pt": "{name} · {target}: {action}, {hint}"
     }
   }
 }
