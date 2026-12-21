@@ -991,8 +991,9 @@ export async function apply(ctx, config = {}) {
     const resolveProfile = service.adapter.resolveProfile
     service.adapter.overlayContext = agent => hub.context(agent, service.profiles.binding(agent.id)?.threadId)
     service.adapter.resolveProfile = async (profile, agent) => {
+      const threadId = agent ? service.profiles.binding(agent.id)?.threadId : undefined
       const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
-      return hub.nativeProfile(await resolveProfile(profile, agent), context)
+      return hub.nativeProfile(await resolveProfile(profile, agent), context, undefined, threadId)
     }
     service.adapter.resetExtensionRevision = () => { revision.at = 0 }
     service.refreshBotOverlays = botId => service.adapter.invalidateExtensions(botId)

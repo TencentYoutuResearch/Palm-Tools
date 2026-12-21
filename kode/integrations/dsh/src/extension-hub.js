@@ -1,6 +1,7 @@
 /** Thin adapter to Kode's authoritative backend. */
 import { usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
 import { botCapabilities, codexPluginServers } from './bot-capabilities.js'
+import { withLegacyBotRuntime } from './bot-runtime-overlay.js'
 export const HUB_PATH = '/api/v1/messaging/workbench/agent-hub'
 const BOTS = '/api/v1/messaging/workbench/bots'
 const TREE = '/api/v1/messaging/workbench/documents/session-tree'
@@ -46,11 +47,12 @@ export class ExtensionHub {
     const [roster, tree] = await Promise.all([this.backend.call(BOTS), this.backend.call(TREE)])
     return sessionOverlayContext(roster, tree?.value?.links ?? {}, agent, alias)
   }
-  async nativeProfile(profile, context, snapshot) {
+  async nativeProfile(profile, context, snapshot, threadId) {
     if (!context && !usesNativePluginArgs(profile)) return profile
     const hub = snapshot ?? await this.read()
     const native = withNativePlugins(profile, hub.sources, hub.profileTargets, hub.targets, context)
-    return context ? { ...native, botContext: context, botCapabilities: botCapabilities(hub, context) } : native
+    const scoped = threadId ? withLegacyBotRuntime(native, context, threadId) : native
+    return context ? { ...scoped, botContext: context, botCapabilities: botCapabilities(hub, context) } : scoped
   }
   async *reviewCodexServers({ signal } = {}) {
     const hub = await this.read(signal)
