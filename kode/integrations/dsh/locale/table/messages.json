@@ -22,6 +22,24 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "记忆内容语言": {
+      "en": "Memory content language",
+      "ja": "メモリ内容の言語",
+      "es": "Idioma del contenido de memoria",
+      "fr": "Langue du contenu de la mémoire",
+      "de": "Sprache der Speicherinhalte",
+      "ru": "Язык содержимого памяти",
+      "pt": "Idioma do conteúdo da memória"
+    },
+    "跟随系统": {
+      "en": "Follow system",
+      "ja": "システム設定に従う",
+      "es": "Seguir el sistema",
+      "fr": "Suivre le système",
+      "de": "Systemeinstellung verwenden",
+      "ru": "Язык системы",
+      "pt": "Seguir o sistema"
+    },
     "升级 Kode 至 {version}": {
       "en": "Update Kode to {version}"
     },
