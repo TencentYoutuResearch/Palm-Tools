@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { apply } from '../src/host.js'
@@ -13,6 +14,14 @@ import { deliveryInputId } from '../src/delivery-tracker.js'
 import { RuntimeBridge } from '../src/runtime-bridge.js'
 const url = process.env.KODE_TEST_BACKEND_URL
 const tokenFile = process.env.KODE_TEST_TOKEN_FILE
+
+async function waitFor(predicate, label) {
+  const deadline = performance.now() + 4000
+  while (!await predicate()) {
+    assert.ok(performance.now() < deadline, label)
+    await delay(5)
+  }
+}
 
 test('dsh host registers scoped tools, persists inbox before receipt and delivers replies', { skip: !url || !tokenFile }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-dsh-host-'))
@@ -620,6 +629,142 @@ test('wakeInactive unarchives an archived session before resolveAgent/install an
     assert.equal(republished.some(row => row.session_id === silentId), false, 'silent archived session must remain filtered out')
   } finally {
     BackendClient.prototype.call = originalCall
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('inactive wake bounds probes, backs off empty and failed checks, and prioritizes newly received messages', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100_000 })
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-wake-budget-'))
+  const tokenPath = join(root, 'token'), statePath = join(root, 'state.json')
+  const initial = Object.fromEntries(['cold', 'temporary', 'compat', 'stale', 'deleted', ...Array.from({ length: 50 }, (_, i) => `history-${i}`)].map(id => [id, `token-${id}`]))
+  await writeFile(tokenPath, 'admin')
+  await writeFile(statePath, JSON.stringify(initial))
+  const disposers = [], counts = new Map(), resolved = []
+  let concurrent = 0, peak = 0, backgroundBlocked = false, notify, agent
+  const background = Promise.withResolvers()
+  const controller = { resolveAgent: async id => {
+    resolved.push(id)
+    agent = { id, session: { header: {} }, ctx: { tools: { register: () => () => {} } } }
+    return { agent }
+  } }
+  t.mock.method(BackendClient.prototype, 'call', async function (path, body, signal) {
+    if (path.endsWith('/node')) return { node_id: 'local', event_cursor: 42 }
+    if (path.includes('/events?')) {
+      if (path.includes('after=42&')) return new Promise(resolve => {
+        notify = resolve
+        signal.addEventListener('abort', () => resolve(null), { once: true })
+      })
+      await delay(30, null, { signal })
+      return { cursor: 43, events: [] }
+    }
+    if (path.endsWith('/sessions') && body) {
+      assert.equal(body.owner_token, initial.cold)
+      return { owner_token: 'new-cold-token', session: { title: body.title } }
+    }
+    if (path.endsWith('/claim')) return { messages: [] }
+    const match = /\/sessions\/([^/]+)\/pending$/.exec(path)
+    if (!match) return {}
+    const [, id] = match
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+    const attempt = counts.get(id)
+    peak = Math.max(peak, ++concurrent)
+    try {
+      if (backgroundBlocked && /^history-4[6-9]$/.test(id)) await background.promise
+      await delay(3)
+      if (id === 'stale') throw Object.assign(new Error('kode backend (401): unauthorized'), { status: 401 })
+      if (id === 'deleted') throw Object.assign(new Error('kode backend (404): unknown session'), { status: 404 })
+      if (id === 'temporary') throw Object.assign(new Error('backend unavailable'), { status: 503 })
+      if (id === 'compat') throw Object.assign(new Error('Kode backend is missing pending (HTTP 404)'), { status: 404 })
+      return { pending: id === 'cold' && attempt === 3 }
+    } finally { concurrent-- }
+  })
+  const ctx = {
+    agents: { list: () => [], get: id => agent?.id === id ? agent : undefined },
+    get: name => name === 'sessionController' ? controller : undefined,
+    logger: { warn() {} }, on: () => () => {}, effect: callback => disposers.push(callback()),
+  }
+  try {
+    await apply(ctx, { url: 'http://127.0.0.1:1', tokenFile: tokenPath, stateFile: statePath,
+      resumePollMs: 20, agentRuntime: false, wecomBridge: false, tapdBridge: false })
+    await waitFor(() => counts.size === 48 && concurrent === 0, 'first poll batch did not stop at its budget')
+    assert.equal(peak, 3)
+    await waitFor(() => counts.size === Object.keys(initial).length && concurrent === 0, 'backlog did not finish its first sweep')
+    for (const id of ['cold', 'temporary', 'compat']) assert.equal(counts.get(id), 1)
+    backgroundBlocked = true
+    t.mock.timers.setTime(100_020)
+    await waitFor(() => ['cold', 'temporary', 'compat', 'history-0'].every(id => counts.get(id) === 2) && concurrent === 0, 'first retry tier did not run')
+    await waitFor(() => ['history-46', 'history-47', 'history-48'].every(id => counts.get(id) === 2), 'background workers did not occupy their slots')
+    assert.equal(concurrent, 3)
+    for (const id of ['cold', 'temporary', 'compat']) assert.equal(counts.get(id), 2)
+    notify({ cursor: 43, latest_seq: 43, events: [
+      { message: { status: 'received', target: { node_id: 'other', session_id: 'compat' } } },
+      { message: { status: 'received', target: { node_id: 'local', session_id: 'cold' } } },
+    ] })
+    await waitFor(() => resolved.length === 1, 'new message did not bypass the background queue')
+    assert.deepEqual(resolved, ['cold'])
+    assert.equal(peak, 4)
+    await waitFor(async () => (JSON.parse(await readFile(statePath, 'utf8'))).cold === 'new-cold-token', 'resumed token was not saved')
+    const persisted = JSON.parse(await readFile(statePath, 'utf8'))
+    assert.deepEqual(persisted, Object.fromEntries(Object.entries({ ...initial, cold: 'new-cold-token' }).filter(([id]) => id !== 'stale' && id !== 'deleted')))
+    background.resolve()
+    await waitFor(() => counts.get('history-49') === 2 && concurrent === 0, 'background retries did not drain')
+    t.mock.timers.setTime(100_119)
+    await delay(45)
+    assert.equal(counts.get('temporary'), 2)
+    assert.equal(counts.get('compat'), 2)
+    t.mock.timers.setTime(100_120)
+    await waitFor(() => counts.get('temporary') === 3 && counts.get('compat') === 3, 'second retry tier did not run')
+  } finally {
+    background.resolve()
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('reply reads suppress recently consumed replies with a bounded FIFO', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-read-replies-'))
+  const tokenPath = join(root, 'token')
+  await writeFile(tokenPath, 'admin')
+  const disposers = [], tools = new Map(), delivered = [], receipts = []
+  const claim = Promise.withResolvers()
+  const reply = id => ({ id: `reply-${id}`, content: 'Reply', status: 'received', in_reply_to: 'assignment',
+    source: { node_id: 'local', session_id: 'child' }, target: { node_id: 'local', session_id: 'parent' } })
+  const agent = {
+    id: 'parent', session: { header: {} }, followup: input => delivered.push(input),
+    ctx: { tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } }, parallel: async () => {} },
+  }
+  t.mock.method(BackendClient.prototype, 'call', async function (path, body) {
+    if (path.endsWith('/node')) return { node_id: 'local' }
+    if (path.endsWith('/sessions')) return { owner_token: 'owner', session: { title: body.title } }
+    if (path.includes('/integrations?')) return { messaging_enabled: true }
+    if (path.endsWith('/claim')) return { messages: await claim.promise.then(rows => rows.splice(0)) }
+    if (path.includes('/events?')) {
+      const seq = Number(new URL(path, 'http://localhost').searchParams.get('after')) + 1
+      return { events: [{ seq, message: reply(seq) }] }
+    }
+    if (path.includes('/messages/')) receipts.push({ id: path.split('/').at(-1), ...body })
+    return {}
+  })
+  const ctx = {
+    agents: { list: () => [agent], get: () => agent }, logger: { warn() {} },
+    on: () => () => {}, effect: callback => disposers.push(callback()),
+  }
+  try {
+    await apply(ctx, { url: 'http://127.0.0.1:1', tokenFile: tokenPath, stateFile: join(root, 'state.json'),
+      pollMs: 10, resumeInactive: false, agentRuntime: false, wecomBridge: false, tapdBridge: false })
+    for (let after = 0; after <= 1024; after++) {
+      const page = await tools.get('kode_sessions_read').execute({ after }, { agent })
+      assert.equal(page.cursor, after + 1)
+    }
+    claim.resolve([reply(1), reply(1025)])
+    await waitFor(() => receipts.length === 2, 'replies were not acknowledged')
+    assert.deepEqual(receipts.map(row => [row.id, row.status]), [['reply-1', 'accepted'], ['reply-1025', 'accepted']])
+    assert.equal(delivered.length, 1)
+    assert.match(delivered[0].content[0].text, /message reply-1 from/)
+  } finally {
+    claim.resolve([])
     for (const dispose of disposers.reverse()) await dispose?.()
     await rm(root, { recursive: true, force: true })
   }
