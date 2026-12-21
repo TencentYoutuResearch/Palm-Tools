@@ -424,8 +424,17 @@ impl AutoDigest {
     }
 
     pub fn load() -> Self {
-        serde_json::from_value::<Self>(runtime_settings()["auto_digest"].take())
-            .ok().filter(Self::valid).unwrap_or_default()
+        Self::from_runtime_value(runtime_settings()["auto_digest"].take())
+    }
+
+    fn from_runtime_value(value: serde_json::Value) -> Self {
+        let legacy = value.get("backends").is_some();
+        let mut config = serde_json::from_value::<Self>(value)
+            .ok().filter(Self::valid).unwrap_or_default();
+        if legacy && config.max_daily_proposals == 4 {
+            config.max_daily_proposals = Self::default().max_daily_proposals;
+        }
+        config
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -458,6 +467,23 @@ mod auto_digest_tests {
         assert_eq!(AutoDigest::default().max_daily_proposals, 12);
         for (max_daily_proposals, valid) in [(0, false), (1, true), (50, true), (51, false)] {
             assert_eq!(AutoDigest { max_daily_proposals, ..Default::default() }.valid(), valid);
+        }
+    }
+
+    #[test]
+    fn migrates_only_the_legacy_quota_default() {
+        for (legacy, quota, expected) in [(true, 4, 12), (true, 7, 7), (false, 4, 4)] {
+            let mut value = serde_json::to_value(AutoDigest {
+                enabled: true,
+                max_daily_proposals: quota,
+                ..Default::default()
+            }).unwrap();
+            if legacy {
+                value["backends"] = serde_json::json!([]);
+            }
+            let config = AutoDigest::from_runtime_value(value);
+            assert!(config.enabled);
+            assert_eq!(config.max_daily_proposals, expected);
         }
     }
 

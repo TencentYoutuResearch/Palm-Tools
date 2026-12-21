@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2744 / 2744 | 100.0% |
-| en | English | 2744 / 2744 | 100.0% |
-| ja | 日本語 | 2640 / 2744 | 96.2% |
-| es | Español | 2635 / 2744 | 96.0% |
-| fr | Français | 2635 / 2744 | 96.0% |
-| de | Deutsch | 2635 / 2744 | 96.0% |
-| ru | Русский | 2635 / 2744 | 96.0% |
-| pt | Português (Brasil) | 2635 / 2744 | 96.0% |
+| zh | 中文 | 2746 / 2746 | 100.0% |
+| en | English | 2746 / 2746 | 100.0% |
+| ja | 日本語 | 2642 / 2746 | 96.2% |
+| es | Español | 2637 / 2746 | 96.0% |
+| fr | Français | 2637 / 2746 | 96.0% |
+| de | Deutsch | 2637 / 2746 | 96.0% |
+| ru | Русский | 2637 / 2746 | 96.0% |
+| pt | Português (Brasil) | 2637 / 2746 | 96.0% |
 
-源文案 2744 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2746 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -59,6 +59,8 @@
 | 已扫描子会话汇报，已有相似记忆 | Scanned child report · similar memory exists | — | — | — | — | — | — |
 | 记忆总结正处于拒绝冷却期 | Digest rejection cooldown active | — | — | — | — | — | — |
 | 滚动 24 小时配额已满 | Rolling 24-hour quota reached | — | — | — | — | — | — |
+| 滚动 24 小时配额已满（{used}/{max}）。审批待审记忆可立即释放配额。 | Rolling 24-hour quota reached ({used}/{max}). Review pending memories to free slots immediately. | 直近24時間の上限に達しました（{used}/{max}）。保留中のメモリを審査すると、すぐに枠が空きます。 | Se alcanzó la cuota móvil de 24 horas ({used}/{max}). Revisa las memorias pendientes para liberar cupos de inmediato. | Quota sur 24 heures glissantes atteint ({used}/{max}). Examinez les mémoires en attente pour libérer des places immédiatement. | Das Kontingent für die letzten 24 Stunden ist ausgeschöpft ({used}/{max}). Prüfe ausstehende Erinnerungen, um sofort Plätze freizugeben. | Лимит за последние 24 часа исчерпан ({used}/{max}). Проверьте ожидающие записи памяти, чтобы сразу освободить места. | A cota das últimas 24 horas foi atingida ({used}/{max}). Revise as memórias pendentes para liberar vagas imediatamente. |
+| 此会话的待审记忆已达上限（{used}/{max}） | This session reached its pending memory limit ({used}/{max}) | このセッションの保留中のメモリが上限に達しました（{used}/{max}） | Esta sesión alcanzó el límite de memorias pendientes ({used}/{max}) | Cette session a atteint sa limite de mémoires en attente ({used}/{max}) | Diese Sitzung hat das Limit für ausstehende Erinnerungen erreicht ({used}/{max}) | Достигнут лимит ожидающих записей памяти для этого сеанса ({used}/{max}) | Esta sessão atingiu o limite de memórias pendentes ({used}/{max}) |
 | 自动总结能量不足（{energy}/15） | Insufficient digest energy ({energy}/15) | — | — | — | — | — | — |
 | 自动总结能量不足 | Insufficient digest energy | — | — | — | — | — | — |
 | 已扫描子会话汇报，未发现需新增的高置信排障规则 | Scanned child report · no new high-confidence lesson | — | — | — | — | — | — |

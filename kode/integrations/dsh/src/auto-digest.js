@@ -163,6 +163,7 @@ async function childSignals(readChild, report, gate, signal) {
 export class DigestQueue {
   jobs = new Map()
   reports = new Map()
+  quotaNotices = new Map()
   constructor(sample = sampleDigest, log = memoryEvent) {
     this.sample = sample
     this.log = log
@@ -284,7 +285,7 @@ export class DigestQueue {
     const request = { session: id, backend, report_sources: report?.source ? [report.source] : [],
       ...(report?.node ? { report_node: report.node } : {}), ...(report?.task ? { report_task: report.task } : {}) }
     let usage = {}
-    let timer, input = '', output = '', reason = 'error', preview, rawChars, energy
+    let timer, input = '', output = '', reason = 'error', preview, rawChars, energy, decision = {}
     const watch = async () => {
       try {
         const config = await service.digestSettings(signal)
@@ -306,7 +307,9 @@ export class DigestQueue {
       if (Buffer.byteLength(JSON.stringify(turns)) > 2400) return reason = 'input_too_large'
       if (!report && (turns.length < 2 || !turns.some(t => t.signal))) return reason = 'low_signal'
       const gate = await service.digest(request, signal)
+      decision = gate
       if (gate.reason !== 'ready') return reason = gate.reason
+      this.quotaNotices.delete(gate.quota_bucket)
       await watch()
       signal.throwIfAborted()
       if (report) {
@@ -348,6 +351,7 @@ export class DigestQueue {
       // Only the host can supply literal paths from successful writes.
       const applies_to = [...new Set(turns.flatMap(t => t.paths))].slice(-8)
       const result = await service.digest({ ...request, draft: { ...draft, body: fold(draft.body), evidence: draft.evidence.map(fold), applies_to } }, signal)
+      decision = result
       reason = result.reason
       if (reason === 'out_of_energy' && Number.isFinite(result.current)) energy = result.current
       if (reason === 'submitted') preview = draft.body.slice(0, 180)
@@ -355,8 +359,22 @@ export class DigestQueue {
     finally {
       finished = true
       clearTimeout(timer)
-      if (reason === 'submitted' || report && !['policy_off', 'bot_disabled', 'memory_disabled', 'not_child_report'].includes(reason)) {
-        try { await job.record?.({ trigger, reason, ...(preview ? { preview } : {}), ...(energy === undefined ? {} : { energy }) }) } catch {}
+      const { quota_bucket: bucket, quota_checked_at: checkedAt, quota_expires_at: expiresAt,
+        used, max, session_used, session_max } = decision
+      let showNotice = true
+      if (reason === 'submitted' || reason === 'session_quota_exceeded') this.quotaNotices.delete(bucket)
+      if (report && job.record && reason === 'quota_exceeded' && bucket) {
+        showNotice = checkedAt >= (this.quotaNotices.get(bucket) ?? -Infinity)
+        // Claim the notice before awaiting the transcript write. Reports can finish concurrently.
+        this.quotaNotices.set(bucket, expiresAt)
+      }
+      if (reason === 'submitted' || report && showNotice && !['policy_off', 'bot_disabled', 'memory_disabled', 'not_child_report'].includes(reason)) {
+        const quota = reason === 'quota_exceeded' ? { used, max }
+          : reason === 'session_quota_exceeded' ? { used: session_used, max: session_max } : {}
+        try { await job.record?.({ trigger, reason, ...quota, ...(preview ? { preview } : {}), ...(energy === undefined ? {} : { energy }) }) }
+        catch {
+          if (reason === 'quota_exceeded' && this.quotaNotices.get(bucket) === expiresAt) this.quotaNotices.delete(bucket)
+        }
       }
       void this.log('auto_digest', backend, { reason, trigger_kind: trigger, input_chars: input.length, ...(rawChars === undefined ? {} : { raw_chars: rawChars }), ...usage,
         est_tokens: input ? Math.ceil(Buffer.byteLength(input + instruction + output) / 3) : 0, latency_ms: Date.now() - started })

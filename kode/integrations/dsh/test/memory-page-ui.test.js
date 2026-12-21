@@ -553,7 +553,7 @@ test('durable auto digest records render timeline capsules and link proposals to
   const { definition, render } = vm.runInNewContext(
     panel.slice(panel.indexOf('  const digestConversationNode'), panel.indexOf('  function RelayTrigger')) +
       '\n;({ definition: digestConversationNode, render: DigestCapsule })',
-    { h: (type, props, ...children) => ({ type, props, children }), kodeT: (key, { energy } = {}) => key.replace('{energy}', energy), MemoryText: ({ value }) => value, openMemoryPage: target => opened.push(target) },
+    { h: (type, props, ...children) => ({ type, props, children }), kodeT: (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, name) => values[name]), MemoryText: ({ value }) => value, openMemoryPage: target => opened.push(target) },
   )
   const event = { type: 'plugin:kode/auto-digest', seq: 42, data: { reason: 'submitted', trigger: 'child_report', preview: 'Serialize writes' } }
   assert.equal(definition.match[event.type](event).id, '42')
@@ -566,6 +566,13 @@ test('durable auto digest records render timeline capsules and link proposals to
   const skipped = render({ node: { data: { reason: 'duplicate', trigger: 'child_report' } } })
   assert.match(visibleText(skipped), /已有相似记忆/)
   assert.equal(findAll(skipped, item => item.type === 'button').length, 0)
+  const full = render({ node: { data: { reason: 'quota_exceeded', used: 12, max: 12 } } })
+  assert.match(visibleText(full), /滚动 24 小时配额已满（12\/12）。审批待审记忆可立即释放配额/)
+  findAll(full, item => item.type === 'button')[0].props.onClick()
+  assert.equal(opened.at(-1).tab, 'pending')
+  const sessionFull = render({ node: { data: { reason: 'session_quota_exceeded', used: 2, max: 2 } } })
+  assert.match(visibleText(sessionFull), /此会话的待审记忆已达上限（2\/2）/)
+
   for (const [reason, expected] of [
     ['quota_exceeded', /滚动 24 小时配额已满/],
     ['cooldown', /拒绝冷却期/],
