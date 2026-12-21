@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Workbench document holding lifecycle state (revision-CAS via `Store`).
 pub const DOCUMENT: &str = "session-lifecycle";
-pub const DEFAULT_IDLE_MINUTES: u64 = 24 * 60;
+pub const DEFAULT_IDLE_MINUTES: u64 = 30;
 pub const MAX_IDLE_MINUTES: u64 = 7 * 24 * 60;
 pub const DEFAULT_ARCHIVE_RETENTION_DAYS: u64 = 30;
 pub const DEFAULT_MAX_CHILDREN: usize = 10;
@@ -53,6 +53,14 @@ impl Policy {
             recent_days: settings.session_recent_days,
         }
     }
+
+    fn for_runtime(settings: &super::integrations::Settings) -> Self {
+        let mut policy = Self::from_settings(settings);
+        if let Ok(value) = std::env::var("KODE_SESSION_IDLE_MINUTES") {
+            policy.idle_minutes = effective_idle_minutes(policy.idle_minutes, &value);
+        }
+        policy
+    }
     pub fn idle_timeout_ms(&self) -> u64 {
         self.idle_minutes.saturating_mul(MINUTE_MS)
     }
@@ -77,6 +85,14 @@ impl Policy {
         }
         Ok(())
     }
+}
+
+fn effective_idle_minutes(configured: u64, env_value: &str) -> u64 {
+    env_value
+        .parse()
+        .ok()
+        .filter(|minutes| (1..=MAX_IDLE_MINUTES).contains(minutes))
+        .unwrap_or(configured)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -696,12 +712,26 @@ mod tests {
     fn defaults_match_the_requested_policy() {
         let p = policy();
         assert!(p.enabled);
-        assert_eq!((p.idle_minutes, p.archive_retention_days, p.max_children, p.recent_days), (1440, 30, 10, 7));
-        assert_eq!(p.idle_timeout_ms(), 24 * 60 * 60 * 1000);
+        assert_eq!((p.idle_minutes, p.archive_retention_days, p.max_children, p.recent_days), (30, 30, 10, 7));
+        assert_eq!(p.idle_timeout_ms(), 30 * MINUTE_MS);
         assert_eq!(p.archive_retention_ms(), 30 * DAY_MS);
         assert_eq!(p.recent_window_ms(), 7 * DAY_MS);
         p.validate().unwrap();
         assert!(Policy { idle_minutes: 0, ..p.clone() }.validate().is_err());
+    }
+
+    #[test]
+    fn maintenance_runs_every_two_minutes_after_a_short_delay() {
+        assert!((60..=120).contains(&MAINTENANCE_DELAY.as_secs()));
+        assert_eq!(MAINTENANCE_INTERVAL.as_secs(), 120);
+    }
+
+    #[test]
+    fn idle_override_preserves_configuration_for_invalid_values() {
+        assert_eq!(effective_idle_minutes(45, "10"), 10);
+        for invalid in ["", "invalid", "0", "10081"] {
+            assert_eq!(effective_idle_minutes(45, invalid), 45);
+        }
     }
 
     #[test]
@@ -738,8 +768,10 @@ mod tests {
 
     #[test]
     fn idle_timeout_releases_process_but_keeps_transcript_and_resumes() {
-        let now = 1_000 + (DEFAULT_IDLE_MINUTES + 1) * MINUTE_MS;
         let sessions = vec![session("a")];
+        let now = 1_000 + DEFAULT_IDLE_MINUTES * MINUTE_MS;
+        let early = plan(&sessions, &policy(), now - 1, Mode::Apply);
+        assert!(!early.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
         let planned = plan(&sessions, &policy(), now, Mode::Apply);
         assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
         let states = apply(&BTreeMap::new(), &planned, now, Mode::Apply).unwrap();
@@ -751,7 +783,7 @@ mod tests {
 
     #[test]
     fn exceptions_are_reminded_not_closed_or_archived() {
-        let now = 1_000 + 60 * MINUTE_MS;
+        let now = 1_000 + DEFAULT_IDLE_MINUTES * MINUTE_MS;
         let mut question = session("q");
         question.pending_question = true;
         let mut plan_pending = session("p");
@@ -1127,6 +1159,11 @@ mod tests {
         idle_main.online = true;
         idle_main.state = State::Active;
         idle_main.updated_at = 1_000;
+        let release_at = idle_main.updated_at + 30 * MINUTE_MS;
+        let ordinary = session("ordinary");
+        let at_timeout = plan(&[idle_main.clone(), ordinary], &policy(), release_at, Mode::Apply);
+        assert_eq!(at_timeout.counts.get("idle_release"), Some(&1));
+        assert!(at_timeout.actions.iter().all(|action| action.session_id == "ordinary"));
 
         let mut done_main = session("bot-done");
         done_main.bot_main = true;
@@ -1565,7 +1602,7 @@ enum Inventory<'a> {
 
 fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Result<Snapshot> {
     let include_plan_inputs = !matches!(inventory, Inventory::Tree);
-    let policy = Policy::from_settings(&super::integrations::settings(hub)?);
+    let policy = Policy::for_runtime(&super::integrations::settings(hub)?);
     let doc = hub.store.document(DOCUMENT)?;
     let revision = doc["revision"].as_u64().unwrap_or(0);
     let states = state_document(&doc["value"]);
@@ -2017,8 +2054,8 @@ pub async fn settle_after_completion(hub: &std::sync::Arc<super::Hub>) -> Option
 }
 
 /// First background pass after start, then the steady interval.
-pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Background pass, as the lifecycle settings allow: archive and release idle
 /// processes like `prune --apply --release`. Never purges records or removes
