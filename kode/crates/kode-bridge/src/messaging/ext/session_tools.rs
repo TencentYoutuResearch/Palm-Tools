@@ -1181,25 +1181,49 @@ pub(super) fn check_role_mode(hub: &Hub, sessions: &[&str], mode: &str) -> Resul
 }
 
 fn resolve_permission_mode(
-    caller: &CallerCtx,
-    bot: Option<&bots::Bot>,
-    requested: Option<&str>,
+    caller_mode: Option<&str>,
+    bot_ceiling: Option<&str>,
+    explicit: Option<&str>,
+    policy_ceiling: Option<&str>,
+    role: Option<(bool, Option<&str>)>,
 ) -> Result<String> {
-    let mut ceiling = "bypassPermissions";
-    if let Some(bot) = bot {
-        ceiling = normalize_permission_alias(&bot.permission_ceiling);
+    let explicit = explicit.map(str::trim).filter(|mode| !mode.is_empty())
+        .map(normalize_permission_alias);
+    let ceiling = [
+        bot_ceiling.unwrap_or("bypassPermissions"),
+        caller_mode.unwrap_or("bypassPermissions"),
+        policy_ceiling.unwrap_or("bypassPermissions"),
+    ].into_iter().map(normalize_permission_alias)
+        .min_by_key(|mode| permission_rank(mode))
+        .unwrap_or("plan");
+    let requested = explicit.unwrap_or_else(|| {
+        normalize_permission_alias(caller_mode.unwrap_or("default"))
+    });
+
+    if let Some((read_only, role_ceiling)) = role {
+        if read_only && explicit.is_some_and(|mode| mode != "plan") {
+            return Err(forbidden("read-only delegation role requires permission_mode plan"));
+        }
+        if explicit.is_some_and(|mode| !bots::PERMISSION_MODES.contains(&mode)) {
+            return Err(bad("invalid permission_mode"));
+        }
+        return Ok([requested, ceiling, if read_only { Some("plan") } else { role_ceiling }
+            .map(normalize_permission_alias).unwrap_or("bypassPermissions")]
+            .into_iter().min_by_key(|mode| permission_rank(mode))
+            .unwrap_or("plan").to_owned());
     }
-    if let Some(caller_mode) = caller.permission_mode.as_deref() {
-        let normalized = normalize_permission_alias(caller_mode);
-        if permission_rank(normalized) < permission_rank(ceiling) {
-            ceiling = normalized;
+
+    if let (Some(mode), Some(policy)) = (explicit, policy_ceiling) {
+        if permission_rank(mode) > permission_rank(policy) {
+            return Err(forbidden(format!("permission escalation refused: requested {mode} exceeds policy ceiling {policy}")));
         }
     }
-    let normalized_req = requested
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(normalize_permission_alias);
-    bots::effective_permission(normalized_req, ceiling)
+    let requested = if explicit.is_none() && permission_rank(requested) > permission_rank(ceiling) {
+        ceiling
+    } else {
+        requested
+    };
+    bots::effective_permission(Some(requested), ceiling)
         .map_err(|e| forbidden(format!("permission escalation refused: {e}")))
 }
 
@@ -1286,18 +1310,13 @@ async fn exec_sessions_create(
         let text = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
         let backend = resolve_backend_key(hub, bridge_ctx, caller, bot, text("agent")).await?;
         let mut payload = json!({"backend_key":backend,"title":title,"prompt":task_text,"idempotency_key":idempotency_key});
-        if let (Some(mode), Some(ceiling)) = (text("permission_mode"), policy_ceiling) {
-            if permission_rank(mode) > permission_rank(ceiling) {
-                return Err(forbidden(format!("permission escalation refused: requested {mode} exceeds policy ceiling {ceiling}")));
-            }
-        }
-        if text("permission_mode").is_some() || bot.is_some() || caller.permission_mode.is_some() {
-            payload["permission_mode"] = json!(resolve_permission_mode(
-                caller,
-                bot,
-                text("permission_mode").or(policy_ceiling)
-            )?);
-        }
+        payload["permission_mode"] = json!(resolve_permission_mode(
+            caller.permission_mode.as_deref(),
+            bot.map(|bot| bot.permission_ceiling.as_str()),
+            text("permission_mode"),
+            policy_ceiling,
+            None,
+        )?);
         // A workspace name/id is resolved against the *target node's* registry
         // so a cross-device session always starts in an absolute remote cwd.
         let workspace = text("workspace").or_else(|| text("cwd"));
@@ -1460,33 +1479,17 @@ async fn exec_sessions_create(
             profile_id = Some(id.to_owned());
         }
     }
-    let explicit = args["permission_mode"].as_str().map(str::trim).filter(|mode| !mode.is_empty());
     let role_read_only = role_limits.as_ref().is_some_and(|role| role.read_only == Some(true));
-    if role_read_only && explicit.is_some_and(|mode| normalize_permission_alias(mode) != "plan") {
-        return Err(forbidden("read-only delegation role requires permission_mode plan"));
-    }
-    let permission_mode = if let Some(role) = &role_limits {
-        if explicit.is_some_and(|mode| !bots::PERMISSION_MODES.contains(&normalize_permission_alias(mode))) {
-            return Err(bad("invalid permission_mode"));
-        }
-        let ceiling = if role_read_only { Some("plan") } else { role.permission_ceiling.as_deref() };
-        [
-            explicit.map(normalize_permission_alias).or(policy_ceiling).or(Some("default")),
-            bot.map(|bot| bot.permission_ceiling.as_str()),
-            caller.permission_mode.as_deref(),
-            ceiling,
-            policy_ceiling,
-        ].into_iter().flatten().map(normalize_permission_alias)
-            .min_by_key(|mode| permission_rank(mode)).unwrap_or("plan").to_owned()
-    } else {
-        let requested = explicit.or(policy_ceiling);
-        if let (Some(mode), Some(ceiling)) = (explicit, policy_ceiling) {
-            if permission_rank(mode) > permission_rank(ceiling) {
-                return Err(forbidden(format!("permission escalation refused: requested {mode} exceeds policy ceiling {ceiling}")));
-            }
-        }
-        resolve_permission_mode(caller, bot, requested)?
-    };
+    let permission_mode = resolve_permission_mode(
+        caller.permission_mode.as_deref(),
+        bot.map(|bot| bot.permission_ceiling.as_str()),
+        args["permission_mode"].as_str(),
+        policy_ceiling,
+        role_limits.as_ref().map(|role| (
+            role_read_only,
+            role.permission_ceiling.as_deref(),
+        )),
+    )?;
     if let Some(role) = &role_limits {
         use crate::messaging::session_tree;
         let tree = hub.store.document(session_tree::DOCUMENT)?;
@@ -2421,4 +2424,45 @@ async fn exec_worktree_cleanup(hub: &Arc<Hub>, caller: &CallerCtx, args: &Value)
         prune_only: args["prune_only"] == Value::Bool(true),
     };
     worktree_block(hub, move |hub| worktrees::cleanup(hub, input)).await
+}
+
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn delegation_defaults_to_caller_with_all_ceilings_applied() {
+        let bypass = Some("bypassPermissions");
+        let edits = Some("acceptEdits");
+        let unrestricted_role = Some((false, None));
+        for (caller, bot, policy, role, expected) in [
+            (bypass, bypass, None, unrestricted_role, "bypassPermissions"),
+            (edits, bypass, None, Some((false, bypass)), "acceptEdits"),
+            (bypass, Some("default"), None, unrestricted_role, "default"),
+            (bypass, bypass, None, Some((true, None)), "plan"),
+            (bypass, bypass, None, Some((false, edits)), "acceptEdits"),
+            (None, bypass, None, unrestricted_role, "default"),
+            (None, bypass, edits, None, "default"),
+            (bypass, bypass, edits, None, "acceptEdits"),
+            (edits, bypass, bypass, unrestricted_role, "acceptEdits"),
+            (bypass, None, None, None, "bypassPermissions"),
+        ] {
+            assert_eq!(
+                resolve_permission_mode(caller, bot, None, policy, role).unwrap_or_else(|Error(status, message)| panic!("{status}: {message}")),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_delegation_cannot_escalate_above_caller() {
+        let caller = Some("default");
+        let bypass = Some("bypassPermissions");
+        assert!(resolve_permission_mode(caller, bypass, bypass, None, None).is_err());
+        assert_eq!(
+            resolve_permission_mode(caller, bypass, bypass, None, Some((false, None))).unwrap_or_else(|Error(status, message)| panic!("{status}: {message}")),
+            "default",
+        );
+    }
 }
