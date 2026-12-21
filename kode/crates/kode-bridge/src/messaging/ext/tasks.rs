@@ -452,23 +452,14 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             .or_else(|| (!task.reason.trim().is_empty()).then_some(task.reason.as_str()))
             .unwrap_or(&task.title);
         let key = format!("task.{}.done.{now}", task.id);
-        attention::notify(hub, &task.bot, &key, format!("{} · {}", attention::bot_name(hub, &task.bot), task.title), body, "success", task.session_id);
+        attention::notify(hub, &task.bot, &key, "任务完成", body, "success", task.session_id, Some(&task.title));
     }
     if task.status == BotTaskStatus::NeedsUser.as_str()
         && (was != BotTaskStatus::NeedsUser.as_str() || input.id.is_none())
     {
-        let what = match task.kind.as_str() {
-            "plan" => "有个计划等你批准",
-            "outbound" => "有条消息等你确认发送",
-            _ => "需要你处理",
-        };
         let key = format!("task.{}.needs_user.{now}", task.id);
-        let (title, body) = if let Some(access) = task.payload["workspace_access"].as_object() {
-            (task.title.clone(), access.get("reason").and_then(Value::as_str).unwrap_or(&task.title))
-        } else {
-            (format!("{} {what}", attention::bot_name(hub, &task.bot)), task.title.as_str())
-        };
-        attention::notify(hub, &task.bot, &key, title, body, "warning", task.session_id);
+        let body = task.payload["workspace_access"]["reason"].as_str().unwrap_or(&task.title);
+        attention::notify(hub, &task.bot, &key, "任务需要确认", body, "warning", task.session_id, Some(&task.title));
     }
     hub.ext.watches.changed(hub);
     Ok(task)
@@ -707,7 +698,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
         let (headline, message) = if overdue {
             ("任务已到期", format!("【任务到期 · {}】这个任务的截止时间已到，状态还是「{}」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间。", task.title, status_label(&task.status)))
         } else {
-            ("任务卡住了", format!("【任务卡住 · {}】执行它的会话已经 {hours} 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户。", task.title))
+            ("任务卡住", format!("【任务卡住 · {}】执行它的会话已经 {hours} 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户。", task.title))
         };
         task.nudged = now;
         let _ = store.save_task(&task);
@@ -716,7 +707,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
         let key = if overdue { format!("task.{}.due.{}", task.id, task.due.unwrap_or(now)) }
             else { format!("task.{}.stall.{}", task.id, task.nudged) };
         attention::post_to_main(hub, &task.bot, message, key.clone(), None);
-        attention::notify(hub, &task.bot, &key, format!("{}：{headline}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
+        attention::notify(hub, &task.bot, &key, headline, &task.title, "warning", task.session_id, Some(&task.title));
         hub.ext.watches.changed(hub);
     }
 }

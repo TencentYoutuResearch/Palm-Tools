@@ -28,6 +28,7 @@ function host(backend) {
     const res = new EventEmitter(); res.chunks = []; res.writeHead = status => { res.status = status }; res.write = text => { res.chunks.push(text); return true }; res.end = () => res.emit('close')
     routes[0].handler({ owner: true, method: 'GET', headers: {}, ...options }, res)
     res.rows = () => res.chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6))))
+    res.cursors = () => res.chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('id: ')).map(line => line.slice(4)))
     return res
   }
   return { ctx, agent, add, open, dispose,
@@ -77,7 +78,7 @@ test('host forwards live partner notifications once and snapshots unread without
   }
   try {
     h.event('completed'); h.idle(); await nextTick()
-    const cursor = stream.rows()[0].id
+    const [cursor] = stream.cursors()
     write('bot-notifications-snapshot', { unread_by_bot: { kit: 1 } })
     write('bot-notifications-updated', { extension: 'kode', bot: 'kit', notification_unread: 2 })
     const { kind, ...payload } = botNotice
@@ -88,14 +89,25 @@ test('host forwards live partner notifications once and snapshots unread without
     assert.deepEqual(stream.rows().map(row => row.kind), ['completed', 'bot-notifications-snapshot', 'bot-notifications-updated', 'bot-notice'])
     const { id, key, ...notice } = stream.rows().at(-1)
     assert.equal(key, botNotice.notification_id)
-    assert.deepEqual(notice, botNotice)
+    assert.equal(id, botNotice.notification_id)
+    assert.deepEqual(notice, { ...botNotice, group: 'bot:kit', silent: false })
     assert.deepEqual(h.open().rows(), [{ kind: 'bot-notifications-snapshot', unread_by_bot: { kit: 2 } }])
     assert.deepEqual(h.open({ headers: { 'last-event-id': cursor } }).rows().map(row => row.kind), ['bot-notice', 'bot-notifications-snapshot'])
-    assert.deepEqual(h.open({ headers: { 'last-event-id': id } }).rows().map(row => row.kind), ['bot-notifications-snapshot'])
+    assert.deepEqual(h.open({ headers: { 'last-event-id': stream.cursors().at(-1) } }).rows().map(row => row.kind), ['bot-notifications-snapshot'])
     write('stream.missed', { snapshot: { notification_unread: { rex: 3 } } })
     write('bot-notifications-updated', { extension: 'kode', bot: 'rex', notification_unread: 0 })
     await delay(10)
     assert.deepEqual(h.open().rows(), [{ kind: 'bot-notifications-snapshot', unread_by_bot: {} }])
+    const metadata = { extension: 'kode', bot: 'kit', bot_name: 'Kit', avatar: 'gallery/kit', bot_agent_type: 'codex', severity: 'success', title: 'Kit', subtitle: '完成报告', body: '**Done**', body_plain: 'Done', source_session_id: 42, session_id: 1, silent: true }
+    write('notify', { ...metadata, desktop_only: true, turn_id: 'turn-1' })
+    write('notify', { ...metadata, notification_kind: 'digest', key: 'turn-1' })
+    write('notification-close', { extension: 'kode', bot: 'kit', group: 'bot:kit', target_id: 'report:kit:turn-1' })
+    await delay(10)
+    const [report, digest, close] = stream.rows().slice(-3)
+    assert.deepEqual(report, { kind: 'bot-notice', id: 'report:kit:turn-1', key: 'report:kit:turn-1', group: 'bot:kit', notification_kind: 'report', desktop_only: true,
+      ...Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'extension')) })
+    assert.equal(digest.id, 'digest-kit-turn-1')
+    assert.deepEqual(close, { kind: 'notification-close', group: 'bot:kit', target_id: report.id })
   } finally { h.dispose(); incoming.close() }
   assert.equal(stop.aborted, true)
 })
@@ -162,7 +174,7 @@ test('owner-only SSE reconnects after its cursor and never replays old completio
     assert.equal(h.open({ owner: false }).status, 403)
     assert.equal(h.open({ method: 'POST' }).status, 405)
     const stream = h.open(); h.event('completed'); h.idle(); await nextTick()
-    const cursor = stream.rows()[0].id; h.event('completed', 2); h.idle(); await nextTick()
+    const [cursor] = stream.cursors(); h.event('completed', 2); h.idle(); await nextTick()
     assert.equal(h.open().rows().length, 0)
     assert.deepEqual(h.open({ headers: { 'last-event-id': cursor } }).rows().map(row => row.key), [`${h.agent.id}:2`])
   } finally { h.dispose() }
@@ -206,7 +218,7 @@ test('instant answers, cancellation and teardown do not emit spurious wait notif
   await h.ctx.waterfall('user-questions/request', { agent: h.agent, signal: abort.signal }, () => {})
   h.dispose(); await delay(10); assert.equal(stream.rows().length, 0)
 })
-function browser({ openTarget = { sessionId: 'current-main' }, openError, navigationError, desktop, embedded } = {}) {
+function browser({ openTarget = { sessionId: 'current-main' }, openError, navigationError, desktop, embedded, timers } = {}) {
   const notifications = [], events = [], effects = [], hooks = new Map(), opened = [], changes = new Set()
   const actions = []
   let focusCount = 0
@@ -219,6 +231,7 @@ function browser({ openTarget = { sessionId: 'current-main' }, openError, naviga
   }
   class EventSource { constructor(path) { this.path = path; events.push(this) } close() { this.closed = true } }
   const env = { Notification, EventSource, kodeDesktop: desktop, document: { documentElement: { dataset: { kodePlatform: embedded } }, visibilityState: 'visible', hasFocus: () => focused }, window: { kodeHost: embedded ? {} : undefined, focus() { focusCount++ }, addEventListener: (key, fn) => hooks.set(key, fn), removeEventListener: key => hooks.delete(key) }, localStorage: { getItem: () => saved, setItem: (_key, value) => { saved = value } }, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer }, clearTimeout }
+  Object.assign(env, timers)
   const ctx = { get: name => name === 'sessions' ? { list: { getSnapshot: () => ({ byId: { [selected]: { retainedBy: { mainView: 1 } } } }) } } : undefined, provide() {}, effect: fn => effects.push(fn()) }
   const transport = { get current() { return current }, getSnapshot: () => ({ switching: false }), path: (path, host) => `${host}${path}`, subscribe: fn => { changes.add(fn); return () => changes.delete(fn) },
     async fetch(path, init, host) {
@@ -294,7 +307,8 @@ test('Electron bot notice uses the native carrier and clears unread after a GUI-
   try {
     b.env.Notification.permission = 'denied'
     b.send(botNotice)
-    assert.deepEqual(calls[0], { key: 'local:bn_live', host: 'local', kind: 'bot-notice', sessionId: 's', title: botNotice.title, body: botNotice.body })
+    assert.equal(calls[0].key, 'local:bn_live')
+    assert.equal(calls[0].sessionId, botNotice.session_id)
     nativeClick('local:bn_live')
     await delay(0)
     assert.deepEqual(b.opened, [], 'GUI ownership stays with the native runtime')
@@ -312,6 +326,57 @@ test('browser deduplicates, notifies the visible session, honors preferences and
     b.service.update({ waiting: true }); b.send({ kind: 'question', id: 'q2', key: 'q2', sessionId: 'other' }); assert.equal(b.notifications.length, 3)
     b.send({ kind: 'resolved', key: 'q2' }); assert.equal(b.notifications[2].closed, true)
     b.env.Notification.permission = 'denied'; b.send({ id: 'event-3', sessionId: 'other' }); assert.equal(b.notifications.length, 3)
+  } finally { b.dispose() }
+})
+
+test('native notices preserve metadata, use the bot session, and close by ID or host-scoped group', async () => {
+  const calls = []
+  let click
+  const b = browser({ desktop: { async notify(request) { calls.push(request); return { status: 'shown' } }, onNotificationClick(fn) { click = fn } } })
+  const metadata = { bot_name: 'Kit', avatar: 'gallery/kit', bot_agent_type: 'codex', severity: 'success' }
+  const message = { ...botNotice, ...metadata, id: 'report:kit:turn', notification_id: undefined, notification_kind: 'report', title: 'Kit', subtitle: '完成报告', body: '**Done**', body_plain: 'Done', silent: true }
+  try {
+    b.send(message)
+    assert.deepEqual(calls[0], { key: 'local:report:kit:turn', id: message.id, group: 'bot:kit', host: 'local', kind: 'bot-notice', sessionId: 'stale-main', targetSessionId: 'stale-main', title: 'Kit', subtitle: '完成报告', body: 'Done', silent: true, ...metadata })
+    b.send({ ...message, id: 'other' })
+    b.switch('remote'); b.send(message, 1)
+    b.send({ kind: 'notification-close', group: 'bot:kit', target_id: message.id })
+    assert.deepEqual(calls.at(-1), { key: 'local:report:kit:turn', close: true })
+    click('local:report:kit:turn'); assert.deepEqual(b.actions, [])
+    b.send({ kind: 'notification-close', group: 'bot:kit' })
+    assert.deepEqual(calls.at(-1), { key: 'local:other', close: true })
+    click('remote:report:kit:turn'); await delay(0)
+    assert.deepEqual(b.opened, [{ host: 'remote', sessionId: 'current-main' }])
+    assert.equal(b.actions[0].notification_id, message.id)
+  } finally { b.dispose() }
+})
+
+test('browser uses grapheme limits, expires only completions and reports, and caps shown and seen', () => {
+  const scheduled = new Set()
+  const b = browser({ timers: { setTimeout(fn, ms) { assert.equal(ms, 60000); scheduled.add(fn); return fn }, clearTimeout: fn => scheduled.delete(fn) } })
+  const cluster = '👩🏽‍💻'
+  try {
+    b.send({ title: cluster.repeat(81), body_plain: cluster.repeat(221) })
+    b.send({ ...botNotice, id: 'report', notification_id: undefined, notification_kind: 'report' })
+    b.send({ kind: 'question', id: 'waiting', key: 'waiting', title: ' ' })
+    const [completion, report, waiting] = b.notifications
+    assert.equal(completion.title, cluster.repeat(80))
+    assert.equal(completion.options.body, `本轮已完成\n${cluster.repeat(220)}`)
+    assert.equal(completion.options.silent, false)
+    assert.equal(waiting.title, '未命名会话')
+    assert.equal(scheduled.size, 2)
+    for (const expire of scheduled) expire()
+    assert.ok(completion.closed && report.closed)
+    assert.equal(waiting.closed, undefined)
+    const send = i => b.send({ kind: 'question', id: `q${i}`, key: `q${i}` })
+    for (let i = 0; i < 511; i++) send(i)
+    assert.ok(waiting.closed, 'oldest shown entry was closed on eviction')
+    assert.equal(b.notifications.filter(n => !n.closed).length, 64)
+    send(0) // Refresh its position in seen, even though it was evicted from shown.
+    send(511); send(512)
+    const count = b.notifications.length
+    send(0); assert.equal(b.notifications.length, count)
+    send(1); assert.equal(b.notifications.length, count + 1)
   } finally { b.dispose() }
 })
 test('browser clicks follow the explicit target, root, parent and legacy source in order', async () => {
@@ -354,6 +419,7 @@ test('host events open the same root in the browser and embedded native view and
       assert.equal(client.service.getSnapshot().lastEvent.sessionId, 'A')
     }
     assert.equal(calls[0].sessionId, 'C', 'native artwork and main completion suppression use the source')
+    assert.equal(calls[0].targetSessionId, 'A')
     const waiting = h.ctx.waterfall('approval/request', { agent: c }, assert.fail)
     await delay(15)
     const banner = stream.rows().at(-1)
@@ -463,7 +529,10 @@ test('Desktop uses the native carrier, reports failures and routes native clicks
   assert.equal(service.getSnapshot().connection, 'connected')
   streams[0].onmessage({ data: JSON.stringify({ id: 'native-1', kind: 'completed', sessionId: 'native-session', key: 'native-key', title: 'Native task' }) })
   await delay(0)
-  assert.equal(calls[0].title, '本轮已完成 · Kode')
+  assert.equal(calls[0].title, 'Native task')
+  assert.equal(calls[0].subtitle, '本轮已完成')
+  assert.equal(calls[0].body, '')
+  assert.equal(calls[0].group, 'session:local:native-session')
   assert.equal(b.notifications.length, 0)
   assert.equal(service.getSnapshot().deliveryError, true)
   click('local:native-key'); await delay(0)

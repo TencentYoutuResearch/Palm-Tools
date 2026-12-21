@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { readSessionTree, resolveSessionRoute } from './messaging-api.js'
+import { clipNotificationText, sessionNoticeSubtitle } from '../packages/transport/notifications.js'
 
 async function followBotNotifications(backend, receive, signal, logger) {
   const path = '/api/v1/messaging/extensions/ui/stream'
@@ -14,7 +15,7 @@ async function followBotNotifications(backend, receive, signal, logger) {
     try {
       const body = await backend.stream(path, signal)
       for await (const frame of body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream({ maxBufferSize: 256 * 1024 }))) {
-        if (!['notify', 'bot-notifications-updated', 'bot-notifications-snapshot', 'stream.missed'].includes(frame.event)) continue
+        if (!['notify', 'notification-close', 'bot-notifications-updated', 'bot-notifications-snapshot', 'stream.missed'].includes(frame.event)) continue
         try { receive(JSON.parse(frame.data), frame.event) } catch (error) {
           logger?.debug?.('Kode notification frame ignored: %s', error.message)
         }
@@ -67,9 +68,9 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
   }
   const publish = data => {
     if (closed) return
-    const item = { ...data, id: `${boot}:${++sequence}` }
+    const item = { data, cursor: `${boot}:${++sequence}` }
     recent.push(item); if (recent.length > 128) recent.shift()
-    broadcast(item, item.id)
+    broadcast(data, item.cursor)
     return item
   }
   const receiveBotNotification = (data, event) => {
@@ -86,16 +87,34 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       else unreadByBot?.set(data.bot, data.notification_unread)
       broadcast({ kind: event, bot: data.bot, notification_unread: data.notification_unread })
     }
-    if (event !== 'notify' || typeof data.notification_id !== 'string' || typeof data.title !== 'string' || typeof data.body !== 'string') return
-    if (seenBotNotices.has(data.notification_id)) return
-    seenBotNotices.add(data.notification_id)
+    const group = `bot:${data.bot}`
+    if (event === 'notification-close') {
+      if (data.group === group && (!Object.hasOwn(data, 'target_id') || typeof data.target_id === 'string' && data.target_id.trim())) {
+        publish({ kind: event, group, target_id: data.target_id })
+      }
+      return
+    }
+    if (event !== 'notify' || typeof data.title !== 'string' || typeof data.body !== 'string') return
+    const noticeKind = data.notification_kind ?? (data.id?.startsWith?.('digest-') || data.notification_id?.startsWith?.('digest-') ? 'digest'
+      : data.desktop_only ? 'report' : undefined)
+    const stableKey = data.turn_id ?? data.key ?? data.seq
+    const id = data.id ?? data.notification_id ?? (stableKey == null ? null
+      : noticeKind === 'digest' ? `digest-${data.bot}-${stableKey}` : noticeKind === 'report' ? `report:${data.bot}:${stableKey}` : null)
+    if (typeof id !== 'string' || !id) return
+    const seenKey = `${data.bot}:${data.notification_id ?? id}`
+    const seen = seenBotNotices.delete(seenKey)
+    seenBotNotices.add(seenKey)
     if (seenBotNotices.size > 512) seenBotNotices.delete(seenBotNotices.values().next().value)
-    publish({ kind: 'bot-notice', key: data.notification_id, bot: data.bot, session_id: data.session_id ?? null,
-      ...(data.source_session_id !== undefined ? { source_session_id: data.source_session_id } : {}),
-      notification_id: data.notification_id, title: data.title, body: data.body })
+    if (seen) return
+    const { bot, bot_name, avatar, bot_agent_type, severity, subtitle, body_plain, notification_id, source_session_id, desktop_only } = data
+    publish({ kind: 'bot-notice', id, key: id, group, bot, bot_name, avatar, bot_agent_type, severity, subtitle,
+      session_id: data.session_id ?? null, source_session_id, notification_id, notification_kind: noticeKind,
+      desktop_only, title: data.title, body: data.body, body_plain, silent: data.silent === true })
   }
   if (backend) void followBotNotifications(backend, receiveBotNotification, stop.signal, ctx.logger)
-  const title = agent => String(ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session.header.title ?? '未命名会话').slice(0, 160)
+  const notice = (kind, fields, agent, key) => ({ kind, ...fields, key, id: key,
+    title: clipNotificationText(String(ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session.header.title ?? '').trim() || '未命名会话', 80),
+    subtitle: sessionNoticeSubtitle[kind], silent: false })
   const disposers = [
     ctx.on('session/event', (session, event) => {
       if (!['turn/start', 'turn/end'].includes(event.type)) return
@@ -109,7 +128,7 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       const event = finished.get(agent); finished.delete(agent)
       if (!event || !registered(agent) || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
       const fields = await sessionFields(agent)
-      if (registered(agent)) publish({ kind: 'completed', ...fields, title: title(agent), key: `${agent.id}:${event.seq}` })
+      if (registered(agent)) publish(notice('completed', fields, agent, `${agent.id}:${event.seq}`))
     }),
     ctx.on('kode/runtimes-changed', () => {
       if (!closed) broadcast({ kind: 'runtimes-changed' })
@@ -124,7 +143,7 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
         if (settled) return
         settled = true
         clearTimeout(timer); timers.delete(timer); request.signal?.removeEventListener('abort', finish)
-        if (fields) { pending.delete(key); publish({ kind: 'resolved', ...fields, key }) }
+        if (fields) { pending.delete(key); publish({ kind: 'resolved', ...fields, key, id: key }) }
       }
       const timer = setTimeout(async () => {
         timers.delete(timer)
@@ -132,7 +151,7 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
         const route = await sessionFields(agent)
         if (closed || settled || !registered(agent)) return
         fields = route
-        pending.set(key, publish({ kind, ...fields, title: title(agent), key }))
+        pending.set(key, publish(notice(kind, fields, agent, key)))
       }, waitMs)
       timers.add(timer); request.signal?.addEventListener('abort', finish, { once: true })
       try { return await next() } finally { finish() }
@@ -145,9 +164,9 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     res.flushHeaders?.()
     streams.add(res)
-    const last = recent.findIndex(item => item.id === req.headers['last-event-id'])
+    const last = recent.findIndex(item => item.cursor === req.headers['last-event-id'])
     const replay = last >= 0 ? recent.slice(last + 1) : [...pending.values()]
-    for (const item of replay) send(res, item, item.id)
+    for (const item of replay) send(res, item.data, item.cursor)
     if (unreadByBot) send(res, { kind: 'bot-notifications-snapshot', unread_by_bot: Object.fromEntries(unreadByBot) })
     res.write(': connected\n\n')
     const heartbeat = setInterval(() => { if (!res.write(': keep-alive\n\n')) res.end() }, 15000)

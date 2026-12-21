@@ -41,6 +41,7 @@ const HOUR_MS: u64 = 3_600_000;
 const SELF_QUIET: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(15);
 const SUMMARY_CHARS: usize = 4000;
+const AWAITING_NOTICES: &str = "watch_awaiting_notices";
 const MAX_PUBLISH_BYTES: usize = 16 * 1024;
 /// Extra 30 s waits for a run session to start (about three minutes in all).
 const START_PATIENCE: usize = 5;
@@ -297,6 +298,7 @@ fn recover(hub: &Hub, state: &mut Dispatcher) {
             }
         } else if crate::now_ms().saturating_sub(run.started) > 120_000 {
             let _ = hub.ext.store.finish_run(&run.id, RUN_FAILED, "", Some("Kode 重启时这次运行没有在继续"));
+            replace_awaiting_notice(hub, &run, None);
         }
     }
 }
@@ -363,7 +365,8 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
     let own_bot = if session == 0 { None } else { main_owner(hub, session) };
     if topic == "session.turn_completed" && payload["outcome"] == "idle" {
         if let (Some(bot), Some(text)) = (own_bot.as_deref(), report) {
-            super::attention::notify_report(hub, bot, text, session);
+            let key = payload["turn_id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("event-{}", event.seq));
+            super::attention::notify_report(hub, bot, &key, text, session);
         }
     }
     for index in 0..state.watches.len() {
@@ -517,6 +520,21 @@ fn run_message_key(run: &str) -> String {
     format!("run_message:{run}")
 }
 
+fn replace_awaiting_notice(hub: &Hub, run: &RunRecord, next: Option<String>) {
+    let store = &hub.ext.store;
+    // The dispatcher cursor survives a restart, so the associated close target must too.
+    let mut notices = store.state(AWAITING_NOTICES).ok().flatten().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let previous = notices.remove(&run.id);
+    if previous.as_ref().and_then(Value::as_str) == next.as_deref() { return; }
+    if let Some(next) = next { notices.insert(run.id.clone(), json!(next)); }
+    if let Err(error) = store.set_state(AWAITING_NOTICES, &Value::Object(notices)) {
+        tracing::warn!(%error, run = run.id, "could not record awaiting notification");
+    }
+    if let Some(id) = previous.as_ref().and_then(Value::as_str) {
+        super::attention::close_notification(hub, &run.bot, Some(id));
+    }
+}
+
 fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super::store::Event) {
     if run.finished.is_some() {
         return;
@@ -534,25 +552,30 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super:
     let payload = &event.payload;
     let outcome = match event.kind.as_str() {
         "session.turn_completed" if payload["outcome"] == "idle" => {
-            let summary: String = payload["final_message"]["text"].as_str().unwrap_or_default().chars().take(SUMMARY_CHARS).collect();
+            let text = payload["final_message"]["text"].as_str().unwrap_or_default();
+            let summary: String = text.chars().take(SUMMARY_CHARS).collect();
             let _ = store.finish_run(&run.id, RUN_COMPLETED, &summary, None);
             if let Some(name) = report.filter(|_| !summary.trim().is_empty()) {
                 report_to_main(hub, run, &name, &summary);
             }
-            Some((RUN_COMPLETED, summary))
+            Some((RUN_COMPLETED, text))
         }
         "session.turn_completed" | "session.exited" => {
             let _ = store.finish_run(&run.id, RUN_FAILED, "", Some("运行会话提前结束了"));
-            Some((RUN_FAILED, String::new()))
+            Some((RUN_FAILED, ""))
         }
         "session.awaiting" => {
             let _ = store.set_run_status(&run.id, RUN_NEEDS_USER);
             let key = format!("watch.{}.awaiting.{}", run.id, event.seq);
+            if matches!(policy.as_str(), "always" | "attention") {
+                replace_awaiting_notice(hub, run, Some(super::attention::notice_id(&run.bot, &key)));
+            }
             notify(hub, run, &key, RUN_NEEDS_USER, payload["summary"].as_str().unwrap_or("伙伴需要你确认一下"), &policy);
             hub.ext.watches.changed(hub);
             return;
         }
         "session.awaiting_cleared" => {
+            replace_awaiting_notice(hub, run, None);
             let _ = store.set_run_status(&run.id, RUN_RUNNING);
             hub.ext.watches.changed(hub);
             return;
@@ -560,8 +583,9 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super:
         _ => None,
     };
     if let Some((status, summary)) = outcome {
+        replace_awaiting_notice(hub, run, None);
         state.settle(&run.bot, run.workspace.as_deref());
-        notify(hub, run, &format!("watch.{}.finished", run.id), status, &summary, &policy);
+        notify(hub, run, &format!("watch.{}.finished", run.id), status, summary, &policy);
         hub.ext.watches.changed(hub);
         // A batch held back while this run worked may go now; in the main
         // conversation that is every watch of the bot.
@@ -598,13 +622,12 @@ fn notify(hub: &Hub, run: &RunRecord, key: &str, status: &str, text: &str, polic
     if !wanted {
         return;
     }
-    let name = super::attention::bot_name(hub, &run.bot);
-    let (title, severity) = match status {
-        RUN_COMPLETED => (format!("{name} 完成了一次关注任务"), "success"),
-        RUN_NEEDS_USER => (format!("{name} 在等你处理"), "warning"),
-        _ => (format!("{name} 的关注任务没有完成"), "error"),
+    let (subtitle, severity) = match status {
+        RUN_COMPLETED => ("关注完成", "success"),
+        RUN_NEEDS_USER => ("关注任务等待处理", "warning"),
+        _ => ("关注任务未完成", "error"),
     };
-    super::attention::notify(hub, &run.bot, key, title, text, severity, run.session_id);
+    super::attention::notify(hub, &run.bot, key, subtitle, text, severity, run.session_id, None);
 }
 
 /// A run's message into the main conversation can stay unclaimed when that
@@ -622,6 +645,7 @@ fn retire_undelivered(hub: &Arc<Hub>, state: &mut Dispatcher) {
         if super::relay::delivered(hub, &message) || now.saturating_sub(run.started) < RUN_DELIVERY_PATIENCE_MS { continue }
         let error = "关注任务的消息没有被主对话接收";
         if hub.ext.store.finish_run(&run.id, RUN_FAILED, "", Some(error)).is_err() { continue }
+        replace_awaiting_notice(hub, &run, None);
         freed.insert(run.bot.clone());
         state.settle(&run.bot, run.workspace.as_deref());
         notify(hub, &run, &format!("watch.{}.finished", run.id), RUN_FAILED, error, "attention");
