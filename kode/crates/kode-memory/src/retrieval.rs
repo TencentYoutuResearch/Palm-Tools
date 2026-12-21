@@ -740,7 +740,7 @@ impl Query {
             created: row.get(3)?,
             confidence,
             tags,
-            snippet: snippet_of(&body, anchor, 160),
+            snippet: snippet_of(&body, anchor, super::MEMORY_SNIPPET_BYTES),
             score,
             kind: row.get(8)?,
             subsystem: row.get(9)?,

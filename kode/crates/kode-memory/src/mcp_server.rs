@@ -198,7 +198,7 @@ async fn handle(method: &str, params: Value, state: Option<&State>) -> Result<Op
         }))),
         "notifications/initialized" | "notifications/cancelled" => Ok(None),
         "tools/list" => Ok(Some(json!({
-            "tools": if state.is_some() { tool_specs() } else { &[] }
+            "tools": if state.is_some() { localized_tool_specs() } else { vec![] }
         }))),
         "tools/call" => {
             let Some(state) = state else {
@@ -233,6 +233,17 @@ async fn handle(method: &str, params: Value, state: Option<&State>) -> Result<Op
 
 /// A single Rust catalog for the two agent-facing servers. Owner-only actions
 /// are deliberately absent here and from the dispatcher below.
+pub fn localized_tool_specs() -> Vec<Value> {
+    let mut tools = tool_specs().to_vec();
+    if let Some(proposal) = tools.iter_mut().find(|tool| tool["name"] == "memory_propose") {
+        if let Some(locale) = crate::runtime_context::AutoDigest::load().content_locale() {
+            proposal["inputSchema"]["properties"]["body"]["description"] =
+                json!(format!("Write the rule, title, rationale and evidence in locale {locale}. Use one rule and its concrete reason. Preserve identifiers and links."));
+        }
+    }
+    tools
+}
+
 pub fn tool_specs() -> &'static [Value] {
     static SPECS: OnceLock<Vec<Value>> = OnceLock::new();
     SPECS.get_or_init(|| {
@@ -254,7 +265,7 @@ pub fn tool_specs() -> &'static [Value] {
             definition("memory_list_recent","List recently reviewed facts available to this session.",
                 json!({"scope":scope,"since_hours":{"type":"integer"},"limit":{"type":"integer"}}), &[], true),
             definition("memory_propose","Propose reusable knowledge for owner review. Search for duplicates first. Include evidence and rationale, never credentials. Omit scope to use the current workspace. Only supersede a reviewed fact in the same scope.",
-                json!({"scope":scope,"body":{"type":"string"},"title":{"type":"string"},"tags":strings,
+                json!({"scope":scope,"body":{"type":"string"},"title":{"type":"string","description":"Short topic phrase, up to 48 characters."},"tags":strings,
                     "kind":{"type":"string","enum":["gotcha","invariant","recipe","dead_end","preference"]},
                     "supersedes":{"type":"string"},"rationale":{"type":"string"},"confidence":{"type":"number","minimum":0,"maximum":1},
                     "force":{"type":"boolean"},"applies_to":strings,"evidence":strings,"verified_by":strings,"ttl_days":{"type":"integer","minimum":1},"subsystem":{"type":"string"}
@@ -430,7 +441,7 @@ pub async fn agent_tool(
                     let mut item = json!({"id":hit.id, "scope":hit.scope, "kind":hit.kind, "snippet":hit.snippet});
                     if let Some(title) = &hit.title {
                         if !hit.snippet.starts_with(title) {
-                            item["title"] = json!(title);
+                            item["title"] = json!(crate::store::short_memory_title(title));
                         }
                     }
                     if store.fact_health(&hit.id)?.needs_review {

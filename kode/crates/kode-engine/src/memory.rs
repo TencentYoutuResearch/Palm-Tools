@@ -82,6 +82,8 @@ impl MemoryHandle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingDto {
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
     pub evidence: Vec<String>,
     #[serde(default)]
     pub contributors: Vec<String>,
@@ -112,6 +114,7 @@ pub struct PendingDto {
 impl PendingDto {
     pub fn new(p: PendingFact, energy: f32) -> Self {
         Self {
+            title: p.meta.title.as_deref().map(kode_memory::store::short_memory_title),
             evidence: p.meta.evidence,
             contributors: p.meta.contributors,
             applies_to: p.meta.applies_to,

@@ -1152,7 +1152,7 @@ impl MemoryStore {
                     created: row.get(3)?,
                     confidence: row.get(4)?,
                     tags,
-                    snippet: snippet_of(&body, "", 160),
+                    snippet: snippet_of(&body, "", MEMORY_SNIPPET_BYTES),
                     score: 1.0,
                     kind: row.get(7)?,
                     subsystem: row.get(8)?,
@@ -1343,6 +1343,17 @@ pub(crate) fn fact_path(root: &Path, id: &str, title: Option<&str>) -> PathBuf {
     }
 }
 
+pub const MEMORY_TITLE_CHARS: usize = 48;
+const MEMORY_SNIPPET_BYTES: usize = 120;
+
+pub fn short_memory_title(title: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some((end, _)) = title.char_indices().nth(MEMORY_TITLE_CHARS) else {
+        return title;
+    };
+    link_safe_prefix(&title, end).trim_end().to_owned()
+}
+
 fn normalize_or_derive_title(
     title: Option<String>,
     tags: &[String],
@@ -1353,7 +1364,7 @@ fn normalize_or_derive_title(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
-        return Some(t.chars().take(80).collect());
+        return Some(short_memory_title(&t));
     }
 
     let tag_words: Vec<String> = tags
@@ -1362,7 +1373,7 @@ fn normalize_or_derive_title(
         .take(4)
         .collect();
     if !tag_words.is_empty() {
-        return Some(tag_words.join(" "));
+        return Some(short_memory_title(&tag_words.join(" ")));
     }
 
     let body_words: Vec<String> = body
@@ -1371,7 +1382,7 @@ fn normalize_or_derive_title(
         .take(6)
         .collect();
     if !body_words.is_empty() {
-        return Some(body_words.join(" "));
+        return Some(short_memory_title(&body_words.join(" ")));
     }
 
     kind.map(|k| k.as_str().replace('_', " "))
@@ -1536,18 +1547,33 @@ pub use migration::{
 #[path = "retrieval.rs"]
 mod retrieval;
 
-fn snippet_of(body: &str, query: &str, max_chars: usize) -> String {
-    if !query.is_empty() {
-        if let Some(idx) = body.to_lowercase().find(&query.to_lowercase()) {
-            let start = idx.saturating_sub(40);
-            let end = (idx + query.len() + max_chars).min(body.len());
-            let start = floor_char_boundary(body, start);
-            let end = floor_char_boundary(body, end);
-            return format!("…{}…", &body[start..end]);
-        }
+fn open_wikilink(prefix: &str) -> Option<usize> {
+    let open = prefix.rfind("[[")?;
+    prefix.rfind("]]").is_none_or(|close| open > close).then_some(open)
+}
+
+fn link_safe_prefix(text: &str, end: usize) -> &str {
+    let prefix = &text[..end];
+    if let Some(open) = open_wikilink(prefix) {
+        return &prefix[..open];
     }
-    let end = floor_char_boundary(body, max_chars.min(body.len()));
-    body[..end].to_string()
+    if prefix.ends_with('[') && text[end..].starts_with('[') {
+        return &prefix[..prefix.len() - 1];
+    }
+    prefix
+}
+
+fn snippet_of(body: &str, query: &str, max_bytes: usize) -> String {
+    let anchor = if query.is_empty() {
+        0
+    } else {
+        body.to_lowercase().find(&query.to_lowercase()).unwrap_or(0)
+    };
+    let start = floor_char_boundary(body, anchor.min(body.len()).saturating_sub(24));
+    let start = open_wikilink(&body[..start]).unwrap_or(start);
+    let excerpt = &body[start..];
+    let end = floor_char_boundary(excerpt, max_bytes.min(excerpt.len()));
+    link_safe_prefix(excerpt, end).trim_end().to_owned()
 }
 
 fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
@@ -1645,3 +1671,13 @@ fn days_from_ymd(y: i32, m: u32, d: u32) -> Option<i64> {
 
 #[cfg(test)]
 mod tests;
+
+
+#[cfg(test)]
+#[test]
+fn compact_memory_text_preserves_utf8_and_complete_links() {
+    assert_eq!(short_memory_title(&"掌".repeat(60)), "掌".repeat(MEMORY_TITLE_CHARS));
+    assert_eq!(snippet_of("Rule [[some-long-name]]", "", 14), "Rule");
+    assert_eq!(snippet_of("Rule [[some-long-name]]", "", 30), "Rule [[some-long-name]]");
+    assert!(snippet_of(&"掌".repeat(100), "掌掌", MEMORY_SNIPPET_BYTES).len() <= MEMORY_SNIPPET_BYTES);
+}

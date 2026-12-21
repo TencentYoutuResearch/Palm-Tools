@@ -716,6 +716,7 @@ async fn session_policy(
         "delegationRoles": [],
     });
     let digest = kode_memory::runtime_context::AutoDigest::load();
+    value["memoryContentLocale"] = json!(digest.content_locale());
     let child = is_child_session(hub, bridge_ctx, caller);
     if child {
         value["memoryConfig"]["read_only"] = json!(true);

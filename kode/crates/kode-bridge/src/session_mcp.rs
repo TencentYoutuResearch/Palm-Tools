@@ -270,7 +270,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
     definition("kode_sessions_read","Read bounded message and receipt previews. Follow cursor until empty. Use the continuation tool for truncated content.",json!({"after":{"type":"integer","minimum":0}}),&[]),
     definition("kode_sessions_wait","Wait once for an imminent message or receipt (1–30 seconds, default 15). For longer work, ask the peer to send the result, continue independent work, then end your turn. The incoming reply wakes an idle Kode session. Avoid repeated waits, including scripted polling loops.",json!({"after":{"type":"integer","minimum":0},"timeout_seconds":{"type":"integer","minimum":1,"maximum":30}}),&["after"]),
     ];
-    tools.extend_from_slice(kode_memory::mcp_server::tool_specs());
+    tools.extend(kode_memory::mcp_server::localized_tool_specs());
     tools
 }
 
