@@ -7,8 +7,15 @@ import { compile, parse } from 'svelte/compiler'
 import {
   DEFAULT_DURATION_BY_STATUS,
   MAX_TOASTS,
+  TOAST_DETAIL_MAX_LENGTH,
+  TOAST_MARKDOWN_INPUT_MAX_LENGTH,
+  TOAST_TITLE_MAX_LENGTH,
+  boundToastMarkdownInput,
   clearToasts,
+  clipToastText,
+  countToastGraphemes,
   defaultDurationForStatus,
+  formatToastSingleLine,
   isToastClickable,
   pauseToast,
   pushToast,
@@ -434,6 +441,242 @@ test('ToastHost compiles cleanly with Proposal B pill contract, opt-in Markdown 
   assert.match(toastHostSource, /toast-hover-actions/)
   assert.match(toastHostSource, /toast-progress-track/)
   assert.match(toastHostSource, /@media \(prefers-reduced-motion: reduce\)/)
+
+  // Full-card hit button must not carry a native title tooltip covering the whole pill
+  const cardHitMatch = toastHostSource.match(/<button\b[^>]*class="toast-card-hit"[^>]*>/)
+  assert.ok(cardHitMatch, 'expected .toast-card-hit button in ToastHost.svelte')
+  assert.doesNotMatch(cardHitMatch[0], /\btitle=/, '.toast-card-hit must not attach a full-card native tooltip')
+  assert.match(toastHostSource, /toast-lineage-prefix/)
+  assert.match(toastHostSource, /toast-lineage-target/)
+})
+
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+function assertNoLoneSurrogates(value: string, label: string) {
+  assert.equal(
+    LONE_SURROGATE_RE.test(value),
+    false,
+    `${label} must not contain split UTF-16 surrogate pairs: ${JSON.stringify(value)}`,
+  )
+}
+
+function assertBalancedAllowedHtml(html: string) {
+  const allowed = new Set(['strong', 'em', 'code', 'del', 'span'])
+  const stack: string[] = []
+  const tagRe = /<(\/?)([a-z0-9]+)([^>]*)>/gi
+  let match: RegExpExecArray | null
+  while ((match = tagRe.exec(html)) !== null) {
+    const closing = match[1] === '/'
+    const tag = match[2].toLowerCase()
+    const attrs = match[3].trim()
+    assert.equal(allowed.has(tag), true, `Disallowed HTML tag <${tag}> in ${html}`)
+    assert.equal(attrs, '', `Unexpected attributes on <${tag}> in ${html}`)
+    if (!closing) {
+      stack.push(tag)
+    } else {
+      assert.equal(stack.pop(), tag, `Mismatched closing </${tag}> in ${html}`)
+    }
+  }
+  assert.deepEqual(stack, [], `Unclosed HTML tags ${JSON.stringify(stack)} in ${html}`)
+}
+
+test('pushToast and clipToastText enforce 80 / 220 grapheme limits without splitting emoji or surrogate pairs', () => {
+  assert.equal(TOAST_TITLE_MAX_LENGTH, 80)
+  assert.equal(TOAST_DETAIL_MAX_LENGTH, 220)
+  assert.equal(TOAST_MARKDOWN_INPUT_MAX_LENGTH, 1024)
+
+  for (const cluster of ['👩🏽‍💻', '👨‍👩‍👧‍👦', '🇨🇳', '1️⃣', 'e\u0301', '🎉']) {
+    assert.equal(clipToastText(cluster.repeat(80), 80), cluster.repeat(80))
+    const clipped80 = clipToastText(cluster.repeat(81), 80)
+    assert.equal(clipped80, cluster.repeat(79) + '…')
+    assert.equal(countToastGraphemes(clipped80), 80)
+    assertNoLoneSurrogates(clipped80, `clipToastText(${cluster}, 80)`)
+
+    assert.equal(clipToastText(cluster.repeat(220), 220), cluster.repeat(220))
+    const clipped220 = clipToastText(cluster.repeat(221), 220)
+    assert.equal(clipped220, cluster.repeat(219) + '…')
+    assert.equal(countToastGraphemes(clipped220), 220)
+    assertNoLoneSurrogates(clipped220, `clipToastText(${cluster}, 220)`)
+  }
+
+  clearToasts()
+  try {
+    const zwj = '👩🏽‍💻'
+    const id = pushToast({
+      severity: 'error',
+      title: `构建失败\n${zwj.repeat(120)}`,
+      detail: `错误详情：${'🚀'.repeat(300)}`,
+      sourceLabel: `伙伴\n${zwj.repeat(100)}`,
+      parentSessionTitle: `主会话 ${zwj.repeat(100)}`,
+      childSessionTitle: `子会话 ${zwj.repeat(100)}`,
+    })
+    const stored = get(toasts).find((t) => t.id === id)!
+    assert.equal(countToastGraphemes(stored.title), 80)
+    assert.equal(stored.title.endsWith('…'), true)
+    assert.equal(stored.title.includes('\n'), false)
+    assertNoLoneSurrogates(stored.title, 'stored.title')
+
+    assert.equal(countToastGraphemes(stored.detail!), 220)
+    assert.equal(stored.detail!.endsWith('…'), true)
+    assertNoLoneSurrogates(stored.detail!, 'stored.detail')
+
+    assert.equal(countToastGraphemes(stored.sourceLabel!), 80)
+    assert.equal(countToastGraphemes(stored.parentSessionTitle!), 80)
+    assert.equal(countToastGraphemes(stored.childSessionTitle!), 80)
+
+    // Plain single-line tooltip formatter collapses multiline plain errors and stays <= 220 graphemes
+    const singleLine = formatToastSingleLine(`Line 1\n  Line 2\t${'x'.repeat(260)}`, TOAST_DETAIL_MAX_LENGTH)
+    assert.equal(singleLine.includes('\n'), false)
+    assert.equal(singleLine.includes('\t'), false)
+    assert.equal(countToastGraphemes(singleLine), 220)
+    assert.equal(singleLine.endsWith('…'), true)
+  } finally {
+    clearToasts()
+  }
+})
+
+test('renderToastInlineMarkdown and toastMarkdownToPlainText bound input <= 1024 and truncate output <= 220 without raw Markdown syntax', () => {
+  // 1) Multi-paragraph rich Markdown (> 3,000 chars) with headings, lists, links, code, bold, strike, emoji
+  const multiParagraph = [
+    '# 部署完成报告 🚀',
+    '',
+    '第一段：已完成 **核心网关**、*鉴权中间件*、~~旧版配置~~ 与 `pnpm check && pnpm build`，详见 [构建流水线 #1024](https://ci.example.com/runs/1024?tab=summary)。',
+    '',
+    '- 冒烟用例 A：👩🏽‍💻 全部通过',
+    '- 冒烟用例 B：`node --test tests/toast.test.ts` 零告警',
+    '> 备注：请主会话核对合并策略与分支状态。',
+    '',
+    '```ts',
+    ...Array.from({ length: 80 }, (_, idx) => `const step_${idx} = "verified_${'x'.repeat(30)}"`),
+    '```',
+  ].join('\n')
+
+  const boundedMulti = boundToastMarkdownInput(multiParagraph)
+  assert.ok(countToastGraphemes(boundedMulti) <= TOAST_MARKDOWN_INPUT_MAX_LENGTH)
+
+  const multiHtml = renderToastInlineMarkdown(multiParagraph)
+  const multiPlain = toastMarkdownToPlainText(multiParagraph)
+  assertBalancedAllowedHtml(multiHtml)
+  assertNoLoneSurrogates(multiHtml, 'multiHtml')
+  assertNoLoneSurrogates(multiPlain, 'multiPlain')
+  assert.ok(countToastGraphemes(multiPlain) <= TOAST_DETAIL_MAX_LENGTH)
+  assert.equal(countToastGraphemes(multiPlain), 220)
+  assert.equal(multiPlain.endsWith('…'), true)
+  assert.match(multiHtml, /<strong>核心网关<\/strong>/)
+  assert.match(multiHtml, /<code>pnpm check &amp;&amp; pnpm build<\/code>/)
+  assert.match(multiHtml, /<span>构建流水线 #1024<\/span>/)
+  assert.doesNotMatch(multiPlain, /\*\*|~~|`|\[构建流水线|https:\/\/ci\.example\.com|^#/)
+
+  // 2) > 1024 graphemes severed inside inline code span (`...`), bold (**...**), fenced code, link URL, and link label
+  const longInlineCode = `错误输出：\`${'👩🏽‍💻'.repeat(1500)}\``
+  const inlineCodeHtml = renderToastInlineMarkdown(longInlineCode)
+  const inlineCodePlain = toastMarkdownToPlainText(longInlineCode)
+  assertBalancedAllowedHtml(inlineCodeHtml)
+  assert.equal(inlineCodeHtml, `错误输出：<code>${'👩🏽‍💻'.repeat(214)}…</code>`)
+  assert.equal(countToastGraphemes(inlineCodePlain), 220)
+  assert.equal(inlineCodePlain.includes('`'), false)
+  assertNoLoneSurrogates(inlineCodePlain, 'inlineCodePlain')
+
+  const longBoldEmoji = `状态：**${'🎉'.repeat(1400)}**`
+  const boldHtml = renderToastInlineMarkdown(longBoldEmoji)
+  const boldPlain = toastMarkdownToPlainText(longBoldEmoji)
+  assertBalancedAllowedHtml(boldHtml)
+  assert.equal(boldHtml, `状态：<strong>${'🎉'.repeat(216)}…</strong>`)
+  assert.equal(countToastGraphemes(boldPlain), 220)
+  assert.doesNotMatch(boldPlain, /\*\*/)
+  assertNoLoneSurrogates(boldPlain, 'boldPlain')
+
+  const longFenced = `日志：\n\`\`\`bash\n${'echo "ok_segment" && '.repeat(120)}\n\`\`\``
+  const fencedHtml = renderToastInlineMarkdown(longFenced)
+  const fencedPlain = toastMarkdownToPlainText(longFenced)
+  assertBalancedAllowedHtml(fencedHtml)
+  assert.match(fencedHtml, /^日志： <code>.*…<\/code>$/)
+  assert.ok(countToastGraphemes(fencedPlain) <= TOAST_DETAIL_MAX_LENGTH)
+  assert.equal(fencedPlain.endsWith('…'), true)
+  assert.equal(fencedPlain.endsWith(' …'), false)
+  assert.doesNotMatch(fencedPlain, /```/)
+
+  const longLinkUrl = `请查看 [构建产物报告](https://storage.example.com/artifacts?sig=${'a'.repeat(1500)}) 并确认发布`
+  const linkUrlHtml = renderToastInlineMarkdown(longLinkUrl)
+  const linkUrlPlain = toastMarkdownToPlainText(longLinkUrl)
+  assertBalancedAllowedHtml(linkUrlHtml)
+  assert.match(linkUrlHtml, /<span>构建产物报告<\/span>/)
+  assert.ok(countToastGraphemes(linkUrlPlain) <= TOAST_DETAIL_MAX_LENGTH)
+  assert.doesNotMatch(linkUrlPlain, /\[|\]|\(https?:/)
+
+  const longLinkLabel = `跳转 [${'超长链接说明'.repeat(240)}](https://example.com/doc)`
+  const linkLabelHtml = renderToastInlineMarkdown(longLinkLabel)
+  const linkLabelPlain = toastMarkdownToPlainText(longLinkLabel)
+  assertBalancedAllowedHtml(linkLabelHtml)
+  assert.equal(countToastGraphemes(linkLabelPlain), 220)
+  assert.equal(linkLabelPlain.endsWith('…'), true)
+  assert.doesNotMatch(linkLabelPlain, /\[|\]|\(https?:/)
+
+  // 3) HTML entities near the 220-grapheme boundary must count as single graphemes and never slice mid-entity
+  const nearBoundaryEntities = `${'a'.repeat(216)}\`<>&"'\`尾部超长文字`
+  const entityHtml = renderToastInlineMarkdown(nearBoundaryEntities)
+  const entityPlain = toastMarkdownToPlainText(nearBoundaryEntities)
+  assertBalancedAllowedHtml(entityHtml)
+  assert.equal(countToastGraphemes(entityPlain), 220)
+  assert.equal(entityPlain, `${'a'.repeat(216)}<>&…`)
+  assert.doesNotMatch(entityHtml, /&(?:lt|gt|amp|quot|#39)(?!;)/)
+})
+
+test('buildKodeNotifyToast preserves safe inline Markdown, caps stored detail <= 1024, clips title <= 80, and falls back to body_plain', () => {
+  const zwj = '👩🏽‍💻'
+  const hugeMarkdownReport = [
+    `已完成 **通知截断修复** 与 \`pnpm test\` ${zwj}`,
+    '',
+    ...Array.from({ length: 60 }, (_, i) => `${i + 1}. 详细核查记录段落 ${'内容'.repeat(30)} [链接](https://example.com/${i})`),
+  ].join('\n')
+
+  const notifyToast = buildKodeNotifyToast({
+    type: 'notify',
+    extension: 'kode',
+    bot_id: 'bot_xiaoke',
+    bot_name: `小柯_${zwj.repeat(95)}`,
+    title: `默认标题_${zwj.repeat(95)}`,
+    subtitle: `子任务完成_${zwj.repeat(95)}`,
+    body: hugeMarkdownReport,
+    body_plain: '纯文本摘要备份',
+    severity: 'success',
+    panel: null,
+  })
+
+  assert.equal(notifyToast.format, 'markdown')
+  assert.equal(countToastGraphemes(notifyToast.title), 80)
+  assert.equal(notifyToast.title.endsWith('…'), true)
+  assertNoLoneSurrogates(notifyToast.title, 'notifyToast.title')
+
+  assert.equal(countToastGraphemes(notifyToast.sourceLabel!), 80)
+  assert.equal(notifyToast.sourceLabel!.endsWith('…'), true)
+
+  // Prefers `body` (keeping inline Markdown) but caps stored detail to <= 1024 graphemes
+  assert.ok(notifyToast.detail)
+  assert.ok(countToastGraphemes(notifyToast.detail!) <= TOAST_MARKDOWN_INPUT_MAX_LENGTH)
+  const renderedHtml = renderToastInlineMarkdown(notifyToast.detail!)
+  const renderedPlain = toastMarkdownToPlainText(notifyToast.detail!)
+  assert.match(renderedHtml, /<strong>通知截断修复<\/strong>/)
+  assert.match(renderedHtml, /<code>pnpm test<\/code>/)
+  assert.equal(countToastGraphemes(renderedPlain), 220)
+  assert.equal(renderedPlain.endsWith('…'), true)
+  assertNoLoneSurrogates(renderedPlain, 'renderedPlain')
+
+  // Falls back to clipped `body_plain` (<= 220 graphemes) when `body` has no visible content
+  const fallbackToast = buildKodeNotifyToast({
+    type: 'notify',
+    extension: 'kode',
+    bot_id: 'bot_xiaoke',
+    title: '小柯',
+    body: '<script>window.__ignored = 1</script>',
+    body_plain: `任务摘要：${'纯文本内容'.repeat(60)}`,
+    severity: 'info',
+    panel: null,
+  })
+  assert.ok(fallbackToast.detail)
+  assert.equal(countToastGraphemes(fallbackToast.detail!), 220)
+  assert.equal(fallbackToast.detail!.endsWith('…'), true)
+  assert.equal(countToastGraphemes(toastMarkdownToPlainText(fallbackToast.detail!)), 220)
 })
 
 test('App.svelte bot-notification-click falls back cleanly when numeric tab id is not open', () => {

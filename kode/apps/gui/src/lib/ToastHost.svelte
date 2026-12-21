@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
+    TOAST_DETAIL_MAX_LENGTH,
+    TOAST_TITLE_MAX_LENGTH,
+    formatToastSingleLine,
     toasts,
     removeToast,
     pauseToast,
@@ -122,14 +125,17 @@
     return zh ? '忽略' : 'Dismiss'
   }
 
-  function cardAriaLabel(toast: Toast, zh: boolean): string {
+  function cardAriaLabel(toast: Toast, displayTitle: string, zh: boolean): string {
     const action = openActionLabel(toast, zh)
-    if (toast.parentSessionTitle) {
+    const parentTitle = toast.parentSessionTitle
+      ? formatToastSingleLine(toast.parentSessionTitle, TOAST_TITLE_MAX_LENGTH)
+      : ''
+    if (parentTitle) {
       return zh
-        ? `${toast.title}，${action}「${toast.parentSessionTitle}」`
-        : `${toast.title}, open ${toast.parentSessionTitle}`
+        ? `${displayTitle}，${action}「${parentTitle}」`
+        : `${displayTitle}, open ${parentTitle}`
     }
-    return `${toast.title} (${action})`
+    return `${displayTitle} (${action})`
   }
 
   function subagentPrefix(toast: Toast, zh: boolean): string {
@@ -190,11 +196,14 @@
     {@const clickable = isToastClickable(t)}
     {@const tier = resolveAvatarTier(t, $avatarLibrary)}
     {@const isSystemPill = t.sourceKind === 'system' && tier === 'system'}
+    {@const displayTitle = formatToastSingleLine(t.title, TOAST_TITLE_MAX_LENGTH)}
     {@const showLineage = t.sourceKind === 'subagent' && Boolean(t.parentSessionTitle?.trim())}
     {@const rawDetail = !showLineage ? (t.detail?.trim() || '') : ''}
     {@const useMarkdownDetail = Boolean(rawDetail) && t.format === 'markdown'}
     {@const markdownHtml = useMarkdownDetail ? renderToastInlineMarkdown(rawDetail) : ''}
-    {@const plainSubtitle = !showLineage ? (rawDetail || (t.sourceKind !== 'system' ? t.sourceLabel?.trim() : '')) : ''}
+    {@const plainSubtitle = !showLineage
+      ? formatToastSingleLine(rawDetail || (t.sourceKind !== 'system' ? (t.sourceLabel?.trim() || '') : ''), TOAST_DETAIL_MAX_LENGTH)
+      : ''}
     {@const subtitleTooltip = useMarkdownDetail ? toastMarkdownToPlainText(rawDetail) : plainSubtitle}
     {@const pct = toastProgressPercent(t, now)}
 
@@ -217,8 +226,7 @@
         <button
           type="button"
           class="toast-card-hit"
-          aria-label={cardAriaLabel(t, isZh)}
-          title={subtitleTooltip || undefined}
+          aria-label={cardAriaLabel(t, displayTitle, isZh)}
           onclick={() => handleActivate(t)}
         ></button>
       {/if}
@@ -269,11 +277,13 @@
 
       <div class="toast-body">
         <div class="toast-top">
-          <strong class="toast-title">{t.title}</strong>
+          <strong class="toast-title">{displayTitle}</strong>
         </div>
         {#if showLineage && t.parentSessionTitle}
-          <div class="toast-sub">
-            <span>{subagentPrefix(t, isZh)}</span><span class="toast-arrow">→</span><span>{subagentTarget(t.parentSessionTitle, isZh)}</span>
+          {@const lineagePrefix = formatToastSingleLine(subagentPrefix(t, isZh), TOAST_TITLE_MAX_LENGTH)}
+          {@const lineageTarget = subagentTarget(formatToastSingleLine(t.parentSessionTitle, TOAST_TITLE_MAX_LENGTH), isZh)}
+          <div class="toast-sub toast-lineage">
+            <span class="toast-lineage-prefix">{lineagePrefix}</span><span class="toast-arrow">→</span><span class="toast-lineage-target">{lineageTarget}</span>
           </div>
         {:else if useMarkdownDetail}
           {#if markdownHtml}
@@ -693,6 +703,9 @@
     gap: 1px;
     pointer-events: none;
   }
+  .toast:not(.clickable) .toast-body {
+    pointer-events: auto;
+  }
   .toast-top {
     display: flex;
     align-items: center;
@@ -700,6 +713,7 @@
     min-width: 0;
   }
   .toast-title {
+    min-width: 0;
     font-size: 12.5px;
     font-weight: 640;
     line-height: 1.32;
@@ -713,6 +727,25 @@
     font-size: 11px;
     line-height: 1.35;
     color: var(--toast-text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .toast-sub.toast-lineage {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .toast-lineage-prefix {
+    flex: none;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .toast-lineage-target {
+    flex: 1 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -737,6 +770,7 @@
     color: var(--toast-text);
   }
   .toast-arrow {
+    flex: none;
     color: var(--accent-tx);
     font-weight: 700;
     margin: 0 3px;
