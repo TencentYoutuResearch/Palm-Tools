@@ -121,7 +121,7 @@
         success ? (host === 'local' ? '服务已重启' : '服务已更新并连接')
           : job?.steps?.find(step => step.status === 'running')?.message || (host === 'local' ? '正在等待服务重新启动…' : job?.status === 'done' ? '部署完成，正在检查接口…' : '正在准备部署…')),
       warning && h(Modal, { open: true, title: '重启服务？', closeLabel: '关闭', className: 'kode-confirm-dialog',
-        onClose: () => setWarning(null), description: `将中断 ${warning.length} 个运行中的会话；已保存的对话和排队消息会保留。`,
+        onClose: () => setWarning(null), description: kodeT('将中断 {n} 个运行中的会话；已保存的对话和排队消息会保留。', { n: warning.length }),
         footer: h(React.Fragment, null,
           h(Button, { variant: 'outline', onClick: () => setWarning(null) }, '取消'),
           h(Button, { className: 'kode-delete', onClick: () => void recover(warning.map(row => row.id)) }, '中断并重启')) },
@@ -291,7 +291,7 @@
     const save = async (field, text) => {
       const value = lifecycleNumber(field, text)
       setError('')
-      if (value === null) { setError(kodeT('{label} 需为 {min}–{max} 之间的整数', { label: field.label, min: field.min, max: field.max })); return }
+      if (value === null) { setError(kodeT('{label} 需为 {min}–{max} 之间的整数', { label: kodeT(field.label), min: field.min, max: field.max })); return }
       if (await update({ action: 'configure', settings: { [field.key]: value } })) {
         setDrafts(prior => { const next = { ...prior }; delete next[field.key]; return next })
         setSaved(field.key)
@@ -306,10 +306,10 @@
       ...SESSION_LIFECYCLE_FIELDS.map(field => h('form', { key: field.key, className: 'kode-integration-row kode-settings-select-row',
         onSubmit: event => { event.preventDefault(); if (!busy && data) void save(field, drafts[field.key] ?? configured(field)) } },
         h('span', null,
-          h('strong', null, `${field.label}（${field.unit}）`, saved === field.key && h('span', { className: 'kode-saved', role: 'status' }, '已保存')),
+          h('strong', null, kodeT(field.label) + '（' + kodeT(field.unit) + '）', saved === field.key && h('span', { className: 'kode-saved', role: 'status' }, '已保存')),
           h('span', { className: 'kode-config-note' }, field.note)),
         h('div', { className: 'kode-settings-row-control kode-account-inline-field' },
-          h('input', { type: 'number', inputMode: 'numeric', className: 'kode-account-input', 'aria-label': field.label, min: field.min, max: field.max, step: 1,
+          h('input', { type: 'number', inputMode: 'numeric', className: 'kode-account-input', 'aria-label': kodeT(field.label), min: field.min, max: field.max, step: 1,
             style: { width: '84px', flex: '0 0 84px' },
             value: drafts[field.key] ?? configured(field), disabled: busy || !data, 'data-pending': !data || undefined,
             onChange: event => { setDrafts(prior => ({ ...prior, [field.key]: event.target.value })); setSaved(''); setError('') } }),

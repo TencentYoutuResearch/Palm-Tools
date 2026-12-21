@@ -30,7 +30,7 @@ test('notification state separates macOS-managed, delivery failure, default, den
 })
 
 test('agent update status names the failure once and explains slow Cursor updates', () => {
-  const scope = { h, ...icons }
+  const scope = { h, kodeT, ...icons }
   vm.runInNewContext(between('  function AgentUpdateStatus(', '  function AgentUpdateButton('), scope)
   const render = (type, outcome) => scope.AgentUpdateStatus({ profile: { id: 'p', type }, state: { outcomes: { p: outcome } } })
   const failed = render('cursor', { phase: 'failed', update: true, message: '更新失败，请检查安装权限和发布源后重试。' })

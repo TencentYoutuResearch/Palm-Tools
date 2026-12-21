@@ -121,10 +121,10 @@
     const isAuto = (snapshot.quotaMode ?? 'auto') !== 'custom'
     const autoIncludeNew = snapshot.autoIncludeNew !== false
     const triggerSummary = isAuto
-      ? (detectedRows.length ? `自动 · 全部就绪 (${detectedRows.length})` : '自动 · 全部就绪')
+      ? (detectedRows.length ? kodeT('自动 · 全部就绪 ({n})', { n: detectedRows.length }) : '自动 · 全部就绪')
       : visibleDetected.length === 0
         ? '已隐藏全部'
-        : `自定义 · ${visibleDetected.length} / ${detectedRows.length || providerRows.length} 项`
+        : kodeT('自定义 · {shown} / {total} 项', { shown: visibleDetected.length, total: detectedRows.length || providerRows.length })
     const stackItems = (visibleDetected.length ? visibleDetected : detectedRows).slice(0, 4)
     return h('div', { ref: anchorRef, className: 'kode-notch-cli-anchor' },
       h('button', {
@@ -471,8 +471,8 @@
     return h('span', { className: 'kode-agent-version-identity' },
       h('span', { className: 'kode-agent-name' }, profile.name, type && h(SettingsTag, { tone: type === '自定义' ? 'custom' : 'kind' }, type)),
       h('span', { className: 'kode-agent-version-line' },
-        current ? h(SettingsTag, { tone: 'version', 'aria-label': `已安装 ${current}` }, `v${current}`) : h('span', null, state.versions ? issue ?? '版本未知' : '正在读取版本…'),
-        latest ? h(SettingsTag, { tone: 'update', 'aria-label': `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h('span', null, issue),
+        current ? h(SettingsTag, { tone: 'version', 'aria-label': kodeT('已安装 {version}', { version: current }) }, `v${current}`) : h('span', null, state.versions ? issue ?? '版本未知' : '正在读取版本…'),
+        latest ? h(SettingsTag, { tone: 'update', 'aria-label': kodeT('可更新到 {version}', { version: latest }) }, `↑ ${latest}`) : current && issue && h('span', null, issue),
         access !== null && h(CliAccessStatusTag, { info: access })))
   }
   function AgentUpdateStatus({ profile, state }) {
@@ -483,8 +483,8 @@
     const text = {
       updating: profile.type === 'cursor' ? '正在更新，Cursor 需下载完整安装包，可能需要几分钟…' : '正在更新…',
       checking: '正在检查更新…',
-      updated: outcome.to ? `已更新${outcome.from ? `：${outcome.from} → ${outcome.to}` : `到 ${outcome.to}`}` : '已更新',
-      checked: outcome.latest ? `可更新到 ${outcome.latest}` : '已是最新版本',
+      updated: outcome.to ? (outcome.from ? kodeT('已更新：{from} → {to}', { from: outcome.from, to: outcome.to }) : kodeT('已更新到 {version}', { version: outcome.to })) : '已更新',
+      checked: outcome.latest ? kodeT('可更新到 {version}', { version: outcome.latest }) : '已是最新版本',
     }[outcome.phase]
     return h('p', { className: 'kode-agent-update-status', 'data-phase': outcome.phase, role: 'status', 'aria-live': 'polite' },
       ['updating', 'checking'].includes(outcome.phase) ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }), h('span', null, text))
@@ -551,7 +551,7 @@
     const settingsButton = profile => h(Button, {
       size: 'sm',
       variant: 'outline',
-      'aria-label': `设置 ${profile.name}`,
+      'aria-label': kodeT('设置 {name}', { name: profile.name }),
       'aria-expanded': settingsProfileId === profile.id,
       onClick: () => toggleProfileSettings(profile),
     }, settingsProfileId === profile.id ? '收起' : '设置')
@@ -572,7 +572,7 @@
       return {
         customOverride,
         note: customOverride
-          ? (spec.envVar ? `已在环境变量中自定义 ${spec.envVar}，此开关不生效。` : `已在启动参数中自定义 ${spec.argFlag}，此开关不生效。`)
+          ? (spec.envVar ? kodeT('已在环境变量中自定义 {name}，此开关不生效。', { name: spec.envVar }) : kodeT('已在启动参数中自定义 {name}，此开关不生效。', { name: spec.argFlag }))
           : spec.note,
       }
     }
@@ -587,7 +587,7 @@
         h(FastSwitch, {
           checked: isolated,
           disabled: busy || meta.customOverride || Boolean(data?.authorityNodeId),
-          label: `${profile.name} 独立会话存储`,
+          label: kodeT('{name} 独立会话存储', { name: profile.name }),
           onChange: next => {
             setSaved(false); setIsolationError('')
             void store.operate({ action: 'set-session-isolation', profileId: profile.id, isolated: next })
@@ -634,7 +634,7 @@
       return h('div', {
         className: 'kode-agent-settings-panel',
         role: 'region',
-        'aria-label': `${profile.name} 设置`,
+        'aria-label': kodeT('{name} 设置', { name: profile.name }),
         style: {
           display: 'flex',
           flexDirection: 'column',
@@ -707,6 +707,6 @@
       h(SettingsAddButton, { disabled: busy || !data || Boolean(data?.authorityNodeId), onClick: () => { setSettingsProfileId(undefined); setIsolationError(''); edit(newDraft(data?.types)) } }, '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),
       accessProfile && h(CliAuthorizationDialog, { key: `${accessTarget.host}:${accessTarget.profileId}`, target: accessTarget, profile: accessProfile, onClose: () => setAccessTarget(null), onUpdate: cliAccess.update }),
-      h(Modal, { open: deleting, title: `删除 ${draft.name}？`, className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSettingsProfileId(undefined); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
+      h(Modal, { open: deleting, title: kodeT('删除 {name}？', { name: draft.name }), className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSettingsProfileId(undefined); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
     )
   }

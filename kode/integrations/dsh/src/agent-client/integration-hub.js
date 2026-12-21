@@ -441,7 +441,7 @@
         settle({ rows: normalizedRows, error: '' })
         return latest() ? { ...result, rows: normalizedRows } : undefined
       } catch (error) {
-        settle(timedOut ? { error: `读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态` } : stop.signal.aborted ? {} : { error: error.message })
+        settle(timedOut ? { error: kodeT('读取超时：CLI 未在 {n} 秒内返回 MCP 状态', { n: MCP_STATUS_TIMEOUT / 1000 }) } : stop.signal.aborted ? {} : { error: error.message })
         return undefined
       } finally {
         clearTimeout(timer); signal?.removeEventListener('abort', abort)
@@ -604,11 +604,11 @@
           sourceTargetLabel(target, options))
         })),
         unavailable.length > 0 && h('p', { className: 'kode-config-note' },
-          `${unavailable.join('、')} 暂不可选。${targetHelp}`)),
+          kodeT('{names} 暂不可选。{help}', { names: unavailable.join('、'), help: targetHelp }))),
       h('div', { className: 'kode-source-editor-actions' },
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setDraft(null) }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.targets.length }, busy ? '保存中…' : draft.editing ? '保存修改' : '添加来源')))
-    const hostTag = host !== 'local' && h(SettingsTag, { 'aria-label': '配置主机 ' + (hosts.find(row => row.id === host)?.name ?? host) }, hosts.find(row => row.id === host)?.name ?? host)
+    const hostTag = host !== 'local' && h(SettingsTag, { 'aria-label': kodeT('配置主机 {name}', { name: hosts.find(row => row.id === host)?.name ?? host }) }, hosts.find(row => row.id === host)?.name ?? host)
     return h('div', { className: embedded ? 'kode-hub-settings kode-hub-embedded' : 'kode-settings-group kode-hub-settings' },
       embedded
         ? h('div', { className: 'kode-settings-subhead' }, h('strong', null, '插件与技能来源'), hostTag)
@@ -634,7 +634,7 @@
           const mcpFailed = Object.keys(mcpErrors).some(key => key.startsWith(source.id + '\0'))
           const editing = Boolean(draft?.editing && draft.id === source.id)
           const meta = [source.kind === 'git' ? 'Git 仓库' : '本地目录',
-            source.updatedAt || packages.length ? `${packages.length} 个插件` : null,
+            source.updatedAt || packages.length ? kodeT('{n} 个插件', { n: packages.length }) : null,
             needsSync ? '待同步' : failed ? '原生插件同步失败' : mcpFailed ? 'MCP 登录失败' : null,
           ].filter(Boolean)
           const impactedBotNames = Array.isArray(effectiveBots) && effectiveBots.length
@@ -648,17 +648,17 @@
           const confirmingRemove = confirmRemoveId === source.id
           return h('li', { className: 'kode-agent-row kode-source-card', key: source.id },
             h('div', { className: 'kode-agent-row-head' },
-              h('button', { type: 'button', className: 'kode-source-summary', 'aria-label': '查看 ' + source.id + ' 详情', 'aria-haspopup': 'dialog', 'aria-expanded': previewId === source.id, onClick: () => openPreview(source.id) },
+              h('button', { type: 'button', className: 'kode-source-summary', 'aria-label': kodeT('查看 {name} 详情', { name: source.id }), 'aria-haspopup': 'dialog', 'aria-expanded': previewId === source.id, onClick: () => openPreview(source.id) },
                 h('span', { className: 'kode-source-avatar', 'aria-hidden': true }, h(IconPluginPinwheelOutlineRegular, { size: 18 })),
                 h('span', { className: 'kode-source-copy' },
                   h('span', { className: 'kode-agent-name' }, source.id),
-                  h('span', { className: 'kode-agent-version-line kode-source-meta' }, meta.join(' · ')))),
+                  h('span', { className: 'kode-agent-version-line kode-source-meta' }, meta.map(item => kodeT(item)).join(' · ')))),
               h('div', { className: 'kode-agent-row-actions kode-source-actions' },
-                h(Button, { size: 'sm', variant: 'outline', 'aria-label': `查看 ${source.id} 详情`, onClick: () => openPreview(source.id) }, '详情'),
-                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft && !editing), 'aria-label': `编辑 ${source.id}`, 'aria-expanded': editing,
+                h(Button, { size: 'sm', variant: 'outline', 'aria-label': kodeT('查看 {name} 详情', { name: source.id }), onClick: () => openPreview(source.id) }, '详情'),
+                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft && !editing), 'aria-label': kodeT('编辑 {name}', { name: source.id }), 'aria-expanded': editing,
                   onClick: () => editing ? setDraft(null) : edit(source) }, editing ? '收起' : '编辑'),
-                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': `更新并同步 ${source.id}`, onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
-                h(Button, { size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': `移除 ${source.id}`,
+                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': kodeT('更新并同步 {name}', { name: source.id }), onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
+                h(Button, { size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': kodeT('移除 {name}', { name: source.id }),
                   onClick: () => {
                     if (impactedBotNames.length > 0 && !confirmingRemove) { setConfirmRemoveId(source.id); return }
                     setConfirmRemoveId(null)
@@ -666,7 +666,7 @@
                   } },
                 '移除'))),
             confirmingRemove && h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
-              h('span', null, `移除后将从「${impactedBotNames.join('、')}」卸载此来源的插件，确认？`),
+              h('span', null, kodeT('移除后将从「{names}」卸载此来源的插件，确认？', { names: impactedBotNames.join('、') })),
               h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmRemoveId(null) }, '取消'),
               h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy, onClick: () => {
                 setConfirmRemoveId(null)
@@ -729,25 +729,25 @@
     if (tag === 'ok') return h('span', { ...base, title: `${name}：${MCP_STATUS_LABELS[row.status]}` },
       h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }), name, h('span', { className: 'kode-sr-only' }, `：${MCP_STATUS_LABELS[row.status]}`))
     if (tag === 'interactive') return h('button', { ...base, type: 'button', disabled: pending, 'aria-busy': pending || undefined,
-      title: '在 agy 原生面板中查看授权状态或登录', 'aria-label': `${name}：在 agy 中授权 ${row.name}`, onClick: () => void onRetryMcp?.(source, profile.id, row, botId) },
+      title: '在 agy 原生面板中查看授权状态或登录', 'aria-label': kodeT('{name}：在 agy 中授权 {target}', { name, target: row.name }), onClick: () => void onRetryMcp?.(source, profile.id, row, botId) },
     h(pending ? IconLoadingOutlineRegular : IconGlobeOutlineRegular, { size: 14, className: pending ? 'kode-spin' : undefined, 'aria-hidden': true }),
     name, h('span', { className: 'kode-mcp-agent-action' }, pending ? '打开中…' : '在 agy 中授权'))
     if (tag === 'login') {
       const action = pending ? '登录中…' : failure ? '重试登录' : '登录'
       return h('button', { ...base, type: 'button', 'data-failed': Boolean(failure), disabled: pending, 'aria-busy': pending || undefined,
-        title: `在 ${name} 中登录 ${row.name}`, 'aria-label': `${name}：${row.name} ${pending ? '登录中' : failure ? '登录失败，重试登录' : '需要登录，点击登录'}`,
+        title: kodeT('在 {name} 中登录 {target}', { name, target: row.name }), 'aria-label': `${name}：${row.name} ${kodeT(pending ? '登录中' : failure ? '登录失败，重试登录' : '需要登录，点击登录')}`,
         onClick: () => void onRetryMcp?.(source, profile.id, row, botId) },
       h(pending ? IconLoadingOutlineRegular : failure ? IconWarningOutlineRegular : IconGlobeOutlineRegular, { size: 14, className: pending ? 'kode-spin' : undefined, 'aria-hidden': true }),
       name, h('span', { className: 'kode-mcp-agent-action' }, action))
     }
-    if (tag === 'read-failed') return h('button', { ...base, type: 'button', title: state.error, 'aria-label': `${name}：状态读取失败，重试读取`, onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
+    if (tag === 'read-failed') return h('button', { ...base, type: 'button', title: state.error, 'aria-label': kodeT('{name}：状态读取失败，重试读取', { name }), onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
       h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }), name, h('span', { className: 'kode-mcp-agent-action' }, '重试读取'))
     // Manual and unrecognised states are fixed outside Kode, so the tag itself re-reads the CLI afterwards.
     if (tag === 'manual' || tag === 'unknown') {
-      const reading = Boolean(state?.busy), where = `${hostName ?? host ?? '本机'} 的 ${name}`
-      const hint = tag === 'manual' ? `请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态` : `${where} 报告了未识别的 ${row.name} 状态，点击刷新状态`
+      const reading = Boolean(state?.busy), where = kodeT('{host} 的 {name}', { host: hostName ?? host ?? kodeT('本机'), name })
+      const hint = tag === 'manual' ? kodeT('请在 {host} 配置中完成 {name} 授权，完成后点击刷新状态', { host: where, name: row.name }) : kodeT('{host} 报告了未识别的 {name} 状态，点击刷新状态', { host: where, name: row.name })
       return h('button', { ...base, type: 'button', disabled: reading, 'aria-busy': reading || undefined, title: hint,
-        'aria-label': `${name}：${row.name} ${MCP_TAG_ACTIONS[tag]}，${reading ? '正在刷新状态' : hint}`, onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
+        'aria-label': `${name}：${row.name} ${kodeT(MCP_TAG_ACTIONS[tag])}，${reading ? kodeT('正在刷新状态') : hint}`, onClick: () => void onRefreshMcp?.(source, profile.id, botId) },
       reading ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }) : tag === 'manual' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : null,
       name, h('span', { className: 'kode-mcp-agent-action' }, reading ? '刷新中…' : MCP_TAG_ACTIONS[tag]))
     }
@@ -756,10 +756,10 @@
   }
   function mcpBulkSummary(results) {
     if (!results.length) return '当前插件没有需要登录的 MCP。'
-    const label = row => row.readFailed ? `${row.profile} 状态读取` : `${row.profile} · ${row.name}`
+    const label = row => row.readFailed ? kodeT('{name} 状态读取', { name: row.profile }) : `${row.profile} · ${row.name}`
     const ok = results.filter(row => row.ok), failed = results.filter(row => row.ok === false), skipped = results.filter(row => row.ok === null)
-    return [`一键授权完成：成功 ${ok.length} 项`, failed.length && `失败 ${failed.length} 项（${failed.map(label).join('、')}），可单独点击重试`,
-      skipped.length && `跳过 ${skipped.length} 项（正在登录）`].filter(Boolean).join('，') + '。'
+    return [kodeT('一键授权完成：成功 {n} 项', { n: ok.length }), failed.length && kodeT('失败 {n} 项（{names}），可单独点击重试', { n: failed.length, names: failed.map(label).join('、') }),
+      skipped.length && kodeT('跳过 {n} 项（正在登录）', { n: skipped.length })].filter(Boolean).join('，') + '。'
   }
   function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, scopeTrimmedNote = '', onRefreshMcp, onRetryMcp, onAuthorizePackage, onSyncSource, syncBusy }) {
     const declared = current.mcp ?? []
@@ -790,24 +790,24 @@
         h('h3', null, 'MCP', h('span', null, names.length)),
         host === 'local' && typeof onAuthorizePackage === 'function' && (loginable.length > 0 || bulk?.running) && h(Button, { size: 'sm', variant: 'outline', className: 'kode-mcp-authorize-all',
           disabled: Boolean(bulk?.running), 'aria-busy': bulk?.running || undefined, onClick: () => void onAuthorizePackage(source, packageKey, mcpProfiles.filter(row => !row.syncState)) },
-        bulk?.running ? '授权中…' : `一键授权 ${loginable.length} 项`)),
+        bulk?.running ? '授权中…' : kodeT('一键授权 {n} 项', { n: loginable.length }))),
       scopeTrimmedNote && mcpProfiles.length > 0 && h('p', { className: 'kode-config-note' }, scopeTrimmedNote),
       note && h('p', { className: 'kode-config-note' }, note),
       needsSync && onSyncSource && h('div', { className: 'kode-package-sync-note' },
         h('span', { className: 'kode-config-note' }, '同步后即可查看这些 Agent 的授权状态。'),
         h(Button, { size: 'sm', variant: 'outline', disabled: syncBusy, onClick: onSyncSource }, '更新并同步')),
       enabled && bulk && h('p', { className: 'kode-mcp-bulk-result', role: 'status', 'data-failed': Boolean(bulk.results?.some(row => row.ok === false)) },
-        bulk.running ? `正在登录 ${bulk.current ?? '…'}` : mcpBulkSummary(bulk.results ?? [])),
+        bulk.running ? kodeT('正在登录 {name}', { name: bulk.current ?? '…' }) : mcpBulkSummary(bulk.results ?? [])),
       names.length > 0 && h('ul', { className: 'kode-source-preview-list kode-mcp-list' }, ...names.map(name => {
         const spec = declared.find(item => item.name === name), own = pairs.filter(pair => pair.name === name)
         const failures = own.filter(pair => ['login', 'interactive'].includes(pair.tag) && pair.failure)
         const readErrors = own.filter(pair => pair.tag === 'read-failed')
         return h('li', { key: name, className: 'kode-mcp-item' },
           h('div', { className: 'kode-mcp-item-head' }, h('strong', null, name), (spec?.description || spec?.type) && h('span', null, spec.description || spec.type)),
-          own.length > 0 && h('div', { className: 'kode-mcp-agents', role: 'group', 'aria-label': `${name} 在各 Agent 的授权状态` },
+          own.length > 0 && h('div', { className: 'kode-mcp-agents', role: 'group', 'aria-label': kodeT('{name} 在各 Agent 的授权状态', { name }) },
             ...own.map(pair => h(McpAgentTag, { key: `${pair.profile.id}:${pair.botId ?? ''}`, ...tagProps, ...pair }))),
-          ...failures.map(pair => h('p', { key: `login-${pair.profile.id}:${pair.botId ?? ''}`, className: 'kode-mcp-status-detail', 'data-failed': true }, `${pair.displayName} 登录失败：${pair.failure}`)),
-          ...readErrors.map(pair => h('p', { key: `read-${pair.profile.id}:${pair.botId ?? ''}`, className: 'kode-mcp-status-detail', 'data-failed': true }, `${pair.displayName} 状态读取失败：${pair.state.error}`)))
+          ...failures.map(pair => h('p', { key: `login-${pair.profile.id}:${pair.botId ?? ''}`, className: 'kode-mcp-status-detail', 'data-failed': true }, kodeT('{name} 登录失败：{error}', { name: pair.displayName, error: pair.failure }))),
+          ...readErrors.map(pair => h('p', { key: `read-${pair.profile.id}:${pair.botId ?? ''}`, className: 'kode-mcp-status-detail', 'data-failed': true }, kodeT('{name} 状态读取失败：{error}', { name: pair.displayName, error: pair.state.error }))))
       })))
   }
   function SourcePreview({ source, packagePath, onPackageChange = null, host, targetOptions, busy = false, packageToggle = false, botScopedPlugins = false, bots = null, botAgents = null, onTogglePackage = () => {}, onChangePackageScope = null, onUpdateService = () => {}, ...mcp }) {
@@ -848,7 +848,7 @@
     })()
     const mcpTrimNote = Array.isArray(bots) && currentScope.scope === 'bots'
       ? (authorizedBots.length
-        ? `已按授权伙伴（${authorizedBots.map(b => b.name).join('、')}）绑定的 Agent CLI 自动裁剪，不打扰未安装此插件的伙伴。`
+        ? kodeT('已按授权伙伴（{names}）绑定的 Agent CLI 自动裁剪，不打扰未安装此插件的伙伴。', { names: authorizedBots.map(b => b.name).join('、') })
         : '当前尚未分配给任何伙伴，跳过 MCP 授权检测。')
       : ''
     const sync = (source.targets ?? []).map(target => {
@@ -880,12 +880,12 @@
           return h('li', { key: pkg.path ?? pkg.key ?? index, className: 'kode-package-item', 'data-selected': index === selectedIndex ? 'true' : 'false', 'data-enabled': enabled ? 'true' : 'false' },
             h('button', { type: 'button', className: 'kode-package-select', 'aria-pressed': index === selectedIndex, onClick: () => selectPackage(pkg.path ?? pkg.key) },
               h('strong', { className: 'kode-package-name' }, name,
-                pkg.version && h(SettingsTag, { tone: 'version', 'aria-label': '版本 ' + pkg.version }, /^v/i.test(pkg.version) ? pkg.version : 'v' + pkg.version)),
+                pkg.version && h(SettingsTag, { tone: 'version', 'aria-label': kodeT('版本 {version}', { version: pkg.version }) }, /^v/i.test(pkg.version) ? pkg.version : 'v' + pkg.version)),
               (pkg.description || pkg.path) && h('span', null, pkg.description || pkg.path)),
             typeof onTogglePackage === 'function' && h('label', { className: 'kode-package-toggle' },
               !key && h('span', null, '需更新服务'),
               h('input', { type: 'checkbox', role: 'switch', checked: enabled, disabled: busy || !key,
-                'aria-label': `${enabled ? '停用' : '启用'} ${name}`, title: key ? undefined : '更新此主机的 Kode 服务后可启停',
+                'aria-label': (enabled ? kodeT('停用') : kodeT('启用')) + ' ' + name, title: key ? undefined : '更新此主机的 Kode 服务后可启停',
                 onChange: event => onTogglePackage(source, pkg, event.target.checked) })))
         }))),
       h('div', { className: 'kode-source-preview-detail' },
@@ -900,7 +900,7 @@
               currentScope.scope === 'global'
                 ? '当前为全局生效：普通工作区与全部伙伴均加载此能力。'
                 : currentScope.scope === 'bots'
-                  ? `当前仅限指定伙伴：${authorizedBots.length ? authorizedBots.map(b => b.name).join('、') : (currentScope.botIds.join('、') || '未分配')}（普通工作区只加载全局能力，不加载伙伴专属插件）。`
+                  ? kodeT('当前仅限指定伙伴：{names}（普通工作区只加载全局能力，不加载伙伴专属插件）。', { names: authorizedBots.length ? authorizedBots.map(b => b.name).join('、') : (currentScope.botIds.join('、') || kodeT('未分配')) })
                   : '当前已停用，不向普通工作区或任何伙伴加载。'),
             currentScope.scope !== 'disabled' && typeof onChangePackageScope === 'function' && h('div', { className: 'kode-inherit-toggle-wrap', 'data-on': currentScope.inheritToChildren ? 'true' : 'false' },
               h('strong', null, '子会话 / 定时 Watch 继承'),
@@ -910,7 +910,7 @@
                 role: 'switch',
                 className: 'kode-hub-switch',
                 'aria-checked': currentScope.inheritToChildren,
-                'aria-label': `${current.displayName || current.name || source.id} 子会话与定时 Watch 继承开关`,
+                'aria-label': kodeT('{name} 子会话与定时 Watch 继承开关', { name: current.displayName || current.name || source.id }),
                 disabled: busy || !botScopedPlugins,
                 onClick: () => onChangePackageScope(source, current, {
                   scope: currentScope.scope,
