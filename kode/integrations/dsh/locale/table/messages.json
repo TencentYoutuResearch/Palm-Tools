@@ -199,6 +199,24 @@
     "滚动 24 小时配额已满": {
       "en": "Rolling 24-hour quota reached"
     },
+    "滚动 24 小时配额已满（{used}/{max}）。审批待审记忆可立即释放配额。": {
+      "en": "Rolling 24-hour quota reached ({used}/{max}). Review pending memories to free slots immediately.",
+      "ja": "直近24時間の上限に達しました（{used}/{max}）。保留中のメモリを審査すると、すぐに枠が空きます。",
+      "es": "Se alcanzó la cuota móvil de 24 horas ({used}/{max}). Revisa las memorias pendientes para liberar cupos de inmediato.",
+      "fr": "Quota sur 24 heures glissantes atteint ({used}/{max}). Examinez les mémoires en attente pour libérer des places immédiatement.",
+      "de": "Das Kontingent für die letzten 24 Stunden ist ausgeschöpft ({used}/{max}). Prüfe ausstehende Erinnerungen, um sofort Plätze freizugeben.",
+      "ru": "Лимит за последние 24 часа исчерпан ({used}/{max}). Проверьте ожидающие записи памяти, чтобы сразу освободить места.",
+      "pt": "A cota das últimas 24 horas foi atingida ({used}/{max}). Revise as memórias pendentes para liberar vagas imediatamente."
+    },
+    "此会话的待审记忆已达上限（{used}/{max}）": {
+      "en": "This session reached its pending memory limit ({used}/{max})",
+      "ja": "このセッションの保留中のメモリが上限に達しました（{used}/{max}）",
+      "es": "Esta sesión alcanzó el límite de memorias pendientes ({used}/{max})",
+      "fr": "Cette session a atteint sa limite de mémoires en attente ({used}/{max})",
+      "de": "Diese Sitzung hat das Limit für ausstehende Erinnerungen erreicht ({used}/{max})",
+      "ru": "Достигнут лимит ожидающих записей памяти для этого сеанса ({used}/{max})",
+      "pt": "Esta sessão atingiu o limite de memórias pendentes ({used}/{max})"
+    },
     "自动总结能量不足（{energy}/15）": {
       "en": "Insufficient digest energy ({energy}/15)"
     },
