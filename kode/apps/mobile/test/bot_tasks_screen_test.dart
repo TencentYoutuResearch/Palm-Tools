@@ -858,4 +858,51 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('任务详情'), findsOneWidget);
   });
+
+  testWidgets('background stays collapsed to ten lines until expanded', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final detail =
+        'Long background detail that needs more than one screen. ' * 12;
+    final api = _BoardApi([
+      BotTask(
+        id: 'long-bg',
+        bot: 'fox',
+        title: 'Long background task',
+        detail: detail,
+        reason: 'Needs a decision before continuing',
+        status: BotTaskStatus.needsUser,
+      ),
+    ]);
+    final events = StreamController<Envelope>.broadcast();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: BotTasksScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Long background task'));
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Text>(find.text(detail)).maxLines, 10);
+    await tester.tap(find.byKey(const ValueKey('bot-task-background-toggle')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text(detail)).maxLines, isNull);
+  });
 }

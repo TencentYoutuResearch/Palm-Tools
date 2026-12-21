@@ -1457,7 +1457,7 @@ class _BackgroundSectionState extends State<_BackgroundSection> {
           const SizedBox(height: 4),
           Text(
             widget.detail,
-            maxLines: _expanded ? null : 4,
+            maxLines: _expanded ? null : 10,
             overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 12.5,
