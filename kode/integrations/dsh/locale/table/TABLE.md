@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2646 / 2646 | 100.0% |
-| en | English | 2646 / 2646 | 100.0% |
-| ja | 日本語 | 2529 / 2646 | 95.6% |
-| es | Español | 2521 / 2646 | 95.3% |
-| fr | Français | 2521 / 2646 | 95.3% |
-| de | Deutsch | 2521 / 2646 | 95.3% |
-| ru | Русский | 2521 / 2646 | 95.3% |
-| pt | Português (Brasil) | 2521 / 2646 | 95.3% |
+| zh | 中文 | 2648 / 2648 | 100.0% |
+| en | English | 2648 / 2648 | 100.0% |
+| ja | 日本語 | 2531 / 2648 | 95.6% |
+| es | Español | 2523 / 2648 | 95.3% |
+| fr | Français | 2523 / 2648 | 95.3% |
+| de | Deutsch | 2523 / 2648 | 95.3% |
+| ru | Русский | 2523 / 2648 | 95.3% |
+| pt | Português (Brasil) | 2523 / 2648 | 95.3% |
 
-源文案 2646 条；Client 源码中尚未收录的中文文案 223 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2648 条；Client 源码中尚未收录的中文文案 223 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2674,3 +2674,5 @@
 | 按目录排序 | Sort by directory | ディレクトリで並び替え | Ordenar por directorio | Trier par répertoire | Nach Verzeichnis sortieren | Сортировать по каталогу | Ordenar por diretório |
 | 按更新时间排序 | Sort by updated time | 更新日時で並び替え | Ordenar por fecha de actualización | Trier par date de mise à jour | Nach Aktualisierungszeit sortieren | Сортировать по времени обновления | Ordenar por horário de atualização |
 | 选择会话查看完整路径与 ID | Select a session to view its full path and ID | セッションを選択すると完全なパスと ID が表示されます | Selecciona una sesión para ver su ruta completa y su ID | Sélectionnez une session pour voir son chemin complet et son ID | Wähle eine Session, um den vollständigen Pfad und die ID anzuzeigen | Выберите сессию, чтобы увидеть полный путь и ID | Selecione uma sessão para ver o caminho completo e o ID |
+| 引用回复 | Quote reply | 引用して返信 | Responder citando | Répondre en citant | Mit Zitat antworten | Ответить с цитатой | Responder citando |
+| 引用消息 | Quoted message | 引用したメッセージ | Mensaje citado | Message cité | Zitierte Nachricht | Цитируемое сообщение | Mensagem citada |
