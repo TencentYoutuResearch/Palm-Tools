@@ -3211,6 +3211,9 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
     SettingsTag: 'SettingsTag',
     SettingsTitle: ({ icon, action, note, children }) => h('div', { className: 'kode-settings-group-head', 'data-icon': icon }, h('h3', { className: 'kode-settings-group-title' }, children), note && h('p', { className: 'kode-config-note' }, note), action),
     Failure: 'Failure',
+    BotsKanbanBoard: 'BotsKanbanBoard',
+    botPendingSessions: () => [],
+    showPeerNavigationError: error => { throw error },
     BotAvatar: 'BotAvatar',
     BotSkillChips: 'BotSkillChips',
     BotSettingsPage: 'BotSettingsPage',
@@ -3251,6 +3254,7 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
     requestedBotStart: undefined,
   }
   vm.runInNewContext(source.slice(source.indexOf('  /** Directory card for one partner'), source.indexOf('  async function wecomCall(')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  function partnerBoardSummaries('), source.indexOf('  function columnPartnerAvatars(')), scope)
   const render = (currentData = data) => {
     cursor = 0; refCursor = 0
     scope.useBots = () => ({ data: currentData, error: '' })
@@ -3289,6 +3293,17 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
   assert.doesNotMatch(source, /\.kode-bot-create\{/)
   assert.doesNotMatch(source, /\.kode-bots-hero\b/)
   assert.doesNotMatch(source, /\.kode-bot-start\{max-width:520px\}/)
+
+  const boardTab = collect(tree, n => n.type === 'button' && n.children[0] === '伙伴看板')[0]
+  boardTab.props.onClick()
+  const boardPage = render()
+  assert.equal(collect(boardPage, n => n.type === 'BotsKanbanBoard')[0].props.variant, 'global')
+  assert.equal(collect(boardPage, n => n.type === 'button' && n.children[0] === '伙伴看板')[0].props['aria-current'], 'page')
+  const emptyBoard = render({ ...data, bots: [] })
+  assert.match(textOf(emptyBoard), /暂无伙伴。创建伙伴后即可在这里查看任务/)
+  collect(emptyBoard, n => n.type === 'Button' && n.children[0] === '创建伙伴')[0].props.onClick()
+  assert.equal(collect(render({ ...data, bots: [] }), n => n.type === 'button' && n.children[0] === '创建伙伴')[0].props['aria-current'], 'page')
+  collect(render(), n => n.type === 'button' && n.children[0] === '我的伙伴')[0].props.onClick()
 
   // 2. Partner directory cards show avatar, tagline, agent/model tags, unread/pending pills, and direct actions
   const cards = collect(tree, n => n.type === 'article' && n.props?.className?.includes?.('kode-bot-directory-card'))

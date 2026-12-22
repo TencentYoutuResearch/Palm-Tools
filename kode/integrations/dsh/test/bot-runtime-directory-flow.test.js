@@ -100,6 +100,7 @@ function createHarness(overrides = {}) {
     BotAppearanceInline: 'BotAppearanceInline',
     BotBannerCard: 'BotBannerCard',
     BotConnectorsPanel: 'BotConnectorsPanel',
+    partnerBoardSummaries: () => [],
     BotsKanbanBoard: 'BotsKanbanBoard',
     BotWatches: 'BotWatches',
     BotSkillsPanel: 'BotSkillsPanel',

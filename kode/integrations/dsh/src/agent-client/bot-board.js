@@ -7,17 +7,81 @@
     { key: 'done', label: '最近完成', tone: 'green', empty: '完成的任务和巡检会出现在这里' },
   ]
 
-  function KanbanCard({ item, bot, watch, showBot, ui, busy, onAct }) {
+  function partnerBoardSummaries(bots, watchData, statuses, catalogById) {
+    const inbox = inboxItems(watchData)
+    return bots.map(bot => {
+      const tasks = (watchData?.tasks ?? []).filter(task => task.bot === bot.id && task.status !== 'cancelled')
+      const sessions = new Set(tasks.map(task => task.session_uuid).filter(Boolean))
+      const attention = new Set(inbox.filter(item => item.bot === bot.id).map(item =>
+        item.task?.session_uuid || item.run?.session_uuid || `${item.run ? 'run' : 'task'}:${item.key}`))
+      for (const pending of botPendingSessions(bot, statuses, catalogById)) attention.add(pending.id)
+      const inProgress = tasks.filter(task => task.status === 'in_progress').length +
+        (watchData?.runs ?? []).filter(run => run.bot === bot.id &&
+          ['starting', 'running'].includes(run.status) && !sessions.has(run.session_uuid)).length
+      return {
+        bot,
+        attentionCount: attention.size,
+        unread: Math.max(botNotificationUnread(bot, watchData), watchData?.unseen?.[bot.id] ?? 0),
+        inProgress,
+        waiting: tasks.filter(task => ['waiting', 'planned'].includes(task.status)).length,
+        lastActiveAt: botLastActiveAt(bot),
+      }
+    })
+  }
+
+  function columnPartnerAvatars(items, botsById, limit = 4) {
+    const partners = [...new Set(items.map(item => item.bot))].map(id => botsById.get(id)).filter(Boolean)
+    return { avatars: partners.slice(0, limit), overflow: Math.max(0, partners.length - limit) }
+  }
+
+  function PartnerBoardAvatarStack({ avatars, overflow, size, host }) {
+    return h('span', { className: 'kode-partner-board-col-avatars', 'aria-hidden': true },
+      ...avatars.map(bot => h('span', { key: bot.id, title: bot.name },
+        h(BotAvatar, { bot, size, showStatus: false, host }))),
+      overflow > 0 && h('span', { className: 'kode-partner-board-overflow' }, `+${overflow}`))
+  }
+
+  function PartnerBoardAvatarStrip({ summaries, botFilter, onFilter, onOpenBotChat, host }) {
+    return h('div', { className: 'kode-partner-board-strip', role: 'toolbar', 'aria-label': kodeT('按伙伴筛选全局看板') },
+      h('button', { type: 'button', className: 'kode-partner-board-filter', 'aria-pressed': botFilter === 'all', onClick: () => onFilter('all') },
+        h(PartnerBoardAvatarStack, { avatars: summaries.slice(0, 3).map(row => row.bot), overflow: summaries.length - 3, size: 22, host }),
+        kodeT('全部')),
+      ...summaries.map(({ bot, attentionCount, unread, inProgress, lastActiveAt }) => {
+        const tone = attentionCount ? 'amber' : unread ? 'brand' : 'blue'
+        const count = attentionCount || unread || inProgress
+        const attention = kodeT('{n} 待处理', { n: attentionCount })
+        const working = kodeT('{n} 进行', { n: inProgress })
+        const chat = kodeT('打开 {name} 的主对话', { name: bot.name })
+        return h('div', { key: bot.id, className: 'kode-partner-board-avatar-item' },
+          h('button', { type: 'button', className: 'kode-partner-board-filter', 'aria-label': [bot.name, attention, working].join('，'),
+            'aria-pressed': botFilter === bot.id, onClick: () => onFilter(bot.id) },
+            h('span', { className: 'kode-partner-board-face' },
+              h(BotAvatar, { bot, size: 36, showStatus: true, host }),
+              count > 0 && h('span', { className: `kode-partner-board-badge is-${tone}` }, count)),
+            h('span', { className: 'kode-partner-board-name', title: bot.name }, bot.name),
+            h('span', { className: 'kode-partner-board-counts' },
+              attentionCount || inProgress ? `${attention} · ${working}` : lastActiveAt ? shortTime(lastActiveAt) : kodeT('空闲'))),
+          onOpenBotChat && h('button', { type: 'button', className: 'kode-partner-board-chat-btn', title: chat,
+            'aria-label': chat, onClick: () => onOpenBotChat(bot) }, '↗'))
+      }))
+  }
+
+  function KanbanCard({ item, bot, watch, showBot, ui, busy, onAct, readOnly = false, onFilter, host, onOpenSession }) {
     const [note, setNote] = useState('')
     const [content, setContent] = useState(item.task?.payload?.content ?? '')
     const [confirmDelete, setConfirmDelete] = useState(false)
     const { task, run } = item
     // A plan keeps `kind: plan` after it is approved, so approval controls must follow its status, not its kind.
     const planPending = task?.kind === 'plan' && task.status === 'needs_user'
+    const open = id => onOpenSession ? onOpenSession(id) : ui()?.openSession(id)
+    const filterLabel = onFilter && bot && kodeT('筛选「{name}」的任务', { name: bot.name })
     const header = h('div', { className: 'kode-kanban-card-head' },
-      showBot && bot && h('span', { className: 'kode-kanban-who' }, h(BotAvatar, { bot, size: 18, showStatus: false }), h('span', null, bot.name)),
+      showBot && bot && h('span', { className: 'kode-kanban-who' },
+        onFilter ? h('button', { type: 'button', className: 'kode-partner-board-card-filter', title: filterLabel, 'aria-label': filterLabel, onClick: () => onFilter(bot.id) },
+          h(BotAvatar, { bot, size: 22, showStatus: false, host })) : h(BotAvatar, { bot, size: 18, showStatus: false }),
+        h('span', null, bot.name)),
       h('span', { className: 'kode-kanban-time' }, shortTime(item.time)),
-      (task?.kind === 'task' || (task?.kind === 'plan' && !planPending)) && (confirmDelete
+      !readOnly && (task?.kind === 'task' || (task?.kind === 'plan' && !planPending)) && (confirmDelete
         ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('删除任务「{name}」？', { name: task.title }) },
             h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmDelete(false) }, '取消'),
             h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmDelete(false); void onAct({ action: 'task_delete', id: task.id }) } }, '确认删除'))
@@ -33,8 +97,8 @@
     if (task?.status === 'needs_user' && task.payload?.workspace_access) {
       return h('li', { className: 'kode-kanban-card is-plan' }, header,
         h(WorkspaceAccessDetails, { access: task.payload.workspace_access, catalog: botsSnapshot.data?.workspaces }),
-        h('input', { className: 'kode-inbox-note', placeholder: kodeT('补充意见（可选）'), value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
-        h('div', { className: 'kode-kanban-actions' },
+        !readOnly && h('input', { className: 'kode-inbox-note', placeholder: kodeT('补充意见（可选）'), value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
+        !readOnly && h('div', { className: 'kode-kanban-actions' },
           h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void onAct({ action: 'task_approve', id: task.id, note }) }, kodeT('批准')),
           h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, kodeT('不同意'))))
     }
@@ -55,8 +119,8 @@
         task.detail && h('p', { className: 'kode-secondary kode-kanban-desc' }, task.detail),
         task.payload?.steps?.length > 0 && h('ol', { className: 'kode-kanban-steps' },
           ...task.payload.steps.slice(0, 5).map((step, index) => h('li', { key: index }, step.title))),
-        h('input', { className: 'kode-inbox-note', placeholder: '补充意见（可选）', value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
-        h('div', { className: 'kode-kanban-actions' },
+        !readOnly && h('input', { className: 'kode-inbox-note', placeholder: '补充意见（可选）', value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
+        !readOnly && h('div', { className: 'kode-kanban-actions' },
           h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void onAct({ action: 'task_approve', id: task.id, note }) }, '批准'),
           h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, '不同意')))
     }
@@ -65,8 +129,8 @@
       return h('li', { className: 'kode-kanban-card is-outbound' },
         header,
         h('span', { className: 'kode-kanban-pill is-amber' }, kodeT('待发送 · {name}', { name: task.payload?.chat_id || kodeT('企业微信') })),
-        h('textarea', { className: 'kode-inbox-draft', rows: Math.min(6, Math.max(2, content.split('\n').length)), value: content, disabled: busy, onChange: event => setContent(event.target.value) }),
-        h('div', { className: 'kode-kanban-actions' },
+        h('textarea', { className: 'kode-inbox-draft', rows: Math.min(6, Math.max(2, content.split('\n').length)), value: content, readOnly, disabled: busy, onChange: event => setContent(event.target.value) }),
+        !readOnly && h('div', { className: 'kode-kanban-actions' },
           h(Button, { size: 'sm', variant: 'primary', disabled: busy || !content.trim(), onClick: () => void onAct({ action: 'outbox_send', id: task.id, content }) }, '发送'),
           h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note: content !== task.payload?.content ? '用户改过内容但决定不发' : '' }) }, '不发')))
     }
@@ -82,7 +146,7 @@
         h('strong', { className: 'kode-kanban-title' }, watch?.spec?.name ?? '关注任务'),
         run.summary && h('p', { className: 'kode-secondary kode-kanban-desc' }, run.summary),
         run.session_uuid && h('div', { className: 'kode-kanban-actions' },
-          h(Button, { size: 'sm', variant: needs ? 'primary' : 'ghost', onClick: () => void ui()?.openSession(run.session_uuid) }, needs ? '去处理' : '打开会话')))
+          h(Button, { size: 'sm', variant: needs ? 'primary' : 'ghost', onClick: () => void open(run.session_uuid) }, needs ? '去处理' : '打开会话')))
     }
 
     // Standard task card
@@ -94,14 +158,16 @@
       (task.reason || task.detail) && h('p', { className: 'kode-secondary kode-kanban-desc' }, task.reason || task.detail),
       task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, kodeT('截止 {time}', { time: shortTime(task.due) })),
       h('div', { className: 'kode-kanban-card-foot' },
-        h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void onAct({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
+        !readOnly && h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void onAct({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
         h('div', { className: 'kode-kanban-actions' },
-          task.status === 'needs_user' && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_upsert', task: { id: task.id, status: 'in_progress' } }) }, '继续'),
-          task.session_uuid && h(Button, { size: 'sm', variant: 'ghost', onClick: () => void ui()?.openSession(task.session_uuid) }, '会话'))))
+          !readOnly && task.status === 'needs_user' && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_upsert', task: { id: task.id, status: 'in_progress' } }) }, '继续'),
+          task.session_uuid && h(Button, { size: 'sm', variant: 'ghost', onClick: () => void open(task.session_uuid) }, onFilter && task.status === 'needs_user' ? '去处理' : '会话'))))
   }
 
-  function BotsKanbanBoard({ data, ui, singleBot = null }) {
+  function BotsKanbanBoard({ data, ui, singleBot = null, variant = 'default', host = 'local',
+    readOnly = host !== 'local', onOpenBotChat = null, onOpenSession, summaries, watchData }) {
     const watchState = useWatches()
+    const global = variant === 'global' && !singleBot
     const [botFilter, setBotFilter] = useState(singleBot?.id ?? 'all')
     const [query, setQuery] = useState('')
     const [newTitle, setNewTitle] = useState('')
@@ -125,21 +191,27 @@
 
     const addTask = async event => {
       event.preventDefault()
-      const targetBot = singleBot?.id ?? newBotId
+      if (readOnly) return
+      const targetBot = singleBot?.id ?? (global ? activeBotId : null) ?? newBotId
       if (!newTitle.trim() || !targetBot) return
       if (await act({ action: 'task_upsert', task: { bot: targetBot, title: newTitle.trim() } })) setNewTitle('')
     }
 
-    const watchesData = watchState.data
+    const watchesData = host === 'local' ? watchState.data : watchData
     const botsById = new Map(data.bots.map(row => [row.id, row]))
     const watchesById = new Map((watchesData?.watches ?? []).map(row => [row.id, row]))
-    const activeBotId = singleBot ? singleBot.id : (botFilter === 'all' ? null : botFilter)
+    const activeBotId = singleBot?.id ?? (botsById.has(botFilter) ? botFilter : null)
+    const toggleFilter = id => setBotFilter(id === activeBotId ? 'all' : id)
     const needle = query.trim().toLowerCase()
 
     const columns = { needs_user: [], in_progress: [], waiting: [], done: [] }
     if (watchesData) {
       const seenSessions = new Set()
+      if (global) for (const task of watchesData.tasks ?? []) {
+        if (task.status !== 'cancelled' && task.session_uuid) seenSessions.add(task.session_uuid)
+      }
       for (const task of watchesData.tasks ?? []) {
+        if (global && !botsById.has(task.bot)) continue
         if (activeBotId && task.bot !== activeBotId) continue
         if (task.status === 'cancelled') continue
         const botName = botsById.get(task.bot)?.name ?? ''
@@ -159,6 +231,7 @@
         else if (task.status === 'done') columns.done.push(item)
       }
       for (const run of watchesData.runs ?? []) {
+        if (global && !botsById.has(run.bot)) continue
         if (activeBotId && run.bot !== activeBotId) continue
         if (run.session_uuid && seenSessions.has(run.session_uuid)) continue
         const watch = watchesById.get(run.watch_id)
@@ -186,24 +259,11 @@
     const totalOpen = columns.needs_user.length + columns.in_progress.length + columns.waiting.length
     if (!singleBot && !data.bots.length) return null
 
-    return h('section', { className: `kode-bots-section kode-kanban${singleBot ? ' is-single-bot' : ''}` },
-      !singleBot && h('div', { className: 'kode-kanban-header' },
-        h('div', null,
-          h('h3', { className: 'kode-bots-section-title' }, totalOpen ? kodeT('伙伴看板 · {n} 进行/待办', { n: totalOpen }) : '伙伴看板')),
-        h('div', { className: 'kode-kanban-search' },
-          h(IconSearchOutlineRegular, { size: 15 }),
-          h('input', { 'aria-label': '搜索看板', placeholder: '筛选任务、伙伴或原因…', value: query, onChange: event => setQuery(event.target.value) }))),
-      !singleBot && data.bots.length > 1 && h('div', { className: 'kode-kanban-filters', role: 'tablist', 'aria-label': '按伙伴筛选看板' },
-        h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': botFilter === 'all', onClick: () => setBotFilter('all') }, '全部伙伴'),
-        ...data.bots.map(bot => {
-          const count = (watchesData?.tasks ?? []).filter(t => t.bot === bot.id && !t.closed && t.status !== 'cancelled').length
-          return h('button', { key: bot.id, type: 'button', className: 'kode-banner-chip', 'aria-pressed': botFilter === bot.id, onClick: () => setBotFilter(bot.id) },
-            h(BotAvatar, { bot, size: 16, showStatus: false }),
-            h('span', null, bot.name),
-            count > 0 && h('span', { className: 'kode-kanban-filter-count' }, count))
-        })),
-      h('form', { className: 'kode-kanban-add', onSubmit: addTask },
-        !singleBot && data.bots.length > 1 && h(SelectField, {
+    const search = !singleBot && h('div', { className: 'kode-kanban-search' },
+      h(IconSearchOutlineRegular, { size: 15 }),
+      h('input', { 'aria-label': '搜索看板', placeholder: '筛选任务、伙伴或原因…', value: query, onChange: event => setQuery(event.target.value) }))
+    const add = !readOnly && h('form', { className: 'kode-kanban-add', onSubmit: addTask },
+        !singleBot && !(global && activeBotId) && data.bots.length > 1 && h(SelectField, {
           label: '指派给伙伴',
           showLabel: false,
           value: newBotId,
@@ -220,34 +280,61 @@
             disabled: busy,
             onChange: event => setNewTitle(event.target.value),
           }),
-          h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !newTitle.trim() || !(singleBot?.id || newBotId) }, '添加'))),
+          h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !newTitle.trim() || !(singleBot?.id || newBotId) }, '添加')))
+    return h('section', {
+      className: `kode-bots-section kode-kanban${singleBot ? ' is-single-bot' : ''}${global ? ' kode-partner-board' : ''}`,
+      'data-device-scope': global ? (host === 'local' ? 'local' : 'remote') : undefined,
+    },
+      global && h(PartnerBoardAvatarStrip, {
+        summaries: summaries ?? partnerBoardSummaries(data.bots, watchesData),
+        botFilter: activeBotId ?? 'all', onFilter: toggleFilter, onOpenBotChat: readOnly ? null : onOpenBotChat, host,
+      }),
+      global && readOnly && host !== 'local' && h('p', { className: 'kode-config-note' }, kodeT('仅查看（远端主机）')),
+      global && h('div', { className: 'kode-partner-board-tools' }, search, add),
+      !global && !singleBot && h('div', { className: 'kode-kanban-header' },
+        h('div', null,
+          h('h3', { className: 'kode-bots-section-title' }, totalOpen ? kodeT('伙伴看板 · {n} 进行/待办', { n: totalOpen }) : '伙伴看板')),
+        search),
+      !global && !singleBot && data.bots.length > 1 && h('div', { className: 'kode-kanban-filters', role: 'tablist', 'aria-label': '按伙伴筛选看板' },
+        h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': botFilter === 'all', onClick: () => setBotFilter('all') }, '全部伙伴'),
+        ...data.bots.map(bot => {
+          const count = (watchesData?.tasks ?? []).filter(t => t.bot === bot.id && !t.closed && t.status !== 'cancelled').length
+          return h('button', { key: bot.id, type: 'button', className: 'kode-banner-chip', 'aria-pressed': botFilter === bot.id, onClick: () => setBotFilter(bot.id) },
+            h(BotAvatar, { bot, size: 16, showStatus: false }),
+            h('span', null, bot.name),
+            count > 0 && h('span', { className: 'kode-kanban-filter-count' }, count))
+        })),
+      !global && add,
       // First read: the four columns stand in place with "—" counts, so the board does not drop in below the composer.
-      !watchesData && !watchState.error && h('div', { className: 'kode-kanban-grid kode-skeleton', 'aria-busy': true },
+      !watchesData && host === 'local' && !watchState.error && h('div', { className: 'kode-kanban-grid kode-skeleton', 'aria-busy': true },
         h(LoadingStatus, { label: '正在加载看板' }),
         ...KANBAN_COLUMNS.map(col => h('div', { key: col.key, className: `kode-kanban-col is-${col.tone}`, 'aria-hidden': true },
           h('div', { className: 'kode-kanban-col-head' }, h('span', { className: 'kode-kanban-col-dot' }), h('h4', null, col.label), h('span', { className: 'kode-kanban-col-count' }, '—')),
           h('p', { className: 'kode-kanban-empty' }, h(SkeletonBar, { width: '70%' }))))),
       watchesData && !watchesData.tasks && h('p', { className: 'kode-config-note' }, '当前 Kode 服务版本较旧，更新后即可使用完整看板功能。'),
-      watchesData && h('div', { className: 'kode-kanban-grid' },
+      (watchesData || (global && (host !== 'local' || watchState.error))) && h('div', { className: 'kode-kanban-grid' },
         ...KANBAN_COLUMNS.map(col => {
           const items = columns[col.key] ?? []
           return h('div', { key: col.key, className: `kode-kanban-col is-${col.tone}` },
             h('div', { className: 'kode-kanban-col-head' },
               h('span', { className: 'kode-kanban-col-dot', 'aria-hidden': true }),
               h('h4', null, col.label),
-              h('span', { className: 'kode-kanban-col-count' }, items.length)),
+              h('span', { className: 'kode-kanban-col-count' }, items.length),
+              global && items.length > 0 && h(PartnerBoardAvatarStack, { ...columnPartnerAvatars(items, botsById), size: 18, host })),
             items.length > 0
               ? h('ul', { className: 'kode-kanban-list' }, ...items.map(item => h(KanbanCard, {
                 key: item.key,
                 item,
                 bot: botsById.get(item.bot),
                 watch: item.watch,
-                showBot: !singleBot && botFilter === 'all',
-                ui,
+                showBot: !singleBot && (global ? !activeBotId : botFilter === 'all'),
+                ui, readOnly, host,
+                onFilter: global ? toggleFilter : undefined,
+                onOpenSession: global ? onOpenSession : undefined,
                 busy,
                 onAct: act,
               })))
               : h('p', { className: 'kode-kanban-empty' }, col.empty))
         })),
-      h(Failure, { text: error || watchState.error }))
+      h(Failure, { text: error || (host === 'local' && watchState.error) }))
   }

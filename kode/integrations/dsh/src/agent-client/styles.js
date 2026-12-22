@@ -895,6 +895,36 @@ button[aria-expanded=false] .kode-bots-chevron{transform:rotate(-90deg)}
 .kode-kanban,.kode-bots-section.kode-kanban{display:flex;flex-direction:column;gap:12px;margin-bottom:0}.kode-kanban-header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}.kode-kanban-header p{margin:2px 0 0;font-size:12px}.kode-kanban-search{display:flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);min-width:200px}.kode-kanban-search input{flex:1;min-width:0;border:0;background:none;color:inherit;font:inherit;font-size:12px;outline:none}
 .kode-kanban-filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.kode-kanban-filter-count{font-size:10px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5865f2) 20%,transparent);color:var(--dsw-alias-label-primary)}
 .kode-kanban-add{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.kode-kanban-add>.kode-field{margin:0;min-width:140px}.kode-kanban-add-input{flex:1 1 240px}
+.kode-partner-board{display:flex;flex-direction:column;gap:14px;min-width:0}
+.kode-partner-board-strip{display:flex;align-items:stretch;gap:8px;overflow-x:auto;scrollbar-width:none;padding:4px}
+.kode-partner-board-avatar-item{position:relative;display:flex;flex:none}
+.kode-partner-board-filter,.kode-partner-board-chat-btn,.kode-partner-board-card-filter{border:0;background:none;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;border-radius:var(--dsw-radius-md,8px)}
+.kode-partner-board-filter{display:flex;flex:none;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:88px;padding:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform)}
+.kode-partner-board-filter[aria-pressed=true]{border-color:var(--dsw-alias-accent-primary,var(--dsw-alias-state-business-primary));background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,var(--dsw-alias-bg-base))}
+.kode-partner-board button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
+.kode-partner-board-face{position:relative;display:inline-flex}
+.kode-partner-board-face .kode-partner-board-badge{position:absolute;inset-block-start:-4px;inset-inline-end:-7px;z-index:1}
+.kode-partner-board-badge{border-radius:999px;padding:0 4px;font-size:10px;line-height:16px;font-weight:600;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--board-badge-tone) 28%,var(--dsw-alias-bg-base))}
+.kode-partner-board-badge.is-amber{--board-badge-tone:var(--dsw-alias-state-warning-primary,#c98a12)}
+.kode-partner-board-badge.is-brand{--board-badge-tone:var(--dsw-alias-accent-primary,var(--dsw-alias-state-business-primary))}
+.kode-partner-board-badge.is-blue{--board-badge-tone:var(--dsw-alias-state-info-primary,#4585ed);animation:kode-bot-pulse 1.4s ease-in-out infinite}
+.kode-partner-board-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:76px;font-size:12px}
+.kode-partner-board-counts{color:var(--dsw-alias-label-secondary);font-size:10px;white-space:nowrap}
+.kode-partner-board-chat-btn{position:absolute;inset-block-start:2px;inset-inline-end:2px;opacity:0;background:var(--dsw-alias-bg-base);min-width:22px;min-height:22px}
+.kode-partner-board-avatar-item:hover .kode-partner-board-chat-btn,.kode-partner-board-avatar-item:focus-within .kode-partner-board-chat-btn{opacity:1}
+@media (hover:none){.kode-partner-board-chat-btn{opacity:1}}
+.kode-partner-board-col-avatars{display:inline-flex;align-items:center;flex:none;margin-inline-start:auto}
+.kode-partner-board-filter .kode-partner-board-col-avatars{margin-inline-start:0}
+.kode-partner-board-col-avatars>span{display:inline-flex;align-items:center;justify-content:center;border-radius:999px;background:var(--dsw-alias-bg-base);box-shadow:0 0 0 1px var(--dsw-alias-bg-base)}
+.kode-partner-board-col-avatars>span+span{margin-inline-start:-4px}
+.kode-partner-board-overflow{padding:0 4px;font-size:10px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.kode-partner-board-card-filter{display:inline-flex;padding:0}
+.kode-partner-board-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.kode-partner-board-tools .kode-kanban-add{flex:1}
+.kode-partner-board .kode-kanban-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:900px){.kode-partner-board .kode-kanban-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:620px){.kode-partner-board .kode-kanban-grid{grid-template-columns:minmax(0,1fr)}}
+@media (prefers-reduced-motion:reduce){.kode-partner-board-badge.is-blue,.kode-partner-board .kode-kanban-live-dot{animation:none}}
 .kode-kanban-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:start}
 .kode-kanban-col{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;background:var(--dsw-alias-bg-module-platform);border:.5px solid var(--dsw-alias-border-l3);min-height:160px;min-width:0}
 .kode-kanban-col.is-amber{background:color-mix(in srgb,#f0b232 7%,var(--dsw-alias-bg-module-platform));border-color:color-mix(in srgb,#f0b232 32%,transparent)}

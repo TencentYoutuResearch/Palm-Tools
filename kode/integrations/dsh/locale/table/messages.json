@@ -22,6 +22,70 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "按伙伴筛选全局看板": {
+      "en": "Filter the global board by partner",
+      "ja": "パートナーで全体ボードを絞り込む",
+      "es": "Filtrar el tablero global por compañero",
+      "fr": "Filtrer le tableau global par partenaire",
+      "de": "Globales Board nach Partner filtern",
+      "ru": "Фильтровать общую доску по партнёру",
+      "pt": "Filtrar o quadro global por parceiro"
+    },
+    "打开 {name} 的主对话": {
+      "en": "Open the main chat with {name}",
+      "ja": "{name} のメインチャットを開く",
+      "es": "Abrir el chat principal con {name}",
+      "fr": "Ouvrir la discussion principale avec {name}",
+      "de": "Hauptchat mit {name} öffnen",
+      "ru": "Открыть основной чат с {name}",
+      "pt": "Abrir a conversa principal com {name}"
+    },
+    "暂无伙伴。创建伙伴后即可在这里查看任务。": {
+      "en": "No partners yet. Create one to see tasks here.",
+      "ja": "パートナーがいません。作成するとここにタスクが表示されます。",
+      "es": "Aún no hay compañeros. Crea uno para ver sus tareas aquí.",
+      "fr": "Aucun partenaire. Créez-en un pour voir ses tâches ici.",
+      "de": "Noch keine Partner. Erstelle einen Partner, um hier Aufgaben zu sehen.",
+      "ru": "Партнёров пока нет. Создайте партнёра, чтобы видеть здесь задачи.",
+      "pt": "Ainda não há parceiros. Crie um para ver as tarefas aqui."
+    },
+    "筛选「{name}」的任务": {
+      "en": "Filter tasks for {name}",
+      "ja": "{name} のタスクを絞り込む",
+      "es": "Filtrar tareas de {name}",
+      "fr": "Filtrer les tâches de {name}",
+      "de": "Aufgaben von {name} filtern",
+      "ru": "Показать задачи партнёра {name}",
+      "pt": "Filtrar tarefas de {name}"
+    },
+    "{n} 待处理": {
+      "en": "{n} need attention",
+      "ja": "{n} 件の対応待ち",
+      "es": "{n} pendientes de atención",
+      "fr": "{n} à traiter",
+      "de": "{n} warten auf Rückmeldung",
+      "ru": "{n} требуют внимания",
+      "pt": "{n} aguardam atenção"
+    },
+    "{n} 进行": {
+      "en": "{n} in progress",
+      "ja": "{n} 件が進行中",
+      "es": "{n} en curso",
+      "fr": "{n} en cours",
+      "de": "{n} in Bearbeitung",
+      "ru": "{n} в работе",
+      "pt": "{n} em andamento"
+    },
+    "仅查看（远端主机）": {
+      "en": "Read-only (remote host)",
+      "ja": "閲覧のみ（リモートホスト）",
+      "es": "Solo lectura (host remoto)",
+      "fr": "Lecture seule (hôte distant)",
+      "de": "Schreibgeschützt (Remotehost)",
+      "ru": "Только чтение (удалённый хост)",
+      "pt": "Somente leitura (host remoto)"
+    }
+,
     "记忆内容语言": {
       "en": "Memory content language",
       "ja": "メモリ内容の言語",
@@ -6058,7 +6122,7 @@
       "ru": "Не удалось загрузить партнёра, нажмите для повтора"
     },
     "伙伴看板": {
-      "en": "Partner board",
+      "en": "Partner Board",
       "de": "Partner-Board",
       "es": "Tablero de compañeros",
       "fr": "Tableau des partenaires",

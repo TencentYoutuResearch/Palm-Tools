@@ -450,6 +450,8 @@
   }
   function KodeBotsPage({ ui, leave, slots, renderFactorySlot }) {
     const { data, error: loadError } = useBots(), watchState = useWatches()
+    const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
+    const catalogById = typeof useSessions === 'function' ? useSessions(snapshot => snapshot.byId) : null
     const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: true }) : { data: null }
     const openSession = async id => { leave?.(); await ui()?.openSession(id) }
     const [tab, setTab] = useState(() => (typeof botsSnapshot !== 'undefined' && botsSnapshot.data && !botsSnapshot.data.bots?.length ? 'create' : 'roster'))
@@ -665,6 +667,15 @@
             h('div', { className: 'kode-bot-actions' },
               h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || !data.agents.length, onClick: () => { if (quickCreate && !quickTemplate) { setQuickCreate(false) } else { openQuickForm(null) } } }, quickCreate && !quickTemplate ? '收起表单' : '打开表单'))))),
       h(BotTemplates, { templates: data.templates, routines: data.routines ?? [], busy: Boolean(busy) || !data.agents.length, onConfigure: template => openQuickForm(template), onBuild: template => void build(template), onUse: template => void use(template) }))
+    const summaries = partnerBoardSummaries(data.bots, watchState.data, statuses, catalogById)
+    const boardCount = summaries.reduce((total, row) => total + row.attentionCount + row.inProgress + row.waiting, 0)
+    const boardBody = data.bots.length
+      ? h(BotsKanbanBoard, { data, ui, variant: 'global', host: 'local', summaries,
+          onOpenBotChat: item => void message(item).catch(showPeerNavigationError),
+          onOpenSession: id => { leave?.(); return openPeerSession(id) } })
+      : h('section', { className: 'kode-partner-board kode-settings-card kode-settings-card-padded', 'data-device-scope': 'local' },
+          h('p', null, kodeT('暂无伙伴。创建伙伴后即可在这里查看任务。')),
+          h(Button, { size: 'sm', variant: 'primary', onClick: () => selectTab('create') }, '创建伙伴'))
     return h('div', { className: 'kode-bots-page' },
       h('div', { className: 'kode-settings-page kode-agent-settings kode-bots-shell' },
         pageHeader,
@@ -674,12 +685,15 @@
               h('button', { type: 'button', 'aria-current': tab === 'roster' ? 'page' : undefined, onClick: () => selectTab('roster') },
                 '我的伙伴',
                 data.bots.length > 0 && h('span', { className: 'kode-bot-nav-count' }, data.bots.length)),
+              h('button', { type: 'button', 'aria-current': tab === 'board' ? 'page' : undefined, onClick: () => selectTab('board') },
+                kodeT('伙伴看板'),
+                boardCount > 0 && h('span', { className: `kode-bot-nav-count${summaries.some(row => row.attentionCount) ? ' kode-partner-board-badge is-amber' : ''}` }, boardCount)),
               h('button', { type: 'button', 'aria-current': tab === 'create' ? 'page' : undefined, onClick: () => selectTab('create') }, '创建伙伴')),
             h('div', { className: 'kode-bots-toolbar-actions' },
               h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || !data.agents.length, onClick: () => { if (tab === 'create' && quickCreate && !quickTemplate) { setQuickCreate(false) } else { openQuickForm(null) } } }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true }), '快速创建'),
               h(Button, { size: 'sm', variant: 'primary', disabled: Boolean(busy) || !data.agents.length, onClick: () => void build(null) }, busy === 'builder' ? '正在打开…' : '对话定制'))),
-          h('section', { className: 'kode-settings-section kode-bots-section-body', 'aria-label': tab === 'roster' ? '我的伙伴' : '创建伙伴' },
-            tab === 'roster' ? rosterBody : createBody,
+          h('section', { className: 'kode-settings-section kode-bots-section-body', 'aria-label': tab === 'roster' ? '我的伙伴' : tab === 'board' ? kodeT('伙伴看板') : '创建伙伴' },
+            tab === 'roster' ? rosterBody : tab === 'board' ? boardBody : createBody,
             !data.agents.length && h('p', { className: 'kode-config-note' }, '这台电脑的 dsh 里还没有可用的 Agent。'),
             busy && !['builder', 'start'].includes(busy) && h('p', { className: 'kode-config-note', role: 'status' }, busy === 'template' ? '正在创建伙伴…' : busy === 'greet' ? '正在唤醒伙伴向你打招呼…' : busy === 'quick' ? '正在创建伙伴…' : busy),
             notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
