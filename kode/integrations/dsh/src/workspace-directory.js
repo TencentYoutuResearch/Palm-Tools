@@ -13,6 +13,7 @@ export const DIRECTORY_PATH = '/api/kode/host-directory'
 // nothing to show or resume. Found transcripts stay found; misses are
 // rechecked, since a live tab writes its transcript on the first prompt.
 const transcriptStates = new WeakMap(), MISS_RECHECK_MS = 60_000
+const DIRECTORY_TRANSCRIPT_CONCURRENCY = 4
 function transcriptState(client) {
   let state = transcriptStates.get(client)
   if (!state) { state = { seen: new Map(), jobs: new Map(), running: false }; transcriptStates.set(client, state) }
@@ -45,8 +46,10 @@ function deferTranscript(client, tab, onSettled) {
       try {
         while (state.jobs.size) {
           await scheduler.yield()
-          const [key, next] = state.jobs.entries().next().value
-          try { await hasTranscript(client, next) } finally { state.jobs.delete(key) }
+          const batch = [...state.jobs.entries()].slice(0, DIRECTORY_TRANSCRIPT_CONCURRENCY)
+          await Promise.all(batch.map(async ([key, next]) => {
+            try { await hasTranscript(client, next) } finally { state.jobs.delete(key) }
+          }))
         }
       } finally { state.running = false; onSettled() }
     })()

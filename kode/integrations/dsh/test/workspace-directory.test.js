@@ -170,6 +170,8 @@ test('open saved tabs in an unregistered directory still appear under a synthesi
 
 test('sidebar directory shares the session index and probes transcripts only for additional rows', async () => {
   const ctx = context(), calls = []
+  const extra = Array.from({ length: 6 }, (_, i) => `sidebar-extra-${i}`)
+  let activeProbes = 0, peakProbes = 0
   let tabs = []
   const backendClient = { async call(path, body) {
     calls.push({ path, body })
@@ -177,7 +179,12 @@ test('sidebar directory shares the session index and probes transcripts only for
     if (path.endsWith('/workspaces')) return { revision: 0, value: null }
     if (path.endsWith('/catalog')) return { tabs, endpoints: [] }
     if (path.endsWith('/node')) return { node_id: 'here' }
-    if (path.endsWith('/transcript')) return { available: true }
+    if (path.endsWith('/transcript')) {
+      peakProbes = Math.max(peakProbes, ++activeProbes)
+      await new Promise(resolve => setImmediate(resolve))
+      activeProbes--
+      return { available: true }
+    }
     throw new Error(path)
   } }
   const manager = new ProjectHosts(ctx, { backendClient })
@@ -185,12 +192,12 @@ test('sidebar directory shares the session index and probes transcripts only for
   assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, 1)
   assert.ok(!calls.some(x => x.path.endsWith('/catalog')))
   calls.length = 0
-  tabs = ['codex', 'blank', 'sidebar-extra'].map(session_id => ({
+  tabs = ['codex', 'blank', ...extra].map(session_id => ({
     backend_key: 'fixture', session_id, cwd: '/work/project', transport_kind: 'runtime',
   }))
   const first = await manager.directory('local', { deferCold: true })
   assert.equal(first.hosts[0].pendingSessionChecks,true)
-  assert.ok(!first.hosts[0].sessions.some(row => row.nativeThreadId === 'sidebar-extra'), 'unverified aliases do not block the confirmed index')
+  assert.ok(!first.hosts[0].sessions.some(row => extra.includes(row.nativeThreadId)), 'unverified aliases do not block the confirmed index')
   let hosts, reads = 1
   for (let attempt = 0; attempt < 20; attempt++) {
     await new Promise(resolve => setImmediate(resolve))
@@ -199,9 +206,10 @@ test('sidebar directory shares the session index and probes transcripts only for
     if (!hosts[0].pendingSessionChecks) break
   }
   assert.equal(hosts[0].pendingSessionChecks,undefined)
-  assert.ok(hosts[0].sessions.some(row => row.nativeThreadId === 'sidebar-extra'))
+  assert.ok(extra.every(id => hosts[0].sessions.some(row => row.nativeThreadId === id)))
   assert.ok(!hosts[0].sessions.some(row => row.nativeThreadId === 'blank'))
-  assert.deepEqual(calls.filter(x => x.path.endsWith('/transcript')).map(x => x.body.session_id), ['sidebar-extra'])
+  assert.deepEqual(calls.filter(x => x.path.endsWith('/transcript')).map(x => x.body.session_id), extra)
+  assert.equal(peakProbes, 4)
   assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, reads)
   assert.ok(!calls.some(x => x.path.includes('/catalog')))
 })
