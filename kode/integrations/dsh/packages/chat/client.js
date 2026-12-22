@@ -7252,11 +7252,20 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   const cameraRightCount = haloItems.length - cameraLeftCount
   const leftHalos = hasCamera ? haloItems.slice(0, cameraLeftCount) : haloItems
   const rightHalos = hasCamera ? haloItems.slice(cameraLeftCount) : []
-  const metricExtra = tokenMetric === 'none' ? 22 : tokenMetric === 'tokens_cost' ? 76 : 66
+  const MIN_COLLAPSED_WING = 48
+  const CAMERA_WING_PADDING_X = 19
+  const estimateWingHalosWidth = count => count > 0 ? count * 28 - 5 : 0
+  const compactWingMetricWidth = tokenMetric === 'none' ? 0 : tokenMetric === 'tokens_cost' ? 58 : tokenMetric === 'cost' ? 44 : 28
+  const estimatedLeftWing = CAMERA_WING_PADDING_X + estimateWingHalosWidth(cameraLeftCount)
+  const estimatedRightWing = CAMERA_WING_PADDING_X + estimateWingHalosWidth(cameraRightCount)
+    + (compactWingMetricWidth > 0 ? (cameraRightCount > 0 ? 5 : 0) + compactWingMetricWidth : 0)
+  const estimatedCollapsedWing = Math.max(MIN_COLLAPSED_WING, estimatedLeftWing, estimatedRightWing)
   const compactMetricWidth = tokenMetric === 'none' ? 0 : tokenMetric === 'tokens_cost' ? 78 : tokenMetric === 'cost' ? 56 : 52
   const compactContentWidth = 28 + (haloItems.length === 0 ? 34 : haloItems.length * 28) + compactMetricWidth
   const estimatedCollapsedWidth = Math.max(96, compactContentWidth)
+  const wingMeasureKey = `${leftHalos.length}:${rightHalos.length}:${tokenMetric}:${tokenPeriodLabel}`
   const [measuredNotchWidth, setMeasuredNotchWidth] = react.useState(0)
+  const [measuredNotchWing, setMeasuredNotchWing] = react.useState({ key: '', value: 0 })
   react.useEffect(() => {
     if (!enabled || hasCamera || open) {
       if (measuredNotchWidth !== 0) setMeasuredNotchWidth(0)
@@ -7273,8 +7282,52 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     const nextWidth = Math.max(96, Math.ceil(hostWidth + (usageWidth > 0 ? 6 + usageWidth : 0) + 24))
     if (Number.isFinite(nextWidth) && nextWidth !== measuredNotchWidth) setMeasuredNotchWidth(nextWidth)
   }, [enabled, nativeWindow, hasCamera, open, haloItems.length, tokenMetric, tokenPeriodLabel, meter])
+  react.useEffect(() => {
+    if (!enabled || !hasCamera) {
+      if (measuredNotchWing.value !== 0) setMeasuredNotchWing({ key: '', value: 0 })
+      return
+    }
+    if (open) return
+    const notchEl = trigger.current
+    if (!notchEl || typeof notchEl.querySelector !== 'function') return
+    const hostEl = notchEl.querySelector('.kode-island-host')
+    const usageEl = notchEl.querySelector('.kode-island-usage')
+    const measureWingContentWidth = el => {
+      if (!el || el.children == null) return null
+      const getStyle = el.ownerDocument?.defaultView?.getComputedStyle ?? globalThis.getComputedStyle
+      const visible = []
+      for (const child of [...el.children]) {
+        const style = typeof getStyle === 'function' ? getStyle(child) : null
+        if (style?.display === 'none') continue
+        const rect = child?.getBoundingClientRect?.()
+        const hasTransform = Boolean(style?.transform && style.transform !== 'none')
+        const width = hasTransform && (child?.offsetWidth ?? 0) > 0
+          ? child.offsetWidth
+          : Math.max(rect?.width ?? 0, child?.scrollWidth ?? 0, child?.offsetWidth ?? 0)
+        if (width > 0) visible.push(width)
+      }
+      if (!visible.length) return 0
+      const elStyle = typeof getStyle === 'function' ? getStyle(el) : null
+      const gapValue = parseFloat(elStyle?.columnGap || elStyle?.gap || '')
+      const gap = Number.isFinite(gapValue) ? gapValue : 5
+      return visible.reduce((sum, width) => sum + width, 0) + gap * (visible.length - 1)
+    }
+    const leftWidth = measureWingContentWidth(hostEl)
+    const rightWidth = measureWingContentWidth(usageEl)
+    if (leftWidth === null && rightWidth === null) return
+    const nextWing = Math.max(
+      MIN_COLLAPSED_WING,
+      Math.ceil((leftWidth ?? 0) + CAMERA_WING_PADDING_X),
+      Math.ceil((rightWidth ?? 0) + CAMERA_WING_PADDING_X),
+    )
+    if (Number.isFinite(nextWing) && (nextWing !== measuredNotchWing.value || wingMeasureKey !== measuredNotchWing.key)) {
+      setMeasuredNotchWing({ key: wingMeasureKey, value: nextWing })
+    }
+  }, [enabled, nativeWindow, hasCamera, open, leftHalos.length, rightHalos.length, tokenMetric, tokenPeriodLabel, meter, wingMeasureKey])
   const collapsedWidth = !hasCamera && measuredNotchWidth > 0 ? measuredNotchWidth : estimatedCollapsedWidth
-  const collapsedWing = Math.max(tokenMetric === 'none' ? 96 : 116, 24 + cameraLeftCount * 28, metricExtra + cameraRightCount * 28)
+  const collapsedWing = hasCamera && measuredNotchWing.value > 0 && measuredNotchWing.key === wingMeasureKey
+    ? measuredNotchWing.value
+    : estimatedCollapsedWing
   // The native window is sized by its host, so the collapsed HUD must be measured
   // from the window top edge and reported back before it gets clipped away.
   const hudNode = react.useRef(null)

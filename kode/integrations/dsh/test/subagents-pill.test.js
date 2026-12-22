@@ -977,6 +977,8 @@ test('SubagentsPill resolves avatarRules for child sessions and CLI subagents wh
   baseFetch.resetRender(() => expand(dock.component(props)))
   await tick()
   let tree = baseFetch.render(() => expand(dock.component(props)))
+  await tick()
+  tree = baseFetch.render(() => expand(dock.component(props)))
   findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0].props.onClick()
   tree = baseFetch.render(() => expand(dock.component(props)))
   const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
@@ -1138,6 +1140,8 @@ test('SubagentsPill B1 avatar stack sorts by priority + recency, caps at 3 + +N,
   const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
   const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
   h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  h.render(() => expand(dock.component(props)))
   await tick()
   const tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]

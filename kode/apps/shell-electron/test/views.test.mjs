@@ -4,10 +4,14 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { compileFunction } from 'node:vm'
+import { compileFunction, runInNewContext } from 'node:vm'
 import {
   FIRST_INTERACTION_EVENTS,
   RENDERER_ERROR_EVENTS,
+  WALLPAPER_DIAGNOSTIC_EVENT,
+  WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW,
+  WALLPAPER_DIAGNOSTIC_WINDOW_MS,
+  allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticId,
   diagnosticRoute,
@@ -16,6 +20,7 @@ import {
   resourceTimingDiagnostics,
   startupDiagnostics,
   viewTiming,
+  wallpaperDiagnostics,
 } from '../view-diagnostics.mjs'
 
 const source = await readFile(new URL('../views.mjs', import.meta.url), 'utf8')
@@ -155,6 +160,8 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     homedir: () => '/tmp',
     FIRST_INTERACTION_EVENTS,
     RENDERER_ERROR_EVENTS,
+    WALLPAPER_DIAGNOSTIC_EVENT,
+    allowWallpaperDiagnostic,
     createViewDiagnostics,
     diagnosticRoute,
     remoteScope,
@@ -162,6 +169,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     resourceTimingDiagnostics,
     startupDiagnostics,
     viewTiming,
+    wallpaperDiagnostics,
     configureExtensionProxy: async () => {},
     prepareExtensionAssets: async () => false,
     recoverExtensionStyles: async () => false,
@@ -635,4 +643,262 @@ test('without a stable origin (disabled or failing) DSH still loads its backend 
   await f.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
   assert.equal(f.views.get('kode.new-ui', 'dsh').origin, 'http://127.0.0.1:6712')
   assert.match(String(warn.mock.calls[0].arguments.join(' ')), /stable origin unavailable/)
+})
+
+test('extension-preload and embed.js forward sanitized wallpaper timing through Views.diagnose into view-diagnostics.jsonl with strict whitelist and rate limits', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-diag-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const diagFile = join(dir, 'view-diagnostics.jsonl')
+  const diskLog = createViewDiagnostics(diagFile, () => ({ version: '0.2.2-test' }))
+
+  const h = createHarness()
+  t.after(() => h.views.destroy())
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1000, height: 700 },
+    fragment: 'kode-open-session=secret-session-alpha',
+  })
+  await h.views.show({
+    extension: 'kode.multi',
+    view: 'main',
+    rect: { x: 0, y: 0, width: 600, height: 400 },
+  })
+  const dshRecord = h.views.get('kode.new-ui', 'dsh')
+  const otherRecord = h.views.get('kode.multi', 'main')
+  const dshWc = dshRecord.view.webContents
+  h.advanceNow(150)
+  dshWc.emit('dom-ready')
+  h.advanceNow(200)
+  dshWc.emit('did-finish-load')
+
+  // Mirror every Views log event onto disk view-diagnostics.jsonl as well.
+  const baseLog = h.views.log
+  const diskWrites = []
+  h.views.log = (event, record, details) => {
+    baseLog(event, record, details)
+    const write = diskLog(event, record, details)
+    diskWrites.push(write)
+    return write
+  }
+
+  // 1) Evaluate extension-preload.cjs and capture exposed kodeDesktop.reportWallpaperTiming.
+  const preloadSource = await readFile(new URL('../extension-preload.cjs', import.meta.url), 'utf8')
+  const exposed = new Map()
+  const preloadRequests = []
+  const preloadFn = compileFunction(preloadSource, ['require', 'process', 'performance', 'document', 'MutationObserver', 'window', 'Event', 'Buffer'])
+  preloadFn(
+    name => {
+      assert.equal(name, 'electron')
+      return {
+        contextBridge: { exposeInMainWorld: (key, api) => exposed.set(key, api) },
+        ipcRenderer: {
+          invoke: async (channel, action, params) => {
+            preloadRequests.push({ channel, action, params })
+            if (channel === 'kode:view-request' && action === 'view-diag') {
+              await h.views.diagnose(dshRecord, params)
+            }
+          },
+          on() {},
+          removeListener() {},
+          send() {},
+        },
+        webUtils: { getPathForFile: () => '' },
+      }
+    },
+    { argv: [], platform: 'darwin' },
+    { setResourceTimingBufferSize() {} },
+    { documentElement: { setAttribute() {}, toggleAttribute() {} } },
+    class { observe() {} disconnect() {} },
+    { dispatchEvent() {} },
+    class {},
+    Buffer,
+  )
+  const preloadDesktop = exposed.get('kodeDesktop')
+  assert.equal(typeof preloadDesktop?.reportWallpaperTiming, 'function')
+
+  // Valid video-src-set -> loadeddata -> playing sequence with injected sensitive/unknown fields.
+  h.advanceNow(50)
+  assert.equal(preloadDesktop.reportWallpaperTiming({
+    navId: 1,
+    stage: 'video-src-set',
+    elapsedMs: 12,
+    pageMs: 412,
+    hintUsed: true,
+    partnerMain: true,
+    hostKind: 'local',
+    mode: 'motion',
+    url: 'http://127.0.0.1:6712/api/kode/avatars/background?avatar=gallery%2Fkanade&token=tok_live_secret',
+    path: '/Users/alice/.kode/avatars/kanade/video.mp4',
+    sessionId: 'sess-private-999',
+    avatarId: 'gallery/kanade',
+    token: 'tok_live_secret',
+  }), true)
+
+  h.advanceNow(64)
+  assert.equal(preloadDesktop.reportWallpaperTiming({
+    navId: 1,
+    stage: 'loadeddata',
+    elapsedMs: 76,
+    pageMs: 476,
+    hintUsed: true,
+    cacheLikely: false,
+    partnerMain: true,
+    hostKind: 'local',
+    mode: 'motion',
+    readyState: 2,
+    extraSecret: 'leak-attempt',
+  }), true)
+
+  h.advanceNow(18)
+  assert.equal(preloadDesktop.reportWallpaperTiming({
+    navId: 1,
+    stage: 'playing',
+    elapsedMs: 94,
+    pageMs: 494,
+    hintUsed: true,
+    cacheLikely: false,
+    partnerMain: true,
+    hostKind: 'local',
+    mode: 'motion',
+    readyState: 4,
+  }), true)
+
+  // Invalid stages and non-objects are rejected before IPC.
+  const ipcBeforeInvalid = preloadRequests.length
+  assert.equal(preloadDesktop.reportWallpaperTiming({ stage: 'evil-stage', elapsedMs: 10, token: 'tok_live_secret' }), false)
+  assert.equal(preloadDesktop.reportWallpaperTiming({ elapsedMs: 10 }), false)
+  assert.equal(preloadDesktop.reportWallpaperTiming(null), false)
+  assert.equal(preloadDesktop.reportWallpaperTiming(['playing']), false)
+  assert.equal(preloadRequests.length, ipcBeforeInvalid, 'invalid stages must not invoke IPC')
+
+  // Direct diagnose calls with non-finite numbers, invalid stage, or non-DSH view.
+  await h.views.diagnose(dshRecord, {
+    event: 'wallpaper-timing',
+    stage: 'evil-direct-stage',
+    pageMs: 500,
+    token: 'tok_direct_secret',
+  })
+  await h.views.diagnose(otherRecord, {
+    event: 'wallpaper-timing',
+    stage: 'playing',
+    elapsedMs: 30,
+    pageMs: 530,
+  })
+  await h.views.diagnose(dshRecord, {
+    event: 'wallpaper-timing',
+    stage: 'canplay',
+    navId: -5,
+    elapsedMs: Number.NaN,
+    pageMs: Number.POSITIVE_INFINITY,
+    readyState: 99,
+    url: 'https://private.example/bg.mp4?token=tok_direct_secret',
+    sessionId: 'sess-private-999',
+  })
+
+  await Promise.all(diskWrites)
+  const wallpaperEvents = h.events.filter(e => e.event === 'wallpaper-timing')
+  assert.equal(wallpaperEvents.length, 4)
+  assert.deepEqual(wallpaperEvents.map(e => [e.stage, e.rendererElapsedMs, e.pageMs]), [
+    ['video-src-set', 12, 412],
+    ['loadeddata', 76, 476],
+    ['playing', 94, 494],
+    ['canplay', undefined, undefined],
+  ])
+  // Main-process viewTiming.elapsedMs is preserved alongside rendererElapsedMs.
+  assert.equal(wallpaperEvents[0].elapsedMs, 400)
+  assert.equal(wallpaperEvents[2].elapsedMs, 482)
+  assert.equal(wallpaperEvents[2].readyState, 4)
+  assert.equal(wallpaperEvents[2].hintUsed, true)
+  assert.equal(wallpaperEvents[2].cacheLikely, false)
+  assert.equal(wallpaperEvents[2].partnerMain, true)
+  assert.equal(wallpaperEvents[2].mode, 'motion')
+  assert.equal(wallpaperEvents[2].hostKind, 'local')
+  assert.equal(h.events.some(e => e.event === 'view-diag'), false, 'rejected wallpaper-timing never falls through to view-diag')
+
+  // 2) Verify deploy/embed.js attaches reportWallpaperTiming to extensible kodeDesktop without defining kodeDesktop in Tauri.
+  const embedTemplate = await readFile(new URL('../../../deploy/embed.js', import.meta.url), 'utf8')
+  const embedScript = embedTemplate.replace('__KODE_EMBED_CONFIG__', JSON.stringify({
+    platform: 'macos',
+    localDsh: true,
+    attributes: {},
+    drag: null,
+  }))
+  const embedRequests = []
+  const makeEmbedWindow = desktopObj => {
+    const win = {
+      kodeHost: { version: 1, request: async (action, params) => { embedRequests.push({ action, params }) } },
+      ...(desktopObj ? { kodeDesktop: desktopObj } : {}),
+      __kodeWallpaperTiming: [{ stage: 'session-opened', navId: 2, elapsedMs: 0, pageMs: 50, hintUsed: true, url: 'https://secret.example/a.mp4' }],
+      addEventListener() {},
+      dispatchEvent: () => true,
+    }
+    win.top = win
+    win.window = win
+    const doc = {
+      readyState: 'complete',
+      head: {},
+      body: { innerText: 'ready' },
+      documentElement: { style: { setProperty() {} }, setAttribute() {}, appendChild() {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ style: {}, setAttribute() {}, append() {}, remove() {} }),
+      addEventListener() {},
+    }
+    win.document = doc
+    runInNewContext(embedScript, {
+      window: win,
+      document: doc,
+      URL,
+      location: new URL('http://127.0.0.1:23456/'),
+      matchMedia: () => ({ matches: true }),
+      MutationObserver: class { observe() {} disconnect() {} },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+      Element: class {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+    })
+    return win
+  }
+
+  const tauriWin = makeEmbedWindow(undefined)
+  assert.equal(tauriWin.kodeDesktop, undefined, 'embed.js must leave window.kodeDesktop undefined when absent (Tauri)')
+  assert.equal(embedRequests.length, 0)
+
+  const extensibleDesktop = {}
+  makeEmbedWindow(extensibleDesktop)
+  assert.equal(typeof extensibleDesktop.reportWallpaperTiming, 'function')
+  assert.equal(embedRequests.length, 1, 'flushed pre-buffered __kodeWallpaperTiming entry once')
+  assert.equal(embedRequests[0].params.stage, 'session-opened')
+  assert.equal('url' in embedRequests[0].params, false, 'embed.js strips non-whitelisted fields before request()')
+
+  // 3) Rate limit: flooding Views.diagnose stops at WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW and resumes after window elapses.
+  const countBeforeFlood = h.events.filter(e => e.event === 'wallpaper-timing').length
+  for (let i = 0; i < WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW + 20; i += 1) {
+    await h.views.diagnose(dshRecord, { event: 'wallpaper-timing', stage: 'session-opened', navId: 100 + i, elapsedMs: 0, pageMs: 1000 + i })
+  }
+  const countAfterFlood = h.events.filter(e => e.event === 'wallpaper-timing').length
+  assert.equal(countAfterFlood, WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW, 'per-window cap prevents log flooding')
+
+  h.advanceNow(WALLPAPER_DIAGNOSTIC_WINDOW_MS)
+  await h.views.diagnose(dshRecord, { event: 'wallpaper-timing', stage: 'playing', navId: 999, elapsedMs: 45, pageMs: 12045 })
+  assert.equal(h.events.filter(e => e.event === 'wallpaper-timing').length, WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW + 1)
+
+  await Promise.all(diskWrites)
+  const rawJsonl = await readFile(diagFile, 'utf8')
+  assert.doesNotMatch(
+    rawJsonl,
+    /tok_live_secret|tok_direct_secret|kanade|alice|sess-private-999|secret-session-alpha|leak-attempt|evil-stage|evil-direct-stage|private\.example/,
+  )
+  const diskRows = rawJsonl.trim().split('\n').map(JSON.parse)
+  assert.equal(diskRows.length, WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW + 1)
+  assert.equal(diskRows[0].stage, 'video-src-set')
+  assert.equal(diskRows[0].rendererElapsedMs, 12)
+  assert.equal(diskRows[1].stage, 'loadeddata')
+  assert.equal(diskRows[1].rendererElapsedMs, 76)
+  assert.equal(diskRows[2].stage, 'playing')
+  assert.equal(diskRows[2].rendererElapsedMs, 94)
+
+  h.views.destroy()
+  await Promise.all(diskWrites)
 })

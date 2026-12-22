@@ -175,7 +175,7 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.equal(tokStack.children[1].props.className, 'kode-island-period-label')
   assert.ok(requests.some(row => row.path === '/api/kode/model-quota?force=0'), 'collapsed DSH still loads the local quota')
   assert.equal(resizes.at(-1).width, 136, 'collapsed non-camera window reports compact content width instead of 250px')
-  assert.equal(resizes.at(-1).wing, 116)
+  assert.equal(resizes.at(-1).wing, 75)
   assert.equal(resizes.at(-1).height, 28)
   assert.equal(resizes.at(-1).hudHeight, 0, 'a closed HUD keeps the collapsed window at its exact height')
   assert.equal(find(tree, node => node.props.className === 'kode-token-rail').props.style, undefined, 'the DSH popup leaves --kode-wing-width to the host that also owns --kode-camera-center')
@@ -797,15 +797,50 @@ test('non-camera notch pill shrinks compactly without a center gap while physica
   assert.equal(minimal.metricsReports.at(-1).width, 96)
   minimal.cleanup()
 
-  // 3. Physical camera notch mode preserves symmetrical left/right wing split around camera gap.
+  // 3. Physical camera notch mode preserves symmetrical left/right wing split around camera gap without a 116px floor.
   const notched = makeHarness({ isNotched: true, backends: twoBackends })
   tree = notched.run(); await new Promise(resolve => setImmediate(resolve)); tree = notched.run()
   const notchedHost = find(tree, n => n.props?.className === 'kode-island-host')
   const notchedUsage = find(tree, n => n.props?.className === 'kode-island-usage')
   assert.deepEqual(findAll(notchedHost, n => n.props?.className === 'kode-c2-halo').map(n => n.props['data-backend']), ['antigravity'])
   assert.deepEqual(findAll(notchedUsage, n => n.props?.className === 'kode-c2-halo').map(n => n.props['data-backend']), ['codex'])
-  assert.equal(notched.metricsReports.at(-1).wing, 116)
+  assert.equal(notched.metricsReports.at(-1).wing, 75)
   notched.cleanup()
+
+  // 3b. Real DOM child measurement ignores the 116px grid-stretched track width and hovering scale(1.08), tightening wing to actual children + padding.
+  const measuredNotched = makeHarness({ isNotched: true, backends: twoBackends })
+  tree = measuredNotched.run()
+  find(tree, n => n.props?.className === 'kode-token-notch').props.ref.current = {
+    querySelector: sel => sel === '.kode-island-host'
+      ? {
+        getBoundingClientRect: () => ({ width: 116 }),
+        scrollWidth: 116,
+        children: [
+          { offsetWidth: 23, getBoundingClientRect: () => ({ width: 24.84 }) },
+          { offsetWidth: 23, getBoundingClientRect: () => ({ width: 23 }) },
+        ],
+        ownerDocument: { defaultView: { getComputedStyle: el => el.offsetWidth === 23 && el.getBoundingClientRect().width > 23 ? { display: 'inline-flex', transform: 'matrix(1.08, 0, 0, 1.08, 0, 0)' } : { display: 'flex', gap: '5px', transform: 'none' } } },
+      }
+      : {
+        getBoundingClientRect: () => ({ width: 116 }),
+        scrollWidth: 116,
+        children: [
+          { offsetWidth: 23, getBoundingClientRect: () => ({ width: 23 }) },
+          { offsetWidth: 25, getBoundingClientRect: () => ({ width: 25.3 }) },
+        ],
+        ownerDocument: { defaultView: { getComputedStyle: () => ({ display: 'flex', gap: '5px', transform: 'none' }) } },
+      },
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  measuredNotched.run(); measuredNotched.run()
+  assert.equal(measuredNotched.metricsReports.at(-1).wing, 73, 'DOM child measurement tightens 3-ring + 66M wing to ceil(53.3 + 19) = 73px without grid-track feedback')
+  measuredNotched.cleanup()
+
+  // 4. Empty camera notch clamps to the 48px wing safety floor.
+  const emptyNotched = makeHarness({ isNotched: true, tokenMetric: 'none', backends: [] })
+  emptyNotched.run(); await new Promise(resolve => setImmediate(resolve)); emptyNotched.run()
+  assert.equal(emptyNotched.metricsReports.at(-1).wing, 48)
+  emptyNotched.cleanup()
 })
 
 test('non-camera cold-start notch resists narrow-viewport flex squashing and remeasures on portal mount', async () => {

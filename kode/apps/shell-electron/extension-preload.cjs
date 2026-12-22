@@ -2,6 +2,43 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron')
 if (process.argv.includes('--kode-dsh-resource-timing')) performance.setResourceTimingBufferSize(1500)
 
 const request = (action, params = {}) => ipcRenderer.invoke('kode:view-request', action, params)
+const WALLPAPER_TIMING_STAGES = new Set([
+  'session-opened',
+  'avatar-library-ready',
+  'video-src-set',
+  'loadeddata',
+  'canplay',
+  'playing',
+  'video-error',
+])
+const WALLPAPER_TIMING_WINDOW_MS = 10000
+const WALLPAPER_TIMING_MAX_PER_WINDOW = 64
+let wallpaperTimingWindowStart = 0
+let wallpaperTimingCount = 0
+const reportWallpaperTiming = entry => {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+  const stage = typeof entry.stage === 'string' ? entry.stage.trim() : ''
+  if (!WALLPAPER_TIMING_STAGES.has(stage)) return false
+  const now = Date.now()
+  if (now - wallpaperTimingWindowStart >= WALLPAPER_TIMING_WINDOW_MS || now < wallpaperTimingWindowStart) {
+    wallpaperTimingWindowStart = now
+    wallpaperTimingCount = 0
+  }
+  if (wallpaperTimingCount >= WALLPAPER_TIMING_MAX_PER_WINDOW) return false
+  wallpaperTimingCount += 1
+  const payload = { level: 'info', event: 'wallpaper-timing', stage }
+  for (const key of ['navId', 'elapsedMs', 'rendererElapsedMs', 'pageMs', 'readyState']) {
+    if (typeof entry[key] === 'number' && Number.isFinite(entry[key])) payload[key] = entry[key]
+  }
+  for (const key of ['hintUsed', 'cacheLikely', 'partnerMain']) {
+    if (typeof entry[key] === 'boolean') payload[key] = entry[key]
+  }
+  for (const key of ['hostKind', 'mode', 'errorKind']) {
+    if (typeof entry[key] === 'string') payload[key] = entry[key].slice(0, 32)
+  }
+  void request('view-diag', payload).catch(() => {})
+  return true
+}
 const listen = (channel, callback) => {
   const handler = (_event, value) => callback(value)
   ipcRenderer.on(channel, handler)
@@ -27,6 +64,7 @@ contextBridge.exposeInMainWorld('kodeDesktop', {
   openPath: file => ipcRenderer.invoke('kode-desktop:workspace-file', 'open', file),
   saveFileAs: file => ipcRenderer.invoke('kode-desktop:workspace-file', 'save', file),
   filePath: file => webUtils.getPathForFile(file),
+  reportWallpaperTiming,
 })
 
 // Mark the document before DSH's own startup script checks embedding mode.

@@ -6,6 +6,8 @@ import { homedir } from 'node:os'
 import {
   FIRST_INTERACTION_EVENTS,
   RENDERER_ERROR_EVENTS,
+  WALLPAPER_DIAGNOSTIC_EVENT,
+  allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticRoute,
   remoteScope,
@@ -13,6 +15,7 @@ import {
   resourceTimingDiagnostics,
   startupDiagnostics,
   viewTiming,
+  wallpaperDiagnostics,
 } from './view-diagnostics.mjs'
 import { configureExtensionProxy, prepareExtensionAssets, recoverExtensionStyles } from './extension-session.mjs'
 import { StableOrigin } from './dsh-origin.mjs'
@@ -461,6 +464,16 @@ export class Views {
       if (typeof params.bootId === 'string' && /^[a-f0-9-]{36}$/i.test(params.bootId)) record.bootId = params.bootId
       remoteScope(record, params)
       return this.log('remote-session', record)
+    }
+    if (params.event === WALLPAPER_DIAGNOSTIC_EVENT) {
+      if (record.extension !== 'kode.new-ui' || record.name !== 'dsh') return
+      const details = wallpaperDiagnostics(params)
+      const now = this.now()
+      if (!details || !allowWallpaperDiagnostic(record, now)) return
+      return this.log(WALLPAPER_DIAGNOSTIC_EVENT, record, {
+        ...details,
+        ...viewTiming(record, now),
+      })
     }
     if (FIRST_INTERACTION_EVENTS.has(params.event)) {
       return this.log(params.event, record, {

@@ -52,6 +52,12 @@ test('a compact HUD can extend below the menu rail without stretching it', () =>
   assert.equal(hud.rect.width, 417)
   assert.equal(hud.menuHeight, 32)
   assert.equal(islandLayout(notched, cutout, collapsed).rect.height, 32)
+
+  const compact = islandLayout(notched, cutout, { width: 164, height: 28, wing: 73 })
+  assert.equal(compact.camera, true)
+  assert.equal(compact.wing, 73)
+  assert.equal(compact.rect.width, 331)
+  assert.equal(compact.rect.height, 32)
 })
 
 test('native Desktop forwards single-click island dismiss on panel blur, owner focus, hide, and external blur', async () => {
@@ -120,6 +126,11 @@ test('native Desktop forwards single-click island dismiss on panel blur, owner f
   })
 
   desktop.childCreated(owner, child, { frameName: 'kode-token-island' })
+  assert.equal(desktop.islands.get(owner).wing, 116, 'initial wing starts at DEFAULT_WING_WIDTH before metrics arrive')
+  desktop.resizeIsland(owner, { width: 164, height: 28, wing: 73 })
+  assert.equal(desktop.islands.get(owner).wing, 73, 'compact measured wing below 116px is preserved')
+  desktop.resizeIsland(owner, { width: 96, height: 28, wing: 24 })
+  assert.equal(desktop.islands.get(owner).wing, 48, 'wing clamps to the 48px safety floor')
 
   child.emit('blur')
   assert.deepEqual(sent.at(-1), { channel: 'kode-desktop:island-dismiss', payload: { reason: 'blur' } })

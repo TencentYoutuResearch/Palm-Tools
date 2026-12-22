@@ -4,6 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW,
+  WALLPAPER_DIAGNOSTIC_WINDOW_MS,
+  WALLPAPER_TIMING_STAGES,
+  allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticId,
   diagnosticRoute,
@@ -12,6 +16,7 @@ import {
   remoteScope,
   startupDiagnostics,
   viewTiming,
+  wallpaperDiagnostics,
 } from '../view-diagnostics.mjs'
 
 test('view diagnostics rotate and retain coordinates without recording URLs or identifiers', async t => {
@@ -109,4 +114,142 @@ test('resource timing preserves public entry points and fingerprints private pat
       { url: 'http://127.0.0.1:1234/assets/index-DhwETCdw.js', initiatorType: 'script', startMs: 12, durationMs: 5900, endMs: 5913 },
     ],
   })
+})
+
+test('wallpaperDiagnostics keeps whitelisted stages, numeric timings, booleans and enums while stripping sensitive or unknown fields', () => {
+  for (const stage of WALLPAPER_TIMING_STAGES) {
+    const parsed = wallpaperDiagnostics({ stage, navId: 7, elapsedMs: 18.4, pageMs: 512.6, hintUsed: true })
+    assert.equal(parsed?.phase, 'dsh-wallpaper')
+    assert.equal(parsed?.stage, stage)
+    assert.equal(parsed?.navId, 7)
+    assert.equal(parsed?.rendererElapsedMs, 18)
+    assert.equal(parsed?.pageMs, 513)
+    assert.equal(parsed?.hintUsed, true)
+  }
+
+  const sanitized = wallpaperDiagnostics({
+    event: 'wallpaper-timing',
+    stage: 'playing',
+    navId: 3,
+    elapsedMs: 94.2,
+    pageMs: 1620.8,
+    hintUsed: true,
+    cacheLikely: true,
+    partnerMain: false,
+    hostKind: 'remote',
+    mode: 'motion',
+    readyState: 4,
+    errorKind: 'PlayError',
+    url: 'http://127.0.0.1:6712/api/kode/avatars/background?avatar=gallery%2Fsecret-girl&token=tok_secret_99',
+    src: '/Users/alice/private/wallpaper.mp4',
+    path: '/Users/alice/private/wallpaper.mp4',
+    sessionId: 'sess-secret-plaintext-12345',
+    avatarId: 'gallery/secret-girl',
+    botId: 'bot-secret',
+    token: 'tok_secret_99',
+    host: 'ssh:10.88.99.100/home/alice',
+    message: 'secret-message',
+    unknownExtra: { nested: 'secret' },
+  })
+  assert.deepEqual(sanitized, {
+    phase: 'dsh-wallpaper',
+    stage: 'playing',
+    navId: 3,
+    rendererElapsedMs: 94,
+    pageMs: 1621,
+    hintUsed: true,
+    cacheLikely: true,
+    partnerMain: false,
+    hostKind: 'remote',
+    mode: 'motion',
+    readyState: 4,
+  })
+  assert.doesNotMatch(
+    JSON.stringify(sanitized),
+    /secret|tok_|alice|127\.0\.0\.1|10\.88|sessionId|avatarId|botId|wallpaper\.mp4|PlayError/,
+  )
+
+  const videoErr = wallpaperDiagnostics({
+    stage: 'video-error',
+    navId: 4,
+    elapsedMs: -0,
+    pageMs: 640,
+    hintUsed: false,
+    hostKind: 'local',
+    mode: 'motion',
+    readyState: -0,
+    errorKind: 'MediaError(4)',
+  })
+  assert.deepEqual(videoErr, {
+    phase: 'dsh-wallpaper',
+    stage: 'video-error',
+    navId: 4,
+    rendererElapsedMs: 0,
+    pageMs: 640,
+    hintUsed: false,
+    hostKind: 'local',
+    mode: 'motion',
+    readyState: 0,
+    errorKind: 'MediaError(4)',
+  })
+  assert.equal(Object.is(videoErr.rendererElapsedMs, 0), true)
+  assert.equal(Object.is(videoErr.readyState, 0), true)
+})
+
+test('wallpaperDiagnostics rejects invalid stages and filters non-finite, negative or out-of-range fields', () => {
+  for (const invalid of [
+    null,
+    undefined,
+    'playing',
+    ['playing'],
+    {},
+    { stage: '' },
+    { stage: '   ' },
+    { stage: 42 },
+    { stage: 'unknown-stage', elapsedMs: 10 },
+    { stage: 'http://127.0.0.1/?token=secret', pageMs: 100 },
+  ]) {
+    assert.equal(wallpaperDiagnostics(invalid), null)
+  }
+
+  const filtered = wallpaperDiagnostics({
+    stage: 'loadeddata',
+    navId: 0,
+    elapsedMs: Number.NaN,
+    rendererElapsedMs: Number.POSITIVE_INFINITY,
+    pageMs: -12,
+    hintUsed: 'true',
+    cacheLikely: 1,
+    partnerMain: null,
+    hostKind: 'ssh:10.0.0.2/root',
+    mode: 'fullscreen-custom',
+    readyState: 7,
+    errorKind: 'MediaError(99999)',
+  })
+  assert.deepEqual(filtered, {
+    phase: 'dsh-wallpaper',
+    stage: 'loadeddata',
+  })
+
+  assert.deepEqual(
+    wallpaperDiagnostics({
+      stage: 'video-error',
+      navId: 1.5,
+      elapsedMs: -1,
+      pageMs: Number.NEGATIVE_INFINITY,
+      readyState: -1,
+      errorKind: 'CustomLeakyError(/Users/alice/bg.mp4)',
+    }),
+    { phase: 'dsh-wallpaper', stage: 'video-error' },
+  )
+})
+
+test('allowWallpaperDiagnostic caps bursts per window and resets cleanly when window advances', () => {
+  const record = { extension: 'kode.new-ui', name: 'dsh' }
+  for (let i = 0; i < WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW; i += 1) {
+    assert.equal(allowWallpaperDiagnostic(record, 5000 + i), true)
+  }
+  assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW), false)
+  assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_WINDOW_MS - 1), false)
+  assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_WINDOW_MS), true)
 })

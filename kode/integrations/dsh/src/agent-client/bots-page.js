@@ -489,9 +489,15 @@
       setBusy(label); setError('')
       try { return await work() } catch (failure) { setError(failure.message) } finally { setBusy('') }
     }
+    const seedBotPageHint = (targetBot, sessionId) => {
+      if (!sessionId) return
+      if (typeof setSessionAvatarHint === 'function') setSessionAvatarHint('local', sessionId, targetBot?.avatar, { partnerMain: true, botId: targetBot?.id, source: 'bot' })
+      if (typeof markWallpaperSessionOpened === 'function') markWallpaperSessionOpened('local', sessionId, { hintUsed: Boolean(targetBot?.avatar), partnerMain: true })
+      if (targetBot?.avatar && typeof prewarmWallpaperForAvatar === 'function') prewarmWallpaperForAvatar(targetBot.avatar)
+    }
     const message = async target => {
       if (typeof markBotNotificationsRead === 'function') markBotNotificationsRead(target)
-      if (target.main_session_id) { await openSession(target.main_session_id); return }
+      if (target.main_session_id) { seedBotPageHint(target, target.main_session_id); await openSession(target.main_session_id); return }
       // First chat with a newly configured bot without an active session: let it greet proactively!
       const greeted = await task('greet', async () => {
         const result = await greetPartner(target.id)
@@ -499,15 +505,17 @@
         void refreshBots()
         return result
       })
-      if (greeted?.sessionId) { if (!partnerSettingsPending(target.id)) await openSession(greeted.sessionId); return }
+      if (greeted?.sessionId) { if (!partnerSettingsPending(target.id)) { seedBotPageHint(target, greeted.sessionId); await openSession(greeted.sessionId) } return }
       selectTab('roster')
       setStarting({ bot: target, message: '', workspace: target.workspace ?? '', key: `bot-${target.id}-${Date.now()}` })
     }
     const start = () => task('start', async () => {
       const result = await botsCall({ action: 'start', id: starting.bot.id, message: starting.message, workspace: starting.workspace, idempotency_key: starting.key })
+      const targetBot = starting.bot
       setStarting(null); setFallbackSettings(null)
-      if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(starting.bot.id, result.sessionId)
+      if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(targetBot.id, result.sessionId)
       void refreshBots()
+      seedBotPageHint(targetBot, result.sessionId)
       await openSession(result.sessionId)
     })
     const build = template => task('builder', async () => {
@@ -518,7 +526,7 @@
       const result = await createBot(draftBot, skills, note => setBusy(note), { routines, enableRoutines: true, connectors, greet: true })
       setQuickCreate(false); setQuickTemplate(null); selectTab('roster'); setSelected(result.bot.id)
       if (result.failed.length) setError(kodeT('伙伴已创建，这些没设置成功，可以在伙伴设置里重试：{list}', { list: result.failed.join('、') }))
-      if (result.sessionId) await openSession(result.sessionId)
+      if (result.sessionId) { seedBotPageHint(result.bot, result.sessionId); await openSession(result.sessionId) }
     })
     const openQuickForm = (template = null) => {
       selectTab('create')
@@ -575,7 +583,7 @@
       selectTab('roster'); setSelected(result.bot.id)
       if (result.failed.length) setError(kodeT('伙伴已创建，这些没设置成功，可以在伙伴设置里重试：{list}', { list: result.failed.join('、') }))
       else if (routines.length) setNotice(kodeT('伙伴已创建。{list} 已建好但先暂停，到伙伴设置 → 关注与定时里打开。', { list: routines.map(row => row.name).join('、') }))
-      if (result.sessionId) await openSession(result.sessionId)
+      if (result.sessionId) { seedBotPageHint(result.bot, result.sessionId); await openSession(result.sessionId) }
     })
     const fallbackBot = fallbackSettings ? bot(fallbackSettings.botId) : undefined
     const orderedBots = typeof botLastActiveAt === 'function'

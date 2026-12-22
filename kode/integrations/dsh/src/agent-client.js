@@ -102,19 +102,30 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         })
         connect()
         // The local Host relays directory changes from its SSH portals too.
-        const directory = typeof EventSource === 'undefined' ? undefined : new EventSource(transport.path('/api/kode/runtimes', 'local'))
+        // Prefer the notification stream the window already holds; a separate
+        // `/api/kode/runtimes` EventSource would take another of the page's six
+        // HTTP/1.1 connections from media and API reads.
         let revision = 0
         const align = () => { void refreshWorkspaceDirectory({ invalidated: true }) }
-        if (directory) {
-          directory.onopen = () => { revision = 0; align() }
-          directory.addEventListener('directory_changed', event => {
-            const next = JSON.parse(event.data).revision
-            if (!Number.isSafeInteger(next) || next <= revision) return
-            revision = next
-            align()
-          })
+        const changed = next => {
+          if (!Number.isSafeInteger(next) || next <= revision) return
+          revision = next
+          align()
         }
-        return () => { directory?.close(); events?.close(); stopRuntimes?.(); unsubscribe(); transport = undefined }
+        let directory, stopDirectory
+        if (typeof notifications?.onDirectoryChanged === 'function') {
+          stopDirectory = notifications.onDirectoryChanged((host, data) => {
+            if (host !== 'local') return
+            // Revision 0 is sent on every (re)connection, like `onopen` below.
+            if (data?.revision === 0) { revision = 0; align(); return }
+            changed(data?.revision)
+          })
+        } else if (typeof EventSource !== 'undefined') {
+          directory = new EventSource(transport.path('/api/kode/runtimes', 'local'))
+          directory.onopen = () => { revision = 0; align() }
+          directory.addEventListener('directory_changed', event => changed(JSON.parse(event.data).revision))
+        }
+        return () => { directory?.close(); stopDirectory?.(); events?.close(); stopRuntimes?.(); unsubscribe(); transport = undefined }
       }, 'kode.transport-binding')
     })
     ctx.slots.inject('conversation.input.activity', () => {
