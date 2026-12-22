@@ -132,6 +132,10 @@ export function rendererError(message) {
   }
 }
 
+const publicResourcePaths = new Set(['/', '/combo', '/combo.js', '/combo.css', '/favicon.ico',
+  '/plugins/', '/api/kode/avatars/media', '/api/kode/terminal-font.ttf'])
+const publicBundlePath = /^\/assets\/index-[\w-]{6,32}\.(?:js|css)$/
+
 const resourceInitiators = new Set(['script', 'link', 'css', 'img', 'image', 'iframe',
   'audio', 'video', 'fetch', 'xmlhttprequest', 'beacon', 'other'])
 
@@ -145,7 +149,7 @@ export function resourceTimingDiagnostics(sample) {
       if (!['http:', 'https:'].includes(url.protocol)) return []
       // Keep known public entry points. Other paths can encode signed URLs,
       // local filenames, or user data. Hash those paths for correlation.
-      const publicPath = /^\/(?:|combo(?:\.(?:js|css))?|favicon\.ico)$/.test(url.pathname)
+      const publicPath = publicResourcePaths.has(url.pathname) || publicBundlePath.test(url.pathname)
       return [{
         url: url.origin + (publicPath ? url.pathname : ''),
         ...(!publicPath && { pathId: diagnosticId(url.pathname) }),
