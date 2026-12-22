@@ -292,6 +292,8 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-hero-controls .kode-trigger{max-width:100%;white-space:nowrap;flex-shrink:0}
 .kode-hero-controls .kode-trigger>svg,.kode-hero-controls .kode-trigger>.kode-hub-settings .kode-agent-row-head{flex-wrap:wrap}
 [data-composer-seat]>:has(.kode-goal-bar){row-gap:0}
+/* Cancel the transient line Lexical's IME sentinel adds after a trailing pasted newline (composer-height-guard.js). */
+[data-input-scroll][data-kode-composer-trailing-sentinel]{margin-bottom:var(--kode-composer-sentinel-offset,0px)}
 .kode-subagents-dock{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;max-width:100%;margin:0 auto 6px;flex:none;font-size:13px;color:var(--dsw-alias-label-primary)}
 .kode-subagents-pill{--kode-pill-bg:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1));--kode-pill-seam:var(--kode-pill-bg);position:relative;display:inline-flex;align-items:center;box-sizing:border-box;height:30px;max-width:min(100%,calc(100vw - 32px));padding:0 11px 0 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;corner-shape:round;background:var(--kode-pill-bg);color:inherit;font:inherit;font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums;cursor:pointer;isolation:isolate;overflow:visible;box-shadow:0 2px 8px color-mix(in srgb,#000 10%,transparent);transition:border-color 160ms ease,background-color 160ms ease,box-shadow 180ms ease}
 .kode-subagents-pill[data-has-avatars]{padding:0 11px 0 6px}

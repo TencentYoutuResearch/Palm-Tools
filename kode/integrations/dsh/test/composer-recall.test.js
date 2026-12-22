@@ -8,6 +8,7 @@ const source = await readAgentClientSource()
 const helpers = source.slice(source.indexOf('// Composer recall:'), source.indexOf('var directoryBindingCache'))
 const component = source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function SteeringControls'))
 const guard = readFileSync(new URL('../src/agent-client/composer-arrow-guard.js', import.meta.url), 'utf8')
+const heightGuard = readFileSync(new URL('../src/agent-client/composer-height-guard.js', import.meta.url), 'utf8')
 function memoryStorage() {
   const rows = new Map()
   return { getItem: key => rows.get(key) ?? null, setItem: (key, value) => rows.set(key, String(value)), removeItem: key => rows.delete(key) }
@@ -18,7 +19,7 @@ function load(storage = memoryStorage()) {
     useState: () => [null, () => {}], React: { Fragment: 'fragment', useLayoutEffect: fn => fn() },
     IconPaperPlaneOutlineRegular: 'plane', fetchHost: async () => ({ ok: true }), parseHostJson: async () => ({}),
     setTimeout: () => 0, clearTimeout() {} }
-  vm.runInNewContext(helpers + guard + component, scope)
+  vm.runInNewContext(helpers + guard + heightGuard + component, scope)
   return scope
 }
 const user = (text, time, kind = 'user') => ({ kind, data: { time, source: { kind: 'user' }, content: [{ type: 'text', text }] } })
@@ -259,7 +260,7 @@ test('remote @bot submissions dispatch to the bot session instead of answering l
   }
   const slots = []
   scope.useState = value => { const at = slots.length; slots[at] = value; return [slots[at], next => { slots[at] = next; receipts.push(next) }] }
-  vm.runInNewContext(guard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
+  vm.runInNewContext(guard + heightGuard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
   const chip = '<kode-ref kind="bot" name="GameMaster" id="bot_1" node="Mac-Studio" node_id="node-1" transport="cloud" session="10" />'
   assert.equal(scope.composerBotDispatch(`${chip} 帮我分析下`).content, '帮我分析下', 'legacy inline markup still parses')
   assert.equal(scope.composerBotDispatch('<kode-ref kind="bot" name="柚子PM" node="local" id="bot_2" session="s1" /> 你好'), null)
@@ -333,7 +334,7 @@ test('a dispatch to an older Kode shows that no report can come back', async () 
   const slots = []
   let cursor = 0
   scope.useState = value => { const at = cursor++; if (!(at in slots)) slots[at] = value; return [slots[at], next => { slots[at] = next; receipts.push(next) }] }
-  vm.runInNewContext(guard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
+  vm.runInNewContext(guard + heightGuard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
   const keyboard = {
     snapshot: { phase: 'plain', draft: '<kode-ref kind="bot" name="GameMaster" node="Mac-Studio" node_id="n" session="10" /> 走查', references: [] },
     caretSpan: () => ({ start: 0, end: 0 }), editor: { getRootElement: () => null }, arbitrate: () => 'pass', submit() {},
@@ -368,7 +369,7 @@ test('dispatch receipt renders no withdraw button while pending and preserves ca
   const slots = []
   let cursor = 0
   scope.useState = value => { const at = cursor++; if (!(at in slots)) slots[at] = value; return [slots[at], next => { slots[at] = next }] }
-  vm.runInNewContext(guard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
+  vm.runInNewContext(guard + heightGuard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
   const keyboard = {
     snapshot: { phase: 'plain', draft: '<kode-ref kind="bot" name="GameMaster" node="Mac-Studio" node_id="node-1" session="10" /> 走查', references: [] },
     caretSpan: () => ({ start: 0, end: 0 }), editor: { getRootElement: () => null }, arbitrate: () => 'pass', submit() {},
