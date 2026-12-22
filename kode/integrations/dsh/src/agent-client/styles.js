@@ -819,6 +819,14 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]{
 .kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);filter:contrast(1.06) saturate(1.06)}
 .kode-scene-video[data-scene-mode="motion"]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 78%,transparent 100%)}
 body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 78%,transparent 100%)}
+/* DSH keeps the pinned session-panel end reserve whenever its probe carries
+   [data-session-panel-reserve], even when the probe's sub-pixel width (<1px)
+   leaves the docked <aside data-session-panel> unmounted. That empty gutter
+   exposes the macOS frame fill as a large dark block to the right of the chat.
+   Drop only the unused reserve: --dsh-chat-end-inset then returns to 0 and the
+   transcript, composer and #261 scene axis all recenter on their own. The rule
+   is more specific than the upstream :has() rule so style order cannot undo it. */
+html:not(:has([data-sidebar-right-panel][data-sidebar-right-open])) [data-conversation-content]:has([data-chat-aside] [data-session-panel-probe][data-session-panel-reserve]):not(:has([data-chat-aside] [data-session-panel])){--dsh-chat-end-reserve:0px}
 [data-kode-scene] [data-kode-user-bubble]{background:var(--dsw-specific-bubble,var(--dsw-alias-bg-module-platform));border:.5px solid var(--dsw-alias-border-l2)}
 .kode-editable-avatar{display:inline-flex;position:relative;flex:none}
 .kode-avatar-edit-mark{position:absolute;right:-6px;bottom:-5px;display:flex;align-items:center;justify-content:center;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}
