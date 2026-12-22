@@ -135,16 +135,26 @@ test('signature/download failure leaves an explicit install retry available', as
 test('Electron installs signed updates and leaves portable downloads available for retry', async () => {
   const calls: string[] = []
   let manual = true
+  let emitProgress: ((payload: unknown) => void) | undefined
   const kodeShell = {
     async invoke(command: string) {
       calls.push(command)
+      if (command === 'updates.download' && !manual) {
+        emitProgress?.({ id: 'release', transferred: 25, total: 100 })
+        assert.equal(get(updates).downloaded, 25)
+        assert.equal(get(updates).contentLength, 100)
+        assert.equal(get(updates).phase, 'downloading')
+      }
       if (command === 'app.getVersion') return '1.0.0'
       if (command === 'check_app_update') {
         return { update: { id: 'release', version: '2.0.0', manual, body: 'Notes' }, pendingVersion: null }
       }
     },
     onChannel: () => () => {},
-    onEvent: () => () => {},
+    onEvent: (_event: string, cb: (value: unknown) => void) => {
+      emitProgress = cb
+      return () => { emitProgress = undefined }
+    },
     filePath: () => '',
   }
   window.kodeShell = kodeShell
@@ -191,6 +201,7 @@ test('DSH bridge posts serializable state and only accepts actions from the DSH 
   assert.deepEqual(messages, [{
     type: 'kode-app-update', update: { version: '0.4.0', manual: false },
     currentVersion: '0.3.0', phase: 'idle', downloaded: 0, contentLength: null, error: '',
+    beta: false, checked: true, unavailable: false, pendingVersion: null,
   }])
   send('app-update-install')
   await flush()

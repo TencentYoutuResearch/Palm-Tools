@@ -43,7 +43,7 @@ export async function checkForUpdates(): Promise<void> {
     )
     const update = result.update ? createUpdate(result.update) : null
     if (request !== generation) { close(update); return }
-    updates.update(s => ({ ...s, update, pendingVersion: result.pendingVersion, checked: true, unavailable: result.unavailable ?? false, phase: 'idle' }))
+    updates.update(s => ({ ...s, update, pendingVersion: result.pendingVersion ?? null, checked: true, unavailable: result.unavailable ?? false, phase: 'idle' }))
   } catch (error) {
     if (request === generation) updates.update(s => ({ ...s, phase: 'idle', error: String(error) }))
   }

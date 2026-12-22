@@ -49,6 +49,7 @@ export interface ChannelBinding<T> {
 export interface UpdateHandle {
   version: string
   manual?: boolean
+  manualReason?: string
   body?: string | null
   close(): Promise<void>
   downloadAndInstall(callback: (event:
@@ -142,13 +143,23 @@ function electronBridge(native: ElectronHost): HostBridge {
     getVersion: () => invoke('app.getVersion'),
     relaunch: () => invoke('app.relaunch'),
     createUpdate(metadata) {
-      const { id, version, manual, body } = metadata as { id: string; version: string; manual: boolean; body?: string }
+      const { id, version, manual, body, manualReason } = metadata as { id: string; version: string; manual: boolean; body?: string; manualReason?: string }
       return {
-        version, manual, body,
+        version, manual, body, manualReason,
         close: () => invoke('updates.close', { id }),
         async downloadAndInstall(callback) {
           if (!manual) callback({ event: 'Started', data: {} })
-          await invoke('updates.download', { id })
+          let downloaded = 0
+          const stop = native.onEvent('updates.progress', (payload) => {
+            const progress = payload as { id: string; transferred: number; total: number }
+            if (progress.id !== id || !Number.isFinite(progress.total) || progress.total <= 0 ||
+                !Number.isFinite(progress.transferred) || progress.transferred < downloaded) return
+            callback({ event: 'Started', data: { contentLength: progress.total } })
+            callback({ event: 'Progress', data: { chunkLength: progress.transferred - downloaded } })
+            downloaded = progress.transferred
+          })
+          try { await invoke('updates.download', { id }) }
+          finally { stop() }
           if (!manual) callback({ event: 'Finished' })
         },
       }
