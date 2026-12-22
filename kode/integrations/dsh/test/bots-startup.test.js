@@ -142,9 +142,11 @@ test('whenDshStartupSettled defers background work until composer and directory 
   assert.equal(ranA, 0)
 
   scope.markDshStartup('session-directory-loaded')
-  assert.equal(ranA, 0, 'waiting for composer-editable or session-directory-complete')
+  assert.equal(ranA, 0, 'waiting for composer-editable and session-directory-complete')
   scope.markDshStartup('composer-editable')
-  assert.equal(ranA, 1, 'flushes immediately once both directory and composer are ready')
+  assert.equal(ranA, 0, 'keeps background fetches deferred until session-directory-complete')
+  scope.markDshStartup('session-directory-complete')
+  assert.equal(ranA, 1, 'flushes immediately once both composer and full directory are ready')
   assert.equal(ranCancelled, 0, 'cancelled callback does not fire')
 
   scope.whenDshStartupSettled(() => { ranB += 1 })

@@ -15,7 +15,7 @@ export const DIRECTORY_PATH = '/api/kode/host-directory'
 // rechecked, since a live tab writes its transcript on the first prompt.
 const transcriptStates = new WeakMap(), MISS_RECHECK_MS = 60_000
 const DIRECTORY_TRANSCRIPT_CONCURRENCY = 4
-const DIRECTORY_TRANSCRIPT_BATCH = 64
+const DIRECTORY_TRANSCRIPT_BATCH = 256
 function transcriptState(client) {
   let state = transcriptStates.get(client)
   if (!state) { state = { seen: new Map(), jobs: new Map(), running: false, batchSupported: true }; transcriptStates.set(client, state) }
@@ -39,7 +39,11 @@ export async function hasTranscript(client, tab) {
   return available
 }
 async function checkTranscriptsBatch(client, state, batch) {
-  const tabs = batch.map(([, tab]) => ({ backend_key: tab.backend_key, session_id: tab.session_id, cwd: tab.cwd }))
+  const tabs = batch.map(([, tab]) => ({
+    backend_key: typeof tab.backend_key === 'string' ? tab.backend_key : '',
+    session_id: typeof tab.session_id === 'string' ? tab.session_id : '',
+    cwd: typeof tab.cwd === 'string' ? tab.cwd : '',
+  }))
   const result = await client.call('/api/v1/messaging/workbench/transcripts/check', { tabs, tail_bytes: 4096 })
   if (!Array.isArray(result?.available) || result.available.length !== batch.length) {
     throw new Error('invalid batch transcript check response')
@@ -60,7 +64,8 @@ function deferTranscript(client, tab, onSettled) {
     state.running = true
     const startedAt = performance.now()
     let totalChecked = 0
-    let usedBatch = false
+    let batchedCount = 0
+    let fallbackCount = 0
     void (async () => {
       try {
         while (state.jobs.size) {
@@ -70,7 +75,7 @@ function deferTranscript(client, tab, onSettled) {
             try {
               await checkTranscriptsBatch(client, state, batch)
               totalChecked += batch.length
-              usedBatch = true
+              batchedCount += batch.length
               continue
             } catch {
               state.batchSupported = false
@@ -78,12 +83,18 @@ function deferTranscript(client, tab, onSettled) {
           }
           const batch = [...state.jobs.entries()].slice(0, DIRECTORY_TRANSCRIPT_CONCURRENCY)
           await Promise.all(batch.map(async ([key, next]) => {
-            try { await hasTranscript(client, next); totalChecked += 1 } finally { state.jobs.delete(key) }
+            try { await hasTranscript(client, next); totalChecked += 1; fallbackCount += 1 } finally { state.jobs.delete(key) }
           }))
         }
       } finally {
         state.running = false
-        startupTrace('directory-transcripts', { count: totalChecked, duration_ms: Math.round(performance.now() - startedAt), batched: usedBatch })
+        startupTrace('directory-transcripts', {
+          count: totalChecked,
+          batched_count: batchedCount,
+          fallback_count: fallbackCount,
+          duration_ms: Math.round(performance.now() - startedAt),
+          batched: batchedCount > 0 && fallbackCount === 0,
+        })
         onSettled()
       }
     })()

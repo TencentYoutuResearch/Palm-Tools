@@ -282,6 +282,7 @@ test('deferred sidebar transcript checks batch via transcripts/check when suppor
       if (path.endsWith('/workspaces')) return { revision: 0, value: null }
       if (path.endsWith('/node')) return { node_id: 'here' }
       if (path.endsWith('/transcripts/check')) {
+        assert.ok(body.tabs.every(t => typeof t.backend_key === 'string' && typeof t.session_id === 'string' && typeof t.cwd === 'string'))
         return { available: body.tabs.map((_, idx) => idx % 2 === 0) }
       }
       throw new Error(`unexpected call: ${path}`)

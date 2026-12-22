@@ -713,9 +713,12 @@ async fn workbench_transcript(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(in
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TranscriptCheckItem {
-    backend_key: String,
-    session_id: String,
-    cwd: String,
+    #[serde(default)]
+    backend_key: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -740,17 +743,23 @@ async fn workbench_transcripts_check(
     let mut execution = None;
     let mut resolved = Vec::with_capacity(input.tabs.len());
     for tab in input.tabs {
-        if !valid_id(&tab.session_id) || !std::path::Path::new(&tab.cwd).is_absolute() {
+        let (Some(backend_key), Some(session_id), Some(cwd)) =
+            (tab.backend_key, tab.session_id, tab.cwd)
+        else {
+            resolved.push(None);
+            continue;
+        };
+        if backend_key.is_empty() || !valid_id(&session_id) || !std::path::Path::new(&cwd).is_absolute() {
             resolved.push(None);
             continue;
         }
-        let bound = super::agents::bound_backend(&catalog, &tab.backend_key, &tab.session_id)
+        let bound = super::agents::bound_backend(&catalog, &backend_key, &session_id)
             .transpose()
             .ok()
             .flatten();
-        let mut config = bound.or_else(|| catalog.history_backend(&tab.backend_key));
+        let mut config = bound.or_else(|| catalog.history_backend(&backend_key));
         if config.is_none()
-            && kode_core::session::jsonl_tail::Backend::from_backend_key(&tab.backend_key).is_none()
+            && kode_core::session::jsonl_tail::Backend::from_backend_key(&backend_key).is_none()
         {
             if execution.is_none() {
                 execution = Some(super::agents::execution_catalog(&hub).await.ok());
@@ -758,41 +767,20 @@ async fn workbench_transcripts_check(
             if let Some(Some(agents)) = execution.as_ref() {
                 config = agents
                     .backends
-                    .get(agents.canonical_key(&tab.backend_key))
+                    .get(agents.canonical_key(&backend_key))
                     .cloned();
             }
         }
         let protocol = config
             .as_ref()
-            .map(|cfg| cfg.protocol_key(&tab.backend_key))
-            .unwrap_or(&tab.backend_key);
+            .map(|cfg| cfg.protocol_key(&backend_key))
+            .unwrap_or(&backend_key);
         let backend = kode_core::session::jsonl_tail::Backend::from_backend_key(protocol);
-        resolved.push(backend.map(|b| (b, tab.cwd, tab.session_id)));
+        resolved.push(backend.map(|b| (b, cwd, session_id)));
     }
     let tail_bytes = input.tail_bytes.unwrap_or(4096).clamp(4096, 64 * 1024 * 1024);
-    let available = tokio::task::spawn_blocking(move || -> Vec<bool> {
-        resolved
-            .into_iter()
-            .map(|entry| {
-                // Keep unreadable/unsupported formats listed, matching single-tab `hasTranscript`.
-                let Some((backend, cwd, session_id)) = entry else {
-                    return true;
-                };
-                if let Some(path) = kode_core::session::jsonl_tail::resolve_transcript_path(
-                    backend,
-                    std::path::Path::new(&cwd),
-                    &session_id,
-                ) {
-                    return super::transcript::available_uncompressed(&path, tail_bytes).unwrap_or(true);
-                }
-                if let Some(path) =
-                    kode_core::session::jsonl_tail::find_compressed_codex_session(backend, &session_id)
-                {
-                    return super::transcript::available_compressed(&path, tail_bytes).unwrap_or(true);
-                }
-                false
-            })
-            .collect()
+    let available = tokio::task::spawn_blocking(move || {
+        super::transcript::check_batch(&resolved, tail_bytes)
     })
     .await
     .map_err(anyhow::Error::from)?;
@@ -1260,6 +1248,22 @@ mod archive_visibility_tests {
         assert_eq!(input.sessions[2].dto["status"], "idle");
         enforce_archive_visibility(&mut input, &Default::default());
         assert_eq!(input.sessions[2].dto["status"], "idle");
+    }
+
+    #[test]
+    fn transcript_check_batch_accepts_null_and_missing_tab_fields() {
+        let batch: TranscriptCheckBatch = serde_json::from_value(json!({
+            "tabs": [
+                {"backend_key": "codex", "session_id": null, "cwd": "/tmp"},
+                {"backend_key": null, "cwd": null},
+                {"backend_key": "tclaude", "session_id": "abc", "cwd": "/tmp"}
+            ],
+            "tail_bytes": 4096
+        })).unwrap();
+        assert_eq!(batch.tabs.len(), 3);
+        assert!(batch.tabs[0].session_id.is_none());
+        assert!(batch.tabs[1].backend_key.is_none());
+        assert_eq!(batch.tabs[2].session_id.as_deref(), Some("abc"));
     }
 }
 #[derive(Deserialize)]
