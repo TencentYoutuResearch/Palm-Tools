@@ -273,7 +273,7 @@ GET /api/ext/v1/events/stream?kinds=…&owner=self&label=…&after=<cursor>   (S
 
 伙伴替用户盯进度靠这几样，都在 `messaging/ext`：
 
-- **任务板**（`tasks.rs`，表 `bot_tasks`）：状态 `planned / in_progress / waiting / needs_user / done / cancelled`，可关联执行会话。关联会话完成一轮、提问、结束时，Kode 把情况排队发到伙伴主对话让它跟进；进行中但 2 小时没动静、或过了截止时间，提醒一次伙伴并通知用户。`kind: plan` 的计划等用户批准，批准后按步骤建任务再通知伙伴开始；`kind: outbound` 是伙伴起草、等用户确认的对外消息，由 dsh 发送。接口 `GET/POST /api/v1/messaging/workbench/bot-tasks {action: upsert|delete|approve|reject}`。
+- **任务板**（`tasks.rs`，表 `bot_tasks`）：状态 `planned / in_progress / waiting / needs_user / done / cancelled`，可关联执行会话。关联会话完成一轮、提问、结束时，Kode 把情况排队发到伙伴主对话让它跟进；进行中但 2 小时没动静、或过了截止时间，提醒一次伙伴并通知用户。`kind: plan` 的计划等用户批准，批准后按步骤建任务再通知伙伴开始；`kind: outbound` 是伙伴起草、等用户确认的对外消息，由 dsh 发送。接口 `GET/POST /api/v1/messaging/workbench/bot-tasks {action: upsert|delete|approve|reject}`；`POST /api/v1/messaging/workbench/notify-main {owner_partner_id, text, key, task_id?, partner_task_id?}` 可将带 `key` 的任务提示排队到伙伴主对话，供 dsh 的 `kodeBotTasks.notifyMain` 调用。
 - **进度快照**（`progress.rs`）：`GET /api/v1/messaging/workbench/progress?since&workspace&bot`，返回这段时间有动静的会话及最后结论、在等人处理的会话、这些目录的 Git 提交、任务板。
 - **提醒**（`attention.rs`）：伙伴的通知走同一处；名单上的 `quiet_hours`（可跨午夜）内先攒着，结束后合成一条。
 - **伙伴的工具**（dsh `bot-tools.js`）：`bot_tasks_list`、`bot_task_update`、`bot_plan_propose`、`kode_progress_snapshot`、`bot_schedules_list / upsert / delete`；`kode_sessions_create` 可带 `task_id` 关联任务。伙伴的 `outbound: draft` 让 `wecom_message_send` 变成草稿。

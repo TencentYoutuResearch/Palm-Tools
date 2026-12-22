@@ -8,15 +8,23 @@ function clone(value) {
 
 function fakeAdmin() {
   const tasks = []
+  const notified = []
   const bots = [
     { id: 'partner-secretary', name: '企微秘书', avatar: 'secretary.png' },
     { id: 'partner-review', name: '评审伙伴' },
   ]
   return {
     tasks,
+    notified,
     async call(path, body) {
       if (path.endsWith('/workbench/bots')) return { bots: clone(bots) }
       if (path.endsWith('/workbench/bot-tasks') && body === undefined) return { tasks: clone(tasks) }
+      if (path.endsWith('/workbench/notify-main')) {
+        if (!body?.owner_partner_id || !body?.text) throw new Error('owner_partner_id and text are required')
+        if (!bots.some(bot => bot.id === body.owner_partner_id)) throw new Error('unknown ownerPartnerId')
+        notified.push(clone(body))
+        return { ok: true, delivery: 'session-message', owner_partner_id: body.owner_partner_id }
+      }
       if (!path.endsWith('/workbench/bot-tasks') || body?.action !== 'upsert') throw new Error(`unexpected call ${path}`)
       const input = body.task ?? {}
       if (!input.id) {
@@ -158,4 +166,40 @@ test('kodeBotTasks preserves closed tasks, supports resolve, and verifies agent 
   const partners = await bridge.listPartners()
   assert.deepEqual(partners.map(row => row.id), ['partner-secretary', 'partner-review'])
   assert.equal(partners[0].name, '企微秘书')
+})
+
+test('kodeBotTasks.notifyMain sends a keyed task prompt to the partner main conversation', async () => {
+  const admin = fakeAdmin()
+  const bridge = createKodeBotTasks(admin)
+
+  assert.equal((await bridge.notifyMain({ ownerPartnerId: '', text: '处理消息' })).code, 'owner_partner_required')
+  assert.equal((await bridge.notifyMain({ ownerPartnerId: 'partner-secretary', text: '   ' })).code, 'text_required')
+  assert.equal((await bridge.notifyMain({ ownerPartnerId: 'partner-secretary', text: '处理消息', key: 'bad key' })).code, 'invalid_key')
+
+  const result = await bridge.notifyMain({
+    ownerPartnerId: 'partner-secretary',
+    text: '请处理企微群消息',
+    title: '企微自动处理任务',
+    key: 'wecom-chat.auto.uat_123',
+    taskId: 'uat_123',
+    partnerTaskId: 'task-1',
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.delivery, 'session-message')
+  assert.deepEqual(admin.notified, [{
+    owner_partner_id: 'partner-secretary',
+    text: '请处理企微群消息',
+    key: 'wecom-chat.auto.uat_123',
+    task_id: 'uat_123',
+    partner_task_id: 'task-1',
+  }])
+
+  const fallback = await bridge.notifyMain({
+    ownerPartnerId: 'partner-review',
+    text: '没有显式 key 时按 taskId 生成幂等键',
+    taskId: 'uat_456',
+  })
+  assert.equal(fallback.ok, true)
+  assert.equal(admin.notified.at(-1).key, 'notify-main.uat_456')
+  assert.equal(admin.notified.at(-1).title, undefined)
 })

@@ -543,7 +543,7 @@
       let stale = false
       // An in-flight poll may have read the tree before this relay was published.
       void Promise.resolve(sessionTreeStore.pending).then(() => {
-        if (!stale) return refreshSessionTree()
+        if (!stale) return refreshSessionTree({ force: true })
       })
       return () => { stale = true }
     }, [relayRevision])

@@ -708,7 +708,7 @@ test('extension-preload and embed.js forward sanitized wallpaper timing through 
     },
     { argv: [], platform: 'darwin' },
     { setResourceTimingBufferSize() {} },
-    { documentElement: { setAttribute() {}, toggleAttribute() {} } },
+    { documentElement: { setAttribute() {}, toggleAttribute() {}, hasAttribute: () => false } },
     class { observe() {} disconnect() {} },
     { dispatchEvent() {} },
     class {},
