@@ -4,8 +4,8 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2788** 条（其中带占位符的模板 key 385 条）
-- 尚未收录的 UI 文案：**137** 条（出现 141 次）
+- 字典收录源文案：**2798** 条（其中带占位符的模板 key 386 条）
+- 尚未收录的 UI 文案：**131** 条（出现 135 次）
 - 需人工判断的中文字符串：**139** 条（出现 145 次）
 - 其中仍是模板串（`${…}`）：**135** 条（出现 141 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
@@ -22,7 +22,7 @@
 
 | 文件 | 未收录（独立 / 出现） |
 | --- | --- |
-| src/agent-client/bot-profile.js | 78 / 79 |
+| src/agent-client/bot-profile.js | 72 / 73 |
 | src/agent-client/session-panel.js | 13 / 13 |
 | src/agent-client/desktop-panels.js | 10 / 10 |
 | src/agent-client/mentions.js | 9 / 9 |
@@ -95,47 +95,41 @@
 - `2540` 单体技能（SkillHub & 本机）
 - `2541` 与插件包内含技能自动查重；若已被上方插件覆盖将自动提示防重装。
 - `2543` 前往 SkillHub 挑技能 ↗
-- `2637` 默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。
-- `2639` 已保存伙伴设置。
-- `2644` 已把最新配置同步到主对话。
-- `2667` 基本身份
-- `2671` 必填
-- `2672` 在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。
-- `2678` 显示在侧栏伙伴副标题与悬浮资料卡顶部，概括核心分工。
-- `2680` 一句话定位
-- `2680` 例如：逐条审 PR，指出风险
-- `2684` 决定伙伴日常汇报与对话的表达习惯，不影响其技术判断与工具权限。
-- `2689` 角色职责说明
-- `2690` 定义伙伴负责什么、按什么标准做事、何时向你请示；摘要会展示在资料卡「关于」区域。
-- `2694` 修改保存后将自动写入伙伴人设提示词
-- `2699` 头像与对话背景
-- `2700` 点选立即切换
-- `2701` 点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。
-- `2707` 主对话还没跟上这些设置
-- `2710` 一键同步到主对话
-- `2711` 这个伙伴还没有主对话，开始一次对话即可。
-- `2713` 默认工作区已改
-- `2714` 保存后主对话仍留在原目录；要换到新目录请重开对话。
-- `2715` 在新工作区重开对话
-- `2718` 执行引擎与权限
-- `2723` 驱动该伙伴主对话、子任务与定时关注的底层 CLI / Harness。
-- `2729` 留空则跟随所选 Agent 的全局默认模型配置。
-- `2735` 约束该伙伴在所有会话及后台关注任务中可申请的最高权限。
-- `2740` 工作区与代码库范围
-- `2745` 新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。
-- `2768` 对外消息发送策略
-- `2773` 伙伴要发出去的消息会先放进看板「待你处理」，你改好、点发送才会发出。
-- `2790` 专属记忆范围
-- `2791` 该伙伴沉淀的长期偏好与约定隔离在此命名空间下。
-- `2794` 管理记忆
-- `2798` 存放伙伴专属技能、临时脚本与独立产物。
-- `2803` 将过往历史对话重新恢复为该伙伴的当前主对话。
-- `2816` 主对话生命周期
-- `2817` 重新触发伙伴开场问候，或解绑当前主对话以便下次开启全新上下文。
-- `2830` 危险操作
-- `2860` ✓ 已是最新配置
-- `2862` 同步到主对话
-- `2865` 保存更改
+- `2643` 已保存伙伴设置。
+- `2647` 已把最新配置同步到主对话。
+- `2661` 基本身份
+- `2665` 必填
+- `2666` 在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。
+- `2672` 显示在侧栏伙伴副标题与悬浮资料卡顶部，概括核心分工。
+- `2674` 一句话定位
+- `2674` 例如：逐条审 PR，指出风险
+- `2678` 决定伙伴日常汇报与对话的表达习惯，不影响其技术判断与工具权限。
+- `2683` 角色职责说明
+- `2684` 定义伙伴负责什么、按什么标准做事、何时向你请示；摘要会展示在资料卡「关于」区域。
+- `2688` 修改保存后将自动写入伙伴人设提示词
+- `2693` 头像与对话背景
+- `2694` 点选立即切换
+- `2695` 点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。
+- `2701` 主对话还没跟上这些设置
+- `2704` 一键同步到主对话
+- `2705` 这个伙伴还没有主对话，开始一次对话即可。
+- `2716` 执行引擎与权限
+- `2721` 驱动该伙伴主对话、子任务与定时关注的底层 CLI / Harness。
+- `2727` 留空则跟随所选 Agent 的全局默认模型配置。
+- `2733` 约束该伙伴在所有会话及后台关注任务中可申请的最高权限。
+- `2738` 工作区与代码库范围
+- `2767` 对外消息发送策略
+- `2772` 伙伴要发出去的消息会先放进看板「待你处理」，你改好、点发送才会发出。
+- `2789` 专属记忆范围
+- `2790` 该伙伴沉淀的长期偏好与约定隔离在此命名空间下。
+- `2793` 管理记忆
+- `2802` 将过往历史对话重新恢复为该伙伴的当前主对话。
+- `2815` 主对话生命周期
+- `2816` 重新触发伙伴开场问候，或解绑当前主对话以便下次开启全新上下文。
+- `2829` 危险操作
+- `2859` ✓ 已是最新配置
+- `2861` 同步到主对话
+- `2864` 保存更改
 
 ### src/agent-client/bots-page.js
 
@@ -246,7 +240,7 @@
 | 文件 | 行 | 文本 |
 | --- | --- | --- |
 | src/agent-client/bots-page.js | 180 |  ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''} |
-| src/agent-client/bots-page.js | 257 |  : ''}。你会通过看板管理任务，清晰简洁地向用户汇报进展，并在遇到重要决策或风险时主动询问用户。 |
+| src/agent-client/bots-page.js | 256 |  : ''}。你会通过看板管理任务，清晰简洁地向用户汇报进展，并在遇到重要决策或风险时主动询问用户。 |
 | src/agent-client/bot-profile.js | 2426 |  : mcpCount > 0 ? `${mcpCount} 项关联` :  |
 | src/agent-client/mentions.js | 571 |  ? (isRemote ? `远程伙伴 · ${data.node}` :  |
 | src/agent-client/composer.js | 263 |  ? `${who} 未能接收：${receipt.detail \|\|  |
@@ -260,7 +254,7 @@
 | src/agent-client/session-appearance.js | 436 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/capability-hub.js | 381 | ${bot.name} 失败：${syncErr}（点击重试） |
 | src/agent-client/mentions.js | 320 | ${botCount} 伙伴 |
-| src/agent-client/workspace-sidebar.js | 2270 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 2275 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/bots-page.js | 209 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 失败 |
 | src/agent-client/remote-device-conversation.js | 187 | ${displayName} · 运行中 |
@@ -272,12 +266,12 @@
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/session-panel.js | 64 | ${hours} 小时前 |
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
-| src/agent-client/workspace-sidebar.js | 2269 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 2274 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/capability-hub.js | 537 | ${item.name} 全局生效 |
 | src/agent-client/capability-hub.js | 581 | ${item.name} 子会话与定时 Watch 继承 |
 | src/agent-client/capability-hub.js | 345 | ${item.name} 子会话与定时 Watch 继承开关 |
-| src/agent-client/workspace-sidebar.js | 1723 | ${kodeT('SSH 连接')} · ${kodeT(deviceStateLabel?.[sshState] ?? '在线')} |
+| src/agent-client/workspace-sidebar.js | 1728 | ${kodeT('SSH 连接')} · ${kodeT(deviceStateLabel?.[sshState] ?? '在线')} |
 | src/agent-client/account-devices.js | 936 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
 | src/agent-client/remote-device-conversation.js | 441 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/session-panel.js | 62 | ${minutes} 分钟前 |
@@ -289,11 +283,11 @@
 | src/agent-client/mentions.js | 489 | ${node.name} · 远程机器 |
 | src/agent-client/bots-page.js | 153 | ${plugin.name}（仅限指定伙伴） |
 | src/agent-client/bots-page.js | 153 | ${plugin.name}（全局继承） |
-| src/agent-client/bots-page.js | 383 | ${pluginCount} 插件 |
+| src/agent-client/bots-page.js | 376 | ${pluginCount} 插件 |
 | src/agent-client/wecom-settings.js | 137 | ${row.bot_id} · ${kodeT({ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接')}${row.last_mention ? kodeT(' · 最近收到 {time}', { time: new Date(row.last_mention.at).toLocaleString() }) : ''} |
 | src/agent-client/agent-appearance-and-model.js | 1401 | ${sandboxMatchDetail} → ${winnerArtwork?.name ?? kodeT('默认图标')} |
 | src/agent-client/agent-appearance-and-model.js | 66 | ${selected?.name ?? '默认图标'}的背景预览 |
-| src/agent-client/workspace-sidebar.js | 1592 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
+| src/agent-client/workspace-sidebar.js | 1597 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/worktrees-page.js | 498 | ${shortenWorktreePath(repoPath)}（共 ${item.nonPrimary.length} 个独立 Worktree） |
 | src/agent-client/capability-hub.js | 480 | ${skill.name \|\| skill.slug} 子会话与定时 Watch 继承 |
 | src/agent-client/agent-appearance-and-model.js | 148 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
@@ -317,7 +311,7 @@
 | src/agent-client/capability-hub.js | 857 | 「${item.name}」已停用（已保留上次伙伴勾选记录）。 |
 | src/agent-client/capability-hub.js | 854 | 「${item.name}」已切换为全局生效（普通工作区与全部伙伴共享）。 |
 | src/agent-client/capability-hub.js | 856 | 「${item.name}」已更新为仅指定伙伴生效（普通工作区不加载）。 |
-| src/agent-client/bots-page.js | 420 | 专属插件：${plugin.name} |
+| src/agent-client/bots-page.js | 413 | 专属插件：${plugin.name} |
 | src/agent-client/bot-profile.js | 2454 | 为${bot.name}添加插件 |
 | src/agent-client/helpers.js | 232 | 主机返回了无效响应（HTTP ${response.status ?? '未知'}），请检查连接后重试。 |
 | src/agent-client/capability-hub.js | 53 | 仅 ${botCount} 位伙伴 · 普通工作区不加载 |
@@ -325,14 +319,14 @@
 | src/agent-client/bot-profile.js | 2516 | 从 ${bot.name} 移出 ${entry.name} |
 | src/agent-client/mentions.js | 579 | 伙伴: ${data.bots} |
 | src/agent-client/session-appearance.js | 422 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
-| src/agent-client/bots-page.js | 257 | 你是「${cleanName}」${cleanTagline ?  |
+| src/agent-client/bots-page.js | 256 | 你是「${cleanName}」${cleanTagline ?  |
 | src/agent-client/remote-device-conversation.js | 11 | 信号 ${value} |
 | src/agent-client/capability-hub.js | 555 | 全局生效中，点击切换为仅对 ${bot.name} 生效 |
 | src/agent-client/capability-hub.js | 554 | 全局生效中，点击切换为仅面向 ${bot.name} 启用 ${item.name} |
 | src/agent-client/mentions.js | 473 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
 | src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
 | src/agent-client/bot-profile.js | 2450 | 关闭右侧滑块仅将插件从「${bot.name}」移出，不影响其他伙伴；普通工作区不加载伙伴专属插件。 |
-| src/agent-client/bot-profile.js | 2834 | 删除伙伴「${bot.name}」 |
+| src/agent-client/bot-profile.js | 2833 | 删除伙伴「${bot.name}」 |
 | src/agent-client/capability-hub.js | 618 | 单体技能 · ${item.origin \|\| 'SkillHub'} |
 | src/agent-client/remote-device-conversation.js | 1005 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/capability-hub.js | 407 | 取消最后一个伙伴后将停用「${item.name}」（不删除来源仓库），确认？ |

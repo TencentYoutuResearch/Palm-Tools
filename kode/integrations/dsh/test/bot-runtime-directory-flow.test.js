@@ -24,6 +24,13 @@ function findAll(node, predicate, out = []) {
   return out
 }
 
+function textOf(node) {
+  if (node == null || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return (node.children ?? []).map(textOf).join('')
+}
+
 function createHarness(overrides = {}) {
   const stateByInstance = new Map()
   const refByInstance = new Map()
@@ -143,8 +150,10 @@ function createHarness(overrides = {}) {
     slice('  function sortedBotWorkspaces', '  function storedBotFields'),
     slice('  const BOT_OUTBOUND = [', '  function BotAppearanceInline('),
     slice('  // Single unified partner settings page (Proposal A):', '  // Where bots without a chosen workspace keep their own folder.'),
+    slice('  const BOT_SLUG =', '  // Profile card body shared by'),
     slice('  function BotQuickCreateForm(', '  async function wecomCall('),
-    'Object.assign(globalThis, { DirectoryFlow, BotWorkspacePicker, BotSettingsPage, BotSessionSettingsView, BotQuickCreateForm, KodeBotsPage })',
+    slice('  function BotConnectorEditor(', '  function WeComMembers('),
+    'Object.assign(globalThis, { DirectoryFlow, BotWorkspacePicker, BotSettingsPage, BotSessionSettingsView, botProposal, BotQuickCreateForm, KodeBotsPage, BotConnectorEditor })',
   ].join('\n')
 
   vm.runInNewContext(code, scope)
@@ -225,9 +234,14 @@ test('BotSessionSettingsView switching to runtime tab never crashes with or with
   runtimeTabBtn.props.onClick()
   tree = withFactory.renderNode(withFactory.h(withFactory.scope.BotSessionSettingsView, { sessionId: 'sess-1', renderFactorySlot }))
 
-  const [defaultWorkspace] = findAll(tree, n => n.type === 'SelectField' && n.props.label === '默认工作区')
-  assert.match(defaultWorkspace.props.options[0].label, /~\/\.kode\/plugins\/bots\/bot-1/)
-  assert.equal(defaultWorkspace.props.options[0].title, bot.home)
+  assert.equal(findAll(tree, n => n.type === 'SelectField' && n.props.label === '默认工作区').length, 0, 'runtime tab no longer offers a project default_cwd SelectField')
+  const [homeTag] = findAll(tree, n => n.type === 'SettingsTag' && n.props.title === bot.home)
+  assert.ok(homeTag, 'runtime tab displays read-only partner home space tag')
+  assert.match(textOf(homeTag), /~\/\.kode\/plugins\/bots\/bot-1/)
+  const runtimeText = textOf(tree)
+  assert.match(runtimeText, /AGENTS\.md \/ CLAUDE\.md/)
+  assert.match(runtimeText, /关联项目范围.*记忆召回.*派发子会话.*cwd/)
+  assert.doesNotMatch(runtimeText, /默认工作区已改|旧主对话仍在原项目目录/)
   assert.ok(findAll(tree, n => n.type === 'fieldset' && n.props.className?.includes('kode-bot-workspaces-field')).length === 1)
   assert.ok(findAll(tree, n => n.type === 'Button' && n.children?.includes?.('添加文件夹')).length === 1)
   assert.ok(findAll(tree, n => n.type === 'DirectoryBrowserMock' && n.props.name === 'directory.browser').length === 1)
@@ -306,4 +320,229 @@ test('KodeBotsPage opening BotQuickCreateForm forwards slots and renderFactorySl
   assert.equal(findAll(safePage, n => n.type === 'form' && n.props.className?.includes('kode-bot-quick-create')).length, 1)
   assert.equal(findAll(safePage, n => n.type === 'fieldset' && n.props.className?.includes('kode-bot-workspaces-field')).length, 1)
   assert.equal(findAll(safePage, n => n.type === 'Button' && n.children?.includes?.('添加文件夹')).length, 0)
+})
+
+test('Feat-BotHome UI: BotQuickCreateForm and botProposal always emit default_cwd: null while keeping workspaces', () => {
+  const data = {
+    root: '/Users/example/.kode/plugins/bots',
+    bots: [],
+    agents: [{ backend_key: 'codex', name: 'Codex', profile_id: 'codex' }],
+    workspaces: [{ path: '/work/repo-a', title: 'repo-a' }, { path: '/work/repo-b', title: 'repo-b' }],
+    templates: [],
+    routines: [],
+  }
+  const submitted = []
+  const harness = createHarness({
+    CONNECTOR_TYPES: [{ type: 'github', name: 'GitHub', summary: 'GitHub' }],
+    useBots: () => ({ data, error: '' }),
+  })
+  const renderForm = () => harness.renderNode(harness.h(harness.scope.BotQuickCreateForm, {
+    data,
+    busy: false,
+    onSubmit: payload => submitted.push(payload),
+    onCancel: () => {},
+  }))
+
+  let formTree = renderForm()
+  assert.equal(findAll(formTree, n => n.type === 'SelectField' && n.props.label === '默认工作区').length, 0, 'create form must not offer default_cwd selector')
+  assert.match(textOf(formTree), /AGENTS\.md.*CLAUDE\.md\(@AGENTS\.md\)/)
+
+  // Fill name, associate repo-a, toggle GitHub connector, submit
+  const nameInput = findAll(formTree, n => n.type === 'input' && n.props.required === true)[0]
+  nameInput.props.onChange({ target: { value: '研发助手' } })
+  const repoCheckbox = findAll(formTree, n => n.type === 'label' && n.props.title === '/work/repo-a')[0].children.find(c => c?.type === 'input')
+  repoCheckbox.props.onChange({ target: { checked: true } })
+  const ghBtn = findAll(formTree, n => n.type === 'button' && textOf(n).includes('GitHub'))[0]
+  ghBtn.props.onClick()
+
+  formTree = renderForm()
+  const form = findAll(formTree, n => n.type === 'form')[0]
+  form.props.onSubmit({ preventDefault() {} })
+
+  assert.equal(submitted.length, 1)
+  assert.equal(submitted[0].bot.default_cwd, null, 'new bot never binds default_cwd to a project path')
+  assert.deepEqual([...submitted[0].bot.workspaces], ['/work/repo-a'])
+  assert.deepEqual({ ...submitted[0].connectors[0].config }, { workspace: '/work/repo-a', watch_commits: true })
+
+  // Proposal JSON with an absolute default_cwd still normalizes to default_cwd: null
+  const proposed = harness.scope.botProposal(JSON.stringify({ name: '提案伙伴', backend_key: 'codex', default_cwd: '/work/repo-a' }), data.agents)
+  assert.equal(proposed.bot.default_cwd, null)
+})
+
+test('Feat-BotHome UI: KodeBotsPage start dialog displays botHome as read-only dedicated space without project selector', async () => {
+  const calls = []
+  const opened = []
+  const bot = {
+    id: 'bot-1',
+    name: '测试伙伴',
+    backend_key: 'codex',
+    agent: 'Codex',
+    home: '/Users/example/.kode/plugins/bots/bot-1',
+    default_cwd: null,
+    workspace: '/Users/example/.kode/plugins/bots/bot-1',
+    workspaces: ['/work/repo-a'],
+  }
+  const data = {
+    root: '/Users/example/.kode/plugins/bots',
+    bots: [bot],
+    agents: [{ backend_key: 'codex', name: 'Codex', profile_id: 'codex' }],
+    workspaces: [{ path: '/work/repo-a', title: 'repo-a' }],
+    templates: [],
+    routines: [],
+  }
+  const harness = createHarness({
+    useBots: () => ({ data, error: '' }),
+    greetPartner: async () => null,
+    botsCall: async body => { calls.push(body); return { sessionId: 'sess-new' } },
+  })
+  const renderPage = () => harness.renderNode(harness.h(harness.scope.KodeBotsPage, {
+    ui: () => ({ openSession: async id => opened.push(id) }),
+  }))
+
+  let page = renderPage()
+  // Trigger fallback start dialog via 发消息 when greetPartner returns null
+  const msgBtn = findAll(page, n => n.type === 'Button' && textOf(n) === '发消息')[0]
+  msgBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  page = renderPage()
+
+  const startForm = findAll(page, n => n.type === 'form' && n.props.className?.includes('kode-bot-start'))[0]
+  assert.ok(startForm, 'start dialog renders')
+  assert.equal(findAll(startForm, n => n.type === 'SelectField').length, 0, 'start dialog does not invite binding main chat to a project repo')
+  const startText = textOf(startForm)
+  assert.match(startText, /伙伴专属空间/)
+  assert.match(startText, /~\/\.kode\/plugins\/bots\/bot-1/)
+  assert.match(startText, /AGENTS\.md.*CLAUDE\.md\(@AGENTS\.md\)/)
+
+  const textarea = findAll(startForm, n => n.type === 'textarea')[0]
+  textarea.props.onChange({ target: { value: '你好，开始协作' } })
+  page = renderPage()
+  const updatedForm = findAll(page, n => n.type === 'form' && n.props.className?.includes('kode-bot-start'))[0]
+  updatedForm.props.onSubmit({ preventDefault() {} })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'start')
+  assert.equal(calls[0].workspace, bot.home)
+  assert.deepEqual(opened, ['sess-new'])
+})
+
+test('Feat-BotHome UI: legacy bot with default_cwd != bot.home shows gentle migration notice and opens fresh main chat in botHome', async () => {
+  const calls = []
+  const opened = []
+  const legacyBot = {
+    id: 'bot-legacy',
+    name: '旧伙伴',
+    backend_key: 'codex',
+    main_session_id: 'sess-old',
+    home: '/Users/example/.kode/plugins/bots/bot-legacy',
+    default_cwd: '/Users/example/work/repo-a',
+    workspaces: ['/Users/example/work/repo-a'],
+    permission_ceiling: 'default',
+  }
+  const sameHomeBot = {
+    ...legacyBot,
+    id: 'bot-same',
+    default_cwd: '/Users/example/.kode/plugins/bots/bot-legacy/',
+  }
+  const data = {
+    root: '/Users/example/.kode/plugins/bots',
+    bots: [legacyBot, sameHomeBot],
+    agents: [{ backend_key: 'codex', name: 'Codex', profile_id: 'codex' }],
+    workspaces: [{ path: '/Users/example/work/repo-a', title: 'repo-a' }],
+  }
+  const harness = createHarness({
+    useBots: () => ({ data, error: '' }),
+    botsCall: async body => { calls.push(body); return { sessionId: 'sess-migrated' } },
+  })
+
+  let tree = harness.renderNode(harness.h(harness.scope.BotSettingsPage, {
+    bot: legacyBot,
+    data,
+    initialTab: 'runtime',
+    ui: () => ({ openSession: async id => opened.push(id) }),
+  }))
+  const migrationBanner = findAll(tree, n => n.props?.className?.includes?.('kode-bot-home-migration-notice'))[0]
+  assert.ok(migrationBanner, 'legacy bot with external default_cwd shows migration banner')
+  const bannerText = textOf(migrationBanner)
+  assert.match(bannerText, /旧主对话仍在原项目目录/)
+  assert.match(bannerText, /~\/work\/repo-a/)
+  assert.match(bannerText, /~\/\.kode\/plugins\/bots\/bot-legacy/)
+  assert.doesNotMatch(textOf(tree), /默认工作区已改/)
+
+  const migrateBtn = findAll(migrationBanner, n => n.type === 'Button' && textOf(n) === '在伙伴专属空间新建主对话')[0]
+  assert.ok(migrateBtn, 'migration banner offers action button to start main chat in botHome')
+  migrateBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'greet')
+  assert.equal(calls[0].fresh, true)
+  assert.equal(calls[0].force, true)
+  assert.equal(calls[0].workspace, legacyBot.home)
+  assert.deepEqual(opened, ['sess-migrated'])
+
+  // Bot whose default_cwd matches bot.home (even with trailing slash) does not show migration banner
+  const cleanHarness = createHarness({ useBots: () => ({ data, error: '' }) })
+  const cleanTree = cleanHarness.renderNode(cleanHarness.h(cleanHarness.scope.BotSettingsPage, {
+    bot: sameHomeBot,
+    data,
+    initialTab: 'runtime',
+  }))
+  assert.equal(findAll(cleanTree, n => n.props?.className?.includes?.('kode-bot-home-migration-notice')).length, 0)
+})
+
+test('Feat-BotHome UI: BotConnectorEditor workspace prefers existing -> bot.workspaces[0] -> legacy default_cwd -> data.workspaces[0] and never picks bot.home', () => {
+  const baseData = {
+    workspaces: [{ path: '/work/fallback', title: 'fallback' }],
+    mcp_app_catalog: [],
+  }
+  const pickWorkspace = ({ existing = null, bot }) => {
+    const harness = createHarness({
+      useBots: () => ({ data: baseData, error: '' }),
+      connectorMeta: () => ({ type: 'github', name: 'GitHub', tone: 'slate', summary: '' }),
+    })
+    const tree = harness.renderNode(harness.h(harness.scope.BotConnectorEditor, {
+      type: 'github',
+      existing,
+      bot,
+      data: baseData,
+      busy: false,
+      onSave: () => {},
+      onCancel: () => {},
+    }))
+    return findAll(tree, n => n.type === 'SelectField' && n.props.label === '监听本地 Git 工作区')[0]?.props.value
+  }
+
+  assert.equal(
+    pickWorkspace({
+      existing: { config: { workspace: '/work/existing' } },
+      bot: { name: 'A', home: '/bots/a', workspaces: ['/work/assoc'], default_cwd: '/work/legacy' },
+    }),
+    '/work/existing',
+  )
+  assert.equal(
+    pickWorkspace({
+      bot: { name: 'A', home: '/bots/a', workspaces: ['/work/assoc'], default_cwd: '/work/legacy' },
+    }),
+    '/work/assoc',
+  )
+  assert.equal(
+    pickWorkspace({
+      bot: { name: 'A', home: '/bots/a', workspaces: [], default_cwd: '/work/legacy' },
+    }),
+    '/work/legacy',
+  )
+  assert.equal(
+    pickWorkspace({
+      bot: { name: 'A', home: '/bots/a', workspaces: [], default_cwd: '/bots/a' },
+    }),
+    '/work/fallback',
+    'never defaults connector workspace to bot.home',
+  )
+  assert.equal(
+    pickWorkspace({
+      bot: { name: 'A', home: '/bots/a', workspaces: [], default_cwd: null },
+    }),
+    '/work/fallback',
+  )
 })

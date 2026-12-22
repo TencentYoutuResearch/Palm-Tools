@@ -1308,7 +1308,12 @@
       ]).filter(Boolean)
       const botSessions = new Set(rawBotSessionIds)
       const normalizeBotFolder = value => (typeof value === 'string' ? value.replace(/\/+$/, '') : '')
-      const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.home, !bot.default_cwd && bot.workspace]).map(normalizeBotFolder).filter(Boolean))
+      const botRoot = normalizeBotFolder(bots.data?.root)
+      const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [
+        bot.home,
+        !bot.home && botRoot && bot.id ? `${botRoot}/${bot.id}` : null,
+        !bot.default_cwd && bot.workspace,
+      ]).map(normalizeBotFolder).filter(Boolean))
       const workspaceOwnsHost = workspace => routes.get(workspace.workspaceId)?.hostId ?? currentHost
       const populated = items.filter(workspace => !(workspaceOwnsHost(workspace) === currentHost && botFolders.has(normalizeBotFolder(workspace.path))))
         .map(workspace => botSessions.size ? { ...workspace, sessionIds: workspace.sessionIds.filter(id => !botSessions.has(id)) } : workspace)

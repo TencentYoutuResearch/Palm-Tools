@@ -275,7 +275,7 @@
       chat_name: existing?.config?.chat_name ?? '',
       events_hint: existing?.config?.events_hint ?? '',
       repo: existing?.config?.repo ?? '',
-      workspace: existing?.config?.workspace ?? bot.default_cwd ?? data.workspaces?.[0]?.path ?? '',
+      workspace: existing?.config?.workspace ?? bot.workspaces?.[0] ?? (bot.default_cwd && bot.default_cwd !== bot.home ? bot.default_cwd : null) ?? data.workspaces?.[0]?.path ?? '',
       branch: existing?.config?.branch ?? '',
       watch_commits: existing?.config?.watch_commits !== false,
       room: existing?.config?.room ?? '',

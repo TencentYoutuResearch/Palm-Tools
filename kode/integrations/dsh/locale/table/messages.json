@@ -24510,6 +24510,96 @@
       "de": "Kein Hinweiston bei Abschluss- oder Aktionsbenachrichtigungen von Untersitzungen; Hauptsitzungen bleiben unverändert",
       "ru": "Отключает звук уведомлений о завершении и ожидании действий в дочерних сессиях; основные сессии не затрагиваются",
       "pt": "Silencia o som das notificações de conclusão e espera de ação das sessões filhas; as sessões principais não são afetadas"
+    },
+    "伙伴专属空间": {
+      "en": "Partner space",
+      "ja": "パートナー専用スペース",
+      "es": "Espacio del compañero",
+      "fr": "Espace du partenaire",
+      "de": "Partnerbereich",
+      "ru": "Пространство партнёра",
+      "pt": "Espaço do parceiro"
+    },
+    "旧主对话仍在原项目目录": {
+      "en": "Existing main chat is still in the previous project folder",
+      "ja": "既存のメイン会話は元のプロジェクトフォルダのままです",
+      "es": "La conversación principal actual sigue en la carpeta del proyecto anterior",
+      "fr": "La conversation principale actuelle reste dans l’ancien dossier du projet",
+      "de": "Das bestehende Hauptgespräch bleibt im bisherigen Projektordner",
+      "ru": "Текущий основной диалог остаётся в прежней папке проекта",
+      "pt": "A conversa principal atual continua na pasta anterior do projeto"
+    },
+    "该伙伴历史上绑定了项目目录（{cwd}），现有主对话仍留在原目录不受影响。如需切换到伙伴专属空间（{home}）以自动加载 AGENTS.md / CLAUDE.md 与伙伴技能，可随时新建主对话。": {
+      "en": "This partner was previously bound to {cwd}. Its current main chat stays there uninterrupted. Start a new main chat in the partner space ({home}) anytime to auto-load AGENTS.md / CLAUDE.md and partner skills.",
+      "ja": "このパートナーは以前 {cwd} に紐付けられていました。現在のメイン会話はそのまま継続できます。AGENTS.md / CLAUDE.md とパートナーのスキルを自動読み込みするには、パートナー専用スペース（{home}）で新しいメイン会話を開始してください。",
+      "es": "Este compañero estaba vinculado a {cwd}. Su conversación principal actual sigue allí sin interrupciones. Puedes iniciar una nueva conversación principal en su espacio ({home}) cuando quieras para cargar automáticamente AGENTS.md / CLAUDE.md y sus habilidades.",
+      "fr": "Ce partenaire était auparavant lié à {cwd}. Sa conversation principale actuelle y reste sans interruption. Démarrez une nouvelle conversation principale dans l’espace du partenaire ({home}) à tout moment pour charger automatiquement AGENTS.md / CLAUDE.md et ses compétences.",
+      "de": "Dieser Partner war zuvor an {cwd} gebunden. Das aktuelle Hauptgespräch bleibt dort ungestört. Starte jederzeit ein neues Hauptgespräch im Partnerbereich ({home}), um AGENTS.md / CLAUDE.md und Partner-Skills automatisch zu laden.",
+      "ru": "Этот партнёр ранее был привязан к {cwd}. Текущий основной диалог остаётся там без прерывания. Вы можете в любой момент начать новый основной диалог в пространстве партнёра ({home}), чтобы автоматически загружать AGENTS.md / CLAUDE.md и навыки партнёра.",
+      "pt": "Este parceiro estava vinculado anteriormente a {cwd}. A conversa principal atual continua lá sem interrupções. Inicie uma nova conversa principal no espaço do parceiro ({home}) quando quiser para carregar automaticamente AGENTS.md / CLAUDE.md e as habilidades do parceiro."
+    },
+    "在伙伴专属空间新建主对话": {
+      "en": "Start new main chat in partner space",
+      "ja": "パートナー専用スペースで新しいメイン会話を開始",
+      "es": "Iniciar nueva conversación principal en el espacio del compañero",
+      "fr": "Démarrer une nouvelle conversation principale dans l’espace du partenaire",
+      "de": "Neues Hauptgespräch im Partnerbereich starten",
+      "ru": "Начать новый основной диалог в пространстве партнёра",
+      "pt": "Iniciar nova conversa principal no espaço do parceiro"
+    },
+    "主对话统一运行在此专属空间，已自动维护 AGENTS.md / CLAUDE.md(@AGENTS.md) 与伙伴技能链接；具体项目开发会派发子会话进入关联项目。": {
+      "en": "Main chats run in this dedicated space with AGENTS.md / CLAUDE.md(@AGENTS.md) and partner skill links maintained automatically; project work dispatches child sessions into associated projects.",
+      "ja": "メイン会話はこの専用スペースで実行され、AGENTS.md / CLAUDE.md(@AGENTS.md) とパートナースキルのリンクが自動管理されます。プロジェクト開発は関連プロジェクトへ子セッションを委譲します。",
+      "es": "Las conversaciones principales se ejecutan en este espacio dedicado con AGENTS.md / CLAUDE.md(@AGENTS.md) y enlaces de habilidades gestionados automáticamente; el trabajo de proyecto delega sesiones hijas a los proyectos asociados.",
+      "fr": "Les conversations principales s’exécutent dans cet espace dédié avec AGENTS.md / CLAUDE.md(@AGENTS.md) et les liens de compétences maintenus automatiquement ; les tâches projet délèguent des sessions enfants vers les projets associés.",
+      "de": "Hauptgespräche laufen in diesem eigenen Bereich mit automatisch gepflegter AGENTS.md / CLAUDE.md(@AGENTS.md) und Partner-Skill-Verknüpfungen; Projektarbeit delegiert Untersitzungen an verknüpfte Projekte.",
+      "ru": "Основные диалоги работают в этом выделенном пространстве с автоматически поддерживаемыми AGENTS.md / CLAUDE.md(@AGENTS.md) и ссылками навыков; разработка в проектах запускает дочерние сессии в связанных проектах.",
+      "pt": "As conversas principais rodam neste espaço dedicado com AGENTS.md / CLAUDE.md(@AGENTS.md) e links de habilidades mantidos automaticamente; o trabalho de projeto envia sessões filhas aos projetos associados."
+    },
+    "关联项目范围：用于记忆召回、关注任务（watch）/ 连接器（connector）与派发子会话的默认目标，不会作为主会话的工作目录（cwd）。": {
+      "en": "Associated project scope: used for memory recall, watches/connectors, and default targets when dispatching child sessions — not the main session working directory (cwd).",
+      "ja": "関連プロジェクト範囲：メモリ検索、ウォッチ／コネクタ、子セッション委譲のデフォルト対象として使用され、メイン会話の作業ディレクトリ（cwd）にはなりません。",
+      "es": "Alcance de proyectos asociados: se usa para recuperación de memoria, watches/conectores y destinos predeterminados al delegar sesiones hijas, no como directorio de trabajo (cwd) de la sesión principal.",
+      "fr": "Périmètre des projets associés : utilisé pour le rappel mémoire, les watches/connecteurs et les cibles par défaut des sessions enfants déléguées, et non comme répertoire de travail (cwd) de la session principale.",
+      "de": "Verknüpfter Projektbereich: wird für Speicherabruf, Watches/Konnektoren und Standardziele beim Delegieren von Untersitzungen genutzt – nicht als Arbeitsverzeichnis (cwd) der Hauptsitzung.",
+      "ru": "Связанные проекты: используются для извлечения памяти, watch/коннекторов и целей по умолчанию при запуске дочерних сессий, но не как рабочая директория (cwd) основной сессии.",
+      "pt": "Escopo de projetos associados: usado para recuperação de memória, watches/conectores e destinos padrão ao delegar sessões filhas, e não como diretório de trabalho (cwd) da sessão principal."
+    },
+    "存放伙伴人设（AGENTS.md / CLAUDE.md）、专属技能、临时脚本与独立产物。": {
+      "en": "Stores the partner persona (AGENTS.md / CLAUDE.md), dedicated skills, temporary scripts, and standalone artifacts.",
+      "ja": "パートナーのペルソナ（AGENTS.md / CLAUDE.md）、専用スキル、一時スクリプト、独立した成果物を保存します。",
+      "es": "Almacena la persona del compañero (AGENTS.md / CLAUDE.md), habilidades dedicadas, scripts temporales y artefactos independientes.",
+      "fr": "Stocke la persona du partenaire (AGENTS.md / CLAUDE.md), ses compétences dédiées, ses scripts temporaires et ses livrables autonomes.",
+      "de": "Speichert die Partner-Persona (AGENTS.md / CLAUDE.md), eigene Skills, temporäre Skripte und eigenständige Artefakte.",
+      "ru": "Хранит персону партнёра (AGENTS.md / CLAUDE.md), его навыки, временные скрипты и отдельные артефакты.",
+      "pt": "Armazena a persona do parceiro (AGENTS.md / CLAUDE.md), habilidades dedicadas, scripts temporários e artefatos independentes."
+    },
+    "主对话统一落在伙伴专属空间，自动加载人设 AGENTS.md、CLAUDE.md(@AGENTS.md) 与伙伴技能；下方关联项目用于记忆召回、关注/连接器与派发子会话目标。": {
+      "en": "Main chats live in the partner space and auto-load AGENTS.md, CLAUDE.md(@AGENTS.md), and partner skills; associated projects below are used for memory recall, watches/connectors, and dispatched child sessions.",
+      "ja": "メイン会話はパートナー専用スペースで開始され、AGENTS.md・CLAUDE.md(@AGENTS.md)・パートナースキルが自動読み込みされます。下の関連プロジェクトはメモリ検索、ウォッチ／コネクタ、子セッション委譲の対象になります。",
+      "es": "Las conversaciones principales viven en el espacio del compañero y cargan automáticamente AGENTS.md, CLAUDE.md(@AGENTS.md) y sus habilidades; los proyectos asociados abajo se usan para memoria, watches/conectores y sesiones hijas delegadas.",
+      "fr": "Les conversations principales résident dans l’espace du partenaire et chargent automatiquement AGENTS.md, CLAUDE.md(@AGENTS.md) et ses compétences ; les projets associés ci-dessous servent au rappel mémoire, aux watches/connecteurs et aux sessions enfants déléguées.",
+      "de": "Hauptgespräche laufen im Partnerbereich und laden AGENTS.md, CLAUDE.md(@AGENTS.md) sowie Partner-Skills automatisch; die verknüpften Projekte unten dienen Speicherabruf, Watches/Konnektoren und delegierten Untersitzungen.",
+      "ru": "Основные диалоги работают в пространстве партнёра и автоматически загружают AGENTS.md, CLAUDE.md(@AGENTS.md) и навыки партнёра; связанные проекты ниже используются для памяти, watch/коннекторов и дочерних сессий.",
+      "pt": "As conversas principais ficam no espaço do parceiro e carregam automaticamente AGENTS.md, CLAUDE.md(@AGENTS.md) e as habilidades do parceiro; os projetos associados abaixo servem para memória, watches/conectores e sessões filhas delegadas."
+    },
+    "主对话默认在此专属空间启动，自动加载人设 AGENTS.md、CLAUDE.md(@AGENTS.md) 与伙伴技能；具体项目开发会派发子会话进入关联项目。": {
+      "en": "Main chats start in this dedicated space and auto-load AGENTS.md, CLAUDE.md(@AGENTS.md), and partner skills; project work dispatches child sessions into associated projects.",
+      "ja": "メイン会話はこの専用スペースで開始され、AGENTS.md・CLAUDE.md(@AGENTS.md)・パートナースキルが自動読み込みされます。プロジェクト開発は関連プロジェクトへ子セッションを委譲します。",
+      "es": "La conversación principal inicia en este espacio dedicado y carga automáticamente AGENTS.md, CLAUDE.md(@AGENTS.md) y las habilidades del compañero; el desarrollo de proyectos delega sesiones hijas a los proyectos asociados.",
+      "fr": "La conversation principale démarre dans cet espace dédié et charge automatiquement AGENTS.md, CLAUDE.md(@AGENTS.md) et les compétences du partenaire ; le travail projet délègue des sessions enfants vers les projets associés.",
+      "de": "Das Hauptgespräch startet in diesem eigenen Bereich und lädt AGENTS.md, CLAUDE.md(@AGENTS.md) sowie Partner-Skills automatisch; Projektarbeit delegiert Untersitzungen an verknüpfte Projekte.",
+      "ru": "Основной диалог запускается в этом выделенном пространстве и автоматически загружает AGENTS.md, CLAUDE.md(@AGENTS.md) и навыки партнёра; разработка в проектах запускает дочерние сессии в связанных проектах.",
+      "pt": "A conversa principal inicia neste espaço dedicado e carrega automaticamente AGENTS.md, CLAUDE.md(@AGENTS.md) e as habilidades do parceiro; o desenvolvimento de projetos delega sessões filhas aos projetos associados."
+    },
+    "直接配置名字、定位、语气风格、Agent、权限、关联项目与常用连接器，保存后立即打招呼。": {
+      "en": "Configure name, tagline, tone, Agent, permissions, associated projects, and connectors directly — it greets you right after saving.",
+      "ja": "名前、タグライン、トーン、Agent、権限、関連プロジェクト、よく使うコネクタを直接設定し、保存後すぐに挨拶します。",
+      "es": "Configura directamente nombre, lema, tono, Agent, permisos, proyectos asociados y conectores; te saludará justo al guardar.",
+      "fr": "Configurez directement le nom, le slogan, le ton, l’Agent, les permissions, les projets associés et les connecteurs ; le partenaire vous salue dès l’enregistrement.",
+      "de": "Name, Kurzbeschreibung, Tonfall, Agent, Berechtigungen, verknüpfte Projekte und Konnektoren direkt festlegen – begrüßt dich sofort nach dem Speichern.",
+      "ru": "Настройте имя, описание, тон, Agent, права, связанные проекты и коннекторы напрямую — партнёр поприветствует вас сразу после сохранения.",
+      "pt": "Configure diretamente nome, descrição curta, tom, Agent, permissões, projetos associados e conectores — ele cumprimenta você assim que salvar."
     }
   }
 }
