@@ -320,7 +320,7 @@ test('Electron bot notice uses the native carrier and clears unread after a GUI-
     b.send(botNotice)
     assert.equal(calls[0].key, 'local:bn_live')
     assert.equal(calls[0].sessionId, botNotice.session_id)
-    assert.equal(calls[0].silent, false)
+    assert.equal(calls[0].silent, true, 'subsession bot notice defaults to silent when silentSubsessions is on')
     nativeClick('local:bn_live')
     await delay(0)
     assert.deepEqual(b.opened, [], 'GUI ownership stays with the native runtime')
