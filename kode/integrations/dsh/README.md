@@ -883,7 +883,7 @@ Owner configuration/SSH gateway routes no longer depend on the Session controlle
 
 Saved native-session imports reuse existing bindings and preserve archive state. Unknown timestamps are not rendered as Unix epoch dates. Context statistics use the latest native window-usage sample, clear stale usage after compaction, and wait for a fresh sample instead of accumulating lifetime tokens.
 
-Codex `/goal` uses native `thread/goal/*` APIs: `/goal <objective>`, `/goal` (or `status`), `edit <objective>`, `pause`, `resume`, and `clear`. The thread enables native goals without changing global CLI configuration. Mutations carry explicit user provenance. Running goal controls execute immediately; automatic native turns are consumed as dsh turns without manufacturing user prompts or dispatching a duplicate `turn/start`. Model and permission settings are applied before starting/resuming a goal.
+Codex `/goal` uses native `thread/goal/*` APIs: `/goal <objective>`, `/goal` (or `status`), `edit <objective>`, `pause`, `resume`, and `clear`. Kode enables native goals on the managed app-server process and thread without changing the user's global CLI configuration. Mutations carry explicit user provenance. Running goal controls execute immediately; automatic native turns are consumed as dsh turns without manufacturing user prompts or dispatching a duplicate `turn/start`. Model and permission settings are applied before starting/resuming a goal.
 
 ### Sidebar browser display density
 
