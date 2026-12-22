@@ -391,7 +391,7 @@ test('BotAppearanceInline status tag reflects effective mode instead of claiming
   assert.equal(noBgTag.text, '无配套背景')
 })
 
-test('macOS [data-conversation-content] uses background-color and keeps the scene artwork inside the transcript column', async () => {
+test('macOS [data-conversation-content] uses background-color and preserves background-image in headless Chrome', async () => {
   // Extract the actual runtime stylesheet produced by src/agent-client/styles.js.
   let css = ''
   const styleNode = { textContent: '', remove() {} }
@@ -414,22 +414,21 @@ test('macOS [data-conversation-content] uses background-color and keeps the scen
   assert.match(drawerBlock[1], /background-color:\s*var\(--dsw-alias-bg-base\)/)
   assert.doesNotMatch(drawerBlock[1], /(?:^|[;\s])background:\s*var\(--dsw-alias-bg-base\)/)
 
-  // The wallpaper must not be a cover-sized background on the whole content root:
-  // that root also owns the empty right gutter and the docked panel reserve.
+  // Wallpaper must paint full-bleed across 100% of [data-conversation-content] without
+  // transcript-column width confinement or side-feather black masks.
   const sceneRoot = css.match(/\[data-conversation-content\]\[data-kode-scene\]\{([\s\S]*?)\}/)
   assert.ok(sceneRoot, 'found scene root rule')
-  assert.doesNotMatch(sceneRoot[1], /background-image:/, 'content root no longer paints the scene image')
-  assert.match(sceneRoot[1], /--kode-scene-width:min\(max\(0px,100% - var\(--dsh-chat-end-inset,0px\)\),var\(--dsh-chat-content-width,880px\)\)/)
-  const sceneLayer = css.match(/\[data-conversation-content\]\[data-kode-scene\]::before\{([\s\S]*?)\}/)
-  assert.ok(sceneLayer, 'found confined scene layer')
-  assert.match(sceneLayer[1], /background-image:linear-gradient\(var\(--kode-scene-scrim\)/)
-  assert.match(sceneLayer[1], /width:var\(--kode-scene-width\)/)
-  assert.match(sceneLayer[1], /margin-inline:auto/)
-  assert.match(sceneLayer[1], /z-index:-1/)
-  assert.match(sceneLayer[1], /mask-image:var\(--kode-scene-feather\)/)
-  assert.match(css, /\.kode-scene-video\{[^}]*width:var\(--kode-scene-width,/, 'video layer shares the same width axis')
+  assert.match(sceneRoot[1], /background-image:linear-gradient\(var\(--kode-scene-scrim\)/)
+  assert.match(sceneRoot[1], /background-size:cover/)
+  assert.match(sceneRoot[1], /background-position:center/)
+  assert.doesNotMatch(css, /\[data-conversation-content\]\[data-kode-scene\]::before/)
+  assert.doesNotMatch(css, /--kode-scene-width|--kode-scene-feather/)
+  const videoRule = css.match(/\.kode-scene-video\{([^}]*)\}/)
+  assert.ok(videoRule, 'found .kode-scene-video rule')
+  assert.match(videoRule[1], /(?:^|;)inset:0(?:;|$)/)
+  assert.doesNotMatch(videoRule[1], /mask-image|--kode-scene-width/)
 
-  // 2. Real headless Chrome computed-style verification when Chrome is available.
+  // 2. Real headless Chrome widescreen computed-style verification when Chrome is available.
   const chrome = resolveChrome()
   if (!chrome) return
 
@@ -445,7 +444,7 @@ test('macOS [data-conversation-content] uses background-color and keeps the scen
 <html data-kode-platform="macos">
 <head>
 <meta charset="utf-8">
-<style>:root { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-border-l3: rgb(50, 50, 50); --dsh-chat-content-width: 880px; } [data-conversation-content] { width: 1400px; height: 600px; }</style>
+<style>:root { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-border-l3: rgb(50, 50, 50); --dsh-chat-content-width: 880px; } body { margin: 0; } [data-conversation-content] { width: 1400px; height: 600px; }</style>
 <style>${css}</style>
 </head>
 <body>
@@ -467,27 +466,25 @@ test('macOS [data-conversation-content] uses background-color and keeps the scen
   </div>
   <pre id="out"></pre>
   <script>
-    const px = value => parseFloat(value) || 0
-    const read = (id, inset) => {
+    const read = id => {
       const el = document.getElementById(id)
-      const art = getComputedStyle(el, '::before')
       const style = getComputedStyle(el)
-      const start = px(art.left) + px(art.marginLeft)
+      const before = getComputedStyle(el, '::before')
+      const rect = el.getBoundingClientRect()
       return {
-        backgroundImage: art.backgroundImage,
-        rootBackgroundImage: style.backgroundImage,
+        backgroundImage: style.backgroundImage,
+        backgroundSize: style.backgroundSize,
+        backgroundPosition: style.backgroundPosition,
         backgroundColor: style.backgroundColor,
-        rootWidth: el.getBoundingClientRect().width,
-        artStart: start,
-        artEnd: start + px(art.width),
-        artZIndex: art.zIndex,
-        artMask: art.maskImage || art.webkitMaskImage,
-        inset,
+        maskImage: style.maskImage || style.webkitMaskImage,
+        beforeContent: before.content,
+        rootLeft: rect.left,
+        rootWidth: rect.width,
       }
     }
     document.getElementById('out').textContent = JSON.stringify({
-      regular: read('scene-regular', 0),
-      drawer: read('scene-drawer', 320),
+      regular: read('scene-regular'),
+      drawer: read('scene-drawer'),
     })
   </script>
 </body>
@@ -495,6 +492,7 @@ test('macOS [data-conversation-content] uses background-color and keeps the scen
     await writeFile(htmlPath, html, 'utf8')
     const dumped = execFileSync(chrome, [
       ...headlessArgs,
+      '--window-size=1600,900',
       '--disable-gpu',
       '--no-sandbox',
       `--user-data-dir=${profileDir}`,
@@ -508,20 +506,15 @@ test('macOS [data-conversation-content] uses background-color and keeps the scen
 
     for (const [name, art] of [['regular', /bg-regular\.webp/], ['drawer', /bg-drawer\.webp/]]) {
       const scene = result[name]
-      assert.notEqual(scene.backgroundImage, 'none', `${name} macOS scene layer keeps background-image`)
+      assert.notEqual(scene.backgroundImage, 'none', `${name} macOS conversation-content keeps background-image`)
       assert.match(scene.backgroundImage, art)
-      assert.match(scene.backgroundImage, /linear-gradient/, `${name} scene layer keeps the readability scrim`)
-      assert.equal(scene.rootBackgroundImage, 'none', `${name} content root does not paint the wallpaper over the right gutter`)
+      assert.match(scene.backgroundImage, /linear-gradient/)
+      assert.equal(scene.backgroundSize, 'cover', `${name} scene covers 100% of [data-conversation-content]`)
+      assert.equal(scene.backgroundPosition, '50% 50%')
       assert.equal(scene.backgroundColor, 'rgb(24, 25, 28)')
-      assert.equal(scene.artZIndex, '-1', `${name} scene layer paints behind the transcript`)
-      assert.match(scene.artMask, /linear-gradient/, `${name} scene layer feathers its column edges`)
-      // The 880px transcript column is centered in the root minus the panel reserve.
-      assert.ok(scene.artStart >= (scene.rootWidth - scene.inset - 880) / 2 - 2,
-        `${name} scene starts at the transcript column, not at the root edge (got ${scene.artStart})`)
-      assert.ok(scene.artEnd <= (scene.rootWidth - scene.inset + 880) / 2 + 2,
-        `${name} scene stops at the transcript column edge (got ${scene.artEnd})`)
-      assert.ok(scene.artEnd < scene.rootWidth * 0.85,
-        `${name} scene artwork never covers the chat's right gutter (got ${scene.artEnd} of ${scene.rootWidth})`)
+      assert.equal(scene.maskImage, 'none', `${name} scene has no side-feather mask`)
+      assert.equal(scene.beforeContent, 'none', `${name} scene does not confine artwork into a ::before column`)
+      assert.equal(scene.rootWidth, 1400, `${name} widescreen root spans full 1400px`)
     }
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -987,10 +980,10 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
 <head>
 <meta charset="utf-8">
 <style>
-  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-border-l2: rgb(210, 210, 210); }
+  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-border-l2: rgb(210, 210, 210); --dsh-chat-content-width: 880px; }
   body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-border-l2: rgb(60, 62, 68); }
   body { margin: 0; }
-  [data-conversation-content] { width: 960px; height: 600px; }
+  [data-conversation-content] { width: 1400px; height: 600px; }
 </style>
 <style>${css}</style>
 </head>
@@ -1102,12 +1095,15 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
         video.setAttribute('data-playing', 'true')
       }
 
+      const contentRect = content.getBoundingClientRect()
+      const layerRect = layer.getBoundingClientRect()
       const lightStyle = {
         layerVisibility: getComputedStyle(layer).visibility,
         layerZIndex: getComputedStyle(layer).zIndex,
-        layerStart: parseFloat(getComputedStyle(layer).marginLeft),
-        layerEnd: parseFloat(getComputedStyle(layer).marginLeft) + parseFloat(getComputedStyle(layer).width),
-        contentWidth: content.getBoundingClientRect().width,
+        layerLeft: layerRect.left - contentRect.left,
+        layerWidth: layerRect.width,
+        layerMask: getComputedStyle(layer).maskImage || getComputedStyle(layer).webkitMaskImage,
+        contentWidth: contentRect.width,
         contentIsolation: getComputedStyle(content).isolation,
         motionOpacity: parseFloat(getComputedStyle(video).opacity),
         motionFilter: getComputedStyle(video).filter,
@@ -1141,10 +1137,12 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     assert.equal(report.lightStyle.layerVisibility, 'visible', 'becomes visible once data-frame-ready / data-playing is set')
     assert.equal(report.lightStyle.layerZIndex, '-1')
     assert.equal(report.lightStyle.contentIsolation, 'isolate')
-    assert.ok(report.lightStyle.layerStart >= (report.lightStyle.contentWidth - 880) / 2 - 2,
-      `motion layer starts at the transcript column (got ${report.lightStyle.layerStart})`)
-    assert.ok(report.lightStyle.layerEnd <= (report.lightStyle.contentWidth + 880) / 2 + 2,
-      `motion layer never reaches the chat's right gutter (got ${report.lightStyle.layerEnd} of ${report.lightStyle.contentWidth})`)
+    assert.equal(report.lightStyle.contentWidth, 1400)
+    assert.equal(report.lightStyle.layerLeft, 0,
+      `motion layer starts at the left edge of [data-conversation-content] (got ${report.lightStyle.layerLeft})`)
+    assert.equal(report.lightStyle.layerWidth, report.lightStyle.contentWidth,
+      `motion layer covers 100% of [data-conversation-content] width (got ${report.lightStyle.layerWidth} of ${report.lightStyle.contentWidth})`)
+    assert.equal(report.lightStyle.layerMask, 'none', 'motion layer has no side-feather mask')
     assert.ok(Math.abs(report.lightStyle.stillOpacity - 0.24) < 0.02, `still opacity remains 0.24 (got ${report.lightStyle.stillOpacity})`)
     assert.ok(report.lightStyle.motionOpacity >= 0.55 && report.lightStyle.motionOpacity <= 0.65, `light motion opacity in 0.55..0.65 (got ${report.lightStyle.motionOpacity})`)
     assert.match(report.lightStyle.motionFilter, /contrast\(/)

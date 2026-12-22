@@ -52,10 +52,10 @@ const upstreamCss = `
 test('unused docked-panel reserve is dropped while real panels keep the upstream layout', async () => {
   const css = runtimeCss()
   // Static contract: only the unused --dsh-chat-end-reserve changes, gated on
-  // the actual panel DOM. #261's scene width axis and macOS surface stay intact.
+  // the actual panel DOM. Full-bleed wallpaper and macOS surface stay intact.
   const rule = css.match(/html:not\(:has\(\[data-sidebar-right-panel\]\[data-sidebar-right-open\]\)\) \[data-conversation-content\]:has\(\[data-chat-aside\] \[data-session-panel-probe\]\[data-session-panel-reserve\]\):not\(:has\(\[data-chat-aside\] \[data-session-panel\]\)\)\{--dsh-chat-end-reserve:0px\}/)
   assert.ok(rule, 'found the empty-reserve override with both real-panel guards')
-  assert.match(css, /--kode-scene-width:min\(max\(0px,100% - var\(--dsh-chat-end-inset,0px\)\),var\(--dsh-chat-content-width,880px\)\)/)
+  assert.doesNotMatch(css, /--kode-scene-width|--kode-scene-feather/)
   assert.match(css, /background-color:\s*var\(--dsw-alias-bg-base\)/)
 
   const chrome = resolveChrome()
@@ -90,8 +90,9 @@ test('unused docked-panel reserve is dropped while real panels keep the upstream
       return {
         reserve: s.getPropertyValue('--dsh-chat-end-reserve'),
         inset: s.getPropertyValue('--dsh-chat-end-inset'),
-        sceneWidth: s.getPropertyValue('--kode-scene-width'),
-        sceneLayerWidth: getComputedStyle(root, '::before').width,
+        rootWidth: +root.getBoundingClientRect().width.toFixed(2),
+        sceneBackgroundSize: s.backgroundSize,
+        sceneBeforeContent: getComputedStyle(root, '::before').content,
         scrollPaddingEnd: getComputedStyle(document.querySelector('.wSkVaW_scrollBody')).paddingInlineEnd,
         asideMarginEnd: getComputedStyle(document.querySelector('[data-chat-aside]')).marginInlineEnd,
         column: rect(document.querySelector('.EvIC1a_column')),
@@ -142,10 +143,11 @@ test('unused docked-panel reserve is dropped while real panels keep the upstream
       `transcript recenters in the content root (${result.withoutFix.column.x} -> ${result.withFix.column.x})`)
     assert.equal(result.withFix.column.width, result.withoutFix.column.width, 'transcript width is unchanged')
     assert.equal(result.withFix.card.width, result.withoutFix.card.width, 'composer card width is unchanged')
-    assert.match(result.withFix.sceneWidth, /^min\(max\(0px,100% - 0px\),690\.56px\)$/,
-      '#261 scene width axis follows the collapsed inset')
-    assert.ok(Math.abs(parseFloat(result.withFix.sceneLayerWidth) - result.withFix.column.width) < 0.1,
-      `#261 scene layer stays confined to the transcript column (${result.withFix.sceneLayerWidth} vs ${result.withFix.column.width}px)`)
+    assert.equal(result.withFix.sceneBackgroundSize, 'cover',
+      'scene wallpaper covers 100% of [data-conversation-content]')
+    assert.equal(result.withFix.sceneBeforeContent, 'none',
+      'scene wallpaper is full-bleed on root rather than confined to a ::before column')
+    assert.equal(result.withFix.rootWidth, 1079)
 
     // A real docked session panel or an opened right sidebar keeps the exact
     // upstream reserve/inset geometry.
