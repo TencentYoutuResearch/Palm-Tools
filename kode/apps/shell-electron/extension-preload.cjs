@@ -1,4 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
+if (process.argv.includes('--kode-dsh-resource-timing')) performance.setResourceTimingBufferSize(1500)
+
 const request = (action, params = {}) => ipcRenderer.invoke('kode:view-request', action, params)
 const listen = (channel, callback) => {
   const handler = (_event, value) => callback(value)

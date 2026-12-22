@@ -132,6 +132,33 @@ export function rendererError(message) {
   }
 }
 
+const resourceInitiators = new Set(['script', 'link', 'css', 'img', 'image', 'iframe',
+  'audio', 'video', 'fetch', 'xmlhttprequest', 'beacon', 'other'])
+
+export function resourceTimingDiagnostics(sample) {
+  if (!Number.isFinite(sample?.loadEventStart) || !Array.isArray(sample.resources)) return
+  const resources = sample.resources.slice(0, 20).flatMap(entry => {
+    if (typeof entry?.name !== 'string' || entry.name.length > 16384 ||
+        ![entry.startTime, entry.duration, entry.responseEnd].every(value => Number.isFinite(value) && value >= 0)) return []
+    try {
+      const url = new URL(entry.name)
+      if (!['http:', 'https:'].includes(url.protocol)) return []
+      // Keep known public entry points. Other paths can encode signed URLs,
+      // local filenames, or user data. Hash those paths for correlation.
+      const publicPath = /^\/(?:|combo(?:\.(?:js|css))?|favicon\.ico)$/.test(url.pathname)
+      return [{
+        url: url.origin + (publicPath ? url.pathname : ''),
+        ...(!publicPath && { pathId: diagnosticId(url.pathname) }),
+        initiatorType: resourceInitiators.has(entry.initiatorType) ? entry.initiatorType : 'other',
+        startMs: Math.round(entry.startTime),
+        durationMs: Math.round(entry.duration),
+        endMs: Math.round(entry.responseEnd),
+      }]
+    } catch { return [] }
+  })
+  return { phase: 'electron-load', loadEventStartMs: Math.round(sample.loadEventStart), resources }
+}
+
 export function createViewDiagnostics(file, metadata) {
   let pending = Promise.resolve()
   return (event, record, details = {}) => {

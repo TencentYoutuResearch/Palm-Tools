@@ -13,6 +13,7 @@ import {
   diagnosticRoute,
   remoteScope,
   rendererError,
+  resourceTimingDiagnostics,
   startupDiagnostics,
   viewTiming,
 } from '../view-diagnostics.mjs'
@@ -142,6 +143,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     diagnosticRoute,
     remoteScope,
     rendererError,
+    resourceTimingDiagnostics,
     startupDiagnostics,
     viewTiming,
     configureExtensionProxy: async () => {},
