@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 import { findDevelopmentRuntime } from './desktop-runtime.js'
 
 const MIN_ISLAND_WIDTH = 96
+const DEFAULT_WING_WIDTH = 116
+const MIN_WING_WIDTH = 48
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 function clipNotice(text, limit) {
@@ -84,7 +86,7 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     try {
       // AppKit may move/resize a panel during a Space or application switch.
       // Only renderer IPC may change expansion state; native bounds are output.
-      const size = requestedSizes.get(child) ?? { width: MIN_ISLAND_WIDTH, height: 28, wing: 116, hudHeight: 0 }
+      const size = requestedSizes.get(child) ?? { width: MIN_ISLAND_WIDTH, height: 28, wing: DEFAULT_WING_WIDTH, hudHeight: 0 }
       const display = screen.getDisplayMatching(parent.getBounds())
       const menuInset = display.workArea.y - display.bounds.y
       const cutout = cutouts.get(display.id)
@@ -92,7 +94,7 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
       const menuHeight = cutout?.height ?? 28
       const gap = cutout ? cutout.right - cutout.left : 0
       const collapsed = size.height <= 40
-      const wing = collapsed && camera ? Math.max(116, size.wing ?? Math.ceil((size.width - gap) / 2)) : 116
+      const wing = camera ? Math.max(MIN_WING_WIDTH, size.wing ?? DEFAULT_WING_WIDTH) : DEFAULT_WING_WIDTH
       const center = display.bounds.x + (cutout ? (cutout.left + cutout.right) / 2 : display.bounds.width / 2)
       const width = collapsed && camera ? wing * 2 + gap : size.width
       const desiredX = center - width / 2
@@ -203,7 +205,8 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
   ipcMain.on('kode-desktop:island-size', (event, size) => {
     const parent = owner(event), child = parent && islands.get(parent)
     if (!child || !Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return
-    const wing = Number.isFinite(size?.wing) ? Math.max(116, Math.min(280, Math.round(size.wing))) : undefined
+    const prior = requestedSizes.get(child)
+    const wing = Number.isFinite(size?.wing) ? Math.max(MIN_WING_WIDTH, Math.min(280, Math.round(size.wing))) : (prior?.wing ?? DEFAULT_WING_WIDTH)
     const hudHeight = Number.isFinite(size.hudHeight) ? Math.max(0, Math.min(900, Math.ceil(size.hudHeight))) : 0
     requestedSizes.set(child, { width: Math.max(MIN_ISLAND_WIDTH, Math.min(760, Math.round(size.width))), height: Math.max(28, Math.min(900, Math.round(size.height))), wing, hudHeight })
     refresh()

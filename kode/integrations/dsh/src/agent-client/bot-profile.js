@@ -701,8 +701,12 @@
       const ordered = bots
       const openCompactBot = bot => {
         markBotNotificationsRead(bot, targetHost)
-        if (bot.main_session_id) openSession?.(bot.main_session_id)
-        else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, targetHost)
+        if (bot.main_session_id) {
+          if (typeof setSessionAvatarHint === 'function') setSessionAvatarHint(targetHost, bot.main_session_id, bot.avatar, { partnerMain: true, botId: bot.id, source: 'bot' })
+          if (typeof markWallpaperSessionOpened === 'function') markWallpaperSessionOpened(targetHost, bot.main_session_id, { hintUsed: Boolean(bot.avatar), partnerMain: true })
+          if (bot.avatar && typeof prewarmWallpaperForAvatar === 'function') prewarmWallpaperForAvatar(bot.avatar)
+          openSession?.(bot.main_session_id)
+        } else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, targetHost)
         else if (isLocalHost) openBotStart?.(bot.id)
       }
       const railSummaryBadge = pendingBadge || (totalUnseen > 0
@@ -896,7 +900,13 @@
   async function recoverPartnerConversation(bot, openSession, host) {
     try {
       const opened = await greetPartner(bot.id, host)
-      if (opened?.sessionId) await openSession?.(opened.sessionId)
+      if (opened?.sessionId) {
+        const targetHost = host || 'local'
+        if (typeof setSessionAvatarHint === 'function') setSessionAvatarHint(targetHost, opened.sessionId, bot.avatar, { partnerMain: true, botId: bot.id, source: 'bot' })
+        if (typeof markWallpaperSessionOpened === 'function') markWallpaperSessionOpened(targetHost, opened.sessionId, { hintUsed: Boolean(bot.avatar), partnerMain: true })
+        if (bot.avatar && typeof prewarmWallpaperForAvatar === 'function') prewarmWallpaperForAvatar(bot.avatar)
+        await openSession?.(opened.sessionId)
+      }
     } catch (error) {
       if (!host || host === 'local') openBotStart?.(bot.id, { error: error.message })
     }
@@ -1021,8 +1031,15 @@
     const value = bot.avatar?.trim()
     const icon = value?.match(/^(?:agent|icon|preset):([a-z0-9_-]+)$/i)?.[1]
     if (icon) return { type: icon, avatar: null }
-    const url = value?.startsWith('data:image/') ? value : value ? `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle` : null
-    return { type, avatar: url ? { id: value, url } : null }
+    if (!value) return { type, avatar: null }
+    if (value.startsWith('data:image/')) return { type, avatar: { id: value, url: value } }
+    const snap = typeof avatarSnapshot === 'object' ? avatarSnapshot : null
+    const artwork = snap?.avatars?.find?.(row => row.id === value || row.aliases?.includes(value))
+    if (artwork) return { type, avatar: artwork }
+    const fallbackUrl = `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle`
+    // Avoid firing an unversioned request before the local avatar library resolves its canonical versioned URL.
+    if (snap && !snap.loaded && !snap.error) return { type, avatar: { id: value, fallbackUrl } }
+    return { type, avatar: { id: value, url: fallbackUrl } }
   }
   function useBotAvatarStatus(bot, enabled = true, host = 'local') {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
@@ -1176,10 +1193,17 @@
       }, 220)
     }
     const hoveredBot = isLocalHost && hovered ? data.bots.find(row => row.id === hovered.id) : undefined
+    const seedPartnerHint = (bot, sessionId) => {
+      if (!sessionId) return
+      const targetHost = host || 'local'
+      if (typeof setSessionAvatarHint === 'function') setSessionAvatarHint(targetHost, sessionId, bot?.avatar, { partnerMain: true, botId: bot?.id, source: 'bot' })
+      if (typeof markWallpaperSessionOpened === 'function') markWallpaperSessionOpened(targetHost, sessionId, { hintUsed: Boolean(bot?.avatar), partnerMain: true })
+      if (bot?.avatar && typeof prewarmWallpaperForAvatar === 'function') prewarmWallpaperForAvatar(bot.avatar)
+    }
     const openHoverChat = async target => {
       clearHoverTimers(); setHovered(null)
       markBotNotificationsRead(target, host)
-      if (target.main_session_id) { await openSession(target.main_session_id); return }
+      if (target.main_session_id) { seedPartnerHint(target, target.main_session_id); await openSession(target.main_session_id); return }
       if (hoverBusy) return
       setHoverBusy(true)
       try {
@@ -1187,7 +1211,7 @@
         if (greeted?.sessionId) {
           bindBotMainSession(target.id, greeted.sessionId, host)
           refreshRoster()
-          if (!partnerSettingsPending(target.id)) await openSession(greeted.sessionId)
+          if (!partnerSettingsPending(target.id)) { seedPartnerHint(target, greeted.sessionId); await openSession(greeted.sessionId) }
           return
         }
         if (greeted?.guiSessionId) return
@@ -1201,7 +1225,7 @@
       void openBotSettings(target, tab)
     }
     const openBot = bot => { clearHoverTimers(); setHovered(null); markBotNotificationsRead(bot, host)
-      if (bot.main_session_id) openSession(bot.main_session_id)
+      if (bot.main_session_id) { seedPartnerHint(bot, bot.main_session_id); openSession(bot.main_session_id) }
       else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, host)
       else start(bot)
     }

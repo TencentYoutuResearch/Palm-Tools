@@ -164,3 +164,13 @@ test('[data-chat-aside] keeps inline-size containment so ui-session-panel can do
   assert.match(workbench, /\[data-chat-aside\]\{[^}]*container-type:\s*inline-size/)
   assert.match(builder, /\[data-chat-aside\]\s*\{[^}]*container-type:\s*inline-size/)
 })
+
+test('chat history auto-loads an older page at the top and on mobile pull-down', () => {
+  const builder = readFileSync(new URL('../scripts/build-chat.js', import.meta.url), 'utf8')
+  for (const text of [source, builder]) {
+    assert.match(text, /scroller\.scrollTop <= 96/)
+    assert.match(text, /touch\.clientY - touchStart >= 56/)
+    assert.match(text, /scroll\.loadEarlier\(\)/)
+    assert.match(text, /overscroll-behavior-y:contain/)
+  }
+})

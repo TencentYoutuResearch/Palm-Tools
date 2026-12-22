@@ -33,6 +33,7 @@ const EMBEDDED_PREFERENCES_GRACE: Duration = Duration::from_secs(15);
 
 const DEFAULT_COLLAPSED_WIDTH: f64 = 96.0;
 const DEFAULT_WING_WIDTH: f64 = 116.0;
+const MIN_WING_WIDTH: f64 = 48.0;
 const MAX_WING_WIDTH: f64 = 280.0;
 const DEFAULT_PLAIN_HEIGHT: f64 = 28.0;
 const MIN_CAMERA_NOTCH_WIDTH: f64 = 80.0;
@@ -248,7 +249,7 @@ impl ModelMonitorLayout {
             notch_height: DEFAULT_PLAIN_HEIGHT,
             menu_bar_height: DEFAULT_PLAIN_HEIGHT,
             camera_center: collapsed_width.max(DEFAULT_COLLAPSED_WIDTH) / 2.0,
-            wing_width: wing_width.max(DEFAULT_WING_WIDTH),
+            wing_width: wing_width.clamp(MIN_WING_WIDTH, MAX_WING_WIDTH),
         }
     }
 
@@ -625,7 +626,7 @@ pub fn model_monitor_set_metrics(
     }
     if let Ok(mut state) = MONITOR_STATE.lock() {
         state.collapsed_width = collapsed_width.clamp(DEFAULT_COLLAPSED_WIDTH, EXPANDED_WIDTH);
-        state.wing_width = wing_width.clamp(DEFAULT_WING_WIDTH, MAX_WING_WIDTH);
+        state.wing_width = wing_width.clamp(MIN_WING_WIDTH, MAX_WING_WIDTH);
     }
     sync_model_monitor_with_main(window.app_handle())
 }
@@ -970,7 +971,7 @@ fn sync_model_monitor_on_main_thread(
         raw_menu_height,
     );
 
-    let wing = wing_width.clamp(DEFAULT_WING_WIDTH, MAX_WING_WIDTH);
+    let wing = wing_width.clamp(MIN_WING_WIDTH, MAX_WING_WIDTH);
     let center_x = frame.origin.x + layout.camera_center;
     let screen_top = frame.origin.y + frame.size.height;
 
@@ -1424,11 +1425,18 @@ mod tests {
     #[test]
     fn plain_layout_uses_compact_content_width_without_a_simulated_gap() {
         assert_eq!(MonitorState::default().collapsed_width, 96.0);
+        assert_eq!(MonitorState::default().wing_width, 116.0);
         for (requested, center) in [(40.0, 48.0), (160.0, 80.0)] {
             let layout = ModelMonitorLayout::fallback_plain(requested, DEFAULT_WING_WIDTH);
             assert!(!layout.is_notched);
             assert_eq!(layout.notch_width, 0.0);
             assert_eq!(layout.camera_center, center);
+            assert_eq!(layout.wing_width, 116.0);
+        }
+        for (requested_wing, clamped_wing) in [(24.0, 48.0), (48.0, 48.0), (73.0, 73.0), (320.0, 280.0)] {
+            let layout = ModelMonitorLayout::fallback_plain(96.0, requested_wing);
+            assert_eq!(layout.wing_width, clamped_wing);
+            assert_eq!(requested_wing.clamp(MIN_WING_WIDTH, MAX_WING_WIDTH), clamped_wing);
         }
     }
 

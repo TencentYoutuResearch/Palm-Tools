@@ -325,9 +325,9 @@ class MemoryPendingCount extends AutoDisposeNotifier<int> {
 /// 触发:WS 推 ask_user_question / plan_proposed → 加进集合(对应卡片在 _ingest 里
 /// 已经塞到详情屏的消息流里;这里只负责"是否在 session list / 详情屏的 AppBar 上闪烁")。
 ///
-/// 清除:**只**在 server 推 `session.attention_cleared`(prompt 真的从 PTY 屏幕消失,
-/// 也就是用户已经回应过)时清掉。**用户单纯打开 session 详情屏不会清** — 否则用户
-/// 切过去看一眼就误认为已处理,实际还卡着等回应。这是有意的设计。
+/// 清除:server 推 `session.attention_cleared`,或详情屏在历史回放/重连后
+/// 发现 transcript 里最新的 ask/plan 已经解决。**用户单纯打开详情屏不会清** —
+/// 否则用户切过去看一眼就误认为已处理,实际还卡着等回应。
 class SessionAttentionNotifier extends Notifier<Map<int, String>> {
   @override
   Map<int, String> build() {
@@ -363,8 +363,20 @@ class SessionAttentionNotifier extends Notifier<Map<int, String>> {
   /// 前端先乐观清掉)时调用。普通的"打开详情屏"不应调用 — 让 server 的
   /// session.attention_cleared 事件来主导。
   void clearOptimistic(int sessionId) {
-    if (!state.containsKey(sessionId)) return;
-    final next = Map<int, String>.from(state)..remove(sessionId);
+    reconcile(sessionId, null);
+  }
+
+  /// 用详情屏已加载的 transcript 校正内存状态。实时事件会在 App 后台或
+  /// WS 断线期间丢失，只靠事件驱动会让旧 attention 永久卡住输入框。
+  void reconcile(int sessionId, String? kind) {
+    final current = state[sessionId];
+    if (current == kind) return;
+    final next = Map<int, String>.from(state);
+    if (kind == null) {
+      next.remove(sessionId);
+    } else {
+      next[sessionId] = kind;
+    }
     state = next;
   }
 }

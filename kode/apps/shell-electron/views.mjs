@@ -6,6 +6,8 @@ import { homedir } from 'node:os'
 import {
   FIRST_INTERACTION_EVENTS,
   RENDERER_ERROR_EVENTS,
+  WALLPAPER_DIAGNOSTIC_EVENT,
+  allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticRoute,
   remoteScope,
@@ -13,6 +15,7 @@ import {
   resourceTimingDiagnostics,
   startupDiagnostics,
   viewTiming,
+  wallpaperDiagnostics,
 } from './view-diagnostics.mjs'
 import { configureExtensionProxy, prepareExtensionAssets, recoverExtensionStyles } from './extension-session.mjs'
 import { StableOrigin } from './dsh-origin.mjs'
@@ -27,12 +30,36 @@ export function viewBounds(rect, offset = { x: 0, y: 0 }) {
   if (![rect?.x, rect?.y, rect?.width, rect?.height].every(Number.isFinite)) throw new Error('Invalid view geometry')
   return { x: Math.round(rect.x + offset.x), y: Math.round(rect.y + offset.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) }
 }
+export function viewEmbedConfig(extension, view, contribution, platform) {
+  const localDsh = extension === 'kode.new-ui' && view === 'dsh'
+  const attributes = { ...contribution?.html_attributes?.['*'], ...contribution?.html_attributes?.[platform] }
+  // Windows Electron draws native caption buttons over the DSH web layout.
+  // The marker makes DSH reserve its 32px caption row for dragging.
+  if (platform === 'windows' && localDsh) attributes['data-windows-titlebar'] = ''
+  return { platform, localDsh, drag: contribution?.drag_region ?? null, attributes }
+}
 const sameBounds = (a, b) => Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
 const key = (extension, view) => JSON.stringify([extension, view])
 const DEFAULT_HIDE_DEBOUNCE_MS = 32
 // Views of this extension share one backend whose port changes on restart.
 // They are served from a stable loopback origin so Web Storage survives.
 const STABLE_ORIGIN_EXTENSION = 'kode.new-ui'
+const captionColorReporter = `(() => {
+  let last = ''
+  const report = () => {
+    const frame = document.querySelector('[class$="_frame"]')
+    const color = frame ? getComputedStyle(frame, '::before').backgroundColor : ''
+    if (!color || color === last) return
+    last = color
+    window.kodeHost?.request('caption-color', { color }).catch(() => {})
+  }
+  report()
+  const observer = new MutationObserver(report)
+  if (document.body) observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+  setTimeout(report, 300)
+  setTimeout(report, 1200)
+  setInterval(report, 2000)
+})()`
 
 export class Views {
   constructor(window, engine, paths, desktop, browser, options = {}) {
@@ -108,7 +135,7 @@ export class Views {
     if (fragment != null) url.hash = fragment
     const contribution = resolved.contribution
     const platform = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
-    const config = { platform, localDsh: extension === 'kode.new-ui' && view === 'dsh', drag: contribution.drag_region, attributes: { ...contribution.html_attributes?.['*'], ...contribution.html_attributes?.[platform] } }
+    const config = viewEmbedConfig(extension, view, contribution, platform)
     const extensionSession = session.fromPartition('persist:kode-extensions')
     await (this.extensionProxy ??= configureExtensionProxy(extensionSession).catch(error => {
       this.extensionProxy = undefined
@@ -146,7 +173,7 @@ export class Views {
     const embed = (await readFile(this.paths.embed, 'utf8')).replace('__KODE_EMBED_CONFIG__', JSON.stringify(config))
     if (this.isCreateAborted(id)) return null
     const native = new WebContentsView({
-      webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url'), ...(config.localDsh ? ['--kode-dsh-resource-timing'] : [])] },
+      webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + encodeURIComponent(JSON.stringify(config.attributes)), ...(config.localDsh ? ['--kode-dsh-resource-timing'] : [])] },
     })
     // Native children cover the GUI's startup progress. Attach at the target
     // size but keep the view and its overlays hidden until the document is ready.
@@ -231,6 +258,7 @@ export class Views {
       current.metrics.domReadyAt ??= now
       this.log('dom-ready', current, { phase: 'electron-load', ...viewTiming(current, now) })
       if (!contents.isDestroyed()) void contents.executeJavaScript(embed).catch(console.warn)
+      if (config.localDsh && !contents.isDestroyed()) void contents.executeJavaScript(captionColorReporter).catch(console.warn)
       documentReady?.()
     })
     contents.on('did-finish-load', () => {
@@ -461,6 +489,16 @@ export class Views {
       if (typeof params.bootId === 'string' && /^[a-f0-9-]{36}$/i.test(params.bootId)) record.bootId = params.bootId
       remoteScope(record, params)
       return this.log('remote-session', record)
+    }
+    if (params.event === WALLPAPER_DIAGNOSTIC_EVENT) {
+      if (record.extension !== 'kode.new-ui' || record.name !== 'dsh') return
+      const details = wallpaperDiagnostics(params)
+      const now = this.now()
+      if (!details || !allowWallpaperDiagnostic(record, now)) return
+      return this.log(WALLPAPER_DIAGNOSTIC_EVENT, record, {
+        ...details,
+        ...viewTiming(record, now),
+      })
     }
     if (FIRST_INTERACTION_EVENTS.has(params.event)) {
       return this.log(params.event, record, {

@@ -78,6 +78,63 @@
     reportDiag('error', 'unhandledrejection', reason)
   })
 
+  // Sanitized wallpaper timing bridge (video-src-set → loadeddata → playing).
+  // Electron's extension-preload exposes kodeDesktop.reportWallpaperTiming
+  // before page scripts run; attach a matching bounded forwarder when an
+  // embed host supplies an extensible kodeDesktop without one yet.
+  const WALLPAPER_TIMING_STAGES = new Set([
+    'session-opened',
+    'avatar-library-ready',
+    'video-src-set',
+    'loadeddata',
+    'canplay',
+    'playing',
+    'video-error',
+  ])
+  const WALLPAPER_TIMING_WINDOW_MS = 10000
+  const WALLPAPER_TIMING_MAX_PER_WINDOW = 64
+  let wallpaperTimingWindowStart = 0
+  let wallpaperTimingCount = 0
+  const reportWallpaperTiming = entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+    const stage = typeof entry.stage === 'string' ? entry.stage.trim() : ''
+    if (!WALLPAPER_TIMING_STAGES.has(stage)) return false
+    const now = Date.now()
+    if (now - wallpaperTimingWindowStart >= WALLPAPER_TIMING_WINDOW_MS || now < wallpaperTimingWindowStart) {
+      wallpaperTimingWindowStart = now
+      wallpaperTimingCount = 0
+    }
+    if (wallpaperTimingCount >= WALLPAPER_TIMING_MAX_PER_WINDOW) return false
+    wallpaperTimingCount += 1
+    const payload = { level: 'info', event: 'wallpaper-timing', stage }
+    for (const key of ['navId', 'elapsedMs', 'rendererElapsedMs', 'pageMs', 'readyState']) {
+      if (typeof entry[key] === 'number' && Number.isFinite(entry[key])) payload[key] = entry[key]
+    }
+    for (const key of ['hintUsed', 'cacheLikely', 'partnerMain']) {
+      if (typeof entry[key] === 'boolean') payload[key] = entry[key]
+    }
+    for (const key of ['hostKind', 'mode', 'errorKind']) {
+      if (typeof entry[key] === 'string') payload[key] = entry[key].slice(0, 32)
+    }
+    request('view-diag', payload)
+    return true
+  }
+  if (config.localDsh && window.kodeDesktop && typeof window.kodeDesktop === 'object' &&
+      typeof window.kodeDesktop.reportWallpaperTiming !== 'function' &&
+      Object.isExtensible(window.kodeDesktop)) {
+    Object.defineProperty(window.kodeDesktop, 'reportWallpaperTiming', {
+      value: reportWallpaperTiming,
+      configurable: false,
+      enumerable: true,
+      writable: false,
+    })
+    if (Array.isArray(window.__kodeWallpaperTiming)) {
+      for (const buffered of window.__kodeWallpaperTiming.slice(-WALLPAPER_TIMING_MAX_PER_WINDOW)) {
+        reportWallpaperTiming(buffered)
+      }
+    }
+  }
+
   // DSH can insert its stylesheet bundle after the document load event.
   function checkLocalStylesheets() {
     let reported = false, timer

@@ -351,6 +351,57 @@ test('a dispatch to an older Kode shows that no report can come back', async () 
   assert.ok(JSON.stringify(rendered).includes('对方 Kode 版本过旧，无法自动回报'), 'the receipt states the limitation')
 })
 
+test('dispatch receipt renders no withdraw button while pending and preserves cancelled receipt status copy', async () => {
+  const gates = [], streams = [], requests = []
+  const scope = {
+    sessionStorage: memoryStorage(), queueMicrotask: fn => fn(), Proxy, Reflect,
+    document: { addEventListener() {}, removeEventListener() {} },
+    React: { Fragment: 'fragment', useLayoutEffect: fn => fn() }, IconPaperPlaneOutlineRegular: 'plane',
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (_, k) => params[k] ?? '') : key,
+    fetchHost: async url => { requests.push(url); return { ok: true, url } },
+    parseHostJson: async response => response.url.startsWith('/api/kode/dispatch/progress')
+      ? new Promise(resolve => gates.push(state => resolve({ state })))
+      : { ok: true, message_id: 'msg-1', state: 'queued', reply_contract: true, target: { name: 'GameMaster', node: 'Mac-Studio', nodeId: 'node-1', session: '10' } },
+    openNodeSessionStream: (url, handlers) => { const stream = { url, handlers, closed: false }; streams.push(stream); return () => { stream.closed = true } },
+    h: (type, props, ...children) => ({ type, props, children }),
+    useRef: value => ({ current: value }), useMemo: fn => fn(), useEffect: fn => fn(), setTimeout: () => 0, clearTimeout() {},
+  }
+  const slots = []
+  let cursor = 0
+  scope.useState = value => { const at = cursor++; if (!(at in slots)) slots[at] = value; return [slots[at], next => { slots[at] = next }] }
+  vm.runInNewContext(guard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: '<kode-ref kind="bot" name="GameMaster" node="Mac-Studio" node_id="node-1" session="10" /> 走查', references: [] },
+    caretSpan: () => ({ start: 0, end: 0 }), editor: { getRootElement: () => null }, arbitrate: () => 'pass', submit() {},
+  }
+  const render = () => {
+    cursor = 0
+    return scope.ComposerRecall({ native: 'bar', keyboard, sessionId: 's1', inputActions: { setDraft() {} }, useChat: () => undefined })
+  }
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
+
+  render().props.keyboard.submit('enter')
+  await flush()
+
+  const pendingReceipt = findReceipt(render())
+  assert.ok(pendingReceipt)
+  assert.equal(pendingReceipt.props['data-state'], 'queued')
+  assert.doesNotMatch(JSON.stringify(pendingReceipt), /撤回消息|WithdrawMessage/)
+  const pendingButtons = (pendingReceipt.children ?? []).filter(child => child?.type === 'button')
+  assert.deepEqual(pendingButtons.map(btn => btn.props?.['aria-label']), ['关闭'])
+
+  gates.shift()('cancelled')
+  await flush()
+
+  const cancelledReceipt = findReceipt(render())
+  assert.ok(cancelledReceipt)
+  assert.equal(cancelledReceipt.props['data-state'], 'cancelled')
+  assert.match(JSON.stringify(cancelledReceipt), /已撤回发给 Mac-Studio \/ GameMaster 的消息/)
+  assert.equal(streams[0].closed, true, 'cancelled state closes the live stream')
+  assert.equal(gates.length, 0, 'cancelled state stops further progress polling')
+  assert.equal(requests.some(url => url.includes('/cancellation')), false)
+})
+
 function findReceipt(node) {
   if (!node || typeof node !== 'object') return null
   if (node.props?.className === 'kode-dispatch-receipt') return node

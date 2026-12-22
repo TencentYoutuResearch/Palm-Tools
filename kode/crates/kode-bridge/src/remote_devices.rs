@@ -38,6 +38,9 @@ pub enum Request {
         session_id: i64,
         from: Option<u64>,
         limit: Option<u32>,
+        /// Exclusive timestamp cursor for loading older pages.
+        #[serde(default)]
+        before: Option<u64>,
         /// Exclusive semantic sequence cursor (preferred over the legacy `from`
         /// millisecond watermark). Optional so older callers keep the old path.
         #[serde(default)]
@@ -122,6 +125,7 @@ pub fn route(
             session_id,
             from,
             limit,
+            before,
             after_seq,
         } => {
             let mut path = format!(
@@ -131,6 +135,9 @@ pub fn route(
             );
             // Append-only: without `after_seq` the path stays byte-for-byte the
             // same as before the sequence cursor was introduced.
+            if let Some(before) = before {
+                path.push_str(&format!("&before={before}"));
+            }
             if let Some(seq) = after_seq {
                 path.push_str(&format!("&after_seq={seq}"));
             }
@@ -468,11 +475,24 @@ mod tests {
             path,
             "/api/v1/sessions/7/history?from=2&limit=5&after_seq=41"
         );
+        let (_, path, _, _) = route(
+            parse(json!({
+                "action": "history", "device_id": "d", "session_id": 7,
+                "from": 0, "limit": 100, "before": 900
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            path,
+            "/api/v1/sessions/7/history?from=0&limit=100&before=900"
+        );
         let (_, path, _, _) = route(Request::History {
             device_id: "d".into(),
             session_id: 7,
             from: None,
             limit: None,
+            before: None,
             after_seq: Some(0),
         })
         .unwrap();

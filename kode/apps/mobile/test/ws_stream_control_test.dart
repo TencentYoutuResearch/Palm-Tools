@@ -79,6 +79,7 @@ class _DetailFakeApi extends ApiClient {
     int? fromMs,
     int? limit,
     int? afterSeq,
+    int? before,
   }) async {
     historyCalls++;
     return history;

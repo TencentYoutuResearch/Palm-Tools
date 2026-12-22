@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 
@@ -11,7 +11,9 @@ const execFileAsync = promisify(execFile)
 
 export const MAX_BACKGROUND_VIDEO_BYTES = 100 * 1024 * 1024
 export const THUMB_WIDTH_BUCKETS = [80, 160, 320, 480, 640, 960, 1280]
-export const DEFAULT_THUMB_CONCURRENCY = 2
+export const DEFAULT_THUMB_CONCURRENCY = 4
+export const DEFAULT_BACKGROUND_THUMB_CONCURRENCY = 2
+export const BACKGROUND_THUMB_MIN_WIDTH = 640
 const THUMB_EXEC_TIMEOUT_MS = 8000
 const COMPACT_WEBP_SKIP_BYTES = 128 * 1024
 const REENCODE_MIN_BYTES = 24 * 1024
@@ -165,35 +167,88 @@ function fitDimensions(width, height, targetMax) {
   return { width: Math.max(1, Math.round((width * targetMax) / height)), height: targetMax, scaled: true }
 }
 
-const thumbInflight = new Map()
-const thumbWaiters = []
-const firstFrameWaiters = []
-let activeThumbJobs = 0
+function clampThumbConcurrency(limit, fallback) {
+  return Math.max(1, Math.min(8, Number(limit) || fallback))
+}
 
-function runWithThumbLimit(limit, firstFrame, fn) {
-  const cap = Math.max(1, Math.min(8, Number(limit) || DEFAULT_THUMB_CONCURRENCY))
-  const run = async () => {
-    try { return await fn() }
-    finally {
-      activeThumbJobs = Math.max(0, activeThumbJobs - 1)
-      const next = firstFrameWaiters.shift() ?? thumbWaiters.shift()
-      if (next) next()
+export function isBackgroundThumbRequest({ kind = null, sourcePath = '', targetWidth = null, firstFrame = false } = {}) {
+  if (typeof kind === 'string' && kind.trim().length > 0) {
+    return kind.trim().toLowerCase() === 'background'
+  }
+  const width = Number(targetWidth)
+  if (!(width >= BACKGROUND_THUMB_MIN_WIDTH)) return false
+  const fileName = typeof sourcePath === 'string' ? basename(sourcePath) : ''
+  if (/^background\.(?:png|jpe?g|webp)$/i.test(fileName)) return true
+  if (firstFrame || /^frame-\d+\./i.test(fileName) || /^banner\./i.test(fileName)) return false
+  return true
+}
+
+function createThumbPool(defaultConcurrency) {
+  const priorityWaiters = []
+  const normalWaiters = []
+  let activeJobs = 0
+
+  function drain() {
+    while (priorityWaiters.length > 0 || normalWaiters.length > 0) {
+      const queue = priorityWaiters.length > 0 ? priorityWaiters : normalWaiters
+      if (activeJobs >= queue[0].cap) break
+      const waiter = queue.shift()
+      waiter.start()
     }
   }
-  if (activeThumbJobs < cap) {
-    activeThumbJobs += 1
-    return run()
-  }
-  return new Promise((resolve, reject) => {
-    const queue = firstFrame ? firstFrameWaiters : thumbWaiters
-    queue.push(() => {
-      activeThumbJobs += 1
-      run().then(resolve, reject)
+
+  function run(limit, highPriority, fn) {
+    const cap = clampThumbConcurrency(limit, defaultConcurrency)
+    const execute = async () => {
+      try {
+        return await fn()
+      } finally {
+        activeJobs = Math.max(0, activeJobs - 1)
+        drain()
+      }
+    }
+    if (activeJobs < cap) {
+      activeJobs += 1
+      return execute()
+    }
+    return new Promise((resolve, reject) => {
+      const queue = highPriority ? priorityWaiters : normalWaiters
+      queue.push({
+        cap,
+        start() {
+          activeJobs += 1
+          execute().then(resolve, reject)
+        },
+      })
     })
-  })
+  }
+
+  function stats() {
+    return {
+      active: activeJobs,
+      queued: priorityWaiters.length + normalWaiters.length,
+      priorityQueued: priorityWaiters.length,
+      normalQueued: normalWaiters.length,
+    }
+  }
+
+  return { run, stats }
+}
+
+const thumbInflight = new Map()
+const avatarThumbPool = createThumbPool(DEFAULT_THUMB_CONCURRENCY)
+const backgroundThumbPool = createThumbPool(DEFAULT_BACKGROUND_THUMB_CONCURRENCY)
+
+export function thumbQueueStats() {
+  return {
+    inflight: thumbInflight.size,
+    avatar: avatarThumbPool.stats(),
+    background: backgroundThumbPool.stats(),
+  }
 }
 
 async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outExt, tools }) {
+  const exec = typeof tools?.execFile === 'function' ? tools.execFile : execFileAsync
   const tmpPath = `${outPath}.${randomUUID().slice(0, 8)}.tmp.${outExt}`
   try {
     const fitted = fitDimensions(meta.width, meta.height, targetWidth)
@@ -201,12 +256,12 @@ async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outEx
       const args = ['-q', '82', '-m', '4', '-quiet']
       if (fitted.scaled) args.push('-resize', String(fitted.width), String(fitted.height))
       args.push(sourcePath, '-o', tmpPath)
-      await execFileAsync(tools.cwebp, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+      await exec(tools.cwebp, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
     } else if (tools.sips && (outExt === 'png' || outExt === 'jpg')) {
       const args = ['-Z', String(targetWidth), '-s', 'format', outExt === 'jpg' ? 'jpeg' : 'png']
       if (outExt === 'jpg') args.push('-s', 'formatOptions', '82')
       args.push(sourcePath, '--out', tmpPath)
-      await execFileAsync(tools.sips, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+      await exec(tools.sips, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
     } else {
       return null
     }
@@ -230,8 +285,10 @@ export async function resolveOptimizedMedia({
   cacheDir = null,
   skipCompactWebp = false,
   firstFrame = false,
+  kind = null,
   tools: customTools = null,
-  maxConcurrency = DEFAULT_THUMB_CONCURRENCY,
+  maxConcurrency,
+  maxBackgroundConcurrency,
 }) {
   const info = sourceInfo ?? await stat(sourcePath)
   const originalResult = () => ({
@@ -291,7 +348,12 @@ export async function resolveOptimizedMedia({
   const inflightKey = `${cacheDir}\0${key}.${outExt}`
   let job = thumbInflight.get(inflightKey)
   if (!job) {
-    job = runWithThumbLimit(maxConcurrency, firstFrame, async () => {
+    const isBackground = isBackgroundThumbRequest({ kind, sourcePath, targetWidth, firstFrame })
+    const pool = isBackground ? backgroundThumbPool : avatarThumbPool
+    const concurrencyLimit = isBackground
+      ? (maxBackgroundConcurrency ?? maxConcurrency ?? DEFAULT_BACKGROUND_THUMB_CONCURRENCY)
+      : (maxConcurrency ?? DEFAULT_THUMB_CONCURRENCY)
+    job = pool.run(concurrencyLimit, Boolean(firstFrame), async () => {
       await mkdir(cacheDir, { recursive: true })
       const recheck = await stat(cachedPath).catch(() => null)
       if (recheck?.isFile() && recheck.size > 0) {

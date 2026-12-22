@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, Notification, protocol, session, shell } from 'electron'
+import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, net, Notification, protocol, session, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { createUpdater } from './updates.mjs'
 import { resolve, join, dirname, sep } from 'node:path'
@@ -13,6 +13,7 @@ import { workspaceFileAction } from './workspace-file.mjs'
 import { nativeCommands, notifySpecops } from './native.mjs'
 import { createBotNotifications, keyedAvatar, localAvatar, notificationGroup, rasterizeBotIcon } from './bot-notifications.mjs'
 import { sessionArtwork } from './session-notifications.mjs'
+import { windowsTitleBarOverlayForColor, windowsTitleBarOverlayForTheme } from './titlebar-overlay.mjs'
 
 const shellDir = dirname(fileURLToPath(import.meta.url))
 const root = resolve(shellDir, '../..')
@@ -79,7 +80,7 @@ function trustedGui(event) {
     event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith('kode-app://gui/')
 }
 const dshUpdateActions = new Set(['app-update-state', 'app-update-check', 'app-update-install', 'app-update-restart'])
-const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window', 'interface-preferences-changed', ...dshUpdateActions])
+const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window', 'interface-preferences-changed', 'caption-color', ...dshUpdateActions])
 async function start() {
   protocol.handle('kode-app', async request => {
     const url = new URL(request.url)
@@ -148,6 +149,7 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices, register
   window = new BrowserWindow({
     width: 1280, height: 820, minWidth: 700, minHeight: 420, show: false,
     title: 'Kode', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    ...(process.platform === 'win32' ? { titleBarOverlay: windowsTitleBarOverlayForTheme(nativeTheme.shouldUseDarkColors) } : {}),
     webPreferences: { preload: join(paths.shell, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   })
   const desktop = new Desktop(window, paths.screenLayout)
@@ -235,6 +237,14 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices, register
     if (action === 'interface-preferences-changed') {
       if (owner.extension !== 'kode.new-ui' || owner.name !== 'dsh') throw new Error('DSH view required')
       // The DSH renderer already applies these preferences to its popup.
+      return
+    }
+    if (action === 'caption-color') {
+      if (owner.extension !== 'kode.new-ui' || owner.name !== 'dsh') throw new Error('DSH view required')
+      if (process.platform === 'win32') {
+        const overlay = windowsTitleBarOverlayForColor(params.color)
+        if (overlay) try { window.setTitleBarOverlay(overlay) } catch {}
+      }
       return
     }
     // Update controls belong to the DSH account view, not to panels or other extensions.

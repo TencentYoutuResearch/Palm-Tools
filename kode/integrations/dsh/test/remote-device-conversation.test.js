@@ -696,6 +696,42 @@ test('remote first screen is a 100-event tail and 加载更早 adds one chronolo
   assert.equal(button, undefined, 'the 500-event window cap hides the button')
 })
 
+test('remote history auto-loads at the top and on mobile pull-down while keeping the reading anchor', async () => {
+  const source = await readAgentClientSource()
+  const all = pagingEvents(600)
+  const h = pagingHarness({
+    fetchNode: url => {
+      if (!String(url).includes('/history')) return
+      const query = new URL(String(url), 'http://local').searchParams
+      const from = Number(query.get('from')), limit = Number(query.get('limit'))
+      return jsonResponse({ events: from === 0 ? all.slice(-limit) : all.filter(e => e.ts >= from).slice(0, limit) })
+    },
+  })
+  await h.mount(source)
+  let tree = await openRemoteConversation(h, 'remote-studio')
+  assert.deepEqual(userBubbles(tree).map(collectText), all.slice(-100).map(e => e.payload.text))
+
+  const el = { scrollTop: 0, scrollHeight: 1200, clientHeight: 600 }
+  let transcript = findAll(tree, node => node.props?.className === 'kode-shared-messages')[0]
+  transcript.props.ref.current = el
+  transcript.props.onScroll()
+  await tick()
+  el.scrollHeight = 1500
+  tree = await renderMain(h)
+  assert.ok(h.urls.includes(history + '200'), 'reaching the top auto-loads the next older page')
+  assert.equal(el.scrollTop, 300, 'prepending older content preserves the visible anchor')
+
+  transcript = findAll(tree, node => node.props?.className === 'kode-shared-messages')[0]
+  el.scrollTop = 0
+  transcript.props.onTouchStart({ touches: [{ clientY: 100 }] })
+  transcript.props.onTouchMove({ touches: [{ clientY: 180 }] })
+  await tick()
+  el.scrollHeight = 1800
+  tree = await renderMain(h)
+  assert.ok(h.urls.includes(history + '300'), 'pulling down at the top loads the next older page')
+  assert.equal(el.scrollTop, 300, 'mobile pull-down also keeps the reading anchor')
+})
+
 test('a host timeout shows a retryable Chinese message instead of an English DOMException', async t => {
   const source = await readAgentClientSource()
   const unhandled = []

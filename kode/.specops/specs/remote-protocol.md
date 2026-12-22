@@ -190,6 +190,7 @@ direct/SSH 节点读远端 bridge 的 `/ws`（peer link_token），account relay
 
 **Query**:
 - `from`:可选,unix 毫秒时间戳;只返回 `ts >= from` 的事件
+- `before`:可选,排他 unix 毫秒游标;返回 `ts < before` 的最新一页(仍按 `ts` 升序),用于向上加载更早历史;可与 `from` 组合形成范围
 - `limit`:可选,默认 200,最大 1000
 
 **响应** 200:
@@ -201,6 +202,7 @@ direct/SSH 节点读远端 bridge 的 `/ws`（peer link_token），account relay
 ```
 
 - `events` 数组按 `ts` 升序;`next_from` 是最后一个事件的 `ts + 1`,客户端下次 `from=next_from` 拉增量。
+- 传入 `before` 时返回的是 `ts < before` 的最新 `limit` 条;若无更早事件则返回空数组。
 - **顺序保证**:同一 session 的事件按 jsonl 物理顺序输出(包括 message / tool_use / ask_user_question / plan_proposed / task_create / task_update / meta)。
 - `meta` 事件**只回放最新一条**(语义层去重,避免回放上千条 token 增量),其它事件类型全量回放。
 

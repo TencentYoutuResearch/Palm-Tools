@@ -1163,3 +1163,526 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('session avatar hint LRU caps at 64 entries, isolates by host+sessionId, refreshes recency, and supports overwrite/clear', () => {
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const scope = {
+    Date,
+    transport: null,
+    React: { Fragment: 'fragment' },
+    h: () => null,
+    createPortal: () => null,
+    useState: () => [null, () => {}],
+    useEffect: () => {},
+    useCallback: fn => fn,
+  }
+  vm.runInNewContext(bgSlice, scope)
+
+  for (let i = 0; i < 70; i++) {
+    scope.setSessionAvatarHint('local', `s-${i}`, `gallery/avatar-${i}`)
+  }
+  assert.equal(scope.getSessionAvatarHint('local', 's-0'), null, 'oldest evicted beyond LRU cap 64')
+  assert.equal(scope.getSessionAvatarHint('local', 's-5'), null, 'first 6 entries evicted')
+  assert.equal(scope.getSessionAvatarHint('local', 's-6')?.avatarId, 'gallery/avatar-6', 'entry 6 retained and promoted on get')
+
+  // Inserting one more evicts s-7 (now LRU), preserving s-6 which was just accessed.
+  scope.setSessionAvatarHint('local', 's-70', 'gallery/avatar-70')
+  assert.equal(scope.getSessionAvatarHint('local', 's-6')?.avatarId, 'gallery/avatar-6', 'LRU recency refresh preserves s-6')
+  assert.equal(scope.getSessionAvatarHint('local', 's-7'), null, 's-7 evicted as least recently used')
+
+  // Host + sessionId isolation.
+  scope.setSessionAvatarHint('local', 'shared-id', 'gallery/local-art')
+  scope.setSessionAvatarHint('ssh:dev', 'shared-id', 'gallery/remote-art')
+  assert.equal(scope.getSessionAvatarHint('local', 'shared-id')?.avatarId, 'gallery/local-art')
+  assert.equal(scope.getSessionAvatarHint('ssh:dev', 'shared-id')?.avatarId, 'gallery/remote-art')
+
+  // Overwrite and explicit clear.
+  scope.setSessionAvatarHint('local', 'shared-id', 'gallery/updated-art')
+  assert.equal(scope.getSessionAvatarHint('local', 'shared-id')?.avatarId, 'gallery/updated-art')
+  scope.clearSessionAvatarHint('local', 'shared-id')
+  assert.equal(scope.getSessionAvatarHint('local', 'shared-id'), null)
+  assert.equal(scope.getSessionAvatarHint('ssh:dev', 'shared-id')?.avatarId, 'gallery/remote-art', 'clearing local does not affect remote host key')
+
+  // Setting null without partnerMain clears the hint.
+  scope.setSessionAvatarHint('ssh:dev', 'shared-id', null)
+  assert.equal(scope.getSessionAvatarHint('ssh:dev', 'shared-id'), null)
+})
+
+test('workspace-sidebar extracts avatarId by precedence and propagates hints across local, saved: remap, and remote SSH navigation before switchHost', async () => {
+  const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const ruleNormSlice = modelSource.slice(
+    modelSource.indexOf('  function normalizeModelForAvatarRules('),
+    modelSource.indexOf('  let avatarRulesState ='),
+  )
+  const ruleResolveSlice = modelSource.slice(
+    modelSource.indexOf('  function avatarArtworkById('),
+    modelSource.indexOf('  function avatarRulePreviewProfile('),
+  )
+  const helperStart = sidebarSource.indexOf('  function resolveSidebarSessionAvatarHint(')
+  const helperEnd = sidebarSource.indexOf('  function FederatedWorkspaceBrowser(', helperStart)
+  const navStart = sidebarSource.indexOf('    const nativeRefreshes = new Map()')
+  const navEnd = sidebarSource.indexOf('    const resumeRows = resumeCandidates(', navStart)
+  assert.ok(helperStart > 0 && helperEnd > helperStart, 'sidebar hint helpers exist')
+  assert.ok(navStart > 0 && navEnd > navStart, 'sidebar open/navigate block exists')
+
+  const rules = [
+    { id: 'r-deepseek', enabled: true, agents: ['all'], models: { families: ['deepseek'], custom: [] }, avatarId: 'gallery/DeepSeek娘' },
+  ]
+  const events = []
+  let openCalls = []
+  let hostAtSwitch = null
+  let hintAtSwitch = null
+  let hintAtOpen = null
+  const scope = {
+    Date,
+    Math,
+    performance: { now: () => 1000 },
+    setTimeout,
+    clearTimeout,
+    React: { Fragment: 'fragment' },
+    h: () => null,
+    createPortal: () => null,
+    useState: () => [null, () => {}],
+    useEffect: () => {},
+    useCallback: fn => fn,
+    transport: null,
+    avatarSnapshot: { avatars: [{ id: 'gallery/DeepSeek娘', background: '/ds.webp' }], loaded: true },
+    avatarRulesState: { rules, loaded: true },
+    botsSnapshot: { data: { bots: [{ id: 'bot-1', avatar: 'gallery/立华奏', main_session_id: 's-partner' }] } },
+    bots: { data: { bots: [{ id: 'bot-1', avatar: 'gallery/立华奏', main_session_id: 's-partner' }] } },
+    currentHost: 'local',
+    source: { byId: { 's-live': { id: 's-live', agentAvailable: true } } },
+    merged: {
+      routes: new Map([
+        ['kode-host:ssh-1/s-remote', { hostId: 'ssh-1', id: 's-remote' }],
+        ['saved:legacy-1', { hostId: 'local', id: 'saved:legacy-1' }],
+      ]),
+      sessions: {
+        byId: {
+          's-live': { id: 's-live', agent: { id: 'codex', type: 'codex', avatar: { id: 'gallery/RowAvatar' } } },
+          'saved:legacy-1': { id: 'saved:legacy-1', agent: { id: 'tcodex', type: 'codex', avatar: { id: null } }, model: 'deepseek-v4.1-flash' },
+          'kode-host:ssh-1/s-remote': { id: 'kode-host:ssh-1/s-remote', avatar_id: 'gallery/ExplicitRemote', agent: { id: 'claude', type: 'claude', avatar: { id: 'gallery/RowIgnored' } } },
+        },
+      },
+    },
+    data: {
+      current: 'local',
+      hosts: [
+        { id: 'local', sessions: [{ id: 'saved:legacy-1', agent: { id: 'tcodex', type: 'codex', avatar: { id: null } }, model: 'deepseek-v4.1-flash' }] },
+        { id: 'ssh-1', sessions: [{ id: 's-remote', avatar_id: 'gallery/ExplicitRemote', agent: { id: 'claude', type: 'claude', avatar: { id: 'gallery/RowIgnored' } } }] },
+      ],
+    },
+    avatarContext: { get: () => undefined },
+    opening: { current: false },
+    sessionOpening: { set() {} },
+    setBusy() {},
+    setError() {},
+    notify() {},
+    showShared() {},
+    kodeEmbedded: () => false,
+    kodeT: text => text,
+    refreshWorkspaceDirectory() {},
+    nativeSessionRequest: async () => ({ sessionId: 's-native-new' }),
+    projectCall: async body => {
+      events.push(['projectCall', body.action, body.sessionId])
+      return { sessionId: 's-imported-real', hostId: 'local' }
+    },
+    switchHost: async (hostId, target) => {
+      hostAtSwitch = hostId
+      hintAtSwitch = scope.getSessionAvatarHint(hostId, target.sessionId)
+      events.push(['switchHost', hostId, target.sessionId, Object.hasOwn(target, 'avatarHint')])
+    },
+    props: {
+      open: id => {
+        hintAtOpen = scope.getSessionAvatarHint('local', id)
+        openCalls.push(id)
+      },
+    },
+  }
+  vm.runInNewContext([
+    ruleNormSlice,
+    ruleResolveSlice,
+    bgSlice,
+    sidebarSource.slice(helperStart, helperEnd),
+    sidebarSource.slice(navStart, navEnd),
+    'globalThis.__open = open; globalThis.__navigate = navigate',
+  ].join('\n'), scope)
+
+  // 1. Precedence check: explicit session override > bot.avatar > row.agent.avatar.id > avatarRules
+  assert.equal(
+    scope.resolveSidebarSessionAvatarHint({
+      hostId: 'local',
+      sessionId: 's-partner',
+      row: { id: 's-partner', avatar_id: 'gallery/ExplicitWin', agent: { avatar: { id: 'gallery/RowLose' } } },
+    }).avatarId,
+    'gallery/ExplicitWin',
+    'explicit session override beats bot.avatar and row.agent.avatar.id',
+  )
+  assert.equal(
+    scope.resolveSidebarSessionAvatarHint({
+      hostId: 'local',
+      sessionId: 's-partner',
+      row: { id: 's-partner', agent: { avatar: { id: 'gallery/RowLose' } } },
+    }).avatarId,
+    'gallery/立华奏',
+    'bot.avatar beats row.agent.avatar.id for partner main',
+  )
+  const pendingPartner = scope.resolveSidebarSessionAvatarHint({
+    hostId: 'local',
+    sessionId: 's-partner-no-avatar',
+    bot: { id: 'bot-2', main_session_id: 's-partner-no-avatar', avatar: null },
+    row: { id: 's-partner-no-avatar', agent: { avatar: { id: 'gallery/DefaultAgent' } } },
+  })
+  assert.equal(pendingPartner.partnerMain, true)
+  assert.equal(pendingPartner.avatarId, null, 'partner main with pending/null bot.avatar does not leak default agent avatar')
+  assert.equal(
+    scope.resolveSidebarSessionAvatarHint({
+      hostId: 'local',
+      sessionId: 's-row-only',
+      row: { id: 's-row-only', agent: { avatar: { id: 'gallery/RowWin' } }, model: 'deepseek-v4.1-flash' },
+    }).avatarId,
+    'gallery/RowWin',
+    'row.agent.avatar.id beats avatarRules',
+  )
+  assert.equal(
+    scope.resolveSidebarSessionAvatarHint({
+      hostId: 'local',
+      sessionId: 's-rule-only',
+      row: { id: 's-rule-only', agent: { id: 'tcodex', type: 'codex', avatar: { id: null } }, model: 'deepseek-v4.1-flash' },
+    }).avatarId,
+    'gallery/DeepSeek娘',
+    'avatarRules fills hint when row.agent.avatar.id is null',
+  )
+
+  // 2. Local live open seeds hint synchronously before props.open(id)
+  scope.__open('s-live')
+  assert.deepEqual(openCalls, ['s-live'])
+  assert.equal(hintAtOpen?.avatarId, 'gallery/RowAvatar', 'hint populated before synchronous props.open')
+
+  // 3. saved: session remaps hint from saved:legacy-1 -> s-imported-real BEFORE switchHost
+  scope.__open('saved:legacy-1')
+  await settle(); await settle()
+  assert.equal(hostAtSwitch, 'local')
+  assert.equal(hintAtSwitch?.avatarId, 'gallery/DeepSeek娘', 'saved session avatarRules hint remapped onto imported sessionId before switchHost')
+  assert.equal(scope.getSessionAvatarHint('local', 'saved:legacy-1'), null, 'stale saved: key cleaned up after remap')
+  assert.equal(events.at(-1)[3], false, 'internal avatarHint property is stripped from switchHost target')
+
+  // 4. Remote SSH routed session seeds hint under ssh-1 before switchHost
+  scope.__open('kode-host:ssh-1/s-remote')
+  await settle(); await settle()
+  assert.equal(hostAtSwitch, 'ssh-1')
+  assert.equal(hintAtSwitch?.avatarId, 'gallery/ExplicitRemote', 'remote SSH session hint populated under remote host key before switchHost')
+})
+
+test('ConversationBackground accelerates restored/remote mount via hint, reuses <BackgroundVideo> on same URL, corrects/clears on authoritative change, and prevents partner main double video load', () => {
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const avatars = [
+    { id: 'gallery/立华奏', name: '立华奏', background: '/kanade.webp', backgroundVideo: '/kanade.mp4' },
+    { id: 'gallery/DeepSeek娘', name: 'DeepSeek娘', background: '/ds.webp', backgroundVideo: '/ds.mp4' },
+    { id: 'gallery/Gemini娘', name: 'Gemini娘', background: '/gem.webp', backgroundVideo: '/gem.mp4' },
+    { id: 'gallery/Claude娘', name: 'Claude娘', background: '/claude.webp', backgroundVideo: '/claude.mp4' },
+  ]
+
+  function mountScene(initialState) {
+    const state = {
+      sessionId: 's-1',
+      host: 'local',
+      transportHost: null,
+      display: 'motion',
+      data: undefined,
+      directory: { current: 'local', hosts: [] },
+      roster: null,
+      avatarRules: { rules: [], loaded: false },
+      treeLinks: [],
+      libraryLoaded: true,
+      ...initialState,
+    }
+    const hooks = createHookRunner()
+    const styleProps = new Map()
+    const attrs = new Map()
+    const rootEl = {
+      style: { setProperty: (k, v) => styleProps.set(k, v), removeProperty: k => styleProps.delete(k) },
+      setAttribute: (k, v) => attrs.set(k, v),
+      removeAttribute: k => attrs.delete(k),
+    }
+    const portals = []
+    let nowMs = 100
+    const scope = {
+      Date,
+      Math,
+      performance: { now: () => nowMs },
+      React: { Fragment: 'fragment' },
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+      createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', node, target } },
+      useState: hooks.useState,
+      useEffect: hooks.useEffect,
+      useCallback: hooks.useCallback,
+      transport: state.transportHost ? { current: state.transportHost, path: url => url } : null,
+      BackgroundVideo: 'BackgroundVideo',
+      useDirectory: () => ({ data: state.data }),
+      useAvatarLibrary: () => ({ loaded: state.libraryLoaded, avatars }),
+      useBackgroundPreference: () => [state.display, () => {}],
+      useWorkspaceDirectory: () => state.directory,
+      useBotsData: () => state.roster,
+      useAvatarRules: () => state.avatarRules,
+      useSessionTreeLinks: () => state.treeLinks,
+      botOfSession: (roster, sid) => roster?.bots?.find(b => b.main_session_id === sid),
+    }
+    vm.runInNewContext(bgSlice, scope)
+
+    const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+    let attached = false
+    const render = () => {
+      portals.length = 0
+      hooks.resetCursor()
+      const tree = scope.ConversationBackground({ sessionId: state.sessionId, sessions })
+      if (!attached) {
+        attached = true
+        tree.children[0].props.ref({ closest: selector => selector === '[data-conversation-content]' ? rootEl : null })
+        portals.length = 0
+        hooks.resetCursor()
+        scope.ConversationBackground({ sessionId: state.sessionId, sessions })
+      }
+      const videoNode = portals[0] ? flatten(portals[0].node).find(n => n.type === 'BackgroundVideo') : null
+      return {
+        videoKey: videoNode?.props?.key ?? null,
+        videoSrc: videoNode?.props?.src ?? null,
+        poster: videoNode?.props?.poster ?? null,
+        sceneImage: styleProps.get('--kode-scene-image') ?? null,
+        hasSceneAttr: attrs.has('data-kode-scene'),
+      }
+    }
+    return { scope, state, render, advance: ms => { nowMs += ms }, cleanup: () => hooks.cleanup() }
+  }
+
+  // A. Restored / remote session mounts immediately via hint without waiting for useDirectory / workspaceDirectory / bots / avatarRules
+  const remoteMount = mountScene({
+    sessionId: 's-remote-42',
+    transportHost: 'ssh-dev',
+    directory: { current: 'local', hosts: [] }, // workspaceDirectory still lags on 'local'
+  })
+  remoteMount.scope.setSessionAvatarHint('ssh-dev', 's-remote-42', 'gallery/DeepSeek娘')
+  let snap = remoteMount.render()
+  assert.equal(snap.videoSrc, '/ds.mp4', 'remote session mounts video immediately via hint using transport.current without waiting for useDirectory')
+  assert.equal(snap.videoKey, '/ds.mp4')
+  const srcSetCountBefore = remoteMount.scope.getWallpaperTimings().filter(e => e.stage === 'video-src-set').length
+  assert.equal(srcSetCountBefore, 1)
+
+  // Authoritative useDirectory arrives with the SAME avatar -> keeps same key/src, no duplicate video-src-set
+  remoteMount.advance(150)
+  remoteMount.state.data = { currentProfile: { id: 'tcodex', avatar: { id: 'gallery/DeepSeek娘' } } }
+  remoteMount.state.avatarRules = { rules: [], loaded: true }
+  snap = remoteMount.render()
+  assert.equal(snap.videoSrc, '/ds.mp4')
+  assert.equal(snap.videoKey, '/ds.mp4')
+  assert.equal(
+    remoteMount.scope.getWallpaperTimings().filter(e => e.stage === 'video-src-set').length,
+    1,
+    'identical authoritative URL does not remount video or re-emit video-src-set',
+  )
+
+  // Authoritative data arrives with a DIFFERENT avatar -> switches immediately and corrects hint
+  remoteMount.advance(100)
+  remoteMount.state.data = { currentProfile: { id: 'antigravity', avatar: { id: 'gallery/Gemini娘' } } }
+  snap = remoteMount.render()
+  assert.equal(snap.videoSrc, '/gem.mp4', 'authoritative avatar overrides stale hint')
+  assert.equal(remoteMount.scope.getSessionAvatarHint('ssh-dev', 's-remote-42')?.avatarId, 'gallery/Gemini娘', 'hint updated to authoritative value')
+
+  // Authoritative data settles with NO avatar -> clears wallpaper and removes stale hint
+  remoteMount.state.data = { currentProfile: { id: 'claude', avatar: { id: null } } }
+  snap = remoteMount.render()
+  assert.equal(snap.videoSrc, null, 'authoritative null clears hinted video')
+  assert.equal(remoteMount.scope.getSessionAvatarHint('ssh-dev', 's-remote-42'), null, 'stale hint cleared when authoritative resolves to null')
+  remoteMount.cleanup()
+
+  // B. Partner main with known hint: useDirectory arrives BEFORE bots with default agent avatar -> never flashes default agent video
+  const partnerKnown = mountScene({ sessionId: 's-kanade-main' })
+  partnerKnown.scope.setSessionAvatarHint('local', 's-kanade-main', 'gallery/立华奏', { partnerMain: true, botId: 'bot-k' })
+  partnerKnown.state.data = { currentProfile: { id: 'claude', avatar: { id: 'gallery/Claude娘' } } }
+  partnerKnown.state.roster = null
+  snap = partnerKnown.render()
+  assert.equal(snap.videoSrc, '/kanade.mp4', 'partner main hint blocks default agent video flash while bots is loading')
+
+  partnerKnown.state.roster = { bots: [{ id: 'bot-k', main_session_id: 's-kanade-main', avatar: 'gallery/立华奏' }] }
+  snap = partnerKnown.render()
+  assert.equal(snap.videoSrc, '/kanade.mp4')
+  assert.equal(
+    partnerKnown.scope.getWallpaperTimings().filter(e => e.stage === 'video-src-set').length,
+    1,
+    'partner main triggers only one video-src-set with zero double load',
+  )
+  partnerKnown.cleanup()
+
+  // C. Partner main with pending bot.avatar (avatarId: null, partnerMain: true) -> defers default agent video until bots settles
+  const partnerPending = mountScene({ sessionId: 's-kanade-pending' })
+  partnerPending.scope.setSessionAvatarHint('local', 's-kanade-pending', null, { partnerMain: true, botId: 'bot-k' })
+  partnerPending.state.data = { currentProfile: { id: 'claude', avatar: { id: 'gallery/Claude娘' } } }
+  partnerPending.state.roster = { bots: [], partial: true }
+  snap = partnerPending.render()
+  assert.equal(snap.videoSrc, null, 'defers mounting default agent video while partner roster is still partial')
+
+  partnerPending.state.roster = { bots: [{ id: 'bot-k', main_session_id: 's-kanade-pending', avatar: 'gallery/立华奏' }], partial: false }
+  snap = partnerPending.render()
+  assert.equal(snap.videoSrc, '/kanade.mp4', 'mounts partner video once roster settles')
+  assert.equal(partnerPending.scope.getWallpaperTimings().filter(e => e.stage === 'video-src-set').length, 1)
+  partnerPending.cleanup()
+})
+
+test('wallpaper timing records all 7 sanitized stages, caps buffer at 64, forwards safely to kodeDesktop, and leaks zero paths/tokens/queries/sessionIds', async () => {
+  const fullSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+  )
+
+  const secretSessionId = 'sess-secret-plaintext-998877'
+  const secretHost = 'ssh:10.88.99.100/home/alice'
+  const secretVideoUrl = '/api/kode/avatars/background?avatar=gallery%2Fsecret-girl&token=tok_live_secret_12345&v=99-1'
+  const secretPosterUrl = '/api/kode/avatars/background?avatar=gallery%2Fsecret-girl&token=tok_live_secret_12345&v=99-2'
+
+  let nowMs = 500
+  const forwarded = []
+  let playAttempt = 0
+  const videoEl = {
+    readyState: 1,
+    paused: true,
+    ended: false,
+    muted: false,
+    error: null,
+    play() {
+      playAttempt += 1
+      if (playAttempt === 1) {
+        const err = new Error('failed at /Users/alice/private/bg.mp4?token=tok_live_secret_12345')
+        err.name = 'CustomLeakyError'
+        return Promise.reject(err)
+      }
+      this.paused = false
+      return Promise.resolve()
+    },
+    pause() { this.paused = true },
+  }
+  const bgHooks = createHookRunner()
+  const videoHooks = createHookRunner()
+  const styleProps = new Map()
+  const attrs = new Map()
+  const rootEl = {
+    style: { setProperty: (k, v) => styleProps.set(k, v), removeProperty: k => styleProps.delete(k) },
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: k => attrs.delete(k),
+  }
+  const portals = []
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+
+  const makeScope = (withDesktop) => {
+    const scope = {
+      Date,
+      Math,
+      performance: {
+        now: () => nowMs,
+        getEntriesByName: name => name === secretVideoUrl ? [{ transferSize: 0, decodedBodySize: 1024, duration: 5 }] : [],
+      },
+      window: {
+        matchMedia: () => reduced,
+        addEventListener() {},
+        removeEventListener() {},
+        ...(withDesktop ? { kodeDesktop: { reportWallpaperTiming: entry => forwarded.push(entry) } } : {}),
+      },
+      document: {
+        hidden: false,
+        hasFocus: () => true,
+        documentElement: { hasAttribute: () => false },
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      navigator: {},
+      React: {
+        Fragment: 'fragment',
+        useRef: initial => { const r = videoHooks.useRef(initial); if (r.current === null) r.current = videoEl; return r },
+      },
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+      createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', node, target } },
+      useState: bgHooks.useState,
+      useEffect: bgHooks.useEffect,
+      useCallback: bgHooks.useCallback,
+      transport: { current: secretHost, path: url => url },
+      useDirectory: () => ({ data: undefined }),
+      useAvatarLibrary: () => ({ loaded: true, avatars: [{ id: 'gallery/secret-girl', background: secretPosterUrl, backgroundVideo: secretVideoUrl }] }),
+      useBackgroundPreference: () => ['motion', () => {}],
+      useWorkspaceDirectory: () => ({ current: secretHost, hosts: [] }),
+      useBotsData: () => null,
+      useAvatarRules: () => ({ rules: [], loaded: false }),
+      useSessionTreeLinks: () => [],
+      botOfSession: () => undefined,
+    }
+    vm.runInNewContext(fullSlice, scope)
+    return scope
+  }
+
+  const scope = makeScope(true)
+  scope.setSessionAvatarHint(secretHost, secretSessionId, 'gallery/secret-girl')
+  scope.markWallpaperSessionOpened(secretHost, secretSessionId, { hintUsed: true })
+  nowMs += 12
+
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+  bgHooks.resetCursor()
+  const first = scope.ConversationBackground({ sessionId: secretSessionId, sessions })
+  first.children[0].props.ref({ closest: selector => selector === '[data-conversation-content]' ? rootEl : null })
+  nowMs += 8
+  portals.length = 0
+  bgHooks.resetCursor()
+  scope.ConversationBackground({ sessionId: secretSessionId, sessions })
+  const bgVideoVNode = flatten(portals[0].node).find(n => n.type === scope.BackgroundVideo)
+  assert.ok(bgVideoVNode, 'mounted BackgroundVideo with onTiming callback')
+
+  // Render BackgroundVideo with its own hook cursor to fire play-error, loadeddata, canplay, playing
+  scope.useState = videoHooks.useState
+  scope.useEffect = videoHooks.useEffect
+  videoHooks.resetCursor()
+  const videoVNode = scope.BackgroundVideo(bgVideoVNode.props)
+  const videoProps = videoVNode.props
+  await settle() // triggers playAttempt #1 -> CustomLeakyError -> sanitized video-error
+
+  nowMs += 15
+  videoEl.readyState = 3
+  videoProps.onLoadedData()
+  nowMs += 5
+  videoProps.onCanPlay()
+  await settle()
+  nowMs += 4
+  videoProps.onPlaying()
+
+  const timings = scope.getWallpaperTimings()
+  const stages = timings.map(e => e.stage)
+  for (const expected of ['session-opened', 'avatar-library-ready', 'video-src-set', 'video-error', 'loadeddata', 'canplay', 'playing']) {
+    assert.ok(stages.includes(expected), `recorded timing stage ${expected} (got ${stages.join(', ')})`)
+  }
+  assert.equal(forwarded.length, timings.length, 'forwarded all sanitized events to window.kodeDesktop.reportWallpaperTiming')
+  assert.ok(timings.every(e => typeof e.elapsedMs === 'number' && e.elapsedMs >= 0))
+  assert.equal(timings.find(e => e.stage === 'loadeddata')?.cacheLikely, true, 'detects cacheLikely from Resource Timing without recording URL')
+  assert.equal(timings.find(e => e.stage === 'playing')?.hintUsed, true)
+  assert.equal(timings.find(e => e.stage === 'session-opened')?.hostKind, 'remote')
+  assert.equal(timings.find(e => e.stage === 'video-error')?.errorKind, 'PlayError', 'sanitizes unknown leaky error name/message to PlayError')
+
+  const serialized = JSON.stringify(timings)
+  for (const forbidden of [secretSessionId, 'tok_live_secret_12345', '/Users/alice', 'secret-girl', '10.88.99.100', 'avatar=', '?']) {
+    assert.equal(serialized.includes(forbidden), false, `timing payload must never contain ${forbidden}`)
+  }
+
+  // Bounded ring buffer (<= 64 entries)
+  for (let i = 0; i < 80; i++) {
+    nowMs += 100
+    scope.markWallpaperSessionOpened('local', `burst-${i}`, { hintUsed: false, force: true })
+  }
+  assert.equal(scope.__kodeWallpaperTiming.length, 64, 'globalThis.__kodeWallpaperTiming is bounded to <= 64 entries')
+
+  // Works cleanly without window.kodeDesktop (non-Electron browser / unit test mode)
+  bgHooks.cleanup()
+  videoHooks.cleanup()
+  const browserScope = makeScope(false)
+  assert.doesNotThrow(() => {
+    browserScope.markWallpaperSessionOpened('local', 'browser-sess', { hintUsed: false })
+  })
+  assert.equal(browserScope.getWallpaperTimings().length, 1)
+})

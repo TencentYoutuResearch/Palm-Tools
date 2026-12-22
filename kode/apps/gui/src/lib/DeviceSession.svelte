@@ -83,6 +83,7 @@
   })
 
   const POLL_MS = 2000
+  const HISTORY_PAGE = 500
   let events = $state<AccountDeviceEvent[]>([])
   let loaded = $state(false)
   let draft = $state('')
@@ -104,6 +105,10 @@
   let transcript: HTMLDivElement | undefined = $state()
   let composer: HTMLTextAreaElement | undefined = $state()
   let pinnedToBottom = true
+  let historyHasMore = $state(false)
+  let historyOldestTs: number | null = null
+  let historyOlderBusy = false
+  let historyTouchStart: number | null = null
 
   let items = $derived(buildTimeline(events))
   let status = $derived(liveStatus(events, session.status))
@@ -155,10 +160,28 @@
     if (!busy) stopRequested = false
   })
 
-  function loadHistory(limit = 500) {
+  function eventIdentity(event: AccountDeviceEvent): string {
+    const payload = event.payload as Record<string, any>
+    const id = payload.id ?? payload.tool_use_id ?? payload.question_id ?? payload.request_id ?? payload.plan_id
+    return id == null
+      ? `${event.type}:${event.ts}:${JSON.stringify(payload)}`
+      : `${event.type}:${String(id)}`
+  }
+
+  function mergeHistory(prior: AccountDeviceEvent[], incoming: AccountDeviceEvent[]): AccountDeviceEvent[] {
+    const byKey = new Map<string, AccountDeviceEvent>()
+    for (const event of [...prior, ...incoming]) {
+      const key = eventIdentity(event)
+      const previous = byKey.get(key)
+      if (!previous || event.ts >= previous.ts) byKey.set(key, event)
+    }
+    return [...byKey.values()].sort((a, b) => a.ts - b.ts)
+  }
+
+  function loadHistory(limit = HISTORY_PAGE, before?: number) {
     return workerScoped
-      ? ipc.cloudSyncWorkerHistory(device.device_id, session.id, limit)
-      : ipc.accountDeviceHistory(device.device_id, session.id, limit)
+      ? ipc.cloudSyncWorkerHistory(device.device_id, session.id, limit, 0, before)
+      : ipc.accountDeviceHistory(device.device_id, session.id, limit, before)
   }
 
   function sendCommand(
@@ -192,7 +215,15 @@
     try {
       const reply = await loadHistory()
       const stick = pinnedToBottom
-      events = reply.events
+      const incoming = reply.events
+      events = mergeHistory(events, incoming)
+      const oldest = incoming.length ? Math.min(...incoming.map((event) => event.ts)) : null
+      if (historyOldestTs === null) {
+        historyOldestTs = oldest
+        historyHasMore = incoming.length >= HISTORY_PAGE
+      } else if (oldest != null && oldest < historyOldestTs) {
+        historyOldestTs = oldest
+      }
       loaded = true
       const failure = commandFailure(events, sentCommands)
       if (failure) error = t('devices.commandFailed', { error: failure })
@@ -224,9 +255,58 @@
     }
   })
 
+  async function loadOlderHistory() {
+    const cursor = historyOldestTs
+    if (historyOlderBusy || !historyHasMore || cursor == null) return
+    historyOlderBusy = true
+    const element = transcript
+    const anchor = element ? { top: element.scrollTop, height: element.scrollHeight } : null
+    try {
+      const reply = await loadHistory(HISTORY_PAGE, cursor)
+      const older = reply.events.filter((event) => event.ts < cursor)
+      const oldest = older.length ? Math.min(...older.map((event) => event.ts)) : null
+      if (oldest == null || oldest >= cursor) {
+        historyHasMore = false
+        return
+      }
+      historyOldestTs = oldest
+      historyHasMore = older.length >= HISTORY_PAGE
+      events = mergeHistory(events, older)
+      await tick()
+      if (transcript && anchor) {
+        const delta = transcript.scrollHeight - anchor.height
+        if (delta > 0) transcript.scrollTop = anchor.top + delta
+      }
+    } catch (reason) {
+      error = String(reason)
+    } finally {
+      historyOlderBusy = false
+    }
+  }
+
   function onScroll() {
     if (!transcript) return
     pinnedToBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 40
+    if (transcript.scrollTop <= 96 && historyHasMore && !historyOlderBusy) {
+      void loadOlderHistory()
+    }
+  }
+
+  function onTouchStart(event: TouchEvent) {
+    historyTouchStart = event.touches[0]?.clientY ?? null
+  }
+
+  function onTouchMove(event: TouchEvent) {
+    if (!transcript || historyTouchStart === null || transcript.scrollTop > 0) return
+    const y = event.touches[0]?.clientY
+    if (typeof y === 'number' && y - historyTouchStart >= 56) {
+      historyTouchStart = null
+      if (historyHasMore && !historyOlderBusy) void loadOlderHistory()
+    }
+  }
+
+  function onTouchEnd() {
+    historyTouchStart = null
   }
 
   async function command(
@@ -907,7 +987,16 @@
     </button>
   </header>
 
-  <div class="transcript" bind:this={transcript} onscroll={onScroll}>
+  <div
+    class="transcript"
+    role="log"
+    bind:this={transcript}
+    onscroll={onScroll}
+    ontouchstart={onTouchStart}
+    ontouchmove={onTouchMove}
+    ontouchend={onTouchEnd}
+    ontouchcancel={onTouchEnd}
+  >
     {#if !loaded}
       <p class="muted center">{tr('devices.loading')}</p>
     {:else if entries.length === 0}
@@ -1009,7 +1098,7 @@
   .status.busy { color: var(--st-busy); }
   .status.idle { color: var(--st-ok); }
   .status.exited { color: var(--fg-tertiary); }
-  .transcript { flex: 1; min-height: 0; overflow: auto; padding: 20px; }
+  .transcript { flex: 1; min-height: 0; overflow: auto; padding: 20px; overscroll-behavior-y: contain; }
   article { max-width: 860px; margin: 0 auto 12px; padding: 12px 16px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); }
   article.user { background: var(--bg-base); }
   article.relay { border-color: var(--acc-soft); background: var(--bg-base); }

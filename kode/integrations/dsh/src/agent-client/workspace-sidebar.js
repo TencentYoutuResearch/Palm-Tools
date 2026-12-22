@@ -1017,6 +1017,100 @@
               onClick: () => onLoadMore(nativePage.next),
             }, nativePage.loading ? '加载中…' : '加载更多会话')))))
   }
+  function resolveSidebarSessionAvatarHint({
+    hostId = 'local',
+    sessionId,
+    row,
+    bot,
+    partnerMain = false,
+    directory,
+    botsData,
+    avatarRules,
+    avatars,
+  } = {}) {
+    const nonEmpty = value => (typeof value === 'string' && value.trim() ? value.trim() : null)
+    const targetHost = typeof hostId === 'string' && hostId.trim() ? hostId.trim() : 'local'
+    const dirRow = row ?? directory?.hosts?.find?.(host => host.id === targetHost)?.sessions?.find?.(item => String(item?.id) === String(sessionId))
+    const rosterBots = Array.isArray(botsData?.bots)
+      ? botsData.bots
+      : (targetHost === 'local' && typeof botsSnapshot === 'object' && Array.isArray(botsSnapshot?.data?.bots) ? botsSnapshot.data.bots : [])
+    const matchedBot = bot ?? rosterBots.find(item => item?.main_session_id != null && String(item.main_session_id) === String(sessionId))
+    const isPartnerMain = Boolean(
+      partnerMain || (matchedBot && matchedBot.main_session_id != null && String(matchedBot.main_session_id) === String(sessionId)),
+    )
+    const botId = nonEmpty(matchedBot?.id)
+    // Priority: 显式 session 覆盖 > bot.avatar > row.agent.avatar.id > avatarRules 已命中结果
+    const explicitSessionOverride = nonEmpty(dirRow?.avatar_id) ?? nonEmpty(dirRow?.avatarId)
+    if (explicitSessionOverride) {
+      return { avatarId: explicitSessionOverride, partnerMain: isPartnerMain, botId, source: 'session-override', rowKnown: true }
+    }
+    if (isPartnerMain) {
+      const partnerAvatarId = nonEmpty(matchedBot?.avatar)
+      if (partnerAvatarId) {
+        return { avatarId: partnerAvatarId, partnerMain: true, botId, source: 'bot', rowKnown: true }
+      }
+      return { avatarId: null, partnerMain: true, botId, source: 'partner-pending', rowKnown: Boolean(dirRow) }
+    }
+    const rowAvatarId = nonEmpty(dirRow?.agent?.avatar?.id)
+    if (rowAvatarId) {
+      return { avatarId: rowAvatarId, partnerMain: false, botId: null, source: 'row', rowKnown: true }
+    }
+    const rules = Array.isArray(avatarRules)
+      ? avatarRules
+      : (typeof avatarRulesState === 'object' && Array.isArray(avatarRulesState?.rules) ? avatarRulesState.rules : null)
+    const libraryAvatars = Array.isArray(avatars)
+      ? avatars
+      : (typeof avatarSnapshot === 'object' && Array.isArray(avatarSnapshot?.avatars) ? avatarSnapshot.avatars : undefined)
+    if (dirRow && typeof resolveProfileWithAvatarRules === 'function' && Array.isArray(rules) && rules.length) {
+      const botSession = targetHost === 'local'
+        ? rosterBots.flatMap(item => item?.sessions ?? []).find(item => String(item?.id) === String(sessionId))
+        : undefined
+      const ruleProfile = resolveProfileWithAvatarRules({
+        profile: dirRow.agent ?? {
+          id: dirRow.agent_id ?? botSession?.agent_id ?? botSession?.agent,
+          type: dirRow.agent_type ?? botSession?.agent_type ?? 'custom',
+        },
+        agentId: dirRow.agent?.id ?? dirRow.agent_id ?? botSession?.agent_id ?? botSession?.agent ?? dirRow.agent?.name,
+        agentType: dirRow.agent?.type ?? dirRow.agent_type ?? botSession?.agent_type,
+        model: dirRow.model ?? botSession?.model,
+        rules,
+        avatars: libraryAvatars,
+        explicitAvatar: null,
+      })
+      const ruleAvatarId = nonEmpty(ruleProfile?.avatar?.id)
+      if (ruleAvatarId) {
+        return { avatarId: ruleAvatarId, partnerMain: false, botId: null, source: 'rule', rowKnown: true }
+      }
+    }
+    return { avatarId: null, partnerMain: false, botId: null, source: 'none', rowKnown: Boolean(dirRow) }
+  }
+  function seedSidebarSessionWallpaperHint(hostId, sessionId, hintInfo) {
+    if (!sessionId) return null
+    const targetHost = typeof hostId === 'string' && hostId.trim() ? hostId.trim() : 'local'
+    const avatarId = typeof hintInfo?.avatarId === 'string' && hintInfo.avatarId.trim() ? hintInfo.avatarId.trim() : null
+    const partnerMain = Boolean(hintInfo?.partnerMain)
+    if (typeof setSessionAvatarHint === 'function') {
+      if (avatarId || partnerMain) {
+        setSessionAvatarHint(targetHost, sessionId, avatarId, {
+          partnerMain,
+          botId: hintInfo?.botId ?? null,
+          source: hintInfo?.source ?? 'sidebar',
+        })
+      } else if (hintInfo?.rowKnown && typeof clearSessionAvatarHint === 'function') {
+        clearSessionAvatarHint(targetHost, sessionId)
+      }
+    }
+    if (typeof markWallpaperSessionOpened === 'function') {
+      markWallpaperSessionOpened(targetHost, sessionId, {
+        hintUsed: Boolean(avatarId),
+        partnerMain,
+      })
+    }
+    if (avatarId && typeof prewarmWallpaperForAvatar === 'function') {
+      prewarmWallpaperForAvatar(avatarId)
+    }
+    return { host: targetHost, sessionId, avatarId, partnerMain }
+  }
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const devices = useAccountDevices()
     const [remoteCreation, setRemoteCreation] = useState(null)
@@ -1298,6 +1392,21 @@
       const feedback = setTimeout(() => sessionOpening.set(true), 150)
       try {
         avatarContext?.get?.('layout')?.selectPanel?.(null)
+        const initialSessionId = target?.sessionId
+        let pendingHint = target?.avatarHint ?? (initialSessionId && typeof getSessionAvatarHint === 'function' ? getSessionAvatarHint(id, initialSessionId) : null)
+        if (!pendingHint && initialSessionId && typeof resolveSidebarSessionAvatarHint === 'function') {
+          pendingHint = resolveSidebarSessionAvatarHint({
+            hostId: id,
+            sessionId: initialSessionId,
+            directory: typeof data === 'object' ? data : undefined,
+            botsData: typeof bots === 'object' && id === (typeof currentHost === 'string' ? currentHost : 'local') ? bots?.data : undefined,
+          })
+          if ((pendingHint?.avatarId || pendingHint?.partnerMain) && typeof seedSidebarSessionWallpaperHint === 'function') {
+            seedSidebarSessionWallpaperHint(id, initialSessionId, pendingHint)
+          }
+        } else if (pendingHint && initialSessionId && (pendingHint.avatarId || pendingHint.partnerMain) && typeof seedSidebarSessionWallpaperHint === 'function') {
+          seedSidebarSessionWallpaperHint(id, initialSessionId, pendingHint)
+        }
         let imported, historyNotice, historyWarning = false
         if (target.selection) imported = await nativeSessionRequest(id, { input: { selection: target.selection } })
         else if (target.sessionId?.startsWith('saved:')) imported = await projectCall({ action: 'import-saved', sessionId: target.sessionId })
@@ -1317,6 +1426,18 @@
           }
           showShared(null)
           target = { ...target, sessionId: imported.sessionId }
+          const importedAvatarId = imported.avatarId ?? imported.avatar_id ?? imported.agent?.avatar?.id ?? pendingHint?.avatarId ?? null
+          if (imported.sessionId && (importedAvatarId || pendingHint?.partnerMain) && typeof seedSidebarSessionWallpaperHint === 'function') {
+            seedSidebarSessionWallpaperHint(id, imported.sessionId, {
+              avatarId: importedAvatarId,
+              partnerMain: Boolean(pendingHint?.partnerMain),
+              botId: pendingHint?.botId ?? null,
+              source: (imported.avatarId || imported.avatar_id || imported.agent?.avatar?.id) ? 'imported' : (pendingHint?.source ?? 'saved-remap'),
+            })
+            if (initialSessionId && initialSessionId !== imported.sessionId && initialSessionId.startsWith('saved:') && typeof clearSessionAvatarHint === 'function') {
+              clearSessionAvatarHint(id, initialSessionId)
+            }
+          }
           if (imported.historyPending) {
             historyNotice = '暂时无法同步全部原生历史，已打开现有会话。'
             historyWarning = true
@@ -1324,7 +1445,8 @@
             historyNotice = kodeT('已加载最近 {n} 条消息', { n: imported.historyWindow.count })
           }
         }
-        await switchHost(id, target)
+        const { avatarHint: _avatarHint, ...switchTarget } = target ?? {}
+        await switchHost(id, switchTarget)
         if (typeof markDshStartup === 'function') markDshStartup('session-opened')
         if (historyNotice) notify(historyNotice, historyWarning)
         if (target.resume || target.selection || imported?.reloaded) void refreshWorkspaceDirectory()
@@ -1338,6 +1460,19 @@
     const open = id => {
       showShared(null)
       const route = merged.routes.get(id), hostId = route?.hostId ?? currentHost, sessionId = route?.id ?? id
+      const row = merged.sessions.byId[id] ?? data.hosts.find(host => host.id === hostId)?.sessions?.find(item => item.id === sessionId)
+      const avatarHint = typeof resolveSidebarSessionAvatarHint === 'function'
+        ? resolveSidebarSessionAvatarHint({
+          hostId,
+          sessionId,
+          row,
+          directory: data,
+          botsData: hostId === currentHost ? bots.data : undefined,
+        })
+        : null
+      if (typeof seedSidebarSessionWallpaperHint === 'function') {
+        seedSidebarSessionWallpaperHint(hostId, sessionId, avatarHint)
+      }
       // A local session already live in this Host's DSH runtime owns its writer
       // directly; POST /api/kode/native-sessions is a no-op for it, so open it
       // synchronously without a blocking HTTP round-trip.
@@ -1356,7 +1491,7 @@
         return
       }
       const refreshNative = data.hosts.find(host => host.id === hostId)?.sessions.some(row => row.id === sessionId && row.nativeThreadId && !row.running)
-      if (route || refreshNative) void navigate(hostId, { sessionId, refreshNative })
+      if (route || refreshNative) void navigate(hostId, { sessionId, refreshNative, avatarHint })
       else props.open(id)
     }
     const resumeRows = resumeCandidates(data.hosts, resumeTarget, resumeQuery, nativePage.rows, {
@@ -1373,12 +1508,22 @@
       if (!row || !resumeTarget || busy || opening.current) return
       const hostId = resumeTarget.hostId
       const localId = row.localSessionId ?? row.id
+      const resumeRow = localId ? data.hosts.find(host => host.id === hostId)?.sessions?.find(item => item.id === localId) : null
+      const avatarHint = typeof resolveSidebarSessionAvatarHint === 'function'
+        ? resolveSidebarSessionAvatarHint({
+          hostId,
+          sessionId: localId,
+          row: resumeRow ?? (resumeTarget.profile ? { agent: resumeTarget.profile, model: row.model } : null),
+          directory: data,
+          botsData: hostId === currentHost ? bots.data : undefined,
+        })
+        : null
       if (!row.imported) {
-        if (await navigate(hostId, { selection: row.selection, resume: true })) closeResume()
+        if (await navigate(hostId, { selection: row.selection, resume: true, avatarHint })) closeResume()
         return
       }
       if (localId?.startsWith('saved:')) {
-        if (await navigate(hostId, { sessionId: localId, selection: row.selection, refreshNative: !row.selection, resume: true })) closeResume()
+        if (await navigate(hostId, { sessionId: localId, selection: row.selection, refreshNative: !row.selection, resume: true, avatarHint })) closeResume()
         return
       }
       if (row.archived && localId) {
@@ -1398,7 +1543,7 @@
         }
         setBusy(false)
       }
-      if (await navigate(hostId, { sessionId: localId, refreshNative: !row.running, resume: true })) closeResume()
+      if (await navigate(hostId, { sessionId: localId, refreshNative: !row.running, resume: true, avatarHint })) closeResume()
     }
     const mutate = async (id, operation, args) => {
       const route = merged.routes.get(id)
@@ -1504,6 +1649,15 @@
       // A remote partner's conversation lives on that remote host; opening it
       // must stay in the SSH scope instead of switching back to this device.
       if (currentHost !== 'local') { open(rawId); return }
+      if (typeof resolveSidebarSessionAvatarHint === 'function' && typeof seedSidebarSessionWallpaperHint === 'function') {
+        const hintInfo = resolveSidebarSessionAvatarHint({
+          hostId: 'local',
+          sessionId: rawId,
+          directory: data,
+          botsData: bots.data,
+        })
+        seedSidebarSessionWallpaperHint('local', rawId, hintInfo)
+      }
       if (typeof openBotChat === 'function') void openBotChat(rawId)
       else open(rawId)
     }
@@ -2028,6 +2182,15 @@
       // A Kode-owned conversation left on screen would hide the arriving session.
       showShared(null)
       setError('')
+      if (match[1] === 'session' && typeof resolveSidebarSessionAvatarHint === 'function' && typeof seedSidebarSessionWallpaperHint === 'function') {
+        const hostId = transport?.current ?? 'local'
+        const hintInfo = resolveSidebarSessionAvatarHint({
+          hostId,
+          sessionId: target,
+          directory: workspaceDirectoryStore.getSnapshot(),
+        })
+        seedSidebarSessionWallpaperHint(hostId, target, hintInfo)
+      }
       Promise.resolve(match[1] === 'session' ? uiWorkspace.openSession(target) : uiWorkspace.openWorkspace(target)).catch(error => setError(error.message))
     }, [uiWorkspace, workspacePhase, sessionPhase, arrivals])
     return error ? h('div', { className: 'kode-navigation-error', role: 'alert' }, error) : null

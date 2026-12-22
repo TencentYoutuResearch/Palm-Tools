@@ -84,6 +84,7 @@ class _Api extends ApiClient {
     int? fromMs,
     int? limit,
     int? afterSeq,
+    int? before,
   }) async {
     historyRequests.add(id);
     return [];

@@ -1056,6 +1056,7 @@ pub async fn read_node_session_history(
     after_seq: Option<u64>,
     from: Option<u64>,
     limit: Option<u32>,
+    before: Option<u64>,
 ) -> Result<(NodeInfo, Value), String> {
     let base = session_path(sid, "history")?;
     let query = |seq: Option<u64>| {
@@ -1068,6 +1069,9 @@ pub async fn read_node_session_history(
         }
         if let Some(seq) = seq {
             parts.push(format!("after_seq={seq}"));
+        }
+        if let Some(before) = before {
+            parts.push(format!("before={before}"));
         }
         if parts.is_empty() {
             String::new()
@@ -1595,6 +1599,7 @@ async fn dispatch(
                     session_id,
                     from: Some(0),
                     limit: Some(2000),
+                    before: None,
                     after_seq: url::form_urlencoded::parse(
                         uri.query().unwrap_or_default().as_bytes(),
                     )
@@ -1605,7 +1610,7 @@ async fn dispatch(
             .await
         } else {
             manager
-                .worker_session_history(id, session_id, 0, 2000)
+                .worker_session_history(id, session_id, 0, 2000, None)
                 .await
         }
         .map_err(bad_gateway)?;
@@ -1663,6 +1668,7 @@ async fn dispatch(
                     sid,
                     q.get("from").and_then(|v| v.parse().ok()).unwrap_or(0),
                     q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(1000),
+                    q.get("before").and_then(|v| v.parse().ok()),
                 )
                 .await
         } else if method == Method::GET {
