@@ -27,7 +27,8 @@ function host(backend) {
   const open = (options = {}) => {
     const res = new EventEmitter(); res.chunks = []; res.writeHead = status => { res.status = status }; res.write = text => { res.chunks.push(text); return true }; res.end = () => res.emit('close')
     routes[0].handler({ owner: true, method: 'GET', headers: {}, ...options }, res)
-    res.rows = () => res.chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6))))
+    // Named events (capabilities, directory and board wake-ups) are not notices.
+    res.rows = () => res.chunks.filter(chunk => !chunk.startsWith('event: ')).flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6))))
     res.cursors = () => res.chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('id: ')).map(line => line.slice(4)))
     return res
   }
@@ -466,13 +467,21 @@ test('host events open the same root in the browser and embedded native view and
     assert.equal(native.opened.length, 1)
   } finally { gate.resolve(); off(); web.dispose(); native.dispose(); await h.dispose() }
 })
-test('visited SSH notification streams remain active after switching Hosts and are released on unload', () => {
+test('switching Hosts closes the previous SSH stream, keeps the local hub and releases everything on unload', () => {
   const b = browser()
-  b.switch('fixture-ssh'); b.switch('local')
-  assert.equal(b.events.length, 2); assert.equal(b.events[0].closed, undefined)
+  b.switch('fixture-ssh')
+  // Local stays open as the Desktop hub; the viewed SSH Host gets its own stream.
+  assert.equal(b.events.length, 2); assert.equal(b.events[0].closed, undefined); assert.equal(b.events[1].closed, undefined)
   b.send({ id: 'ssh-event', sessionId: 'remote' }, 1)
+  b.switch('local')
+  // Each visited Host used to keep one HTTP/1.1 connection forever.
+  assert.equal(b.events[1].closed, true); assert.equal(b.events[0].closed, undefined)
+  b.send({ id: 'late-ssh-event', sessionId: 'remote-late', key: 's:late' }, 1)
+  assert.equal(b.notifications.length, 1, 'a closed stream delivers nothing')
   b.notifications[0].onclick()
   assert.equal(b.opened[0].host, 'fixture-ssh')
+  b.switch('fixture-ssh'); b.switch('other-ssh')
+  assert.deepEqual(b.events.filter(stream => !stream.closed).map(stream => stream.path), ['local/api/kode/notifications', 'other-ssh/api/kode/notifications'])
   b.dispose(); assert.ok(b.events.every(stream => stream.closed)); assert.equal(b.notifications[0].closed, true)
 })
 

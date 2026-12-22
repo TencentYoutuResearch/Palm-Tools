@@ -434,7 +434,7 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerReviewStatusApi(webCtx, { hub }), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
     webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), warmDelayMs: 4500, ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
-    webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin }), 'kode.session-notifications')
+    webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin, browserAgent, boardWatch: true }), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
     installSessionCreator(webCtx, admin, node.node_id)

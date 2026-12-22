@@ -288,23 +288,109 @@ async function send(selection, action, data, signal) {
   if (!response.ok) throw Object.assign(new Error("The sidebar browser connection is unavailable."), { status: response.status });
   return action === "poll" ? response.json() : void 0;
 }
+async function execute(sidebar, pages, selection, command) {
+  let completed;
+  try {
+    completed = { result: await runCommand(sidebar, pages, selection, command) };
+  } catch (error) {
+    completed = { error: typeof error?.message === "string" ? error.message.slice(0, 400) : "The sidebar browser operation did not complete." };
+  }
+  if (!selection.signal.aborted) await send(selection, "result", { id: command.id, ...completed }, AbortSignal.any([selection.signal, AbortSignal.timeout(12e3)]));
+}
+var heartbeatMs = 2e4;
+var streamGraceMs = 4e3;
+function alarm(signal) {
+  let ring, rung = false;
+  return {
+    wake() {
+      rung = true;
+      ring?.();
+    },
+    sleep: (ms) => new Promise((resolve) => {
+      if (signal.aborted || rung) {
+        rung = false;
+        resolve();
+        return;
+      }
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        ring = void 0;
+        rung = false;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      ring = done;
+      signal.addEventListener("abort", done, { once: true });
+    })
+  };
+}
+function wakeChannel(selection) {
+  const service = selection.notifications?.();
+  return typeof service?.onBrowserAgentCommand === "function" && typeof service.onStreamState === "function" && typeof service.supports === "function" ? service : void 0;
+}
 async function listen(sidebar, pages, selection) {
   const { signal } = selection;
-  while (!signal.aborted) {
-    try {
-      const { command } = await send(selection, "poll", {}, AbortSignal.any([signal, AbortSignal.timeout(3e4)]));
-      if (signal.aborted) return;
-      if (!command || typeof command.id !== "string") continue;
-      let completed;
-      try {
-        completed = { result: await runCommand(sidebar, pages, selection, command) };
-      } catch (error) {
-        completed = { error: typeof error?.message === "string" ? error.message.slice(0, 400) : "The sidebar browser operation did not complete." };
-      }
-      if (!signal.aborted) await send(selection, "result", { id: command.id, ...completed }, AbortSignal.any([signal, AbortSignal.timeout(12e3)]));
-    } catch (error) {
-      await wait([403, 404].includes(error.status) ? 3e4 : 1800, signal);
+  const service = wakeChannel(selection), bell = alarm(signal);
+  const ready = () => Boolean(service?.supports(selection.host, "browser_agent_command"));
+  let legacy = false, blocking, switching = false;
+  const offCommand = service?.onBrowserAgentCommand((host, event) => {
+    if (host !== selection.host || event?.sessionId !== selection.sessionId) return;
+    if (event.clientId != null && event.clientId !== selection.clientId) return;
+    bell.wake();
+  });
+  const offState = service?.onStreamState((host) => {
+    if (host !== selection.host) return;
+    if (!legacy && blocking && ready()) {
+      switching = true;
+      blocking.abort();
     }
+    bell.wake();
+  });
+  try {
+    if (service && !ready()) await bell.sleep(streamGraceMs);
+    let due = true;
+    while (!signal.aborted) {
+      try {
+        if (!legacy && ready()) {
+          if (!due) {
+            await bell.sleep(heartbeatMs);
+            due = true;
+            continue;
+          }
+          due = false;
+          while (!signal.aborted) {
+            const reply = await send(selection, "poll", { nonBlocking: true, waitMs: 0 }, AbortSignal.any([signal, AbortSignal.timeout(3e4)]));
+            if (signal.aborted) return;
+            if (reply?.nonBlocking !== true) legacy = true;
+            const command2 = reply?.command;
+            if (!command2 || typeof command2.id !== "string") break;
+            await execute(sidebar, pages, selection, command2);
+            if (legacy) break;
+          }
+          continue;
+        }
+        due = true;
+        blocking = new AbortController();
+        const { command } = await send(selection, "poll", {}, AbortSignal.any([signal, blocking.signal, AbortSignal.timeout(3e4)]));
+        blocking = void 0;
+        if (signal.aborted) return;
+        if (!command || typeof command.id !== "string") continue;
+        await execute(sidebar, pages, selection, command);
+      } catch (error) {
+        blocking = void 0;
+        due = true;
+        if (signal.aborted) return;
+        if (switching) {
+          switching = false;
+          continue;
+        }
+        await wait([403, 404].includes(error.status) ? 3e4 : 1800, signal);
+      }
+    }
+  } finally {
+    offCommand?.();
+    offState?.();
   }
 }
 function installSidebarBrowserAgent(ctx, parseAddress) {
@@ -315,6 +401,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     const current = scope.uiSession?.adapter?.current;
     if (!current || !transport) return;
     const statusStore = scope.uiSession?.sessionStatus;
+    const notifications = () => scope.get?.("kodeNotifications") ?? scope.kodeNotifications ?? ctx.get?.("kodeNotifications") ?? ctx.kodeNotifications;
     activeTransport = transport;
     let selection;
     const clear = () => {
@@ -340,7 +427,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       clear();
       if (!sessionId) return;
       const controller = new AbortController();
-      selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress };
+      selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress, notifications };
       void listen(ctx.sidebarRight, pages, selection);
     };
     resync = sync;

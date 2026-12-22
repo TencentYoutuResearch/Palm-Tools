@@ -190,24 +190,97 @@ async function send(selection, action, data, signal) {
   return action === 'poll' ? response.json() : undefined
 }
 
+async function execute(sidebar, pages, selection, command) {
+  let completed
+  try {
+    completed = { result: await runCommand(sidebar, pages, selection, command) }
+  } catch (error) {
+    completed = { error: typeof error?.message === 'string' ? error.message.slice(0, 400) : 'The sidebar browser operation did not complete.' }
+  }
+  if (!selection.signal.aborted) await send(selection, 'result', { id: command.id, ...completed }, AbortSignal.any([selection.signal, AbortSignal.timeout(12000)]))
+}
+
+// A renderer that follows `/api/kode/notifications` renews its lease with a
+// short non-blocking poll; the broker keeps such a lease for 45 s.
+const heartbeatMs = 20000
+const streamGraceMs = 4000
+
+/** `sleep(ms)` resolves on timeout, abort or `wake()`; a wake during work is kept for the next sleep. */
+function alarm(signal) {
+  let ring, rung = false
+  return {
+    wake() { rung = true; ring?.() },
+    sleep: ms => new Promise(resolve => {
+      if (signal.aborted || rung) { rung = false; resolve(); return }
+      const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); ring = undefined; rung = false; resolve() }
+      const timer = setTimeout(done, ms)
+      ring = done
+      signal.addEventListener('abort', done, { once: true })
+    }),
+  }
+}
+
+function wakeChannel(selection) {
+  const service = selection.notifications?.()
+  return typeof service?.onBrowserAgentCommand === 'function' && typeof service.onStreamState === 'function' && typeof service.supports === 'function' ? service : undefined
+}
+
 async function listen(sidebar, pages, selection) {
   const { signal } = selection
-  while (!signal.aborted) {
-    try {
-      const { command } = await send(selection, 'poll', {}, AbortSignal.any([signal, AbortSignal.timeout(30000)]))
-      if (signal.aborted) return
-      if (!command || typeof command.id !== 'string') continue
-      let completed
+  const service = wakeChannel(selection), bell = alarm(signal)
+  const ready = () => Boolean(service?.supports(selection.host, 'browser_agent_command'))
+  let legacy = false, blocking, switching = false
+  const offCommand = service?.onBrowserAgentCommand((host, event) => {
+    if (host !== selection.host || event?.sessionId !== selection.sessionId) return
+    if (event.clientId != null && event.clientId !== selection.clientId) return
+    bell.wake()
+  })
+  const offState = service?.onStreamState(host => {
+    if (host !== selection.host) return
+    // A parked blocking poll holds no command, so it is safe to abandon it
+    // as soon as the wake channel is back.
+    if (!legacy && blocking && ready()) { switching = true; blocking.abort() }
+    bell.wake()
+  })
+  try {
+    // A stream that is still connecting usually announces itself within a
+    // moment; do not park a 20 s request during startup meanwhile.
+    if (service && !ready()) await bell.sleep(streamGraceMs)
+    let due = true
+    while (!signal.aborted) {
       try {
-        completed = { result: await runCommand(sidebar, pages, selection, command) }
+        if (!legacy && ready()) {
+          if (!due) { await bell.sleep(heartbeatMs); due = true; continue }
+          due = false
+          // Drain every queued command, then wait for the next wake-up.
+          while (!signal.aborted) {
+            const reply = await send(selection, 'poll', { nonBlocking: true, waitMs: 0 }, AbortSignal.any([signal, AbortSignal.timeout(30000)]))
+            if (signal.aborted) return
+            // Older Hosts ignore `nonBlocking` and answer like a timed poll.
+            if (reply?.nonBlocking !== true) legacy = true
+            const command = reply?.command
+            if (!command || typeof command.id !== 'string') break
+            await execute(sidebar, pages, selection, command)
+            if (legacy) break
+          }
+          continue
+        }
+        due = true
+        blocking = new AbortController()
+        const { command } = await send(selection, 'poll', {}, AbortSignal.any([signal, blocking.signal, AbortSignal.timeout(30000)]))
+        blocking = undefined
+        if (signal.aborted) return
+        if (!command || typeof command.id !== 'string') continue
+        await execute(sidebar, pages, selection, command)
       } catch (error) {
-        completed = { error: typeof error?.message === 'string' ? error.message.slice(0, 400) : 'The sidebar browser operation did not complete.' }
+        blocking = undefined
+        due = true
+        if (signal.aborted) return
+        if (switching) { switching = false; continue }
+        await wait([403, 404].includes(error.status) ? 30000 : 1800, signal)
       }
-      if (!signal.aborted) await send(selection, 'result', { id: command.id, ...completed }, AbortSignal.any([signal, AbortSignal.timeout(12000)]))
-    } catch (error) {
-      await wait([403, 404].includes(error.status) ? 30000 : 1800, signal)
     }
-  }
+  } finally { offCommand?.(); offState?.() }
 }
 
 /** Install inside the actual desktop browser provider and associate each page with its native occurrence. */
@@ -219,6 +292,9 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
     const current = scope.uiSession?.adapter?.current
     if (!current || !transport) return
     const statusStore = scope.uiSession?.sessionStatus
+    // Optional: the notification stream wakes this renderer instead of a
+    // parked long poll whenever its Host announces `browser_agent_command`.
+    const notifications = () => scope.get?.('kodeNotifications') ?? scope.kodeNotifications ?? ctx.get?.('kodeNotifications') ?? ctx.kodeNotifications
     activeTransport = transport
     let selection
     const clear = () => {
@@ -243,7 +319,7 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
       clear()
       if (!sessionId) return
       const controller = new AbortController()
-      selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress }
+      selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress, notifications }
       void listen(ctx.sidebarRight, pages, selection)
     }
     resync = sync
