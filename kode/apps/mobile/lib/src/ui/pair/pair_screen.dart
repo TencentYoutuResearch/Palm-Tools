@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_zxing/flutter_zxing.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../api/account_client.dart';
 import '../../api/api_client.dart';
@@ -14,19 +15,40 @@ import '../theme.dart';
 import '../glass.dart';
 import '../palm/palm_capture_screen.dart';
 
+/// Picks a photo for QR decoding; injectable so widget tests never touch the
+/// platform gallery.
+typedef QrPhotoPicker = Future<XFile?> Function();
+
+/// Returns the text of every valid QR code found in [image].
+typedef QrPhotoReader = Future<List<String>> Function(XFile image);
+
 class PairScreen extends ConsumerStatefulWidget {
-  const PairScreen({super.key, this.openScanner = false, this.pendingLogin});
+  const PairScreen({
+    super.key,
+    this.openScanner = false,
+    this.pendingLogin,
+    @visibleForTesting this.pickQrPhoto,
+    @visibleForTesting this.readQrPhoto,
+  });
 
   final bool openScanner;
   final QrLoginHandoff? pendingLogin;
+  final QrPhotoPicker? pickQrPhoto;
+  final QrPhotoReader? readQrPhoto;
 
   @override
   ConsumerState<PairScreen> createState() => _PairScreenState();
 }
 
 class _PairScreenState extends ConsumerState<PairScreen> {
+  static const _noQrError = 'No QR code found in the selected photo.';
+  static const _notKodeQrError = 'Scan a Kode pairing or sign-in QR code.';
+  static const _photoReadError =
+      'Could not read a QR code from that photo. Try another image.';
+
   bool _scanning = false;
   bool _claiming = false;
+  bool _pickingPhoto = false;
   bool _showSecret = false;
   String? _error;
 
@@ -180,6 +202,59 @@ class _PairScreenState extends ConsumerState<PairScreen> {
       _claim(pair!);
     }
     return true;
+  }
+
+  /// Decode a QR code from a photo in the library, for phones without a usable
+  /// camera (or when the desktop QR was saved as a screenshot).
+  Future<void> _scanQrPhoto() async {
+    if (_claiming || _pickingPhoto) return;
+    setState(() {
+      _pickingPhoto = true;
+      _error = null;
+    });
+    try {
+      final image = await (widget.pickQrPhoto ?? _pickQrPhoto)();
+      if (image == null || !mounted) return; // User cancelled the picker.
+      final texts = await (widget.readQrPhoto ?? _readQrPhoto)(image);
+      if (!mounted || _claiming) return;
+      // A photo can hold several codes: prefer the first Kode handoff, which
+      // also stops us from submitting more than one claim.
+      for (final text in texts) {
+        if (_handleQr(text)) return;
+      }
+      setState(() => _error = texts.isEmpty ? _noQrError : _notKodeQrError);
+    } catch (_) {
+      if (mounted) setState(() => _error = _photoReadError);
+    } finally {
+      if (mounted) setState(() => _pickingPhoto = false);
+    }
+  }
+
+  // Downscale to JPEG: the ZXing reader only decodes standard image formats
+  // (not HEIC), and it resizes to 768px anyway before reading the QR code.
+  Future<XFile?> _pickQrPhoto() => ImagePicker().pickImage(
+    source: ImageSource.gallery,
+    maxWidth: 2048,
+    maxHeight: 2048,
+    imageQuality: 85,
+  );
+
+  Future<List<String>> _readQrPhoto(XFile image) async {
+    final result = await zx.readBarcodesImagePath(
+      image,
+      DecodeParams(
+        imageFormat: ImageFormat.rgb,
+        format: Format.qrCode,
+        tryHarder: true,
+        tryInverted: true,
+        isMultiScan: true,
+      ),
+    );
+    return [
+      for (final code in result.codes)
+        if (code.isValid && code.text != null && code.text!.isNotEmpty)
+          code.text!,
+    ];
   }
 
   @override
@@ -447,11 +522,19 @@ class _PairScreenState extends ConsumerState<PairScreen> {
           ),
           const SizedBox(height: 12),
           FilledButton.icon(
-            onPressed: _claiming
+            onPressed: (_claiming || _pickingPhoto)
                 ? null
                 : () => setState(() => _scanning = true),
             icon: const Icon(Icons.qr_code_scanner),
             label: const Text('Open camera'),
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: (_claiming || _pickingPhoto) ? null : _scanQrPhoto,
+            icon: const Icon(Icons.photo_library_outlined),
+            label: Text(
+              _pickingPhoto ? 'Reading photo…' : 'Choose from photos',
+            ),
           ),
         ],
       ),
@@ -542,9 +625,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
                 final raw = result.text;
                 if (raw == null || raw.isEmpty) return;
                 if (!_handleQr(raw)) {
-                  setState(
-                    () => _error = 'Scan a Kode pairing or sign-in QR code.',
-                  );
+                  setState(() => _error = _notKodeQrError);
                 }
               },
             ),
@@ -560,9 +641,26 @@ class _PairScreenState extends ConsumerState<PairScreen> {
                       _error ?? 'Align the Kode QR code inside the frame',
                       textAlign: TextAlign.center,
                     ),
-                    TextButton(
-                      onPressed: () => setState(() => _scanning = false),
-                      child: const Text('Enter manually'),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        TextButton(
+                          onPressed: () => setState(() => _scanning = false),
+                          child: const Text('Enter manually'),
+                        ),
+                        TextButton.icon(
+                          onPressed: (_claiming || _pickingPhoto)
+                              ? null
+                              : _scanQrPhoto,
+                          icon: const Icon(
+                            Icons.photo_library_outlined,
+                            size: 18,
+                          ),
+                          label: Text(
+                            _pickingPhoto ? 'Reading photo…' : 'From photos',
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
