@@ -22,6 +22,141 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "{n} 待审核": {
+      "en": "{n} awaiting review",
+      "ja": "{n} 件が承認待ち",
+      "es": "{n} pendientes de revisión",
+      "fr": "{n} en attente de validation",
+      "de": "{n} warten auf Prüfung",
+      "ru": "{n} ожидают проверки",
+      "pt": "{n} aguardam revisão"
+    },
+    "{n} 失败": {
+      "en": "{n} failed",
+      "ja": "{n} 件が失敗",
+      "es": "{n} con errores",
+      "fr": "{n} en échec",
+      "de": "{n} fehlgeschlagen",
+      "ru": "{n} с ошибкой",
+      "pt": "{n} com falha"
+    },
+    "{n} 运行中": {
+      "en": "{n} running",
+      "ja": "{n} 件が実行中",
+      "es": "{n} en curso",
+      "fr": "{n} en cours",
+      "de": "{n} aktiv",
+      "ru": "{n} выполняется",
+      "pt": "{n} em execução"
+    },
+    "{n} 已完成": {
+      "en": "{n} completed",
+      "ja": "{n} 件が完了",
+      "es": "{n} completadas",
+      "fr": "{n} terminées",
+      "de": "{n} abgeschlossen",
+      "ru": "{n} завершено",
+      "pt": "{n} concluídas"
+    },
+    "{n} 个等待审核": {
+      "en": "{n} awaiting review",
+      "ja": "{n} 件が承認待ち",
+      "es": "{n} pendientes de revisión",
+      "fr": "{n} en attente de validation",
+      "de": "{n} warten auf Prüfung",
+      "ru": "{n} ожидают проверки",
+      "pt": "{n} aguardam revisão"
+    },
+    "{n} 个失败": {
+      "en": "{n} failed",
+      "ja": "{n} 件が失敗",
+      "es": "{n} con errores",
+      "fr": "{n} en échec",
+      "de": "{n} fehlgeschlagen",
+      "ru": "{n} с ошибкой",
+      "pt": "{n} com falha"
+    },
+    "{n} 个已完成未读": {
+      "en": "{n} completed, unread",
+      "ja": "{n} 件が完了・未読",
+      "es": "{n} completadas sin leer",
+      "fr": "{n} terminées, non lues",
+      "de": "{n} abgeschlossen, ungelesen",
+      "ru": "{n} завершено, непрочитано",
+      "pt": "{n} concluídas, não lidas"
+    },
+    "{running}/{count} 个 Subagent 运行中": {
+      "en": "{running}/{count} Subagents running",
+      "ja": "{running}/{count} 個の Subagent が実行中",
+      "es": "{running}/{count} Subagents en curso",
+      "fr": "{running}/{count} Subagents en cours",
+      "de": "{running}/{count} Subagents aktiv",
+      "ru": "{running}/{count} Subagent выполняется",
+      "pt": "{running}/{count} Subagents em execução"
+    },
+    "{count} 个 Subagent": {
+      "en": "{count} Subagents",
+      "ja": "{count} 個の Subagent",
+      "es": "{count} Subagents",
+      "fr": "{count} Subagents",
+      "de": "{count} Subagents",
+      "ru": "{count} Subagent",
+      "pt": "{count} Subagents"
+    },
+    "{running}/{count} 个子会话运行中": {
+      "en": "{running}/{count} child sessions running",
+      "ja": "{running}/{count} 個の子セッションが実行中",
+      "es": "{running}/{count} sesiones hijas en curso",
+      "fr": "{running}/{count} sessions enfants en cours",
+      "de": "{running}/{count} Untersitzungen aktiv",
+      "ru": "{running}/{count} дочерних сессий выполняется",
+      "pt": "{running}/{count} sessões filhas em execução"
+    },
+    "{count} 个子会话": {
+      "en": "{count} child sessions",
+      "ja": "{count} 個の子セッション",
+      "es": "{count} sesiones hijas",
+      "fr": "{count} sessions enfants",
+      "de": "{count} Untersitzungen",
+      "ru": "{count} дочерних сессий",
+      "pt": "{count} sessões filhas"
+    },
+    "{running}/{count} 子会话": {
+      "en": "{running}/{count} sessions",
+      "ja": "{running}/{count} 子セッション",
+      "es": "{running}/{count} sesiones",
+      "fr": "{running}/{count} sessions",
+      "de": "{running}/{count} Sessions",
+      "ru": "{running}/{count} сессии",
+      "pt": "{running}/{count} sessões"
+    },
+    "{count} 子会话": {
+      "en": "{count} sessions",
+      "ja": "{count} 子セッション",
+      "es": "{count} sesiones",
+      "fr": "{count} sessions",
+      "de": "{count} Sessions",
+      "ru": "{count} сессии",
+      "pt": "{count} sessões"
+    },
+    "打开伙伴 {name} 设置": {
+      "en": "Open {name} settings",
+      "ja": "{name} の設定を開く",
+      "es": "Abrir los ajustes de {name}",
+      "fr": "Ouvrir les paramètres de {name}",
+      "de": "Einstellungen von {name} öffnen",
+      "ru": "Открыть настройки {name}",
+      "pt": "Abrir as configurações de {name}"
+    },
+    "设置 {name} 的头像与背景": {
+      "en": "Change avatar and background for {name}",
+      "ja": "{name} のアバターと背景を設定",
+      "es": "Configurar el avatar y el fondo de {name}",
+      "fr": "Définir l’avatar et l’arrière-plan de {name}",
+      "de": "Avatar und Hintergrund für {name} festlegen",
+      "ru": "Задать аватар и фон для {name}",
+      "pt": "Definir avatar e fundo de {name}"
+    },
     "按伙伴筛选全局看板": {
       "en": "Filter the global board by partner",
       "ja": "パートナーで全体ボードを絞り込む",

@@ -18,6 +18,7 @@ const subagentsSource = await readFile(new URL('../src/agent-client/subagents-pi
 const panelSource = await readFile(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
 
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
+const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : key
 const plain = value => JSON.parse(JSON.stringify(value))
 const between = (src, from, to) => {
   const start = src.indexOf(from)
@@ -381,7 +382,7 @@ test('AgentIdentity renders avatar immediately from bot.avatar, workspaceDirecto
   let bot = undefined
   let dirData = null
   const scope = {
-    h,
+    h, kodeT,
     AgentAvatar: 'AgentAvatar',
     SessionIdentitySection: ({ children }) => h('section', { className: 'identity-section' }, children),
     LoadingStatus: 'LoadingStatus',

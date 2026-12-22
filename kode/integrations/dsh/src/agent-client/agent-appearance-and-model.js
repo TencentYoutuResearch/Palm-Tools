@@ -354,8 +354,8 @@
     if (panel) {
       // Two lines beside a 32px avatar: the name with its edit pencil right after it, then the Agent type.
       // Partner cards also expose an explicit ⚙ 设置 capsule on the identity header bar.
-      const partnerSettingsLabel = bot ? `打开伙伴 ${bot.name} 设置` : undefined
-      const editLabel = `设置 ${profile.name} 的头像与背景`
+      const partnerSettingsLabel = bot ? kodeT('打开伙伴 {name} 设置', { name: bot.name }) : undefined
+      const editLabel = kodeT('设置 {name} 的头像与背景', { name: profile.name })
       return h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity' },
         h('span', { className: 'kode-identity-avatar' }, avatar),
         h('span', { className: 'kode-identity-lines' },
