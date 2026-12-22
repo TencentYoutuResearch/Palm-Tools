@@ -28,7 +28,9 @@
     type Monitor,
   } from './lib/host_bridge.ts'
   import { getCurrentWebview } from './lib/host_bridge.ts'
-  import { listen, open } from './lib/host_bridge.ts'
+  import { hostKind, invoke, listen, open } from './lib/host_bridge.ts'
+  const isElectronHost = hostKind() === 'electron'
+  const customWindowsCaption = isWindows && !isElectronHost
   import { register, unregister } from './lib/host_bridge.ts'
   import { prepareWorkspace, workspaceSteps } from './lib/startup_mode'
   import FirstRunSetup from './lib/FirstRunSetup.svelte'
@@ -2478,6 +2480,18 @@
     }
   })
 
+  // Windows Electron uses the native Window Controls Overlay. Covers and Kode
+  // chrome follow the app theme; the DSH view reports its own caption color.
+  $effect(() => {
+    if (!isWindows || !isElectronHost || extImmersive) return
+    const dark = theme === 'dark' || (theme === 'system' && systemPrefersDark)
+    const cover = bootLoading || !!modeTarget || setupPanel === 'mode' || !!$switchProgress
+    const palette = cover
+      ? { color: dark ? '#0d0f0e' : '#f7f7f3', symbolColor: dark ? '#edefeb' : '#171a18' }
+      : { color: dark ? '#111413' : '#ecede8', symbolColor: dark ? '#edefeb' : '#171a18' }
+    void invoke('window.setTitleBarOverlay', { ...palette, height: 32 }).catch(() => {})
+  })
+
   /// 命令面板"Memory Prompt: 预览注入内容":刷一遍状态后展开 dialog。
   /// 状态可能在 GUI 跑期间被外部改(比如直接编辑 state.json),所以每次都重拉。
   async function openPromptPreview() {
@@ -3154,6 +3168,14 @@
   />
 {/snippet}
 
+{#snippet windowsCaption(native = false)}
+  <!-- Windows has no visible titlebar: Electron uses the native Window
+       Controls Overlay, while the legacy Tauri shell keeps a compact strip. -->
+  <header class="windows-caption" class:windows-caption-native={native} data-tauri-drag-region onmousedown={onTitlebarMouseDown}>
+    {#if !native}<strong>{topbarTitle}</strong>{/if}
+  </header>
+{/snippet}
+
 {#if !bootLoading}
 <div
   class="root"
@@ -3164,9 +3186,13 @@
   class:inspector-open={inspectorOpen}
   class:inspector-resizing={inspectorResizing}
   class:ext-immersive={extImmersive}
+  class:custom-caption={customWindowsCaption}
   style={inspectorOpen ? `--inspector-w:${inspectorWidth}px` : ''}
 >
-  {#if isWindows}<WindowsWindowControls />{/if}
+  {#if customWindowsCaption}<WindowsWindowControls />{/if}
+  {#if customWindowsCaption && extImmersive}
+    {@render windowsCaption()}
+  {/if}
   {#if !extImmersive}
   <ActivityRail
     sessionsVisible={sidebarMode !== 'hidden'}
@@ -3743,19 +3769,22 @@
 
 {#if setupPanel === 'mode'}
   <div class="first-run">
-    {#if isWindows}<WindowsWindowControls />{/if}
+    {#if customWindowsCaption}<WindowsWindowControls />{/if}
+    {#if isWindows}{@render windowsCaption(isElectronHost)}{/if}
     <FirstRunSetup onChoose={chooseFirstMode} busy={setupBusy} error={setupError} {dshIssue} />
   </div>
 {:else if (bootLoading && launchingView) || modeTarget}
   <div class="mode-cover">
-    {#if isWindows}<WindowsWindowControls />{/if}
+    {#if customWindowsCaption}<WindowsWindowControls />{/if}
+    {#if isWindows}{@render windowsCaption(isElectronHost)}{/if}
     {#if !switchFailure}
       <SwitchProgressOverlay progress={coverProgress} launch={launchingView} />
     {/if}
   </div>
 {:else if bootLoading}
   <div class="startup-overlay" class:failed={!!retryInitialization}>
-    {#if isWindows}<WindowsWindowControls />{/if}
+    {#if customWindowsCaption}<WindowsWindowControls />{/if}
+    {#if isWindows}{@render windowsCaption(isElectronHost)}{/if}
     {#if retryInitialization}
       <section class="startup-error" role="alert">
         <strong>{tr('app.startup.failed', { step: tr(`app.startup.${bootSteps[bootStep]}`) })}</strong>
@@ -4064,6 +4093,7 @@
 
   /* Keep macOS rounding; Windows content meets the native title bar squarely. */
   .root.windows {
+    --windows-caption-h: 44px;
     border-top-left-radius: 0;
     border-top-right-radius: 0;
   }
@@ -4135,6 +4165,47 @@
   .root.ext-immersive .bottom-terminal { display: none; }
   .root.ext-immersive .main-titlebar { display: none; }
   .root.ext-immersive .term-wrapper { padding: 0; bottom: 0; }
+  .root.windows.ext-immersive.custom-caption .term-wrapper {
+    top: var(--windows-caption-h);
+  }
+  .windows-caption {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 109;
+    height: var(--windows-caption-h, 44px);
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    padding: 0 146px 0 12px;
+    background: var(--bg-chrome);
+    border-bottom: 1px solid var(--bd-panel);
+    color: var(--fg-primary);
+    font-size: var(--fs-sm);
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-app-region: drag;
+  }
+  .windows-caption strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--fw-semi);
+  }
+  .windows-caption-native {
+    top: 0;
+    left: env(titlebar-area-x, 0px);
+    right: auto;
+    width: env(titlebar-area-width, 100%);
+    height: env(titlebar-area-height, 32px);
+    padding: 0;
+    z-index: 108;
+    background: transparent;
+    border-bottom: 0;
+  }
   /* hidden:用列宽→0 收起(不再 display:none),配合 .sidebar overflow:hidden 平滑动画。
      收起后不可交互,且内容不换行抖动。 */
   .root.sb-hidden .sidebar {
