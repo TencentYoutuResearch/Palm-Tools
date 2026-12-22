@@ -549,9 +549,37 @@ export function toastProgressPercent(
   return Math.max(0, Math.min(100, (remaining / toast.durationMs) * 100))
 }
 
-const IMAGE_URL_PATTERN = /^(?:data:image\/|https?:\/\/|asset:\/\/|tauri:\/\/|blob:|\/|\.\/)/i
-const IMAGE_EXT_PATTERN = /\.(?:png|jpe?g|webp|svg|gif)(?:[?#].*)?$/i
+export const SAFE_TOAST_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
+const SAFE_BUNDLED_ASSET_PATH_RE =
+  /^\/(?:backend-icons|agent-avatars)\/(?!.*\.\.)[^\s\\]+$/i
+const ABSOLUTE_DISK_PATH_RE = /^(?:\/(?!\/)|[a-zA-Z]:[\\/]|\\\\|file:\/\/)/i
+const IMAGE_URL_PATTERN = /^(?:https?:\/\/|asset:\/\/|tauri:\/\/|blob:|\.\/)/i
+const IMAGE_EXT_PATTERN = /\.(?:png|jpe?g|webp|gif)(?:[?#].*)?$/i
 const ICON_PREFIX_PATTERN = /^(?:agent|icon|preset):(.+)$/i
+
+/**
+ * Only allow self-contained base64 raster data URLs (`png`/`jpeg`/`webp`/`gif`).
+ * Explicitly rejects `data:image/svg+xml` and non-image schemes to prevent XSS.
+ */
+export function isSafeToastAvatarDataUrl(value?: string | null): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return trimmed.length > 0 && SAFE_TOAST_IMAGE_DATA_URL_RE.test(trimmed)
+}
+
+/**
+ * Detect local filesystem absolute paths (POSIX `/Users/...`, Windows `C:\...`,
+ * UNC `\\...`, `file://...`) that cannot be loaded from `kode-app://gui/` or DSH.
+ * Bundled GUI static assets under `/backend-icons/` and `/agent-avatars/` are excluded.
+ */
+export function isAbsoluteDiskPath(value?: string | null): boolean {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  if (SAFE_BUNDLED_ASSET_PATH_RE.test(trimmed)) return false
+  return ABSOLUTE_DISK_PATH_RE.test(trimmed)
+}
 
 function normalizeBackendKey(value?: string | null): string | null {
   const trimmed = value?.trim()
@@ -574,6 +602,21 @@ export function toastAvatarFromSpec(
     if (iconMatch) {
       const resolvedKey = normalizeBackendKey(iconMatch[1]) ?? backendKey
       return resolvedKey ? { backendKey: resolvedKey } : undefined
+    }
+    if (/^data:/i.test(raw)) {
+      if (isSafeToastAvatarDataUrl(raw)) {
+        return { imageUrl: raw, backendKey }
+      }
+      return backendKey ? { backendKey } : undefined
+    }
+    if (SAFE_BUNDLED_ASSET_PATH_RE.test(raw)) {
+      return { imageUrl: raw, backendKey }
+    }
+    if (isAbsoluteDiskPath(raw)) {
+      return backendKey ? { backendKey } : undefined
+    }
+    if (/\.svg(?:[?#].*)?$/i.test(raw)) {
+      return backendKey ? { backendKey } : undefined
     }
     if (IMAGE_URL_PATTERN.test(raw) || IMAGE_EXT_PATTERN.test(raw)) {
       return { imageUrl: raw, backendKey }

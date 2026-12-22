@@ -76,6 +76,7 @@
   import BotRosterSection, { type BotEntry } from './lib/BotRosterSection.svelte'
   import EventCenter from './lib/EventCenter.svelte'
   import ToastHost from './lib/ToastHost.svelte'
+  import { createEmbedToastForwarder } from './lib/embed_toast'
   import ScreenshotEditor, { type ScreenshotDraft, type ScreenshotCrop } from './lib/ScreenshotEditor.svelte'
   import { avatarLibrary, loadAvatarLibrary, resolveBackgroundMedia, type AvatarStatus } from './lib/avatars'
   import { absoluteOsDroppedPaths, composerPathReferences, endsDragOverlay, hasExternalFileDrag, htmlDroppedPaths } from './lib/file_drop'
@@ -2063,20 +2064,18 @@
   }
   /// Kode toasts are DOM and would sit under the native view; the view's
   /// embed bridge draws them on top instead.
-  const forwardedToasts = new Set<number>()
+  const embedToastForwarder = createEmbedToastForwarder({
+    postToView: (extension, viewId, message) => extensionIpc.postToView(extension, viewId, message),
+  })
   $effect(() => {
     const list = $toasts
     const target = dshView
-    if (!extImmersive || !target) return
+    const active = extImmersive
+    const library = $avatarLibrary
     const dark = theme === 'dark' || (theme === 'system' && systemPrefersDark)
-    for (const toast of list) {
-      if (forwardedToasts.has(toast.id)) continue
-      forwardedToasts.add(toast.id)
-      void extensionIpc.postToView(target.extension, target.view.id, {
-        type: 'toast', severity: toast.severity, title: toast.title, detail: toast.detail ?? '',
-        durationMs: Math.max(1500, toast.expiresAt - Date.now()), theme: dark ? 'dark' : 'light',
-      }).catch(() => {})
-    }
+    untrack(() => {
+      embedToastForwarder.sync(list, target, active, dark ? 'dark' : 'light', library)
+    })
   })
 
   /** SpecOps console session. The token remains in-memory and is injected via URL fragment. */

@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import vm from 'node:vm'
 import { get } from 'svelte/store'
 import { compile, parse } from 'svelte/compiler'
 
+import {
+  clearResolvedGalleryAvatarCache,
+  getCachedGalleryAvatarFrame,
+  resolveGalleryAvatarFallback,
+} from '../src/lib/avatars.ts'
+import {
+  EMBED_TOAST_DETAIL_MAX_LENGTH,
+  EMBED_TOAST_TITLE_MAX_LENGTH,
+  buildEmbedToastPayload,
+  createEmbedToastForwarder,
+  formatEmbedToastDetail,
+} from '../src/lib/embed_toast.ts'
 import {
   DEFAULT_DURATION_BY_STATUS,
   MAX_TOASTS,
@@ -16,6 +29,8 @@ import {
   countToastGraphemes,
   defaultDurationForStatus,
   formatToastSingleLine,
+  isAbsoluteDiskPath,
+  isSafeToastAvatarDataUrl,
   isToastClickable,
   pauseToast,
   pushToast,
@@ -682,4 +697,511 @@ test('buildKodeNotifyToast preserves safe inline Markdown, caps stored detail <=
 test('App.svelte bot-notification-click falls back cleanly when numeric tab id is not open', () => {
   assert.match(appSource, /listen<number>\('bot-notification-click',\s*\(\{\s*payload:\s*id\s*\}\)\s*=>\s*\{\s*handleBotNotificationTabClick\(id\)\s*\}\)/)
   assert.match(appSource, /function handleBotNotificationTabClick\(id: number\)[\s\S]*?botMainAliases\(candidate\)\.includes\(key\)[\s\S]*?openBot\(bot\)[\s\S]*?extensions\.panel\.sessionMissing/)
+})
+
+test('toastAvatarFromSpec rejects local absolute disk paths and svg data URLs while keeping safe image/gallery specs', () => {
+  assert.equal(isAbsoluteDiskPath('/Users/alice/avatar.png'), true)
+  assert.equal(isAbsoluteDiskPath('/tmp/preview.webp'), true)
+  assert.equal(isAbsoluteDiskPath('C:\\Users\\alice\\avatar.png'), true)
+  assert.equal(isAbsoluteDiskPath('D:/avatars/bot.jpg'), true)
+  assert.equal(isAbsoluteDiskPath('\\\\fileserver\\share\\bot.png'), true)
+  assert.equal(isAbsoluteDiskPath('file:///Users/alice/avatar.png'), true)
+  assert.equal(isAbsoluteDiskPath('/backend-icons/codex.png'), false)
+  assert.equal(isAbsoluteDiskPath('/agent-avatars/bot.png'), false)
+
+  for (const unsafePath of [
+    '/Users/alice/avatar.png',
+    '/tmp/no-ext-file',
+    'C:\\Users\\alice\\avatar.png',
+    'D:/images/bot.webp',
+    '\\\\host\\share\\bot.png',
+    'file:///Users/alice/avatar.png',
+    'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    'data:image/svg+xml,<svg onload=alert(1)/>',
+    'custom-icon.svg',
+  ]) {
+    assert.deepEqual(
+      toastAvatarFromSpec(unsafePath, 'builtin-codex'),
+      { backendKey: 'codex' },
+      `expected ${unsafePath} to fall back to backendKey without imageUrl or avatarId`,
+    )
+    assert.equal(
+      toastAvatarFromSpec(unsafePath, null),
+      undefined,
+      `expected ${unsafePath} without agentType to return undefined`,
+    )
+  }
+
+  assert.deepEqual(toastAvatarFromSpec('/backend-icons/codex.png', 'codex'), {
+    imageUrl: '/backend-icons/codex.png',
+    backendKey: 'codex',
+  })
+  assert.deepEqual(toastAvatarFromSpec('data:image/webp;base64,UklGRh4=', 'claude'), {
+    imageUrl: 'data:image/webp;base64,UklGRh4=',
+    backendKey: 'claude',
+  })
+  assert.deepEqual(toastAvatarFromSpec('gallery/kit', 'codex'), {
+    avatarId: 'gallery/kit',
+    backendKey: 'codex',
+  })
+
+  assert.equal(isSafeToastAvatarDataUrl('data:image/png;base64,iVBORw0KGgo='), true)
+  assert.equal(isSafeToastAvatarDataUrl('data:image/jpeg;base64,/9j/4AAQ='), true)
+  assert.equal(isSafeToastAvatarDataUrl('data:image/webp;base64,UklGRh4='), true)
+  assert.equal(isSafeToastAvatarDataUrl('data:image/gif;base64,R0lGODlh'), true)
+  assert.equal(isSafeToastAvatarDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false)
+  assert.equal(isSafeToastAvatarDataUrl('https://example.com/avatar.png'), false)
+  assert.equal(isSafeToastAvatarDataUrl('/Users/alice/avatar.png'), false)
+})
+
+test('resolveGalleryAvatarFallback caches bounded LRU results, dedupes concurrent calls, and rejects svg+xml', async () => {
+  clearResolvedGalleryAvatarCache()
+  try {
+    const calls: string[] = []
+    const pngDataUrl = 'data:image/png;base64,iVBORw0KGgo='
+    let releaseLookup!: (value: string | null) => void
+    const deferred = new Promise<string | null>((resolve) => {
+      releaseLookup = resolve
+    })
+
+    const p1 = resolveGalleryAvatarFallback('gallery/kit', async (id) => {
+      calls.push(id)
+      return deferred
+    })
+    const p2 = resolveGalleryAvatarFallback('gallery/kit', async (id) => {
+      calls.push(id)
+      return pngDataUrl
+    })
+    releaseLookup(pngDataUrl)
+    assert.deepEqual(await Promise.all([p1, p2]), [pngDataUrl, pngDataUrl])
+    assert.deepEqual(calls, ['gallery/kit'])
+    assert.equal(getCachedGalleryAvatarFrame('gallery/kit'), pngDataUrl)
+
+    // Subsequent call hits cache without invoking resolver again
+    const cached = await resolveGalleryAvatarFallback('gallery/kit', async (id) => {
+      calls.push(id)
+      return null
+    })
+    assert.equal(cached, pngDataUrl)
+    assert.deepEqual(calls, ['gallery/kit'])
+
+    // Rejects data:image/svg+xml returned by resolver
+    const rejectedSvg = await resolveGalleryAvatarFallback(
+      'gallery/evil',
+      async () => 'data:image/svg+xml;base64,PHN2Zy8+',
+    )
+    assert.equal(rejectedSvg, null)
+    assert.equal(getCachedGalleryAvatarFrame('gallery/evil'), null)
+
+    // Bounded LRU eviction (> 64 entries)
+    for (let i = 0; i < 70; i++) {
+      await resolveGalleryAvatarFallback(`gallery/item-${i}`, async () => pngDataUrl)
+    }
+    assert.equal(getCachedGalleryAvatarFrame('gallery/item-0'), undefined)
+    assert.equal(getCachedGalleryAvatarFrame('gallery/item-69'), pngDataUrl)
+  } finally {
+    clearResolvedGalleryAvatarCache()
+  }
+})
+
+test('ToastHost.svelte wires resolveGalleryAvatarFallback for gallery avatars missing from avatarLibrary', () => {
+  assert.match(toastHostSource, /resolveGalleryAvatarFallback/)
+  assert.match(toastHostSource, /resolvedAvatarUrls/)
+})
+
+test('buildEmbedToastPayload normalizes Markdown and plain details to compact single-line text and filters unsafe avatars', () => {
+  clearToasts()
+  try {
+    const zwj = '👩🏽‍💻'
+    const longMd = [
+      `# 汇总报告 ${zwj}`,
+      '',
+      '- **步骤一**：运行 `pnpm check && pnpm build` 完成验证',
+      '- **步骤二**：详情见 [流水线](https://ci.example.com/123) 与 ' + '超长内容'.repeat(80),
+      '',
+      '```ts',
+      'const ok = true',
+      '```',
+    ].join('\n')
+
+    const id = pushToast({
+      severity: 'success',
+      format: 'markdown',
+      status: 'done',
+      title: `小柯完成任务\n${zwj.repeat(95)}`,
+      detail: longMd,
+      sourceKind: 'partner',
+      sourceLabel: `伙伴小柯\n${zwj.repeat(90)}`,
+      botId: 'bot_xiaoke',
+      durationMs: 6000,
+    })
+    const stored = get(toasts).find((t) => t.id === id)!
+    const payload = buildEmbedToastPayload(stored, {
+      theme: 'dark',
+      avatarDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      now: stored.createdAt + 1000,
+    })
+
+    assert.equal(payload.type, 'toast')
+    assert.equal(payload.id, id)
+    assert.equal(payload.severity, 'success')
+    assert.equal(payload.status, 'done')
+    assert.equal(payload.theme, 'dark')
+    assert.equal(payload.durationMs, 5000)
+    assert.equal(payload.avatarDataUrl, 'data:image/png;base64,iVBORw0KGgo=')
+    assert.equal(countToastGraphemes(payload.title), EMBED_TOAST_TITLE_MAX_LENGTH)
+    assert.equal(payload.title.includes('\n'), false)
+    assert.equal(countToastGraphemes(payload.sourceLabel!), EMBED_TOAST_TITLE_MAX_LENGTH)
+    assert.equal(countToastGraphemes(payload.detail), EMBED_TOAST_DETAIL_MAX_LENGTH)
+    assert.equal(payload.detail.endsWith('…'), true)
+    assert.equal(payload.detail.includes('\n'), false)
+    assert.doesNotMatch(payload.detail, /\*\*|`|#|\[流水线|https:\/\/ci/)
+    assertNoLoneSurrogates(payload.detail, 'embed payload detail')
+
+    // Plain multi-line detail is collapsed and bounded to <= 100 graphemes
+    const plainDetail = formatEmbedToastDetail({
+      format: 'plain',
+      detail: `Line 1\nLine 2\t${'x'.repeat(160)}`,
+    })
+    assert.equal(plainDetail.includes('\n'), false)
+    assert.equal(countToastGraphemes(plainDetail), EMBED_TOAST_DETAIL_MAX_LENGTH)
+    assert.equal(plainDetail.endsWith('…'), true)
+
+    // Unsafe SVG data URL is stripped to null
+    const unsafePayload = buildEmbedToastPayload(stored, {
+      theme: 'light',
+      avatarDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    })
+    assert.equal(unsafePayload.avatarDataUrl, null)
+  } finally {
+    clearToasts()
+  }
+})
+
+test('createEmbedToastForwarder dedupes sends, emits toast-dismiss, and asynchronously enriches gallery avatars in place', async () => {
+  clearToasts()
+  const posted: Array<{ extension: string; viewId: string; message: Record<string, unknown> }> = []
+  const galleryLookups: string[] = []
+  const backendLookups: string[] = []
+  const emptyLib = { running: [], awaiting: [], idle: [], error: [], gallery: [] }
+  const target = { extension: 'dsh', view: { id: 'main' } }
+  const pngA = 'data:image/png;base64,AAAA'
+  const pngB = 'data:image/png;base64,BBBB'
+
+  let resolveAsyncKit!: (value: string | null) => void
+  const kitPromise = new Promise<string | null>((resolve) => {
+    resolveAsyncKit = resolve
+  })
+
+  const cache = new Map<string, string | null>()
+  const forwarder = createEmbedToastForwarder({
+    postToView: (extension, viewId, message) => {
+      posted.push({ extension, viewId, message })
+    },
+    getCachedGalleryAvatar: (id) => (cache.has(id) ? cache.get(id) : undefined),
+    resolveGalleryAvatar: async (id) => {
+      galleryLookups.push(id)
+      const val = id === 'gallery/kit' ? await kitPromise : null
+      cache.set(id, val)
+      return val
+    },
+    getCachedBackendIcon: () => undefined,
+    resolveBackendIcon: async (key) => {
+      backendLookups.push(key)
+      return key === 'codex' ? pngB : null
+    },
+    now: () => 10_000,
+  })
+
+  try {
+    const id1 = pushToast({
+      severity: 'success',
+      format: 'markdown',
+      title: 'Kit 完成',
+      detail: '**测试通过**',
+      avatar: { avatarId: 'gallery/kit', backendKey: 'codex' },
+      sourceKind: 'partner',
+      sourceLabel: 'Kit',
+      botId: 'bot_kit',
+      durationMs: 6000,
+    })
+
+    const list1 = get(toasts)
+    forwarder.sync(list1, target, true, 'dark', emptyLib)
+    // Calling sync again with identical toast state or theme-only change must NOT resend
+    forwarder.sync(list1, target, true, 'light', emptyLib)
+    assert.equal(posted.length, 1)
+    assert.equal(posted[0].message.type, 'toast')
+    assert.equal(posted[0].message.id, id1)
+    assert.equal(posted[0].message.detail, '测试通过')
+    assert.equal(posted[0].message.avatarDataUrl, null)
+    assert.deepEqual(galleryLookups, ['gallery/kit'])
+
+    // Resolve gallery avatar -> posts in-place update with same id and resolved avatarDataUrl
+    resolveAsyncKit(pngA)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(posted.length, 2)
+    assert.equal(posted[1].message.type, 'toast')
+    assert.equal(posted[1].message.id, id1)
+    assert.equal(posted[1].message.avatarDataUrl, pngA)
+    assert.equal(posted[1].message.theme, 'light')
+
+    // Removing toast from store emits toast-dismiss
+    removeToast(id1)
+    forwarder.sync(get(toasts), target, true, 'light', emptyLib)
+    assert.equal(posted.length, 3)
+    assert.deepEqual(posted[2].message, { type: 'toast-dismiss', id: id1 })
+
+    // Late async avatar resolution after dismissal must NOT re-post a dismissed toast
+    let resolveLate!: (value: string | null) => void
+    const lateForwarder = createEmbedToastForwarder({
+      postToView: (extension, viewId, message) => {
+        posted.push({ extension, viewId, message })
+      },
+      getCachedGalleryAvatar: () => undefined,
+      resolveGalleryAvatar: () => new Promise<string | null>((r) => { resolveLate = r }),
+      getCachedBackendIcon: () => null,
+      resolveBackendIcon: async () => null,
+    })
+    const id2 = pushToast({
+      severity: 'info',
+      title: '将被关闭',
+      avatar: { avatarId: 'gallery/late', backendKey: 'dsh' },
+    })
+    lateForwarder.sync(get(toasts), target, true, 'dark', emptyLib)
+    const countBeforeDismiss = posted.length
+    removeToast(id2)
+    lateForwarder.sync(get(toasts), target, true, 'dark', emptyLib)
+    assert.equal(posted.length, countBeforeDismiss + 1)
+    assert.deepEqual(posted[posted.length - 1].message, { type: 'toast-dismiss', id: id2 })
+    resolveLate(pngA)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(posted.length, countBeforeDismiss + 1)
+  } finally {
+    clearToasts()
+  }
+})
+
+test('deploy/embed.js enforces MAX_TOASTS=3, in-place id updates without resetting timer, toast-dismiss, and strict raster data URL whitelist', () => {
+  const embedTemplate = readFileSync(new URL('../../../deploy/embed.js', import.meta.url), 'utf8')
+
+  class FakeElement {
+    tagName: string
+    className = ''
+    textContent = ''
+    hidden = false
+    src = ''
+    alt = ''
+    draggable = true
+    type = ''
+    style: Record<string, any> = { cssText: '', colorScheme: '', setProperty() {} }
+    attributes = new Map<string, string>()
+    children: FakeElement[] = []
+    parent: FakeElement | null = null
+    listeners = new Map<string, Array<(event: any) => void>>()
+    shadow: FakeShadowRoot | null = null
+    isConnected = true
+    classList = {
+      add: (...names: string[]) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean))
+        for (const n of names) set.add(n)
+        this.className = [...set].join(' ')
+      },
+      remove: (...names: string[]) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean))
+        for (const n of names) set.delete(n)
+        this.className = [...set].join(' ')
+      },
+      toggle: (name: string, force?: boolean) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean))
+        const shouldHave = force === undefined ? !set.has(name) : force
+        if (shouldHave) set.add(name)
+        else set.delete(name)
+        this.className = [...set].join(' ')
+      },
+      contains: (name: string) => this.className.split(/\s+/).includes(name),
+    }
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase()
+    }
+    setAttribute(name: string, value: string) {
+      this.attributes.set(name, String(value))
+    }
+    getAttribute(name: string) {
+      return this.attributes.get(name) ?? null
+    }
+    append(...nodes: FakeElement[]) {
+      for (const node of nodes) {
+        node.parent = this
+        this.children.push(node)
+      }
+    }
+    appendChild(node: FakeElement) {
+      this.append(node)
+      return node
+    }
+    replaceChildren(...nodes: FakeElement[]) {
+      for (const child of this.children) child.parent = null
+      this.children = []
+      this.append(...nodes)
+    }
+    remove() {
+      if (!this.parent) return
+      const idx = this.parent.children.indexOf(this)
+      if (idx >= 0) this.parent.children.splice(idx, 1)
+      this.parent = null
+    }
+    addEventListener(type: string, fn: (event: any) => void) {
+      const list = this.listeners.get(type) ?? []
+      list.push(fn)
+      this.listeners.set(type, list)
+    }
+    dispatch(type: string) {
+      for (const fn of this.listeners.get(type) ?? []) {
+        fn({ stopPropagation() {} })
+      }
+    }
+    attachShadow() {
+      this.shadow = new FakeShadowRoot()
+      return this.shadow
+    }
+    find(predicate: (el: FakeElement) => boolean): FakeElement | null {
+      if (predicate(this)) return this
+      for (const child of this.children) {
+        const found = child.find(predicate)
+        if (found) return found
+      }
+      return null
+    }
+  }
+
+  class FakeShadowRoot {
+    innerHTML = ''
+    stack = new FakeElement('div')
+    querySelector(selector: string) {
+      return selector === '.stack' ? this.stack : null
+    }
+  }
+
+  const root = new FakeElement('html')
+  let timerSeq = 0
+  const scheduled = new Map<number, { fn: () => void; delay: number }>()
+  const clearedTimers: number[] = []
+  const documentObj = {
+    documentElement: root,
+    createElement: (tag: string) => new FakeElement(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
+    querySelector: () => null,
+    addEventListener() {},
+  }
+  const windowObj: Record<string, any> = {
+    document: documentObj,
+    addEventListener() {},
+    dispatchEvent: () => true,
+  }
+  windowObj.top = windowObj
+  windowObj.window = windowObj
+
+  const script = embedTemplate.replace(
+    '__KODE_EMBED_CONFIG__',
+    JSON.stringify({ platform: 'macos', localDsh: false, attributes: {}, drag: null }),
+  )
+  vm.runInNewContext(script, {
+    window: windowObj,
+    document: documentObj,
+    Intl,
+    CustomEvent: class {
+      type: string
+      detail: unknown
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type
+        this.detail = init?.detail
+      }
+    },
+    Element: FakeElement,
+    setTimeout: (fn: () => void, delay: number) => {
+      const id = ++timerSeq
+      scheduled.set(id, { fn, delay })
+      return id
+    },
+    clearTimeout: (id: number) => {
+      clearedTimers.push(id)
+      scheduled.delete(id)
+    },
+  })
+
+  const receive = windowObj.__kodeHostReceive as (msg: Record<string, unknown>) => void
+
+  // 1) Reject SVG data URL and non-data URLs; render fallback instead of <img>
+  receive({
+    type: 'toast',
+    id: 1,
+    severity: 'info',
+    status: 'running',
+    title: '<img src=x onerror=alert(1)>',
+    detail: 'Line1\nLine2',
+    sourceLabel: '小柯',
+    avatarDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+    durationMs: 5000,
+    theme: 'dark',
+  })
+  const hostLayer = root.children.find((el) => el.tagName === 'KODE-HOST-LAYER')!
+  const stack = hostLayer.shadow!.stack
+  assert.equal(stack.children.length, 1)
+  const card1 = stack.children[0]
+  assert.equal(card1.find((el) => el.tagName === 'IMG'), null, 'must reject data:image/svg+xml')
+  assert.equal(card1.find((el) => el.className === 'avatar-badge')?.textContent, '小')
+  assert.equal(card1.find((el) => el.className === 'title')?.textContent, '<img src=x onerror=alert(1)>')
+  assert.equal(card1.find((el) => el.className === 'detail')?.textContent, 'Line1 Line2')
+  const timerCountBeforeUpdate = timerSeq
+
+  // 2) In-place update by id injects safe raster <img> WITHOUT rebuilding card or resetting timer
+  const validPng = 'data:image/png;base64,iVBORw0KGgo='
+  receive({
+    type: 'toast',
+    id: 1,
+    severity: 'info',
+    status: 'running',
+    title: 'Updated title',
+    detail: 'Updated detail',
+    sourceLabel: '小柯',
+    avatarDataUrl: validPng,
+    durationMs: 5000,
+    theme: 'dark',
+  })
+  assert.equal(stack.children.length, 1)
+  assert.equal(stack.children[0], card1, 'in-place update must preserve DOM node')
+  assert.equal(timerSeq, timerCountBeforeUpdate, 'in-place update must not reset timer')
+  assert.equal(card1.find((el) => el.tagName === 'IMG')?.src, validPng)
+
+  // 3) Broken <img> onerror falls back cleanly without leaving <img> behind
+  card1.find((el) => el.tagName === 'IMG')!.dispatch('error')
+  assert.equal(card1.find((el) => el.tagName === 'IMG'), null)
+  assert.equal(card1.find((el) => el.className === 'avatar-badge')?.textContent, '小')
+
+  // 4) MAX_TOASTS = 3 evicts oldest card
+  for (const id of [2, 3, 4]) {
+    receive({ type: 'toast', id, severity: 'success', status: 'done', title: `Toast ${id}`, theme: 'light' })
+  }
+  assert.deepEqual(
+    stack.children.map((el) => el.getAttribute('data-toast-id')),
+    ['2', '3', '4'],
+  )
+
+  // 5) toast-dismiss removes exact card by id
+  receive({ type: 'toast-dismiss', id: 3 })
+  assert.deepEqual(
+    stack.children.map((el) => el.getAttribute('data-toast-id')),
+    ['2', '4'],
+  )
+
+  // 6) Clicking manual close button × removes the card and clears its timer
+  const closeBtn = stack.children[0].find((el) => el.className === 'close')!
+  closeBtn.dispatch('click')
+  assert.deepEqual(
+    stack.children.map((el) => el.getAttribute('data-toast-id')),
+    ['4'],
+  )
+  assert.ok(clearedTimers.length >= 3)
 })
