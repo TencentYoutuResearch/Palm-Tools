@@ -55,9 +55,12 @@ test('pointer bursts retain the latest position and wheel distance without delay
 
 test('Electron sidebar mounts native pages without a frame stream and releases their views', async () => {
   const calls = [], state = new Set()
+  const rect = { left: 12, top: 30, width: 440, height: 620 }
+  const documentListeners = new Map()
+  let mutationOptions
   const host = {
     isConnected: true,
-    getBoundingClientRect: () => ({ left: 12, top: 30, width: 440, height: 620 }),
+    getBoundingClientRect: () => rect,
     contains: node => node === host,
   }
   const callbacks = []
@@ -68,15 +71,24 @@ test('Electron sidebar mounts native pages without a frame stream and releases t
     },
     onState(fn) { state.add(fn); return () => state.delete(fn) },
   }
-  class Observer { constructor(fn) { this.fn = fn } observe() {} disconnect() {} }
+  class ResizeObserver { constructor(fn) { this.fn = fn } observe() {} disconnect() {} }
+  class IntersectionObserver { constructor(fn) { this.fn = fn } observe() {} disconnect() {} }
+  class MutationObserver { constructor(fn) { this.fn = fn } observe(_target, options) { mutationOptions = options } disconnect() {} }
   const scope = vm.createContext({
     crypto, URL, Promise, console, kodeDesktop: { browser: desktop },
     fetch() { throw Error('native browser must not start the screenshot transport') },
     EventSource: class { constructor() { throw Error('native browser must not open SSE') } },
-    document: { getElementById: () => host, elementFromPoint: () => host, body: {}, hidden: false, addEventListener() {}, removeEventListener() {} },
+    document: {
+      getElementById: () => host,
+      elementFromPoint: () => host,
+      body: {},
+      hidden: false,
+      addEventListener(name, fn, capture) { documentListeners.set(name, { fn, capture }) },
+      removeEventListener(name) { documentListeners.delete(name) },
+    },
     window: { addEventListener() {}, removeEventListener() {} },
     getComputedStyle: () => ({ visibility: 'visible' }),
-    ResizeObserver: Observer, IntersectionObserver: Observer, MutationObserver: Observer,
+    ResizeObserver, IntersectionObserver, MutationObserver,
     requestAnimationFrame: fn => (callbacks.push(fn), callbacks.length),
     cancelAnimationFrame() {},
   })
@@ -88,10 +100,27 @@ test('Electron sidebar mounts native pages without a frame stream and releases t
   callbacks.splice(0).forEach(fn => fn())
   assert.equal(calls.filter(call => call.action === 'create').length, 1)
   assert.ok(calls.some(call => call.action === 'bounds' && call.rect.width === 440))
+  assert.ok(mutationOptions.attributeFilter.includes('data-sidebar-right-open'))
+
+  // The right Sidebar opens through a CSS transform. The native page must
+  // follow after the slide settles, not stay at its opening rect or stay hidden.
+  rect.left = 30
+  rect.width = 540
+  assert.equal(documentListeners.get('transitionend')?.capture, true)
+  documentListeners.get('transitionend').fn()
+  callbacks.splice(0).forEach(fn => fn())
+  await tick()
+  const settled = calls.filter(call => call.action === 'bounds').at(-1).rect
+  assert.equal(settled.x, 30)
+  assert.equal(settled.y, 30)
+  assert.equal(settled.width, 540)
+  assert.equal(settled.height, 620)
+
   assert.equal(page.frame.agentReady, false)
   detach()
   await page.frame.dispose()
   assert.ok(calls.some(call => call.action === 'hide'))
   assert.ok(calls.some(call => call.action === 'close'))
   assert.equal(state.size, 0)
+  assert.equal(documentListeners.size, 0)
 })

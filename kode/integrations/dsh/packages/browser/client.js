@@ -907,6 +907,8 @@ function createNativeBrowserPage(options, native) {
     window.removeEventListener("resize", schedule);
     window.removeEventListener("scroll", schedule, true);
     document.removeEventListener("visibilitychange", schedule);
+    document.removeEventListener("transitionend", schedule, true);
+    document.removeEventListener("transitioncancel", schedule, true);
     if (frameRequest != null) cancelAnimationFrame(frameRequest);
     frameRequest = void 0;
     host = void 0;
@@ -975,10 +977,12 @@ function createNativeBrowserPage(options, native) {
     intersection = new IntersectionObserver(schedule);
     intersection.observe(host);
     mutations = new MutationObserver(schedule);
-    mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "aria-hidden"] });
+    mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "aria-hidden", "data-sidebar-right-open"] });
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
     document.addEventListener("visibilitychange", schedule);
+    document.addEventListener("transitionend", schedule, true);
+    document.addEventListener("transitioncancel", schedule, true);
     schedule();
     return detach;
   } };

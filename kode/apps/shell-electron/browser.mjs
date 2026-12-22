@@ -85,7 +85,14 @@ export class SidebarBrowser {
     for (const page of this.ownerPages(owner)) {
       if (!owner.visible || owner.blocked || !page.rect) { page.view.setVisible(false); continue }
       const outer = owner.view.getBounds()
-      const bounds = viewBounds(page.rect, outer)
+      // DOM rects are CSS pixels; native view bounds are DIP.
+      const zoom = owner.view.webContents.getZoomFactor()
+      const bounds = viewBounds({
+        x: page.rect.x * zoom,
+        y: page.rect.y * zoom,
+        width: page.rect.width * zoom,
+        height: page.rect.height * zoom,
+      }, outer)
       const left = Math.max(outer.x, bounds.x), top = Math.max(outer.y, bounds.y)
       const width = Math.min(outer.x + outer.width, bounds.x + bounds.width) - left
       const height = Math.min(outer.y + outer.height, bounds.y + bounds.height) - top
