@@ -15,6 +15,7 @@ import {
   viewTiming,
 } from './view-diagnostics.mjs'
 import { configureExtensionProxy, prepareExtensionAssets, recoverExtensionStyles } from './extension-session.mjs'
+import { StableOrigin } from './dsh-origin.mjs'
 
 export function extensionUrl(raw) {
   const url = new URL(raw)
@@ -29,6 +30,9 @@ export function viewBounds(rect, offset = { x: 0, y: 0 }) {
 const sameBounds = (a, b) => Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
 const key = (extension, view) => JSON.stringify([extension, view])
 const DEFAULT_HIDE_DEBOUNCE_MS = 32
+// Views of this extension share one backend whose port changes on restart.
+// They are served from a stable loopback origin so Web Storage survives.
+const STABLE_ORIGIN_EXTENSION = 'kode.new-ui'
 
 export class Views {
   constructor(window, engine, paths, desktop, browser, options = {}) {
@@ -45,6 +49,27 @@ export class Views {
     this.log = options.log ?? createViewDiagnostics(join(app.getPath('userData'), 'view-diagnostics.jsonl'), () => ({
       version: app.getVersion(), bundle: this.bundleCommit, enginePid: this.engine.child?.pid,
     }))
+    this.dshOrigin = options.dshOrigin !== undefined ? options.dshOrigin
+      : new StableOrigin({ file: join(app.getPath('userData'), 'dsh-origin.json') })
+  }
+  /** The URL a view loads: DSH backends are reached through their stable origin. */
+  async viewUrl(extension, backend) {
+    if (extension !== STABLE_ORIGIN_EXTENSION || !this.dshOrigin) return new URL(backend.href)
+    try { return extensionUrl((await this.dshOrigin.forward(backend.href)).href) }
+    catch (error) {
+      // Prefer a working view with per-port storage over no view at all.
+      if (!this.destroyed) console.warn('DSH stable origin unavailable; loading the backend origin directly:', error.message)
+      return new URL(backend.href)
+    }
+  }
+  /** Reload a view after its backend restarted, possibly on another port. */
+  async reconnect(record) {
+    const resolved = await this.engine.invoke('extension_resolve_view', { extension: record.extension, view: record.name })
+    if (this.destroyed || this.items.get(key(record.extension, record.name)) !== record) return
+    const url = await this.viewUrl(record.extension, extensionUrl(resolved.url))
+    if (url.origin !== record.origin) throw new Error('DSH origin changed; reopen its view')
+    record.url = resolved.url
+    await record.view.webContents.loadURL(url.href)
   }
   owner(event) {
     if (event.senderFrame !== event.sender.mainFrame) return
@@ -77,7 +102,9 @@ export class Views {
     if (this.isCreateAborted(id)) return null
     const resolved = await this.engine.invoke('extension_resolve_view', { extension, view })
     if (this.isCreateAborted(id)) return null
-    const url = extensionUrl(resolved.url)
+    const backend = extensionUrl(resolved.url)
+    const url = await this.viewUrl(extension, backend)
+    if (this.isCreateAborted(id)) return null
     if (fragment != null) url.hash = fragment
     const contribution = resolved.contribution
     const platform = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
@@ -96,7 +123,7 @@ export class Views {
       const owner = connection && await readFile(connection + '.dsh-view.json', 'utf8').then(JSON.parse).catch(() => null)
       if (this.isCreateAborted(id)) return null
       try {
-        if (new URL(owner?.url).origin === url.origin && /^[a-f0-9-]{36}$/i.test(owner?.bootId)) bootId = owner.bootId
+        if (new URL(owner?.url).origin === backend.origin && /^[a-f0-9-]{36}$/i.test(owner?.bootId)) bootId = owner.bootId
       } catch {}
       const prepare = (this.extensionAssets ?? Promise.resolve()).catch(() => {}).then(async () => {
         if (this.destroyed) return
@@ -469,5 +496,7 @@ export class Views {
     this.intents.clear()
     this.creating.clear()
     for (const record of [...this.items.values()]) this.close(record)
+    // Release the stable port at once so the next launch can bind it.
+    void this.dshOrigin?.close().catch(() => {})
   }
 }

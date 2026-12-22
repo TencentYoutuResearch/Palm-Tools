@@ -120,7 +120,10 @@ async function exercise() {
   let failSave = scenario === 'first-tui'
   let failStart = scenario === 'retry-view'
   partition.protocol.handle('http', async request => {
-    if (request.url !== url) return new Response(null, { status: 404 })
+    // The view addresses DSH through its stable origin, never the backend port.
+    const requested = new URL(request.url)
+    if (requested.hostname !== '127.0.0.1' || requested.port === new URL(url).port || requested.pathname !== '/')
+      return new Response(null, { status: 404 })
     navigating = true
     await page.promise
     return new Response('<main id="fixture">DSH</main>', { headers: { 'content-type': 'text/html' } })
@@ -184,6 +187,7 @@ async function exercise() {
         wc.send('kode:event', 'extensions-changed', null)
         return { url, pid: process.pid }
       case 'shared_runtime_sessions': return { sessions: shared, runtimes: { dsh: running } }
+      case 'shared_runtime_runtimes': return { runtimes: { dsh: running } }
       case 'extension_view_show': return views.show(args)
       case 'extension_view_hide': return views.hide(args.extension, args.view)
       case 'extension_view_post':
@@ -288,6 +292,7 @@ async function exercise() {
     await until('DSH ready', viewReady)
     assert.equal(dsh().view.getVisible(), true)
     assert.equal(await dsh().view.webContents.executeJavaScript('!!document.querySelector("#fixture") && !!window.kodeHost'), true)
+    assert.equal(dsh().origin, 'http://127.0.0.1:' + JSON.parse(readFileSync(join(process.env.KODE_ELECTRON_USER_DATA, 'dsh-origin.json'), 'utf8')).port)
     assert.equal(readMode(), 'view')
     assert.equal(count('extension_start'), scenario === 'retry-view' ? 2 : 1)
     if (mode === 'view') assert.equal(await run('seen.tui || seen.chooser'), false, 'DSH launched through TUI')
