@@ -13,21 +13,36 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2773 / 2773 | 100.0% |
-| en | English | 2773 / 2773 | 100.0% |
-| ja | 日本語 | 2675 / 2773 | 96.5% |
-| es | Español | 2670 / 2773 | 96.3% |
-| fr | Français | 2670 / 2773 | 96.3% |
-| de | Deutsch | 2670 / 2773 | 96.3% |
-| ru | Русский | 2670 / 2773 | 96.3% |
-| pt | Português (Brasil) | 2670 / 2773 | 96.3% |
+| zh | 中文 | 2788 / 2788 | 100.0% |
+| en | English | 2788 / 2788 | 100.0% |
+| ja | 日本語 | 2690 / 2788 | 96.5% |
+| es | Español | 2685 / 2788 | 96.3% |
+| fr | Français | 2685 / 2788 | 96.3% |
+| de | Deutsch | 2685 / 2788 | 96.3% |
+| ru | Русский | 2685 / 2788 | 96.3% |
+| pt | Português (Brasil) | 2685 / 2788 | 96.3% |
 
-源文案 2773 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2788 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| {n} 待审核 | {n} awaiting review | {n} 件が承認待ち | {n} pendientes de revisión | {n} en attente de validation | {n} warten auf Prüfung | {n} ожидают проверки | {n} aguardam revisão |
+| {n} 失败 | {n} failed | {n} 件が失敗 | {n} con errores | {n} en échec | {n} fehlgeschlagen | {n} с ошибкой | {n} com falha |
+| {n} 运行中 | {n} running | {n} 件が実行中 | {n} en curso | {n} en cours | {n} aktiv | {n} выполняется | {n} em execução |
+| {n} 已完成 | {n} completed | {n} 件が完了 | {n} completadas | {n} terminées | {n} abgeschlossen | {n} завершено | {n} concluídas |
+| {n} 个等待审核 | {n} awaiting review | {n} 件が承認待ち | {n} pendientes de revisión | {n} en attente de validation | {n} warten auf Prüfung | {n} ожидают проверки | {n} aguardam revisão |
+| {n} 个失败 | {n} failed | {n} 件が失敗 | {n} con errores | {n} en échec | {n} fehlgeschlagen | {n} с ошибкой | {n} com falha |
+| {n} 个已完成未读 | {n} completed, unread | {n} 件が完了・未読 | {n} completadas sin leer | {n} terminées, non lues | {n} abgeschlossen, ungelesen | {n} завершено, непрочитано | {n} concluídas, não lidas |
+| {running}/{count} 个 Subagent 运行中 | {running}/{count} Subagents running | {running}/{count} 個の Subagent が実行中 | {running}/{count} Subagents en curso | {running}/{count} Subagents en cours | {running}/{count} Subagents aktiv | {running}/{count} Subagent выполняется | {running}/{count} Subagents em execução |
+| {count} 个 Subagent | {count} Subagents | {count} 個の Subagent | {count} Subagents | {count} Subagents | {count} Subagents | {count} Subagent | {count} Subagents |
+| {running}/{count} 个子会话运行中 | {running}/{count} child sessions running | {running}/{count} 個の子セッションが実行中 | {running}/{count} sesiones hijas en curso | {running}/{count} sessions enfants en cours | {running}/{count} Untersitzungen aktiv | {running}/{count} дочерних сессий выполняется | {running}/{count} sessões filhas em execução |
+| {count} 个子会话 | {count} child sessions | {count} 個の子セッション | {count} sesiones hijas | {count} sessions enfants | {count} Untersitzungen | {count} дочерних сессий | {count} sessões filhas |
+| {running}/{count} 子会话 | {running}/{count} sessions | {running}/{count} 子セッション | {running}/{count} sesiones | {running}/{count} sessions | {running}/{count} Sessions | {running}/{count} сессии | {running}/{count} sessões |
+| {count} 子会话 | {count} sessions | {count} 子セッション | {count} sesiones | {count} sessions | {count} Sessions | {count} сессии | {count} sessões |
+| 打开伙伴 {name} 设置 | Open {name} settings | {name} の設定を開く | Abrir los ajustes de {name} | Ouvrir les paramètres de {name} | Einstellungen von {name} öffnen | Открыть настройки {name} | Abrir as configurações de {name} |
+| 设置 {name} 的头像与背景 | Change avatar and background for {name} | {name} のアバターと背景を設定 | Configurar el avatar y el fondo de {name} | Définir l’avatar et l’arrière-plan de {name} | Avatar und Hintergrund für {name} festlegen | Задать аватар и фон для {name} | Definir avatar e fundo de {name} |
 | 按伙伴筛选全局看板 | Filter the global board by partner | パートナーで全体ボードを絞り込む | Filtrar el tablero global por compañero | Filtrer le tableau global par partenaire | Globales Board nach Partner filtern | Фильтровать общую доску по партнёру | Filtrar o quadro global por parceiro |
 | 打开 {name} 的主对话 | Open the main chat with {name} | {name} のメインチャットを開く | Abrir el chat principal con {name} | Ouvrir la discussion principale avec {name} | Hauptchat mit {name} öffnen | Открыть основной чат с {name} | Abrir a conversa principal com {name} |
 | 暂无伙伴。创建伙伴后即可在这里查看任务。 | No partners yet. Create one to see tasks here. | パートナーがいません。作成するとここにタスクが表示されます。 | Aún no hay compañeros. Crea uno para ver sus tareas aquí. | Aucun partenaire. Créez-en un pour voir ses tâches ici. | Noch keine Partner. Erstelle einen Partner, um hier Aufgaben zu sehen. | Партнёров пока нет. Создайте партнёра, чтобы видеть здесь задачи. | Ainda não há parceiros. Crie um para ver as tarefas aqui. |

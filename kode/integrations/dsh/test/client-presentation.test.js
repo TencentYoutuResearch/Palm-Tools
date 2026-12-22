@@ -1771,7 +1771,7 @@ test('background video pauses when hidden or reduced motion is enabled', () => {
 })
 
 test('existing session identity remains visible when its runtime is idle or unloaded',()=>{
- const h=(type,props,...children)=>({type,props,children}),scope=vm.createContext({h,AgentAvatar:'avatar',useDirectory:()=>({data:{currentProfile:{name:'Codex',type:'codex'},types:{codex:{name:'Codex'}},canChangeAgent:true}}),useAvatarStatus:()=>undefined,useWorkspaceDirectory:()=>({current:'local',hosts:[]}),catalogBlank:()=>false,useBotsData:()=>undefined,botOfSession:()=>undefined})
+ const h=(type,props,...children)=>({type,props,children}),scope=vm.createContext({h,kodeT,AgentAvatar:'avatar',useDirectory:()=>({data:{currentProfile:{name:'Codex',type:'codex'},types:{codex:{name:'Codex'}},canChangeAgent:true}}),useAvatarStatus:()=>undefined,useWorkspaceDirectory:()=>({current:'local',hosts:[]}),catalogBlank:()=>false,useBotsData:()=>undefined,botOfSession:()=>undefined})
  const start=source.indexOf('  function AgentIdentity('),end=source.indexOf('  function SessionAvatarMenuItem(',start)
  vm.runInContext(source.slice(start,end),scope)
  const props={sessionId:'saved-session',sessions:{}}
@@ -1854,7 +1854,7 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   ]
   const clicks = []
   const scope = vm.createContext({
-    h,
+    h, kodeT,
     AgentAvatar: 'AgentAvatar',
     SessionPanelRow: 'panel-row',
     HandoffAction: 'handoff',

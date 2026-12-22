@@ -378,19 +378,27 @@
       if (finished.length) panelGroups.push({ key: 'completed', title: '已完成', icon: IconCheckOutlineRegular, hint: singleHint, items: finished })
     }
     const headerStats = [
-      panelCounts.awaiting > 0 && { key: 'awaiting', tone: 'awaiting', text: `${panelCounts.awaiting} 待审核` },
-      panelCounts.failed > 0 && { key: 'failed', tone: 'failed', text: `${panelCounts.failed} 失败` },
-      panelCounts.done > 0 && { key: 'done', tone: 'done', text: `${panelCounts.done} 未读` },
-      panelCounts.running > 0 && { key: 'running', tone: 'running', text: `${panelCounts.running} 运行中` },
+      panelCounts.awaiting > 0 && { key: 'awaiting', tone: 'awaiting', text: kodeT('{n} 待审核', { n: panelCounts.awaiting }) },
+      panelCounts.failed > 0 && { key: 'failed', tone: 'failed', text: kodeT('{n} 失败', { n: panelCounts.failed }) },
+      panelCounts.done > 0 && { key: 'done', tone: 'done', text: kodeT('{n} 未读', { n: panelCounts.done }) },
+      panelCounts.running > 0 && { key: 'running', tone: 'running', text: kodeT('{n} 运行中', { n: panelCounts.running }) },
     ].filter(Boolean)
     if (!headerStats.length && panelItems.length) {
-      headerStats.push({ key: 'idle', tone: 'idle', text: `${panelItems.length} 已完成` })
+      headerStats.push({ key: 'idle', tone: 'idle', text: kodeT('{n} 已完成', { n: panelItems.length }) })
     }
-    const sessionFullLabel = runningSessions ? `${runningSessions}/${sessionEntries.length} 个子会话运行中` : `${sessionEntries.length} 个子会话`
-    const sessionShortLabel = runningSessions ? `${runningSessions}/${sessionEntries.length} 子会话` : `${sessionEntries.length} 子会话`
-    const subagentFullLabel = runningSubagents ? `${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中` : `${cliSubagentEntries.length} 个 Subagent`
+    const sessionFullLabel = runningSessions
+      ? kodeT('{running}/{count} 个子会话运行中', { running: runningSessions, count: sessionEntries.length })
+      : kodeT('{count} 个子会话', { count: sessionEntries.length })
+    const sessionShortLabel = runningSessions
+      ? kodeT('{running}/{count} 子会话', { running: runningSessions, count: sessionEntries.length })
+      : kodeT('{count} 子会话', { count: sessionEntries.length })
+    const subagentFullLabel = runningSubagents
+      ? kodeT('{running}/{count} 个 Subagent 运行中', { running: runningSubagents, count: cliSubagentEntries.length })
+      : kodeT('{count} 个 Subagent', { count: cliSubagentEntries.length })
     const subagentShortLabel = runningSubagents ? `${runningSubagents}/${cliSubagentEntries.length} Subagent` : `${cliSubagentEntries.length} Subagent`
-    const stateSuffix = awaitingCount > 0 ? `${awaitingCount} 个等待审核` : failedCount > 0 ? `${failedCount} 个失败` : unreadDoneCount > 0 ? `${unreadDoneCount} 个已完成未读` : ''
+    const stateSuffix = awaitingCount > 0 ? kodeT('{n} 个等待审核', { n: awaitingCount })
+      : failedCount > 0 ? kodeT('{n} 个失败', { n: failedCount })
+        : unreadDoneCount > 0 ? kodeT('{n} 个已完成未读', { n: unreadDoneCount }) : ''
     const fullLabel = [sessionEntries.length ? sessionFullLabel : '', cliSubagentEntries.length ? subagentFullLabel : '', stateSuffix].filter(Boolean).join('，')
     const shortLabel = [sessionEntries.length ? sessionShortLabel : '', cliSubagentEntries.length ? subagentShortLabel : ''].filter(Boolean).join(' · ')
     const panelLabel = mixed ? '子会话与 Subagent' : sessionEntries.length ? '子会话' : 'Subagent'
