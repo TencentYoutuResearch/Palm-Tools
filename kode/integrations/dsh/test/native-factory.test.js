@@ -1003,7 +1003,8 @@ test('native completion reaches the root notification carrier only after its dur
   try {
     const { agent } = await h.ctx.agents.create({ ...options, sessionId: 'native-completion-notification' })
     agent.followup(message('work', 'Complete a fixture task')); await agent.whenIdle()
-    const notices = chunks.flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6))))
+    // Named events (capabilities, directory wake-ups) are not notices.
+    const notices = chunks.filter(chunk => !chunk.startsWith('event: ')).flatMap(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6))))
     assert.equal(notices.length, 1)
     assert.equal(notices[0].kind, 'completed')
     assert.equal(notices[0].sessionId, agent.id)

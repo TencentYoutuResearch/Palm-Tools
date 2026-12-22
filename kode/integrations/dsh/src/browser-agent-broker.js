@@ -14,9 +14,10 @@ function fail(status, message) {
  * Commands go only to the authenticated renderer watching the exact session.
  * A renderer can own one session, and an in-flight command is never replayed.
  */
-export function createBrowserAgentBroker({ pollMs = 20000, commandMs = 25000, graceMs = 3000 } = {}) {
+export function createBrowserAgentBroker({ pollMs = 20000, commandMs = 25000, graceMs = 3000, idleMs = 45000 } = {}) {
   const bySession = new Map()
   const byClient = new Map()
+  const wakeListeners = new Set()
   let closed = false
 
   function drop(lease) {
@@ -31,18 +32,25 @@ export function createBrowserAgentBroker({ pollMs = 20000, commandMs = 25000, gr
   function expire(lease) {
     clearTimeout(lease.expiry)
     if (!lease.waiter && !lease.pending && bySession.get(lease.sessionId) === lease) {
-      lease.expiry = setTimeout(() => drop(lease), graceMs).unref()
+      // A renderer woken over the notification stream holds no blocking poll;
+      // its periodic non-blocking poll renews the lease instead.
+      lease.expiry = setTimeout(() => drop(lease), lease.wakeable ? idleMs : graceMs).unref()
     }
+  }
+
+  function wake(lease) {
+    for (const fn of wakeListeners) try { fn({ sessionId: lease.sessionId, clientId: lease.clientId }) } catch {}
   }
 
   function dispatch(lease) {
     const pending = lease.pending
-    if (!lease.waiter || !pending || pending.delivered) return
+    if (!pending || pending.delivered) return
+    if (!lease.waiter) { if (lease.wakeable) wake(lease); return }
     pending.delivered = true
     lease.waiter(pending.command)
   }
 
-  function poll(sessionId, clientId, signal) {
+  function poll(sessionId, clientId, signal, { nonBlocking = false } = {}) {
     if (closed || signal?.aborted) throw fail(503, '侧栏浏览器连接已关闭。')
     let lease = bySession.get(sessionId)
     if (lease && lease.clientId !== clientId) throw fail(409, '另一个窗口正在操作此会话的侧栏浏览器。')
@@ -55,6 +63,15 @@ export function createBrowserAgentBroker({ pollMs = 20000, commandMs = 25000, gr
     }
     if (lease.waiter) throw fail(409, '侧栏浏览器已有读取请求。')
     clearTimeout(lease.expiry)
+    if (nonBlocking) {
+      lease.wakeable = true
+      const pending = lease.pending
+      let command = null
+      if (pending && !pending.delivered) { pending.delivered = true; command = pending.command }
+      expire(lease)
+      return { command, nonBlocking: true }
+    }
+    lease.wakeable = false
     return new Promise(resolve => {
       const abort = () => drop(lease)
       const timer = setTimeout(() => lease.waiter(null), pollMs)
@@ -103,6 +120,8 @@ export function createBrowserAgentBroker({ pollMs = 20000, commandMs = 25000, gr
 
   return {
     poll, call, result,
+    /** `fn({ sessionId, clientId })` when a command waits for a non-blocking renderer. */
+    onWake(fn) { wakeListeners.add(fn); return () => wakeListeners.delete(fn) },
     release(sessionId, clientId) {
       const lease = bySession.get(sessionId)
       if (lease?.clientId === clientId) drop(lease)
@@ -145,11 +164,15 @@ export function registerBrowserAgentApi(ctx, broker) {
     }
     if (Number(req.headers['content-length']) > MAX_RESULT_BYTES) return send(413, { error: '侧栏浏览器响应过大。' })
     try {
-      const { action, sessionId, clientId, id, result, error } = await readInput(req)
+      const { action, sessionId, clientId, id, result, error, nonBlocking, waitMs } = await readInput(req)
       if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId) || typeof clientId !== 'string' || !CLIENT_ID.test(clientId)) {
         return send(400, { error: '侧栏浏览器会话无效。' })
       }
       if (action === 'poll') {
+        // Renderers that follow `/api/kode/notifications` ask for an immediate
+        // answer and rely on `browser_agent_command` wake-ups instead of
+        // parking a 20 s request on one of the page's six connections.
+        if (nonBlocking === true || waitMs === 0) return send(200, broker.poll(sessionId, clientId, undefined, { nonBlocking: true }))
         const lifetime = new AbortController()
         const cancel = () => lifetime.abort()
         res.once('close', cancel)
