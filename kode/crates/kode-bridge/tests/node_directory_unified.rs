@@ -231,6 +231,7 @@ async fn read_node_session_history_passes_after_seq() {
         Some(9),
         Some(2),
         Some(5),
+        None,
     )
     .await
     .unwrap();
@@ -248,7 +249,7 @@ async fn read_node_session_history_passes_after_seq() {
         json!({"from":"2","limit":"5","after_seq":"9"})
     );
     let (_, legacy) = kode_bridge::node_directory::read_node_session_history(
-        &ctx, None, "dev-box", "7", None, None, None,
+        &ctx, None, "dev-box", "7", None, None, None, None,
     )
     .await
     .unwrap();
@@ -282,6 +283,7 @@ async fn seq_cursor_rejection_falls_back_to_timestamp_cursor() {
         Some(11),
         Some(3),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -307,6 +309,7 @@ async fn history_request_after_seq_is_optional_in_path() {
         session_id: 7,
         from: Some(2),
         limit: Some(5),
+        before: None,
         after_seq: Some(9),
     })
     .unwrap();

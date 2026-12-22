@@ -2070,6 +2070,7 @@ async fn kill_session(
 #[derive(Deserialize)]
 struct HistoryQuery {
     from: Option<u64>,
+    before: Option<u64>,
     after_seq: Option<u64>,
     limit: Option<usize>,
 }
@@ -2154,7 +2155,15 @@ async fn get_history(
     // Runtime-backed sessions use timestamp cursors only, so an `after_seq`
     // backfill falls back to the existing `from` behavior there.
     let events = if ctx.runtimes.contains(id) {
-        ctx.runtimes.history(id, from, limit).unwrap_or_default()
+        ctx.runtimes
+            .history_before(id, from, q.before, limit)
+            .unwrap_or_default()
+    } else if q.before.is_some() {
+        let mut retained = ctx.bus.history_for(id, from, usize::MAX, q.after_seq);
+        if let Some(before) = q.before {
+            retained.retain(|event| event.ts < before);
+        }
+        retained.split_off(retained.len().saturating_sub(limit))
     } else {
         ctx.bus.history_for(id, from, limit, q.after_seq)
     };

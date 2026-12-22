@@ -290,6 +290,62 @@ replace('const flowContext = (0, react.useMemo)(() => ({ motion: scroll.motion }
 			}, [scroll.listRef]);
 			const clipped = scroll.followingTail && entries.length > historyDepth;
 			const flowContext = (0, react.useMemo)(() => ({ motion: scroll.motion })`)
+replace('const clipped = scroll.followingTail && entries.length > historyDepth;', `const clipped = scroll.followingTail && entries.length > historyDepth;
+			const olderRequest = (0, react.useRef)(0);
+			(0, react.useEffect)(() => {
+				if (!scroll.initialized) return;
+				const list = scroll.listRef.current;
+				if (!list) return;
+				const scroller = list.closest("[data-conversation-scroll]") ?? list;
+				const requestOlder = () => {
+					if (loadingOlder || Date.now() < olderRequest.current) return;
+					if (clipped) {
+						olderRequest.current = Date.now() + 320;
+						setHistoryDepth(depth => depth + 300);
+						return;
+					}
+					if (!hasMore) return;
+					olderRequest.current = Date.now() + 900;
+					scroll.loadEarlier();
+				};
+				const onScroll = () => {
+					if (scroller.scrollTop <= 96) requestOlder();
+				};
+				let touchStart = null;
+				const onTouchStart = event => {
+					touchStart = event.touches && event.touches[0] ? event.touches[0].clientY : null;
+				};
+				const onTouchMove = event => {
+					if (touchStart === null || scroller.scrollTop > 0) return;
+					const touch = event.touches && event.touches[0];
+					if (touch && touch.clientY - touchStart >= 56) {
+						touchStart = null;
+						requestOlder();
+					}
+				};
+				const onTouchEnd = () => {
+					touchStart = null;
+				};
+				scroller.addEventListener("scroll", onScroll, { passive: true });
+				scroller.addEventListener("touchstart", onTouchStart, { passive: true });
+				scroller.addEventListener("touchmove", onTouchMove, { passive: true });
+				scroller.addEventListener("touchend", onTouchEnd, { passive: true });
+				scroller.addEventListener("touchcancel", onTouchEnd, { passive: true });
+				return () => {
+					scroller.removeEventListener("scroll", onScroll);
+					scroller.removeEventListener("touchstart", onTouchStart);
+					scroller.removeEventListener("touchmove", onTouchMove);
+					scroller.removeEventListener("touchend", onTouchEnd);
+					scroller.removeEventListener("touchcancel", onTouchEnd);
+				};
+			}, [
+				scroll.initialized,
+				scroll.listRef,
+				scroll.loadEarlier,
+				clipped,
+				hasMore,
+				loadingOlder
+			]);`)
 replace('onNavigate: scroll.navigateToTurn,', `onNavigate: item => {
 							if (!clipped) return scroll.navigateToTurn(item);
 							setHistoryDepth(entries.length);
@@ -306,10 +362,11 @@ const layoutStyles = JSON.parse(layoutStyle[0])
   .replace('max-width:var(--dsh-chat-content-width);', 'max-width:var(--dsh-chat-content-width,880px);')
   .replaceAll('--dsh-chat-flow-gap:16px', '--dsh-chat-flow-gap:10px')
   // No transcript child may open a horizontal scrollbar on the transcript itself.
-  .replace('overflow-y:auto;container-type:inline-size}', 'overflow-y:auto;overflow-x:clip;container-type:inline-size}')
+  .replace('overflow-y:auto;container-type:inline-size}', 'overflow-y:auto;overflow-x:clip;overscroll-behavior-y:contain;container-type:inline-size}')
   .replace('[data-conversation-scroll] .EvIC1a_scroll{flex:none;min-height:auto;overflow:visible}',
-    '[data-conversation-scroll] .EvIC1a_scroll{flex:none;min-height:auto;overflow:visible;overflow-x:clip}')
+    '[data-conversation-scroll] .EvIC1a_scroll{flex:none;min-height:auto;overflow:visible;overscroll-behavior-y:contain;overflow-x:clip}')
 const layoutOverrides = `
+[data-conversation-scroll]:has(.EvIC1a_root) { overscroll-behavior-y: contain; }
 [data-message-attachments] img {
   max-inline-size: 100%;
   max-block-size: 260px;

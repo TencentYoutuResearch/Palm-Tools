@@ -61,6 +61,7 @@ class _FakeApiClient extends ApiClient {
     int? fromMs,
     int? limit,
     int? afterSeq,
+    int? before,
   }) async => histories[id] ?? const [];
 }
 

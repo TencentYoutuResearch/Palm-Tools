@@ -730,6 +730,7 @@ async fn independent_devices_share_server_without_sharing_sessions_or_commands()
                 Path(ids[other]),
                 Query(HistoryQuery {
                     from: None,
+                    before: None,
                     limit: None
                 }),
                 headers[index].clone()
@@ -1655,7 +1656,7 @@ async fn desktop_bus_seq_reaches_mobile_as_upstream_seq() {
         .lock()
         .query_row("SELECT id FROM sessions", [], |row| row.get(0))
         .unwrap();
-    let history = query_history(&harness.state.inner.db.lock(), cloud_id, 0, 100).unwrap();
+    let history = query_history(&harness.state.inner.db.lock(), cloud_id, 0, 100, None).unwrap();
     assert_eq!(history[0]["upstream_seq"], 91);
     assert!(history[0]["seq"].is_null(), "stored rows keep the old wire shape");
 }

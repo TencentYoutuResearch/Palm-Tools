@@ -190,6 +190,8 @@ const RECENT_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
     WHERE session_id=?1 AND ts>=?2 ORDER BY ts DESC LIMIT ?3";
 const INCREMENTAL_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
     WHERE session_id=?1 AND ts>=?2 ORDER BY ts LIMIT ?3";
+const BEFORE_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
+    WHERE session_id=?1 AND ts>=?2 AND ts<?3 ORDER BY ts DESC LIMIT ?4";
 
 fn bounded_runtime_payload(payload: &mut Value, tool: bool) {
     let Some(fields) = payload.as_object_mut() else { return };
@@ -592,39 +594,88 @@ impl Registry {
 
     /// Load the most recent page at `from == 0`, or page forward from an inclusive `ts`.
     pub fn history(&self, id: u64, from: u64, limit: usize) -> Result<Vec<EventEnvelope>> {
-        let sql = if from == 0 { RECENT_HISTORY_SQL } else { INCREMENTAL_HISTORY_SQL };
-        self.history_page(id, from, limit, sql)
+        self.history_before(id, from, None, limit)
+    }
+
+    /// Load the newest `limit` events older than `before`, in chronological
+    /// order. `from` is an optional inclusive lower bound; without `before`
+    /// this keeps the existing recent/forward behavior.
+    pub fn history_before(
+        &self,
+        id: u64,
+        from: u64,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<EventEnvelope>> {
+        let sql = if before.is_some() {
+            BEFORE_HISTORY_SQL
+        } else if from == 0 {
+            RECENT_HISTORY_SQL
+        } else {
+            INCREMENTAL_HISTORY_SQL
+        };
+        self.history_page(id, from, before, limit, sql)
     }
 
     /// Filter before LIMIT so status churn cannot crowd messages out of a
     /// phone's page, or force us to materialize 10,000 rows for a short read.
-    pub(crate) fn mobile_history(&self, id: u64, from: u64, limit: usize) -> Result<Vec<EventEnvelope>> {
-        let sql = if from == 0 {
+    pub(crate) fn mobile_history_before(
+        &self,
+        id: u64,
+        from: u64,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<EventEnvelope>> {
+        let sql = if before.is_some() {
+            "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
+             AND ts<?3 AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
+             ORDER BY ts DESC LIMIT ?4"
+        } else if from == 0 {
             "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
              AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY ts DESC LIMIT ?3"
         } else {
             "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
              AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY ts LIMIT ?3"
         };
-        self.history_page(id, from, limit, sql)
+        self.history_page(id, from, before, limit, sql)
     }
 
-    fn history_page(&self, id: u64, from: u64, limit: usize, sql: &str) -> Result<Vec<EventEnvelope>> {
+    fn history_page(
+        &self,
+        id: u64,
+        from: u64,
+        before: Option<u64>,
+        limit: usize,
+        sql: &str,
+    ) -> Result<Vec<EventEnvelope>> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return Ok(vec![]);
         };
         let mut stmt = db.prepare_cached(sql)?;
-        let rows = stmt.query_map(params![id, from, limit.min(10000)], |r| {
-            Ok((
-                r.get::<_, u64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
+        let cap = limit.min(10000);
+        let rows = if let Some(before) = before {
+            stmt.query_map(params![id, from, before, cap], |r| {
+                Ok((
+                    r.get::<_, u64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            stmt.query_map(params![id, from, cap], |r| {
+                Ok((
+                    r.get::<_, u64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         let mut events = Vec::new();
         for row in rows {
-            let (ts, kind, payload) = row?;
+            let (ts, kind, payload) = row;
             let mut event = EventEnvelope::new(id, kind, serde_json::from_str(&payload)?);
             event.ts = ts;
             // Events stored before annotations existed get them on read.
@@ -634,7 +685,7 @@ impl Registry {
             crate::session_subagents::annotate_report(&mut event);
             events.push(event);
         }
-        if from == 0 {
+        if before.is_some() || from == 0 {
             events.reverse();
         }
         Ok(events)
@@ -2192,6 +2243,15 @@ mod tests {
         let events = registry.history(1, 102, 2).unwrap();
         assert_eq!(events.iter().map(|event| event.ts).collect::<Vec<_>>(), vec![103, 104]);
         assert_eq!(registry.history(1, 0, 1).unwrap()[0].ts, 104);
+        assert_eq!(
+            registry
+                .history_before(1, 0, Some(104), 2)
+                .unwrap()
+                .iter()
+                .map(|event| event.ts)
+                .collect::<Vec<_>>(),
+            vec![101, 103]
+        );
         let guard = registry.db.lock();
         let db = guard.as_ref().unwrap();
         for (key, expected) in [("synchronous", 1), ("cache_size", -32000),

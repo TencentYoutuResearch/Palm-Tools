@@ -7,7 +7,7 @@ import { admitHostRequest } from './host-admission.js'
 // backend path builder.
 const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream', 'media', 'fs-stat', 'fs-list', 'fs-download', 'fs-archive'])
 const SESSION_POST_OPS = new Set(['input', 'interrupt', 'answer', 'plan_response', 'mode', 'model'])
-const SESSION_QUERY_KEYS = ['from', 'limit', 'after_seq']
+const SESSION_QUERY_KEYS = ['from', 'limit', 'before', 'after_seq']
 const PREFIX = '/api/kode/nodes'
 
 async function readJsonBody(req, limit = 65536) {
