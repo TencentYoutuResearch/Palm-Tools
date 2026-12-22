@@ -369,7 +369,7 @@ test('dispatch receipt renders no withdraw button while pending and preserves ca
   const slots = []
   let cursor = 0
   scope.useState = value => { const at = cursor++; if (!(at in slots)) slots[at] = value; return [slots[at], next => { slots[at] = next }] }
-  vm.runInNewContext(guard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
+  vm.runInNewContext(guard + heightGuard + source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
   const keyboard = {
     snapshot: { phase: 'plain', draft: '<kode-ref kind="bot" name="GameMaster" node="Mac-Studio" node_id="node-1" session="10" /> 走查', references: [] },
     caretSpan: () => ({ start: 0, end: 0 }), editor: { getRootElement: () => null }, arbitrate: () => 'pass', submit() {},
