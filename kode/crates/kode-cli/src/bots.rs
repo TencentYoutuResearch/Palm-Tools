@@ -133,6 +133,12 @@ pub(crate) enum Role {
         selector: RoleSelector,
         #[arg(long)]
         description: Option<String>,
+        #[arg(long, value_parser = ["agent", "bot"])]
+        target_kind: Option<String>,
+        #[arg(long = "bot", value_name = "NAME_OR_ID")]
+        target_bot: Option<String>,
+        #[arg(long, visible_alias = "mode", value_parser = ["child", "main"])]
+        bot_session_mode: Option<String>,
         #[arg(long, visible_alias = "backend")]
         profile_id: Option<String>,
         #[arg(long)]
@@ -824,6 +830,175 @@ fn workspaces(row: &Value) -> Result<Vec<String>> {
     }
 }
 
+struct RoleUpsertPatch {
+    name: Option<String>,
+    description: Option<String>,
+    target_kind: Option<String>,
+    target_bot: Option<String>,
+    bot_session_mode: Option<String>,
+    profile_id: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+fn apply_role_edit(
+    rows: &[Value],
+    owner_id: &str,
+    selector: &RoleSelector,
+    new_id: &str,
+    patch: Option<&RoleUpsertPatch>,
+) -> Result<Value> {
+    let mut row = by_id(rows, owner_id)?.clone();
+    if row["delegation"].is_null() {
+        row["delegation"] = json!({"roles":[]});
+    }
+    let roles = row["delegation"]["roles"]
+        .as_array_mut()
+        .context("invalid delegation roles")?;
+    let indices: Vec<_> = roles
+        .iter()
+        .enumerate()
+        .filter(|(_, role)| {
+            if let Some(id) = &selector.id {
+                role["id"] == *id
+            } else {
+                selector
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| role["name"] == *name)
+            }
+        })
+        .map(|(i, _)| i)
+        .collect();
+    ensure!(indices.len() <= 1, "ambiguous role name; use --id");
+    match (patch, indices.first().copied()) {
+        (None, Some(i)) => {
+            roles.remove(i);
+        }
+        (None, None) => bail!("unknown delegation role"),
+        (Some(patch), index) => {
+            let mut role = index.map_or_else(
+                || json!({"id":selector.id.as_ref().unwrap_or(&new_id.to_owned()),"enabled":true}),
+                |i| roles[i].clone(),
+            );
+            let existing_is_bot = role["targetKind"].as_str() == Some("bot");
+            let effective_kind = match patch.target_kind.as_deref() {
+                Some("agent") => {
+                    ensure!(
+                        patch.target_bot.is_none(),
+                        "--bot cannot be combined with --target-kind agent"
+                    );
+                    ensure!(
+                        patch.bot_session_mode.is_none(),
+                        "--bot-session-mode cannot be combined with --target-kind agent"
+                    );
+                    "agent"
+                }
+                Some("bot") => "bot",
+                None if patch.target_bot.is_some() => "bot",
+                None if existing_is_bot => "bot",
+                None => {
+                    ensure!(
+                        patch.bot_session_mode.is_none(),
+                        "--bot-session-mode requires --target-kind bot or --bot <name|id>"
+                    );
+                    "agent"
+                }
+                Some(other) => bail!("invalid target kind {other:?}"),
+            };
+
+            if let Some(name) = &patch.name {
+                role["name"] = json!(name);
+            }
+            if let Some(description) = &patch.description {
+                role["description"] = json!(description);
+            }
+
+            if effective_kind == "bot" {
+                ensure!(
+                    patch.profile_id.is_none()
+                        && patch.model.is_none()
+                        && patch.reasoning_effort.is_none(),
+                    "partner delegation roles cannot be combined with --profile-id, --model, or --reasoning-effort"
+                );
+                if let Some(target_ref) = &patch.target_bot {
+                    let target = find(rows, target_ref).map_err(|err| {
+                        let msg = err.to_string();
+                        if msg.contains("unknown partner") {
+                            anyhow::anyhow!("{msg} (ERR_BOT_UNAVAILABLE)")
+                        } else {
+                            err
+                        }
+                    })?;
+                    let resolved_id = target["id"]
+                        .as_str()
+                        .context("missing target partner ID")?;
+                    ensure!(
+                        resolved_id != owner_id,
+                        "cannot delegate role to partner itself (ERR_SELF_DELEGATION)"
+                    );
+                    role["botId"] = json!(resolved_id);
+                }
+                role["targetKind"] = json!("bot");
+                if let Some(mode) = &patch.bot_session_mode {
+                    role["botSessionMode"] = json!(mode);
+                } else if role.get("botSessionMode").is_none() {
+                    role["botSessionMode"] = json!("child");
+                }
+                if let Some(obj) = role.as_object_mut() {
+                    for stale in ["profileId", "model", "reasoningEffort", "fast", "modelConfig"] {
+                        obj.remove(stale);
+                    }
+                }
+                ensure!(
+                    role["botId"].is_string(),
+                    "bot delegation roles require --bot <name|id>"
+                );
+                if index.is_none() {
+                    ensure!(
+                        role["name"].is_string()
+                            && role["description"].is_string()
+                            && role["botId"].is_string(),
+                        "new bot roles require --name, --description and --bot"
+                    );
+                    roles.push(role);
+                } else if let Some(i) = index {
+                    roles[i] = role;
+                }
+            } else {
+                if patch.target_kind.as_deref() == Some("agent") {
+                    role["targetKind"] = json!("agent");
+                }
+                if let Some(obj) = role.as_object_mut() {
+                    obj.remove("botId");
+                    obj.remove("botSessionMode");
+                }
+                if let Some(profile_id) = &patch.profile_id {
+                    role["profileId"] = json!(profile_id);
+                }
+                if let Some(model) = &patch.model {
+                    role["model"] = json!(model);
+                }
+                if let Some(reasoning_effort) = &patch.reasoning_effort {
+                    role["reasoningEffort"] = json!(reasoning_effort);
+                }
+                if index.is_none() {
+                    ensure!(
+                        role["name"].is_string()
+                            && role["description"].is_string()
+                            && role["profileId"].is_string(),
+                        "new roles require --name, --description and --profile-id"
+                    );
+                    roles.push(role);
+                } else if let Some(i) = index {
+                    roles[i] = role;
+                }
+            }
+        }
+    }
+    Ok(upsert(row, None))
+}
+
 async fn role(store: &Store, command: Role, machine: bool) -> Result<()> {
     let (bot, selector, patch) = match command {
         Role::List { bot } => {
@@ -844,75 +1019,32 @@ async fn role(store: &Store, command: Role, machine: bool) -> Result<()> {
             bot,
             selector,
             description,
+            target_kind,
+            target_bot,
+            bot_session_mode,
             profile_id,
             model,
             reasoning_effort,
         } => (
             bot,
             selector.clone(),
-            Some(
-                json!({"name":selector.name,"description":description,"profileId":profile_id,"model":model,"reasoningEffort":reasoning_effort}),
-            ),
+            Some(RoleUpsertPatch {
+                name: selector.name,
+                description,
+                target_kind,
+                target_bot,
+                bot_session_mode,
+                profile_id,
+                model,
+                reasoning_effort,
+            }),
         ),
     };
     let id = target_id(store, &bot).await?;
     let new_id = format!("role-{}", uuid::Uuid::new_v4().simple());
     save(
         store,
-        |rows| {
-            let mut row = by_id(rows, &id)?.clone();
-            if row["delegation"].is_null() {
-                row["delegation"] = json!({"roles":[]});
-            }
-            let roles = row["delegation"]["roles"]
-                .as_array_mut()
-                .context("invalid delegation roles")?;
-            let indices: Vec<_> = roles
-                .iter()
-                .enumerate()
-                .filter(|(_, role)| {
-                    if let Some(id) = &selector.id {
-                        role["id"] == *id
-                    } else {
-                        selector
-                            .name
-                            .as_ref()
-                            .is_some_and(|name| role["name"] == *name)
-                    }
-                })
-                .map(|(i, _)| i)
-                .collect();
-            ensure!(indices.len() <= 1, "ambiguous role name; use --id");
-            match (&patch, indices.first().copied()) {
-                (None, Some(i)) => {
-                    roles.remove(i);
-                }
-                (None, None) => bail!("unknown delegation role"),
-                (Some(patch), index) => {
-                    let mut role = index.map_or_else(
-                        || json!({"id":selector.id.as_ref().unwrap_or(&new_id),"enabled":true}),
-                        |i| roles[i].clone(),
-                    );
-                    for (key, value) in patch.as_object().unwrap() {
-                        if !value.is_null() {
-                            role[key] = value.clone();
-                        }
-                    }
-                    if index.is_none() {
-                        ensure!(
-                            role["name"].is_string()
-                                && role["description"].is_string()
-                                && role["profileId"].is_string(),
-                            "new roles require --name, --description and --profile-id"
-                        );
-                        roles.push(role);
-                    } else if let Some(i) = index {
-                        roles[i] = role;
-                    }
-                }
-            }
-            Ok(upsert(row, None))
-        },
+        |rows| apply_role_edit(rows, &id, &selector, &new_id, patch.as_ref()),
         false,
         false,
         machine,
@@ -1047,5 +1179,121 @@ mod tests {
                 "memory":{"enabled":true,"autoRecall":false},
             })
         );
+    }
+
+    #[test]
+    fn role_upsert_resolves_partner_target_and_enforces_guards() {
+        let rows = vec![
+            json!({"id":"bot_arch","name":"主架构师","backend_key":"codex","delegation":{"roles":[
+                {"id":"legacy","name":"旧职责","description":"Old","profileId":"builtin-codex","model":"gpt-5.3-codex","enabled":true}
+            ]}}),
+            json!({"id":"bot_design","name":"小艺（设计）","backend_key":"claude"}),
+        ];
+
+        // Passing --bot infers targetKind=bot and defaults botSessionMode=child, resolving by partner name.
+        let selector = RoleSelector { id: Some("ui-review".into()), name: Some("UI 走查".into()) };
+        let patch = RoleUpsertPatch {
+            name: Some("UI 走查".into()),
+            description: Some("检查暗色主题对比度".into()),
+            target_kind: None,
+            target_bot: Some("小艺（设计）".into()),
+            bot_session_mode: None,
+            profile_id: None,
+            model: None,
+            reasoning_effort: None,
+        };
+        let saved = apply_role_edit(&rows, "bot_arch", &selector, "role-new", Some(&patch)).unwrap();
+        let added = saved["bot"]["delegation"]["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "ui-review")
+            .unwrap();
+        assert_eq!(added["targetKind"], "bot");
+        assert_eq!(added["botId"], "bot_design");
+        assert_eq!(added["botSessionMode"], "child");
+        assert!(added.get("profileId").is_none());
+
+        // Switching an existing agent role to bot target clears stale agent/model fields and applies --bot-session-mode main.
+        let switch_selector = RoleSelector { id: Some("legacy".into()), name: None };
+        let switch_patch = RoleUpsertPatch {
+            name: None,
+            description: None,
+            target_kind: Some("bot".into()),
+            target_bot: Some("bot_design".into()),
+            bot_session_mode: Some("main".into()),
+            profile_id: None,
+            model: None,
+            reasoning_effort: None,
+        };
+        let switched = apply_role_edit(&rows, "bot_arch", &switch_selector, "role-new", Some(&switch_patch)).unwrap();
+        let updated = switched["bot"]["delegation"]["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "legacy")
+            .unwrap();
+        assert_eq!(updated["targetKind"], "bot");
+        assert_eq!(updated["botId"], "bot_design");
+        assert_eq!(updated["botSessionMode"], "main");
+        assert!(updated.get("profileId").is_none());
+        assert!(updated.get("model").is_none());
+
+        // Self-delegation -> ERR_SELF_DELEGATION.
+        let self_patch = RoleUpsertPatch {
+            name: Some("Self".into()),
+            description: Some("Loop".into()),
+            target_kind: Some("bot".into()),
+            target_bot: Some("主架构师".into()),
+            bot_session_mode: None,
+            profile_id: None,
+            model: None,
+            reasoning_effort: None,
+        };
+        assert!(
+            apply_role_edit(&rows, "bot_arch", &selector, "role-new", Some(&self_patch))
+                .unwrap_err()
+                .to_string()
+                .contains("ERR_SELF_DELEGATION")
+        );
+
+        // Missing target bot -> ERR_BOT_UNAVAILABLE.
+        let missing_patch = RoleUpsertPatch {
+            name: Some("Missing".into()),
+            description: Some("Gone".into()),
+            target_kind: Some("bot".into()),
+            target_bot: Some("不存在的伙伴".into()),
+            bot_session_mode: None,
+            profile_id: None,
+            model: None,
+            reasoning_effort: None,
+        };
+        assert!(
+            apply_role_edit(&rows, "bot_arch", &selector, "role-new", Some(&missing_patch))
+                .unwrap_err()
+                .to_string()
+                .contains("ERR_BOT_UNAVAILABLE")
+        );
+
+        // Default agent mode without --target-kind stays backward compatible.
+        let agent_patch = RoleUpsertPatch {
+            name: Some("Impl".into()),
+            description: Some("Code".into()),
+            target_kind: None,
+            target_bot: None,
+            bot_session_mode: None,
+            profile_id: Some("builtin-codex".into()),
+            model: Some("gpt-5.3-codex".into()),
+            reasoning_effort: Some("high".into()),
+        };
+        let agent_saved = apply_role_edit(&rows, "bot_arch", &selector, "role-new", Some(&agent_patch)).unwrap();
+        let agent_role = agent_saved["bot"]["delegation"]["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "ui-review")
+            .unwrap();
+        assert_eq!(agent_role["profileId"], "builtin-codex");
+        assert!(agent_role.get("botId").is_none());
     }
 }

@@ -183,7 +183,7 @@ fn is_ephemeral_gui_runtime_id(id: &str) -> bool {
 
 /// Prefer the most recent matching row on the original runtime, then any
 /// attached runtime. Reuse the caller's live batch for every bot.
-pub(super) fn live_main<'a>(rows: &'a [Value], main: &MainSession, aliases: &[String]) -> Option<&'a Value> {
+pub(crate) fn live_main<'a>(rows: &'a [Value], main: &MainSession, aliases: &[String]) -> Option<&'a Value> {
     let matches = |key: &str| !key.is_empty() && (key == main.session_id || aliases.iter().any(|s| s == key));
     rows.iter().filter(|row| {
         let dto = &row["dto"];
@@ -694,10 +694,12 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     if expected.is_some_and(|expected| expected != revision) {
         return Err(RevisionConflict.into());
     }
+    let mut delegation_explicit = false;
     if let Change::Upsert { bot } = &mut change {
         // Merge under the same lock as the write. JSON null deliberately
         // clears an override; an omitted key from an old editor preserves it.
         let omitted = |key: &str| payload.is_some_and(|v| v.get(key).is_none());
+        delegation_explicit = payload.map_or(bot.delegation.is_some(), |v| v.get("delegation").is_some_and(|d| !d.is_null()));
         if bot.id.is_empty() {
             if bot.delegation.is_none() && (payload.is_none() || omitted("delegation")) {
                 bot.delegation = Some(BotDelegation::snapshot(
@@ -729,7 +731,7 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
         }
     }
     let prepare_only = matches!(&change, Change::PrepareHome { .. });
-    let saved_id = apply(&mut roster, change, crate::now_ms())?;
+    let saved_id = apply_with_options(&mut roster, change, crate::now_ms(), delegation_explicit)?;
     if prepare_only {
         return Ok(ChangeResult { roster, saved_id, warnings: vec![] });
     }
@@ -754,6 +756,10 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
 }
 
 fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
+    apply_with_options(roster, change, now, true)
+}
+
+fn apply_with_options(roster: &mut Roster, change: Change, now: u64, validate_bot_refs: bool) -> Result<Option<String>> {
     match change {
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
@@ -765,7 +771,31 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
                 *cwd = cwd.trim().to_owned();
                 normalize_workspaces(vec![cwd.clone()])?;
             }
+            if let Some(config) = &mut bot.delegation {
+                for role in &mut config.roles {
+                    role.sanitize();
+                }
+            }
             bot.validate()?;
+            if validate_bot_refs {
+                if let Some(config) = &bot.delegation {
+                    let owner_id = (!bot.id.is_empty()).then_some(bot.id.as_str());
+                    let previous_roles = owner_id.and_then(|id| {
+                        roster
+                            .bots
+                            .iter()
+                            .find(|existing| existing.id == id)
+                            .and_then(|existing| existing.delegation.as_ref())
+                            .map(|delegation| delegation.roles.as_slice())
+                    });
+                    delegation_roles::validate_bot_references(
+                        &config.roles,
+                        roster,
+                        owner_id,
+                        previous_roles,
+                    )?;
+                }
+            }
             bot.updated_at = now;
             if let Some(existing) = roster.bots.iter_mut().find(|b| !bot.id.is_empty() && b.id == bot.id) {
                 bot.created_at = existing.created_at;

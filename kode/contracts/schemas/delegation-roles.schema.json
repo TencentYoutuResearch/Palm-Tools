@@ -13,11 +13,50 @@
       "description": {
         "type": "string"
       },
+      "targetKind": {
+        "enum": [
+          "agent",
+          "bot"
+        ]
+      },
+      "target_kind": {
+        "enum": [
+          "agent",
+          "bot"
+        ]
+      },
       "profileId": {
         "type": "string"
       },
       "agent": {
         "type": "string"
+      },
+      "botId": {
+        "type": "string"
+      },
+      "bot_id": {
+        "type": "string"
+      },
+      "bot_name": {
+        "type": "string"
+      },
+      "botSessionMode": {
+        "enum": [
+          "child",
+          "main"
+        ]
+      },
+      "bot_session_mode": {
+        "enum": [
+          "child",
+          "main"
+        ]
+      },
+      "bot_status": {
+        "enum": [
+          "available",
+          "unavailable"
+        ]
       },
       "enabled": {
         "type": "boolean",
@@ -62,8 +101,24 @@
     "required": [
       "id",
       "name",
-      "description",
-      "profileId"
+      "description"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "profileId"
+        ]
+      },
+      {
+        "required": [
+          "botId"
+        ]
+      },
+      {
+        "required": [
+          "bot_id"
+        ]
+      }
     ]
   },
   "maxItems": 64

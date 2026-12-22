@@ -566,9 +566,26 @@ pub(crate) async fn create_runtime_session(
     Ok(snapshots[0]["dto"].take())
 }
 
+#[derive(Deserialize)]
+pub(crate) struct CreateSessionRouteReq {
+    #[serde(flatten)]
+    hosted: HostedRequest<CreateSessionReq>,
+    #[serde(default)]
+    bot_id: Option<String>,
+    #[serde(default)]
+    bot_session_mode: Option<String>,
+    #[serde(default)]
+    role_id: Option<String>,
+}
+
 pub(crate) async fn create_session_route(
     Extension(ctx): Extension<Arc<Ctx>>,
-    Json(HostedRequest { request: mut req, options }): Json<HostedRequest<CreateSessionReq>>,
+    Json(CreateSessionRouteReq {
+        hosted: HostedRequest { request: mut req, options },
+        bot_id,
+        bot_session_mode,
+        role_id,
+    }): Json<CreateSessionRouteReq>,
 ) -> Result<Json<Value>, ApiError> {
     let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
     if req.agent_authority_node_id.as_ref().is_some_and(|expected| authority.as_ref() != Some(expected)) {
@@ -581,6 +598,171 @@ pub(crate) async fn create_session_route(
     {
         req.headless = true;
     }
+
+    let explicit_bot_mode = if let Some(raw) = bot_session_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(
+            messaging::delegation_roles::BotSessionMode::parse(raw)
+                .ok_or_else(|| ApiError::BadRequest("bot_session_mode must be 'child' or 'main'".into()))?,
+        )
+    } else {
+        None
+    };
+    let req_role_id = role_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let req_bot_id = bot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    if req_role_id.is_some() && req_bot_id.is_some() {
+        return Err(ApiError::BadRequest("role_id cannot be combined with bot_id".into()));
+    }
+    if req_role_id.is_none() && req_bot_id.is_none() && explicit_bot_mode.is_some() {
+        return Err(ApiError::BadRequest("bot_session_mode requires bot_id or a bot delegation role_id".into()));
+    }
+
+    let mut resolved_bot: Option<(messaging::bots::Bot, messaging::delegation_roles::BotSessionMode, Option<String>)> = None;
+    let mut resolved_role_id: Option<String> = None;
+    if let Some(role_id) = req_role_id {
+        let hub = ctx
+            .node_hub
+            .lock()
+            .upgrade()
+            .ok_or_else(|| ApiError::BadRequest("messaging hub is unavailable".into()))?;
+        let roles = messaging::delegation_roles::enabled(&hub, None)
+            .await
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let role = roles
+            .into_iter()
+            .find(|r| r.id == role_id)
+            .ok_or_else(|| ApiError::BadRequest("delegation role is disabled or no longer exists".into()))?;
+        resolved_role_id = Some(role.id.clone());
+        match role.effective_target_kind() {
+            messaging::delegation_roles::TargetKind::Bot => {
+                let target_id = role
+                    .bot_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ApiError::BadRequest("target partner is missing or unavailable (ERR_BOT_UNAVAILABLE)".into()))?;
+                let (_, roster) = messaging::bots::roster(&hub)
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                let target = roster
+                    .bots
+                    .into_iter()
+                    .find(|b| b.id == target_id)
+                    .ok_or_else(|| ApiError::BadRequest(format!("target partner '{target_id}' is deleted or unavailable (ERR_BOT_UNAVAILABLE)")))?;
+                let mode = explicit_bot_mode.unwrap_or_else(|| role.effective_bot_session_mode());
+                if role.read_only == Some(true) {
+                    req.permission_mode = Some("plan".into());
+                } else if let Some(ceiling) = role.permission_ceiling {
+                    let effective = messaging::bots::effective_permission(req.permission_mode.as_deref(), &ceiling)
+                        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                    req.permission_mode = Some(effective);
+                }
+                resolved_bot = Some((target, mode, Some(role.id)));
+            }
+            messaging::delegation_roles::TargetKind::Agent => {
+                if explicit_bot_mode.is_some() {
+                    return Err(ApiError::BadRequest("bot_session_mode is only valid for bot delegation targets".into()));
+                }
+                let agents_doc = messaging::agent_authority::document(&hub)
+                    .await
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                let desktop_key = messaging::agents::desktop_profile_key(&agents_doc["value"], &role.profile_id)
+                    .unwrap_or_else(|_| role.profile_id.clone());
+                req.backend_key = desktop_key;
+                if let Some(model) = role.model {
+                    req.model = Some(model);
+                }
+                if let Some(effort) = role.reasoning_effort {
+                    req.reasoning_effort = Some(effort);
+                }
+                if role.read_only == Some(true) {
+                    req.permission_mode = Some("plan".into());
+                } else if let Some(ceiling) = role.permission_ceiling {
+                    let effective = messaging::bots::effective_permission(req.permission_mode.as_deref(), &ceiling)
+                        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                    req.permission_mode = Some(effective);
+                }
+            }
+        }
+    } else if let Some(bot_id) = req_bot_id {
+        let hub = ctx
+            .node_hub
+            .lock()
+            .upgrade()
+            .ok_or_else(|| ApiError::BadRequest("messaging hub is unavailable".into()))?;
+        let (_, roster) = messaging::bots::roster(&hub)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let target = roster
+            .bots
+            .into_iter()
+            .find(|b| b.id == bot_id)
+            .ok_or_else(|| ApiError::BadRequest(format!("target partner '{bot_id}' is deleted or unavailable (ERR_BOT_UNAVAILABLE)")))?;
+        let mode = explicit_bot_mode.unwrap_or(messaging::delegation_roles::BotSessionMode::Child);
+        resolved_bot = Some((target, mode, None));
+    }
+
+    if let Some((ref target_bot, mode, ref role_id_opt)) = resolved_bot {
+        let hub = ctx
+            .node_hub
+            .lock()
+            .upgrade()
+            .ok_or_else(|| ApiError::BadRequest("messaging hub is unavailable".into()))?;
+        let (_, roster) = messaging::bots::roster(&hub)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let effective_perm = messaging::bots::effective_permission(
+            req.permission_mode.as_deref(),
+            &target_bot.permission_ceiling,
+        )
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        req.permission_mode = Some(effective_perm);
+
+        if mode == messaging::delegation_roles::BotSessionMode::Main {
+            if let Some(main) = target_bot.main_session.as_ref() {
+                let live = ctx.runtimes.directory(None, true);
+                let aliases = messaging::ext::session_tools::session_keys(&hub, &main.session_id);
+                if let Some(row) = messaging::bots::live_main(&live, main, &aliases) {
+                    if let Some(public_id) = row["local_id"].as_u64() {
+                        if let Some(initial) = req.prompt.as_deref().map(text_input_body).filter(|s| !s.is_empty()) {
+                            let prompt_req_id = uuid::Uuid::new_v4().to_string();
+                            ctx.runtimes
+                                .command_direct(public_id, "input", json!({ "text": initial }), &prompt_req_id)
+                                .await
+                                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                        }
+                        let mut dto = ctx.runtimes.snapshot(public_id).unwrap_or_else(|| row["dto"].clone());
+                        dto["id"] = json!(public_id);
+                        dto["target_kind"] = json!("bot");
+                        dto["bot_id"] = json!(target_bot.id);
+                        dto["bot_name"] = json!(target_bot.name);
+                        dto["bot_session_mode"] = json!("main");
+                        dto["delivered_to_main"] = json!(true);
+                        if let Some(rid) = role_id_opt {
+                            dto["role_id"] = json!(rid);
+                        }
+                        return Ok(Json(dto));
+                    }
+                }
+            }
+        }
+
+        // Child session (or bootstrapping main session when none is live).
+        req.backend_key = target_bot.backend_key.clone();
+        if req.model.as_deref().is_none_or(|m| m.trim().is_empty()) {
+            req.model = target_bot.model.clone();
+        }
+        if req.cwd.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            let ws = target_bot
+                .ensure_workspace(&roster.root())
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            req.cwd = Some(ws.to_string_lossy().into_owned());
+        }
+        let _ = messaging::bot_prompt::repair_bot_skill_links(&target_bot.home(&roster.root()), &target_bot.skills);
+        let persona = messaging::bot_prompt::effective_prompt(&hub, target_bot);
+        if !persona.trim().is_empty() {
+            req.system_prompt = Some(persona);
+        }
+        if req.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            req.title = Some(target_bot.name.clone());
+        }
+    }
+
     let target_runtime = if authority.is_some() && req.transport.as_deref() == Some("pty") {
         // SSH terminals need this process to own the PTY and its byte stream.
         None
@@ -591,7 +773,7 @@ pub(crate) async fn create_session_route(
         req.headless,
     )? };
 
-    if let Some(runtime) = target_runtime {
+    let mut result_dto = if let Some(runtime) = target_runtime {
         let cwd = req
             .cwd
             .as_deref()
@@ -606,7 +788,7 @@ pub(crate) async fn create_session_route(
                 cwd.display()
             )));
         }
-        let dto = create_runtime_session(
+        create_runtime_session(
             &ctx,
             runtime,
             &req.backend_key,
@@ -620,19 +802,65 @@ pub(crate) async fn create_session_route(
             req.prompt.as_deref(),
             req.system_prompt.as_deref(),
         )
-        .await?;
-        return Ok(Json(dto));
+        .await?
+    } else {
+        options.check_runtime(false)?;
+        let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
+        let mut value =
+            serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
+        value["runtime"] = json!("headless");
+        let mut snapshots = [json!({ "local_id": local_dto.id, "dto": value })];
+        messaging::project_ctx_sessions(&ctx, &mut snapshots);
+        let _ = &mut local_dto;
+        snapshots[0]["dto"].take()
+    };
+
+    if let Some((target_bot, mode, role_id_opt)) = resolved_bot {
+        if let Some(hub) = ctx.node_hub.lock().upgrade() {
+            let sid = result_dto["runtime_session_id"]
+                .as_str()
+                .or_else(|| result_dto["session_uuid"].as_str())
+                .map(str::to_owned)
+                .or_else(|| result_dto["id"].as_u64().map(|id| format!("kode:runtime:gui:{id}")));
+            if let Some(sid) = sid {
+                if mode == messaging::delegation_roles::BotSessionMode::Main {
+                    let rt = result_dto["runtime"].as_str().unwrap_or("dsh").to_owned();
+                    let _ = messaging::bots::change(
+                        &hub,
+                        messaging::bots::Change::SetMainSession {
+                            id: target_bot.id.clone(),
+                            session: Some(messaging::bots::MainSession {
+                                runtime: rt,
+                                session_id: sid,
+                            }),
+                        },
+                    );
+                } else {
+                    let _ = messaging::bots::change(
+                        &hub,
+                        messaging::bots::Change::Adopt {
+                            session: sid,
+                            id: Some(target_bot.id.clone()),
+                        },
+                    );
+                }
+            }
+        }
+        result_dto["target_kind"] = json!("bot");
+        result_dto["bot_id"] = json!(target_bot.id);
+        result_dto["bot_name"] = json!(target_bot.name);
+        result_dto["bot_session_mode"] = json!(mode.as_str());
+        if mode == messaging::delegation_roles::BotSessionMode::Main {
+            result_dto["delivered_to_main"] = json!(true);
+        }
+        if let Some(rid) = role_id_opt {
+            result_dto["role_id"] = json!(rid);
+        }
+    } else if let Some(rid) = resolved_role_id {
+        result_dto["role_id"] = json!(rid);
     }
 
-    options.check_runtime(false)?;
-    let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
-    let mut value =
-        serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
-    value["runtime"] = json!("headless");
-    let mut snapshots = [json!({ "local_id": local_dto.id, "dto": value })];
-    messaging::project_ctx_sessions(&ctx, &mut snapshots);
-    let _ = &mut local_dto;
-    Ok(Json(snapshots[0]["dto"].take()))
+    Ok(Json(result_dto))
 }
 
 pub(crate) async fn get_session_route(

@@ -36,7 +36,7 @@ import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
 import { registerDshUsageRecorder } from './dsh-usage-recorder.js'
 import { registerModelUsageApi, registerModelQuotaApi } from './model-usage-api.js'
-import { installSessionCreator, requestedRoleId, sessionNamingPolicy, roleCatalogSummary } from './session-create.js'
+import { installSessionCreator, requestedRoleId, requestedBotTarget, sessionNamingPolicy, roleCatalogSummary } from './session-create.js'
 import { installHarnessTitles } from './harness-session-title.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
 import { createKodeWeComBridge } from './wecom-public.js'
@@ -572,6 +572,7 @@ export async function apply(ctx, config = {}) {
       const catalog = {
         hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
         agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
+        ...(Array.isArray(sessionCatalog?.bots) ? { bots: sessionCatalog.bots } : {}),
         ...(await getRoles({ callerCatalog: sessionCatalog }).then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
         ...(typeof sessionCatalog?.delegationEnabled === 'boolean' ? { delegationEnabled: sessionCatalog.delegationEnabled } : {}),
         ...(typeof sessionCatalog?.delegationAutoScope === 'string' ? { delegationAutoScope: sessionCatalog.delegationAutoScope } : {}),
@@ -589,7 +590,10 @@ export async function apply(ctx, config = {}) {
     add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. Use when the user asks to delegate or when the active session enables a delegationTrigger rule. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
       title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
       host: { type: 'string', description: 'Saved SSH Host name; omit to create on this Host.' }, agent: { type: 'string', description: 'An existing Agent configuration name, such as tcodex.' },
-      role_id: { type: 'string', description: 'Enabled responsibility from delegationRoles. Omit agent, model and reasoning_effort when using a role.' + roleHint },
+      role_id: { type: 'string', description: 'Enabled responsibility from delegationRoles. Omit bot_id, agent, model and reasoning_effort when using a role.' + roleHint },
+      bot_id: { type: 'string', description: 'Target partner (bot) ID from kode_sessions_list(view="catalog") to delegate directly without a role_id. Omit role_id, agent, model and reasoning_effort when using bot_id.' },
+      bot_session_mode: { type: 'string', enum: ['child', 'main'], description: "Session delivery mode for a partner target: 'child' (default, isolated child session) or 'main' (queue to partner's main session)." },
+      delegation_chain: { type: 'array', items: { type: 'string' }, description: 'Optional propagated partner delegation chain for cycle detection.' },
       reasoning_effort: { type: 'string', description: 'Optional reasoning effort ID advertised by the chosen model. Requires an explicit model.' },
       model: { type: 'string', description: 'Exact model ID advertised by the selected Agent, e.g. deepseek-v4.1-flash. Omit to use its default. Included in creation identity; keep unchanged on retries.' },
       workspace: { type: 'string', description: 'Workspace name or path returned for the selected execution Host by kode_sessions_list. Required when more than one target workspace exists.' },
@@ -616,12 +620,16 @@ export async function apply(ctx, config = {}) {
       },
     }, async (args, signal) => {
       const roleId = requestedRoleId(args)
+      const botTarget = requestedBotTarget(args)
       const creator = ctx.get?.('kodeSessionCreator')
       const hosts = ctx.get?.('kodeProjectHosts')
       const isRemoteHost = Boolean(args.host && !['local', '此计算机', '本机'].includes(args.host.trim()))
       if (isRemoteHost && args.runtime === 'tui' && (roleId || args.reasoning_effort !== undefined)) throw new Error('Remote delegated sessions require the DSH runtime.')
       const catalog = roleId ? await readSessionCatalog(agent.id, signal) : null
       const selectedRole = catalog?.delegationRoles?.find(role => role.id === roleId)
+      const isBotTarget = Boolean(botTarget?.botId) || selectedRole?.target_kind === 'bot' || selectedRole?.targetKind === 'bot'
+      if (args.bot_session_mode !== undefined && !isBotTarget) throw new Error('bot_session_mode requires bot_id or a bot delegation role_id.')
+      if (isRemoteHost && isBotTarget) throw new Error('Select the local Host for partner (bot) delegation.')
       const cappedRole = selectedRole && ['permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren']
         .some(key => selectedRole[key] !== undefined)
       const needsPermissionGate = cappedRole || (roleId && args.permission_mode !== undefined)
@@ -629,11 +637,12 @@ export async function apply(ctx, config = {}) {
       // Bridge validates task ownership before creating a worker and owns the
       // idempotency key for the complete task-backed dispatch.
       const taskId = args.task_id?.trim()
-      if (!isRemoteHost && (taskId || needsPermissionGate || args.runtime === 'tui' || args.runtime === 'gui')) {
-        if (taskId || roleId || args.reasoning_effort !== undefined) {
+      if (!isRemoteHost && (taskId || needsPermissionGate || isBotTarget || args.runtime === 'tui' || args.runtime === 'gui')) {
+        if (taskId || roleId || isBotTarget || args.reasoning_effort !== undefined) {
           const catalog = await client.call(`${PREFIX}session-tools`, undefined, signal)
           const parameters = catalog.tools?.find(tool => tool.name === 'kode_sessions_create')?.inputSchema?.properties
           if (taskId && !parameters?.task_id) throw new Error('Update the shared Kode backend before creating task-linked sessions.')
+          if (botTarget?.botId && !parameters?.bot_id) throw new Error('Update the shared Kode backend before delegating directly to a partner.')
           if (roleId && !parameters?.role_id || args.reasoning_effort !== undefined && !parameters?.reasoning_effort) throw new Error('请更新 Kode 服务后再按职责或推理强度创建终端会话。')
         }
         const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
@@ -646,10 +655,13 @@ export async function apply(ctx, config = {}) {
             task: args.task,
             idempotency_key: args.idempotency_key,
             runtime: args.runtime === 'tui' || args.runtime === 'gui' ? 'tui' : 'dsh',
-            ...(args.permission_mode !== undefined || !roleId ? { permission_mode: args.permission_mode ?? mappedPerm } : {}),
+            ...(args.permission_mode !== undefined || (!roleId && !botTarget?.botId) ? { permission_mode: args.permission_mode ?? mappedPerm } : {}),
             ...(args.agent ? { agent: args.agent } : {}),
             ...(args.model ? { model: args.model } : {}),
             ...(roleId ? { role_id: roleId } : {}),
+            ...(botTarget?.botId ? { bot_id: botTarget.botId } : {}),
+            ...(args.bot_session_mode !== undefined ? { bot_session_mode: args.bot_session_mode } : {}),
+            ...(Array.isArray(args.delegation_chain) ? { delegation_chain: args.delegation_chain } : {}),
             ...(args.reasoning_effort !== undefined ? { reasoning_effort: args.reasoning_effort } : {}),
             ...(args.workspace_id || args.workspace ? { workspace: args.workspace_id ?? args.workspace } : {}),
             ...(args.cwd ? { cwd: args.cwd } : {}),
@@ -664,15 +676,21 @@ export async function apply(ctx, config = {}) {
         return {
           address: res.target,
           title: res.title,
-          cwd: res.cwd,
+          ...(res.cwd ? { cwd: res.cwd } : {}),
           agent: res.agent,
           ...(res.role_id ? { role_id: res.role_id } : {}),
           ...(res.profile_id ? { profile_id: res.profile_id } : {}),
+          ...(res.target_kind ? { target_kind: res.target_kind } : {}),
+          ...(res.bot_id ? { bot_id: res.bot_id } : {}),
+          ...(res.bot_name ? { bot_name: res.bot_name } : {}),
+          ...(res.bot_session_mode ? { bot_session_mode: res.bot_session_mode } : {}),
+          ...(res.delivered_to_main ? { delivered_to_main: true } : {}),
+          ...(Array.isArray(res.delegation_chain) ? { delegation_chain: res.delegation_chain } : {}),
           ...(res.model ? { model: res.model } : {}),
           ...(res.reasoning_effort ? { reasoning_effort: res.reasoning_effort } : {}),
           runtime: res.runtime === 'dsh' ? 'dsh' : 'tui',
           ...(res.roleReadOnly ? { roleReadOnly: true } : {}),
-          status: 'assigned',
+          status: res.delivered_to_main ? 'delivered' : 'assigned',
           ...(res.worktree ? { worktree: res.worktree } : {}),
           assignment: { id: res.message_id, status: res.delivery_status },
         }

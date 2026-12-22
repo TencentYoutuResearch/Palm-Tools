@@ -1,7 +1,7 @@
 //! Owner-configured choices for agent-created sessions. The session-facing
 //! catalog excludes the Agent registry's private launch data.
-use super::{agent_authority, model::valid_id, Hub};
-use anyhow::{Context, ensure, Result};
+use super::{agent_authority, bots, model::valid_id, Hub};
+use anyhow::{bail, Context, ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -12,6 +12,48 @@ use std::{
 pub(super) const KEY: &str = "delegation-roles";
 const MAX_ROLES: usize = 64;
 const PAGE_SIZE: usize = 16;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetKind {
+    #[default]
+    Agent,
+    Bot,
+}
+
+impl TargetKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Bot => "bot",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BotSessionMode {
+    #[default]
+    Child,
+    Main,
+}
+
+impl BotSessionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Child => "child",
+            Self::Main => "main",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "child" => Some(Self::Child),
+            "main" => Some(Self::Main),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +68,9 @@ pub struct Role {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<TargetKind>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -36,6 +81,10 @@ pub struct Role {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_config: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_session_mode: Option<BotSessionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_ceiling: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
@@ -44,6 +93,34 @@ pub struct Role {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_children: Option<u16>,
     pub enabled: bool,
+}
+
+impl Role {
+    pub fn effective_target_kind(&self) -> TargetKind {
+        self.target_kind.unwrap_or(TargetKind::Agent)
+    }
+
+    pub fn effective_bot_session_mode(&self) -> BotSessionMode {
+        self.bot_session_mode.unwrap_or(BotSessionMode::Child)
+    }
+
+    /// Clear target-incompatible fields so bot roles never serialize stale
+    /// agent/model fields and agent roles never carry bot fields.
+    pub fn sanitize(&mut self) {
+        match self.effective_target_kind() {
+            TargetKind::Bot => {
+                self.profile_id.clear();
+                self.model = None;
+                self.reasoning_effort = None;
+                self.fast = None;
+                self.model_config = None;
+            }
+            TargetKind::Agent => {
+                self.bot_id = None;
+                self.bot_session_mode = None;
+            }
+        }
+    }
 }
 
 // Match DSH model-config.js, including JavaScript's UTF-16 length limit.
@@ -67,8 +144,11 @@ fn text_ok(text: &str, max: usize, multiline: bool) -> bool {
 }
 
 pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
-    let doc: Document = serde_json::from_value(value.clone())?;
+    let mut doc: Document = serde_json::from_value(value.clone())?;
     ensure!(doc.version == 1, "unsupported delegation roles version");
+    for role in &mut doc.roles {
+        role.sanitize();
+    }
     validate_roles(&doc.roles)?;
     Ok(doc.roles)
 }
@@ -87,27 +167,75 @@ pub(super) fn validate_roles(roles: &[Role]) -> Result<()> {
             valid_id(&role.id) && ids.insert(&role.id),
             "invalid or duplicate delegation role ID"
         );
-        ensure!(valid_id(&role.profile_id), "invalid Agent profile ID");
         ensure!(text_ok(&role.name, 80, false), "invalid role name");
         ensure!(
             text_ok(&role.description, 1000, true),
             "invalid role description"
         );
-        ensure!(
-            role.model.as_deref().is_none_or(|m| text_ok(m, 256, false)),
-            "invalid role model"
-        );
-        ensure!(
-            role.reasoning_effort
-                .as_deref()
-                .is_none_or(|e| role.model.is_some() && text_ok(e, 64, false)),
-            "reasoning effort requires a model and a valid effort ID"
-        );
-        ensure!(role.fast.is_none() || role.model.is_some(), "Fast requires a model");
-        ensure!(
-            role.model_config.as_ref().is_none_or(|config| role.model.is_some() && valid_model_config(config)),
-            "modelConfig requires a model and valid model options"
-        );
+        match role.effective_target_kind() {
+            TargetKind::Bot => {
+                ensure!(
+                    role.bot_id.as_deref().is_some_and(valid_id),
+                    "bot delegation role requires a valid botId"
+                );
+            }
+            TargetKind::Agent => {
+                ensure!(valid_id(&role.profile_id), "invalid Agent profile ID");
+                ensure!(
+                    role.model.as_deref().is_none_or(|m| text_ok(m, 256, false)),
+                    "invalid role model"
+                );
+                ensure!(
+                    role.reasoning_effort
+                        .as_deref()
+                        .is_none_or(|e| role.model.is_some() && text_ok(e, 64, false)),
+                    "reasoning effort requires a model and a valid effort ID"
+                );
+                ensure!(role.fast.is_none() || role.model.is_some(), "Fast requires a model");
+                ensure!(
+                    role.model_config.as_ref().is_none_or(|config| role.model.is_some() && valid_model_config(config)),
+                    "modelConfig requires a model and valid model options"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate bot-targeted roles against the current partner roster:
+/// - forbid delegating to the owning partner itself (`ERR_SELF_DELEGATION`);
+/// - forbid saving enabled/new/changed roles pointing at a missing/deleted
+///   partner (`ERR_BOT_UNAVAILABLE`), never silently degrading.
+pub(super) fn validate_bot_references(
+    roles: &[Role],
+    roster: &bots::Roster,
+    owner_bot_id: Option<&str>,
+    previous: Option<&[Role]>,
+) -> Result<()> {
+    for role in roles {
+        if role.effective_target_kind() != TargetKind::Bot {
+            continue;
+        }
+        let target_id = role.bot_id.as_deref().unwrap_or_default();
+        if owner_bot_id.is_some_and(|owner| !owner.is_empty() && owner == target_id) {
+            bail!(
+                "cannot delegate role '{}' to partner itself (ERR_SELF_DELEGATION)",
+                role.id
+            );
+        }
+        let disabling_existing = !role.enabled
+            && previous.is_some_and(|prev| {
+                prev.iter().any(|old| {
+                    old.id == role.id
+                        && old.effective_target_kind() == TargetKind::Bot
+                        && old.bot_id.as_deref() == Some(target_id)
+                })
+            });
+        if !disabling_existing && !roster.bots.iter().any(|bot| bot.id == target_id) {
+            bail!(
+                "target partner '{target_id}' is deleted or unavailable (ERR_BOT_UNAVAILABLE)"
+            );
+        }
     }
     Ok(())
 }
@@ -167,7 +295,7 @@ pub(super) fn all(document: &Value) -> Result<Vec<Role>> {
     validate(value)
 }
 
-pub(super) async fn enabled(hub: &Arc<Hub>, bot: Option<&super::bots::Bot>) -> Result<Vec<Role>> {
+pub(crate) async fn enabled(hub: &Arc<Hub>, bot: Option<&super::bots::Bot>) -> Result<Vec<Role>> {
     if let Some(config) = bot.and_then(|bot| bot.delegation.as_ref()) {
         if config.enabled == Some(false) {
             return Ok(Vec::new());
@@ -185,29 +313,75 @@ pub(super) async fn catalog(hub: &Arc<Hub>, bot: Option<&super::bots::Bot>) -> R
     }
     let agents = agent_authority::document(hub).await?["value"].take();
     let profiles = agents["profiles"].as_array();
+    let (_, roster) = bots::roster(hub)?;
     let mut rows = Vec::new();
-    for role in roles {
-        let profile = profiles
-            .into_iter()
-            .flatten()
-            .find(|p| p["id"] == role.profile_id);
-        let name =
-            profile
-                .and_then(|p| p["name"].as_str())
-                .or_else(|| match role.profile_id.as_str() {
-                    "builtin-codex" => Some("Codex"),
-                    "builtin-dsh" => Some("DeepSeek Harness"),
-                    "builtin-claude" => Some("Claude Code"),
-                    "builtin-codebuddy" => Some("CodeBuddy"),
-                    "builtin-cursor" => Some("Cursor"),
-                    "builtin-antigravity" => Some("Antigravity"),
-                    _ => None,
+    for mut role in roles {
+        role.sanitize();
+        match role.effective_target_kind() {
+            TargetKind::Bot => {
+                let bot_id = role.bot_id.as_deref().unwrap_or_default();
+                let is_self = bot.is_some_and(|owner| owner.id == bot_id);
+                let target = roster.bots.iter().find(|candidate| candidate.id == bot_id);
+                let bot_status = if !is_self && target.is_some() {
+                    "available"
+                } else {
+                    "unavailable"
+                };
+                let mut row = json!({
+                    "id": role.id,
+                    "name": role.name,
+                    "description": role.description,
+                    "target_kind": "bot",
+                    "bot_id": bot_id,
+                    "bot_session_mode": role.effective_bot_session_mode().as_str(),
+                    "bot_status": bot_status,
                 });
-        if let Some(name) = name {
-            let mut row = serde_json::to_value(role)?;
-            row.as_object_mut().unwrap().remove("enabled");
-            row["agent"] = json!(name);
-            rows.push(row);
+                if let Some(target) = target {
+                    row["bot_name"] = json!(target.name);
+                }
+                if let Some(ceiling) = &role.permission_ceiling {
+                    row["permissionCeiling"] = json!(ceiling);
+                }
+                if let Some(read_only) = role.read_only {
+                    row["readOnly"] = json!(read_only);
+                }
+                if let Some(max_depth) = role.max_depth {
+                    row["maxDepth"] = json!(max_depth);
+                }
+                if let Some(max_children) = role.max_children {
+                    row["maxChildren"] = json!(max_children);
+                }
+                rows.push(row);
+            }
+            TargetKind::Agent => {
+                let profile = profiles
+                    .into_iter()
+                    .flatten()
+                    .find(|p| p["id"] == role.profile_id);
+                let name = profile
+                    .and_then(|p| p["name"].as_str())
+                    .or_else(|| match role.profile_id.as_str() {
+                        "builtin-codex" => Some("Codex"),
+                        "builtin-dsh" => Some("DeepSeek Harness"),
+                        "builtin-claude" => Some("Claude Code"),
+                        "builtin-codebuddy" => Some("CodeBuddy"),
+                        "builtin-cursor" => Some("Cursor"),
+                        "builtin-antigravity" => Some("Antigravity"),
+                        _ => None,
+                    });
+                if let Some(name) = name {
+                    let mut row = serde_json::to_value(role)?;
+                    if let Some(map) = row.as_object_mut() {
+                        map.remove("enabled");
+                        map.remove("targetKind");
+                        map.remove("botId");
+                        map.remove("botSessionMode");
+                    }
+                    row["target_kind"] = json!("agent");
+                    row["agent"] = json!(name);
+                    rows.push(row);
+                }
+            }
         }
     }
     Ok(rows)
@@ -277,5 +451,116 @@ mod tests {
             role["modelConfig"] = config;
             assert!(check(&role).is_err());
         }
+    }
+
+    #[test]
+    fn bot_target_role_round_trips_sanitizes_agent_fields_and_rejects_fallback() {
+        let parse = |row: &Value| validate(&json!({"version":1, "roles":[row]}));
+        // Legacy role without targetKind defaults to Agent and round-trips identically.
+        let legacy = json!({"id":"review", "name":"Review", "description":"Check code", "profileId":"builtin-codex", "enabled":true});
+        let parsed = parse(&legacy).unwrap();
+        assert_eq!(parsed[0].effective_target_kind(), TargetKind::Agent);
+        assert_eq!(json!(parsed[0]), legacy);
+
+        // Bot target role with explicit child/main modes and default child mode.
+        let bot_role = json!({
+            "id": "design-review",
+            "name": "UI 走查",
+            "description": "检查交互与对比度",
+            "targetKind": "bot",
+            "botId": "bot_design_01",
+            "botSessionMode": "main",
+            "maxDepth": 2,
+            "enabled": true
+        });
+        let parsed_bot = parse(&bot_role).unwrap();
+        assert_eq!(parsed_bot[0].effective_target_kind(), TargetKind::Bot);
+        assert_eq!(parsed_bot[0].effective_bot_session_mode(), BotSessionMode::Main);
+        assert_eq!(json!(parsed_bot[0]), bot_role);
+
+        // Stale agent fields on a bot role are cleared on sanitize/serialize.
+        let noisy_bot = json!({
+            "id": "design-clean",
+            "name": "UI",
+            "description": "Clean",
+            "targetKind": "bot",
+            "botId": "bot_design_01",
+            "profileId": "builtin-codex",
+            "model": "gpt-5.3-codex",
+            "reasoningEffort": "high",
+            "fast": true,
+            "modelConfig": {"context": "256k"},
+            "enabled": true
+        });
+        let cleaned = parse(&noisy_bot).unwrap();
+        assert_eq!(cleaned[0].effective_bot_session_mode(), BotSessionMode::Child);
+        let serialized = json!(cleaned[0]);
+        for stale in ["profileId", "model", "reasoningEffort", "fast", "modelConfig"] {
+            assert!(serialized.get(stale).is_none(), "stale {stale} leaked into bot role");
+        }
+
+        // Missing/invalid botId, invalid botSessionMode, and forbidden fallback field all fail.
+        for bad in [
+            json!({"id":"b1","name":"B","description":"D","targetKind":"bot","enabled":true}),
+            json!({"id":"b2","name":"B","description":"D","targetKind":"bot","botId":"bad id!","enabled":true}),
+            json!({"id":"b3","name":"B","description":"D","targetKind":"bot","botId":"bot_1","botSessionMode":"queue","enabled":true}),
+            json!({"id":"b4","name":"B","description":"D","targetKind":"bot","botId":"bot_1","fallback":{"profileId":"builtin-codex"},"enabled":true}),
+            json!({"id":"a1","name":"A","description":"D","profileId":"builtin-codex","fallback":"none","enabled":true}),
+        ] {
+            assert!(parse(&bad).is_err(), "expected validation failure for {bad}");
+        }
+    }
+
+    #[test]
+    fn validate_bot_references_enforces_self_delegation_and_availability() {
+        let mut roster = bots::Roster::default();
+        let make_bot = |id: &str, name: &str| {
+            serde_json::from_value::<bots::Bot>(json!({
+                "id": id,
+                "name": name,
+                "backend_key": "claude",
+            }))
+            .unwrap()
+        };
+        roster.bots.push(make_bot("bot_arch", "主架构师"));
+        roster.bots.push(make_bot("bot_design", "小艺"));
+
+        let role_to = |id: &str, target: &str, enabled: bool| {
+            validate(&json!({"version":1, "roles":[{
+                "id": id, "name": id, "description": "desc",
+                "targetKind": "bot", "botId": target, "enabled": enabled
+            }]}))
+            .unwrap()
+        };
+
+        // Valid target bot succeeds.
+        let ok_roles = role_to("r1", "bot_design", true);
+        validate_bot_references(&ok_roles, &roster, Some("bot_arch"), None).unwrap();
+
+        // Self-delegation fails with ERR_SELF_DELEGATION.
+        let self_roles = role_to("self-r", "bot_arch", true);
+        let err = validate_bot_references(&self_roles, &roster, Some("bot_arch"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ERR_SELF_DELEGATION"), "{err}");
+
+        // Missing/deleted bot fails with ERR_BOT_UNAVAILABLE.
+        let missing_roles = role_to("dead-r", "bot_deleted", true);
+        let err = validate_bot_references(&missing_roles, &roster, Some("bot_arch"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ERR_BOT_UNAVAILABLE"), "{err}");
+
+        // Disabling an already-saved broken role is allowed, but re-enabling fails.
+        let prev_broken = role_to("dead-r", "bot_deleted", true);
+        let disabled_broken = role_to("dead-r", "bot_deleted", false);
+        validate_bot_references(&disabled_broken, &roster, Some("bot_arch"), Some(&prev_broken))
+            .unwrap();
+        assert!(
+            validate_bot_references(&missing_roles, &roster, Some("bot_arch"), Some(&disabled_broken))
+                .unwrap_err()
+                .to_string()
+                .contains("ERR_BOT_UNAVAILABLE")
+        );
     }
 }

@@ -616,3 +616,214 @@ async fn child_sessions_never_receive_delegation_auto_trigger_in_catalog_or_tool
     assert!(plain_child_cat.get("delegationTrigger").is_none());
     assert_eq!(plain_child_cat["delegationRoles"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn bot_target_delegation_catalog_child_main_and_guards() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let work = tempfile::tempdir().unwrap();
+    let http = reqwest::Client::new();
+
+    // Register 4 partners: A (Arch), B (Designer with main session), C (Reviewer), D (QA).
+    let bot_b_res = bots(&s, json!({"action":"upsert","bot":{
+        "name":"小艺（设计）","backend_key":"claude","model":"claude-sonnet-4-6",
+        "persona":"你是 UI 视觉与交互专家。","tagline":"UI 交互与走查"
+    }})).await;
+    let bot_b = bot_b_res["saved_id"].as_str().unwrap().to_owned();
+    let bot_c_res = bots(&s, json!({"action":"upsert","bot":{
+        "name":"深思（审查）","backend_key":"claude","model":"claude-opus-4-6"
+    }})).await;
+    let bot_c = bot_c_res["saved_id"].as_str().unwrap().to_owned();
+    let bot_d_res = bots(&s, json!({"action":"upsert","bot":{
+        "name":"质检","backend_key":"claude"
+    }})).await;
+    let bot_d = bot_d_res["saved_id"].as_str().unwrap().to_owned();
+
+    // Register main session for Bot B so main-mode delivery can queue to it.
+    let bot_b_main_token = register(&s, "session-bot-b-main");
+    bots(&s, json!({"action":"set_main_session","id":bot_b,"session":{"runtime":"dsh","session_id":"session-bot-b-main"}})).await;
+
+    // Create Bot A with two bot-targeted roles pointing to Bot B (child with maxDepth=2, and main).
+    let bot_a_res = bots(&s, json!({"action":"upsert","bot":{
+        "name":"主架构师","backend_key":"claude",
+        "delegation":{"roles":[
+            {"id":"design-child","name":"UI 走查","description":"输出交互走查","targetKind":"bot","botId":bot_b,"botSessionMode":"child","maxDepth":2,"enabled":true},
+            {"id":"design-main","name":"设计主会话","description":"同步设计决议","targetKind":"bot","botId":bot_b,"botSessionMode":"main","enabled":true}
+        ]}
+    }})).await;
+    let bot_a = bot_a_res["saved_id"].as_str().unwrap().to_owned();
+    let bot_a_token = register(&s, "session-bot-a-main");
+    bots(&s, json!({"action":"set_main_session","id":bot_a,"session":{"runtime":"dsh","session_id":"session-bot-a-main"}})).await;
+
+    // Save-time guards: self-delegation (ERR_SELF_DELEGATION), missing bot (ERR_BOT_UNAVAILABLE), fallback forbidden.
+    for (bad_role, expected_err) in [
+        (json!({"id":"self-loop","name":"Self","description":"No","targetKind":"bot","botId":bot_a,"enabled":true}), "ERR_SELF_DELEGATION"),
+        (json!({"id":"dead-bot","name":"Dead","description":"No","targetKind":"bot","botId":"bot_nonexistent","enabled":true}), "ERR_BOT_UNAVAILABLE"),
+        (json!({"id":"has-fb","name":"FB","description":"No","targetKind":"bot","botId":bot_b,"fallback":{"profileId":"builtin-claude"},"enabled":true}), "unknown field"),
+    ] {
+        let resp = http
+            .post(format!("{}/api/v1/messaging/workbench/bots", s.url))
+            .bearer_auth(ADMIN)
+            .json(&json!({"action":"upsert","bot":{
+                "id":bot_a,"name":"主架构师","backend_key":"claude",
+                "delegation":{"roles":[bad_role]}
+            }}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains(expected_err), "expected {expected_err} in {body}");
+    }
+
+    // Catalog exposes target_kind, bot_id, bot_name, bot_session_mode, bot_status and available bots summary (without self or persona).
+    let catalog = get(&s, &bot_a_token, "session-tools/catalog").await;
+    let roles = catalog["delegationRoles"].as_array().unwrap();
+    assert_eq!(roles.len(), 2);
+    let child_role = roles.iter().find(|r| r["id"] == "design-child").unwrap();
+    assert_eq!(child_role["target_kind"], "bot");
+    assert_eq!(child_role["bot_id"], bot_b);
+    assert_eq!(child_role["bot_name"], "小艺（设计）");
+    assert_eq!(child_role["bot_session_mode"], "child");
+    assert_eq!(child_role["bot_status"], "available");
+    let main_role = roles.iter().find(|r| r["id"] == "design-main").unwrap();
+    assert_eq!(main_role["bot_session_mode"], "main");
+
+    let available_bots = catalog["bots"].as_array().unwrap();
+    assert!(available_bots.iter().any(|b| b["id"] == bot_b && b["name"] == "小艺（设计）" && b["status"] == "available" && b["has_main_session"] == true));
+    assert!(!available_bots.iter().any(|b| b["id"] == bot_a), "caller's own bot must be excluded");
+    assert!(!catalog["bots"].to_string().contains("UI 视觉与交互专家"), "persona must never leak in catalog");
+
+    let call = |token: String, args: Value| {
+        let http = http.clone();
+        let url = format!("{}/api/v1/messaging/session-tools/call", s.url);
+        async move {
+            http.post(url)
+                .bearer_auth(token)
+                .json(&json!({"name":"kode_sessions_create","arguments":args}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // 1) Dispatch via role_id (child mode): spawns isolated child under Bot B with Bot B's latest model & persona.
+    let child_args = json!({
+        "title":"UI-Audit","task":"走查暗色主题","idempotency_key":"bot-child-1",
+        "role_id":"design-child","runtime":"tui","cwd":work.path()
+    });
+    let res1: Value = call(bot_a_token.clone(), child_args.clone())
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res1["created"], true);
+    assert_eq!(res1["target_kind"], "bot");
+    assert_eq!(res1["bot_id"], bot_b);
+    assert_eq!(res1["bot_name"], "小艺（设计）");
+    assert_eq!(res1["bot_session_mode"], "child");
+    assert_eq!(res1["role_id"], "design-child");
+    assert_eq!(res1["model"], "claude-sonnet-4-6");
+    assert_eq!(res1["delegation_chain"], json!([bot_a, bot_b]));
+    assert_eq!(recorded.lock().creates.len(), 1);
+    assert_eq!(recorded.lock().creates[0]["model"], "claude-sonnet-4-6");
+    assert!(recorded.lock().creates[0]["system_prompt"].as_str().unwrap().contains("UI 视觉与交互专家"));
+
+    // Idempotent retry returns identical result without spawning another session.
+    let res1_retry: Value = call(bot_a_token.clone(), child_args)
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res1_retry, res1);
+    assert_eq!(recorded.lock().creates.len(), 1);
+
+    // 2) From Bot B's child session: test ERR_SELF_DELEGATION, ERR_DELEGATION_CYCLE (A -> B -> A), and maxDepth=2.
+    let b_child_sid = res1["target"]["session_id"].as_str().unwrap().to_owned();
+    let b_child_token = s.hub.store.db_token(&b_child_sid).unwrap().unwrap();
+
+    // B -> B: ERR_SELF_DELEGATION
+    let self_resp = call(b_child_token.clone(), json!({
+        "title":"Self-Check","task":"ping","idempotency_key":"self-err",
+        "bot_id":bot_b,"runtime":"tui","cwd":work.path()
+    })).await;
+    assert_eq!(self_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(self_resp.text().await.unwrap().contains("ERR_SELF_DELEGATION"));
+
+    // B -> A (indirect cycle A -> B -> A): ERR_DELEGATION_CYCLE
+    let cycle_resp = call(b_child_token.clone(), json!({
+        "title":"Back-To-A","task":"ping","idempotency_key":"cycle-err",
+        "bot_id":bot_a,"runtime":"tui","cwd":work.path()
+    })).await;
+    assert_eq!(cycle_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(cycle_resp.text().await.unwrap().contains("ERR_DELEGATION_CYCLE"));
+
+    // B -> C (D1 -> D2, allowed by maxDepth=2): succeeds with chain [A, B, C].
+    let res2: Value = call(b_child_token.clone(), json!({
+        "title":"Code-Review","task":"review","idempotency_key":"hop-c",
+        "bot_id":bot_c,"runtime":"tui","cwd":work.path()
+    }))
+    .await
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(res2["delegation_chain"], json!([bot_a, bot_b, bot_c]));
+
+    // C -> D (D2 -> D3, exceeds inherited maxDepth=2): blocked with ERR_MAX_DEPTH_EXCEEDED!
+    let c_child_sid = res2["target"]["session_id"].as_str().unwrap().to_owned();
+    let c_child_token = s.hub.store.db_token(&c_child_sid).unwrap().unwrap();
+    let depth_resp = call(c_child_token, json!({
+        "title":"Too-Deep","task":"ping","idempotency_key":"depth-err",
+        "bot_id":bot_d,"runtime":"tui","cwd":work.path()
+    })).await;
+    assert_eq!(depth_resp.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(depth_resp.text().await.unwrap().contains("ERR_MAX_DEPTH_EXCEEDED"));
+
+    // 3) Direct bot_id + bot_session_mode="main": queues message to Bot B's main session without creating a new session.
+    let creates_before = recorded.lock().creates.len();
+    let main_res: Value = call(bot_a_token.clone(), json!({
+        "title":"Design-Decision","task":"记录暗色模式最终规范","idempotency_key":"bot-main-1",
+        "bot_id":bot_b,"bot_session_mode":"main"
+    }))
+    .await
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(main_res["created"], false);
+    assert_eq!(main_res["delivered_to_main"], true);
+    assert_eq!(main_res["bot_session_mode"], "main");
+    assert_eq!(main_res["target"]["session_id"], "session-bot-b-main");
+    assert_eq!(recorded.lock().creates.len(), creates_before, "main mode must not spawn a new session");
+    let msg_id = main_res["message_id"].as_str().unwrap();
+    let msg = get(&s, &bot_b_main_token, &format!("messages/{msg_id}")).await;
+    assert!(msg["content"].as_str().unwrap().contains("记录暗色模式最终规范"));
+
+    // 4) Delete Bot B -> catalog marks bot_status="unavailable" and dispatch fails with ERR_BOT_UNAVAILABLE (no fallback).
+    bots(&s, json!({"action":"delete","id":bot_b})).await;
+    let after_delete_catalog = get(&s, &bot_a_token, "session-tools/catalog").await;
+    let broken_role = after_delete_catalog["delegationRoles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "design-child")
+        .unwrap();
+    assert_eq!(broken_role["bot_status"], "unavailable");
+
+    for (key, args) in [
+        ("dead-role", json!({"title":"Dead-Role","task":"check","idempotency_key":"dead-role","role_id":"design-child","runtime":"tui","cwd":work.path()})),
+        ("dead-direct", json!({"title":"Dead-Direct","task":"check","idempotency_key":"dead-direct","bot_id":bot_b,"runtime":"tui","cwd":work.path()})),
+    ] {
+        let resp = call(bot_a_token.clone(), args).await;
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{key}");
+        assert!(resp.text().await.unwrap().contains("ERR_BOT_UNAVAILABLE"), "{key}");
+    }
+}

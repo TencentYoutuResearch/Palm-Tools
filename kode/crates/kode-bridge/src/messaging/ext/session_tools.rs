@@ -142,7 +142,7 @@ fn session_aliases(hub: &Hub, snapshots: &[Value]) -> std::collections::HashMap<
     aliases
 }
 
-pub(in crate::messaging) fn session_keys(hub: &Hub, session: &str) -> Vec<String> {
+pub(crate) fn session_keys(hub: &Hub, session: &str) -> Vec<String> {
     let Some(ctx) = hub.ctx.upgrade() else { return vec![session.to_owned()] };
     let aliases = session_aliases(hub, &ctx.runtimes.shared_identities());
     bot_prompt::expand_session_key(session, &aliases)
@@ -395,6 +395,41 @@ async fn agent_catalog(hub: &Arc<Hub>) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn bot_catalog(hub: &Hub, caller_bot: Option<&bots::Bot>) -> Vec<Value> {
+    let Ok((_, roster)) = bots::roster(hub) else {
+        return Vec::new();
+    };
+    let caller_id = caller_bot.map(|b| b.id.as_str());
+    roster
+        .bots
+        .into_iter()
+        .filter(|candidate| caller_id != Some(candidate.id.as_str()))
+        .map(|candidate| {
+            let mut entry = json!({
+                "id": candidate.id,
+                "name": candidate.name,
+                "backend_key": candidate.backend_key,
+                "has_main_session": candidate.main_session.is_some(),
+                "status": "available",
+            });
+            if let Some(tagline) = candidate.tagline {
+                entry["tagline"] = json!(tagline);
+            }
+            if let Some(model) = candidate.model {
+                entry["model"] = json!(model);
+            }
+            if !candidate.skills.is_empty() {
+                entry["skills"] = json!(candidate
+                    .skills
+                    .iter()
+                    .map(|skill| &skill.slug)
+                    .collect::<Vec<_>>());
+            }
+            entry
+        })
+        .collect()
+}
+
 fn tool_definitions(has_bot: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({"name":"kode_node_backends","description":"List available agent backends on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
@@ -415,7 +450,10 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "idempotency_key": {"type": "string", "description": "Unique key for safe retry without spawning duplicate sessions"},
                     "workspace": {"type": "string", "description": "Target workspace id, title, or directory path (call kode_sessions_list with view=catalog to inspect workspaces)"},
                     "cwd": {"type": "string", "description": "Explicit working directory path if not using workspace"},
-                    "role_id": {"type":"string","description":"Enabled delegation role ID from kode_sessions_list. Select by responsibility. Omit agent, model, and reasoning_effort when using a role."},
+                    "role_id": {"type":"string","description":"Enabled delegation role ID from kode_sessions_list. Select by responsibility. Omit bot_id, agent, model, and reasoning_effort when using a role."},
+                    "bot_id": {"type":"string","description":"Target partner (bot) ID from kode_sessions_list(view='catalog') to delegate directly without a role_id. Omit role_id, agent, model, and reasoning_effort when using bot_id."},
+                    "bot_session_mode": {"type":"string","enum":["child","main"],"description":"Delivery mode for partner targets: 'child' (default, isolated child session under the partner) or 'main' (queue to the partner's main session)."},
+                    "delegation_chain": {"type":"array","items":{"type":"string"},"description":"Optional propagated partner delegation chain for cycle detection."},
                     "agent": {"type": "string", "description": "Agent backend key or display name (defaults to caller/bot backend)"},
                     "model": {"type": "string", "description": "Optional model override"},
                     "reasoning_effort": {"type":"string","description":"Optional supported reasoning effort for the selected model"},
@@ -800,6 +838,7 @@ pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> 
     let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, &bridge_ctx, &caller, bot.as_ref(), &settings));
     value["workspaces"] = json!(workspace_catalog(&hub));
     value["agentConfigurations"] = json!(agents);
+    value["bots"] = json!(bot_catalog(&hub, bot.as_ref()));
     value["sessionNaming"] = json!(crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)));
     Ok(Json(value))
 }
@@ -1244,6 +1283,880 @@ fn cached_create(hub: &Hub, state_key: &str, fingerprint: &str) -> Result<Option
     Ok(None)
 }
 
+const MAX_DELEGATION_DEPTH: usize = 8;
+
+#[derive(Clone, Debug, Default)]
+struct DelegationLineage {
+    chain: Vec<String>,
+    depth: usize,
+    remaining_depth: Option<usize>,
+}
+
+fn read_delegation_lineage(
+    hub: &Hub,
+    caller: &CallerCtx,
+    caller_bot: Option<&bots::Bot>,
+    args: &Value,
+) -> Result<DelegationLineage> {
+    use crate::messaging::session_tree;
+
+    let mut chain: Vec<String> = Vec::new();
+    let mut stored_depth: Option<usize> = None;
+    let mut remaining_depth: Option<usize> = None;
+
+    let mut caller_keys = session_keys(hub, &caller.session_id);
+    if let Some(id) = caller.runtime_id {
+        let id_str = id.to_string();
+        if !caller_keys.contains(&id_str) {
+            caller_keys.push(id_str);
+        }
+        let gui_key = format!("kode:runtime:gui:{id}");
+        if !caller_keys.contains(&gui_key) {
+            caller_keys.push(gui_key);
+        }
+    }
+
+    for key in &caller_keys {
+        if let Some(meta) = hub.ext.store.state(&format!("role_session:{key}"))? {
+            if let Some(items) = meta["delegationChain"].as_array() {
+                for item in items.iter().filter_map(Value::as_str) {
+                    if valid_id(item) && !chain.iter().any(|existing| existing == item) {
+                        chain.push(item.to_owned());
+                    }
+                }
+            }
+            if let Some(depth) = meta["delegationDepth"].as_u64() {
+                let d = depth as usize;
+                stored_depth = Some(stored_depth.map_or(d, |cur| cur.max(d)));
+            }
+            if let Some(rem) = meta["remainingDepth"].as_u64() {
+                let r = rem as usize;
+                remaining_depth = Some(remaining_depth.map_or(r, |cur| cur.min(r)));
+            }
+        }
+    }
+
+    if let Some(raw_chain) = args.get("delegation_chain").filter(|v| !v.is_null()) {
+        let items = raw_chain
+            .as_array()
+            .ok_or_else(|| bad("delegation_chain must be an array of IDs"))?;
+        if items.len() > 16 {
+            return Err(bad("delegation_chain exceeds maximum length"));
+        }
+        for item in items {
+            let id = item
+                .as_str()
+                .map(str::trim)
+                .filter(|s| valid_id(s))
+                .ok_or_else(|| bad("delegation_chain contains an invalid ID"))?;
+            if !chain.iter().any(|existing| existing == id) {
+                chain.push(id.to_owned());
+            }
+        }
+    }
+
+    if let Some(owner) = caller_bot {
+        if !chain.iter().any(|existing| existing == &owner.id) {
+            chain.push(owner.id.clone());
+        }
+    }
+
+    let tree = hub.store.document(session_tree::DOCUMENT)?;
+    let links = &tree["value"]["links"];
+    let tree_depth = caller_keys
+        .iter()
+        .map(|key| session_tree::depth(links, key))
+        .max()
+        .unwrap_or(0);
+    let chain_depth = chain.len().saturating_sub(1);
+    let depth = stored_depth.unwrap_or(0).max(tree_depth).max(chain_depth);
+
+    Ok(DelegationLineage {
+        chain,
+        depth,
+        remaining_depth,
+    })
+}
+
+fn check_delegation_guard(
+    lineage: &DelegationLineage,
+    caller_bot: Option<&bots::Bot>,
+    target_bot_id: Option<&str>,
+    role: Option<&delegation_roles::Role>,
+) -> Result<(Vec<String>, usize, Option<usize>)> {
+    if let Some(target_id) = target_bot_id {
+        if caller_bot.is_some_and(|owner| owner.id == target_id) {
+            return Err(bad(format!(
+                "cannot delegate to partner itself '{target_id}' (ERR_SELF_DELEGATION)"
+            )));
+        }
+        if lineage.chain.iter().any(|id| id == target_id) {
+            return Err(bad(format!(
+                "delegation cycle detected: {} -> {target_id} (ERR_DELEGATION_CYCLE)",
+                lineage.chain.join(" -> ")
+            )));
+        }
+    }
+
+    if lineage.remaining_depth == Some(0) {
+        return Err(forbidden("delegation exceeds maxDepth (ERR_MAX_DEPTH_EXCEEDED)"));
+    }
+    if let Some(role) = role {
+        if let Some(max) = role.max_depth {
+            if lineage.depth >= usize::from(max) {
+                return Err(forbidden(format!(
+                    "delegation role {} exceeds maxDepth ({max}) (ERR_MAX_DEPTH_EXCEEDED)",
+                    role.id
+                )));
+            }
+        }
+    }
+    if lineage.depth >= MAX_DELEGATION_DEPTH {
+        return Err(forbidden(format!(
+            "delegation exceeds maximum depth ({MAX_DELEGATION_DEPTH}) (ERR_MAX_DEPTH_EXCEEDED)"
+        )));
+    }
+
+    let next_depth = lineage.depth.saturating_add(1);
+    let from_parent = lineage.remaining_depth.map(|rem| rem.saturating_sub(1));
+    let from_role = role
+        .and_then(|r| r.max_depth)
+        .map(|max| usize::from(max).saturating_sub(next_depth));
+    let next_remaining = match (from_parent, from_role) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let mut next_chain = lineage.chain.clone();
+    if let Some(target_id) = target_bot_id {
+        if !next_chain.iter().any(|existing| existing == target_id) {
+            next_chain.push(target_id.to_owned());
+        }
+    }
+
+    Ok((next_chain, next_depth, next_remaining))
+}
+
+fn resolve_main_session_principal(
+    hub: &Hub,
+    bridge_ctx: &crate::Ctx,
+    target_bot: &bots::Bot,
+) -> Result<Option<(String, &'static str)>> {
+    if let Some(sid) = super::relay::main_principal(hub, target_bot) {
+        let rt = target_bot
+            .main_session
+            .as_ref()
+            .map(|main| if main.runtime == "gui" { "tui" } else { "dsh" })
+            .unwrap_or("dsh");
+        return Ok(Some((sid, rt)));
+    }
+    let Some(main) = target_bot.main_session.as_ref() else {
+        return Ok(None);
+    };
+    let sessions = hub.store.sessions()?;
+    if sessions
+        .iter()
+        .any(|session| session.address.session_id == main.session_id)
+    {
+        let rt = if main.runtime == "gui" { "tui" } else { "dsh" };
+        return Ok(Some((main.session_id.clone(), rt)));
+    }
+    let live = bridge_ctx.runtimes.directory(None, true);
+    let aliases = session_keys(hub, &main.session_id);
+    if let Some(row) = bots::live_main(&live, main, &aliases) {
+        if let Some(id) = row["local_id"].as_u64() {
+            let dto = &row["dto"];
+            if dto["runtime"] == "gui" {
+                let sid = format!("kode:runtime:gui:{id}");
+                hub.store.register(RegisterRequest {
+                    session_id: sid.clone(),
+                    title: target_bot.name.clone(),
+                    runtime: "kode".into(),
+                    owner_token: hub.store.db_token(&sid)?,
+                })?;
+                hub.native.lock().insert(sid.clone(), id);
+                return Ok(Some((sid, "tui")));
+            }
+            if let Some(rsid) = dto["runtime_session_id"].as_str().filter(|s| !s.is_empty()) {
+                return Ok(Some((rsid.to_owned(), "dsh")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn exec_bot_delegation(
+    hub: &Arc<Hub>,
+    bridge_ctx: &Arc<crate::Ctx>,
+    caller: &CallerCtx,
+    caller_bot: Option<&bots::Bot>,
+    args: &Value,
+    policy_ceiling: Option<&str>,
+    title: String,
+    task_text: &str,
+    state_key: &str,
+    fingerprint: &str,
+    role_id: Option<&str>,
+    role_limits: Option<delegation_roles::Role>,
+    target_bot_id: &str,
+    bot_session_mode: delegation_roles::BotSessionMode,
+    saved_route: Option<&Value>,
+) -> Result<Value> {
+    if let Some(node) = args["node_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !matches!(*s, "local" | "self") && *s != hub.node_id())
+    {
+        return Err(bad(format!(
+            "Cross-device node_id '{node}' does not support partner (bot) delegation yet"
+        )));
+    }
+
+    let (_, roster) = bots::roster(hub)?;
+    let target_bot = roster
+        .bots
+        .iter()
+        .find(|candidate| candidate.id == target_bot_id)
+        .cloned()
+        .ok_or_else(|| {
+            bad(format!(
+                "target partner '{target_bot_id}' is deleted or unavailable (ERR_BOT_UNAVAILABLE)"
+            ))
+        })?;
+
+    let lineage = read_delegation_lineage(hub, caller, caller_bot, args)?;
+    let (next_chain, next_depth, next_remaining) = check_delegation_guard(
+        &lineage,
+        caller_bot,
+        Some(&target_bot.id),
+        role_limits.as_ref(),
+    )?;
+
+    if let Some(role) = &role_limits {
+        use crate::messaging::session_tree;
+        if let Some(max) = role.max_children {
+            let tree = hub.store.document(session_tree::DOCUMENT)?;
+            let links = &tree["value"]["links"];
+            let parent_keys = session_keys(hub, &caller.session_id);
+            let resume = saved_route.and_then(|row| row["target_session_id"].as_str());
+            if session_tree::active_role_children(hub, links, &parent_keys, &role.id, resume)?
+                >= usize::from(max)
+            {
+                return Err(Error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!("delegation role {} reached maxChildren ({max})", role.id),
+                ));
+            }
+        }
+    }
+
+    let task_id = args["task_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(tid) = task_id.as_deref() {
+        let Some(bot_owner) = caller_bot else {
+            return Err(forbidden("task_id can only be linked from a bot session"));
+        };
+        let existing = hub
+            .ext
+            .store
+            .task(tid)?
+            .ok_or_else(|| Error(StatusCode::NOT_FOUND, format!("task '{tid}' not found")))?;
+        if existing.bot != bot_owner.id {
+            return Err(forbidden("cannot link a task belonging to another bot"));
+        }
+    }
+
+    let combined_bot_ceiling = match (
+        caller_bot.map(|b| b.permission_ceiling.as_str()),
+        Some(target_bot.permission_ceiling.as_str()),
+    ) {
+        (Some(a), Some(b)) => Some(if permission_rank(a) <= permission_rank(b) { a } else { b }),
+        (a, b) => a.or(b),
+    };
+    let role_read_only = role_limits
+        .as_ref()
+        .is_some_and(|role| role.read_only == Some(true));
+    let permission_mode = resolve_permission_mode(
+        caller.permission_mode.as_deref(),
+        combined_bot_ceiling,
+        args["permission_mode"].as_str(),
+        policy_ceiling,
+        role_limits
+            .as_ref()
+            .map(|role| (role_read_only, role.permission_ceiling.as_deref())),
+    )?;
+
+    let saved_runtime = saved_route.and_then(|saved| saved["runtime"].as_str());
+    let requested_runtime = match saved_runtime.or_else(|| args["runtime"].as_str()).map(str::trim) {
+        Some("tui" | "gui") => "gui",
+        Some("dsh" | "view") => "dsh",
+        Some("") | None => {
+            if caller.runtime == "dsh" && bridge_ctx.runtimes.available("dsh") {
+                "dsh"
+            } else if bridge_ctx.runtimes.available("gui") {
+                "gui"
+            } else if bridge_ctx.runtimes.available("dsh") {
+                "dsh"
+            } else {
+                "gui"
+            }
+        }
+        Some(other) => {
+            return Err(bad(format!(
+                "unsupported runtime '{other}' (expected 'tui' or 'dsh')"
+            )))
+        }
+    };
+
+    let task_body_base = if let Some(tid) = task_id.as_deref() {
+        format!(
+            "{task_text}\n\n——\n这是任务 {tid} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。"
+        )
+    } else {
+        task_text.to_owned()
+    };
+    let chain_line = if next_chain.is_empty() {
+        String::new()
+    } else {
+        format!("Delegation chain: {}\n", next_chain.join(" -> "))
+    };
+    let msg_key = format!("create-{}", &store::digest(state_key)[..32]);
+
+    // Mode 1: Deliver directly to the partner's main session (queued, non-interrupting).
+    if bot_session_mode == delegation_roles::BotSessionMode::Main {
+        if let Some((main_sid, main_rt)) =
+            resolve_main_session_principal(hub, bridge_ctx, &target_bot)?
+        {
+            let assignment = format!(
+                "Task assigned by `{}` on node `{}`.\nTitle: {}\nPartner: {} ({})\n{}\n{}\n\nWhen you have questions, progress updates, or your final summary, report back with `kode_sessions_send` to `node_id=\"{}\"`, `session_id=\"{}\"`.",
+                caller.session_id,
+                hub.node_id(),
+                title,
+                target_bot.name,
+                target_bot.id,
+                chain_line,
+                task_body_base,
+                hub.node_id(),
+                caller.session_id,
+            );
+            let message = hub.send(
+                &caller.session_id,
+                SendRequest {
+                    source: Some(caller.session_id.clone()),
+                    target: Address {
+                        node_id: hub.node_id().to_owned(),
+                        session_id: main_sid.clone(),
+                    },
+                    content: assignment,
+                    title: Some(title.clone()),
+                    idempotency_key: msg_key,
+                    in_reply_to: None,
+                    interrupt: false,
+                    ttl_seconds: 86_400,
+                },
+            )?;
+            let mut response = json!({
+                "created": false,
+                "delivered_to_main": true,
+                "runtime": main_rt,
+                "target": {
+                    "node_id": hub.node_id(),
+                    "session_id": main_sid,
+                },
+                "title": title,
+                "agent": target_bot.backend_key,
+                "permission_mode": permission_mode,
+                "task_id": task_id,
+                "message_id": message.id,
+                "delivery_status": message.status,
+                "target_kind": "bot",
+                "bot_id": target_bot.id,
+                "bot_name": target_bot.name,
+                "bot_session_mode": "main",
+                "delegation_chain": next_chain,
+            });
+            if let Some(model) = &target_bot.model {
+                response["model"] = json!(model);
+            }
+            if let Some(id) = role_id {
+                response["role_id"] = json!(id);
+                if role_read_only {
+                    response["roleReadOnly"] = json!(true);
+                }
+            }
+            hub.ext.store.set_state(
+                state_key,
+                &json!({
+                    "fingerprint": fingerprint,
+                    "status": "completed",
+                    "result": response,
+                }),
+            )?;
+            return Ok(response);
+        }
+        // If target_bot has no registered main session yet, bootstrap one below.
+    }
+
+    // Mode 2: Child session (or bootstrapping initial main session for target_bot).
+    let explicit_cwd = args["workspace"]
+        .as_str()
+        .or_else(|| args["cwd"].as_str())
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let cwd = if explicit_cwd {
+        resolve_target_cwd(hub, caller, Some(&target_bot), args)?
+    } else {
+        target_bot
+            .ensure_workspace(&roster.root())
+            .map_err(|e| bad(format!("cannot prepare partner workspace: {e}")))?
+    };
+    let _ = bot_prompt::repair_bot_skill_links(&target_bot.home(&roster.root()), &target_bot.skills);
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let worktree_options = worktree_option(&args["worktree"])?;
+    let worktree = match &worktree_options {
+        Some(options) => {
+            let text = |name: &str| {
+                options[name]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            let input = worktrees::CreateInput {
+                repo_path: cwd_str.clone(),
+                branch: text("branch"),
+                base_ref: text("base_branch"),
+                merge_policy: text("merge_policy"),
+                owner_session_id: None,
+                task_id: task_id.clone(),
+                purpose: text("purpose").or_else(|| Some(title.clone())),
+                request_id: Some(format!("sc.{}", &store::digest(state_key)[..40])),
+                parent_path: match text("parent").as_deref() {
+                    Some("none") => Some("none".into()),
+                    _ => caller
+                        .cwd
+                        .as_deref()
+                        .and_then(|cwd| worktrees::managed_parent(hub, Path::new(cwd))),
+                },
+                source: Some("mcp".into()),
+            };
+            let owner = hub.clone();
+            let created = tokio::task::spawn_blocking(move || worktrees::create(&owner, input))
+                .await
+                .map_err(anyhow::Error::from)?
+                .map_err(|e| bad(format!("cannot create worktree: {e}")))?;
+            Some(created)
+        }
+        None => None,
+    };
+    let cwd_str = worktree
+        .as_ref()
+        .and_then(|w| w["path"].as_str())
+        .map(str::to_owned)
+        .unwrap_or(cwd_str);
+
+    let backend_key = if requested_runtime == "dsh" {
+        let agents_doc = crate::messaging::agent_authority::document(hub)
+            .await
+            .ok()
+            .map(|doc| doc["value"].clone())
+            .unwrap_or(Value::Null);
+        agents_doc["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["id"].as_str())
+            .find(|id| {
+                *id == target_bot.backend_key
+                    || agents_doc["desktop_ids"][id] == target_bot.backend_key
+            })
+            .map(|id| format!("dsh:{id}"))
+            .unwrap_or_else(|| target_bot.backend_key.clone())
+    } else {
+        resolve_backend_key(
+            hub,
+            bridge_ctx,
+            caller,
+            Some(&target_bot),
+            Some(&target_bot.backend_key),
+        )
+        .await?
+    };
+    let mut model = target_bot.model.clone();
+    let persona = bot_prompt::effective_prompt(hub, &target_bot);
+    let is_main_bootstrap = bot_session_mode == delegation_roles::BotSessionMode::Main;
+    let mut create_payload = json!({
+        "backend_key": backend_key,
+        "cwd": cwd_str,
+        "permission_mode": permission_mode,
+        "title": if is_main_bootstrap { target_bot.name.clone() } else { title.clone() },
+        "system_prompt": persona,
+        "bot_runtime": {
+            "botId": target_bot.id,
+            "child": !is_main_bootstrap,
+        },
+    });
+    if role_limits.is_some() {
+        create_payload["rolePermissionCeiling"] = json!(permission_mode);
+        if role_read_only {
+            create_payload["roleReadOnly"] = json!(true);
+        }
+    }
+    if let Some(m) = &model {
+        create_payload["model"] = json!(m);
+    }
+
+    let rid = format!("st.{}", &store::digest(state_key)[..40]);
+    let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) =
+        if requested_runtime == "dsh" {
+            if !bridge_ctx.runtimes.available("dsh") {
+                return Err(Error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DSH runtime is not currently online".into(),
+                ));
+            }
+            let dto = bridge_ctx
+                .runtimes
+                .request("dsh", None, "create_session", create_payload, &rid)
+                .await
+                .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            if model.is_none() {
+                model = dto["model"].as_str().map(str::to_owned);
+            }
+            let dsh_sid = dto["runtime_session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    Error(
+                        StatusCode::BAD_GATEWAY,
+                        "DSH did not return runtime_session_id".into(),
+                    )
+                })?
+                .to_owned();
+            let pub_id = dto["id"].as_u64();
+            for _ in 0..40 {
+                if hub
+                    .store
+                    .sessions()?
+                    .iter()
+                    .any(|s| s.address.session_id == dsh_sid)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
+        } else if bridge_ctx.runtimes.available("gui") {
+            let dto = bridge_ctx
+                .runtimes
+                .request("gui", None, "create_session", create_payload, &rid)
+                .await
+                .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            if model.is_none() {
+                model = dto["model"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+            }
+            let pub_id = dto["id"].as_u64().ok_or_else(|| {
+                Error(
+                    StatusCode::BAD_GATEWAY,
+                    "GUI runtime did not return session id".into(),
+                )
+            })?;
+            let sid = format!("kode:runtime:gui:{pub_id}");
+            hub.store.register(RegisterRequest {
+                session_id: sid.clone(),
+                title: title.clone(),
+                runtime: "kode".into(),
+                owner_token: hub.store.db_token(&sid)?,
+            })?;
+            hub.native.lock().insert(sid.clone(), pub_id);
+            let adopt_id = dto["session_uuid"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| sid.clone());
+            (sid, adopt_id, Some(pub_id), "gui", dto)
+        } else {
+            let (status, dto) =
+                crate::mobile_setup::execute(bridge_ctx.clone(), "create_session", create_payload)
+                    .await;
+            if status >= 400 {
+                let msg = dto["detail"]
+                    .as_str()
+                    .or_else(|| dto["error"].as_str())
+                    .unwrap_or("failed to create local session");
+                return Err(Error(StatusCode::BAD_REQUEST, msg.to_owned()));
+            }
+            if model.is_none() {
+                model = dto["model"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+            }
+            let local_id = dto["id"].as_u64().ok_or_else(|| {
+                Error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "missing local session id".into(),
+                )
+            })?;
+            let uuid = dto["session_uuid"].as_str().filter(|s| !s.is_empty());
+            let sid = uuid
+                .map(|u| format!("kode:{backend_key}:{u}"))
+                .filter(|s| valid_id(s))
+                .unwrap_or_else(|| format!("kode:{}:{local_id}", hub.boot));
+            hub.store.register(RegisterRequest {
+                session_id: sid.clone(),
+                title: title.clone(),
+                runtime: "kode".into(),
+                owner_token: hub.store.db_token(&sid)?,
+            })?;
+            hub.native.lock().insert(sid.clone(), local_id);
+            let adopt_id = uuid.map(str::to_owned).unwrap_or_else(|| sid.clone());
+            (sid, adopt_id, None, "gui", dto)
+        };
+
+    if is_main_bootstrap {
+        let _ = bots::change(
+            hub,
+            bots::Change::SetMainSession {
+                id: target_bot.id.clone(),
+                session: Some(bots::MainSession {
+                    runtime: actual_runtime.to_owned(),
+                    session_id: adopt_key.clone(),
+                }),
+            },
+        );
+    } else {
+        // Persist delegation metadata (chain, depth, permission ceiling) on the child session.
+        let mut metadata = json!({
+            "roleReadOnly": role_read_only,
+            "permissionCeiling": permission_mode,
+            "targetKind": "bot",
+            "targetBotId": target_bot.id,
+            "botSessionMode": "child",
+            "delegationChain": next_chain,
+            "delegationDepth": next_depth,
+        });
+        if let Some(id) = role_id {
+            metadata["roleId"] = json!(id);
+        }
+        if let Some(rem) = next_remaining {
+            metadata["remainingDepth"] = json!(rem);
+        }
+        for alias in [&target_session_id, &adopt_key] {
+            hub.ext
+                .store
+                .set_state(&format!("role_session:{alias}"), &metadata)?;
+        }
+        if let Some(id) = runtime_public_id.or_else(|| dto["id"].as_u64()) {
+            hub.ext
+                .store
+                .set_state(&format!("role_session:{id}"), &metadata)?;
+        }
+        // Adopt under the TARGET bot so the child runs as that partner.
+        let _ = bots::change(
+            hub,
+            bots::Change::Adopt {
+                session: adopt_key.clone(),
+                id: Some(target_bot.id.clone()),
+            },
+        );
+        if target_session_id != adopt_key {
+            let _ = bots::change(
+                hub,
+                bots::Change::Adopt {
+                    session: target_session_id.clone(),
+                    id: Some(target_bot.id.clone()),
+                },
+            );
+        }
+    }
+
+    if let Some(tid) = task_id.as_deref() {
+        let _ = tasks::upsert(
+            hub,
+            tasks::Input {
+                id: Some(tid.to_owned()),
+                session: Some(tasks::SessionRef {
+                    runtime: actual_runtime.to_owned(),
+                    session_id: adopt_key.clone(),
+                    node_id: None,
+                }),
+                ..Default::default()
+            },
+        )?;
+    }
+
+    let task_body = match &worktree {
+        Some(w) => {
+            format!(
+                "{task_body_base}\n\nYou work in a dedicated git worktree on branch `{}` (base `{}`). Commit your work there; when done, merge it back into `{}` per the worktree's merge policy (`{}`) so the primary checkout can be synced and the worktree cleaned up.",
+                w["branch"].as_str().unwrap_or_default(),
+                w["base_branch"].as_str().unwrap_or_default(),
+                w["base_branch"].as_str().unwrap_or_default(),
+                w["worktree"]["merge_policy"]
+                    .as_str()
+                    .unwrap_or("sync_primary"),
+            ) + " After finishing a stage, update its checkpoint with `kode_worktree_set` (comment/status)."
+        }
+        None => task_body_base,
+    };
+    let core_assignment = format!(
+        "Task assigned by `{}` on node `{}`.\nTitle: {}\nWorking directory: {}\nPartner: {} ({})\n{}\n{}\n\nWhen you have questions, progress updates, or your final summary, report back with `kode_sessions_send` to `node_id=\"{}\"`, `session_id=\"{}\"`.",
+        caller.session_id,
+        hub.node_id(),
+        title,
+        cwd_str,
+        target_bot.name,
+        target_bot.id,
+        chain_line,
+        task_body,
+        hub.node_id(),
+        caller.session_id,
+    );
+    let assignment = if dto["system_prompt"] == "applied" || persona.trim().is_empty() {
+        core_assignment
+    } else {
+        format!("{persona}\n\n{core_assignment}")
+    };
+
+    if !is_main_bootstrap {
+        crate::messaging::session_tree::link(
+            &hub.store,
+            crate::messaging::session_tree::Link {
+                child: &target_session_id,
+                child_id: runtime_public_id,
+                child_node_id: None,
+                parent: &caller.session_id,
+                parent_id: None,
+                kind: if task_id.is_some() { "subtask" } else { "helper" },
+                title: &title,
+                agent: dto["agent"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| dto["backend_key"].as_str())
+                    .or(Some(backend_key.as_str())),
+                model: dto["model"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or(model.as_deref()),
+            },
+        );
+    }
+
+    let send_req = SendRequest {
+        source: Some(caller.session_id.clone()),
+        target: Address {
+            node_id: hub.node_id().to_owned(),
+            session_id: target_session_id.clone(),
+        },
+        content: assignment,
+        title: Some(title.clone()),
+        idempotency_key: msg_key,
+        in_reply_to: None,
+        interrupt: !is_main_bootstrap,
+        ttl_seconds: 86_400,
+    };
+    let message = if is_main_bootstrap {
+        hub.send(&caller.session_id, send_req)?
+    } else {
+        hub.send_assignment(&caller.session_id, send_req)?
+    };
+
+    if !is_main_bootstrap && caller_bot.is_some() {
+        super::relay::remember_helper(
+            hub,
+            &target_session_id,
+            &caller.session_id,
+            &message.id,
+            &title,
+            runtime_public_id,
+        );
+    }
+
+    let worktree_summary = match &worktree {
+        Some(w) => {
+            let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
+            let primary =
+                PathBuf::from(w["repository"]["primary_path"].as_str().unwrap_or_default());
+            let (owner, session) = (hub.clone(), target_session_id.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = worktrees::bind_owner(&owner, &path, &session) {
+                    tracing::warn!(error=%e, "worktree not bound to its session");
+                }
+                if let Err(e) = worktrees::link_workspace_parent(&owner, &primary, &path) {
+                    tracing::debug!(error=%e, "worktree parent workspace not recorded");
+                }
+            })
+            .await;
+            json!({
+                "path": w["path"],
+                "branch": w["branch"],
+                "base_branch": w["base_branch"],
+                "merge_policy": w["worktree"]["merge_policy"],
+            })
+        }
+        None => Value::Null,
+    };
+
+    let mut response = json!({
+        "created": true,
+        "runtime": if actual_runtime == "gui" { "tui" } else { "dsh" },
+        "target": {
+            "node_id": hub.node_id(),
+            "session_id": target_session_id,
+        },
+        "runtime_session_id": runtime_public_id,
+        "session_uuid": adopt_key,
+        "title": title,
+        "cwd": cwd_str,
+        "agent": backend_key,
+        "permission_mode": permission_mode,
+        "task_id": task_id,
+        "message_id": message.id,
+        "delivery_status": message.status,
+        "target_kind": "bot",
+        "bot_id": target_bot.id,
+        "bot_name": target_bot.name,
+        "bot_session_mode": bot_session_mode.as_str(),
+        "delegation_chain": next_chain,
+    });
+    if is_main_bootstrap {
+        response["delivered_to_main"] = json!(true);
+    }
+    if let Some(id) = role_id {
+        response["role_id"] = json!(id);
+        if role_read_only {
+            response["roleReadOnly"] = json!(true);
+        }
+    }
+    if let Some(m) = model {
+        response["model"] = json!(m);
+    }
+    if !worktree_summary.is_null() {
+        response["worktree"] = worktree_summary;
+    }
+
+    hub.ext.store.set_state(
+        state_key,
+        &json!({
+            "fingerprint": fingerprint,
+            "status": "completed",
+            "result": response,
+        }),
+    )?;
+
+    Ok(response)
+}
+
 async fn exec_sessions_create(
     hub: &Arc<Hub>,
     bridge_ctx: &Arc<crate::Ctx>,
@@ -1273,6 +2186,61 @@ async fn exec_sessions_create(
     let bucket = u8::from_str_radix(&parent_digest[..2], 16).expect("hex digest") as usize % LOCKS.len();
     let _guard = LOCKS[bucket].lock().await;
 
+    let explicit_bot_mode = if let Some(raw) = args.get("bot_session_mode").filter(|v| !v.is_null()) {
+        let mode_str = raw
+            .as_str()
+            .ok_or_else(|| bad("bot_session_mode must be 'child' or 'main'"))?;
+        let parsed = delegation_roles::BotSessionMode::parse(mode_str)
+            .ok_or_else(|| bad("bot_session_mode must be 'child' or 'main'"))?;
+        Some(parsed)
+    } else {
+        None
+    };
+
+    if args.get("role_id").is_some() && args.get("bot_id").is_some() {
+        return Err(bad("role_id cannot be combined with bot_id"));
+    }
+
+    if let Some(raw_bot_id) = args.get("bot_id") {
+        let bot_id = raw_bot_id
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or_else(|| bad("invalid bot_id"))?;
+        if ["agent", "model", "reasoning_effort", "fast", "model_config"]
+            .iter()
+            .any(|key| args.get(key).is_some())
+        {
+            return Err(bad(
+                "bot_id cannot be combined with agent, model or model options",
+            ));
+        }
+        let mut request = args.clone();
+        request.sort_all_objects();
+        let fingerprint = store::digest(&request.to_string());
+        if let Some(result) = cached_create(hub, &state_key, &fingerprint)? {
+            return Ok(result);
+        }
+        let saved = hub.ext.store.state(&state_key)?;
+        return exec_bot_delegation(
+            hub,
+            bridge_ctx,
+            caller,
+            bot,
+            args,
+            policy_ceiling,
+            title,
+            task_text,
+            &state_key,
+            &fingerprint,
+            None,
+            None,
+            bot_id,
+            explicit_bot_mode.unwrap_or(delegation_roles::BotSessionMode::Child),
+            saved.as_ref(),
+        )
+        .await;
+    }
+
     let role_request = if let Some(raw) = args.get("role_id") {
         let id = raw.as_str().filter(|id| valid_id(id)).ok_or_else(|| bad("invalid role_id"))?;
         if ["agent", "model", "reasoning_effort", "fast", "model_config"].iter().any(|key| args.get(key).is_some()) {
@@ -1288,8 +2256,58 @@ async fn exec_sessions_create(
         }
         Some((id, fingerprint))
     } else {
+        if explicit_bot_mode.is_some() {
+            return Err(bad("bot_session_mode requires bot_id or a bot delegation role_id"));
+        }
         None
     };
+
+    if let Some((id, fingerprint)) = &role_request {
+        let saved = hub.ext.store.state(&state_key)?;
+        let pinned = saved.as_ref().and_then(|record| record.get("route"));
+        let resolved_role = if let Some(snapshot) = pinned {
+            serde_json::from_value::<delegation_roles::Role>(snapshot.clone())
+                .map_err(anyhow::Error::from)?
+        } else {
+            delegation_roles::enabled(hub, bot)
+                .await?
+                .into_iter()
+                .find(|role| role.id == *id)
+                .ok_or_else(|| bad("delegation role is disabled or no longer exists"))?
+        };
+        if resolved_role.effective_target_kind() == delegation_roles::TargetKind::Bot {
+            let target_bot_id = resolved_role
+                .bot_id
+                .as_deref()
+                .filter(|id| valid_id(id))
+                .ok_or_else(|| {
+                    bad("target partner is missing or unavailable (ERR_BOT_UNAVAILABLE)")
+                })?
+                .to_owned();
+            let mode = explicit_bot_mode.unwrap_or_else(|| resolved_role.effective_bot_session_mode());
+            return exec_bot_delegation(
+                hub,
+                bridge_ctx,
+                caller,
+                bot,
+                args,
+                policy_ceiling,
+                title,
+                task_text,
+                &state_key,
+                fingerprint,
+                Some(id),
+                Some(resolved_role),
+                &target_bot_id,
+                mode,
+                saved.as_ref(),
+            )
+            .await;
+        }
+        if explicit_bot_mode.is_some() {
+            return Err(bad("bot_session_mode is only valid for bot delegation targets"));
+        }
+    }
     let explicit_effort = if let Some(value) = args.get("reasoning_effort") {
         let effort = value.as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 64
             && !s.chars().any(char::is_control)).ok_or_else(|| bad("invalid reasoning_effort"))?;
@@ -1491,13 +2509,16 @@ async fn exec_sessions_create(
             role.permission_ceiling.as_deref(),
         )),
     )?;
+    let lineage = read_delegation_lineage(hub, caller, bot, args)?;
+    let (next_chain, next_depth, next_remaining) =
+        check_delegation_guard(&lineage, bot, None, role_limits.as_ref())?;
     if let Some(role) = &role_limits {
         use crate::messaging::session_tree;
         let tree = hub.store.document(session_tree::DOCUMENT)?;
         let links = &tree["value"]["links"];
         let parent_keys = session_keys(hub, &caller.session_id);
         if role.max_depth.is_some_and(|max| parent_keys.iter().any(|key| session_tree::depth(links, key) >= usize::from(max))) {
-            return Err(forbidden(format!("delegation role {} exceeds maxDepth", role.id)));
+            return Err(forbidden(format!("delegation role {} exceeds maxDepth (ERR_MAX_DEPTH_EXCEEDED)", role.id)));
         }
         if let Some(max) = role.max_children {
             let resume = saved_role_route.as_ref().and_then(|row| row["target_session_id"].as_str());
@@ -1762,12 +2783,19 @@ async fn exec_sessions_create(
         (sid, adopt_id, None, "gui", dto)
     };
 
-    if let Some(role) = &role_limits {
-        let metadata = json!({
-            "roleId": role.id,
+    if role_limits.is_some() || !next_chain.is_empty() || next_remaining.is_some() {
+        let mut metadata = json!({
             "roleReadOnly": role_read_only,
             "permissionCeiling": permission_mode,
+            "delegationChain": next_chain,
+            "delegationDepth": next_depth,
         });
+        if let Some(role) = &role_limits {
+            metadata["roleId"] = json!(role.id);
+        }
+        if let Some(rem) = next_remaining {
+            metadata["remainingDepth"] = json!(rem);
+        }
         for alias in [&target_session_id, &adopt_key] {
             hub.ext.store.set_state(&format!("role_session:{alias}"), &metadata)?;
         }

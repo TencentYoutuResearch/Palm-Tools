@@ -17,7 +17,7 @@ mod scheduler;
 mod remote_watch;
 mod policy;
 mod orchestration_tools;
-pub(super) mod session_tools;
+pub(crate) mod session_tools;
 pub(crate) mod tasks;
 mod watch_spec;
 pub(crate) mod watches;
