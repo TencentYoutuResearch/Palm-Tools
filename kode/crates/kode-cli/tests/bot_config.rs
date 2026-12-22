@@ -127,7 +127,7 @@ async fn lifecycle(root: &Path, port: u16, online: bool) {
     let workspace = root.join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let path = workspace.to_str().unwrap();
-    for action in ["add", "add", "set-default", "remove"] {
+    for action in ["add", "add", "remove"] {
         call(
             root,
             port,
@@ -135,14 +135,26 @@ async fn lifecycle(root: &Path, port: u16, online: bool) {
         )
         .await;
     }
+    let rejected = output(
+        root,
+        port,
+        &["bot", "workspace", "set-default", id, path, "--json"],
+    )
+    .await;
+    assert!(
+        !rejected.status.success(),
+        "set-default to a project path must be rejected: {}",
+        String::from_utf8_lossy(&rejected.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("botHome")
+            || String::from_utf8_lossy(&rejected.stderr).contains("default_cwd"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
     let workspaces = call(root, port, &["bot", "workspace", "list", id, "--json"]).await;
     assert_eq!(workspaces["workspaces"], json!([]));
-    assert_eq!(
-        workspaces["default_cwd"],
-        kode_core::pty::simplify_windows_path(&workspace.canonicalize().unwrap())
-            .to_str()
-            .unwrap()
-    );
+    assert!(workspaces["default_cwd"].is_null());
     call(
         root,
         port,
