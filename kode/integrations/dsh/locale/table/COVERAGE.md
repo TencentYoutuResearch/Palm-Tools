@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2767** 条（其中带占位符的模板 key 367 条）
+- 字典收录源文案：**2773** 条（其中带占位符的模板 key 370 条）
 - 尚未收录的 UI 文案：**137** 条（出现 141 次）
 - 需人工判断的中文字符串：**155** 条（出现 161 次）
 - 其中仍是模板串（`${…}`）：**151** 条（出现 157 次）
@@ -156,8 +156,8 @@
 - `42` 已送达
 - `42` 对方处理中
 - `42` 已回复
-- `133` 回执读取失败
-- `155` 派发失败
+- `134` 回执读取失败
+- `156` 派发失败
 
 ### src/agent-client/desktop-panels.js
 
@@ -250,8 +250,8 @@
 | src/agent-client/bots-page.js | 257 |  : ''}。你会通过看板管理任务，清晰简洁地向用户汇报进展，并在遇到重要决策或风险时主动询问用户。 |
 | src/agent-client/bot-profile.js | 2426 |  : mcpCount > 0 ? `${mcpCount} 项关联` :  |
 | src/agent-client/mentions.js | 571 |  ? (isRemote ? `远程伙伴 · ${data.node}` :  |
-| src/agent-client/composer.js | 262 |  ? `${who} 未能接收：${receipt.detail \|\|  |
-| src/agent-client/composer.js | 261 |  ? `已派发给 ${who}（${receipt.detail \|\|  |
+| src/agent-client/composer.js | 263 |  ? `${who} 未能接收：${receipt.detail \|\|  |
+| src/agent-client/composer.js | 262 |  ? `已派发给 ${who}（${receipt.detail \|\|  |
 | src/agent-client/mentions.js | 572 |  ? `远程机器 (${transportLabel(data.transport)}${data.online ===  |
 | src/agent-client/shared-conversation.js | 43 |  }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join( |
 | src/agent-client/worktrees-page.js | 232 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
@@ -392,9 +392,9 @@
 | src/agent-client/session-messaging.js | 214 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
 | src/agent-client/capability-hub.js | 616 | 来源: ${item.sourceId} |
 | src/agent-client/attachment-previews.js | 80 | 查看 ${item.name} |
-| src/agent-client/composer.js | 259 | 正在派发给 ${who}… |
-| src/agent-client/composer.js | 263 | 派发失败：${receipt.error} |
-| src/agent-client/composer.js | 255 | 派发给 ${who} |
+| src/agent-client/composer.js | 260 | 正在派发给 ${who}… |
+| src/agent-client/composer.js | 264 | 派发失败：${receipt.error} |
+| src/agent-client/composer.js | 256 | 派发给 ${who} |
 | src/agent-client/input-presentation.js | 150 | 清空会话失败（HTTP ${response.status ?? '未知'}），请重试。 |
 | src/agent-client/capability-hub.js | 384 | 点击仅面向「${bot.name}」安装 ${item.name}（普通工作区不加载） |
 | src/agent-client/capability-hub.js | 383 | 点击将 ${item.name} 从「${bot.name}」移出 |

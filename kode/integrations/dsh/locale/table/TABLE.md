@@ -13,21 +13,28 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2767 / 2767 | 100.0% |
-| en | English | 2767 / 2767 | 100.0% |
-| ja | 日本語 | 2669 / 2767 | 96.5% |
-| es | Español | 2664 / 2767 | 96.3% |
-| fr | Français | 2664 / 2767 | 96.3% |
-| de | Deutsch | 2664 / 2767 | 96.3% |
-| ru | Русский | 2664 / 2767 | 96.3% |
-| pt | Português (Brasil) | 2664 / 2767 | 96.3% |
+| zh | 中文 | 2773 / 2773 | 100.0% |
+| en | English | 2773 / 2773 | 100.0% |
+| ja | 日本語 | 2675 / 2773 | 96.5% |
+| es | Español | 2670 / 2773 | 96.3% |
+| fr | Français | 2670 / 2773 | 96.3% |
+| de | Deutsch | 2670 / 2773 | 96.3% |
+| ru | Русский | 2670 / 2773 | 96.3% |
+| pt | Português (Brasil) | 2670 / 2773 | 96.3% |
 
-源文案 2767 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2773 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 按伙伴筛选全局看板 | Filter the global board by partner | パートナーで全体ボードを絞り込む | Filtrar el tablero global por compañero | Filtrer le tableau global par partenaire | Globales Board nach Partner filtern | Фильтровать общую доску по партнёру | Filtrar o quadro global por parceiro |
+| 打开 {name} 的主对话 | Open the main chat with {name} | {name} のメインチャットを開く | Abrir el chat principal con {name} | Ouvrir la discussion principale avec {name} | Hauptchat mit {name} öffnen | Открыть основной чат с {name} | Abrir a conversa principal com {name} |
+| 暂无伙伴。创建伙伴后即可在这里查看任务。 | No partners yet. Create one to see tasks here. | パートナーがいません。作成するとここにタスクが表示されます。 | Aún no hay compañeros. Crea uno para ver sus tareas aquí. | Aucun partenaire. Créez-en un pour voir ses tâches ici. | Noch keine Partner. Erstelle einen Partner, um hier Aufgaben zu sehen. | Партнёров пока нет. Создайте партнёра, чтобы видеть здесь задачи. | Ainda não há parceiros. Crie um para ver as tarefas aqui. |
+| 筛选「{name}」的任务 | Filter tasks for {name} | {name} のタスクを絞り込む | Filtrar tareas de {name} | Filtrer les tâches de {name} | Aufgaben von {name} filtern | Показать задачи партнёра {name} | Filtrar tarefas de {name} |
+| {n} 待处理 | {n} pending | {n} 件待ち | {n} pendientes | {n} en attente | {n} ausstehend | Ожидает: {n} | {n} pendentes |
+| {n} 进行 | {n} in progress | {n} 件が進行中 | {n} en curso | {n} en cours | {n} in Bearbeitung | {n} в работе | {n} em andamento |
+| 仅查看（远端主机） | Read-only (remote host) | 閲覧のみ（リモートホスト） | Solo lectura (host remoto) | Lecture seule (hôte distant) | Schreibgeschützt (Remotehost) | Только чтение (удалённый хост) | Somente leitura (host remoto) |
 | 记忆内容语言 | Memory content language | メモリ内容の言語 | Idioma del contenido de memoria | Langue du contenu de la mémoire | Sprache der Speicherinhalte | Язык содержимого памяти | Idioma do conteúdo da memória |
 | 跟随系统 | Follow system | システム設定に従う | Seguir el sistema | Suivre le système | Systemeinstellung verwenden | Язык системы | Seguir o sistema |
 | 升级 Kode 至 {version} | Update Kode to {version} | Kode を {version} に更新 | Actualizar Kode a {version} | Mettre Kode à jour vers {version} | Kode auf {version} aktualisieren | Обновить Kode до {version} | Atualizar Kode para {version} |
@@ -730,7 +737,7 @@
 | 会话行为 | Session behavior | セッションの動作 | Comportamiento de la sesión | Comportement de la session | Session-Verhalten | Поведение сессии | Comportamento da sessão |
 | 会话在等人处理 | Session awaiting action | セッションが対応待ちです | Sesión a la espera de intervención | Session en attente d’une intervention | Session wartet auf Bearbeitung | Сессия ждёт действий | Sessão aguardando ação |
 | 伙伴读取失败，点击重试 | Failed to load partner, click to retry | パートナーの読み込みに失敗しました。クリックして再試行 | No se pudo cargar el compañero, haz clic para reintentar | Échec du chargement du partenaire, cliquez pour réessayer | Partner konnte nicht geladen werden, zum Wiederholen klicken | Не удалось загрузить партнёра, нажмите для повтора | Falha ao ler o parceiro, clique para tentar novamente |
-| 伙伴看板 | Partner board | パートナーボード | Tablero de compañeros | Tableau des partenaires | Partner-Board | Доска партнёра | Quadro de parceiros |
+| 伙伴看板 | Partner Board | パートナーボード | Tablero de compañeros | Tableau des partenaires | Partner-Board | Доска партнёра | Quadro de parceiros |
 | 伙伴空间目录 | Partner space directory | パートナースペースのディレクトリ | Directorio del espacio del compañero | Répertoire de l’espace du partenaire | Partnerbereich-Verzeichnis | Каталог пространства партнёра | Diretório do espaço do parceiro |
 | 伙伴每次要做什么 | What the partner should do each time | パートナーが毎回行うこと | Qué debe hacer el compañero cada vez | Ce que le partenaire doit faire à chaque fois | Was der Partner jedes Mal tun soll | Что партнёр должен делать каждый раз | O que o parceiro deve fazer a cada vez |
 | 伙伴设置 | Partner settings | パートナー設定 | Ajustes del compañero | Paramètres du partenaire | Partner-Einstellungen | Настройки партнёра | Configurações do parceiro |
@@ -2095,7 +2102,6 @@
 | 远端会话显示失败。 | Could not display the remote conversation. | リモート会話を表示できませんでした。 | No se pudo mostrar la conversación remota. | Impossible d’afficher la conversation distante. | Die Remotesitzung konnte nicht angezeigt werden. | Не удалось отобразить удалённый сеанс. | Não foi possível exibir a conversa remota. |
 | {n} 连接器 | {n} connectors | {n} 件のコネクタ | {n} conectores | {n} connecteurs | {n} Konnektoren | Коннекторов: {n} | {n} conectores |
 | {n} 技能 | {n} skills | {n} 件のスキル | {n} habilidades | {n} compétences | {n} Skills | Навыков: {n} | {n} habilidades |
-| {n} 待处理 | {n} pending | {n} 件待ち | {n} pendientes | {n} en attente | {n} ausstehend | Ожидает: {n} | {n} pendentes |
 | {n} 未读 | {n} unread | {n} 件未読 | {n} sin leer | {n} non lus | {n} ungelesen | Непрочитано: {n} | {n} não lidas |
 | {n} 任务 | {n} tasks | {n} 件のタスク | {n} tareas | {n} tâches | {n} Aufgaben | Задач: {n} | {n} tarefas |
 | 创建伙伴 | Create Partner | パートナーを作成 | Crear socio | Créer un partenaire | Partner erstellen | Создать партнёра | Criar parceiro |
