@@ -114,6 +114,9 @@
       if (Array.isArray(value?.bots) && typeof publishBots === 'function') publishBots({ data: value, error: '' })
       else if (typeof refreshBots === 'function') await refreshBots()
       const mainSessionId = partnerBot.main_session_id ?? target?.sessionId
+      if (mainSessionId && typeof setSessionAvatarHint === 'function') {
+        setSessionAvatarHint(host, mainSessionId, nextAvatar, { partnerMain: true, botId: partnerBot.id, source: 'user-save' })
+      }
       if (nextAvatar == null && mainSessionId && typeof projectCall === 'function') {
         await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: mainSessionId, avatarId: null } }).catch(() => {})
       }
@@ -126,7 +129,11 @@
       if (typeof stores !== 'undefined') for (const entry of stores.values()) if (entry !== mainStore) void entry.load()
       return
     }
-    if (target.sessionId) await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: target.sessionId, avatarId } })
+    if (target.sessionId) {
+      await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: target.sessionId, avatarId } })
+      if (avatarId && typeof setSessionAvatarHint === 'function') setSessionAvatarHint(host, target.sessionId, avatarId, { source: 'user-save' })
+      else if (!avatarId && typeof clearSessionAvatarHint === 'function') clearSessionAvatarHint(host, target.sessionId)
+    }
     else await call({ action: 'agent-avatar', profileId: target.profile.id, avatarId }, undefined, false, host)
     await refreshWorkspaceDirectory()
     for (const entry of stores.values()) void entry.load()
