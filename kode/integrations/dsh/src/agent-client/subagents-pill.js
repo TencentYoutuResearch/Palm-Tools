@@ -49,8 +49,8 @@
     const entries = subagentEntries({ childSessions, subagents })
     const floor = entries.reduce((latest, entry) => Math.max(latest, entry.recent_floor ?? 0), turnFloor ?? 0)
     return entries.filter(entry => {
-      if (isActiveEntry(entry)) return true
       if (entry.archived) return false
+      if (isActiveEntry(entry)) return true
       const activity = Math.max(entry.started_at ?? 0, entry.last_active_at ?? 0)
       if (floor && activity) return activity >= floor
       if (turnSeq && entry.seq) return entry.seq >= turnSeq
@@ -516,9 +516,19 @@
     const children = useProjection?.('kodeNativeSubagents')
     const activity = useProjection?.('kodeSessionActivity')
     const turns = useProjection?.('turnOutline') ?? []
-    const childRelay = useProjection?.('kodeSessionPanel', state =>
-      state?.relays?.findLast(row => row.relation === 'child_assignment' || row.relation === 'child_report')?.id)
-    useEffect(() => { if (childRelay) void refreshSessionTree() }, [childRelay])
+    const relayRevision = useProjection?.('kodeSessionPanel', state => {
+      const relays = state?.relays
+      return relays?.length ? `${relays.length}:${relays.at(-1)?.id}` : ''
+    })
+    useEffect(() => {
+      if (!relayRevision) return
+      let stale = false
+      // An in-flight poll may have read the tree before this relay was published.
+      void Promise.resolve(sessionTreeStore.pending).then(() => {
+        if (!stale) return refreshSessionTree()
+      })
+      return () => { stale = true }
+    }, [relayRevision])
     const links = useLinkedSessions()
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}

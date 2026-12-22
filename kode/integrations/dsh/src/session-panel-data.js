@@ -10,7 +10,6 @@ const relaySchema = z.object({
   id: z.string(), nodeId: z.string(), sessionId: z.string(), content: z.string(),
   direction: z.enum(['received', 'sent']), reply: z.boolean(), status: z.string().optional(),
   deliveryStatus:z.string().optional(), receiptSeq:z.number().optional(),
-  relation: z.enum(['child_assignment', 'child_report', 'peer_request', 'peer_reply']).optional(),
   title: z.string().optional(), replyTo: z.string().optional(), answered: z.literal(true).optional(),
 })
 const viewSchema = z.object({ reviews: z.array(reviewSchema), relays: z.array(relaySchema) })
@@ -101,14 +100,13 @@ function relayToolResult(result) {
 }
 
 function relayFromRow(row, direction) {
-  const { id, content, status, in_reply_to, title, relation } = row ?? {}
+  const { id, content, status, in_reply_to, title } = row ?? {}
   const peer = direction === 'sent' ? row?.target : row?.source
   const nodeId = peer?.node_id, sessionId = peer?.session_id
   if (![id, nodeId, sessionId].every(value => typeof value === 'string' && value && value.length <= 256) || typeof content !== 'string') return
   const replyTo = typeof in_reply_to === 'string' && in_reply_to.length <= 160 ? in_reply_to : ''
   return { id, nodeId, sessionId, content: content.slice(0, 1200), direction, reply: Boolean(replyTo),
     ...(replyTo ? { replyTo } : {}),
-    ...(['child_assignment', 'child_report', 'peer_request', 'peer_reply'].includes(relation) ? { relation } : {}),
     ...(validMessageTitle(title) ? { title } : {}),
     ...(typeof status === 'string' ? { status: status.slice(0, 32) } : {}) }
 }
