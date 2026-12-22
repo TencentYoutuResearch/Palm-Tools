@@ -1343,6 +1343,16 @@ async fn tasks(s: &Server, change: Value) -> (reqwest::StatusCode, Value) {
     (response.status(), response.json().await.unwrap())
 }
 
+async fn notify_main(s: &Server, body: Value) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/workbench/notify-main", s.url))
+        .bearer_auth(ADMIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
 async fn inputs_containing(recorded: &Arc<Mutex<Recorded>>, needle: &str) -> String {
     for _ in 0..100 {
         if let Some(found) = recorded.lock().inputs.iter().find(|t| t.contains(needle)).cloned() {
@@ -1459,6 +1469,82 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     assert_eq!(rejected["task"]["reason"], "不需要了");
     let told = inputs_containing(&recorded, "【用户已拒绝 · Cancel this request】").await;
     assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了"), "{told}");
+}
+
+#[tokio::test]
+async fn notify_main_api_queues_a_keyed_message_to_the_partner_main() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let main = publish_runtime(
+        &s,
+        "gui",
+        "gui:main",
+        json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()}),
+        json!([]),
+    )
+    .await;
+    let main_id = main["sessions"][0]["id"].as_u64().unwrap();
+    let main_principal = format!("kode:runtime:gui:{main_id}");
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+
+    let body = json!({
+        "owner_partner_id": kit_id,
+        "text": "请处理企微群消息",
+        "key": "wecom-chat.auto.uat_123",
+        "task_id": "uat_123",
+        "partner_task_id": "task-1",
+    });
+    let first = notify_main(&s, body.clone()).await;
+    assert_eq!(first.status(), reqwest::StatusCode::OK);
+    let accepted: Value = first.json().await.unwrap();
+    assert_eq!(accepted["ok"], true);
+    assert_eq!(accepted["delivery"], "accepted");
+
+    let replay = notify_main(&s, body).await;
+    assert_eq!(replay.status(), reqwest::StatusCode::OK);
+    let replay: Value = replay.json().await.unwrap();
+    assert_eq!(replay["ok"], true);
+
+    let messages = s.hub.store.messages().unwrap();
+    let notices: Vec<_> = messages.iter().filter(|message| message.idempotency_key == "wecom-chat.auto.uat_123").collect();
+    assert_eq!(notices.len(), 1, "replaying the same key must not deliver twice");
+    assert_eq!(notices[0].target.session_id, main_principal);
+    assert_eq!(notices[0].content, "请处理企微群消息");
+}
+
+#[tokio::test]
+async fn notify_main_api_validates_requests_and_falls_back_to_live_main_input() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+
+    let unknown = notify_main(&s, json!({"owner_partner_id":"missing","text":"x","key":"notify.unknown"})).await;
+    assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
+    let empty = notify_main(&s, json!({"owner_partner_id":kit_id,"text":"  ","key":"notify.empty"})).await;
+    assert_eq!(empty.status(), reqwest::StatusCode::BAD_REQUEST);
+    let no_main = notify_main(&s, json!({"owner_partner_id":kit_id,"text":"x","key":"notify.no-main"})).await;
+    assert_eq!(no_main.status(), reqwest::StatusCode::CONFLICT);
+
+    publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let accepted = notify_main(&s, json!({
+        "owner_partner_id": kit_id,
+        "text": "请处理未读消息",
+        "task_id": "uat_999",
+    }))
+    .await;
+    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
+    let body: Value = accepted.json().await.unwrap();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["delivery"], "accepted");
+    let input = inputs_containing(&recorded, "请处理未读消息").await;
+    assert_eq!(input, "请处理未读消息");
 }
 
 #[tokio::test]

@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto'
+
 const PREFIX = '/api/v1/messaging/'
 const TASKS = `${PREFIX}workbench/bot-tasks`
 const BOTS = `${PREFIX}workbench/bots`
+const NOTIFY_MAIN = `${PREFIX}workbench/notify-main`
 const KINDS = new Set(['task', 'plan', 'outbound'])
 const STATUSES = new Set(['planned', 'in_progress', 'waiting', 'needs_user', 'done', 'cancelled'])
 const SOURCE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const IDEMPOTENCY_RE = /^[A-Za-z0-9._:-]{1,160}$/
 const CLOSED_STATUSES = new Set(['done', 'cancelled'])
 
 function clean(value, max = 240) {
@@ -16,6 +20,11 @@ function cleanSource(value) {
   const source = clean(value, 64)
   if (!SOURCE_RE.test(source)) throw new Error('source must be 1-64 letters, digits, dot, dash or underscore')
   return source
+}
+
+function cleanKey(value) {
+  const key = clean(value, 160)
+  return IDEMPOTENCY_RE.test(key) ? key : ''
 }
 
 function cleanKind(value, fallback = 'task') {
@@ -261,6 +270,47 @@ export function createKodeBotTasks(admin, {
 
   return {
     forSource,
+    async notifyMain(input = {}, signal) {
+      const ownerPartnerId = clean(input.ownerPartnerId ?? input.owner_partner_id, 120)
+      if (!ownerPartnerId) {
+        return { ok: false, code: 'owner_partner_required', error: 'ownerPartnerId is required' }
+      }
+      const text = typeof input.text === 'string' ? input.text.trim() : ''
+      if (!text) return { ok: false, code: 'text_required', error: 'text is required' }
+      if (Buffer.byteLength(text) > 64 * 1024) {
+        return { ok: false, code: 'text_too_long', error: 'text exceeds 64 KiB' }
+      }
+      const taskId = clean(input.taskId ?? input.task_id, 160)
+      const partnerTaskId = clean(input.partnerTaskId ?? input.partner_task_id, 160)
+      const rawKey = input.key === undefined || input.key === null ? '' : String(input.key).trim()
+      const key = rawKey
+        ? cleanKey(rawKey)
+        : cleanKey(taskId ? `notify-main.${taskId}` : '') || `notify-main-${randomUUID()}`
+      if (!key) {
+        return {
+          ok: false,
+          code: 'invalid_key',
+          error: 'key must be 1-160 ASCII letters, digits, ".", "_", ":", or "-"',
+        }
+      }
+      try {
+        const result = await admin.call(NOTIFY_MAIN, {
+          owner_partner_id: ownerPartnerId,
+          text,
+          key,
+          ...(taskId ? { task_id: taskId } : {}),
+          ...(partnerTaskId ? { partner_task_id: partnerTaskId } : {}),
+        }, signal)
+        if (result?.ok === false) return result
+        return { ...(result && typeof result === 'object' ? result : {}), ok: true }
+      } catch (error) {
+        return {
+          ok: false,
+          code: clean(error?.code, 80) || (error?.endpointMissing ? 'notify_main_unavailable' : 'notify_main_failed'),
+          error: error?.message || String(error),
+        }
+      }
+    },
     async listPartners(signal) {
       return (await roster(signal)).map(partnerView).filter(row => row.id)
     },

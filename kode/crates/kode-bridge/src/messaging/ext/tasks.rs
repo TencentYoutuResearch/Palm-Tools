@@ -5,6 +5,7 @@
 //! outbound messages (`kind: outbound`) wait for the user to send them.
 use super::{attention, store::TaskRecord, Error, Result};
 use crate::messaging::Hub;
+use crate::messaging::model::{MAX_CONTENT_BYTES, valid_id};
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
@@ -765,6 +766,19 @@ pub(super) struct ListQuery {
     bot: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NotifyMainInput {
+    owner_partner_id: String,
+    text: String,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    partner_task_id: Option<String>,
+}
+
 pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Query<ListQuery>) -> Result<Json<Value>> {
     super::admin(&hub, &h)?;
     if let Some(bot) = q.bot.as_deref() {
@@ -800,6 +814,56 @@ pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(chang
         crate::messaging::session_lifecycle::settle_after_completion(&hub).await;
     }
     Ok(Json(applied))
+}
+
+pub(super) async fn notify_main(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<NotifyMainInput>,
+) -> Result<Json<Value>> {
+    super::admin(&hub, &h)?;
+    let owner = input.owner_partner_id.trim();
+    if owner.is_empty() {
+        return Err(bad("owner_partner_id is required"));
+    }
+    crate::messaging::bots::require_explicit_id(owner).map_err(|error| bad(error.to_string()))?;
+    let text = input.text.trim();
+    if text.is_empty() {
+        return Err(bad("text is required"));
+    }
+    if text.len() > MAX_CONTENT_BYTES {
+        return Err(bad(format!("text exceeds {MAX_CONTENT_BYTES} bytes")));
+    }
+    let task_hint = input.task_id.as_deref().or(input.partner_task_id.as_deref()).map(str::trim).filter(|value| !value.is_empty());
+    let key = match input.key.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) if valid_id(value) => value.to_owned(),
+        Some(_) => return Err(bad("key must be 1-160 ASCII letters, digits, '.', '_', ':', or '-'")),
+        None => task_hint
+            .map(|hint| format!("notify-main.{hint}"))
+            .filter(|key| valid_id(key))
+            .unwrap_or_else(|| format!("notify-main-{}", uuid::Uuid::new_v4().simple())),
+    };
+    let (_, roster) = crate::messaging::bots::roster(&hub).map_err(|error| bad(error.to_string()))?;
+    let Some(bot) = roster.bots.iter().find(|bot| bot.id == owner) else {
+        return Err(Error(StatusCode::NOT_FOUND, format!("unknown owner_partner_id: {owner}")));
+    };
+    if bot.main_session.is_none() {
+        return Err(Error(StatusCode::CONFLICT, format!("partner {owner} has no main conversation")));
+    }
+    if !attention::post_to_main(&hub, owner, text.to_owned(), key, None) {
+        return Err(Error(StatusCode::SERVICE_UNAVAILABLE, format!("partner {owner} main conversation is unavailable")));
+    }
+    tracing::debug!(
+        owner_partner_id = owner,
+        task_id = input.task_id.as_deref().unwrap_or_default(),
+        partner_task_id = input.partner_task_id.as_deref().unwrap_or_default(),
+        "notified partner main conversation"
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "owner_partner_id": owner,
+        "delivery": "accepted",
+    })))
 }
 
 pub(in crate::messaging) fn remote_digest_source(hub: &Hub, task: &str) -> Option<(String, String)> {
