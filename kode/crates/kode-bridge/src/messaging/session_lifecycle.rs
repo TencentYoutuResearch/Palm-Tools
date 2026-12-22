@@ -1359,8 +1359,9 @@ mod tests {
         let workspace = super::super::workspaces::ensure(&hub).unwrap();
         let mut value = workspace["value"].clone();
         value["global"]["archivedSessionIds"] = json!(["child", "child-alias", "other"]);
+        let workspace_path = dir.path().join("example").to_string_lossy().into_owned();
         value["tables"]["workspaces"]["test"] = json!({
-            "path": "/tmp/example", "title": "Example", "sessionIds": [],
+            "path": workspace_path, "title": "Example", "sessionIds": [],
             "archivedSessionIds": ["child-alias", "other"],
         });
         hub.store.save_document("workspaces", workspace["revision"].as_u64().unwrap(), value).unwrap();
