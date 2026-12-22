@@ -234,6 +234,8 @@ function createNativeBrowserPage(options, native) {
     observer?.disconnect(); mutations?.disconnect(); intersection?.disconnect()
     window.removeEventListener('resize', schedule); window.removeEventListener('scroll', schedule, true)
     document.removeEventListener('visibilitychange', schedule)
+    document.removeEventListener('transitionend', schedule, true)
+    document.removeEventListener('transitioncancel', schedule, true)
     if (frameRequest != null) cancelAnimationFrame(frameRequest)
     frameRequest = undefined
     host = undefined; lastRect = undefined
@@ -272,9 +274,12 @@ function createNativeBrowserPage(options, native) {
     if (!host) throw new Error('浏览器视图尚未挂载。')
     observer = new ResizeObserver(schedule); observer.observe(host)
     intersection = new IntersectionObserver(schedule); intersection.observe(host)
-    mutations = new MutationObserver(schedule); mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'] })
+    mutations = new MutationObserver(schedule); mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'data-sidebar-right-open'] })
     window.addEventListener('resize', schedule); window.addEventListener('scroll', schedule, true)
     document.addEventListener('visibilitychange', schedule)
+    // The right Sidebar slides via CSS transforms; remeasure once it settles.
+    document.addEventListener('transitionend', schedule, true)
+    document.addEventListener('transitioncancel', schedule, true)
     schedule()
     return detach
   } }
