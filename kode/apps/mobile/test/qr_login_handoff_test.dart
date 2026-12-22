@@ -265,6 +265,8 @@ void main() {
           )
           .first,
     );
+    await tester.ensureVisible(find.text('Pair device'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pair device'));
     await tester.pumpAndSettle();
     expect(find.text('Sign in for CLI host'), findsOneWidget);
@@ -308,6 +310,8 @@ void main() {
           )
           .first,
     );
+    await tester.ensureVisible(find.text('Pair device'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pair device'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
