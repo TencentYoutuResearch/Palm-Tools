@@ -545,6 +545,6 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
   } finally {
     try { ws?.close() } catch {}
     try { chrome.kill('SIGKILL') } catch {}
-    await rm(userDataDir, { recursive: true, force: true })
+    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
