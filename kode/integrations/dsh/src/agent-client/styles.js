@@ -785,35 +785,15 @@ nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data
   --kode-scene-opacity:24%;
   --kode-scene-video-opacity:.56;
   --kode-scene-scrim:color-mix(in srgb,var(--dsw-alias-bg-base),transparent var(--kode-scene-opacity));
-  /* The content root also owns the gutters and the docked panel reserve beside the
-     transcript. Painting a cover-sized wallpaper on it magnifies the artwork into
-     the chat's right half, so both scene layers share the transcript's width axis. */
-  --kode-scene-width:min(max(0px,100% - var(--dsh-chat-end-inset,0px)),var(--dsh-chat-content-width,880px));
-  --kode-scene-feather:linear-gradient(90deg,transparent 0%,#000 12%,#000 88%,transparent 100%);
-  position:relative;
-  isolation:isolate;
-}
-[data-conversation-content][data-kode-scene]::before{
-  content:"";
-  position:absolute;
-  inset-block:0;
-  inset-inline-start:0;
-  inset-inline-end:var(--dsh-chat-end-inset,0px);
-  width:var(--kode-scene-width);
-  margin-inline:auto;
-  z-index:-1;
-  pointer-events:none;
   background-image:linear-gradient(var(--kode-scene-scrim),var(--kode-scene-scrim)),var(--kode-scene-image,none);
   background-size:cover;
   background-position:center;
-  -webkit-mask-image:var(--kode-scene-feather);
-  mask-image:var(--kode-scene-feather);
 }
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]{
   --kode-scene-video-opacity:.62;
 }
 [data-conversation-content]:has(>.kode-scene-video){position:relative;isolation:isolate}
-.kode-scene-video{position:absolute;inset-block:0;inset-inline-start:0;inset-inline-end:var(--dsh-chat-end-inset,0px);width:var(--kode-scene-width,min(100%,var(--dsh-chat-content-width,880px)));margin-inline:auto;z-index:-1;overflow:hidden;pointer-events:none;background:var(--dsw-alias-bg-base);visibility:hidden;-webkit-mask-image:var(--kode-scene-feather,none);mask-image:var(--kode-scene-feather,none)}
+.kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--dsw-alias-bg-base);visibility:hidden}
 .kode-scene-video:has(video[data-frame-ready]),.kode-scene-video:has(video[data-playing="true"]){visibility:visible}
 .kode-scene-video>video{display:block;width:100%;height:100%;object-fit:cover;opacity:var(--kode-scene-opacity)}
 .kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);filter:contrast(1.06) saturate(1.06)}
@@ -824,8 +804,8 @@ body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{back
    leaves the docked <aside data-session-panel> unmounted. That empty gutter
    exposes the macOS frame fill as a large dark block to the right of the chat.
    Drop only the unused reserve: --dsh-chat-end-inset then returns to 0 and the
-   transcript, composer and #261 scene axis all recenter on their own. The rule
-   is more specific than the upstream :has() rule so style order cannot undo it. */
+   transcript and composer recenter on their own. The rule is more specific than
+   the upstream :has() rule so style order cannot undo it. */
 html:not(:has([data-sidebar-right-panel][data-sidebar-right-open])) [data-conversation-content]:has([data-chat-aside] [data-session-panel-probe][data-session-panel-reserve]):not(:has([data-chat-aside] [data-session-panel])){--dsh-chat-end-reserve:0px}
 [data-kode-scene] [data-kode-user-bubble]{background:var(--dsw-specific-bubble,var(--dsw-alias-bg-module-platform));border:.5px solid var(--dsw-alias-border-l2)}
 .kode-editable-avatar{display:inline-flex;position:relative;flex:none}
