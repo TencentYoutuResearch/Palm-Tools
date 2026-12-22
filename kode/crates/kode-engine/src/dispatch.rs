@@ -1342,6 +1342,7 @@ mod cloud_sync_rpc {
                     arg(&args, "sessionId")?,
                     arg(&args, "from")?,
                     arg(&args, "limit")?,
+                    arg(&args, "before")?,
                 )
                 .await?,
             ),

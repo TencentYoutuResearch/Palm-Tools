@@ -87,6 +87,9 @@ class SessionDetailScreen extends ConsumerStatefulWidget {
 class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     with WidgetsBindingObserver {
   static const double _bottomThreshold = 60;
+  static const double _topLoadThreshold = 120;
+  static const int _historyInitialLimit = 1000;
+  static const int _historyOlderPageSize = 500;
 
   /// 顺序的事件列表(message / tool_use 按 ts 升序);meta 不进列表只更新 _meta
   final _items = <_Item>[];
@@ -129,6 +132,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
   bool _historyLoaded = false;
   String? _historyError;
+  bool _historyHasMore = false;
+  bool _historyLoadingOlder = false;
+  int? _historyOldestTs;
   int _lastTs = 0;
 
   /// 已消费到的最高 kode.json/v1 语义 seq;seen 游标只从这个水位推进,
@@ -233,7 +239,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       // (scan_loop 检测到 PTY 屏幕上 prompt 已经消失)时才清。
       if (!mounted) return;
       _subscribeLive();
-      await _loadHistory();
+      await _loadHistory(followLatest: true);
     });
   }
 
@@ -332,32 +338,46 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     });
   }
 
-  Future<void> _loadHistory() async {
+  Future<void> _loadHistory({bool followLatest = false}) async {
     final api = ref.read(apiClientProvider);
     if (api == null) return;
-    if (mounted) {
+    if (mounted && (_items.isEmpty || !_historyLoaded)) {
       setState(() {
         _historyLoaded = false;
         _historyError = null;
       });
     }
+    String? error;
     try {
       final events = await api.getHistory(
         widget.sessionId,
         fromMs: 0,
-        limit: 1000,
+        limit: _historyInitialLimit,
       );
       if (!mounted) return;
+      int? oldest;
       for (final env in events) {
+        if (oldest == null || env.ts < oldest) oldest = env.ts;
         _ingest(env);
+      }
+      if (_historyOldestTs == null) {
+        _historyOldestTs = oldest;
+        _historyHasMore =
+            oldest != null && events.length >= _historyInitialLimit;
+      } else if (oldest != null && oldest < _historyOldestTs!) {
+        _historyOldestTs = oldest;
       }
     } catch (e) {
       debugPrint('[detail session ${widget.sessionId}] history failed: $e');
-      _historyError = e.toString();
+      error = e.toString();
     }
-    if (mounted) {
-      setState(() => _historyLoaded = true);
-      // 历史加载完,自动 scroll 到底(看最新一条)
+    if (!mounted) return;
+    setState(() {
+      _historyLoaded = true;
+      _historyError = _items.isEmpty ? error : null;
+    });
+    if (followLatest && error == null) {
+      // 首次打开:历史加载完自动滚到底,看最新一条。
       _scrollToBottom(animate: false);
     }
     // 打开会话:先读权威三游标账本,再用已消费的 seq 水位推进 seen。
@@ -398,6 +418,74 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
+  /// 拉到顶部/下拉时向前加载一页更早历史,并保持当前阅读位置不跳动。
+  Future<void> _loadOlderHistory() async {
+    final api = ref.read(apiClientProvider);
+    final cursor = _historyOldestTs;
+    if (api == null ||
+        _historyLoadingOlder ||
+        !_historyHasMore ||
+        cursor == null) {
+      return;
+    }
+    _historyLoadingOlder = true;
+    try {
+      final events = await api.getHistory(
+        widget.sessionId,
+        fromMs: 0,
+        limit: _historyOlderPageSize,
+        before: cursor,
+      );
+      if (!mounted) return;
+      final older = events
+          .where((event) => event.ts < cursor)
+          .toList(growable: false);
+      int? oldest;
+      for (final event in older) {
+        if (oldest == null || event.ts < oldest) oldest = event.ts;
+      }
+      if (oldest == null || oldest >= cursor) {
+        _historyHasMore = false;
+        return;
+      }
+      final beforePixels = _scrollCtrl.hasClients
+          ? _scrollCtrl.position.pixels
+          : 0.0;
+      final beforeMax = _scrollCtrl.hasClients
+          ? _scrollCtrl.position.maxScrollExtent
+          : 0.0;
+      for (final event in older) {
+        _ingest(event);
+      }
+      _historyOldestTs = oldest;
+      _historyHasMore = older.length >= _historyOlderPageSize;
+      setState(() {});
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final delta = _scrollCtrl.position.maxScrollExtent - beforeMax;
+      if (delta.abs() > 0.5) {
+        final target = (beforePixels + delta)
+            .clamp(0.0, _scrollCtrl.position.maxScrollExtent)
+            .toDouble();
+        _scrollCtrl.jumpTo(target);
+      }
+    } catch (e) {
+      debugPrint(
+        '[detail session ${widget.sessionId}] older history failed: $e',
+      );
+    } finally {
+      _historyLoadingOlder = false;
+    }
+  }
+
+  Future<void> _handlePullToRefresh() async {
+    if (_historyHasMore && _historyOldestTs != null) {
+      await _loadOlderHistory();
+      return;
+    }
+    await _loadHistory();
+  }
+
   void _scrollToBottom({bool animate = true}) {
     final request = ++_scrollRequestGeneration;
     unawaited(_convergeToBottom(request, animate: animate));
@@ -436,12 +524,22 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
   void _handleScroll() {
     if (!_scrollCtrl.hasClients) return;
-    final shouldShow = _scrollCtrl.position.extentAfter > _bottomThreshold;
-    if (shouldShow == _showScrollToBottom || !mounted) return;
-    setState(() {
-      _showScrollToBottom = shouldShow;
-      if (!shouldShow) _newMessages = false;
-    });
+    final position = _scrollCtrl.position;
+    final shouldShow = position.extentAfter > _bottomThreshold;
+    if (shouldShow != _showScrollToBottom && mounted) {
+      setState(() {
+        _showScrollToBottom = shouldShow;
+        if (!shouldShow) _newMessages = false;
+      });
+    }
+    if (mounted &&
+        _historyLoaded &&
+        _historyHasMore &&
+        !_historyLoadingOlder &&
+        position.pixels <= _topLoadThreshold &&
+        position.maxScrollExtent > _topLoadThreshold) {
+      unawaited(_loadOlderHistory());
+    }
   }
 
   void _jumpToLatestMessage() {
@@ -1424,7 +1522,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                         ),
                         const SizedBox(height: 12),
                         OutlinedButton(
-                          onPressed: _loadHistory,
+                          onPressed: () => _loadHistory(followLatest: true),
                           child: const Text('Retry'),
                         ),
                       ],
@@ -1446,7 +1544,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                     return false;
                   },
                   child: RefreshIndicator(
-                    onRefresh: _loadHistory,
+                    onRefresh: _handlePullToRefresh,
                     edgeOffset: padding.top,
                     child: ListView.builder(
                       physics: const AlwaysScrollableScrollPhysics(),

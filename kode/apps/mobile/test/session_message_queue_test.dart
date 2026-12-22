@@ -13,6 +13,7 @@ class _FakeApiClient extends ApiClient {
   final sent = <String>[];
   var interrupts = 0;
   List<Envelope> history = const [];
+  final historyCalls = <({int? before, int? limit})>[];
   Future<InputDispatchReceipt> Function()? onSend;
 
   _FakeApiClient()
@@ -34,7 +35,15 @@ class _FakeApiClient extends ApiClient {
     int? fromMs,
     int? limit,
     int? afterSeq,
-  }) async => history;
+    int? before,
+  }) async {
+    historyCalls.add((before: before, limit: limit));
+    final take = limit ?? 1000;
+    final source = before == null
+        ? history
+        : history.where((event) => event.ts < before).toList(growable: false);
+    return source.length > take ? source.sublist(source.length - take) : source;
+  }
 
   @override
   Future<InputDispatchReceipt> sendInputText(int id, String text) async {
@@ -890,6 +899,110 @@ void main() {
         find.byKey(const ValueKey('scroll-to-bottom')).hitTestable(),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'scrolling to the top auto-loads older history and preserves the reading anchor',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _FakeApiClient()
+        ..history = List.generate(1501, _historyEvent);
+      final events = StreamController<Envelope>();
+      addTearDown(events.close);
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          eventStreamProvider.overrideWith((ref) => events.stream),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: KillLaTheme.light(),
+            home: const SessionDetailScreen(sessionId: 7),
+          ),
+        ),
+      );
+      await tester.pump();
+      await _pumpFrames(tester);
+
+      expect(api.historyCalls.length, 1);
+      final transcript = tester.widget<ListView>(
+        find.byKey(const ValueKey('session-transcript')),
+      );
+      transcript.controller!.jumpTo(0);
+      await tester.pump();
+      await _pumpFrames(tester, 24);
+
+      expect(api.historyCalls.length, 2);
+      expect(api.historyCalls.last.before, 501);
+      expect(api.historyCalls.last.limit, 500);
+      expect(transcript.controller!.position.pixels, greaterThan(0));
+    },
+  );
+
+  testWidgets(
+    'pull-down loads older history before falling back to a latest refresh',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _FakeApiClient()
+        ..history = List.generate(1001, _historyEvent);
+      final events = StreamController<Envelope>();
+      addTearDown(events.close);
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          eventStreamProvider.overrideWith((ref) => events.stream),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: KillLaTheme.light(),
+            home: const SessionDetailScreen(sessionId: 7),
+          ),
+        ),
+      );
+      await tester.pump();
+      await _pumpFrames(tester);
+
+      var refresh = tester.widget<RefreshIndicator>(
+        find.byType(RefreshIndicator),
+      );
+      var pending = refresh.onRefresh();
+      await tester.pump();
+      await _pumpFrames(tester, 24);
+      await pending;
+
+      expect(api.historyCalls.length, 2);
+      expect(api.historyCalls.last.before, 1);
+      expect(api.historyCalls.last.limit, 500);
+
+      // The short older page exhausted history; the next pull refreshes the
+      // newest window instead of re-requesting an empty older page.
+      refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+      pending = refresh.onRefresh();
+      await tester.pump();
+      await _pumpFrames(tester, 24);
+      await pending;
+      expect(api.historyCalls.length, 3);
+      expect(api.historyCalls.last.before, isNull);
+      expect(api.historyCalls.last.limit, 1000);
     },
   );
 }

@@ -550,15 +550,20 @@ impl CloudSyncManager {
         session_id: i64,
         from: u64,
         limit: usize,
+        before: Option<u64>,
     ) -> Result<Value, String> {
         let (server_url, token, worker_id) = self.monitor_http_context(worker_id).await?;
-        let response = self
+        let mut request = self
             .inner
             .client
             .get(format!("{server_url}/api/v1/sessions/{session_id}/history"))
             .query(&[("from", from), ("limit", limit.clamp(1, 2000) as u64)])
             .bearer_auth(token)
-            .header(WORKER_HEADER, &worker_id)
+            .header(WORKER_HEADER, &worker_id);
+        if let Some(before) = before {
+            request = request.query(&[("before", before)]);
+        }
+        let response = request
             .send()
             .await
             .map_err(friendly_network_error)?;

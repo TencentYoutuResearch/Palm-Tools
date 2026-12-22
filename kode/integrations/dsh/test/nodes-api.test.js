@@ -65,9 +65,9 @@ test('node session paths are canonicalized, allowlisted and forwarded with their
   assert.equal((await f.request(base + '/sessions')).status, 200)
   assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/node%20alpha%3A1/sessions', body: undefined })
 
-  const history = await f.request(base + '/sessions/7/history?from=101&limit=50&after_seq=9')
+  const history = await f.request(base + '/sessions/7/history?from=101&limit=50&before=77&after_seq=9')
   assert.equal(history.status, 200)
-  assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/node%20alpha%3A1/sessions/7/history?from=101&limit=50&after_seq=9', body: undefined })
+  assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/node%20alpha%3A1/sessions/7/history?from=101&limit=50&before=77&after_seq=9', body: undefined })
   assert.equal((await f.request(base + '/sessions/7/transcript?limit=10')).status, 200)
   assert.equal((await f.request(base + '/sessions/7')).status, 200)
   assert.equal(f.calls.at(-1).path, '/api/v1/nodes/node%20alpha%3A1/sessions/7')

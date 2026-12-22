@@ -30,6 +30,7 @@ class _LegacyApi extends ApiClient {
     int? fromMs,
     int? limit,
     int? afterSeq,
+    int? before,
   }) async => history;
 
   @override
