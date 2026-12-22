@@ -53,9 +53,11 @@ test('macOS collapses through the native dismiss event instead of focus loss', (
   assert.equal(isMacPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)'), false)
 })
 
-test('non-camera notch metrics allow compact widths below 250px and forward isNotched state', () => {
+test('non-camera notch metrics allow compact widths below 250px and physical notch allows compact wings down to 48px', () => {
   assert.doesNotMatch(island, /Math\.max\(250,/, 'ModelUsageIsland no longer clamps collapsed width to a 250px floor')
+  assert.doesNotMatch(island, /nextWing = Math\.max\(96,/, 'ModelUsageIsland no longer clamps physical notch wings to a 96px floor')
   assert.match(island, /const nextWidth = Math\.max\(96, Math\.round\(width\)\)/, 'collapsed width floor matches the compact non-camera pill')
+  assert.match(island, /const nextWing = Math\.max\(48, Math\.round\(wing\)\)/, 'physical notch wing floor allows compact measured wings down to 48px')
   assert.match(island, /isNotched:\s*monitorLayout\.isNotched/, 'physical notch layout state is forwarded into mountUsageIsland')
   assert.match(bridge, /isNotched\?: boolean/, 'WindowControls declares optional isNotched for camera-split gating')
 })
