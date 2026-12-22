@@ -1,6 +1,7 @@
 import { scheduler } from 'node:timers/promises'
 import { readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
+import { startupTrace } from './startup-trace.js'
 /** Cold, owner-only workspace metadata. Reading the sidebar never resumes an Agent. */
 import { BackendDocument } from './backend-state.js'
 import { classifyEmptySessions, sessionTitle } from './empty-session.js'
@@ -14,9 +15,10 @@ export const DIRECTORY_PATH = '/api/kode/host-directory'
 // rechecked, since a live tab writes its transcript on the first prompt.
 const transcriptStates = new WeakMap(), MISS_RECHECK_MS = 60_000
 const DIRECTORY_TRANSCRIPT_CONCURRENCY = 4
+const DIRECTORY_TRANSCRIPT_BATCH = 256
 function transcriptState(client) {
   let state = transcriptStates.get(client)
-  if (!state) { state = { seen: new Map(), jobs: new Map(), running: false }; transcriptStates.set(client, state) }
+  if (!state) { state = { seen: new Map(), jobs: new Map(), running: false, batchSupported: true }; transcriptStates.set(client, state) }
   return state
 }
 function transcriptKey(tab) { return JSON.stringify([tab.backend_key, tab.session_id, tab.cwd]) }
@@ -36,22 +38,65 @@ export async function hasTranscript(client, tab) {
   state.seen.set(key, { available, expires })
   return available
 }
+async function checkTranscriptsBatch(client, state, batch) {
+  const tabs = batch.map(([, tab]) => ({
+    backend_key: typeof tab.backend_key === 'string' ? tab.backend_key : '',
+    session_id: typeof tab.session_id === 'string' ? tab.session_id : '',
+    cwd: typeof tab.cwd === 'string' ? tab.cwd : '',
+  }))
+  const result = await client.call('/api/v1/messaging/workbench/transcripts/check', { tabs, tail_bytes: 4096 })
+  if (!Array.isArray(result?.available) || result.available.length !== batch.length) {
+    throw new Error('invalid batch transcript check response')
+  }
+  const missExpires = Date.now() + MISS_RECHECK_MS
+  for (let i = 0; i < batch.length; i++) {
+    const [key] = batch[i]
+    const available = result.available[i] !== false
+    state.seen.set(key, { available, expires: available ? Infinity : missExpires })
+    state.jobs.delete(key)
+  }
+}
 function deferTranscript(client, tab, onSettled) {
   const state = transcriptState(client), key = transcriptKey(tab), cached = transcriptCached(state, key)
   if (cached !== undefined) return cached
   if (!state.jobs.has(key)) state.jobs.set(key, tab)
   if (!state.running) {
     state.running = true
+    const startedAt = performance.now()
+    let totalChecked = 0
+    let batchedCount = 0
+    let fallbackCount = 0
     void (async () => {
       try {
         while (state.jobs.size) {
           await scheduler.yield()
+          if (state.batchSupported) {
+            const batch = [...state.jobs.entries()].slice(0, DIRECTORY_TRANSCRIPT_BATCH)
+            try {
+              await checkTranscriptsBatch(client, state, batch)
+              totalChecked += batch.length
+              batchedCount += batch.length
+              continue
+            } catch {
+              state.batchSupported = false
+            }
+          }
           const batch = [...state.jobs.entries()].slice(0, DIRECTORY_TRANSCRIPT_CONCURRENCY)
           await Promise.all(batch.map(async ([key, next]) => {
-            try { await hasTranscript(client, next) } finally { state.jobs.delete(key) }
+            try { await hasTranscript(client, next); totalChecked += 1; fallbackCount += 1 } finally { state.jobs.delete(key) }
           }))
         }
-      } finally { state.running = false; onSettled() }
+      } finally {
+        state.running = false
+        startupTrace('directory-transcripts', {
+          count: totalChecked,
+          batched_count: batchedCount,
+          fallback_count: fallbackCount,
+          duration_ms: Math.round(performance.now() - startedAt),
+          batched: batchedCount > 0 && fallbackCount === 0,
+        })
+        onSettled()
+      }
     })()
   }
   return undefined

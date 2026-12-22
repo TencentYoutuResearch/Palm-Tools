@@ -57,6 +57,37 @@ export function eventLoopLagMs() {
   return round1(raw / 1e6)
 }
 
+export function eventLoopMaxLagMs() {
+  const monitor = ensureEventLoopMonitor()
+  if (!monitor) return 0
+  const raw = monitor.max
+  if (!Number.isFinite(raw) || raw < 0) return 0
+  return round1(raw / 1e6)
+}
+
+/**
+ * Watch for single-tick event-loop stalls during the initial startup window.
+ * A single multi-second freeze can sit above p99 of `monitorEventLoopDelay`
+ * when >100 prior 20ms ticks exist; an unref'd interval makes it immediately
+ * visible in `[kode-startup]` traces without affecting steady-state runtime.
+ */
+export function startStartupStallWatch({ windowMs = 90_000, intervalMs = 500, thresholdMs = 500 } = {}) {
+  ensureEventLoopMonitor()
+  let last = performance.now()
+  const deadline = last + windowMs
+  const timer = setInterval(() => {
+    const now = performance.now()
+    const drift = now - last - intervalMs
+    last = now
+    if (drift >= thresholdMs) {
+      startupTrace('el-stall', { stall_ms: drift, el_lag_ms: eventLoopLagMs(), el_max_ms: eventLoopMaxLagMs(), ...memoryUsageMb() })
+    }
+    if (now >= deadline) clearInterval(timer)
+  }, intervalMs)
+  timer.unref?.()
+  return () => clearInterval(timer)
+}
+
 export function recordPerfEvent(stage, fields = {}) {
   ensureEventLoopMonitor()
   const entry = {
@@ -85,6 +116,7 @@ export function perfSnapshot() {
   return {
     uptime_ms: Math.round(performance.now() - started),
     el_lag_ms: eventLoopLagMs(),
+    el_max_ms: eventLoopMaxLagMs(),
     heap_mb: mem.heap_mb,
     external_mb: mem.external_mb,
     queue_wait_ms: perfState.lastQueueWaitMs,

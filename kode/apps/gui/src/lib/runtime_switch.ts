@@ -327,6 +327,10 @@ export async function openInView(saved: PersistedTab, cold = false): Promise<Tab
       return get(tabs).find((t) => t.sharedRuntime && (imported.id != null ? t.id === imported.id : t.dshSessionId === imported.runtime_session_id))
     })
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (/Native CLI transcript is unavailable/i.test(message)) {
+      blank.set(nativeKey(probe), Date.now())
+    }
     diagError('switch', 'opening persisted conversation in view failed', error, {
       backend: saved.backend_key,
       sessionId: saved.session_id,

@@ -358,15 +358,15 @@ async fn collect_directory(
 ) -> (Vec<ResolvedNode>, Vec<SourceError>) {
     let cloud = CloudSyncManager::new(ctx.clone());
     let mut nodes = configured_nodes(ctx, hub, &cloud);
-    nodes[0].info.profile.repos = cloud_sync::registered_repo_slugs(ctx).await;
     let status = cloud.status();
     // An account-level directory and the active backend's Worker catalog are
     // independent: `account_viewer` reads the saved account backend, not the
     // active one, so relay devices stay visible while a self-hosted sync
-    // server is active. Give each lookup its own 3s budget and run both at
-    // once so a slow relay cannot hide the Workers (or vice versa).
+    // server is active. Give each lookup its own 3s budget and run all three at
+    // once so slow local git probes or relay calls do not serialize each other.
     let (relay_signed_in, self_hosted_active) = cloud_directory_sources(&status);
-    let (relay_devices, workers) = tokio::join!(
+    let (repos, relay_devices, workers) = tokio::join!(
+        cloud_sync::registered_repo_slugs(ctx),
         fetch_directory(
             relay_signed_in,
             "account_relay",
@@ -375,6 +375,7 @@ async fn collect_directory(
         ),
         fetch_directory(self_hosted_active, "worker", "workers", cloud.list_workers()),
     );
+    nodes[0].info.profile.repos = repos;
     let mut source_errors = Vec::new();
     for (result, kind, key, id_key) in [
         (relay_devices, "account_relay", "devices", "device_id"),

@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { registerBotsApi } from '../src/bots-api.js'
-import { armStartupPriority, coldHistoryBudget, markViewInteractive } from '../src/startup-priority.js'
-import { startupTrace } from '../src/startup-trace.js'
+import { armStartupPriority, coldHistoryBudget, isModelCatalogDeferred, markViewInteractive, modelCatalogNextAt } from '../src/startup-priority.js'
+import { eventLoopMaxLagMs, startStartupStallWatch, startupTrace } from '../src/startup-trace.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const runtime = {
@@ -100,4 +100,65 @@ test('a partial roster view polls briefly and stops once the full view arrives',
   assert.equal(vm.runInContext('botsSnapshot.data.partial', scope), undefined)
   assert.equal(vm.runInContext('botsPartialAttempts', scope), 0, 'the poll budget resets when details arrive')
   assert.equal(timers.length, 1, 'the full view does not schedule another poll')
+})
+
+test('model catalog stays deferred during cold startup priority window and clears after grace', t => {
+  armStartupPriority()
+  markViewInteractive()
+  const releaseAt = modelCatalogNextAt()
+  assert.ok(releaseAt > 0)
+  let now = releaseAt - 1
+  t.mock.method(Date, 'now', () => now)
+  assert.equal(isModelCatalogDeferred(), true)
+  now = releaseAt
+  assert.equal(isModelCatalogDeferred(), false)
+})
+
+test('whenDshStartupSettled defers background work until composer and directory settle or fallback elapses', async () => {
+  const source = await readAgentClientSource()
+  const start = source.indexOf('  const kodeEmbedded = () =>')
+  const end = source.indexOf('  const sidebarIconSize =', start)
+  assert.ok(start > 0 && end > start)
+  const timers = []
+  const marks = []
+  const perf = { now: () => 120 }
+  const scope = vm.createContext({
+    globalThis: {
+      document: { documentElement: { hasAttribute: name => name === 'data-kode-embed' } },
+      performance: perf,
+    },
+    performance: perf,
+    window: { kodeHost: { request: (_channel, payload) => marks.push(payload.message) } },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length },
+    clearTimeout: id => { if (timers[id - 1]) timers[id - 1].cleared = true },
+  })
+  scope.globalThis.window = scope.window
+  vm.runInContext(source.slice(start, end), scope)
+
+  let ranA = 0, ranB = 0, ranCancelled = 0
+  scope.whenDshStartupSettled(() => { ranA += 1 }, { fallbackMs: 3000 })
+  const cancel = scope.whenDshStartupSettled(() => { ranCancelled += 1 }, { fallbackMs: 3000 })
+  cancel()
+  assert.equal(ranA, 0)
+
+  scope.markDshStartup('session-directory-loaded')
+  assert.equal(ranA, 0, 'waiting for composer-editable and session-directory-complete')
+  scope.markDshStartup('composer-editable')
+  assert.equal(ranA, 0, 'keeps background fetches deferred until session-directory-complete')
+  scope.markDshStartup('session-directory-complete')
+  assert.equal(ranA, 1, 'flushes immediately once both composer and full directory are ready')
+  assert.equal(ranCancelled, 0, 'cancelled callback does not fire')
+
+  scope.whenDshStartupSettled(() => { ranB += 1 })
+  assert.equal(ranB, 1, 'subsequent callers run immediately once settled')
+})
+
+test('startStartupStallWatch returns a disposer and eventLoopMaxLagMs returns a finite number', () => {
+  const stop = startStartupStallWatch({ windowMs: 100, intervalMs: 50, thresholdMs: 500 })
+  try {
+    assert.equal(typeof stop, 'function')
+    assert.equal(Number.isFinite(eventLoopMaxLagMs()), true)
+  } finally {
+    stop()
+  }
 })

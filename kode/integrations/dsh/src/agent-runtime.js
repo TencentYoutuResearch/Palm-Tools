@@ -1,8 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { symbols } from '@deepseek-ai/cordis'
 import { botSkillCommands, botSkillTool, readBotSkill } from './bot-capabilities.js'
 import { readParentEvents } from './session-fork.js'
 import { DigestQueue } from './auto-digest.js'
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
+import { isModelCatalogDeferred, modelCatalogNextAt } from './startup-priority.js'
 import { firstTaskTitle, namingInstruction, nameSessionTool, sampleCliTitle } from './native-session-title.js'
 import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
@@ -36,6 +39,36 @@ import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rem
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
+
+const catalogEnumeration = new AsyncLocalStorage()
+const CATALOG_FAILURE_CACHE_MS = 30_000
+export const inCatalogEnumeration = () => catalogEnumeration.getStore() === true
+export const runInCatalogEnumeration = fn => catalogEnumeration.run(true, fn)
+
+/**
+ * Mark `ModelController.catalog()` enumerations via AsyncLocalStorage so
+ * `AgentRuntimeAdapter.resolveModel()` reuses the provider's warm catalog
+ * instead of spawning one exact ACP CLI probe per listed model (100+ concurrent
+ * subprocesses on a multi-profile host). Direct `resolveCallConfig` / single
+ * model selections outside `catalog()` keep full exact probing.
+ */
+export function installModelCatalogGuard(modelController) {
+  const owner = modelController?.[symbols.original] ?? modelController
+  if (!owner || typeof owner.catalog !== 'function') return () => {}
+  const original = owner.catalog
+  if (original.__kodeCatalogGuarded) return () => {}
+  const hadOwn = Object.prototype.hasOwnProperty.call(owner, 'catalog')
+  const wrapped = function guardedModelCatalog(...args) {
+    return runInCatalogEnumeration(() => original.apply(this, args))
+  }
+  wrapped.__kodeCatalogGuarded = true
+  owner.catalog = wrapped
+  return () => {
+    if (owner.catalog !== wrapped) return
+    if (hadOwn) owner.catalog = original
+    else delete owner.catalog
+  }
+}
 function codexFastCapability(model) {
   const rows = Array.isArray(model.serviceTiers) ? model.serviceTiers : []
   const additional = Array.isArray(model.additionalSpeedTiers) ? model.additionalSpeedTiers : []
@@ -89,6 +122,8 @@ export class AgentRuntimeAdapter {
     this.diskCatalogLoaded = null
     this.diskCatalogSaving = Promise.resolve()
     this.refreshingCatalogs = new Set()
+    this.deferredCatalogs = new Set()
+    this.catalogFailures = new Map()
     this.refreshTimers = new Set()
     this.retiredProviders = new Set()
     // Titles may arrive before a native thread has its first durable turn.
@@ -169,8 +204,13 @@ export class AgentRuntimeAdapter {
   imageRequestTarget(_provider, _model, image) { return { width: image.width, height: image.height, maxBytes: image.bytes } }
   async resolveModel(provider, model) {
     // The harness validates controls before stream(), so it needs the selected
-    // model's actual choices, not another model's defaults.
-    const profile = this.profile(provider), models = await this.listModels(provider, profile, model, true)
+    // model's actual choices, not another model's defaults. During whole-catalog
+    // enumeration (`POST /api/models/catalog`), reuse the provider's generic
+    // catalog instead of spawning an exact ACP CLI probe per listed model.
+    const profile = this.profile(provider)
+    const models = inCatalogEnumeration()
+      ? await this.listModels(provider)
+      : await this.listModels(provider, profile, model, true)
     const listed = models.find(row => row.id === model)
     // Native harnesses own model routing (including aliases and image tools).
     // Missing/stale outer model metadata must not block a supported input type.
@@ -187,6 +227,7 @@ export class AgentRuntimeAdapter {
     // Remember the removal until the disk write lands: a merge with the old
     // on-disk file must not resurrect an explicitly invalidated catalog.
     this.retiredProviders.add(provider)
+    this.catalogFailures.delete(provider)
     for (const key of this.catalogs.keys()) if (key === provider || key.startsWith(`${provider}:`)) this.catalogs.delete(key)
     let changed = false
     for (const key of this.diskCatalog.keys()) {
@@ -455,14 +496,57 @@ export class AgentRuntimeAdapter {
   readSessionHistory(profile, threadId, cwd) {
     return this.probeNativeHistory(profile, cwd, undefined, (session, request) => session.readHistory?.(threadId, request))
   }
+  scheduleColdCatalogDiscovery(provider) {
+    if (this.deferredCatalogs.has(provider) || this.stop.signal.aborted) return
+    this.deferredCatalogs.add(provider)
+    const delayMs = Math.max(250, modelCatalogNextAt() - Date.now())
+    const timer = setTimeout(() => {
+      this.refreshTimers.delete(timer)
+      if (this.stop.signal.aborted) {
+        this.deferredCatalogs.delete(provider)
+        return
+      }
+      void this.catalogDiscovery.run(async () => {
+        if (this.stop.signal.aborted) return
+        const warm = await this.warmModels(provider)
+        if (warm?.length) return
+        await this.capabilities(provider, undefined, process.cwd(), undefined, false, false)
+        this.ctx.emit?.('llm/models-updated')
+      }, this.stop.signal).catch(() => {}).finally(() => { this.deferredCatalogs.delete(provider) })
+    }, delayMs)
+    timer.unref?.()
+    this.refreshTimers.add(timer)
+  }
   async listModels(provider, profile, modelHint, exact = false) {
     const discover = () => this.capabilities(provider, profile, process.cwd(), modelHint, false, exact)
     // DSH's global selector enumerates all installed routes at once. A selected
     // Agent always bypasses the broad discovery queue and shares its probe.
     // Already cached providers need no slot and cannot be delayed by cold ones.
     const warm = !profile && !modelHint ? await this.warmModels(provider) : null
-    const { models } = warm ? { models: warm } : !profile && !modelHint
-      ? await this.catalogDiscovery.run(discover, this.stop.signal) : await discover()
+    if (!warm && !profile && !modelHint) {
+      if (isModelCatalogDeferred()) {
+        // Never block POST /api/models/catalog (and an HTTP/1.1 connection slot)
+        // on a 45s cold CLI probe during startup hydration. Serve warm entries
+        // immediately and populate uncached providers after initial interactivity.
+        this.scheduleColdCatalogDiscovery(provider)
+        return []
+      }
+      if (inCatalogEnumeration()) {
+        const failed = this.catalogFailures.get(provider)
+        if (failed && (Date.now() - failed.at) < CATALOG_FAILURE_CACHE_MS) throw failed.error
+      }
+    }
+    let models
+    try {
+      ({ models } = warm ? { models: warm } : !profile && !modelHint
+        ? await this.catalogDiscovery.run(discover, this.stop.signal) : await discover())
+      if (!profile && !modelHint) this.catalogFailures.delete(provider)
+    } catch (error) {
+      if (!profile && !modelHint && inCatalogEnumeration()) {
+        this.catalogFailures.set(provider, { error, at: Date.now() })
+      }
+      throw error
+    }
     // The UI uses flat effort fields, while dsh validates the canonical ModelInfo.
     // Publish both from the same advertised capabilities; never invent support.
     return models.map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {
@@ -1124,6 +1208,7 @@ export class AgentRuntimeAdapter {
     this.extensionGeneration = (this.extensionGeneration ?? 0) + 1
     this.resetExtensionRevision?.()
     this.catalogs.clear()
+    this.catalogFailures.clear()
     this.diskCatalog.clear()
     const closing = []
     for (const [id, runtime] of this.live) {
