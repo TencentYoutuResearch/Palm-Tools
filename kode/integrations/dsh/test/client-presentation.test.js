@@ -5235,3 +5235,29 @@ test('ImportSessionModal row activation routes unimported via selection, importe
   assert.deepEqual(unarchived, ['sess-archived'])
   assert.equal(selected.at(-1).sessionId, 'sess-archived')
 })
+
+test('ImportSessionModal CSS overrides base Modal width and prevents cell overlap in narrow containers', () => {
+  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+
+  // 1. Dialog width bounds (--kode-dialog-min/max) + doubled-class selector to outrank base DSH Modal width/padding/gap
+  assert.match(styles, /\.kode-import-dialog\{[^}]*--kode-dialog-min:680px;--kode-dialog-max:960px/)
+  assert.match(styles, /\.kode-import-dialog\.kode-import-dialog\{[^}]*width:min\(960px,calc\(100vw - 48px\)\);min-width:min\(var\(--kode-dialog-min\),100%\);max-width:min\(var\(--kode-dialog-max\),100%\);gap:0;padding:0/)
+  assert.match(styles, /@media\(min-width:1440px\)\{\.kode-import-dialog\{--kode-dialog-max:1040px;[^}]*\}\.kode-import-dialog\.kode-import-dialog\{width:min\(1040px,calc\(100vw - 48px\)\)\}\}/)
+  assert.match(styles, /@media\(max-width:600px\)\{\.kode-import-dialog\.kode-import-dialog\{width:100%;min-width:0\}\}/)
+
+  // 2. Grid cells and header/title/badge/action controls enforce min-width:0 + overflow:hidden so adjacent columns never collide
+  assert.match(styles, /\.kode-import-thead>\*,\.kode-import-row>\*,\.kode-import-skel-row>\*\{min-width:0;overflow:hidden\}/)
+  assert.match(styles, /\.kode-import-col-head\{[^}]*min-width:0;overflow:hidden/)
+  assert.match(styles, /\.kode-import-cell-title\{[^}]*min-width:0;overflow:hidden/)
+  assert.match(styles, /\.kode-import-row-title\{[^}]*flex:1 1 auto;min-width:0;[^}]*overflow:hidden;text-overflow:ellipsis;white-space:nowrap/)
+  assert.match(styles, /\.kode-import-tag\{[^}]*max-width:48%;[^}]*overflow:hidden/)
+  assert.match(styles, /\.kode-import-cell-act\{[^}]*min-width:0;overflow:hidden/)
+  assert.match(styles, /\.kode-import-row-btn\{[^}]*max-width:100%;[^}]*overflow:hidden;text-overflow:ellipsis/)
+
+  // 3. Container-query responsive degradation + @media(max-width:720px) fallback keep title/cwd/action usable without clipping
+  assert.match(styles, /\.kode-import-shell\{[^}]*container-type:inline-size/)
+  assert.match(styles, /@container\(max-width:740px\)\{[^@]*\.kode-import-col-id\{display:none\}/)
+  assert.match(styles, /@container\(max-width:680px\)\{[^@]*\.kode-import-detail-bar\{flex-wrap:wrap/)
+  assert.match(styles, /@container\(max-width:560px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
+  assert.match(styles, /@media\(max-width:720px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
+})
