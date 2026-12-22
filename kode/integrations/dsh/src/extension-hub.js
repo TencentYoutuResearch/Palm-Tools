@@ -6,6 +6,20 @@ export const HUB_PATH = '/api/v1/messaging/workbench/agent-hub'
 const BOTS = '/api/v1/messaging/workbench/bots'
 const TREE = '/api/v1/messaging/workbench/documents/session-tree'
 
+function sanitizeBotContext(context) {
+  if (!context || typeof context !== 'object') return undefined
+  const botId = typeof context.botId === 'string' ? context.botId.trim() : ''
+  if (!botId) return undefined
+  const sanitized = { ...context, botId }
+  if (Object.hasOwn(context, 'child')) sanitized.child = Boolean(context.child)
+  if (context.allowedPluginIds != null) {
+    sanitized.allowedPluginIds = Array.isArray(context.allowedPluginIds) || context.allowedPluginIds instanceof Set
+      ? [...new Set([...context.allowedPluginIds].filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()))]
+      : []
+  }
+  return sanitized
+}
+
 function contextOf(roster, botId, child) {
   const bot = roster.bots?.find(row => row.id === botId)
   if (bot) return { botId, child, skills: bot.skills, home: roster.homes?.[botId], updatedAt: bot.updated_at }
@@ -47,12 +61,15 @@ export class ExtensionHub {
     const [roster, tree] = await Promise.all([this.backend.call(BOTS), this.backend.call(TREE)])
     return sessionOverlayContext(roster, tree?.value?.links ?? {}, agent, alias)
   }
-  async nativeProfile(profile, context, snapshot, threadId) {
-    if (!context && !usesNativePluginArgs(profile)) return profile
+  async nativeProfile(profile, context, snapshot, threadId, options) {
+    const safeContext = sanitizeBotContext(context)
+    if (!safeContext && !usesNativePluginArgs(profile)) return profile
     const hub = snapshot ?? await this.read()
-    const native = withNativePlugins(profile, hub.sources, hub.profileTargets, hub.targets, context)
-    const scoped = threadId ? withLegacyBotRuntime(native, context, threadId) : native
-    return context ? { ...scoped, botContext: context, botCapabilities: botCapabilities(hub, context) } : scoped
+    const native = withNativePlugins(profile, hub?.sources ?? [], hub?.profileTargets, hub?.targets, safeContext)
+    const scoped = threadId ? withLegacyBotRuntime(native, safeContext, threadId) : native
+    return safeContext
+      ? { ...scoped, botContext: safeContext, botCapabilities: botCapabilities(hub, safeContext, options) }
+      : scoped
   }
   async *reviewCodexServers({ signal } = {}) {
     const hub = await this.read(signal)
