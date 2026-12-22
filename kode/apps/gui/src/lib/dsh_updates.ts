@@ -1,13 +1,13 @@
 import { get } from 'svelte/store'
-import { checkForUpdates, installAppUpdate, restartAfterUpdate, updates } from './app_updates.ts'
+import { checkForUpdates, installAppUpdate, restartAfterUpdate, setBetaUpdates, updates } from './app_updates.ts'
 
 const currentUpdateState = () => get(updates)
 
-export function dshUpdateMessage({ update, phase, currentVersion, downloaded, contentLength, error }: ReturnType<typeof currentUpdateState>) {
+export function dshUpdateMessage({ update, phase, currentVersion, downloaded, contentLength, error, beta, unavailable, pendingVersion, checked }: ReturnType<typeof currentUpdateState>) {
   return {
     type: 'kode-app-update',
-    update: update ? { version: update.version, manual: !!update.manual } : null,
-    phase, currentVersion, downloaded, contentLength, error,
+    update: update ? { version: update.version, manual: !!update.manual, ...(update.manualReason && { manualReason: update.manualReason }) } : null,
+    phase, currentVersion, downloaded, contentLength, error, beta, unavailable, pendingVersion, checked,
   }
 }
 
@@ -30,6 +30,10 @@ export function handleDshUpdateAction(
       return true
     case 'app-update-check':
       void checkForUpdates()
+      return true
+    case 'app-update-beta-on':
+    case 'app-update-beta-off':
+      setBetaUpdates(event.action === 'app-update-beta-on')
       return true
     case 'app-update-install':
       if (state.update && state.phase === 'idle') void run(installAppUpdate)

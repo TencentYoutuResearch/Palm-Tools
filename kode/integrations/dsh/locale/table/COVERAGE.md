@@ -4,7 +4,7 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**2761** 条（其中带占位符的模板 key 366 条）
+- 字典收录源文案：**2767** 条（其中带占位符的模板 key 367 条）
 - 尚未收录的 UI 文案：**137** 条（出现 141 次）
 - 需人工判断的中文字符串：**155** 条（出现 161 次）
 - 其中仍是模板串（`${…}`）：**151** 条（出现 157 次）
@@ -39,7 +39,7 @@
 
 ### src/agent-client/account-devices.js
 
-- `764` 关联设备
+- `785` 关联设备
 
 ### src/agent-client/agy-mcp-terminal.js
 
@@ -257,7 +257,7 @@
 | src/agent-client/worktrees-page.js | 232 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
 | src/agent-client/session-panel.js | 64 | ${Math.floor(hours / 24)} 天前 |
 | src/agent-client/remote-device-conversation.js | 442 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
-| src/agent-client/remote-device-conversation.js | 806 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
+| src/agent-client/remote-device-conversation.js | 844 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
 | src/agent-client/subagents-pill.js | 393 | ${awaitingCount} 个等待审核 |
 | src/agent-client/session-appearance.js | 436 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/capability-hub.js | 381 | ${bot.name} 失败：${syncErr}（点击重试） |
@@ -282,7 +282,7 @@
 | src/agent-client/capability-hub.js | 581 | ${item.name} 子会话与定时 Watch 继承 |
 | src/agent-client/capability-hub.js | 345 | ${item.name} 子会话与定时 Watch 继承开关 |
 | src/agent-client/workspace-sidebar.js | 1723 | ${kodeT('SSH 连接')} · ${kodeT(deviceStateLabel?.[sshState] ?? '在线')} |
-| src/agent-client/account-devices.js | 915 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
+| src/agent-client/account-devices.js | 936 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
 | src/agent-client/remote-device-conversation.js | 441 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/session-panel.js | 62 | ${minutes} 分钟前 |
 | src/agent-client/helpers.js | 192 | ${nav.entries[nav.index].source === 'draft' ? '已删除草稿' : '历史消息'} ${nav.index + 1}/${nav.entries.length} |
@@ -349,7 +349,7 @@
 | src/agent-client/bot-profile.js | 2450 | 关闭右侧滑块仅将插件从「${bot.name}」移出，不影响其他伙伴；普通工作区不加载伙伴专属插件。 |
 | src/agent-client/bot-profile.js | 2834 | 删除伙伴「${bot.name}」 |
 | src/agent-client/capability-hub.js | 618 | 单体技能 · ${item.origin \|\| 'SkillHub'} |
-| src/agent-client/remote-device-conversation.js | 947 | 发送到 ${device.name \|\| device.device_id} |
+| src/agent-client/remote-device-conversation.js | 1005 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/capability-hub.js | 407 | 取消最后一个伙伴后将停用「${item.name}」（不删除来源仓库），确认？ |
 | src/agent-client/bot-profile.js | 2491 | 同时装于：${others.join('、')} |
 | src/agent-client/remote-device-conversation.js | 10 | 命令第 ${n} 行 |
@@ -395,12 +395,12 @@
 | src/agent-client/composer.js | 259 | 正在派发给 ${who}… |
 | src/agent-client/composer.js | 263 | 派发失败：${receipt.error} |
 | src/agent-client/composer.js | 255 | 派发给 ${who} |
-| src/agent-client/input-presentation.js | 127 | 清空会话失败（HTTP ${response.status ?? '未知'}），请重试。 |
+| src/agent-client/input-presentation.js | 150 | 清空会话失败（HTTP ${response.status ?? '未知'}），请重试。 |
 | src/agent-client/capability-hub.js | 384 | 点击仅面向「${bot.name}」安装 ${item.name}（普通工作区不加载） |
 | src/agent-client/capability-hub.js | 383 | 点击将 ${item.name} 从「${bot.name}」移出 |
 | src/agent-client/agy-mcp-terminal.js | 89 | 若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。 |
 | src/agent-client/agent-appearance-and-model.js | 358 | 设置 ${profile.name} 的头像与背景 |
-| src/agent-client/remote-device-conversation.js | 951 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
+| src/agent-client/remote-device-conversation.js | 1009 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
 | src/agent-client/mentions.js | 328 | 远程 · ${bot.node_name} |
 | src/agent-client/mentions.js | 574 | 远程会话 · ${data.node} |
 | src/agent-client/mentions.js | 573 | 远程工作区 · ${data.node} |

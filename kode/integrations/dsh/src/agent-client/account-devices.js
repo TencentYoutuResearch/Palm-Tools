@@ -310,7 +310,7 @@
     return Array.from(trimmed)[0].toUpperCase()
   }
 
-  function AccountUpdateButton() {
+  function AccountUpdateButton({ expanded = false }) {
     const [state, setState] = useState(null)
     useEffect(() => {
       const host = window.kodeHost
@@ -335,32 +335,52 @@
       }
     }, [])
 
-    if (!state?.update) return null
-    const { update, phase, currentVersion, downloaded, contentLength, error } = state
+    if (!state) return null
+    const { update, phase, currentVersion, downloaded, contentLength, error, beta, checked, unavailable, pendingVersion } = state
     const ready = phase === 'installed'
     const busy = !ready && phase !== 'idle'
     const progress = phase === 'downloading' && contentLength > 0
       ? Math.min(100, Math.round(downloaded / contentLength * 100))
       : null
-    let label = kodeT('升级 Kode 至 {version}', { version: update.version })
+    const checkLabel = kodeT('检查更新')
+    let label = update ? kodeT('升级 Kode 至 {version}', { version: update.version }) : checkLabel
+    if (phase === 'checking') label = kodeT('正在检查更新…')
     if (phase === 'downloading') label = progress === null
       ? kodeT('正在下载更新…')
       : kodeT('正在下载更新… {progress}%', { progress })
     if (phase === 'installing') label = kodeT('正在安装更新…')
     if (ready) label = kodeT('重启 Kode 以完成更新')
-    if (phase === 'idle' && update.manual) label = kodeT('下载 Kode {version}', { version: update.version })
-    const title = error
-      ? kodeT('Kode 更新失败：{error}', { error })
-      : phase === 'idle' && currentVersion ? `${label} (${currentVersion} → ${update.version})` : label
+    if (phase === 'idle' && update?.manual) label = kodeT('仅下载 Kode {version}', { version: update.version })
+    const detail = error ? kodeT('Kode 更新失败：{error}', { error })
+      : unavailable ? kodeT('此安装不支持检查更新')
+      : pendingVersion ? kodeT('版本 {version} 暂无适用的安装包', { version: pendingVersion })
+      : update?.manualReason === 'unsigned-installation' ? kodeT('当前安装未启用签名更新')
+      : update?.manual ? kodeT('此版本未提供自动更新源')
+      : checked && !update && !busy ? kodeT('没有可用更新')
+      : ''
+    const request = action => void window.kodeHost?.request?.(action)?.catch?.(() => {})
+    const action = ready ? 'app-update-restart' : update ? 'app-update-install' : 'app-update-check'
+    const title = [label, currentVersion && `Kode ${currentVersion}`, detail].filter(Boolean).join(' · ')
+    if (expanded) return h('div', { className: 'kode-account-row' },
+      h('div', null, `Kode ${currentVersion}`),
+      h('div', { role: error ? 'alert' : 'status' }, detail || (busy ? label : '')),
+      h('button', { type: 'button', disabled: busy || ready, onClick: () => request('app-update-check') }, checkLabel),
+      (update || ready) && h('button', { type: 'button', disabled: busy, onClick: () => request(action) }, label),
+      h('label', null,
+        h('input', { type: 'checkbox', checked: !!beta, disabled: busy || ready,
+          onChange: event => request(event.currentTarget.checked ? 'app-update-beta-on' : 'app-update-beta-off') }),
+        kodeT('接收 Beta 更新'),
+      ),
+    )
     return h('button', {
       type: 'button',
       className: 'kode-account-update',
       disabled: busy,
-      'aria-label': label,
+      'aria-label': title,
       title,
       style: progress === null ? undefined : { '--kode-update-progress': `${progress}%` },
-      onClick: () => void window.kodeHost?.request?.(ready ? 'app-update-restart' : 'app-update-install')?.catch?.(() => {}),
-    }, h(ready ? IconRefreshOutlineRegular : busy ? IconLoadingOutlineRegular : IconDownloadOutlineRegular, {
+      onClick: () => request(action),
+    }, h(busy ? IconLoadingOutlineRegular : ready || !update ? IconRefreshOutlineRegular : IconDownloadOutlineRegular, {
       size: 14, 'aria-hidden': true,
     }))
   }
@@ -739,6 +759,7 @@
       ? accountRowSkeleton('device-self', h('span', { className: 'kode-account-device-icon' }, h(AccountComputerIcon)), [], false)
       : accountRowSkeleton('device-' + index, h('span', { className: 'kode-account-device-icon' }, h(AccountComputerIcon)), rows > 1 ? undefined : []))
     return h('div', { className: 'kode-account-settings' },
+      h(AccountUpdateButton, { expanded: true }),
       h('section', { className: 'kode-settings-group', 'data-account-group': 'kode' },
         h(SettingsTitle, { icon: AccountUserIcon }, 'Kode 账号', loaded && !signedIn && h(SettingsTag, { tone: 'kind' }, '未登录')),
         !loaded ? h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },

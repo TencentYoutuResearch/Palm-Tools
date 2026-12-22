@@ -41,25 +41,121 @@
       "pt": "Seguir o sistema"
     },
     "升级 Kode 至 {version}": {
-      "en": "Update Kode to {version}"
+      "en": "Update Kode to {version}",
+      "ja": "Kode を {version} に更新",
+      "es": "Actualizar Kode a {version}",
+      "fr": "Mettre Kode à jour vers {version}",
+      "de": "Kode auf {version} aktualisieren",
+      "ru": "Обновить Kode до {version}",
+      "pt": "Atualizar Kode para {version}"
     },
     "正在下载更新…": {
-      "en": "Downloading update…"
-    },
-    "正在下载更新… {progress}%": {
-      "en": "Downloading update… {progress}%"
+      "en": "Downloading update…",
+      "ja": "更新をダウンロード中…",
+      "es": "Descargando actualización…",
+      "fr": "Téléchargement de la mise à jour…",
+      "de": "Update wird heruntergeladen…",
+      "ru": "Скачивание обновления…",
+      "pt": "Baixando atualização…"
     },
     "正在安装更新…": {
-      "en": "Installing update…"
+      "en": "Installing update…",
+      "ja": "更新をインストール中…",
+      "es": "Instalando actualización…",
+      "fr": "Installation de la mise à jour…",
+      "de": "Update wird installiert…",
+      "ru": "Установка обновления…",
+      "pt": "Instalando atualização…"
     },
     "重启 Kode 以完成更新": {
-      "en": "Restart Kode to finish updating"
+      "en": "Restart Kode to finish updating",
+      "ja": "Kode を再起動して更新を完了",
+      "es": "Reiniciar Kode para completar la actualización",
+      "fr": "Redémarrer Kode pour terminer la mise à jour",
+      "de": "Kode neu starten, um das Update abzuschließen",
+      "ru": "Перезапустить Kode для завершения обновления",
+      "pt": "Reiniciar o Kode para concluir a atualização"
     },
-    "下载 Kode {version}": {
-      "en": "Download Kode {version}"
+    "仅下载 Kode {version}": {
+      "en": "Download only: Kode {version}",
+      "ja": "ダウンロードのみ：Kode {version}",
+      "es": "Solo descargar Kode {version}",
+      "fr": "Télécharger uniquement Kode {version}",
+      "de": "Nur Kode {version} herunterladen",
+      "ru": "Только скачать Kode {version}",
+      "pt": "Apenas baixar Kode {version}"
     },
     "Kode 更新失败：{error}": {
-      "en": "Kode update failed: {error}"
+      "en": "Kode update failed: {error}",
+      "ja": "Kode の更新に失敗しました：{error}",
+      "es": "Error al actualizar Kode: {error}",
+      "fr": "Échec de la mise à jour de Kode : {error}",
+      "de": "Kode-Update fehlgeschlagen: {error}",
+      "ru": "Ошибка обновления Kode: {error}",
+      "pt": "Falha na atualização do Kode: {error}"
+    },
+    "此安装不支持检查更新": {
+      "en": "This installation cannot check for updates",
+      "ja": "このインストールでは更新を確認できません",
+      "es": "Esta instalación no permite buscar actualizaciones",
+      "fr": "Cette installation ne permet pas de rechercher des mises à jour",
+      "de": "Diese Installation kann nicht nach Updates suchen",
+      "ru": "Эта установка не поддерживает проверку обновлений",
+      "pt": "Esta instalação não permite verificar atualizações"
+    },
+    "版本 {version} 暂无适用的安装包": {
+      "en": "No compatible installer for {version}",
+      "ja": "{version} に対応するインストーラーがありません",
+      "es": "No hay instalador compatible con {version}",
+      "fr": "Aucun programme d’installation compatible avec {version}",
+      "de": "Kein kompatibles Installationspaket für {version}",
+      "ru": "Нет совместимого установщика для {version}",
+      "pt": "Nenhum instalador compatível com {version}"
+    },
+    "当前安装未启用签名更新": {
+      "en": "Signed updates are disabled for this installation",
+      "ja": "このインストールでは署名付き更新が無効です",
+      "es": "Las actualizaciones firmadas están desactivadas en esta instalación",
+      "fr": "Les mises à jour signées sont désactivées pour cette installation",
+      "de": "Signierte Updates sind für diese Installation deaktiviert",
+      "ru": "Подписанные обновления отключены для этой установки",
+      "pt": "As atualizações assinadas estão desativadas nesta instalação"
+    },
+    "此版本未提供自动更新源": {
+      "en": "This release has no automatic update feed",
+      "ja": "このリリースには自動更新フィードがありません",
+      "es": "Esta versión no ofrece un canal de actualización automática",
+      "fr": "Cette version ne propose aucun flux de mise à jour automatique",
+      "de": "Diese Version bietet keinen Feed für automatische Updates",
+      "ru": "Для этой версии нет канала автоматического обновления",
+      "pt": "Esta versão não oferece um canal de atualização automática"
+    },
+    "没有可用更新": {
+      "en": "No updates available",
+      "ja": "利用可能な更新はありません",
+      "es": "No hay actualizaciones disponibles",
+      "fr": "Aucune mise à jour disponible",
+      "de": "Keine Updates verfügbar",
+      "ru": "Нет доступных обновлений",
+      "pt": "Nenhuma atualização disponível"
+    },
+    "接收 Beta 更新": {
+      "en": "Receive beta updates",
+      "ja": "ベータ版の更新を受け取る",
+      "es": "Recibir actualizaciones beta",
+      "fr": "Recevoir les mises à jour bêta",
+      "de": "Beta-Updates erhalten",
+      "ru": "Получать бета-обновления",
+      "pt": "Receber atualizações beta"
+    },
+    "正在下载更新… {progress}%": {
+      "en": "Downloading update… {progress}%",
+      "ja": "更新をダウンロード中… {progress}%",
+      "es": "Descargando actualización… {progress}%",
+      "fr": "Téléchargement de la mise à jour… {progress}%",
+      "de": "Update wird heruntergeladen… {progress}%",
+      "ru": "Скачивание обновления… {progress}%",
+      "pt": "Baixando atualização… {progress}%"
     },
     "自动关联工作区与项目记忆": {
       "en": "Automatically associate workspaces and project memory"

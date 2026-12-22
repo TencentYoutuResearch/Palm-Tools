@@ -22,7 +22,44 @@ export function selectRelease(releases, { beta, ignoreVersion, currentVersion })
   return candidates.sort((a, b) => semver.rcompare(a.version, b.version))[0]
 }
 
-export function createUpdater({ platform, arch, version, packaged, signed, native, openExternal, fetchRelease = fetch }) {
+async function releasePage(fetchRelease, url) {
+  const response = await fetchRelease(url, { signal: AbortSignal.timeout(15_000) })
+  if (!response.ok) throw new Error(`GitHub release check failed (HTTP ${response.status})`)
+  return response.text()
+}
+
+export async function listReleaseTags(fetchRelease, { beta }) {
+  if (!beta) {
+    const latest = `https://github.com/${repository}/releases/latest`
+    const response = await fetchRelease(latest, {
+      method: 'HEAD', signal: AbortSignal.timeout(15_000),
+    })
+    if (response.status === 404) return []
+    if (!response.ok) throw new Error(`GitHub release check failed (HTTP ${response.status})`)
+    const location = new URL(response.url || latest)
+    const prefix = `/${repository}/releases/tag/`
+    if (location.origin !== 'https://github.com' || !location.pathname.startsWith(prefix)) {
+      throw new Error('Invalid GitHub latest release redirect')
+    }
+    return [{ tag_name: decodeURIComponent(location.pathname.slice(prefix.length)) }]
+  }
+  const atom = await releasePage(fetchRelease, `https://github.com/${repository}/releases.atom`)
+  if (!/<feed[\s>]/.test(atom)) throw new Error('Invalid GitHub release feed')
+  return Array.from(atom.matchAll(/<id>tag:github\.com,2008:Repository\/\d+\/(v?[0-9A-Za-z.+-]+)<\/id>/g),
+    ([, tag_name]) => ({ tag_name }))
+}
+
+export async function listReleaseAssets(fetchRelease, release) {
+  const html = await releasePage(fetchRelease,
+    `https://github.com/${repository}/releases/expanded_assets/${encodeURIComponent(release.tag_name)}`)
+  const prefix = new URL(releaseBase(repository, release.tag_name)).pathname + '/'
+  return [...html.matchAll(/href="([^"]+)"/g)]
+    .map(([, href]) => href)
+    .filter(href => href.startsWith(prefix))
+    .map(href => decodeURIComponent(href.slice(prefix.length)))
+}
+
+export function createUpdater({ platform, arch, version, packaged, signed, native, openExternal, fetchRelease = fetch, listTags = listReleaseTags, listAssets = listReleaseAssets }) {
   let latestCheck = 0
   let candidate
   let downloading = false
@@ -40,24 +77,14 @@ export function createUpdater({ platform, arch, version, packaged, signed, nativ
     if (downloading || ready) return empty
     const request = ++latestCheck
     candidate = undefined
-    const releases = []
-    for (let page = 1; page <= 10; page++) {
-      const response = await fetchRelease(`https://api.github.com/repos/${repository}/releases?per_page=100&page=${page}`, {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'kode-updater' },
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (request !== latestCheck) return empty
-      if (!response.ok) throw new Error(`GitHub release check failed (HTTP ${response.status})`)
-      const batch = await response.json()
-      releases.push(...batch)
-      if (batch.length < 100) break
-      if (page === 10) throw new Error('Too many releases to select an update safely')
-    }
+    const releases = await listTags(fetchRelease, { beta })
     if (request !== latestCheck) return empty
     const selected = selectRelease(releases, { beta, ignoreVersion, currentVersion: version })
     if (!selected) return empty
     const { release, version: next } = selected
-    const has = name => release.assets.some(asset => asset.name === name && asset.state === 'uploaded' && asset.size > 0)
+    const assets = await listAssets(fetchRelease, release)
+    if (request !== latestCheck) return empty
+    const has = name => assets.includes(name)
     const file = win ? winInstallerName(next) : `kode_${next}_${macArch}.app.zip`
     const feed = win ? winFeedName : macFeedName(macArch)
     // Releases predating the NSIS installer only shipped a portable ZIP. Such a
@@ -68,7 +95,7 @@ export function createUpdater({ platform, arch, version, packaged, signed, nativ
     else if (has(file)) asset = file
     else if (win && has(winPortableName(next))) asset = winPortableName(next)
     else return { ...empty, pendingVersion: next }
-    const update = { id: randomUUID(), version: next, manual: !nativeAvailable, body: release.body }
+    const update = { id: randomUUID(), version: next, manual: !nativeAvailable, body: release.body, manualReason: nativeAvailable ? undefined : !signed ? 'unsigned-installation' : 'missing-feed' }
     candidate = {
       ...update, url: releaseAsset(repository, release.tag_name, asset),
       ...(win && nativeAvailable ? { feed: { provider: 'generic', url: releaseBase(repository, release.tag_name), channel: winChannel } } : {}),
@@ -76,13 +103,14 @@ export function createUpdater({ platform, arch, version, packaged, signed, nativ
     return { ...empty, update }
   }
 
-  async function download({ id }) {
+  async function download({ id }, progress = () => {}) {
     if (!candidate || candidate.id !== id || downloading || ready) throw new Error('Check for updates again before downloading')
     if (candidate.manual) return openExternal(candidate.url)
     downloading = true
     try {
       await new Promise((resolve, reject) => {
         const done = (error) => {
+          native.removeListener('download-progress', progress)
           native.removeListener('update-downloaded', downloaded)
           native.removeListener('update-not-available', unavailable)
           native.removeListener('update-available', available)
@@ -97,6 +125,7 @@ export function createUpdater({ platform, arch, version, packaged, signed, nativ
             done(new Error(`Update feed advertises ${info.version}, expected ${candidate.version}`))
           }
         }
+        native.on('download-progress', progress)
         native.once('update-downloaded', downloaded)
         native.once('update-not-available', unavailable)
         native.once('update-available', available)

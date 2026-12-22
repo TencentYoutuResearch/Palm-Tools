@@ -89,7 +89,9 @@ export function nativeCommands(window, send, updater, installUpdate) {
     'app.getVersion': () => app.getVersion(),
     'app.relaunch': () => { if (updater.ready()) return installUpdate(); app.relaunch(); app.quit() },
     'check_app_update': updater.check,
-    'updates.download': updater.download,
+    'updates.download': args => updater.download(args, ({ transferred, total }) => {
+      send('updates.progress', { id: args.id, transferred, total })
+    }),
     'updates.close': updater.close,
     'focus_main_window': () => focus(window),
     'hide_main_window': () => { if (window.isFullScreen()) window.setFullScreen(false); window.hide() },

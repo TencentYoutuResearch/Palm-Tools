@@ -79,7 +79,7 @@ function trustedGui(event) {
   return window && !window.isDestroyed() && event.sender === window.webContents &&
     event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith('kode-app://gui/')
 }
-const dshUpdateActions = new Set(['app-update-state', 'app-update-check', 'app-update-install', 'app-update-restart'])
+const dshUpdateActions = new Set(['app-update-state', 'app-update-check', 'app-update-beta-on', 'app-update-beta-off', 'app-update-install', 'app-update-restart'])
 const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window', 'interface-preferences-changed', 'caption-color', ...dshUpdateActions])
 async function start() {
   protocol.handle('kode-app', async request => {
@@ -159,7 +159,10 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices, register
   // macOS keeps Squirrel.Mac + electron-mac-*.json; the Windows NSIS installer
   // uses electron-updater's generic provider for the electron-win-x64.yml feed.
   const nsisUpdater = process.platform === 'win32' ? (await import('electron-updater')).default.autoUpdater : null
-  if (nsisUpdater) nsisUpdater.disableWebInstaller = true
+  if (nsisUpdater) {
+    nsisUpdater.disableWebInstaller = true
+    nsisUpdater.autoInstallOnAppQuit = false
+  }
   const updater = createUpdater({
     platform: process.platform, arch: process.arch, version: app.getVersion(),
     packaged: app.isPackaged,

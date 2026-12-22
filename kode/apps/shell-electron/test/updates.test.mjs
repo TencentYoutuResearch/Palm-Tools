@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
-import { createUpdater, selectRelease, winChannel, winFeedName, winInstallerName, winPortableName } from '../updates.mjs'
+import { createUpdater as makeUpdater, selectRelease, repository, winChannel, winFeedName, winInstallerName, winPortableName } from '../updates.mjs'
 import { winChannel as verifyChannel, winFeedName as verifyFeedName, winInstallerName as verifyInstallerName, winPortableName as verifyPortableName } from '../../../deploy/verify-electron-windows-assets.mjs'
 
 const release = (tag, files = [], extras = {}) => ({
@@ -16,6 +16,38 @@ const options = { currentVersion: '1.0.0', beta: false, ignoreVersion: false }
 const win = {
   platform: 'win32', arch: 'x64', packaged: true, version: '1.0.0',
 }
+
+const createUpdater = config => makeUpdater({
+  listTags: async fetchRelease => (await fetchRelease()).json(),
+  listAssets: async (_fetchRelease, release) => release.assets.map(asset => asset.name),
+  ...config,
+})
+
+test('public release metadata avoids the REST API and supports retry after HTTP 403', async () => {
+  const base = `https://github.com/${repository}/releases`
+  let blocked = true
+  const updater = makeUpdater({
+    ...win, signed: false,
+    async fetchRelease(url, options) {
+      if (url === `${base}/latest`) {
+        assert.equal(options.method, 'HEAD')
+        return { ok: true, url: `${base}/tag/v2.0.0` }
+      }
+      if (url === `${base}.atom`) {
+        if (blocked) return new Response('', { status: 403 })
+        return new Response('<feed><entry><id>tag:github.com,2008:Repository/123/v2.0.0</id></entry></feed>')
+      }
+      assert.equal(url, `${base}/expanded_assets/v2.0.0`)
+      return new Response(`<a href="/${repository}/releases/download/v2.0.0/${winInstallerName('2.0.0')}">Installer</a>`)
+    },
+  })
+  await assert.rejects(updater.check({ ...options, beta: true }), /HTTP 403/)
+  blocked = false
+  const { update } = await updater.check(options)
+  assert.equal(update.version, '2.0.0')
+  assert.equal(update.manualReason, 'unsigned-installation')
+  assert.equal((await updater.check({ ...options, beta: true })).update.version, '2.0.0')
+})
 
 test('channels use SemVer and skip drafts; debug can select older releases', () => {
   const releases = [release('v2.0.0-beta.2'), release('v1.10.0'), release('v1.9.0'), release('v3.0.0', [], { draft: true })]
@@ -39,6 +71,7 @@ test('Windows NSIS installs check the generic feed, download and restart explici
   native.setFeedURL = value => { feed = value }
   native.checkForUpdates = () => {
     native.emit('update-available', { version: '2.0.0' })
+    native.emit('download-progress', { transferred: 25, total: 100 })
     native.emit('update-downloaded')
     return Promise.resolve({ isUpdateAvailable: true })
   }
@@ -52,7 +85,9 @@ test('Windows NSIS installs check the generic feed, download and restart explici
   const { update } = await updater.check(options)
   assert.equal(update.manual, false)
   assert.equal(update.body, 'Release notes')
-  await updater.download(update)
+  const progress = []
+  await updater.download(update, event => progress.push(event))
+  assert.deepEqual(progress, [{ transferred: 25, total: 100 }])
   assert.deepEqual(feed, {
     provider: 'generic', channel: 'electron-win-x64',
     url: 'https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v2.0.0',
