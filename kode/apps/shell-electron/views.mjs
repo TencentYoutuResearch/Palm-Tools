@@ -214,14 +214,17 @@ export class Views {
         void contents.executeJavaScript(`(() => {
           const navigation = performance.getEntriesByType('navigation')[0]
           if (!navigation?.loadEventStart) return null
+          const completed = performance.getEntriesByType('resource')
+            .filter(entry => entry.responseEnd > 0 && entry.responseEnd <= navigation.loadEventStart)
+          const latest = completed.toSorted((a, b) => b.responseEnd - a.responseEnd).slice(0, 15)
+          const longest = completed.filter(entry => !latest.includes(entry))
+            .sort((a, b) => b.duration - a.duration).slice(0, 5)
           return {
             loadEventStart: navigation.loadEventStart,
-            resources: performance.getEntriesByType('resource')
-              .filter(entry => entry.responseEnd <= navigation.loadEventStart)
-              .sort((a, b) => b.responseEnd - a.responseEnd)
-              .slice(0, 20)
-              .map(({ name, initiatorType, startTime, duration, responseEnd }) =>
-                ({ name, initiatorType, startTime, duration, responseEnd })),
+            documentResponseEnd: navigation.responseEnd,
+            domContentLoadedEnd: navigation.domContentLoadedEventEnd,
+            resources: [...latest, ...longest].map(({ name, initiatorType, startTime, duration, responseEnd }) =>
+              ({ name, initiatorType, startTime, duration, responseEnd })),
           }
         })()`).then(sample => {
           const details = resourceTimingDiagnostics(sample)

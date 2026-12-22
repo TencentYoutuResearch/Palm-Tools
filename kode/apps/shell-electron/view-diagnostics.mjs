@@ -133,7 +133,7 @@ export function rendererError(message) {
 }
 
 const publicResourcePaths = new Set(['/', '/combo', '/combo.js', '/combo.css', '/favicon.ico',
-  '/plugins/', '/api/kode/avatars/media', '/api/kode/terminal-font.ttf'])
+  '/plugins/', '/api/kode/avatars/media', '/api/kode/avatars/background', '/api/kode/terminal-font.ttf'])
 const publicBundlePath = /^\/assets\/index-[\w-]{6,32}\.(?:js|css)$/
 
 const resourceInitiators = new Set(['script', 'link', 'css', 'img', 'image', 'iframe',
@@ -160,7 +160,12 @@ export function resourceTimingDiagnostics(sample) {
       }]
     } catch { return [] }
   })
-  return { phase: 'electron-load', loadEventStartMs: Math.round(sample.loadEventStart), resources }
+  const timing = { phase: 'electron-load', loadEventStartMs: Math.round(sample.loadEventStart) }
+  for (const key of ['documentResponseEnd', 'domContentLoadedEnd']) {
+    const value = sample[key]
+    if (Number.isFinite(value) && value >= 0 && value <= sample.loadEventStart) timing[key + 'Ms'] = Math.round(value)
+  }
+  return { ...timing, resources }
 }
 
 export function createViewDiagnostics(file, metadata) {
