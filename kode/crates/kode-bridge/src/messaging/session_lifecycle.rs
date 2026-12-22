@@ -1356,15 +1356,24 @@ mod tests {
         let index = hub.store.document("session-index").unwrap();
         hub.store.save_document("session-index", index["revision"].as_u64().unwrap(),
             json!({"native_sessions":[{"dsh_session_id":"child","session_id":"child-alias"}]})).unwrap();
-        let workspace = super::super::workspaces::ensure(&hub).unwrap();
-        let mut value = workspace["value"].clone();
-        value["global"]["archivedSessionIds"] = json!(["child", "child-alias", "other"]);
-        let workspace_path = dir.path().join("example").to_string_lossy().into_owned();
-        value["tables"]["workspaces"]["test"] = json!({
-            "path": workspace_path, "title": "Example", "sessionIds": [],
-            "archivedSessionIds": ["child-alias", "other"],
+        let workspace_dir = dir.path().join("example");
+        std::fs::create_dir(&workspace_dir).unwrap();
+        let workspace_path = super::super::workspaces::canonical(workspace_dir.to_str().unwrap()).unwrap();
+        let value = json!({
+            "version": 2,
+            "global": {
+                "initialized": true,
+                "workspaceIds": ["test"],
+                "archivedSessionIds": ["child", "child-alias", "other"],
+                "pinnedSessionIds": []
+            },
+            "tables": {"workspaces": {"test": {
+                "path": workspace_path, "title": "Example", "sessionIds": [],
+                "archivedSessionIds": ["child-alias", "other"]
+            }}}
         });
-        hub.store.save_document("workspaces", workspace["revision"].as_u64().unwrap(), value).unwrap();
+        super::super::workspaces::validate(&value).expect("valid isolated workspace fixture");
+        hub.store.save_document("workspaces", 0, value).unwrap();
         save_test_task(&hub, "old", "done", crate::now_ms().saturating_sub(1_000));
 
         assert!(reactivate(&hub, "child").unwrap());

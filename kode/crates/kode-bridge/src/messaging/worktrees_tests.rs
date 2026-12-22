@@ -1277,7 +1277,10 @@ async fn expired_inventory_defers_idle_repo_but_preserves_explicit_expiry() {
     let repo = f.repo("inactive");
     let checkout = f.create(&repo, "feat/inactive");
     let first = views(&f.hub, None).unwrap();
-    write(&checkout, "README.md", "changed\n");
+    assert!(!first[0].find(&checkout).unwrap().dirty);
+    // A staged addition makes the change observable without a working-tree stat check.
+    write(&checkout, "inventory-expiry.txt", "changed\n");
+    sh(&checkout, &["add", "--", "inventory-expiry.txt"]);
     f.hub.worktree_cache.expire();
     let trace = GitTraceGuard::start(normal(f.dir.path()));
     let next = views(&f.hub, None).unwrap();
