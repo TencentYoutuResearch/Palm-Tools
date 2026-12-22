@@ -965,6 +965,7 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   assert.deepEqual({ ...mark.props.style, '--kode-brand-ink': undefined }, { width: 84, height: 30, '--kode-brand-ink': undefined })
   assert.equal(mark.props.style['--kode-brand-ink'], 'url("/api/kode/avatars/media?type=brand-ink&state=idle")')
   assert.equal(mark.children[1].props.src, '/api/kode/avatars/media?type=brand-red&state=idle')
+  assert.equal(mark.children[1].props.loading, 'lazy')
   const heroEntry = c.ctx.slots.entries('conversation.hero.brand.mark').find(row => row.options.name === 'conversation.hero.brand.mark')
   const heroEl = heroEntry.component({ size: 34, className: 'native-hero-mark' })
   assert.equal(`${heroEl.props.role}:${heroEl.props['aria-label']}`, 'img:KODE. HARNESS')

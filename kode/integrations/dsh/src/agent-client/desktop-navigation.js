@@ -21,7 +21,7 @@
       style: { width: Math.round(height * 629 / 224), height, '--kode-brand-ink': `url("${BRAND_LAYER('ink')}")` },
     },
     h('span', { className: 'kode-brand-ink' }),
-    h('img', { src: BRAND_LAYER('red'), alt: '', draggable: false }))
+    h('img', { src: BRAND_LAYER('red'), alt: '', draggable: false, loading: 'lazy', decoding: 'async' }))
   }
   const SIDEBAR_BRAND_HEIGHT = 30
   const HARNESS_BADGE_HEIGHT = 14

@@ -772,7 +772,10 @@ export async function restoreTabs(
         if (step.kind === 'shared') {
           const tab = sharedTab(step.owner)
           tabs.update(current => upsertSessionTab(current, tab, sessionMetadata, true))
-          selectTab(tab.id); onRestored?.(tab); ok++; continue
+          // Background View restore may run while the user is already in a
+          // conversation. Only choose a route when no tab has been selected.
+          if (!view || get(activeId) == null) selectTab(tab.id)
+          onRestored?.(tab); ok++; continue
         }
         if (step.kind === 'failed') throw new Error(step.reason)
         // The view lists only what its runtime holds, so a cold placeholder

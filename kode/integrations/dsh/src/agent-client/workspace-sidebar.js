@@ -168,7 +168,7 @@
     read.promise = (async () => {
       let changed = false
       try {
-        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}&fast=1`, { credentials: 'same-origin', cache: 'no-store' })
+        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}&fast=1`, { credentials: 'same-origin', cache: 'no-store', priority: host === 'local' ? 'high' : 'auto' })
         if (!response.ok) throw new Error(kodeT('会话目录暂不可用'))
         const value = await parseHostJson(response)
         if (workspacePending === read) {

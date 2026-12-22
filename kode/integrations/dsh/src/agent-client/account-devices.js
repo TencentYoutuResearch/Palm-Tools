@@ -278,13 +278,17 @@
   function useAccountDevices() {
     const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     useEffect(() => {
-      void refreshAccountDevices()
+      // Automatic discovery competes with the initial local directory and
+      // session reads for connections to the same desktop Host.
+      const deferDiscovery = typeof kodeEmbedded === 'function' && kodeEmbedded() && !devicesSnapshot.activeDeviceId
+      const initial = deferDiscovery ? setTimeout(() => void refreshAccountDevices(), 1500) : null
+      if (initial === null) void refreshAccountDevices()
       // Electron can report its visible WebContentsView as hidden. Keep
       // the selected remote device recoverable while its pane is mounted.
       const timer = setInterval(() => {
         if (devicesSnapshot.activeDeviceId || !document.hidden) void refreshAccountDevices()
       }, 20000)
-      return () => clearInterval(timer)
+      return () => { if (initial !== null) clearTimeout(initial); clearInterval(timer) }
     }, [])
     return snap
   }

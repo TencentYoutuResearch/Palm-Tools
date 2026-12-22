@@ -39,7 +39,7 @@
 
 ### src/agent-client/account-devices.js
 
-- `760` 关联设备
+- `764` 关联设备
 
 ### src/agent-client/agy-mcp-terminal.js
 
@@ -283,7 +283,7 @@
 | src/agent-client/capability-hub.js | 581 | ${item.name} 子会话与定时 Watch 继承 |
 | src/agent-client/capability-hub.js | 345 | ${item.name} 子会话与定时 Watch 继承开关 |
 | src/agent-client/workspace-sidebar.js | 1569 | ${kodeT('SSH 连接')} · ${kodeT(deviceStateLabel?.[sshState] ?? '在线')} |
-| src/agent-client/account-devices.js | 911 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
+| src/agent-client/account-devices.js | 915 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] \|\| deviceStateLabel.degraded)} |
 | src/agent-client/remote-device-conversation.js | 441 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/session-panel.js | 62 | ${minutes} 分钟前 |
 | src/agent-client/helpers.js | 192 | ${nav.entries[nav.index].source === 'draft' ? '已删除草稿' : '历史消息'} ${nav.index + 1}/${nav.entries.length} |
