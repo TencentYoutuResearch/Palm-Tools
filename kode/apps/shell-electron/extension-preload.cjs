@@ -36,10 +36,12 @@ const mark = () => {
   const prefix = '--kode-embed-attributes='
   const encoded = process.argv.find(arg => arg.startsWith(prefix))?.slice(prefix.length)
   if (encoded) try {
-    for (const [name, value] of Object.entries(JSON.parse(Buffer.from(encoded, 'base64url').toString())))
+    for (const [name, value] of Object.entries(JSON.parse(decodeURIComponent(encoded))))
       if (name.startsWith('data-') && typeof value === 'string') document.documentElement.setAttribute(name, value)
   } catch {}
   document.documentElement.setAttribute('data-kode-platform', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
+  if (document.documentElement.hasAttribute('data-windows-titlebar'))
+    document.documentElement.style.setProperty('--dsh-windows-titlebar-height', '32px')
   return true
 }
 if (!mark()) {

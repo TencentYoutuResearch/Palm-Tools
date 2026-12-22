@@ -162,6 +162,7 @@ export function hostBridge(): HostBridge {
   if (!native) return tauriBridge
   return electron ??= electronBridge(native)
 }
+export const hostKind = () => hostBridge().kind
 let electron: HostBridge | undefined
 
 export class Channel<T> {

@@ -59,6 +59,14 @@ export function nativeCommands(window, send, updater, installUpdate) {
     'window.toggleMaximize': () => window.isMaximized() ? window.unmaximize() : window.maximize(),
     'window.minimize': () => window.minimize(),
     'window.close': () => window.close(),
+    'window.setTitleBarOverlay': ({ color, symbolColor, height } = {}) => {
+      if (process.platform !== 'win32' || typeof window.setTitleBarOverlay !== 'function') return
+      const overlay = {}
+      if (typeof color === 'string') overlay.color = color
+      if (typeof symbolColor === 'string') overlay.symbolColor = symbolColor
+      if (Number.isFinite(height)) overlay.height = Math.max(16, Math.min(64, Math.round(height)))
+      if (Object.keys(overlay).length) window.setTitleBarOverlay(overlay)
+    },
     'screen.cursor': () => { const point = screen.getCursorScreenPoint(); return physical(point, screen.getDisplayNearestPoint(point).scaleFactor) },
     'screen.current': () => monitor(screen.getDisplayMatching(window.getBounds())),
     'screen.point': ({ x, y }) => {
