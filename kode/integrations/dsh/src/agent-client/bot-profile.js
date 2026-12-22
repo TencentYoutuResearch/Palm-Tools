@@ -1031,8 +1031,15 @@
     const value = bot.avatar?.trim()
     const icon = value?.match(/^(?:agent|icon|preset):([a-z0-9_-]+)$/i)?.[1]
     if (icon) return { type: icon, avatar: null }
-    const url = value?.startsWith('data:image/') ? value : value ? `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle` : null
-    return { type, avatar: url ? { id: value, url } : null }
+    if (!value) return { type, avatar: null }
+    if (value.startsWith('data:image/')) return { type, avatar: { id: value, url: value } }
+    const snap = typeof avatarSnapshot === 'object' ? avatarSnapshot : null
+    const artwork = snap?.avatars?.find?.(row => row.id === value || row.aliases?.includes(value))
+    if (artwork) return { type, avatar: artwork }
+    const fallbackUrl = `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle`
+    // Avoid firing an unversioned request before the local avatar library resolves its canonical versioned URL.
+    if (snap && !snap.loaded && !snap.error) return { type, avatar: { id: value, fallbackUrl } }
+    return { type, avatar: { id: value, url: fallbackUrl } }
   }
   function useBotAvatarStatus(bot, enabled = true, host = 'local') {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus

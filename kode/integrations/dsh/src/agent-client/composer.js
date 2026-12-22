@@ -551,10 +551,13 @@
       return `${model?.provider ?? ''}/${model?.model ?? ''}/${model?.reasoningEffort ?? ''}`
     })
     const store = directory(id, host), state = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    const prevSelectedKey = useRef(selectedKey)
     useEffect(() => {
       let alive = true
-      void (async () => {
-        await store.load()
+      const selectionChanged = prevSelectedKey.current !== selectedKey
+      prevSelectedKey.current = selectedKey
+      const hasCached = Boolean(store.getSnapshot().data)
+      const reconcileDraft = async () => {
         let value = store.getSnapshot().data
         if (alive && id && catalogBlank(sessions, id) && value?.defaultProfileId && !value.backendDefaultProfileId && !value.configuredDefaultProfileId && !value.authorityNodeId && !value.binding && value.canChangeAgent) {
           const selected = readModel()
@@ -567,6 +570,16 @@
         // The workspace picker creates/reuses another blank session. Preserve
         // the Agent explicitly chosen for the unsent draft across that move.
         if (value.profiles.some(p => p.id === staged.profileId)) { stagedAgent = undefined; await store.operate({ action: 'select', sessionId: id, profileId: staged.profileId, model: staged.model, provider: staged.provider }) }
+      }
+      if (hasCached && !selectionChanged) {
+        // Reuse existing snapshot.data immediately; silently revalidate in the background only if stale.
+        void reconcileDraft().catch(() => {})
+        void Promise.resolve(store.load({ silent: true, maxAgeMs: 4000 })).catch(() => {})
+        return () => { alive = false }
+      }
+      void (async () => {
+        await store.load(hasCached ? { silent: true } : false)
+        await reconcileDraft()
       })().catch(() => {})
       return () => { alive = false }
     }, [store, selectedKey])

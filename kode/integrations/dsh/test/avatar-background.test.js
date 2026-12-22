@@ -202,10 +202,10 @@ test('6 avatar cache misses saturating ordinary queue do not delay 640px backgro
 
   // Fire 6 concurrent avatar frame=1 (firstFrame=true) cache misses to completely saturate the ordinary queue.
   const avatarPromises = avatars.map(row => get(row.url))
-  await waitForCondition(() => activeAvatarExecs === DEFAULT_THUMB_CONCURRENCY && thumbQueueStats().avatar.queued === 4)
+  await waitForCondition(() => activeAvatarExecs === DEFAULT_THUMB_CONCURRENCY && thumbQueueStats().avatar.queued === 2)
 
-  assert.equal(thumbQueueStats().avatar.active, 2)
-  assert.equal(thumbQueueStats().avatar.queued, 4)
+  assert.equal(thumbQueueStats().avatar.active, 4)
+  assert.equal(thumbQueueStats().avatar.queued, 2)
   assert.equal(thumbQueueStats().background.active, 0)
   assert.equal(finishedOrder.length, 0, 'none of the 6 avatar jobs have completed yet')
 
@@ -240,17 +240,17 @@ test('6 avatar cache misses saturating ordinary queue do not delay 640px backgro
     `background jobs finished ahead of all 6 blocked avatars: ${JSON.stringify(finishedOrder)}`,
   )
   assert.equal(finishedOrder.length, 2)
-  assert.equal(thumbQueueStats().avatar.active, 2, '2 avatars still occupying ordinary slots')
-  assert.equal(thumbQueueStats().avatar.queued, 4, '4 avatars still queued in ordinary queue')
+  assert.equal(thumbQueueStats().avatar.active, 4, '4 avatars still occupying ordinary slots')
+  assert.equal(thumbQueueStats().avatar.queued, 2, '2 avatars still queued in ordinary queue')
 
-  // Now release the 6 avatar jobs and confirm all complete with bounded concurrency <= 2.
+  // Now release the 6 avatar jobs and confirm all complete with bounded concurrency <= 4.
   avatarGate.resolve()
   const avatarResponses = await Promise.all(avatarPromises)
   for (const res of avatarResponses) {
     assert.equal(res.status, 200)
     assert.equal(res.headers.get('content-type'), 'image/webp')
   }
-  assert.equal(peakAvatarExecs, DEFAULT_THUMB_CONCURRENCY, 'ordinary avatar concurrency never exceeded 2')
+  assert.equal(peakAvatarExecs, DEFAULT_THUMB_CONCURRENCY, 'ordinary avatar concurrency never exceeded 4')
   assert.ok(peakBgExecs <= DEFAULT_BACKGROUND_THUMB_CONCURRENCY, 'background concurrency stayed bounded')
   assert.equal(avatarPng.length > 0, true)
   assert.deepEqual(thumbQueueStats(), {
@@ -278,7 +278,7 @@ test('background queue enforces bounded concurrency, coalesces same-key in-fligh
   await writeFile(warmAvatarPath, makeSyntheticPng(512, 512, 60))
 
   const coldAvatarPaths = []
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < DEFAULT_THUMB_CONCURRENCY + 1; i++) {
     const p = join(root, `cold-avatar-${i}.png`)
     await writeFile(p, makeSyntheticPng(512, 512, 70 + i))
     coldAvatarPaths.push(p)
@@ -385,7 +385,7 @@ test('background queue enforces bounded concurrency, coalesces same-key in-fligh
   const distinctStartedCount = [bgPaths[1], bgPaths[2], bgPaths[3]]
     .reduce((sum, p) => sum + (execCountBySource.get(p) ?? 0), 0)
   assert.equal(distinctStartedCount, 1, 'another distinct background immediately took the 2nd background slot while the remaining 2 queued')
-  assert.equal(thumbQueueStats().inflight, 7, '4 distinct backgrounds + 3 distinct avatars tracked in-flight')
+  assert.equal(thumbQueueStats().inflight, 4 + coldAvatarPaths.length, '4 distinct backgrounds + 5 distinct avatars tracked in-flight')
 
   // 3. Cache-hit zero-queuing while BOTH background and avatar pools are 100% saturated and blocked!
   const [warmBgHit, warmAvatarHit] = await Promise.all([
