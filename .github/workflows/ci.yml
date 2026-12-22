@@ -1,14 +1,24 @@
 name: CI
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
+  schedule:
+    - cron: '17 3 * * 1'
   push:
-    branches: [main, feat/windows]
+    branches: [main]
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!**/*.mdx'
+      - '!**/*.css'
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/windows') }}
+  group: full-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   headless:
@@ -109,12 +119,13 @@ jobs:
         run: |
           npm ci --ignore-scripts --include=optional --no-audit --no-fund
           node scripts/check-native-deps.mjs
+          npm run i18n:check
           npm test
           npm run build:kode-extension
         working-directory: kode/integrations/dsh
 
   specops:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -124,7 +135,7 @@ jobs:
           version: '11.2.2'
       - uses: actions/setup-node@v6
         with:
-          node-version: '22.13'
+          node-version: '24'
           cache: pnpm
           cache-dependency-path: |
             kode/apps/specops/pnpm-lock.yaml
@@ -139,10 +150,6 @@ jobs:
         working-directory: kode/apps/specops
       - run: pnpm build
         working-directory: kode/apps/specops
-      # This repository ships SpecOps but is not itself a SpecOps-managed
-      # workspace, so only gate repositories that provide its control file.
-      - if: github.event_name == 'pull_request' && hashFiles('specops.toml') != ''
-        run: node kode/apps/specops/dist/cli/main.js gate --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --verify specops
 
   electron:
     name: Electron desktop engine and package (${{ matrix.os }})

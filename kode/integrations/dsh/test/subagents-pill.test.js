@@ -83,8 +83,9 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
   }
 
   return {
-    async mount(source) {
+    async mount(source, DateClass = Date) {
       vm.runInNewContext(source, {
+        Date: DateClass,
         window: {
           addEventListener() {},
           removeEventListener() {},
@@ -356,7 +357,10 @@ test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and
 test('a new relay refreshes the child tree even when the projection length stays capped', async () => {
   const source = await readAgentClientSource()
   const h = createHarness()
-  await h.mount(source)
+  class FixedDate extends Date {
+    static now() { return 10_000 }
+  }
+  await h.mount(source, FixedDate)
   const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
   let relays = [{ id: 'assignment' }]
   const props = { sessionId: 'session-main', sessions: h.ctx.sessions,
@@ -365,14 +369,14 @@ test('a new relay refreshes the child tree even when the projection length stays
   const reads = () => h.requests.filter(request => request.url.includes('/api/kode/session-tree')).length
 
   h.resetRender(render)
-  await tick()
+  await new Promise(setImmediate)
   const initial = reads()
   assert.ok(initial > 0)
   h.render(render)
   assert.equal(reads(), initial)
   relays = [{ id: 'report' }]
   h.render(render)
-  await tick()
+  await new Promise(setImmediate)
   assert.equal(reads(), initial + 1)
 })
 

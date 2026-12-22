@@ -1,0 +1,60 @@
+name: PR checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lightweight PR checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - uses: pnpm/action-setup@v6
+        with:
+          version: '11.2.2'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.89'
+
+      - name: Check changed files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check HEAD^1 HEAD
+          if ! git diff --quiet --no-renames HEAD^1 HEAD -- kode/integrations/superagent-kode-link/; then
+            echo "::error::Changes to kode/integrations/superagent-kode-link/ are prohibited."
+            exit 1
+          fi
+          git diff --name-only --no-renames --diff-filter=AMT -z HEAD^1 HEAD -- '*.js' '*.mjs' '*.cjs' > "$RUNNER_TEMP/changed-js"
+          while IFS= read -r -d '' file; do
+            if [[ -f "$file" && ! -L "$file" ]]; then
+              node --check "./$file"
+            fi
+          done < "$RUNNER_TEMP/changed-js"
+
+      - name: Check Cargo lockfile
+        working-directory: kode
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Check pnpm lockfiles
+        run: |
+          for project in kode/apps/gui kode/apps/specops kode/apps/specops/frontend; do
+            pnpm --dir "$project" install --frozen-lockfile --lockfile-only --ignore-scripts
+          done
+
+      - name: Check DSH translations
+        working-directory: kode/integrations/dsh
+        run: npm run i18n:check
