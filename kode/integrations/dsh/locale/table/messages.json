@@ -24194,6 +24194,24 @@
       "de": "Zum Anzeigen der Ausgabe klicken",
       "ru": "Нажмите, чтобы открыть вывод",
       "pt": "Clique para ver a saída"
+    },
+    "子会话静默通知": {
+      "en": "Silent child-session notifications",
+      "ja": "子セッションをサイレント通知",
+      "es": "Notificaciones silenciosas para sesiones hijas",
+      "fr": "Notifications silencieuses pour les sessions enfants",
+      "de": "Stille Benachrichtigungen für Untersitzungen",
+      "ru": "Беззвучные уведомления для дочерних сессий",
+      "pt": "Notificações silenciosas para sessões filhas"
+    },
+    "子会话的完成与等待操作提醒不播放提示音，主会话不受影响": {
+      "en": "Mute notification sounds for child-session completions and action requests; main sessions are unaffected",
+      "ja": "子セッションの完了や操作待ちの通知音を鳴らしません（メインセッションには影響しません）",
+      "es": "Silencia el sonido de aviso al completarse o esperar acción en sesiones hijas; la sesión principal no se ve afectada",
+      "fr": "Coupe le son des notifications de fin ou d’attente d’action des sessions enfants ; la session principale n’est pas affectée",
+      "de": "Kein Hinweiston bei Abschluss- oder Aktionsbenachrichtigungen von Untersitzungen; Hauptsitzungen bleiben unverändert",
+      "ru": "Отключает звук уведомлений о завершении и ожидании действий в дочерних сессиях; основные сессии не затрагиваются",
+      "pt": "Silencia o som das notificações de conclusão e espera de ação das sessões filhas; as sessões principais não são afetadas"
     }
   }
 }

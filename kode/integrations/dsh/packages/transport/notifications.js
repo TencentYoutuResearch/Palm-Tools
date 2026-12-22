@@ -15,8 +15,8 @@ const nativeThread = (host, group) => host === 'local' ? {} : { threadIdentifier
 export function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = 'kode.session-notifications.v1', listeners = new Set(), runtimeListeners = new Set(), streams = new Map(), shown = new Map(), seen = new Set()
   const botListeners = new Set()
-  let preferences = { completed: true, waiting: true }
-  try { const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? '{}'); for (const key of ['completed', 'waiting']) if (typeof saved[key] === 'boolean') preferences[key] = saved[key] } catch {}
+  let preferences = { completed: true, waiting: true, silentSubsessions: true }
+  try { const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? '{}'); for (const key of ['completed', 'waiting', 'silentSubsessions']) if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key] } catch {}
   const systemSettings = /Mac/i.test(env.navigator?.platform ?? '') && /Electron\//.test(env.navigator?.userAgent ?? '')
   let snapshot, deliveryError = false, lastEvent = null, connection = 'connecting'
   const publish = () => { snapshot = { ...preferences, permission: env.Notification?.permission ?? 'unsupported', systemSettings, deliveryError, lastEvent, connection }; for (const fn of listeners) fn() }
@@ -94,7 +94,14 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     const body = clipNotificationText(String(event.body_plain ?? (botNotice ? event.body : '')), 220)
     // The carrier knows the Host alias, which can differ from the server's node ID.
     const group = botNotice ? event.group ?? `bot:${event.bot}` : `session:${host}:${event.sessionId}`
-    const silent = event.silent === true
+    const isSubsessionNotice = botNotice
+      ? event.source_session_id != null && event.session_id != null && String(event.source_session_id) !== String(event.session_id)
+      : Boolean(
+        (typeof event.parentSessionId === 'string' && event.parentSessionId && event.parentSessionId !== event.sessionId)
+        || (typeof event.rootSessionId === 'string' && event.rootSessionId && event.rootSessionId !== event.sessionId)
+        || (typeof event.targetSessionId === 'string' && event.targetSessionId && event.targetSessionId !== event.sessionId),
+      )
+    const silent = event.silent === true || (preferences.silentSubsessions && isSubsessionNotice)
     close(key)
     let notification
     if (env.kodeDesktop?.notify) {
@@ -140,7 +147,7 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     onRuntimesChanged: fn => { runtimeListeners.add(fn); return () => runtimeListeners.delete(fn) },
     onBotNotifications: fn => { botListeners.add(fn); return () => botListeners.delete(fn) },
     update(patch) {
-      for (const key of ['completed', 'waiting']) if (typeof patch[key] === 'boolean') preferences[key] = patch[key]
+      for (const key of ['completed', 'waiting', 'silentSubsessions']) if (typeof patch?.[key] === 'boolean') preferences[key] = patch[key]
       try { env.localStorage?.setItem(storageKey, JSON.stringify(preferences)) } catch {}
       for (const key of shown.keys()) close(key)
       publish()
