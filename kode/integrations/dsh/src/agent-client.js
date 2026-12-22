@@ -350,7 +350,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         name: 'conversation.chat.node', key: 'kode-auto-digest',
       }, DigestCapsule))
     })
-    ctx.inject(['sessions', 'uiWorkspace'], scope => { scope.effect(() => installForkGuard(scope.sessions, scope.uiWorkspace), 'kode.fork-guard') })
+    ctx.inject(['sessions', 'uiWorkspace'], scope => {
+      scope.effect(() => installForkGuard(scope.sessions, scope.uiWorkspace), 'kode.fork-guard')
+      scope.effect(() => installNativeNewSessionDefault(scope.uiWorkspace), 'kode.native-new-session')
+    })
     ctx.inject(['workspaces', 'uiWorkspace', 'layout'], scope => {
       scope.slots.inject('conversation.hero.workspace', () => scope.slots.register({ name: 'conversation.hero.workspace', priority: -10, inject: sessionId => ({ sessionId, workspaces: scope.workspaces, slots: scope.slots, remote: scope.remote, uiWorkspace: scope.uiWorkspace }) }, WorkspacePicker))
       scope.slots.inject('sidebar.workspaces.directoryFlow', () => scope.slots.register({ name: 'sidebar.workspaces.directoryFlow', priority: -10, inject: () => ({ slots: scope.slots, workspaces: scope.workspaces }) }, ProjectFlow))
