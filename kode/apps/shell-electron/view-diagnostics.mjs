@@ -132,6 +132,42 @@ export function rendererError(message) {
   }
 }
 
+const publicResourcePaths = new Set(['/', '/combo', '/combo.js', '/combo.css', '/favicon.ico',
+  '/plugins/', '/api/kode/avatars/media', '/api/kode/avatars/background', '/api/kode/terminal-font.ttf'])
+const publicBundlePath = /^\/assets\/index-[\w-]{6,32}\.(?:js|css)$/
+
+const resourceInitiators = new Set(['script', 'link', 'css', 'img', 'image', 'iframe',
+  'audio', 'video', 'fetch', 'xmlhttprequest', 'beacon', 'other'])
+
+export function resourceTimingDiagnostics(sample) {
+  if (!Number.isFinite(sample?.loadEventStart) || !Array.isArray(sample.resources)) return
+  const resources = sample.resources.slice(0, 20).flatMap(entry => {
+    if (typeof entry?.name !== 'string' || entry.name.length > 16384 ||
+        ![entry.startTime, entry.duration, entry.responseEnd].every(value => Number.isFinite(value) && value >= 0)) return []
+    try {
+      const url = new URL(entry.name)
+      if (!['http:', 'https:'].includes(url.protocol)) return []
+      // Keep known public entry points. Other paths can encode signed URLs,
+      // local filenames, or user data. Hash those paths for correlation.
+      const publicPath = publicResourcePaths.has(url.pathname) || publicBundlePath.test(url.pathname)
+      return [{
+        url: url.origin + (publicPath ? url.pathname : ''),
+        ...(!publicPath && { pathId: diagnosticId(url.pathname) }),
+        initiatorType: resourceInitiators.has(entry.initiatorType) ? entry.initiatorType : 'other',
+        startMs: Math.round(entry.startTime),
+        durationMs: Math.round(entry.duration),
+        endMs: Math.round(entry.responseEnd),
+      }]
+    } catch { return [] }
+  })
+  const timing = { phase: 'electron-load', loadEventStartMs: Math.round(sample.loadEventStart) }
+  for (const key of ['documentResponseEnd', 'domContentLoadedEnd']) {
+    const value = sample[key]
+    if (Number.isFinite(value) && value >= 0 && value <= sample.loadEventStart) timing[key + 'Ms'] = Math.round(value)
+  }
+  return { ...timing, resources }
+}
+
 export function createViewDiagnostics(file, metadata) {
   let pending = Promise.resolve()
   return (event, record, details = {}) => {

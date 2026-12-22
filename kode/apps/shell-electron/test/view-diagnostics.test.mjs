@@ -8,6 +8,7 @@ import {
   diagnosticId,
   diagnosticRoute,
   rendererError,
+  resourceTimingDiagnostics,
   remoteScope,
   startupDiagnostics,
   viewTiming,
@@ -89,5 +90,23 @@ test('viewTiming computes elapsed offsets from Electron load milestones', () => 
     loadElapsedMs: 1050,
     sinceDomReadyMs: 800,
     sinceFinishLoadMs: 450,
+  })
+})
+
+test('resource timing preserves public entry points and fingerprints private paths', () => {
+  const timing = { initiatorType: 'img', startTime: 12.4, duration: 5900.2, responseEnd: 5912.6 }
+  const sample = resourceTimingDiagnostics({ loadEventStart: 5914.7, documentResponseEnd: 12.4, domContentLoadedEnd: 16.2, resources: [
+    { ...timing, name: 'http://127.0.0.1:1234/combo?token=example#fragment', initiatorType: 'script' },
+    { ...timing, name: 'https://example.test/private/name?session=example' },
+    { ...timing, name: 'http://127.0.0.1:1234/assets/index-DhwETCdw.js', initiatorType: 'script' },
+    { ...timing, name: 'data:text/plain,secret' },
+  ] })
+  assert.deepEqual(sample, {
+    phase: 'electron-load', loadEventStartMs: 5915, documentResponseEndMs: 12, domContentLoadedEndMs: 16,
+    resources: [
+      { url: 'http://127.0.0.1:1234/combo', initiatorType: 'script', startMs: 12, durationMs: 5900, endMs: 5913 },
+      { url: 'https://example.test', pathId: diagnosticId('/private/name'), initiatorType: 'img', startMs: 12, durationMs: 5900, endMs: 5913 },
+      { url: 'http://127.0.0.1:1234/assets/index-DhwETCdw.js', initiatorType: 'script', startMs: 12, durationMs: 5900, endMs: 5913 },
+    ],
   })
 })

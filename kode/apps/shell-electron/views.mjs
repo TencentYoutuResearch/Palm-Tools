@@ -10,6 +10,7 @@ import {
   diagnosticRoute,
   remoteScope,
   rendererError,
+  resourceTimingDiagnostics,
   startupDiagnostics,
   viewTiming,
 } from './view-diagnostics.mjs'
@@ -118,7 +119,7 @@ export class Views {
     const embed = (await readFile(this.paths.embed, 'utf8')).replace('__KODE_EMBED_CONFIG__', JSON.stringify(config))
     if (this.isCreateAborted(id)) return null
     const native = new WebContentsView({
-      webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url')] },
+      webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + Buffer.from(JSON.stringify(config.attributes)).toString('base64url'), ...(config.localDsh ? ['--kode-dsh-resource-timing'] : [])] },
     })
     // Native children cover the GUI's startup progress. Attach at the target
     // size but keep the view and its overlays hidden until the document is ready.
@@ -209,6 +210,28 @@ export class Views {
       const now = this.now()
       current.metrics.finishLoadAt ??= now
       this.log('did-finish-load', current, { phase: 'electron-load', ...viewTiming(current, now) })
+      if (config.localDsh) {
+        void contents.executeJavaScript(`(() => {
+          const navigation = performance.getEntriesByType('navigation')[0]
+          if (!navigation?.loadEventStart) return null
+          const completed = performance.getEntriesByType('resource')
+            .filter(entry => entry.responseEnd > 0 && entry.responseEnd <= navigation.loadEventStart)
+          const latest = completed.toSorted((a, b) => b.responseEnd - a.responseEnd).slice(0, 15)
+          const longest = completed.filter(entry => !latest.includes(entry))
+            .sort((a, b) => b.duration - a.duration).slice(0, 5)
+          return {
+            loadEventStart: navigation.loadEventStart,
+            documentResponseEnd: navigation.responseEnd,
+            domContentLoadedEnd: navigation.domContentLoadedEventEnd,
+            resources: [...latest, ...longest].map(({ name, initiatorType, startTime, duration, responseEnd }) =>
+              ({ name, initiatorType, startTime, duration, responseEnd })),
+          }
+        })()`).then(sample => {
+          const details = resourceTimingDiagnostics(sample)
+          if (details && !this.destroyed && !contents.isDestroyed())
+            this.log('dsh-load-resources', current, { ...details, ...viewTiming(current, now) })
+        }).catch(() => {})
+      }
       // The GUI's startup update check can post before this WebContents exists,
       // and views.post() drops those messages. Ask the GUI to re-send the update
       // state once the DSH page can receive host messages; a reload needs it again.
