@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import { BackendClient } from './backend-client.js'
 import { connectBackend } from './service-launcher.js'
 import { compactSessionCatalog, filterSessionDirectory, sessionListParameters } from './session-search.js'
-import { installAgentRuntime, profileRoute } from './agent-runtime.js'
+import { installAgentRuntime, installModelCatalogGuard, profileRoute, runInCatalogEnumeration } from './agent-runtime.js'
 import { prepareRuntimeConfig } from './bundle-runtime.js'
 import { registerIntegrationApi, memoryTools } from './integration-api.js'
 import { registerDelegationRolesApi } from './delegation-roles.js'
@@ -301,6 +301,16 @@ export async function apply(ctx, config = {}) {
     return ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session?.header?.title ?? '未命名会话'
   }
   if (ctx.inject) ctx.inject(['webServer', 'connection'], async webCtx => {
+    webCtx.effect(() => webCtx.on?.('webserver/request', (req, _res, next) => {
+      const raw = typeof req?.url === 'string' ? req.url : ''
+      const pathname = raw.includes('?') ? raw.slice(0, raw.indexOf('?')) : raw
+      if (pathname === '/api/models/catalog') return runInCatalogEnumeration(next)
+      return next()
+    }), 'kode.model-catalog-request-guard')
+    webCtx.inject?.(['modelController'], scope => scope.effect(
+      () => installModelCatalogGuard(scope.modelController),
+      'kode.model-catalog-guard',
+    ))
     webCtx.effect(() => {
       const server = webCtx.webServer?.server
       if (!server?.on) return

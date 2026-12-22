@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
+import { AgentRuntimeAdapter, installModelCatalogGuard, runInCatalogEnumeration } from '../src/agent-runtime.js'
 const provider = 'kode-agent-builtin-codex'
 const model = 'gpt-6.1-sol'
 const advertised = { provider, id: model, name: model, reasoningEfforts: [{ id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }], defaultReasoningEffort: 'medium' }
@@ -90,5 +90,66 @@ test('real ACP discovery and exact runtime validation agree for non-default mode
       assert.equal((await ctx.llm.resolveCallConfig({ provider, model: 'fixture-fast', reasoningEffort: 'medium' })).reasoningEffort, 'medium')
       await assert.rejects(ctx.llm.resolveCallConfig({ ...config, reasoningEffort: 'max' }), /does not support reasoning effort/)
     } finally { unregister(); await adapter.close(); await fiber.dispose() }
+  }
+})
+
+test('catalog enumeration resolves models from generic catalog without per-model exact ACP probes', async () => {
+  const ctx = new Context(), fiber = await ctx.plugin(LlmRuntime)
+  const profile = { id: 'fixture-acp-cat', type: 'codebuddy', name: 'CodeBuddy' }
+  const route = 'kode-agent-fixture-acp-cat'
+  const exactCalls = []
+  const adapter = new AgentRuntimeAdapter(ctx, { list: () => [profile], bindings: {} })
+  const rows = [
+    { provider: route, id: 'default-model', name: 'Default', isDefault: true },
+    { provider: route, id: 'model-a', name: 'Model A' },
+    { provider: route, id: 'model-b', name: 'Model B' },
+  ]
+  adapter.warmModels = async () => rows
+  adapter.capabilities = async (_provider, _profile, _cwd, hint, _inc, exact) => {
+    exactCalls.push({ hint, exact })
+    return { models: rows.map(r => r.id === hint ? { ...r, reasoningEfforts: [{ id: 'high', name: 'High' }] } : r) }
+  }
+  const unregister = ctx.llm.registerAdapter([route], adapter)
+  const fakeController = {
+    async catalog() {
+      const models = await ctx.llm.listModels(route)
+      return Promise.all(models.map(m => ctx.llm.resolveModelInfo(route, m.id)))
+    },
+  }
+  const disposeGuard = installModelCatalogGuard(fakeController)
+  try {
+    const listed = await fakeController.catalog()
+    assert.equal(listed.length, 3)
+    assert.equal(exactCalls.length, 0, 'POST /api/models/catalog must not spawn exact per-model probes')
+
+    const direct = await adapter.resolveModel(route, 'model-a')
+    assert.equal(direct.reasoning.efforts[0].id, 'high')
+    assert.deepEqual(exactCalls, [{ hint: 'model-a', exact: true }])
+
+    await runInCatalogEnumeration(() => adapter.resolveModel(route, 'model-b'))
+    assert.equal(exactCalls.length, 1, 'runInCatalogEnumeration skips exact probing')
+
+    // Verify Cordis webserver/request waterfall middleware propagates AsyncLocalStorage
+    // into the inner request handler (using the real 2-arg ctx.on('webserver/request', fn)).
+    const disposeReq = ctx.on('webserver/request', (req, _res, next) => {
+      const raw = typeof req?.url === 'string' ? req.url : ''
+      const pathname = raw.includes('?') ? raw.slice(0, raw.indexOf('?')) : raw
+      if (pathname === '/api/models/catalog') return runInCatalogEnumeration(next)
+      return next()
+    })
+    try {
+      await ctx.waterfall({}, 'webserver/request', { url: '/api/models/catalog?v=1' }, {}, async () => {
+        await Promise.resolve()
+        await adapter.resolveModel(route, 'model-b')
+      })
+      assert.equal(exactCalls.length, 1, 'webserver/request waterfall keeps catalog guard active')
+    } finally {
+      disposeReq()
+    }
+  } finally {
+    disposeGuard()
+    unregister()
+    await adapter.close()
+    await fiber.dispose()
   }
 })
