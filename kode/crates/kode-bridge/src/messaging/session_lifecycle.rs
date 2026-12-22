@@ -193,6 +193,8 @@ pub struct Session {
     /// CLI thread uuid / stable native id, used for duplicate detection.
     pub native_id: String,
     pub online: bool,
+    #[serde(default)]
+    pub busy: bool,
     pub updated_at: u64,
     pub state: State,
     pub state_changed_at: u64,
@@ -216,7 +218,8 @@ impl Session {
     /// Sessions with unanswered questions, unapproved plans or unpushed work
     /// must never be closed or archived automatically: only a reminder.
     pub fn protected(&self) -> bool {
-        self.pending_question
+        self.busy
+            || self.pending_question
             || self.pending_plan
             || self.worktree.as_ref().is_some_and(|w| w.dirty || w.unpushed || w.state == WorktreeState::Dirty)
     }
@@ -371,7 +374,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                     continue;
                 }
                 if !safe_to_close(s) {
-                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "pending question/plan or unmerged worktree"));
+                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "busy turn, pending question/plan or unmerged worktree"));
                     continue;
                 }
                 archived.insert(s.id.clone());
@@ -393,7 +396,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
             }
             if s.protected() {
                 if s.incomplete() {
-                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "pending question/plan or unmerged worktree"));
+                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "busy turn, pending question/plan or unmerged worktree"));
                 }
                 continue;
             }
@@ -607,6 +610,10 @@ fn effective_state(stored: Option<&StateRow>, archived: bool, fallback: State) -
     (state, stored.map(|row| row.state_changed_at))
 }
 
+fn runtime_busy(dto: &Value) -> bool {
+    matches!(dto["status"].as_str(), Some("busy" | "starting"))
+}
+
 fn runtime_aliases(dto: &Value) -> impl Iterator<Item = &str> {
     ["runtime_session_id", "session_uuid"]
         .into_iter()
@@ -685,6 +692,7 @@ pub fn sessions_from_directory<'a>(
                     .or_else(|| dto["runtime_session_id"].as_str())
                     .unwrap_or_default().into(),
                 online: online && !matches!(state, State::Archived | State::Purged),
+                busy: runtime_busy(dto),
                 updated_at: dto["updated_at"].as_u64().unwrap_or(now),
                 state,
                 state_changed_at: state_changed_at.unwrap_or(now),
@@ -1283,7 +1291,9 @@ mod tests {
             source: None, target: address("child"), content: "请调研".into(), title: None,
             idempotency_key: "assign-1".into(), in_reply_to: None, interrupt: false, ttl_seconds: 86400,
         }).unwrap();
-        let content = "状态：完成\n结论：已合入";
+        assert_eq!(hub.claim("child").unwrap().len(), 1);
+        hub.settle("child", &assignment.id, super::super::model::Status::Accepted, None).unwrap();
+        let content = "Status: COMPLETE\nThe change was merged.";
         let _reply = hub.send("child", super::super::model::SendRequest {
             source: None, target: address("parent"), content: content.into(), title: None,
             idempotency_key: "reply-1".into(), in_reply_to: Some(assignment.id.clone()), interrupt: false, ttl_seconds: 86400,
@@ -1388,6 +1398,49 @@ mod tests {
             "closed": (status == "done").then_some(updated)
         })).unwrap();
         hub.ext.store.save_task(&task).unwrap();
+    }
+
+    #[test]
+    fn busy_turn_protects_finished_task_and_idle_release() {
+        let mut child = session("child");
+        child.busy = true;
+        child.task_status = Some("done".into());
+        let now = child.updated_at + policy().idle_timeout_ms() + 1;
+        assert!(!has_work(&plan(&[child.clone()], &policy(), now, Mode::Apply)));
+        child.task_status = None;
+        assert!(!has_work(&plan(&[child.clone()], &policy(), now, Mode::Apply)));
+        child.busy = false;
+        assert!(plan(&[child], &policy(), now, Mode::Apply).actions.iter().any(|item| item.category == "idle_release"));
+        assert!(completion_report("  StAtUs: CoMpLeTe\nReport"));
+    }
+
+    #[tokio::test]
+    async fn queued_child_assignment_protects_finished_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "pending-assignment-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        for id in ["parent", "child"] {
+            hub.store.register(super::super::model::RegisterRequest {
+                session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+            }).unwrap();
+        }
+        hub.store.save_document("session-tree", 0,
+            json!({"version":1,"links":{"child":{"parent":"parent","kind":"subtask"}}})).unwrap();
+        let now = crate::now_ms();
+        save_test_task(&hub, "closed", "done", now);
+        hub.send("parent", super::super::model::SendRequest {
+            source: None,
+            target: super::super::model::Address { node_id: hub.node_id().into(), session_id: "child".into() },
+            content: "Continue".into(), title: None, idempotency_key: "child-assignment".into(),
+            in_reply_to: None, interrupt: false, ttl_seconds: 60,
+        }).unwrap();
+        assert_eq!(hub.store.pending_count("child").unwrap(), 1);
+        let mut child = snapshot(&hub, now).unwrap().sessions.into_iter().find(|row| row.id == "child").unwrap();
+        assert!(child.busy);
+        child.reactivated_at = None;
+        assert!(!has_work(&plan(&[child], &policy(), now, Mode::Apply)));
     }
 
     #[tokio::test]
@@ -1835,6 +1888,16 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
             .or_else(|| projection?.get("local_id")?.as_u64())?;
         crate::pending_interaction(ctx, local_id)
     };
+    let busy_for = |id: &str, dto: &Value, projection: Option<&Value>| {
+        runtime_busy(dto)
+            || (include_plan_inputs && (
+                hub.store.pending_count(id).is_ok_and(|count| count > 0)
+                || projection.and_then(|row| row["local_id"].as_u64().or_else(|| row["dto"]["id"].as_u64()))
+                    .or_else(|| id.strip_prefix("kode:runtime:gui:").and_then(|id| id.parse().ok()))
+                    .is_some_and(|local_id| hub.ext.store.last_session_lifecycle(local_id)
+                        .is_ok_and(|event| event.is_some_and(|(kind, _)| kind == "session.turn_started")))
+            ))
+    };
     let worktree_for = |id: &str, native_id: &str, dto: &Value| {
         std::iter::once(id).chain(std::iter::once(native_id)).chain(runtime_aliases(dto))
             .filter_map(|key| worktrees.get(key))
@@ -1878,6 +1941,7 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
                 cwd: dto["cwd"].as_str().unwrap_or_default().into(),
                 native_id: native_id.clone(),
                 online: info.online && !matches!(state, State::Archived | State::Purged),
+                busy: busy_for(&id, protection_dto, protection_projection),
                 updated_at: info.updated_at.max(dto["updated_at"].as_u64().unwrap_or(0)),
                 state,
                 state_changed_at: state_changed_at.unwrap_or(now),
@@ -1906,6 +1970,7 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
         let projection = projections[&row.id];
         let dto = &projection["dto"];
         let pending = pending_for(&row.id, Some(projection));
+        row.busy = busy_for(&row.id, dto, Some(projection));
         row.pending_question = pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question");
         row.pending_plan = pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed");
         if let Some((status, closed)) = [tasks.get(&row.native_id), tasks.get(&row.id)]
@@ -2148,6 +2213,7 @@ fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) 
 fn completion_report(content: &str) -> bool {
     let first = content.lines().next().unwrap_or_default().trim_start();
     first.starts_with("状态：完成") || first.starts_with("状态:完成")
+        || first.get(.."status: complete".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("status: complete"))
 }
 
 /// A child session that reports "状态：完成" back to the conversation that

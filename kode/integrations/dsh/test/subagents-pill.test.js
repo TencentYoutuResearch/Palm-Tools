@@ -119,7 +119,10 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
             if (path.includes('/history')) return { ok: true, json: async () => ({ events: historyEvents }) }
             return { ok: true, json: async () => ({ accepted: true }) }
           }
-          if (String(url).includes('/api/kode/session-tree')) return { ok: true, json: async () => ({ links }) }
+          if (String(url).includes('/api/kode/session-tree')) {
+            requests.push({ url: String(url) })
+            return { ok: true, json: async () => ({ links }) }
+          }
           if (String(url).includes('/api/kode/avatars')) return { ok: true, json: async () => ({ avatars: [] }) }
           if (String(url).includes('/api/kode/bots')) return { ok: true, json: async () => (botsData ?? { bots: [], agents: [] }) }
           if (String(url).includes('view=directory')) return { ok: true, json: async () => (workspaceDirectory ?? { current: 'local', hosts: [], sessions: [] }) }
@@ -350,6 +353,29 @@ test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and
   ])
 })
 
+test('a new relay refreshes the child tree even when the projection length stays capped', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness()
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  let relays = [{ id: 'assignment' }]
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions,
+    useProjection: (key, select) => key === 'kodeSessionPanel' ? select({ relays }) : undefined }
+  const render = () => expand(dock.component(props))
+  const reads = () => h.requests.filter(request => request.url.includes('/api/kode/session-tree')).length
+
+  h.resetRender(render)
+  await tick()
+  const initial = reads()
+  assert.ok(initial > 0)
+  h.render(render)
+  assert.equal(reads(), initial)
+  relays = [{ id: 'report' }]
+  h.render(render)
+  await tick()
+  assert.equal(reads(), initial + 1)
+})
+
 test('a conversation without children shows no pill', async () => {
   const source = await readAgentClientSource()
   const h = createHarness()
@@ -371,7 +397,7 @@ test('remote conversations fold Kode reports and separate child sessions from CL
     devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
     sessions: [parent, child,
       { ...child, id: 44, title: 'Old alias task', child_last_active_at: 1999, updated_at: 9999 },
-      { ...child, id: 45, title: 'Reactivated child', child_archived: true, status: 'busy' },
+      { ...child, id: 45, title: 'Archived', child_archived: true, status: 'busy' },
       { ...child, id: 46, title: 'Awaiting approval', status: 'waiting', child_last_active_at: 1999 },
     ],
     historyEvents: [
@@ -400,13 +426,12 @@ test('remote conversations fold Kode reports and separate child sessions from CL
   assert.doesNotMatch(collectText(conv), /你在独立会话里完成了这次关注任务/)
 
   const pill = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /2\/3 子会话 · 1\/1 Subagent/)
+  assert.match(collectText(pill), /1\/2 子会话 · 1\/1 Subagent/)
   pill.props.onClick()
   conv = h.render(() => expand(h.mainShell.component({})))
   const rows = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-row')
-  assert.doesNotMatch(rows.map(collectText).join(' | '), /Old alias task/)
+  assert.doesNotMatch(rows.map(collectText).join(' | '), /Old alias task|Archived/)
   assert.match(rows.map(collectText).join(' | '), /Awaiting approval/)
-  assert.match(rows.map(collectText).join(' | '), /Reactivated child/)
   const childRow = rows.find(row => collectText(row).includes('子任务会话'))
   assert.equal(findAll(childRow, n => n.type === 'small').length, 0)
   assert.doesNotMatch(collectText(childRow), /子会话 · 任务 · 已完成/)

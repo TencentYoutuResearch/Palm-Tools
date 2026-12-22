@@ -6,7 +6,7 @@
     if (!match || ((match[5] || match[6]) && match[1] !== (match[5] || match[6])) || data.source.senderSessionId !== `kode:${match[2].replace('/', ':')}`) return undefined
     let images
     try { images = JSON.parse(/^\[Kode image attachments: (.+)\]$/m.exec(match[4])?.[1] ?? '[]') } catch {}
-    return { ...(images?.length ? { images } : {}), id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4].replace(/^\[Kode message relation: (?:child_assignment|child_report|peer_request|peer_reply)\]\n/, '')) }
+    return { ...(images?.length ? { images } : {}), id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
   }
   // Optional `[Kode message title: "<JSON string>"]` first line; anything malformed stays plain content.
   function relayTitlePrefix(text) {
@@ -302,11 +302,10 @@
     document.body.append(toast)
     setTimeout(() => toast.remove(), 5000)
   }
-  async function openPeerSession(sessionId, { unarchive, onError = showPeerNavigationError } = {}) {
+  async function openPeerSession(sessionId, { onError = showPeerNavigationError } = {}) {
     try {
       const workspace = avatarContext?.get?.('uiWorkspace')
       if (!workspace?.openSession) throw new Error('Session navigation unavailable')
-      if (unarchive) await unarchive(sessionId)
       await workspace.openSession(sessionId)
     } catch (error) {
       onError(error)
