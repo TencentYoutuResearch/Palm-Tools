@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2761 / 2761 | 100.0% |
-| en | English | 2761 / 2761 | 100.0% |
-| ja | 日本語 | 2656 / 2761 | 96.2% |
-| es | Español | 2651 / 2761 | 96.0% |
-| fr | Français | 2651 / 2761 | 96.0% |
-| de | Deutsch | 2651 / 2761 | 96.0% |
-| ru | Русский | 2651 / 2761 | 96.0% |
-| pt | Português (Brasil) | 2651 / 2761 | 96.0% |
+| zh | 中文 | 2767 / 2767 | 100.0% |
+| en | English | 2767 / 2767 | 100.0% |
+| ja | 日本語 | 2669 / 2767 | 96.5% |
+| es | Español | 2664 / 2767 | 96.3% |
+| fr | Français | 2664 / 2767 | 96.3% |
+| de | Deutsch | 2664 / 2767 | 96.3% |
+| ru | Русский | 2664 / 2767 | 96.3% |
+| pt | Português (Brasil) | 2664 / 2767 | 96.3% |
 
-源文案 2761 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2767 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -30,13 +30,19 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 记忆内容语言 | Memory content language | メモリ内容の言語 | Idioma del contenido de memoria | Langue du contenu de la mémoire | Sprache der Speicherinhalte | Язык содержимого памяти | Idioma do conteúdo da memória |
 | 跟随系统 | Follow system | システム設定に従う | Seguir el sistema | Suivre le système | Systemeinstellung verwenden | Язык системы | Seguir o sistema |
-| 升级 Kode 至 {version} | Update Kode to {version} | — | — | — | — | — | — |
-| 正在下载更新… | Downloading update… | — | — | — | — | — | — |
-| 正在下载更新… {progress}% | Downloading update… {progress}% | — | — | — | — | — | — |
-| 正在安装更新… | Installing update… | — | — | — | — | — | — |
-| 重启 Kode 以完成更新 | Restart Kode to finish updating | — | — | — | — | — | — |
-| 下载 Kode {version} | Download Kode {version} | — | — | — | — | — | — |
-| Kode 更新失败：{error} | Kode update failed: {error} | — | — | — | — | — | — |
+| 升级 Kode 至 {version} | Update Kode to {version} | Kode を {version} に更新 | Actualizar Kode a {version} | Mettre Kode à jour vers {version} | Kode auf {version} aktualisieren | Обновить Kode до {version} | Atualizar Kode para {version} |
+| 正在下载更新… | Downloading update… | 更新をダウンロード中… | Descargando actualización… | Téléchargement de la mise à jour… | Update wird heruntergeladen… | Скачивание обновления… | Baixando atualização… |
+| 正在安装更新… | Installing update… | 更新をインストール中… | Instalando actualización… | Installation de la mise à jour… | Update wird installiert… | Установка обновления… | Instalando atualização… |
+| 重启 Kode 以完成更新 | Restart Kode to finish updating | Kode を再起動して更新を完了 | Reiniciar Kode para completar la actualización | Redémarrer Kode pour terminer la mise à jour | Kode neu starten, um das Update abzuschließen | Перезапустить Kode для завершения обновления | Reiniciar o Kode para concluir a atualização |
+| 仅下载 Kode {version} | Download only: Kode {version} | ダウンロードのみ：Kode {version} | Solo descargar Kode {version} | Télécharger uniquement Kode {version} | Nur Kode {version} herunterladen | Только скачать Kode {version} | Apenas baixar Kode {version} |
+| Kode 更新失败：{error} | Kode update failed: {error} | Kode の更新に失敗しました：{error} | Error al actualizar Kode: {error} | Échec de la mise à jour de Kode : {error} | Kode-Update fehlgeschlagen: {error} | Ошибка обновления Kode: {error} | Falha na atualização do Kode: {error} |
+| 此安装不支持检查更新 | This installation cannot check for updates | このインストールでは更新を確認できません | Esta instalación no permite buscar actualizaciones | Cette installation ne permet pas de rechercher des mises à jour | Diese Installation kann nicht nach Updates suchen | Эта установка не поддерживает проверку обновлений | Esta instalação não permite verificar atualizações |
+| 版本 {version} 暂无适用的安装包 | No compatible installer for {version} | {version} に対応するインストーラーがありません | No hay instalador compatible con {version} | Aucun programme d’installation compatible avec {version} | Kein kompatibles Installationspaket für {version} | Нет совместимого установщика для {version} | Nenhum instalador compatível com {version} |
+| 当前安装未启用签名更新 | Signed updates are disabled for this installation | このインストールでは署名付き更新が無効です | Las actualizaciones firmadas están desactivadas en esta instalación | Les mises à jour signées sont désactivées pour cette installation | Signierte Updates sind für diese Installation deaktiviert | Подписанные обновления отключены для этой установки | As atualizações assinadas estão desativadas nesta instalação |
+| 此版本未提供自动更新源 | This release has no automatic update feed | このリリースには自動更新フィードがありません | Esta versión no ofrece un canal de actualización automática | Cette version ne propose aucun flux de mise à jour automatique | Diese Version bietet keinen Feed für automatische Updates | Для этой версии нет канала автоматического обновления | Esta versão não oferece um canal de atualização automática |
+| 没有可用更新 | No updates available | 利用可能な更新はありません | No hay actualizaciones disponibles | Aucune mise à jour disponible | Keine Updates verfügbar | Нет доступных обновлений | Nenhuma atualização disponível |
+| 接收 Beta 更新 | Receive beta updates | ベータ版の更新を受け取る | Recibir actualizaciones beta | Recevoir les mises à jour bêta | Beta-Updates erhalten | Получать бета-обновления | Receber atualizações beta |
+| 正在下载更新… {progress}% | Downloading update… {progress}% | 更新をダウンロード中… {progress}% | Descargando actualización… {progress}% | Téléchargement de la mise à jour… {progress}% | Update wird heruntergeladen… {progress}% | Скачивание обновления… {progress}% | Baixando atualização… {progress}% |
 | 自动关联工作区与项目记忆 | Automatically associate workspaces and project memory | — | — | — | — | — | — |
 | 自动关联（来自近期会话） | Automatically associated from recent sessions | — | — | — | — | — | — |
 | 固定为工作区 | Pin workspace | — | — | — | — | — | — |
