@@ -517,7 +517,7 @@ fn launch(hub: &Hub, caller: &Caller, req: &CreateRequest) -> Result<Launch> {
         .map_err(|e| Error(StatusCode::FORBIDDEN, e.to_string()))?;
     let cwd = match req.cwd.clone() {
         Some(cwd) => cwd,
-        None => bot.ensure_workspace(&root)?.to_string_lossy().into_owned(),
+        None => super::bot_prompt::prepare_bot_home(hub, &bot, &root)?.to_string_lossy().into_owned(),
     };
     let label = format!("bot:{}", bot.id);
     if !labels.contains(&label) {

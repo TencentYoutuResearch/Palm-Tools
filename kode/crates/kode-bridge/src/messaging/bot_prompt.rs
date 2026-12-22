@@ -10,12 +10,123 @@ use std::{
     path::Path,
 };
 
+/// Project skill folders, relative to the bot home. Codex and Antigravity read
+/// project skills from `.agents/skills`; `.codex/skills`, `.tclaude/skills`
+/// and `.tcodex/skills` are user-global locations only (see `bot-skills.js`
+/// `GLOBAL_SKILL_DIRS`), so they are deliberately absent here. Keep in sync
+/// with `SKILL_DIRS` in `integrations/dsh/src/bot-skills.js`.
 const SKILL_DIRS: &[&str] = &[
     ".claude/skills",
     ".agents/skills",
     ".codebuddy/skills",
     ".cursor/skills",
 ];
+
+/// Markers of the Kode-managed region in the bot home's `AGENTS.md` and
+/// `CLAUDE.md`. Everything outside them belongs to the user and is kept.
+/// Shared byte-for-byte with `integrations/dsh/src/bot-rule-files.js`.
+pub const PERSONA_BLOCK_START: &str = "<!-- kode:bot-persona:start -->";
+pub const PERSONA_BLOCK_END: &str = "<!-- kode:bot-persona:end -->";
+const PERSONA_BLOCK_NOTE: &str = "<!-- Kode 按伙伴配置自动生成，配置变更时会覆盖本区块；手写内容请放在区块之外。 -->";
+const CLAUDE_IMPORT: &str = "@AGENTS.md";
+
+/// The managed `AGENTS.md` region for a bot's effective prompt.
+pub fn agents_block(prompt: &str) -> String {
+    format!("{PERSONA_BLOCK_START}\n{PERSONA_BLOCK_NOTE}\n{}\n{PERSONA_BLOCK_END}", prompt.trim())
+}
+
+/// The managed `CLAUDE.md` region: Claude Code imports the single source.
+pub fn claude_block() -> String {
+    format!("{PERSONA_BLOCK_START}\n{CLAUDE_IMPORT}\n{PERSONA_BLOCK_END}")
+}
+
+fn managed_range(text: &str) -> Option<(usize, usize)> {
+    let start = text.find(PERSONA_BLOCK_START)?;
+    let end = start + text[start..].find(PERSONA_BLOCK_END)? + PERSONA_BLOCK_END.len();
+    Some((start, end))
+}
+
+/// Replace the managed region of `existing`, or put `block` in front of the
+/// user's own text when there is none yet. Idempotent.
+pub fn merge_managed_block(existing: Option<&str>, block: &str) -> String {
+    match existing {
+        Some(text) if !text.trim().is_empty() => match managed_range(text) {
+            Some((start, end)) => format!("{}{block}{}", &text[..start], &text[end..]),
+            None => format!("{block}\n\n{text}"),
+        },
+        _ => format!("{block}\n"),
+    }
+}
+
+/// `CLAUDE.md` that already imports `@AGENTS.md` outside a managed region is
+/// the user's own and stays untouched (`None`).
+pub fn merge_claude_md(existing: Option<&str>) -> Option<String> {
+    if let Some(text) = existing {
+        if managed_range(text).is_none() && text.lines().any(|line| line.trim() == CLAUDE_IMPORT) {
+            return None;
+        }
+    }
+    Some(merge_managed_block(existing, &claude_block()))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RuleFilesOutcome {
+    /// Files rewritten on this call (unchanged content is never written).
+    pub agents_written: bool,
+    pub claude_written: bool,
+}
+
+fn write_if_changed(path: &Path, next: &str, existing: Option<&str>) -> std::io::Result<bool> {
+    if existing == Some(next) {
+        return Ok(false);
+    }
+    std::fs::write(path, next)?;
+    Ok(true)
+}
+
+/// Write (or refresh) the single-source `AGENTS.md` and the `CLAUDE.md` that
+/// imports it in `home`. Content outside the managed markers is preserved and
+/// unchanged files are not rewritten (no mtime churn).
+pub fn write_bot_rule_files(home: &Path, prompt: &str) -> std::io::Result<RuleFilesOutcome> {
+    let read = |name: &str| match std::fs::read_to_string(home.join(name)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let agents = read("AGENTS.md")?;
+    let next_agents = merge_managed_block(agents.as_deref(), &agents_block(prompt));
+    let agents_written = write_if_changed(&home.join("AGENTS.md"), &next_agents, agents.as_deref())?;
+    let claude = read("CLAUDE.md")?;
+    let claude_written = match merge_claude_md(claude.as_deref()) {
+        Some(next) => write_if_changed(&home.join("CLAUDE.md"), &next, claude.as_deref())?,
+        None => false,
+    };
+    Ok(RuleFilesOutcome { agents_written, claude_written })
+}
+
+/// Make a bot's home ready for a session: folder, skill links and rule files,
+/// all at the same moment. Returns the home path.
+pub fn prepare_bot_home(hub: &Hub, bot: &Bot, root: &Path) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
+    let home = bot.home(root);
+    std::fs::create_dir_all(&home).with_context(|| format!("cannot create {}", home.display()))?;
+    repair_bot_skill_links(&home, &bot.skills);
+    if let Err(error) = write_bot_rule_files(&home, &effective_prompt(hub, bot)) {
+        tracing::warn!(bot = %bot.id, %error, "could not write the partner's AGENTS.md/CLAUDE.md");
+    }
+    Ok(home)
+}
+
+/// Refresh rule files of a home that already exists; never creates folders.
+pub fn refresh_bot_rule_files(hub: &Hub, bot: &Bot, root: &Path) {
+    let home = bot.home(root);
+    if !home.is_dir() {
+        return;
+    }
+    if let Err(error) = write_bot_rule_files(&home, &effective_prompt(hub, bot)) {
+        tracing::warn!(bot = %bot.id, %error, "could not refresh the partner's AGENTS.md/CLAUDE.md");
+    }
+}
 
 fn tone_preset(id: &str) -> (&'static str, &'static str) {
     match id {
@@ -258,8 +369,16 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
         tone_prompt(tone, tone_note),
         connectors_prompt(connectors_doc, &bot.id, &bot.name),
         orchestration_prompt().to_owned(),
-        if bot.workspaces.is_empty() { String::new() } else {
-            format!("已授权关联工作区（可读取、引用与派发子任务）：\n{}", bot.authorized_workspaces().collect::<Vec<_>>().join("\n"))
+        // A legacy `default_cwd` is listed too: the main conversation now runs
+        // in the bot home, so that project is only reachable as an association.
+        {
+            let mut paths: Vec<&str> = Vec::new();
+            for path in bot.authorized_workspaces() {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+            if paths.is_empty() { String::new() } else { format!("已授权关联工作区（可读取、引用与派发子任务）：\n{}", paths.join("\n")) }
         },
         "用户要求添加目录时，调用 bot_workspaces_propose 提交审批。用户要求下载或克隆仓库时，优先使用用户指定的项目路径，否则从 kode_sessions_list 的已有项目工作区推断公共父目录，无已有项目时使用 ~/Projects。以仓库名作为子目录，提交 action=add、workspaces=[目标路径]、git_url、name 和 reason。批准后系统自动克隆、注册全局工作区并关联当前伙伴。".to_owned(),
     ];
@@ -517,6 +636,53 @@ mod tests {
         let tapd = |config| connector_how_to_ask(&json!({"type":"tapd","config":config}), "Kit");
         assert_eq!(tapd(json!({"workspace_id":"42"})), "默认关联 TAPD 项目 42，可直接调用 tapd_* 工具，或通过专属 Webhook 接收工单变更");
         assert_eq!(tapd(json!({})), "可直接调用本机 tapd_* 工具读写需求与缺陷，或通过专属 Webhook 触发");
+    }
+
+    #[test]
+    fn rule_files_are_idempotent_and_keep_handwritten_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let first = write_bot_rule_files(home, "<kode-agent-persona name=\"Kit\">\nReview.\n</kode-agent-persona>").unwrap();
+        assert_eq!(first, RuleFilesOutcome { agents_written: true, claude_written: true });
+        let agents = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with(PERSONA_BLOCK_START) && agents.trim_end().ends_with(PERSONA_BLOCK_END));
+        assert!(agents.contains("<kode-agent-persona name=\"Kit\">"));
+        assert_eq!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap(), format!("{}\n", claude_block()));
+        assert!(claude_block().contains("\n@AGENTS.md\n"));
+
+        let mtime = |name: &str| std::fs::metadata(home.join(name)).unwrap().modified().unwrap();
+        let (agents_mtime, claude_mtime) = (mtime("AGENTS.md"), mtime("CLAUDE.md"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let again = write_bot_rule_files(home, "<kode-agent-persona name=\"Kit\">\nReview.\n</kode-agent-persona>\n").unwrap();
+        assert_eq!(again, RuleFilesOutcome::default(), "unchanged content is not rewritten");
+        assert_eq!((mtime("AGENTS.md"), mtime("CLAUDE.md")), (agents_mtime, claude_mtime));
+
+        // Handwritten text around the block survives a persona change.
+        let edited = format!("# My notes\n\n{}\n\n## Keep me\n- user rule\n", agents.trim_end());
+        std::fs::write(home.join("AGENTS.md"), &edited).unwrap();
+        let changed = write_bot_rule_files(home, "New persona").unwrap();
+        assert!(changed.agents_written && !changed.claude_written);
+        let agents = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with("# My notes\n\n") && agents.ends_with("\n\n## Keep me\n- user rule\n"));
+        assert!(agents.contains("New persona") && !agents.contains("Review."));
+        assert_eq!(agents.matches(PERSONA_BLOCK_START).count(), 1);
+    }
+
+    #[test]
+    fn rule_files_respect_existing_user_files() {
+        // A user's AGENTS.md without markers keeps its text after the block.
+        let merged = merge_managed_block(Some("Project rules\n"), &agents_block("P"));
+        assert_eq!(merged, format!("{}\n\nProject rules\n", agents_block("P")));
+        assert_eq!(merge_managed_block(Some(&merged), &agents_block("P")), merged);
+        // A user's CLAUDE.md that already imports @AGENTS.md is left alone.
+        assert_eq!(merge_claude_md(Some("# Mine\n@AGENTS.md\n")), None);
+        // Otherwise the import is added in front and handwritten text is kept.
+        assert_eq!(merge_claude_md(Some("# Mine\n")).unwrap(), format!("{}\n\n# Mine\n", claude_block()));
+        let managed = format!("intro\n{}\noutro\n", claude_block());
+        assert_eq!(merge_claude_md(Some(&managed)).unwrap(), managed);
+        // A dangling start marker is not mistaken for a block.
+        let dangling = format!("{PERSONA_BLOCK_START}\nhalf");
+        assert!(merge_managed_block(Some(&dangling), &agents_block("P")).ends_with(&dangling));
     }
 
     #[test]

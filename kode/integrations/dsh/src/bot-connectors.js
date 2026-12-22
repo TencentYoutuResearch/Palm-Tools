@@ -365,7 +365,10 @@ export function normalizeConnectorConfig(type, raw = {}, bot = null) {
     }
   }
   if (type === 'github') {
-    const workspace = 'workspace' in cfg ? clean(cfg.workspace, 512) : (bot?.default_cwd ?? '')
+    // Watch commits in the chosen folder, else a legacy default_cwd, else
+    // the partner's first associated project (its main conversation now
+    // lives in its own home, never in a project).
+    const workspace = 'workspace' in cfg ? clean(cfg.workspace, 512) : (bot?.default_cwd ?? bot?.workspaces?.[0] ?? '')
     return {
       repo: cleanGithubRepo(cfg.repo),
       workspace: workspace.startsWith('/') ? workspace : '',

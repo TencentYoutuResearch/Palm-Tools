@@ -487,3 +487,13 @@ test('each 伙伴 binds its own WeCom bot: routing by bot, first sender adopted,
   await store.remove(b.id)
   assert.deepEqual(synced, [])
 })
+
+test('a GitHub connector without a folder watches a legacy default_cwd, else the first associated workspace', async () => {
+  const store = new BotConnectors(mockBackend(), { execFile: async () => ({ stdout: '', stderr: '' }) })
+  const linked = await store.upsert({ id: 'b_new', name: '新伙伴', workspaces: ['/repo/linked', '/repo/other'] }, { type: 'github', config: { repo: 'org/repo' } })
+  assert.equal(linked.config.workspace, '/repo/linked')
+  const legacy = await store.upsert({ id: 'b_old', name: '老伙伴', default_cwd: '/repo/legacy', workspaces: ['/repo/linked'] }, { type: 'github', config: { repo: 'org/repo' } })
+  assert.equal(legacy.config.workspace, '/repo/legacy')
+  const none = await store.upsert({ id: 'b_home', name: '空伙伴' }, { type: 'github', config: { repo: 'org/repo' } })
+  assert.equal(none.config.workspace, '')
+})

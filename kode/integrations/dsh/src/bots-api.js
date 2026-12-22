@@ -26,6 +26,7 @@ import { BackendDocument } from './backend-state.js'
 import { importSavedSession } from './workbench-import.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { DEFAULT_WORKTREE_ROOT, expandWorktreeRoot } from './worktree-api.js'
+import { CONFIG_RELOAD_NOTICE, rulesPointer, rulesSupported, writeBotRuleFiles } from './bot-rule-files.js'
 
 const STORES = new WeakMap()
 
@@ -296,7 +297,9 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
       const mainRow = rowsById.get(recoverable.get(bot.id))
       const agent = agentFor(runtime, bot.backend_key)
       const home = roster.homes?.[bot.id] ?? null
-      const workspace = roster.workspaces?.[bot.id] ?? bot.default_cwd ?? home
+      // The main conversation lives in the bot home; older Kode services
+      // without `homes` still report the legacy workspace.
+      const workspace = home ?? roster.workspaces?.[bot.id] ?? bot.default_cwd ?? null
       const ran = new Set(runs.filter(run => run.bot === bot.id && run.session_uuid).map(run => run.session_uuid))
       const owned = []
       for (const [id, ownerId] of owner) {
@@ -363,43 +366,67 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
   }
 }
 
-/** The bot's own folder, created and registered in dsh under its name. */
-export async function ensureBotHome(ctx, roster, bot) {
+/** The bot's own folder, created and registered in dsh under its name, with
+ *  its skill links and the single-source AGENTS.md / CLAUDE.md refreshed. */
+export async function ensureBotHome(ctx, roster, bot, { prompt } = {}) {
   const home = roster.homes?.[bot.id]
   if (!home) throw new Error('Kode 服务版本较旧，需要更新后才能给伙伴单独的文件夹')
   await mkdir(home, { recursive: true })
   await repairSkillLinks(home, bot.skills)
+  let rules
+  try {
+    rules = await writeBotRuleFiles(home, prompt ?? botPrompt(roster, bot, { workspace: home }))
+  } catch (error) {
+    ctx.logger?.warn?.('Kode partners: writing AGENTS.md/CLAUDE.md for %s failed: %s', bot.id, error.message)
+    rules = { agents_written: false, claude_written: false, ready: false, error: error.message }
+  }
   const registry = ctx.get('workspaceRegistry')
   const workspace = await registry?.resolveByPath?.(home) ?? await registry?.create?.(home, bot.name)
-  return { path: home, workspace_id: workspace?.id ?? null }
+  return { path: home, workspace_id: workspace?.id ?? null, rules }
+}
+
+/** Where a bot's main conversation runs: its home. Older Kode services that
+ *  do not report homes keep their legacy workspace. */
+export function mainWorkspace(roster, bot) {
+  return roster.homes?.[bot.id] ?? roster.workspaces?.[bot.id] ?? bot.default_cwd ?? null
 }
 
 /** Start a dsh session as `bot` with `task`, in `workspace` (registered in
- *  dsh on first use). Shared by the 伙伴 page and watch runs. */
+ *  dsh on first use). Shared by the 伙伴 page and watch runs. A main
+ *  conversation always runs in the bot home. In the home the persona comes
+ *  from AGENTS.md / CLAUDE.md, so the first message only points at it. */
 export async function launchBot(ctx, roster, bot, { task, workspace, permission, title, key, voice, connectors, main = false, initialMessageSource }) {
   const runtime = ctx.get('kodeAgents'), creator = ctx.get('kodeSessionCreator'), registry = ctx.get('workspaceRegistry')
   if (!runtime || !creator) throw new Error('dsh 还在启动，请稍后再试')
   const agent = agentFor(runtime, bot.backend_key)
   if (!agent) throw new Error(`伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用`)
+  const home = roster.homes?.[bot.id] ?? null
+  if (main && home) workspace = home
   if (!workspace) throw new Error('选择伙伴的工作区')
+  const prompt = botPrompt(roster, bot, { voice, connectors, workspace })
+  const inHome = Boolean(home && sameWorkspace(workspace, home))
+  const rules = inHome ? (await ensureBotHome(ctx, roster, bot, { prompt })).rules : null
   if (registry && !registry.list().some(row => row.path === workspace)) {
     // The bot's own folder is created on first use and named after the bot.
     // Other folders (a watched repository) join dsh's catalog as they are.
-    const own = !bot.default_cwd && workspace === roster.workspaces?.[bot.id]
+    const ownFolder = home ?? (!bot.default_cwd ? roster.workspaces?.[bot.id] : null)
+    const own = Boolean(ownFolder && sameWorkspace(workspace, ownFolder))
     if (own) await mkdir(workspace, { recursive: true })
     if (!(await registry.resolveByPath?.(workspace))) await registry.create?.(workspace, own ? bot.name : undefined)
   }
-  const prompt = botPrompt(roster, bot, { voice, connectors, workspace })
+  const intro = rules?.ready && rulesSupported(agent) ? rulesPointer(bot) : prompt
   return creator.create({
     title: title ?? bot.name,
-    // The persona and tone ride on the first message: dsh sessions have no system prompt flag.
-    task: [prompt, task.trim()].filter(Boolean).join('\n\n'),
+    // dsh sessions have no system prompt flag: outside the bot home (or for
+    // Agents without rule files) the persona and tone ride on the first message.
+    task: [intro, task.trim()].filter(Boolean).join('\n\n'),
     agent: agent.id,
     workspace,
     ...(bot.model ? { model: bot.model } : {}),
     permission,
     idempotency_key: key,
     bot_runtime: { botId: bot.id, child: !main },
+    // The fingerprint always covers the full prompt that AGENTS.md carries.
     ...(main ? { bot_main_prompt: { botId: bot.id, hash: promptHash(prompt) } } : {}),
     ...(initialMessageSource ? { initial_message_source: initialMessageSource } : {}),
   })
@@ -487,7 +514,7 @@ export async function runBotForWatch(ctx, backend, payload, requestId, signal) {
   const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
   const created = await launchBot(ctx, roster, bot, {
     task: payload.task,
-    workspace: payload.workspace || roster.workspaces?.[bot.id],
+    workspace: payload.workspace || bot.default_cwd || roster.homes?.[bot.id] || roster.workspaces?.[bot.id],
     // Watches run at most at workspace-write; Kode already capped it to the bot's ceiling.
     permission: payload.permission === 'plan' ? 'read-only' : 'workspace-write',
     title: payload.title,
@@ -992,7 +1019,13 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const projection = target.ctx.sessionProjections?.stateOf?.(target.session, 'kodeBotMainPrompt')
     const applied = projection ? projection.applied : row.projections?.values?.kodeBotMainPrompt
     if (applied?.botId !== bot.id || applied.hash !== hash) {
-      const text = [
+      // In the bot home the rule files are rewritten first; the session is
+      // then only told to re-read AGENTS.md instead of receiving the full text.
+      const home = roster.homes?.[bot.id]
+      const inHome = Boolean(home && workspace && sameWorkspace(workspace, home))
+      const sessionAgent = execution.profile ?? agent
+      const rules = inHome && rulesSupported(sessionAgent) ? (await ensureBotHome(ctx, roster, bot, { prompt })).rules : null
+      const text = rules?.ready ? CONFIG_RELOAD_NOTICE : [
         'Kode 已更新这个伙伴的配置。以下配置覆盖之前的角色、口吻和连接器说明；继续保留此前对话与任务。只需简短确认，本轮不要改文件、执行写操作或对外发消息。',
         prompt,
       ].join('\n\n')
@@ -1040,8 +1073,18 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if ('tone' in input.bot || 'tone_note' in input.bot) {
       await voiceStore.set(id, { tone: input.bot.tone, tone_note: input.bot.tone_note })
     }
-    if (roster.homes?.[id]) await ensureBotHome(ctx, roster, bot)
+    if (roster.homes?.[id]) await refreshHome(id)
     return { ...await viewAfterWrite(), saved_id: id }
+  }
+  /** Rewrite a bot's AGENTS.md / CLAUDE.md from the current roster, voice
+   *  and connectors (re-read: a voice write changes the effective prompt). */
+  const refreshHome = async id => {
+    const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === id)
+    if (!bot) throw new Error('这个伙伴已不存在')
+    const home = roster.homes?.[bot.id]
+    if (!home) return ensureBotHome(ctx, roster, bot)
+    const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
+    return ensureBotHome(ctx, roster, bot, { prompt: botPrompt(roster, bot, { ...settings, workspace: home }) })
   }
   const start = async input => {
     const roster = await backend.call(BOTS)
@@ -1052,7 +1095,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
     const created = await launchBot(ctx, roster, bot, {
       task: input.message,
-      workspace: input.workspace || roster.workspaces?.[bot.id] || bot.default_cwd,
+      workspace: mainWorkspace(roster, bot),
       permission: permissionMode(bot),
       key: String(input.idempotency_key ?? '').slice(0, 160) || `bot-${bot.id}-${Date.now()}`,
       ...settings,
@@ -1080,7 +1123,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const task = input.fresh ? FRESH_MAIN_PROMPT : greetingPrompt(bot, { ...settings, watches: watchData?.watches ?? [], includeTone: false })
     const created = await launchBot(ctx, roster, bot, {
       task,
-      workspace: input.workspace || roster.workspaces?.[bot.id] || bot.default_cwd,
+      workspace: mainWorkspace(roster, bot),
       permission: permissionMode(bot),
       key: String(input.idempotency_key ?? '').slice(0, 160) || `bot-greet-${bot.id}-${Date.now()}`,
       ...settings,
@@ -1170,7 +1213,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       if (input?.action === 'home') {
         const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.id)
         if (!bot) throw new Error('这个伙伴已不存在')
-        return send(res, 200, await ensureBotHome(ctx, roster, bot))
+        return send(res, 200, await withBot(bot.id, () => refreshHome(bot.id)))
       }
       if (input?.action === 'start') return send(res, 200, await withBot(input.id, () => start(input)))
       if (input?.action === 'greet') return send(res, 200, await greetOnce(input))
@@ -1220,6 +1263,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
         const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.bot_id)
         if (!bot) throw new Error('这个伙伴已不存在')
         const connector = await connectorsStore.upsert(bot, input.connector ?? input)
+        if (roster.homes?.[bot.id]) await withBot(bot.id, () => refreshHome(bot.id)).catch(error => ctx.logger?.warn?.('Kode partners: refreshing AGENTS.md for %s failed: %s', bot.id, error.message))
         return send(res, 200, { ...await viewAfterWrite(), connector })
       }
       if (input?.action === 'connector_toggle') {
