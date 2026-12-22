@@ -2347,42 +2347,61 @@
     syncWorktreeEntrySnapshot(entry)
     return task
   }
-  function useWorktreeLedger(host = currentHost(), { active = true, loadOnce = false } = {}) {
+  function scheduleInitialWorktreeLedger(host, immediate) {
+    const trigger = () => {
+      const entry = getWorktreeLedgerEntry(host)
+      if (!entry.loaded && !entry.pending && !entry.retryTimer) void refreshWorktreeLedger(host)
+    }
+    if (immediate || typeof whenDshStartupSettled !== 'function') {
+      trigger()
+      return () => {}
+    }
+    return whenDshStartupSettled(trigger)
+  }
+  function useWorktreeLedger(host = currentHost(), { active = true, loadOnce = false, immediate = false } = {}) {
     const snapshot = useSyncExternalStore(
       useCallback(listener => { worktreeLedgerListeners.add(listener); return () => worktreeLedgerListeners.delete(listener) }, []),
       useCallback(() => getWorktreeLedgerEntry(host).data, [host]))
     useEffect(() => {
       if (active) worktreeActiveViewers++
+      let cancelInitial = () => {}
       const entry = getWorktreeLedgerEntry(host)
       if (active) {
         if (!entry.pending && !entry.retryTimer) {
-          if (!entry.loaded) void refreshWorktreeLedger(host)
+          if (!entry.loaded) cancelInitial = scheduleInitialWorktreeLedger(host, immediate)
           else if ((Date.now() - entry.fetchedAt) >= WORKTREE_LEDGER_STALE_MS) void refreshWorktreeLedger(host, { minIntervalMs: WORKTREE_LEDGER_STALE_MS })
         }
       } else if (loadOnce && !entry.loaded && !entry.pending && !entry.retryTimer) {
-        void refreshWorktreeLedger(host)
+        cancelInitial = scheduleInitialWorktreeLedger(host, immediate)
       }
-      return () => { if (active) worktreeActiveViewers = Math.max(0, worktreeActiveViewers - 1) }
-    }, [host, active, loadOnce])
+      return () => {
+        cancelInitial()
+        if (active) worktreeActiveViewers = Math.max(0, worktreeActiveViewers - 1)
+      }
+    }, [host, active, loadOnce, immediate])
     return snapshot
   }
-  function useWorktreeLedgerState(host = currentHost(), { active = true, loadOnce = true } = {}) {
+  function useWorktreeLedgerState(host = currentHost(), { active = true, loadOnce = true, immediate = false } = {}) {
     const snapshot = useSyncExternalStore(
       useCallback(listener => { worktreeLedgerListeners.add(listener); return () => worktreeLedgerListeners.delete(listener) }, []),
       useCallback(() => getWorktreeLedgerEntry(host).stateSnapshot, [host]))
     useEffect(() => {
       if (active) worktreeActiveViewers++
+      let cancelInitial = () => {}
       const entry = getWorktreeLedgerEntry(host)
       if (active) {
         if (!entry.pending && !entry.retryTimer) {
-          if (!entry.loaded) void refreshWorktreeLedger(host)
+          if (!entry.loaded) cancelInitial = scheduleInitialWorktreeLedger(host, immediate)
           else if ((Date.now() - entry.fetchedAt) >= WORKTREE_LEDGER_STALE_MS) void refreshWorktreeLedger(host, { minIntervalMs: WORKTREE_LEDGER_STALE_MS })
         }
       } else if (loadOnce && !entry.loaded && !entry.pending && !entry.retryTimer) {
-        void refreshWorktreeLedger(host)
+        cancelInitial = scheduleInitialWorktreeLedger(host, immediate)
       }
-      return () => { if (active) worktreeActiveViewers = Math.max(0, worktreeActiveViewers - 1) }
-    }, [host, active, loadOnce])
+      return () => {
+        cancelInitial()
+        if (active) worktreeActiveViewers = Math.max(0, worktreeActiveViewers - 1)
+      }
+    }, [host, active, loadOnce, immediate])
     return snapshot
   }
   async function runWorktreeAction(body, host = currentHost()) {

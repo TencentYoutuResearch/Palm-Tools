@@ -3,6 +3,7 @@ import { readParentEvents } from './session-fork.js'
 import { DigestQueue } from './auto-digest.js'
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
+import { isModelCatalogDeferred, modelCatalogNextAt } from './startup-priority.js'
 import { firstTaskTitle, namingInstruction, nameSessionTool, sampleCliTitle } from './native-session-title.js'
 import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
@@ -89,6 +90,7 @@ export class AgentRuntimeAdapter {
     this.diskCatalogLoaded = null
     this.diskCatalogSaving = Promise.resolve()
     this.refreshingCatalogs = new Set()
+    this.deferredCatalogs = new Set()
     this.refreshTimers = new Set()
     this.retiredProviders = new Set()
     // Titles may arrive before a native thread has its first durable turn.
@@ -455,12 +457,40 @@ export class AgentRuntimeAdapter {
   readSessionHistory(profile, threadId, cwd) {
     return this.probeNativeHistory(profile, cwd, undefined, (session, request) => session.readHistory?.(threadId, request))
   }
+  scheduleColdCatalogDiscovery(provider) {
+    if (this.deferredCatalogs.has(provider) || this.stop.signal.aborted) return
+    this.deferredCatalogs.add(provider)
+    const delayMs = Math.max(250, modelCatalogNextAt() - Date.now())
+    const timer = setTimeout(() => {
+      this.refreshTimers.delete(timer)
+      if (this.stop.signal.aborted) {
+        this.deferredCatalogs.delete(provider)
+        return
+      }
+      void this.catalogDiscovery.run(async () => {
+        if (this.stop.signal.aborted) return
+        const warm = await this.warmModels(provider)
+        if (warm?.length) return
+        await this.capabilities(provider, undefined, process.cwd(), undefined, false, false)
+        this.ctx.emit?.('llm/models-updated')
+      }, this.stop.signal).catch(() => {}).finally(() => { this.deferredCatalogs.delete(provider) })
+    }, delayMs)
+    timer.unref?.()
+    this.refreshTimers.add(timer)
+  }
   async listModels(provider, profile, modelHint, exact = false) {
     const discover = () => this.capabilities(provider, profile, process.cwd(), modelHint, false, exact)
     // DSH's global selector enumerates all installed routes at once. A selected
     // Agent always bypasses the broad discovery queue and shares its probe.
     // Already cached providers need no slot and cannot be delayed by cold ones.
     const warm = !profile && !modelHint ? await this.warmModels(provider) : null
+    if (!warm && !profile && !modelHint && isModelCatalogDeferred()) {
+      // Never block POST /api/models/catalog (and an HTTP/1.1 connection slot)
+      // on a 45s cold CLI probe during startup hydration. Serve warm entries
+      // immediately and populate uncached providers after initial interactivity.
+      this.scheduleColdCatalogDiscovery(provider)
+      return []
+    }
     const { models } = warm ? { models: warm } : !profile && !modelHint
       ? await this.catalogDiscovery.run(discover, this.stop.signal) : await discover()
     // The UI uses flat effort fields, while dsh validates the canonical ModelInfo.

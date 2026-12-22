@@ -300,7 +300,9 @@
       fn => { mentionsState.listeners.add(fn); return () => mentionsState.listeners.delete(fn) },
       () => mentionsState.fetchedAt,
     )
-    useEffect(() => { void loadMentionsCatalog() }, [])
+    useEffect(() => (typeof whenDshStartupSettled === 'function'
+      ? whenDshStartupSettled(() => { void loadMentionsCatalog() })
+      : (void loadMentionsCatalog(), undefined)), [])
     return currentMentionsCatalog()
   }
 
@@ -800,7 +802,9 @@
         },
       }
       scope.effect(() => input.registerSource(kodeMentionsSource), 'kode.mentions-source')
-      void loadMentionsCatalog()
+      scope.effect(() => (typeof whenDshStartupSettled === 'function'
+        ? whenDshStartupSettled(() => { void loadMentionsCatalog() })
+        : (void loadMentionsCatalog(), undefined)), 'kode.mentions-preload')
     })
 
     ctx.inject(['uiConversation', 'slots'], scope => {

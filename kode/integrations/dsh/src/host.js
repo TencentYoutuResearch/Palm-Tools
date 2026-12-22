@@ -1,8 +1,9 @@
 import { cleanToolResult } from './tool-result.js'
 import { botWorkspaceCandidates } from './bots-api.js'
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
-import { startupTrace } from './startup-trace.js'
+import { eventLoopMaxLagMs, startStartupStallWatch, startupTrace } from './startup-trace.js'
 import { armStartupPriority } from './startup-priority.js'
+import { installSessionListCache } from './session-list-read.js'
 /** Kode Host integration: durable backend messaging and independently owned native Agent execution. */
 import { eventPage, isKodeNotice, messagePage, messageTitleParameter, relayInput, replyMessageTitle, sessionAssignmentTitle } from './message-pages.js'
 import { retainClientBatches } from './client-asset-retention.js'
@@ -78,6 +79,7 @@ const output = {
 export async function apply(ctx, config = {}) {
   startupTrace('host apply-start')
   armStartupPriority()
+  ctx.effect?.(() => startStartupStallWatch(), 'kode.startup-stall-watch')
   // Service activation is the cold-start dependency chain: a pending entry
   // here also delays the first /api/kode/bots view.
   if (ctx.inject) for (const service of ['storageDomain', 'sessionPersistence', 'sessionProjections', 'sessionController', 'workspaceRegistry', 'kodeAgents', 'webServer']) {
@@ -299,6 +301,52 @@ export async function apply(ctx, config = {}) {
     return ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session?.header?.title ?? '未命名会话'
   }
   if (ctx.inject) ctx.inject(['webServer', 'connection'], async webCtx => {
+    webCtx.effect(() => {
+      const server = webCtx.webServer?.server
+      if (!server?.on) return
+      const windowEnd = performance.now() + 90_000
+      const skipped = new Set(['/api/kode/notifications', '/api/kode/runtimes', '/api/kode/directory-events', '/api/events'])
+      const onRequest = (req, res) => {
+        const start = performance.now()
+        if (start >= windowEnd) {
+          server.off('request', onRequest)
+          return
+        }
+        const raw = typeof req.url === 'string' ? req.url : '/'
+        const qIndex = raw.indexOf('?')
+        const pathname = qIndex === -1 ? raw : raw.slice(0, qIndex)
+        if (skipped.has(pathname)) return
+        if (pathname === '/api/kode/bots' && qIndex !== -1 && raw.includes('after=')) return
+        let recorded = false
+        const done = outcome => {
+          if (recorded) return
+          recorded = true
+          res.off('finish', onFinish)
+          res.off('close', onClose)
+          const ms = Math.round(performance.now() - start)
+          if (ms < 500) return
+          startupTrace('slow-http', {
+            method: req.method || 'GET',
+            path: pathname,
+            status: res.statusCode,
+            outcome,
+            ms,
+            el_max_ms: eventLoopMaxLagMs(),
+          })
+        }
+        const onFinish = () => done('finish')
+        const onClose = () => done(res.writableEnded ? 'finish' : 'abort')
+        res.once('finish', onFinish)
+        res.once('close', onClose)
+      }
+      server.on('request', onRequest)
+      const expire = setTimeout(() => server.off('request', onRequest), 90_000)
+      expire.unref?.()
+      return () => {
+        clearTimeout(expire)
+        server.off('request', onRequest)
+      }
+    }, 'kode.startup-slow-http')
     if (runtimeConfig.workbenchConnectionFile && runtimeConfig.sharedBackendState && !process.env.KODE_EXTENSION_ID && !process.env.KODE_DSH_HOME) {
       webCtx.effect(() => announceDesktopHost(webCtx, runtimeConfig.workbenchConnectionFile, () => {
         const bridge = ctx.get('kodeRuntimeBridge')
@@ -394,9 +442,10 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerMessagingApi(webCtx, admin, node.node_id), 'kode.messaging-directory-api')
     webCtx.effect(() => registerSessionTreeApi(webCtx, admin), 'kode.session-tree-api')
     webCtx.inject(['sessionController'], sessionCtx => sessionCtx.effect(() => {
+      const disposeCache = installSessionListCache(sessionCtx.sessionController)
       const lifetime = new AbortController()
       const task = syncSessionTitles(sessionCtx.sessionController, admin, new Set(Object.keys(tokens)), lifetime.signal).catch(error => { if (!lifetime.signal.aborted) ctx.logger.warn('Kode session name sync failed: %s', error.message) })
-      return async () => { lifetime.abort(); await task }
+      return async () => { disposeCache(); lifetime.abort(); await task }
     }, 'kode.session-name-sync'))
   })
   if (runtimeConfig.runtimeBridge !== false && ctx.inject) ctx.inject(['sessionController', 'kodeAgents', 'sessionPersistence'], async scope => {

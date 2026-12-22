@@ -38,6 +38,21 @@
     if (watchesFollowing) return
     watchesFollowing = true
     try {
+      if (!watchesSnapshot.data && typeof whenDshStartupSettled === 'function' && typeof kodeEmbedded === 'function' && kodeEmbedded()) {
+        await new Promise(resolve => {
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            cancel()
+            if (watchesWake === finish) watchesWake = null
+            resolve()
+          }
+          const cancel = whenDshStartupSettled(finish)
+          watchesWake = finish
+        })
+        if (!watchesListeners.size) return
+      }
       while (watchesListeners.size) {
         const controller = new AbortController()
         watchesController = controller

@@ -2,10 +2,49 @@
   // chrome, so the action to return to its terminals lives in Kode settings.
   const kodeEmbedded = () => !!globalThis.document?.documentElement?.hasAttribute?.('data-kode-embed') && typeof globalThis.window?.kodeHost?.request === 'function'
   const startupMarks = new Set()
+  const startupSettledCallbacks = new Set()
+  let startupSettled = false
+  function flushDshStartupSettled() {
+    if (startupSettled) return
+    startupSettled = true
+    for (const fn of [...startupSettledCallbacks]) {
+      startupSettledCallbacks.delete(fn)
+      try { fn() } catch { /* background startup listener */ }
+    }
+  }
   function markDshStartup(stage, details = '') {
     if (startupMarks.has(stage) || !kodeEmbedded() || !globalThis.performance) return
     startupMarks.add(stage)
     window.kodeHost.request('view-diag', { level: 'info', event: 'dsh-startup', message: `${stage} page_ms=${ Math.round(performance.now()) }${details ? ` ${details}` : ''}` })
+    if (stage === 'session-directory-complete' || (startupMarks.has('composer-editable') && startupMarks.has('session-directory-loaded'))) {
+      flushDshStartupSettled()
+    }
+  }
+  // Defer non-critical background fetches during embedded desktop cold start
+  // so they do not occupy the 6 HTTP/1.1 connection slots needed for session
+  // hydration and directory load. Fires as soon as the composer and directory
+  // settle, or after fallbackMs (whichever comes first).
+  function whenDshStartupSettled(fn, { fallbackMs = 3000 } = {}) {
+    if (startupSettled || !kodeEmbedded()) {
+      fn()
+      return () => {}
+    }
+    let done = false
+    const run = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      startupSettledCallbacks.delete(run)
+      fn()
+    }
+    const timer = setTimeout(run, fallbackMs)
+    startupSettledCallbacks.add(run)
+    return () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      startupSettledCallbacks.delete(run)
+    }
   }
   const sidebarIconSize = 18
   const navigationStrokeWidth = 1.0

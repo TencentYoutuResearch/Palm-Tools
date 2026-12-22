@@ -1168,7 +1168,7 @@
     }, [])
     useEffect(() => { setForcePrompt(0) }, [host])
 
-    const { data: ledger, loaded, loading } = useWorktreeLedgerState(host)
+    const { data: ledger, loaded, loading } = useWorktreeLedgerState(host, { immediate: true })
     const resolvedWorkspacesSvc = workspacesSvc ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
     const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, resolvedWorkspacesSvc)
     const sessionsById = useSessionCatalogById(sessions)
