@@ -194,13 +194,13 @@
       "pt": "Filtrar tarefas de {name}"
     },
     "{n} 待处理": {
-      "en": "{n} need attention",
-      "ja": "{n} 件の対応待ち",
-      "es": "{n} pendientes de atención",
-      "fr": "{n} à traiter",
-      "de": "{n} warten auf Rückmeldung",
-      "ru": "{n} требуют внимания",
-      "pt": "{n} aguardam atenção"
+      "en": "{n} pending",
+      "ja": "{n} 件待ち",
+      "es": "{n} pendientes",
+      "fr": "{n} en attente",
+      "de": "{n} ausstehend",
+      "ru": "Ожидает: {n}",
+      "pt": "{n} pendentes"
     },
     "{n} 进行": {
       "en": "{n} in progress",
@@ -219,8 +219,7 @@
       "de": "Schreibgeschützt (Remotehost)",
       "ru": "Только чтение (удалённый хост)",
       "pt": "Somente leitura (host remoto)"
-    }
-,
+    },
     "记忆内容语言": {
       "en": "Memory content language",
       "ja": "メモリ内容の言語",
@@ -18277,15 +18276,6 @@
       "ru": "Навыков: {n}",
       "pt": "{n} habilidades"
     },
-    "{n} 待处理": {
-      "en": "{n} pending",
-      "ja": "{n} 件待ち",
-      "es": "{n} pendientes",
-      "fr": "{n} en attente",
-      "de": "{n} ausstehend",
-      "ru": "Ожидает: {n}",
-      "pt": "{n} pendentes"
-    },
     "{n} 未读": {
       "en": "{n} unread",
       "ja": "{n} 件未読",
@@ -24510,6 +24500,654 @@
       "de": "Kein Hinweiston bei Abschluss- oder Aktionsbenachrichtigungen von Untersitzungen; Hauptsitzungen bleiben unverändert",
       "ru": "Отключает звук уведомлений о завершении и ожидании действий в дочерних сессиях; основные сессии не затрагиваются",
       "pt": "Silencia o som das notificações de conclusão e espera de ação das sessões filhas; as sessões principais não são afetadas"
+    },
+    "项目：{name}": {
+      "en": "Project: {name}",
+      "ja": "プロジェクト：{name}",
+      "es": "Proyecto: {name}",
+      "fr": "Projet : {name}",
+      "de": "Projekt: {name}",
+      "ru": "Проект: {name}",
+      "pt": "Projeto: {name}"
+    },
+    "{n} 个绑定项目": {
+      "en": "{n} linked projects",
+      "ja": "連携プロジェクト {n} 件",
+      "es": "{n} proyectos vinculados",
+      "fr": "{n} projets liés",
+      "de": "{n} verknüpfte Projekte",
+      "ru": "Связанных проектов: {n}",
+      "pt": "{n} projetos vinculados"
+    },
+    "未选择伙伴": {
+      "en": "No partner selected",
+      "ja": "パートナー未選択",
+      "es": "Sin compañero seleccionado",
+      "fr": "Aucun partenaire sélectionné",
+      "de": "Kein Partner ausgewählt",
+      "ru": "Партнёр не выбран",
+      "pt": "Nenhum parceiro selecionado"
+    },
+    "发到伙伴主会话": {
+      "en": "Send to partner main session",
+      "ja": "パートナーのメインセッションに送信",
+      "es": "Enviar a la sesión principal del compañero",
+      "fr": "Envoyer vers la session principale du partenaire",
+      "de": "An Hauptsitzung des Partners senden",
+      "ru": "Отправить в основную сессию партнёра",
+      "pt": "Enviar para a sessão principal do parceiro"
+    },
+    "开新子会话": {
+      "en": "Start new child session",
+      "ja": "新しい子セッションを開始",
+      "es": "Iniciar nueva subsesión",
+      "fr": "Démarrer une nouvelle sous-session",
+      "de": "Neue Untersitzung starten",
+      "ru": "Открыть новую дочернюю сессию",
+      "pt": "Iniciar nova subsessão"
+    },
+    "伙伴：{name}（不可用） · ERR_BOT_UNAVAILABLE": {
+      "en": "Partner: {name} (unavailable) · ERR_BOT_UNAVAILABLE",
+      "ja": "パートナー：{name}（利用不可） · ERR_BOT_UNAVAILABLE",
+      "es": "Compañero: {name} (no disponible) · ERR_BOT_UNAVAILABLE",
+      "fr": "Partenaire : {name} (indisponible) · ERR_BOT_UNAVAILABLE",
+      "de": "Partner: {name} (nicht verfügbar) · ERR_BOT_UNAVAILABLE",
+      "ru": "Партнёр: {name} (недоступен) · ERR_BOT_UNAVAILABLE",
+      "pt": "Parceiro: {name} (indisponível) · ERR_BOT_UNAVAILABLE"
+    },
+    "伙伴：{name} · 跟随 {runtime} · {mode}": {
+      "en": "Partner: {name} · Follows {runtime} · {mode}",
+      "ja": "パートナー：{name} · {runtime} に追従 · {mode}",
+      "es": "Compañero: {name} · Sigue a {runtime} · {mode}",
+      "fr": "Partenaire : {name} · Suit {runtime} · {mode}",
+      "de": "Partner: {name} · Folgt {runtime} · {mode}",
+      "ru": "Партнёр: {name} · Следует за {runtime} · {mode}",
+      "pt": "Parceiro: {name} · Segue {runtime} · {mode}"
+    },
+    "请选择目标伙伴": {
+      "en": "Select a target partner",
+      "ja": "委任先のパートナーを選択してください",
+      "es": "Selecciona un compañero de destino",
+      "fr": "Sélectionnez un partenaire cible",
+      "de": "Zielpartner auswählen",
+      "ru": "Выберите целевого партнёра",
+      "pt": "Selecione um parceiro de destino"
+    },
+    "自动使用所选 Agent 的默认模型": {
+      "en": "Automatically use the selected Agent’s default model",
+      "ja": "選択した Agent のデフォルトモデルを自動使用",
+      "es": "Usar automáticamente el modelo predeterminado del agente seleccionado",
+      "fr": "Utiliser automatiquement le modèle par défaut de l’agent sélectionné",
+      "de": "Standardmodell des ausgewählten Agenten automatisch verwenden",
+      "ru": "Автоматически использовать модель по умолчанию выбранного агента",
+      "pt": "Usar automaticamente o modelo padrão do agente selecionado"
+    },
+    "默认继承": {
+      "en": "Inherit defaults",
+      "ja": "デフォルトを継承",
+      "es": "Heredar valores predeterminados",
+      "fr": "Hériter des valeurs par défaut",
+      "de": "Standardwerte erben",
+      "ru": "Наследовать по умолчанию",
+      "pt": "Herdar padrões"
+    },
+    "未命名职责": {
+      "en": "Untitled role",
+      "ja": "名称未設定の役割",
+      "es": "Rol sin nombre",
+      "fr": "Rôle sans nom",
+      "de": "Unbenannte Rolle",
+      "ru": "Роль без названия",
+      "pt": "Função sem nome"
+    },
+    "需重选": {
+      "en": "Reselect",
+      "ja": "再選択が必要",
+      "es": "Volver a seleccionar",
+      "fr": "À resélectionner",
+      "de": "Neu wählen",
+      "ru": "Выбрать заново",
+      "pt": "Resselecionar"
+    },
+    "伙伴模式": {
+      "en": "Partner mode",
+      "ja": "パートナーモード",
+      "es": "Modo compañero",
+      "fr": "Mode partenaire",
+      "de": "Partnermodus",
+      "ru": "Режим партнёра",
+      "pt": "Modo parceiro"
+    },
+    "模型直跑": {
+      "en": "Direct model",
+      "ja": "モデル直接実行",
+      "es": "Modelo directo",
+      "fr": "Modèle direct",
+      "de": "Direktmodell",
+      "ru": "Прямая модель",
+      "pt": "Modelo direto"
+    },
+    "职责描述（模型匹配触发依据）": {
+      "en": "Role description (used for delegation matching)",
+      "ja": "役割の説明（委任マッチングの判断基準）",
+      "es": "Descripción del rol (criterio de coincidencia)",
+      "fr": "Description du rôle (critère de correspondance)",
+      "de": "Rollenbeschreibung (Kriterium für Delegierung)",
+      "ru": "Описание роли (критерий сопоставления)",
+      "pt": "Descrição da função (critério de correspondência)"
+    },
+    "执行目标": {
+      "en": "Execution target",
+      "ja": "実行ターゲット",
+      "es": "Destino de ejecución",
+      "fr": "Cible d’exécution",
+      "de": "Ausführungsziel",
+      "ru": "Цель выполнения",
+      "pt": "Destino de execução"
+    },
+    "切换底层 Agent / 模型直跑，或交给伙伴承接": {
+      "en": "Switch between running an Agent / model directly or delegating to a partner",
+      "ja": "Agent / モデルの直接実行とパートナーへの委任を切り替え",
+      "es": "Alterna entre ejecutar un agente/modelo directamente o delegar a un compañero",
+      "fr": "Basculer entre exécution directe Agent/modèle ou délégation à un partenaire",
+      "de": "Zwischen direkter Agent-/Modellausführung und Partner-Delegierung wechseln",
+      "ru": "Переключайтесь между прямым запуском агента/модели и делегированием партнёру",
+      "pt": "Alterne entre executar um agente/modelo diretamente ou delegar a um parceiro"
+    },
+    "执行目标类型": {
+      "en": "Execution target type",
+      "ja": "実行ターゲットの種類",
+      "es": "Tipo de destino de ejecución",
+      "fr": "Type de cible d’exécution",
+      "de": "Typ des Ausführungsziels",
+      "ru": "Тип цели выполнения",
+      "pt": "Tipo de destino de execução"
+    },
+    "Agent / 模型": {
+      "en": "Agent / Model",
+      "ja": "Agent / モデル",
+      "es": "Agente / Modelo",
+      "fr": "Agent / Modèle",
+      "de": "Agent / Modell",
+      "ru": "Агент / Модель",
+      "pt": "Agente / Modelo"
+    },
+    "不能委派给当前伙伴自身": {
+      "en": "Cannot delegate to the current partner itself",
+      "ja": "現在のパートナー自身には委任できません",
+      "es": "No se puede delegar al propio compañero actual",
+      "fr": "Impossible de déléguer au partenaire actuel lui-même",
+      "de": "Delegierung an den aktuellen Partner selbst nicht zulässig",
+      "ru": "Нельзя делегировать текущему партнёру самому себе",
+      "pt": "Não é possível delegar ao próprio parceiro atual"
+    },
+    "目标伙伴已删除或停用": {
+      "en": "Target partner deleted or disabled",
+      "ja": "委任先パートナーは削除または無効化されています",
+      "es": "El compañero de destino fue eliminado o desactivado",
+      "fr": "Le partenaire cible a été supprimé ou désactivé",
+      "de": "Zielpartner wurde gelöscht oder deaktiviert",
+      "ru": "Целевой партнёр удалён или отключён",
+      "pt": "Parceiro de destino excluído ou desativado"
+    },
+    "当前正在编辑伙伴「{name}」，禁止自环委派（ERR_SELF_DELEGATION）。请重新选择其他伙伴或改用 Agent / 模型。": {
+      "en": "Currently editing partner “{name}”; self-delegation is blocked (ERR_SELF_DELEGATION). Choose another partner or switch to Agent / Model.",
+      "ja": "現在パートナー「{name}」を編集中です。自己ループ委任は禁止されています（ERR_SELF_DELEGATION）。別のパートナーを選択するか Agent / モデルに切り替えてください。",
+      "es": "Editando el compañero «{name}»; la autodelegación está bloqueada (ERR_SELF_DELEGATION). Elige otro compañero o cambia a Agente / Modelo.",
+      "fr": "Édition du partenaire « {name} » ; l’auto-délégation est bloquée (ERR_SELF_DELEGATION). Choisissez un autre partenaire ou passez à Agent / Modèle.",
+      "de": "Partner „{name}“ wird bearbeitet; Selbstdelegierung ist gesperrt (ERR_SELF_DELEGATION). Wählen Sie einen anderen Partner oder wechseln Sie zu Agent / Modell.",
+      "ru": "Редактируется партнёр «{name}»; самоделегирование запрещено (ERR_SELF_DELEGATION). Выберите другого партнёра или перейдите на Агент / Модель.",
+      "pt": "Editando o parceiro “{name}”; a autodelegação é bloqueada (ERR_SELF_DELEGATION). Escolha outro parceiro ou mude para Agente / Modelo."
+    },
+    "原绑定伙伴「{name} ({id})」已删除、归档或停用，派发将返回 ERR_BOT_UNAVAILABLE，无静默降级。请重新选择伙伴或改用 Agent / 模型。": {
+      "en": "Linked partner “{name} ({id})” was deleted, archived, or disabled. Dispatch will fail with ERR_BOT_UNAVAILABLE without silent fallback. Reselect a partner or switch to Agent / Model.",
+      "ja": "紐付け先パートナー「{name} ({id})」は削除・アーカイブ・無効化されています。サイレントフォールバックせず ERR_BOT_UNAVAILABLE を返します。パートナーを再選択するか Agent / モデルに切り替えてください。",
+      "es": "El compañero vinculado «{name} ({id})» fue eliminado, archivado o desactivado. El envío devolverá ERR_BOT_UNAVAILABLE sin degradación silenciosa. Selecciona otro compañero o usa Agente / Modelo.",
+      "fr": "Le partenaire lié « {name} ({id}) » a été supprimé, archivé ou désactivé. L’envoi retournera ERR_BOT_UNAVAILABLE sans repli silencieux. Resélectionnez un partenaire ou passez à Agent / Modèle.",
+      "de": "Der verknüpfte Partner „{name} ({id})“ wurde gelöscht, archiviert oder deaktiviert. Die Ausführung liefert ERR_BOT_UNAVAILABLE ohne stilles Fallback. Wählen Sie einen Partner neu aus oder wechseln Sie zu Agent / Modell.",
+      "ru": "Связанный партнёр «{name} ({id})» удалён, архивирован или отключён. Запуск вернёт ERR_BOT_UNAVAILABLE без скрытого отката. Выберите другого партнёра или используйте Агент / Модель.",
+      "pt": "O parceiro vinculado “{name} ({id})” foi excluído, arquivado ou desativado. O envio retornará ERR_BOT_UNAVAILABLE sem fallback silencioso. Resselecione um parceiro ou mude para Agente / Modelo."
+    },
+    "重选伙伴": {
+      "en": "Reselect partner",
+      "ja": "パートナーを再選択",
+      "es": "Reseleccionar compañero",
+      "fr": "Resélectionner le partenaire",
+      "de": "Partner neu wählen",
+      "ru": "Выбрать партнёра",
+      "pt": "Resselecionar parceiro"
+    },
+    "改用 Agent / 模型": {
+      "en": "Switch to Agent / Model",
+      "ja": "Agent / モデルに切り替え",
+      "es": "Usar Agente / Modelo",
+      "fr": "Utiliser Agent / Modèle",
+      "de": "Zu Agent / Modell wechseln",
+      "ru": "Перейти на Агент / Модель",
+      "pt": "Usar Agente / Modelo"
+    },
+    "悬浮浮层展开，不推挤下方版面": {
+      "en": "Opens as a floating overlay without shifting layout",
+      "ja": "レイアウトを押し広げないフローティング表示",
+      "es": "Se despliega en flotante sin desplazar el diseño",
+      "fr": "S’ouvre en superposition sans décaler la mise en page",
+      "de": "Öffnet als schwebendes Menü ohne Layout-Verschiebung",
+      "ru": "Открывается поверх без сдвига макета",
+      "pt": "Abre como menu flutuante sem deslocar o layout"
+    },
+    "不可用 · ERR_BOT_UNAVAILABLE": {
+      "en": "Unavailable · ERR_BOT_UNAVAILABLE",
+      "ja": "利用不可 · ERR_BOT_UNAVAILABLE",
+      "es": "No disponible · ERR_BOT_UNAVAILABLE",
+      "fr": "Indisponible · ERR_BOT_UNAVAILABLE",
+      "de": "Nicht verfügbar · ERR_BOT_UNAVAILABLE",
+      "ru": "Недоступен · ERR_BOT_UNAVAILABLE",
+      "pt": "Indisponível · ERR_BOT_UNAVAILABLE"
+    },
+    "请选择伙伴…": {
+      "en": "Select a partner…",
+      "ja": "パートナーを選択…",
+      "es": "Seleccionar compañero…",
+      "fr": "Sélectionner un partenaire…",
+      "de": "Partner auswählen…",
+      "ru": "Выберите партнёра…",
+      "pt": "Selecione um parceiro…"
+    },
+    "选择目标伙伴": {
+      "en": "Select target partner",
+      "ja": "委任先パートナーを選択",
+      "es": "Seleccionar compañero de destino",
+      "fr": "Sélectionner le partenaire cible",
+      "de": "Zielpartner auswählen",
+      "ru": "Выбрать целевого партнёра",
+      "pt": "Selecionar parceiro de destino"
+    },
+    "搜索伙伴名称或默认模型…": {
+      "en": "Search partner name or default model…",
+      "ja": "パートナー名またはデフォルトモデルを検索…",
+      "es": "Buscar nombre del compañero o modelo…",
+      "fr": "Rechercher un nom de partenaire ou un modèle…",
+      "de": "Partnernamen oder Standardmodell suchen…",
+      "ru": "Поиск по имени партнёра или модели…",
+      "pt": "Buscar nome do parceiro ou modelo padrão…"
+    },
+    "搜索伙伴": {
+      "en": "Search partners",
+      "ja": "パートナーを検索",
+      "es": "Buscar compañeros",
+      "fr": "Rechercher des partenaires",
+      "de": "Partner suchen",
+      "ru": "Поиск партнёров",
+      "pt": "Buscar parceiros"
+    },
+    "不能委派给当前伙伴自身（防自环）": {
+      "en": "Cannot delegate to current partner itself (prevents self-loop)",
+      "ja": "現在のパートナー自身には委任できません（自己ループ防止）",
+      "es": "No se puede delegar al compañero actual (evita bucle)",
+      "fr": "Impossible de déléguer au partenaire actuel (évite les boucles)",
+      "de": "Kann nicht an den aktuellen Partner delegieren (Schleifenschutz)",
+      "ru": "Нельзя делегировать текущему партнёру (защита от цикла)",
+      "pt": "Não é possível delegar ao parceiro atual (evita ciclo)"
+    },
+    "当前伙伴 · 防自环": {
+      "en": "Current partner · Blocked",
+      "ja": "現在のパートナー · 選択不可",
+      "es": "Compañero actual · Bloqueado",
+      "fr": "Partenaire actuel · Bloqué",
+      "de": "Aktueller Partner · Gesperrt",
+      "ru": "Текущий партнёр · Запрещено",
+      "pt": "Parceiro atual · Bloqueado"
+    },
+    "配额受限": {
+      "en": "Quota limited",
+      "ja": "クォータ制限中",
+      "es": "Cuota limitada",
+      "fr": "Quota limité",
+      "de": "Kontingent begrenzt",
+      "ru": "Ограничение квоты",
+      "pt": "Cota limitada"
+    },
+    "未找到匹配的伙伴": {
+      "en": "No matching partners found",
+      "ja": "一致するパートナーが見つかりません",
+      "es": "No se encontraron compañeros coincidentes",
+      "fr": "Aucun partenaire correspondant",
+      "de": "Keine passenden Partner gefunden",
+      "ru": "Подходящие партнёры не найдены",
+      "pt": "Nenhum parceiro correspondente"
+    },
+    "暂无可选伙伴": {
+      "en": "No partners available",
+      "ja": "選択可能なパートナーがありません",
+      "es": "No hay compañeros disponibles",
+      "fr": "Aucun partenaire disponible",
+      "de": "Keine Partner verfügbar",
+      "ru": "Нет доступных партнёров",
+      "pt": "Nenhum parceiro disponível"
+    },
+    "当前跟随：": {
+      "en": "Follows: ",
+      "ja": "現在の追従先：",
+      "es": "Sigue a: ",
+      "fr": "Suit : ",
+      "de": "Folgt: ",
+      "ru": "Следует за: ",
+      "pt": "Segue: "
+    },
+    "伙伴默认配置": {
+      "en": "Partner default configuration",
+      "ja": "パートナーのデフォルト設定",
+      "es": "Configuración predeterminada del compañero",
+      "fr": "Configuration par défaut du partenaire",
+      "de": "Partner-Standardkonfiguration",
+      "ru": "Конфигурация партнёра по умолчанию",
+      "pt": "Configuração padrão do parceiro"
+    },
+    "会话投递策略": {
+      "en": "Session delivery strategy",
+      "ja": "セッション配信方式",
+      "es": "Estrategia de entrega de sesión",
+      "fr": "Stratégie de routage de session",
+      "de": "Sitzungs-Zustellstrategie",
+      "ru": "Стратегия доставки в сессию",
+      "pt": "Estratégia de entrega de sessão"
+    },
+    "推荐 · 上下文隔离": {
+      "en": "Recommended · Isolated",
+      "ja": "推奨 · コンテキスト分離",
+      "es": "Recomendado · Aislado",
+      "fr": "Recommandé · Isolé",
+      "de": "Empfohlen · Isoliert",
+      "ru": "Рекомендуется · Изолировано",
+      "pt": "Recomendado · Isolado"
+    },
+    "继承伙伴人设、项目与 Skills，但开启独立子会话执行，不污染伙伴主对话流。": {
+      "en": "Inherits the partner’s persona, projects, and skills in a dedicated child session without cluttering the main thread.",
+      "ja": "パートナーのペルソナ・プロジェクト・Skills を継承しつつ、独立した子セッションで実行しメイン会話を汚しません。",
+      "es": "Hereda la personalidad, proyectos y skills del compañero en una subsesión aislada sin saturar el hilo principal.",
+      "fr": "Hérite de la persona, des projets et des skills du partenaire dans une sous-session isolée sans encombrer le fil principal.",
+      "de": "Übernimmt Persona, Projekte und Skills des Partners in einer eigenen Untersitzung, ohne den Hauptverlauf zu stören.",
+      "ru": "Наследует роль, проекты и навыки партнёра в отдельной дочерней сессии, не засоряя основной диалог.",
+      "pt": "Herda persona, projetos e skills do parceiro em uma subsessão isolada sem poluir a conversa principal."
+    },
+    "共享长期记忆": {
+      "en": "Shared memory",
+      "ja": "長期記憶を共有",
+      "es": "Memoria compartida",
+      "fr": "Mémoire partagée",
+      "de": "Geteilter Speicher",
+      "ru": "Общая память",
+      "pt": "Memória compartilhada"
+    },
+    "直接投递至伙伴主会话，延续长期记忆与既有上下文；主会话忙碌时自动排队。": {
+      "en": "Delivers directly to the partner’s main session to retain long-term memory and context; queues automatically when busy.",
+      "ja": "パートナーのメインセッションへ直接送信し、長期記憶と文脈を引き継ぎます。ビジー時は自動でキューに入ります。",
+      "es": "Entrega directamente en la sesión principal del compañero para conservar memoria y contexto; se encola automáticamente si está ocupado.",
+      "fr": "Envoie directement dans la session principale du partenaire pour conserver mémoire et contexte ; mise en file automatique si occupé.",
+      "de": "Sendet direkt an die Hauptsitzung des Partners für Langzeitgedächtnis und Kontext; wird bei Auslastung automatisch eingereiht.",
+      "ru": "Отправляет напрямую в основную сессию партнёра с сохранением памяти и контекста; при занятости ставится в очередь.",
+      "pt": "Entrega diretamente na sessão principal do parceiro mantendo memória e contexto; entra na fila se estiver ocupado."
+    },
+    "不可用": {
+      "en": "Unavailable",
+      "ja": "利用不可",
+      "es": "No disponible",
+      "fr": "Indisponible",
+      "de": "Nicht verfügbar",
+      "ru": "Недоступно",
+      "pt": "Indisponível"
+    },
+    "就绪": {
+      "en": "Ready",
+      "ja": "準備完了",
+      "es": "Listo",
+      "fr": "Prêt",
+      "de": "Bereit",
+      "ru": "Готов",
+      "pt": "Pronto"
+    },
+    "暂无可用 Agent": {
+      "en": "No Agents available",
+      "ja": "利用可能な Agent がありません",
+      "es": "No hay agentes disponibles",
+      "fr": "Aucun agent disponible",
+      "de": "Keine Agenten verfügbar",
+      "ru": "Нет доступных агентов",
+      "pt": "Nenhum agente disponível"
+    },
+    "加载模型中…": {
+      "en": "Loading models…",
+      "ja": "モデルを読み込み中…",
+      "es": "Cargando modelos…",
+      "fr": "Chargement des modèles…",
+      "de": "Modelle werden geladen…",
+      "ru": "Загрузка моделей…",
+      "pt": "Carregando modelos…"
+    },
+    "支持搜索过滤": {
+      "en": "Searchable",
+      "ja": "検索フィルタ対応",
+      "es": "Con búsqueda",
+      "fr": "Filtrable",
+      "de": "Durchsuchbar",
+      "ru": "С поиском",
+      "pt": "Pesquisável"
+    },
+    "搜索模型名称或能力标签…": {
+      "en": "Search model name or capability…",
+      "ja": "モデル名や機能タグを検索…",
+      "es": "Buscar nombre o capacidad del modelo…",
+      "fr": "Rechercher un modèle ou une capacité…",
+      "de": "Modellnamen oder Fähigkeit suchen…",
+      "ru": "Поиск модели по названию или возможностям…",
+      "pt": "Buscar nome ou recurso do modelo…"
+    },
+    "搜索模型": {
+      "en": "Search models",
+      "ja": "モデルを検索",
+      "es": "Buscar modelos",
+      "fr": "Rechercher des modèles",
+      "de": "Modelle suchen",
+      "ru": "Поиск моделей",
+      "pt": "Buscar modelos"
+    },
+    "未找到匹配的模型": {
+      "en": "No matching models found",
+      "ja": "一致するモデルが見つかりません",
+      "es": "No se encontraron modelos coincidentes",
+      "fr": "Aucun modèle correspondant",
+      "de": "Keine passenden Modelle gefunden",
+      "ru": "Подходящие модели не найдены",
+      "pt": "Nenhum modelo correspondente"
+    },
+    "已选：": {
+      "en": "Selected: ",
+      "ja": "選択中：",
+      "es": "Seleccionado: ",
+      "fr": "Sélectionné : ",
+      "de": "Ausgewählt: ",
+      "ru": "Выбрано: ",
+      "pt": "Selecionado: "
+    },
+    "{ctx} 上下文": {
+      "en": "{ctx} context",
+      "ja": "{ctx} コンテキスト",
+      "es": "Contexto {ctx}",
+      "fr": "Contexte {ctx}",
+      "de": "{ctx} Kontext",
+      "ru": "Контекст {ctx}",
+      "pt": "Contexto {ctx}"
+    },
+    "支持推理强度": {
+      "en": "Supports reasoning effort",
+      "ja": "推論強度に対応",
+      "es": "Admite esfuerzo de razonamiento",
+      "fr": "Prend en charge l’effort de raisonnement",
+      "de": "Unterstützt Denkaufwand",
+      "ru": "Поддержка глубины рассуждения",
+      "pt": "Suporta esforço de raciocínio"
+    },
+    "支持 Fast": {
+      "en": "Supports Fast",
+      "ja": "Fast 対応",
+      "es": "Admite Fast",
+      "fr": "Compatible Fast",
+      "de": "Fast unterstützt",
+      "ru": "Поддержка Fast",
+      "pt": "Suporta Fast"
+    },
+    "模型默认": {
+      "en": "Model default",
+      "ja": "モデル既定",
+      "es": "Predeterminado",
+      "fr": "Par défaut",
+      "de": "Modellstandard",
+      "ru": "По умолчанию",
+      "pt": "Padrão do modelo"
+    },
+    "快速档位（Fast）": {
+      "en": "Fast tier",
+      "ja": "高速モード（Fast）",
+      "es": "Modo rápido (Fast)",
+      "fr": "Mode rapide (Fast)",
+      "de": "Fast-Stufe",
+      "ru": "Быстрый режим (Fast)",
+      "pt": "Modo rápido (Fast)"
+    },
+    "低延迟执行档位（支持的模型生效）": {
+      "en": "Low-latency tier (effective on supported models)",
+      "ja": "低遅延モード（対応モデルで有効）",
+      "es": "Baja latencia (en modelos compatibles)",
+      "fr": "Faible latence (modèles compatibles)",
+      "de": "Niedrige Latenz (für unterstützte Modelle)",
+      "ru": "Режим низкой задержки (для совместимых моделей)",
+      "pt": "Baixa latência (em modelos compatíveis)"
+    },
+    "权限与嵌套上限（高级治理 · 可选）": {
+      "en": "Permissions & nesting limits (Advanced · Optional)",
+      "ja": "権限とネスト上限（詳細ガバナンス · 任意）",
+      "es": "Permisos y límites de anidamiento (Avanzado · Opcional)",
+      "fr": "Permissions et limites d’imbrication (Avancé · Optionnel)",
+      "de": "Berechtigungen & Verschachtelungslimits (Erweitert · Optional)",
+      "ru": "Права и лимиты вложенности (Дополнительно)",
+      "pt": "Permissões e limites de aninhamento (Avançado · Opcional)"
+    },
+    "继承较严值": {
+      "en": "Inherit stricter",
+      "ja": "より厳しい値を継承",
+      "es": "Heredar el más estricto",
+      "fr": "Hériter du plus strict",
+      "de": "Strengeren Wert erben",
+      "ru": "Наследовать более строгий",
+      "pt": "Herdar mais restritivo"
+    },
+    "只读模式": {
+      "en": "Read-only mode",
+      "ja": "読み取り専用モード",
+      "es": "Modo solo lectura",
+      "fr": "Mode lecture seule",
+      "de": "Schreibgeschützt",
+      "ru": "Режим только чтения",
+      "pt": "Modo somente leitura"
+    },
+    "活跃子会话上限": {
+      "en": "Max active child sessions",
+      "ja": "同時アクティブ子セッション上限",
+      "es": "Máx. subsesiones activas",
+      "fr": "Max. sous-sessions actives",
+      "de": "Max. aktive Untersitzungen",
+      "ru": "Макс. активных дочерних сессий",
+      "pt": "Máx. subsessões ativas"
+    },
+    "异常待修复": {
+      "en": "Needs attention",
+      "ja": "要修復",
+      "es": "Requiere atención",
+      "fr": "À corriger",
+      "de": "Fehlerhaft",
+      "ru": "Требует внимания",
+      "pt": "Requer atenção"
+    },
+    "筛选委派职责": {
+      "en": "Filter delegation roles",
+      "ja": "委任役割をフィルタ",
+      "es": "Filtrar roles de delegación",
+      "fr": "Filtrer les rôles de délégation",
+      "de": "Delegierungsrollen filtern",
+      "ru": "Фильтровать роли делегирования",
+      "pt": "Filtrar funções de delegação"
+    },
+    "伙伴已删除 · 需重选": {
+      "en": "Partner deleted · Reselect",
+      "ja": "パートナー削除済み · 要再選択",
+      "es": "Compañero eliminado · Reseleccionar",
+      "fr": "Partenaire supprimé · À resélectionner",
+      "de": "Partner gelöscht · Neu wählen",
+      "ru": "Партнёр удалён · Выбрать заново",
+      "pt": "Parceiro excluído · Resselecionar"
+    },
+    "原绑定伙伴「{name}」已删除或停用，派发前请重新选择伙伴或改用 Agent / 模型。": {
+      "en": "Linked partner “{name}” was deleted or disabled. Reselect a partner or switch to Agent / Model before delegating.",
+      "ja": "紐付け先パートナー「{name}」は削除または無効化されています。委任前にパートナーを再選択するか Agent / モデルに切り替えてください。",
+      "es": "El compañero vinculado «{name}» fue eliminado o desactivado. Selecciona otro compañero o cambia a Agente / Modelo antes de delegar.",
+      "fr": "Le partenaire lié « {name} » a été supprimé ou désactivé. Resélectionnez un partenaire ou passez à Agent / Modèle avant de déléguer.",
+      "de": "Der verknüpfte Partner „{name}“ wurde gelöscht oder deaktiviert. Wählen Sie vor der Delegierung einen anderen Partner oder wechseln Sie zu Agent / Modell.",
+      "ru": "Связанный партнёр «{name}» удалён или отключён. Выберите другого партнёра или перейдите на Агент / Модель перед делегированием.",
+      "pt": "O parceiro vinculado “{name}” foi excluído ou desativado. Resselecione um parceiro ou mude para Agente / Modelo antes de delegar."
+    },
+    "@{name}（不可用）": {
+      "en": "@{name} (unavailable)",
+      "ja": "@{name}（利用不可）",
+      "es": "@{name} (no disponible)",
+      "fr": "@{name} (indisponible)",
+      "de": "@{name} (nicht verfügbar)",
+      "ru": "@{name} (недоступен)",
+      "pt": "@{name} (indisponível)"
+    },
+    "禁止自环 · 需重选": {
+      "en": "Self-loop blocked · Reselect",
+      "ja": "自己ループ禁止 · 要再選択",
+      "es": "Bucle bloqueado · Reseleccionar",
+      "fr": "Boucle bloquée · À resélectionner",
+      "de": "Selbstschleife gesperrt · Neu wählen",
+      "ru": "Цикл запрещён · Выбрать заново",
+      "pt": "Ciclo bloqueado · Resselecionar"
+    },
+    "伙伴承接": {
+      "en": "Partner",
+      "ja": "パートナー担当",
+      "es": "Por compañero",
+      "fr": "Par partenaire",
+      "de": "Über Partner",
+      "ru": "Партнёр",
+      "pt": "Por parceiro"
+    },
+    "跟随伙伴配置": {
+      "en": "Follows partner config",
+      "ja": "パートナー設定に追従",
+      "es": "Sigue configuración del compañero",
+      "fr": "Suit la config du partenaire",
+      "de": "Folgt Partner-Konfig",
+      "ru": "По настройкам партнёра",
+      "pt": "Segue config. do parceiro"
+    },
+    "当前筛选条件下暂无职责": {
+      "en": "No roles match the current filter",
+      "ja": "現在のフィルタ条件に一致する役割はありません",
+      "es": "Ningún rol coincide con el filtro actual",
+      "fr": "Aucun rôle ne correspond au filtre actuel",
+      "de": "Keine Rollen entsprechen dem aktuellen Filter",
+      "ru": "Нет ролей, соответствующих текущему фильтру",
+      "pt": "Nenhuma função corresponde ao filtro atual"
+    },
+    "为每类职责指定 Agent / 模型直跑，或直接委派给已配置的伙伴。": {
+      "en": "Assign an Agent / model directly or delegate each role to a configured partner.",
+      "ja": "役割ごとに Agent / モデルの直接実行、または設定済みパートナーへの委任を指定します。",
+      "es": "Asigna un agente/modelo directamente o delega cada rol a un compañero configurado.",
+      "fr": "Assignez directement un agent/modèle ou déléguez chaque rôle à un partenaire configuré.",
+      "de": "Weisen Sie jeder Rolle direkt einen Agenten/ein Modell zu oder delegieren Sie sie an einen Partner.",
+      "ru": "Назначьте прямой запуск агента/модели или делегируйте роль настроенному партнёру.",
+      "pt": "Atribua um agente/modelo diretamente ou delegue cada função a um parceiro configurado."
     }
   }
 }

@@ -28,6 +28,98 @@
     }
     return { model, reasoningEffort, fast, modelConfig }
   }
+  function delegationTargetKind(role) {
+    return role?.targetKind === 'bot' ? 'bot' : 'agent'
+  }
+  function delegationBotSessionMode(role) {
+    return role?.botSessionMode === 'main' ? 'main' : 'child'
+  }
+  function isBotRecordUnavailable(bot) {
+    if (!bot || typeof bot !== 'object') return true
+    if (bot.archived === true || bot.disabled === true || bot.deleted === true || bot.unavailable === true) return true
+    const status = typeof bot.status === 'string' ? bot.status.toLowerCase() : ''
+    return status === 'archived' || status === 'deleted' || status === 'disabled' || status === 'unavailable'
+  }
+  function botRecordHealth(bot) {
+    if (isBotRecordUnavailable(bot)) return 'archived'
+    const status = typeof bot.status === 'string' ? bot.status.toLowerCase() : ''
+    if (bot.quotaLimited === true || status === 'quota' || status === 'quota_limited' || status === 'offline' || status === 'warning') return 'quota'
+    return 'online'
+  }
+  function formatDelegationContextWindow(model) {
+    if (!model || typeof model !== 'object') return ''
+    const raw = model.contextWindow ?? model.maxContextTokens ?? model.contextLength ?? model.context_window
+    if (typeof raw === 'string' && raw.trim()) return raw.trim()
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      if (raw >= 1000000) return `${Number((raw / 1000000).toFixed(raw % 1000000 === 0 ? 0 : 1))}M`
+      if (raw >= 1000) return `${Math.round(raw / 1000)}K`
+      return String(raw)
+    }
+    return ''
+  }
+  function delegationBotAgentName(bot, profiles) {
+    if (!bot) return ''
+    if (typeof bot.agent === 'string' && bot.agent.trim()) return bot.agent.trim()
+    const list = profiles || []
+    const matched = list.find(p => p.id === bot.profile_id || p.id === bot.backend_key || p.type === bot.backend_key)
+    return matched?.name || bot.backend_key || ''
+  }
+  function delegationBotModelName(bot, profiles) {
+    if (!bot) return ''
+    if (typeof bot.model === 'string' && bot.model.trim()) return bot.model.trim()
+    const list = profiles || []
+    const matched = list.find(p => p.id === bot.profile_id || p.id === bot.backend_key || p.type === bot.backend_key)
+    return matched?.defaultModel || ''
+  }
+  function delegationBotSummaryTags(bot) {
+    if (!bot) return []
+    const tags = []
+    const workspaces = Array.isArray(bot.workspaces) && bot.workspaces.length
+      ? bot.workspaces
+      : (bot.default_cwd ? [bot.default_cwd] : [])
+    if (workspaces.length === 1) {
+      const base = String(workspaces[0]).split(/[\\/]/).filter(Boolean).at(-1) || workspaces[0]
+      tags.push(kodeT('项目：{name}', { name: base }))
+    } else if (workspaces.length > 1) {
+      tags.push(kodeT('{n} 个绑定项目', { n: workspaces.length }))
+    }
+    const skills = Array.isArray(bot.skills) ? bot.skills : []
+    for (const skill of skills.slice(0, 2)) {
+      const label = typeof skill === 'string' ? skill : (skill?.name || skill?.slug || '')
+      if (label) tags.push(`Skill: ${label}`)
+    }
+    if (skills.length > 2) tags.push(`+${skills.length - 2} Skills`)
+    return tags
+  }
+  function delegationBotMonogram(name, fallbackId) {
+    const clean = String(name || fallbackId || 'B').replace(/[\s._\-/]+/g, '')
+    return clean.slice(0, 2).toUpperCase() || 'B'
+  }
+  function delegationProfileMonogram(profile, fallbackId) {
+    if (profile?.monogram) return String(profile.monogram).slice(0, 2).toUpperCase()
+    const raw = String(profile?.name || fallbackId || 'AG').replace(/[\s._\-/]+/g, '')
+    return raw.slice(0, 2).toUpperCase() || 'AG'
+  }
+  function renderDelegationBotAvatar({ bot, fallbackName, size = 24, statusDot, muted = false }) {
+    const inner = bot && typeof BotAvatar !== 'undefined' && BotAvatar
+      ? h(BotAvatar, { bot, host: 'local', size, showStatus: false })
+      : h('span', { className: 'kode-del-av-mono', 'aria-hidden': true }, delegationBotMonogram(bot?.name || fallbackName, bot?.id))
+    const dotClass = statusDot ? `kode-del-av-status is-${statusDot}` : ''
+    return h('span', { className: 'kode-del-av-wrap', 'aria-hidden': true },
+      h('span', {
+        className: `kode-del-av is-bot is-${size}${muted ? ' is-muted' : ''}`,
+      }, inner),
+      statusDot ? h('span', { className: dotClass }) : null)
+  }
+  function renderDelegationAgentAvatar({ profile, fallbackId, size = 24, statusDot }) {
+    const inner = typeof AgentAvatar !== 'undefined' && AgentAvatar
+      ? h(AgentAvatar, { profile, host: 'local', size })
+      : h('span', { className: 'kode-del-av-mono', 'aria-hidden': true }, delegationProfileMonogram(profile, fallbackId))
+    const dotClass = statusDot ? `kode-del-av-status is-${statusDot}` : ''
+    return h('span', { className: 'kode-del-av-wrap', 'aria-hidden': true },
+      h('span', { className: `kode-del-av is-agent is-${size}` }, inner),
+      statusDot ? h('span', { className: dotClass }) : null)
+  }
   function delegationRoleAvatarProfile(profileId, modelId, profiles, avatarRules, avatars) {
     const matched = (profiles || []).find(item => item.id === profileId)
     const effectiveModel = modelId || matched?.defaultModel || ''
@@ -47,11 +139,78 @@
     }
     return { ...base, avatar: null }
   }
-  function DelegationRoleEditor({ role, profiles, busy, isNew, onSave, onRemove, onCancel }) {
+  function delegationRoleDiagnostics(role, { profiles = [], profilesLoaded = true, bots = [], botsLoaded = true, currentBotId = null } = {}) {
+    const targetKind = delegationTargetKind(role)
+    const isBot = targetKind === 'bot'
+    if (isBot) {
+      const botId = role?.botId || ''
+      const targetBot = botId ? (bots || []).find(item => item && item.id === botId) || null : null
+      const botUnavailable = !botId || (Boolean(botsLoaded) && (!targetBot || isBotRecordUnavailable(targetBot)))
+      const botSelfLoop = Boolean(currentBotId && botId && botId === currentBotId)
+      const botHealth = targetBot ? botRecordHealth(targetBot) : 'archived'
+      const botDisplayName = targetBot?.name || role?.botName || botId || kodeT('未选择伙伴')
+      return {
+        targetKind,
+        isBot: true,
+        targetBot,
+        botId,
+        botDisplayName,
+        botSessionMode: delegationBotSessionMode(role),
+        botUnavailable,
+        botSelfLoop,
+        botHealth,
+        profileMissing: false,
+        modelMissing: false,
+        hasIssue: botUnavailable || botSelfLoop,
+        normalized: { model: '', reasoningEffort: '', fast: undefined, modelConfig: {} },
+        model: null,
+        configEntries: [],
+      }
+    }
+    const profileMissing = Boolean(profilesLoaded) && !(profiles || []).some(profile => profile.id === role.profileId)
+    const normalized = normalizeDelegationSelection(role)
+    // Reuse a completed editor scan; opening the tab must not start every CLI.
+    const scanned = normalized.model && (directory(undefined, 'local', true, role.profileId, normalized.model).getSnapshot().data
+      || (role.model && role.model !== normalized.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data))
+    const model = scanned?.models?.find(item => item.id === normalized.model) ?? scanned?.models?.find(item => item.id === role.model)
+    const configEntries = Object.entries(normalized.modelConfig ?? {}).filter(([, value]) => value != null && value !== '')
+    const configMissing = Boolean(model && configEntries.some(([key, value]) => {
+      const parameter = model.modelConfigOptions?.find(item => item.id === key)
+      return !parameter || !parameter.options?.some(opt => opt.value === value)
+    }))
+    const modelMissing = Boolean(scanned && !scanned.modelError && (!model
+      || (normalized.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === normalized.reasoningEffort))
+      || configMissing))
+    return {
+      targetKind,
+      isBot: false,
+      targetBot: null,
+      botId: '',
+      botDisplayName: '',
+      botSessionMode: 'child',
+      botUnavailable: false,
+      botSelfLoop: false,
+      botHealth: 'online',
+      profileMissing,
+      modelMissing,
+      hasIssue: profileMissing || modelMissing,
+      normalized,
+      model,
+      configEntries,
+    }
+  }
+  function DelegationRoleEditor({ role, profiles, bots: propBots, botsLoaded: propBotsLoaded, currentBotId = null, busy, isNew, onSave, onRemove, onCancel }) {
+    const botsData = typeof useBotsData === 'function' ? useBotsData() : null
+    const bots = Array.isArray(propBots) ? propBots : (Array.isArray(botsData?.bots) ? botsData.bots : [])
+    const botsLoaded = propBotsLoaded !== undefined ? Boolean(propBotsLoaded) : (Array.isArray(propBots) || Boolean(botsData))
     const [draft, setDraft] = useState(() => {
       const normalized = normalizeDelegationSelection(role)
+      const targetKind = delegationTargetKind(role)
       return {
-        profileId: role.profileId || '',
+        targetKind,
+        profileId: role.profileId || (profiles && profiles[0]?.id) || '',
+        botId: role.botId || '',
+        botSessionMode: delegationBotSessionMode(role),
         name: role.name || '',
         description: role.description || '',
         model: normalized.model,
@@ -64,9 +223,38 @@
         maxChildren: role.maxChildren ?? '',
       }
     })
-    const store = directory(undefined, 'local', true, draft.profileId, draft.model || undefined)
+    const [openPopover, setOpenPopover] = useState(null) // 'bot' | 'agent' | 'model' | null
+    const [botSearch, setBotSearch] = useState('')
+    const [modelSearch, setModelSearch] = useState('')
     const [confirm, setConfirm] = useState(false)
-    useEffect(() => { if (draft.profileId) void store.load() }, [store, draft.profileId])
+    const botAnchorRef = useRef(null)
+    const agentAnchorRef = useRef(null)
+    const modelAnchorRef = useRef(null)
+    const activeProfileId = draft.targetKind === 'agent' ? draft.profileId : ''
+    const store = directory(undefined, 'local', true, activeProfileId, draft.targetKind === 'agent' ? (draft.model || undefined) : undefined)
+    useEffect(() => { if (activeProfileId) void store.load() }, [store, activeProfileId])
+    useEffect(() => {
+      if (!openPopover || typeof document === 'undefined') return
+      const activeRef = openPopover === 'bot' ? botAnchorRef : (openPopover === 'agent' ? agentAnchorRef : modelAnchorRef)
+      const onPointerDown = (event) => {
+        const el = activeRef.current
+        if (el && typeof el.contains === 'function' && !el.contains(event.target)) {
+          setOpenPopover(null)
+        }
+      }
+      const onKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation?.()
+          setOpenPopover(null)
+        }
+      }
+      document.addEventListener?.('mousedown', onPointerDown)
+      document.addEventListener?.('keydown', onKeyDown)
+      return () => {
+        document.removeEventListener?.('mousedown', onPointerDown)
+        document.removeEventListener?.('keydown', onKeyDown)
+      }
+    }, [openPopover])
     const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
@@ -78,97 +266,607 @@
     const configOptions = (current && current.modelConfigOptions) || []
     const fastCap = current && current.fastCapability
     const draftConfig = draft.modelConfig || {}
-    const loading = Boolean(draft.profileId && !snap.data && !snap.error)
-    const modelError = data.modelError || snap.error || null
-    const missingProfile = !!draft.profileId && !list.some((p) => p.id === draft.profileId)
-    const missingModel = !!draft.model && !current && !loading && !modelError
-    const missingEffort = !!draft.reasoningEffort && !efforts.some((e) => e.id === draft.reasoningEffort) && !loading && !modelError
-    const missingConfig = !!current && !loading && !modelError && Object.entries(draftConfig).some(([key, value]) => {
+    const isBot = draft.targetKind === 'bot'
+    const loading = !isBot && Boolean(draft.profileId && !snap.data && !snap.error)
+    const modelError = !isBot ? (data.modelError || snap.error || null) : null
+    const missingProfile = !isBot && !!draft.profileId && !list.some((p) => p.id === draft.profileId)
+    const missingModel = !isBot && !!draft.model && !current && !loading && !modelError
+    const missingEffort = !isBot && !!draft.reasoningEffort && !efforts.some((e) => e.id === draft.reasoningEffort) && !loading && !modelError
+    const missingConfig = !isBot && !!current && !loading && !modelError && Object.entries(draftConfig).some(([key, value]) => {
       if (value == null || value === '') return false
       const param = configOptions.find((p) => p.id === key)
       return !param || !(param.options || []).some((o) => o.value === value)
     })
-    const showEffort = !!draft.model && (efforts.length > 0 || !!draft.reasoningEffort)
+    const selectedBot = draft.botId ? bots.find(b => b && b.id === draft.botId) || null : null
+    const botUnavailable = isBot && Boolean(draft.botId) && botsLoaded && (!selectedBot || isBotRecordUnavailable(selectedBot))
+    const botSelfLoop = isBot && Boolean(currentBotId && draft.botId && draft.botId === currentBotId)
     const set = (patch) => setDraft((d) => Object.assign({}, d, patch))
     const keep = (opts, value, text) => (value && !opts.some((o) => o.value === value) ? opts.concat([{ value, label: text }]) : opts)
-    const profileOptions = keep(list.map((p) => ({ value: p.id, label: p.name || p.id })), draft.profileId, kodeT('{value}（不可用）', { value: draft.profileId }))
-    const modelOptions = keep([{ value: '', label: '跟随 Agent 默认' }].concat(models.map((m) => ({ value: m.id, label: m.displayName || m.name || m.id }))), draft.model, kodeT('{value}（不可用）', { value: draft.model }))
-    const effortOptions = keep([{ value: '', label: '默认' }].concat(efforts.map((e) => ({ value: e.id, label: e.name || e.label || e.id }))), draft.reasoningEffort, kodeT('{value}（不可用）', { value: draft.reasoningEffort }))
-    const canSave = !busy && !!draft.name.trim() && !!draft.description.trim() && !!draft.profileId && !missingProfile && (!draft.model || (!loading && !modelError && !missingModel && !missingEffort && !missingConfig))
+
+    const canSave = !busy
+      && !!draft.name.trim()
+      && !!draft.description.trim()
+      && (isBot
+        ? (!!draft.botId && !botUnavailable && !botSelfLoop)
+        : (!!draft.profileId && !missingProfile && (!draft.model || (!loading && !modelError && !missingModel && !missingEffort && !missingConfig))))
+
     const submit = (e) => {
       e.preventDefault()
-      const out = { id: role.id, enabled: role.enabled, profileId: draft.profileId, name: draft.name.trim(), description: draft.description.trim() }
+      if (!canSave) return
+      const out = {
+        id: role.id,
+        enabled: role.enabled,
+        name: draft.name.trim(),
+        description: draft.description.trim(),
+        targetKind: isBot ? 'bot' : 'agent',
+      }
+      if (isBot) {
+        out.botId = draft.botId
+        out.botSessionMode = draft.botSessionMode === 'main' ? 'main' : 'child'
+      } else {
+        out.profileId = draft.profileId
+        if (draft.model) {
+          out.model = draft.model
+          if (draft.reasoningEffort) out.reasoningEffort = draft.reasoningEffort
+          if (fastCap && typeof draft.fast === 'boolean') out.fast = draft.fast
+          if (configOptions.length > 0) {
+            const cleanConfig = {}
+            for (const parameter of configOptions) {
+              const val = draftConfig[parameter.id]
+              if (val != null && val !== '') cleanConfig[parameter.id] = val
+            }
+            if (Object.keys(cleanConfig).length > 0) out.modelConfig = cleanConfig
+          }
+        }
+      }
       if (draft.permissionCeiling) out.permissionCeiling = draft.permissionCeiling
       if (draft.readOnly !== '') out.readOnly = draft.readOnly === 'true'
       for (const key of ['maxDepth', 'maxChildren']) {
         if (draft[key] !== '') out[key] = Number(draft[key])
       }
-      if (draft.model) {
-        out.model = draft.model
-        if (draft.reasoningEffort) out.reasoningEffort = draft.reasoningEffort
-        if (fastCap && typeof draft.fast === 'boolean') out.fast = draft.fast
-        if (configOptions.length > 0) {
-          const cleanConfig = {}
-          for (const parameter of configOptions) {
-            const val = draftConfig[parameter.id]
-            if (val != null && val !== '') cleanConfig[parameter.id] = val
-          }
-          if (Object.keys(cleanConfig).length > 0) out.modelConfig = cleanConfig
-        }
-      }
-      if (canSave) void onSave(out)
+      void onSave(out)
     }
+
+    const togglePopover = (name) => {
+      if (busy) return
+      setOpenPopover((prev) => (prev === name ? null : name))
+    }
+
     const warn = []
-    if (modelError) warn.push(String(modelError))
-    if (missingProfile) warn.push(kodeT('绑定的 Agent 已移除，请重新选择。'))
-    if (missingModel) warn.push(kodeT('此 Agent 已不提供所选模型。'))
-    if (missingEffort) warn.push(kodeT('当前推理强度不可用。'))
-    if (missingConfig) warn.push(kodeT('当前模型参数不可用。'))
+    if (!isBot) {
+      if (modelError) warn.push(String(modelError))
+      if (missingProfile) warn.push(kodeT('绑定的 Agent 已移除，请重新选择。'))
+      if (missingModel) warn.push(kodeT('此 Agent 已不提供所选模型。'))
+      if (missingEffort) warn.push(kodeT('当前推理强度不可用。'))
+      if (missingConfig) warn.push(kodeT('当前模型参数不可用。'))
+    }
+
+    const selectedProfile = list.find(p => p.id === draft.profileId) || null
+    const selectedProfileName = selectedProfile?.name || draft.profileId || kodeT('未指定 CLI')
     const previewProfile = delegationRoleAvatarProfile(draft.profileId, draft.model, list, avatarRules?.rules, avatarLibrary?.avatars)
-    const selectedProfileName = list.find(p => p.id === draft.profileId)?.name || draft.profileId || '未指定 CLI'
-    return h('div', { className: 'kode-agent-editor' },
-      h('form', { className: 'kode-config-form', onSubmit: submit },
-        typeof AgentAvatar !== 'undefined' && AgentAvatar && h('div', { className: 'kode-delegation-editor-preview' },
-          h('span', { className: 'kode-delegation-avatar', 'aria-hidden': true },
-            h(AgentAvatar, { profile: previewProfile, host: 'local', size: 32 })),
-          h('div', { className: 'kode-delegation-editor-preview-copy' },
-            h('strong', null, draft.name.trim() || '职责头像预览'),
-            h('span', { className: 'kode-config-note' }, [selectedProfileName, draft.model || kodeT('跟随 Agent 默认')].filter(Boolean).join(' · ')))),
-        h('label', { className: 'kode-field' },
-          h('span', null, '职责名称'),
-          h('input', { type: 'text', autoFocus: true, value: draft.name, maxLength: 80, required: true, disabled: busy, 'aria-label': '职责名称', onChange: (e) => set({ name: e.target.value }) })),
-        h('label', { className: 'kode-field' },
-          h('span', null, '职责描述'),
-          h('textarea', { value: draft.description, maxLength: 1000, rows: 3, required: true, disabled: busy, 'aria-label': '职责描述', onChange: (e) => set({ description: e.target.value }) })),
-        h(SelectField, { label: 'Agent', value: draft.profileId, options: profileOptions, disabled: busy, onChange: (v) => set({ profileId: v, model: '', reasoningEffort: '', fast: undefined, modelConfig: {} }) }),
-        h(SelectField, { label: '模型', value: draft.model, options: modelOptions, disabled: busy || loading, onChange: (v) => set({ model: v, reasoningEffort: '', fast: undefined, modelConfig: {} }) }),
-        h(SelectField, { label: '权限上限', value: draft.permissionCeiling, disabled: busy,
-          options: [{ value: '', label: '继承上限' }, ...['plan', 'default', 'acceptEdits', 'bypassPermissions'].map(value => ({ value, label: value }))],
-          onChange: permissionCeiling => set({ permissionCeiling }) }),
-        h(SelectField, { label: '只读', value: draft.readOnly, disabled: busy,
-          options: [{ value: '', label: '未设置' }, { value: 'true', label: '开启' }, { value: 'false', label: '关闭' }],
-          onChange: readOnly => set({ readOnly }) }),
-        ...[['maxDepth', '最大嵌套深度', 8], ['maxChildren', '同职责最大活跃子会话数', 64]].map(([key, label, max]) =>
-          h('label', { key, className: 'kode-field' }, h('span', null, label),
-            h('input', { type: 'number', min: 1, max, step: 1, value: draft[key], disabled: busy,
-              onChange: event => set({ [key]: event.target.value }) }))),
-        showEffort ? h(SelectField, { label: '推理强度', value: draft.reasoningEffort, options: effortOptions, disabled: busy, onChange: (v) => set({ reasoningEffort: v }) }) : null,
-        fastCap ? h('div', { className: 'kode-default-fast' }, h('span', null, 'Fast'), h(FastSwitch, { checked: Boolean(draft.fast ?? fastCap.defaultEnabled), disabled: busy, onChange: (fast) => set({ fast }) })) : null,
-        ...configOptions.map((parameter) => {
-          const currentValue = draftConfig[parameter.id] ?? parameter.defaultValue ?? ''
-          const parameterOptions = keep((parameter.options || []).map((opt) => ({ value: opt.value, label: opt.name ?? opt.value })), draftConfig[parameter.id], kodeT('{value}（不可用）', { value: draftConfig[parameter.id] }))
-          return h(SelectField, {
-            key: parameter.id,
-            label: parameter.name ?? parameter.id,
-            value: currentValue,
-            disabled: busy || (parameter.options?.length ?? 0) < 2,
-            options: parameterOptions,
-            onChange: (value) => set({ modelConfig: Object.assign({}, draftConfig, { [parameter.id]: value }) }),
+    const selectedBotName = selectedBot?.name || role.botName || draft.botId || kodeT('未选择伙伴')
+    const selectedBotAgent = selectedBot ? delegationBotAgentName(selectedBot, list) : ''
+    const selectedBotModel = selectedBot ? delegationBotModelName(selectedBot, list) : ''
+    const selectedBotHealth = selectedBot ? botRecordHealth(selectedBot) : (draft.botId ? 'archived' : null)
+    const selectedBotTags = selectedBot ? delegationBotSummaryTags(selectedBot) : []
+    const modeLabel = draft.botSessionMode === 'main' ? kodeT('发到伙伴主会话') : kodeT('开新子会话')
+
+    const previewSubtitle = isBot
+      ? (botUnavailable
+        ? kodeT('伙伴：{name}（不可用） · ERR_BOT_UNAVAILABLE', { name: selectedBotName })
+        : selectedBot
+          ? kodeT('伙伴：{name} · 跟随 {runtime} · {mode}', {
+            name: selectedBot.name,
+            runtime: [selectedBotAgent, selectedBotModel].filter(Boolean).join(' / ') || kodeT('默认模型'),
+            mode: modeLabel,
           })
-        }),
-        warn.length ? h('div', { className: 'kode-field', role: 'alert' },
-          h('span', null, warn.join('')),
-          modelError ? h(Button, { variant: 'outline', type: 'button', disabled: busy || loading, onClick: () => store.load(true) }, '重试') : null) : null,
+          : kodeT('请选择目标伙伴'))
+      : [
+        selectedProfileName,
+        draft.model || kodeT('跟随 Agent 默认'),
+        draft.reasoningEffort || '',
+        fastCap && Boolean(draft.fast ?? fastCap.defaultEnabled) ? 'Fast' : '',
+      ].filter(Boolean).join(' · ')
+
+    const selectableBots = bots.filter(b => b && !isBotRecordUnavailable(b))
+    const botQuery = botSearch.trim().toLowerCase()
+    const filteredBots = selectableBots.filter(b => {
+      if (!botQuery) return true
+      const agentName = delegationBotAgentName(b, list)
+      const modelName = delegationBotModelName(b, list)
+      return `${b.name || ''} ${b.id || ''} ${agentName} ${modelName}`.toLowerCase().includes(botQuery)
+    })
+
+    const modelItems = [
+      { id: '', displayName: kodeT('跟随 Agent 默认'), description: kodeT('自动使用所选 Agent 的默认模型'), ctx: 'Auto', fast: false, isDefault: true },
+      ...models.map(m => ({
+        id: m.id,
+        displayName: m.displayName || m.name || m.id,
+        description: m.description || (m.displayName && m.displayName !== m.id ? m.id : ''),
+        ctx: formatDelegationContextWindow(m),
+        fast: Boolean(m.fastCapability),
+        reasoning: Boolean(m.reasoningEfforts?.length),
+        raw: m,
+      })),
+    ]
+    if (draft.model && !modelItems.some(m => m.id === draft.model)) {
+      modelItems.push({ id: draft.model, displayName: kodeT('{value}（不可用）', { value: draft.model }), description: '', ctx: '', fast: false, unavailable: true })
+    }
+    const modelQuery = modelSearch.trim().toLowerCase()
+    const filteredModels = modelItems.filter(m => {
+      if (!modelQuery) return true
+      return `${m.id} ${m.displayName} ${m.description} ${m.ctx} ${m.fast ? 'fast' : ''}`.toLowerCase().includes(modelQuery)
+    })
+    const activeModelItem = modelItems.find(m => m.id === draft.model) || modelItems[0]
+
+    const effortItems = [
+      { id: '', label: kodeT('默认') },
+      ...efforts.map(e => ({ id: e.id, label: e.name || e.label || e.id })),
+    ]
+    if (draft.reasoningEffort && !effortItems.some(e => e.id === draft.reasoningEffort)) {
+      effortItems.push({ id: draft.reasoningEffort, label: kodeT('{value}（不可用）', { value: draft.reasoningEffort }), unavailable: true })
+    }
+    const effortSupported = Boolean(draft.model && (efforts.length > 0 || draft.reasoningEffort))
+    const fastEnabled = Boolean(fastCap && (draft.fast ?? fastCap.defaultEnabled))
+
+    const govSummaryParts = []
+    if (draft.permissionCeiling) govSummaryParts.push(draft.permissionCeiling)
+    if (draft.readOnly === 'true') govSummaryParts.push(kodeT('只读'))
+    if (draft.maxDepth !== '') govSummaryParts.push(`maxDepth=${draft.maxDepth}`)
+    if (draft.maxChildren !== '') govSummaryParts.push(`maxChildren=${draft.maxChildren}`)
+    const govSummaryText = govSummaryParts.length ? govSummaryParts.join(' · ') : kodeT('默认继承')
+
+    const switchTargetKind = (nextKind) => {
+      if (busy || draft.targetKind === nextKind) return
+      setOpenPopover(null)
+      set({
+        targetKind: nextKind,
+        ...(nextKind === 'agent' && !draft.profileId && list[0]?.id ? { profileId: list[0].id } : {}),
+      })
+    }
+
+    return h('div', { className: 'kode-agent-editor kode-del-editor', 'data-target-kind': draft.targetKind },
+      h('form', { className: 'kode-config-form', onSubmit: submit },
+        // 1. Top Preview
+        h('div', { className: 'kode-delegation-editor-preview' },
+          isBot
+            ? renderDelegationBotAvatar({
+              bot: selectedBot,
+              fallbackName: selectedBotName,
+              size: 32,
+              statusDot: selectedBotHealth,
+              muted: botUnavailable,
+            })
+            : (typeof AgentAvatar !== 'undefined' && AgentAvatar
+              ? h('span', { className: 'kode-delegation-avatar', 'aria-hidden': true },
+                h(AgentAvatar, { profile: previewProfile, host: 'local', size: 32 }))
+              : renderDelegationAgentAvatar({ profile: previewProfile, fallbackId: draft.profileId, size: 32 })),
+          h('div', { className: 'kode-delegation-editor-preview-copy' },
+            h('strong', null, draft.name.trim() || kodeT('未命名职责')),
+            h('span', { className: 'kode-config-note' }, previewSubtitle)),
+          h(SettingsTag, {
+            tone: isBot ? (botUnavailable || botSelfLoop ? 'error' : 'bot') : 'kind',
+          }, isBot ? (botUnavailable ? kodeT('需重选') : kodeT('伙伴模式')) : kodeT('模型直跑'))),
+
+        // 2. Role Name
+        h('label', { className: 'kode-field kode-del-field' },
+          h('span', { className: 'kode-del-field-label' },
+            h('span', null, '职责名称'),
+            !isNew && role.id ? h(SettingsTag, { tone: 'version' }, `id: ${role.id}`) : null),
+          h('input', {
+            type: 'text', autoFocus: true, value: draft.name, maxLength: 80, required: true, disabled: busy,
+            'aria-label': '职责名称',
+            onChange: (e) => set({ name: e.target.value }),
+          })),
+
+        // 3. Role Description
+        h('label', { className: 'kode-field kode-del-field' },
+          h('span', { className: 'kode-del-field-label' },
+            h('span', null, '职责描述（模型匹配触发依据）')),
+          h('textarea', {
+            value: draft.description, maxLength: 1000, rows: 2, required: true, disabled: busy,
+            'aria-label': '职责描述',
+            onChange: (e) => set({ description: e.target.value }),
+          })),
+
+        // 4. Target Kind Segmented Switch ([ Agent / 模型 | 伙伴 ])
+        h('div', { className: 'kode-field kode-del-field' },
+          h('span', { className: 'kode-del-field-label' },
+            h('span', null, '执行目标'),
+            h('span', { className: 'kode-config-note' }, '切换底层 Agent / 模型直跑，或交给伙伴承接')),
+          h('div', { className: 'kode-segmented kode-del-segmented-full', role: 'radiogroup', 'aria-label': '执行目标类型' },
+            h('button', {
+              type: 'button', role: 'radio', 'data-kind': 'agent',
+              'aria-checked': !isBot, 'aria-selected': !isBot, disabled: busy,
+              onClick: () => switchTargetKind('agent'),
+            }, h('span', { 'aria-hidden': true }, '⚙'), h('span', null, 'Agent / 模型')),
+            h('button', {
+              type: 'button', role: 'radio', 'data-kind': 'bot',
+              'aria-checked': isBot, 'aria-selected': isBot, disabled: busy,
+              onClick: () => switchTargetKind('bot'),
+            }, h('span', { 'aria-hidden': true }, '✦'), h('span', null, '伙伴')))),
+
+        // 5. Mutually Exclusive Config Area
+        isBot
+          ? h('div', { className: 'kode-del-panel kode-del-panel-bot', 'data-panel': 'bot' },
+            (botUnavailable || botSelfLoop) && h('div', { className: 'kode-del-callout is-error', role: 'alert' },
+              h('div', { className: 'kode-del-callout-body' },
+                h('strong', null, botSelfLoop ? '不能委派给当前伙伴自身' : '目标伙伴已删除或停用'),
+                h('p', { className: 'kode-config-note' }, botSelfLoop
+                  ? kodeT('当前正在编辑伙伴「{name}」，禁止自环委派（ERR_SELF_DELEGATION）。请重新选择其他伙伴或改用 Agent / 模型。', { name: selectedBotName })
+                  : kodeT('原绑定伙伴「{name} ({id})」已删除、归档或停用，派发将返回 ERR_BOT_UNAVAILABLE，无静默降级。请重新选择伙伴或改用 Agent / 模型。', { name: selectedBotName, id: draft.botId })),
+                h('div', { className: 'kode-del-callout-actions' },
+                  h(Button, {
+                    size: 'sm', variant: 'primary', type: 'button', disabled: busy,
+                    onClick: () => { setBotSearch(''); setOpenPopover('bot') },
+                  }, '重选伙伴'),
+                  h(Button, {
+                    size: 'sm', variant: 'outline', type: 'button', disabled: busy,
+                    onClick: () => switchTargetKind('agent'),
+                  }, '改用 Agent / 模型')))),
+
+            // Floating Searchable Bot Picker (0px push)
+            h('div', { className: 'kode-field kode-del-field' },
+              h('span', { className: 'kode-del-field-label' },
+                h('span', null, '选择伙伴'),
+                h('span', { className: 'kode-config-note' }, '悬浮浮层展开，不推挤下方版面')),
+              h('div', { className: 'kode-del-popover-anchor', ref: botAnchorRef, 'data-popover-root': 'bot' },
+                h('button', {
+                  type: 'button',
+                  className: `kode-del-select-trigger is-bot${botUnavailable || botSelfLoop ? ' is-error' : ''}`,
+                  disabled: busy,
+                  'aria-label': '选择伙伴',
+                  'aria-haspopup': 'listbox',
+                  'aria-expanded': openPopover === 'bot',
+                  onClick: () => togglePopover('bot'),
+                },
+                  h('span', { className: 'kode-del-select-trigger-left' },
+                    selectedBot
+                      ? h(React.Fragment, null,
+                        renderDelegationBotAvatar({ bot: selectedBot, size: 24, statusDot: selectedBotHealth }),
+                        h('span', { className: 'kode-del-select-trigger-copy' },
+                          h('strong', null, selectedBot.name),
+                          h('span', null, [selectedBotAgent, selectedBotModel || kodeT('默认模型')].filter(Boolean).join(' · '))))
+                      : (draft.botId
+                        ? h(React.Fragment, null,
+                          renderDelegationBotAvatar({ fallbackName: selectedBotName, size: 24, statusDot: 'archived', muted: true }),
+                          h('span', { className: 'kode-del-select-trigger-copy' },
+                            h('strong', null, selectedBotName),
+                            h('span', null, kodeT('不可用 · ERR_BOT_UNAVAILABLE'))))
+                        : h('span', { className: 'kode-del-select-trigger-copy is-placeholder' },
+                          h('span', null, '请选择伙伴…')))),
+                  h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
+
+                openPopover === 'bot' && h('div', {
+                  className: 'kode-del-floating-popover is-open',
+                  role: 'listbox',
+                  'aria-label': '选择目标伙伴',
+                  'data-popover-panel': 'bot',
+                  onClick: (e) => e.stopPropagation(),
+                },
+                  h('div', { className: 'kode-del-popover-search' },
+                    h('input', {
+                      type: 'text',
+                      value: botSearch,
+                      placeholder: '搜索伙伴名称或默认模型…',
+                      'aria-label': '搜索伙伴',
+                      onChange: (e) => setBotSearch(e.target.value),
+                    })),
+                  h('div', { className: 'kode-del-popover-list' },
+                    filteredBots.length
+                      ? filteredBots.map(botItem => {
+                        const blockedSelf = Boolean(currentBotId && botItem.id === currentBotId)
+                        const selected = !blockedSelf && botItem.id === draft.botId
+                        const health = blockedSelf ? 'self' : botRecordHealth(botItem)
+                        const agName = delegationBotAgentName(botItem, list)
+                        const modName = delegationBotModelName(botItem, list)
+                        return h('button', {
+                          key: botItem.id,
+                          type: 'button',
+                          role: 'option',
+                          className: 'kode-del-popover-option is-bot',
+                          'data-bot-id': botItem.id,
+                          'aria-selected': selected,
+                          disabled: blockedSelf,
+                          title: blockedSelf ? kodeT('不能委派给当前伙伴自身（防自环）') : undefined,
+                          onClick: () => {
+                            if (blockedSelf) return
+                            set({ botId: botItem.id })
+                            setOpenPopover(null)
+                          },
+                        },
+                          h('span', { className: 'kode-del-popover-option-left' },
+                            renderDelegationBotAvatar({ bot: botItem, size: 28, statusDot: health }),
+                            h('span', { className: 'kode-del-popover-option-copy' },
+                              h('span', { className: 'kode-del-popover-option-name' }, botItem.name || botItem.id),
+                              h('span', { className: 'kode-del-popover-option-sub' }, [agName, modName || kodeT('默认模型')].filter(Boolean).join(' · ')))),
+                          h('span', { className: 'kode-del-popover-option-right' },
+                            blockedSelf
+                              ? h(SettingsTag, { tone: 'warning' }, '当前伙伴 · 防自环')
+                              : (health === 'quota'
+                                ? h(SettingsTag, { tone: 'warning' }, '配额受限')
+                                : h(SettingsTag, { tone: 'success' }, '在线')),
+                            selected ? h('span', { className: 'kode-del-opt-check', 'aria-hidden': true }, '✓') : null))
+                      })
+                      : h('div', { className: 'kode-del-popover-empty' }, selectableBots.length ? '未找到匹配的伙伴' : '暂无可选伙伴'))))),
+
+            // 1-line Lightweight Summary Strip for Selected Partner
+            selectedBot && !botUnavailable && h('div', { className: 'kode-del-summary-strip' },
+              h('span', null,
+                kodeT('当前跟随：'),
+                h('strong', null, [selectedBotAgent, selectedBotModel || kodeT('默认模型')].filter(Boolean).join(' / ') || kodeT('伙伴默认配置'))),
+              h('span', { className: 'kode-del-summary-tags' },
+                selectedBotHealth === 'quota' ? h(SettingsTag, { tone: 'warning' }, '配额受限') : null,
+                ...selectedBotTags.map(tag => h(SettingsTag, { key: tag }, tag)))),
+
+            // Delivery Strategy Dual Cards (child vs main)
+            h('div', { className: 'kode-field kode-del-field' },
+              h('span', { className: 'kode-del-field-label' },
+                h('span', null, '会话投递策略'),
+                h(SettingsTag, { tone: 'version' }, 'botSessionMode')),
+              h('div', { className: 'kode-del-mode-grid', role: 'radiogroup', 'aria-label': '会话投递策略' },
+                h('button', {
+                  type: 'button', role: 'radio', className: 'kode-del-mode-card',
+                  'data-mode': 'child',
+                  'aria-checked': draft.botSessionMode === 'child',
+                  disabled: busy,
+                  onClick: () => set({ botSessionMode: 'child' }),
+                },
+                  h('div', { className: 'kode-del-mode-card-head' },
+                    h('span', null, '开新子会话'),
+                    h(SettingsTag, { tone: 'success' }, '推荐 · 上下文隔离')),
+                  h('p', null, '继承伙伴人设、项目与 Skills，但开启独立子会话执行，不污染伙伴主对话流。')),
+                h('button', {
+                  type: 'button', role: 'radio', className: 'kode-del-mode-card',
+                  'data-mode': 'main',
+                  'aria-checked': draft.botSessionMode === 'main',
+                  disabled: busy,
+                  onClick: () => set({ botSessionMode: 'main' }),
+                },
+                  h('div', { className: 'kode-del-mode-card-head' },
+                    h('span', null, '发到伙伴主会话'),
+                    h(SettingsTag, { tone: 'bot' }, '共享长期记忆')),
+                  h('p', null, '直接投递至伙伴主会话，延续长期记忆与既有上下文；主会话忙碌时自动排队。')))))
+
+          // Upgraded Agent / Model Tab (matching floating popovers + compact tuning row)
+          : h('div', { className: 'kode-del-panel kode-del-panel-agent', 'data-panel': 'agent' },
+            h('div', { className: 'kode-del-field-grid-2' },
+              // Floating Agent Picker
+              h('div', { className: 'kode-field kode-del-field' },
+                h('span', { className: 'kode-del-field-label' },
+                  h('span', null, 'Agent'),
+                  h(SettingsTag, { tone: missingProfile ? 'error' : 'success' }, missingProfile ? '不可用' : '已就绪')),
+                h('div', { className: 'kode-del-popover-anchor', ref: agentAnchorRef, 'data-popover-root': 'agent' },
+                  h('button', {
+                    type: 'button',
+                    className: `kode-del-select-trigger${missingProfile ? ' is-error' : ''}`,
+                    disabled: busy,
+                    'aria-label': 'Agent',
+                    'aria-haspopup': 'listbox',
+                    'aria-expanded': openPopover === 'agent',
+                    onClick: () => togglePopover('agent'),
+                  },
+                    h('span', { className: 'kode-del-select-trigger-left' },
+                      renderDelegationAgentAvatar({
+                        profile: previewProfile,
+                        fallbackId: draft.profileId,
+                        size: 24,
+                        statusDot: missingProfile ? 'archived' : 'online',
+                      }),
+                      h('span', { className: 'kode-del-select-trigger-copy' },
+                        h('strong', null, selectedProfileName),
+                        draft.profileId ? h('span', null, draft.profileId) : null)),
+                    h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
+
+                  openPopover === 'agent' && h('div', {
+                    className: 'kode-del-floating-popover is-open',
+                    role: 'listbox',
+                    'aria-label': '选择 Agent',
+                    'data-popover-panel': 'agent',
+                    onClick: (e) => e.stopPropagation(),
+                  },
+                    h('div', { className: 'kode-del-popover-list' },
+                      list.length
+                        ? list.map(profileItem => {
+                          const selected = profileItem.id === draft.profileId
+                          const itemProfile = delegationRoleAvatarProfile(profileItem.id, '', list, avatarRules?.rules, avatarLibrary?.avatars)
+                          return h('button', {
+                            key: profileItem.id,
+                            type: 'button',
+                            role: 'option',
+                            className: 'kode-del-popover-option',
+                            'data-agent-id': profileItem.id,
+                            'aria-selected': selected,
+                            onClick: () => {
+                              set({ profileId: profileItem.id, model: '', reasoningEffort: '', fast: undefined, modelConfig: {} })
+                              setModelSearch('')
+                              setOpenPopover(null)
+                            },
+                          },
+                            h('span', { className: 'kode-del-popover-option-left' },
+                              renderDelegationAgentAvatar({ profile: itemProfile, fallbackId: profileItem.id, size: 28, statusDot: 'online' }),
+                              h('span', { className: 'kode-del-popover-option-copy' },
+                                h('span', { className: 'kode-del-popover-option-name' }, profileItem.name || profileItem.id),
+                                h('span', { className: 'kode-del-popover-option-sub' }, profileItem.description || profileItem.id))),
+                            h('span', { className: 'kode-del-popover-option-right' },
+                              h(SettingsTag, { tone: 'success' }, '就绪'),
+                              selected ? h('span', { className: 'kode-del-opt-check', 'aria-hidden': true }, '✓') : null))
+                        })
+                        : h('div', { className: 'kode-del-popover-empty' }, '暂无可用 Agent'))))),
+
+              // Floating Searchable Model Picker
+              h('div', { className: 'kode-field kode-del-field' },
+                h('span', { className: 'kode-del-field-label' },
+                  h('span', null, '模型'),
+                  h('span', { className: 'kode-config-note' }, loading ? '加载模型中…' : '支持搜索过滤')),
+                h('div', { className: 'kode-del-popover-anchor', ref: modelAnchorRef, 'data-popover-root': 'model' },
+                  h('button', {
+                    type: 'button',
+                    className: `kode-del-select-trigger${missingModel ? ' is-error' : ''}`,
+                    disabled: busy || loading,
+                    'aria-label': '模型',
+                    'aria-haspopup': 'listbox',
+                    'aria-expanded': openPopover === 'model',
+                    onClick: () => togglePopover('model'),
+                  },
+                    h('span', { className: 'kode-del-select-trigger-left' },
+                      h('span', { className: 'kode-del-select-trigger-copy' },
+                        h('strong', null, activeModelItem.displayName),
+                        activeModelItem.ctx ? h('span', null, activeModelItem.ctx) : null)),
+                    h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
+
+                  openPopover === 'model' && h('div', {
+                    className: 'kode-del-floating-popover is-open is-model',
+                    role: 'listbox',
+                    'aria-label': '选择模型',
+                    'data-popover-panel': 'model',
+                    onClick: (e) => e.stopPropagation(),
+                  },
+                    h('div', { className: 'kode-del-popover-search' },
+                      h('input', {
+                        type: 'text',
+                        value: modelSearch,
+                        placeholder: '搜索模型名称或能力标签…',
+                        'aria-label': '搜索模型',
+                        onChange: (e) => setModelSearch(e.target.value),
+                      })),
+                    h('div', { className: 'kode-del-popover-list' },
+                      filteredModels.length
+                        ? filteredModels.map(m => {
+                          const selected = m.id === draft.model
+                          return h('button', {
+                            key: m.id || '__default__',
+                            type: 'button',
+                            role: 'option',
+                            className: 'kode-del-popover-option',
+                            'data-model-id': m.id,
+                            'aria-selected': selected,
+                            onClick: () => {
+                              set({ model: m.id, reasoningEffort: '', fast: undefined, modelConfig: {} })
+                              setOpenPopover(null)
+                            },
+                          },
+                            h('span', { className: 'kode-del-popover-option-left' },
+                              h('span', { className: 'kode-del-popover-option-copy' },
+                                h('span', { className: 'kode-del-popover-option-name' },
+                                  h('span', null, m.displayName),
+                                  m.ctx ? h(SettingsTag, { tone: 'version' }, m.ctx) : null),
+                                m.description ? h('span', { className: 'kode-del-popover-option-sub' }, m.description) : null)),
+                            h('span', { className: 'kode-del-popover-option-right' },
+                              m.fast ? h(SettingsTag, { tone: 'info' }, 'Fast') : null,
+                              selected ? h('span', { className: 'kode-del-opt-check', 'aria-hidden': true }, '✓') : null))
+                        })
+                        : h('div', { className: 'kode-del-popover-empty' }, '未找到匹配的模型')))))),
+
+            // 1-line Summary Strip for Agent / Model
+            h('div', { className: 'kode-del-summary-strip' },
+              h('span', null,
+                kodeT('已选：'),
+                h('strong', null, `${selectedProfileName} / ${activeModelItem.displayName}`)),
+              h('span', { className: 'kode-del-summary-tags' },
+                activeModelItem.ctx && activeModelItem.ctx !== 'Auto' ? h(SettingsTag, null, kodeT('{ctx} 上下文', { ctx: activeModelItem.ctx })) : null,
+                efforts.length > 0 ? h(SettingsTag, null, '支持推理强度') : null,
+                fastCap ? h(SettingsTag, { tone: 'info' }, '支持 Fast') : null)),
+
+            // Modern Tuning Row: Reasoning Effort Segmented + Fast Switch Card
+            h('div', { className: 'kode-del-tuning-grid' },
+              h('div', { className: 'kode-del-tuning-card', 'data-supported': String(effortSupported) },
+                h('div', { className: 'kode-del-tuning-card-head' },
+                  h('span', null, '推理强度'),
+                  h(SettingsTag, { tone: effortSupported ? 'version' : 'kind' }, effortSupported ? (draft.reasoningEffort || '默认') : '模型默认')),
+                h('div', {
+                  className: 'kode-segmented kode-del-effort-seg',
+                  role: 'radiogroup',
+                  'aria-label': '推理强度',
+                  style: { '--kode-del-effort-cols': Math.max(1, effortItems.length) },
+                },
+                  effortItems.map(item => h('button', {
+                    key: item.id || '__default__',
+                    type: 'button',
+                    role: 'radio',
+                    'data-effort': item.id,
+                    'aria-checked': draft.reasoningEffort === item.id,
+                    'aria-selected': draft.reasoningEffort === item.id,
+                    disabled: busy || !effortSupported,
+                    onClick: () => set({ reasoningEffort: item.id }),
+                  }, item.label)))),
+
+              h('div', { className: 'kode-del-tuning-card', 'data-supported': String(Boolean(fastCap)) },
+                h('div', { className: 'kode-del-tuning-card-head' },
+                  h('span', null, '快速档位（Fast）'),
+                  h(SettingsTag, { tone: fastEnabled ? 'info' : 'kind' }, fastCap ? (fastEnabled ? '已开启' : '关闭') : '不支持')),
+                h('div', { className: 'kode-del-fast-row' },
+                  h('span', { className: 'kode-config-note' }, '低延迟执行档位（支持的模型生效）'),
+                  typeof FastSwitch !== 'undefined' && FastSwitch
+                    ? h(FastSwitch, { checked: fastEnabled, disabled: busy || !fastCap, onChange: (fast) => set({ fast }) })
+                    : h('input', {
+                      type: 'checkbox', role: 'switch', className: 'kode-del-switch',
+                      'aria-label': 'Fast',
+                      checked: fastEnabled,
+                      disabled: busy || !fastCap,
+                      onChange: (e) => set({ fast: e.target.checked }),
+                    })))),
+
+            // Extra Model Config Options (e.g. Cursor context window)
+            configOptions.length > 0 && h('div', { className: 'kode-del-field-grid-2' },
+              ...configOptions.map((parameter) => {
+                const currentValue = draftConfig[parameter.id] ?? parameter.defaultValue ?? ''
+                const parameterOptions = keep((parameter.options || []).map((opt) => ({ value: opt.value, label: opt.name ?? opt.value })), draftConfig[parameter.id], kodeT('{value}（不可用）', { value: draftConfig[parameter.id] }))
+                return h(SelectField, {
+                  key: parameter.id,
+                  label: parameter.name ?? parameter.id,
+                  value: currentValue,
+                  disabled: busy || (parameter.options?.length ?? 0) < 2,
+                  options: parameterOptions,
+                  onChange: (value) => set({ modelConfig: Object.assign({}, draftConfig, { [parameter.id]: value }) }),
+                })
+              })),
+
+            warn.length > 0 && h('div', { className: 'kode-del-callout is-warn', role: 'alert' },
+              h('div', { className: 'kode-del-callout-body' },
+                h('span', null, warn.join(' ')),
+                modelError ? h('div', { className: 'kode-del-callout-actions' },
+                  h(Button, { variant: 'outline', size: 'sm', type: 'button', disabled: busy || loading, onClick: () => store.load(true) }, '重试')) : null))),
+
+        // 6. Shared Bottom Collapsible Governance Bar (Optional)
+        h('details', { className: 'kode-del-gov-details' },
+          h('summary', null,
+            h('span', null, '权限与嵌套上限（高级治理 · 可选）'),
+            h(SettingsTag, { tone: govSummaryParts.length ? 'version' : 'kind' }, govSummaryText)),
+          h('div', { className: 'kode-del-field-grid-4' },
+            h('label', { className: 'kode-field kode-del-field' },
+              h('span', null, '权限上限'),
+              h('select', {
+                value: draft.permissionCeiling, disabled: busy, 'aria-label': '权限上限',
+                onChange: (e) => set({ permissionCeiling: e.target.value }),
+              },
+                h('option', { value: '' }, '继承较严值'),
+                ...['plan', 'default', 'acceptEdits', 'bypassPermissions'].map(value => h('option', { key: value, value }, value)))),
+            h('label', { className: 'kode-field kode-del-field' },
+              h('span', null, '只读模式'),
+              h('select', {
+                value: draft.readOnly, disabled: busy, 'aria-label': '只读模式',
+                onChange: (e) => set({ readOnly: e.target.value }),
+              },
+                h('option', { value: '' }, '未设置'),
+                h('option', { value: 'true' }, '开启'),
+                h('option', { value: 'false' }, '关闭'))),
+            h('label', { className: 'kode-field kode-del-field' },
+              h('span', null, '最大嵌套深度'),
+              h('input', {
+                type: 'number', min: 1, max: 8, step: 1, value: draft.maxDepth, disabled: busy,
+                'aria-label': '最大嵌套深度',
+                onChange: (e) => set({ maxDepth: e.target.value }),
+              })),
+            h('label', { className: 'kode-field kode-del-field' },
+              h('span', null, '活跃子会话上限'),
+              h('input', {
+                type: 'number', min: 1, max: 64, step: 1, value: draft.maxChildren, disabled: busy,
+                'aria-label': '活跃子会话上限',
+                onChange: (e) => set({ maxChildren: e.target.value }),
+              })))),
+
+        // 7. Footer Actions
         h('div', { className: 'kode-settings-footer' },
           !isNew ? (confirm
             ? h(React.Fragment, null,
@@ -256,10 +954,12 @@
         .catch(() => null),
     ])
     const roles = Array.isArray(rolesData?.roles)
-      ? rolesData.roles.map(role => ({
-          ...role,
-          ...(role?.modelConfig && typeof role.modelConfig === 'object' ? { modelConfig: { ...role.modelConfig } } : {}),
-        }))
+      ? rolesData.roles.map(role => {
+          const clean = { ...role }
+          delete clean.fallback
+          if (clean.modelConfig && typeof clean.modelConfig === 'object') clean.modelConfig = { ...clean.modelConfig }
+          return clean
+        })
       : null
     const rawPrompt = typeof intData?.settings?.delegation_trigger_prompt === 'string'
       ? intData.settings.delegation_trigger_prompt.trim()
@@ -275,62 +975,152 @@
       messagingEnabled: typeof intData?.settings?.messaging_enabled === 'boolean' ? intData.settings.messaging_enabled : undefined,
     }
   }
-  function renderDelegationRoleRow({ role, profiles, profilesLoaded, editingRole, blocked, avatarRules, avatarLibrary, onToggle, onEditToggle, onSave, onRemove, onCancel }) {
+  function DelegationRoleFilterBar({ filter, counts, onChange }) {
+    const chips = [
+      { id: 'all', label: '全部', count: counts.all },
+      { id: 'bot', label: '伙伴', count: counts.bot },
+      { id: 'agent', label: '模型', count: counts.agent },
+      { id: 'issue', label: '异常待修复', count: counts.issue, isIssue: true },
+    ]
+    return h('div', { className: 'kode-del-filter-tabs', role: 'group', 'aria-label': '筛选委派职责' },
+      ...chips.map(chip => h('button', {
+        key: chip.id,
+        type: 'button',
+        className: `kode-del-filter-tab${chip.isIssue && chip.count > 0 ? ' has-issue' : ''}`,
+        'data-filter': chip.id,
+        'aria-pressed': filter === chip.id,
+        onClick: () => onChange(chip.id),
+      },
+        h('span', null, chip.label),
+        chip.id !== 'all' ? h('span', { className: 'kode-del-filter-count' }, String(chip.count)) : null)))
+  }
+  function renderDelegationRoleRow({ role, profiles, profilesLoaded, bots = [], botsLoaded = true, currentBotId = null, diag: precomputedDiag, editingRole, blocked, avatarRules, avatarLibrary, onToggle, onEditToggle, onSave, onRemove, onCancel }) {
     const cliName = (id) => {
       const p = (profiles || []).find((x) => x.id === id)
-      return p ? p.name || p.id : id || '未指定 CLI'
+      return p ? p.name || p.id : id || kodeT('未指定 CLI')
     }
-    const profileMissing = Boolean(profilesLoaded) && !(profiles || []).some(profile => profile.id === role.profileId)
-    const normalized = normalizeDelegationSelection(role)
-    // Reuse a completed editor scan; opening the tab must not start every CLI.
-    const scanned = normalized.model && (directory(undefined, 'local', true, role.profileId, normalized.model).getSnapshot().data
-      || (role.model && role.model !== normalized.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data))
-    const model = scanned?.models?.find(item => item.id === normalized.model) ?? scanned?.models?.find(item => item.id === role.model)
-    const configEntries = Object.entries(normalized.modelConfig ?? {}).filter(([, value]) => value != null && value !== '')
-    const configMissing = Boolean(model && configEntries.some(([key, value]) => {
-      const parameter = model.modelConfigOptions?.find(item => item.id === key)
-      return !parameter || !parameter.options?.some(opt => opt.value === value)
-    }))
-    const modelMissing = scanned && !scanned.modelError && (!model
-      || (normalized.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === normalized.reasoningEffort))
-      || configMissing)
-    const avatarProfile = delegationRoleAvatarProfile(role.profileId, normalized.model, profiles, avatarRules?.rules, avatarLibrary?.avatars)
-    const matchedAvatarName = avatarProfile?.avatar?.name || (typeof avatarProfile?.avatar?.id === 'string' && avatarProfile.avatar.id.startsWith('gallery/') ? avatarProfile.avatar.id.slice('gallery/'.length) : '')
-    return h('li', { key: role.id, className: 'kode-agent-row' },
+    const diag = precomputedDiag || delegationRoleDiagnostics(role, { profiles, profilesLoaded, bots, botsLoaded, currentBotId })
+    const isBot = diag.isBot
+
+    let avatarNode = null
+    let titleBadge = null
+    let matchedAvatarName = ''
+    let descriptionText = role.description || ''
+    let versionTags = []
+    let editLabel = editingRole ? '收起' : '编辑'
+    let editVariant = 'outline'
+
+    if (isBot) {
+      avatarNode = renderDelegationBotAvatar({
+        bot: diag.targetBot,
+        fallbackName: diag.botDisplayName,
+        size: 24,
+        statusDot: diag.botUnavailable ? 'archived' : (diag.botSelfLoop ? 'self' : (diag.botHealth === 'quota' ? 'quota' : null)),
+        muted: diag.botUnavailable,
+      })
+      if (diag.botUnavailable) {
+        titleBadge = h(SettingsTag, { tone: 'error' }, '伙伴已删除 · 需重选')
+        descriptionText = kodeT('原绑定伙伴「{name}」已删除或停用，派发前请重新选择伙伴或改用 Agent / 模型。', { name: diag.botDisplayName })
+        versionTags = [
+          h(SettingsTag, { key: 'bot', tone: 'error' }, kodeT('@{name}（不可用）', { name: diag.botDisplayName })),
+          h(SettingsTag, { key: 'mode', tone: diag.botSessionMode === 'main' ? 'bot' : 'info' }, diag.botSessionMode === 'main' ? '发到伙伴主会话' : '开新子会话'),
+        ]
+        if (!editingRole) {
+          editLabel = '重选伙伴'
+          editVariant = 'primary'
+        }
+      } else if (diag.botSelfLoop) {
+        titleBadge = h(SettingsTag, { tone: 'error' }, '禁止自环 · 需重选')
+        versionTags = [
+          h(SettingsTag, { key: 'bot', tone: 'error' }, `@${diag.botDisplayName}`),
+          h(SettingsTag, { key: 'err', tone: 'error' }, 'ERR_SELF_DELEGATION'),
+        ]
+        if (!editingRole) {
+          editLabel = '重选伙伴'
+          editVariant = 'primary'
+        }
+      } else {
+        titleBadge = h(SettingsTag, { tone: 'bot' }, '伙伴承接')
+        versionTags = [
+          h(SettingsTag, { key: 'bot', tone: 'bot' }, `@${diag.botDisplayName}`),
+          h(SettingsTag, { key: 'follow' }, '跟随伙伴配置'),
+          h(SettingsTag, { key: 'mode', tone: diag.botSessionMode === 'main' ? 'bot' : 'info' }, diag.botSessionMode === 'main' ? '发到伙伴主会话' : '开新子会话'),
+          diag.botHealth === 'quota' ? h(SettingsTag, { key: 'quota', tone: 'warning' }, '配额受限') : null,
+          role.readOnly === true ? h(SettingsTag, { key: 'ro' }, '只读') : null,
+        ].filter(Boolean)
+      }
+    } else {
+      const avatarProfile = delegationRoleAvatarProfile(role.profileId, diag.normalized.model, profiles, avatarRules?.rules, avatarLibrary?.avatars)
+      matchedAvatarName = avatarProfile?.avatar?.name || (typeof avatarProfile?.avatar?.id === 'string' && avatarProfile.avatar.id.startsWith('gallery/') ? avatarProfile.avatar.id.slice('gallery/'.length) : '')
+      avatarNode = typeof AgentAvatar !== 'undefined' && AgentAvatar
+        ? h('span', { className: 'kode-delegation-avatar kode-delegation-avatar--inline', 'aria-hidden': true },
+          h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 24 }))
+        : null
+      titleBadge = h(SettingsTag, { tone: 'kind' }, '模型直跑')
+      versionTags = [
+        h(SettingsTag, { key: 'cli' }, cliName(role.profileId)),
+        diag.normalized.model ? h(SettingsTag, { key: 'model', tone: 'version' }, diag.normalized.model) : null,
+        diag.normalized.reasoningEffort ? h(SettingsTag, { key: 'effort' }, diag.normalized.reasoningEffort) : null,
+        diag.normalized.fast === true ? h(SettingsTag, { key: 'fast', tone: 'info' }, 'Fast') : null,
+        ...diag.configEntries.map(([key, value]) => {
+          const parameter = diag.model?.modelConfigOptions?.find(item => item.id === key)
+          const option = parameter?.options?.find(opt => opt.value === value)
+          return h(SettingsTag, { key: 'cfg:' + key }, option?.name ?? value)
+        }),
+        role.readOnly === true ? h(SettingsTag, { key: 'ro' }, '只读') : null,
+        (diag.profileMissing || diag.modelMissing) ? h(SettingsTag, { key: 'warn', tone: 'warning' }, '需修复') : null,
+      ].filter(Boolean)
+    }
+
+    return h('li', { key: role.id, className: 'kode-agent-row', 'data-target-kind': diag.targetKind, 'data-has-issue': diag.hasIssue ? 'true' : 'false' },
       h('div', { className: 'kode-delegation-row' },
         h('div', { className: 'kode-agent-row-head kode-delegation-header-row' },
           h('div', { className: 'kode-delegation-title-group' },
-            typeof AgentAvatar !== 'undefined' && AgentAvatar && h('span', { className: 'kode-delegation-avatar kode-delegation-avatar--inline', 'aria-hidden': true },
-              h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 24 })),
+            avatarNode,
             h('strong', { className: 'kode-agent-name' }, role.name),
-            matchedAvatarName && h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName)),
+            matchedAvatarName ? h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName) : null,
+            titleBadge),
           h('div', { className: 'kode-agent-row-actions' },
             h(DelegationRoleToggle, { label: kodeT('启用{name}', { name: role.name }), checked: role.enabled !== false, disabled: blocked, onChange: onToggle }),
-            h(Button, { size: 'sm', variant: 'outline', 'aria-label': editingRole ? kodeT('收起{name}', { name: role.name }) : kodeT('编辑{name}', { name: role.name }),
-              'aria-expanded': editingRole, disabled: blocked, onClick: onEditToggle }, editingRole ? '收起' : '编辑'))),
+            h(Button, {
+              size: 'sm', variant: editVariant,
+              'aria-label': editingRole ? kodeT('收起{name}', { name: role.name }) : kodeT('编辑{name}', { name: role.name }),
+              'aria-expanded': editingRole, disabled: blocked, onClick: onEditToggle,
+            }, editLabel))),
         h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
-          role.description && h('span', { className: 'kode-config-note' }, role.description),
-          h('span', { className: 'kode-agent-version-line' },
-            h(SettingsTag, null, cliName(role.profileId)),
-            normalized.model && h(SettingsTag, { tone: 'version' }, normalized.model),
-            normalized.reasoningEffort && h(SettingsTag, null, normalized.reasoningEffort),
-            normalized.fast === true && h(SettingsTag, { tone: 'info' }, 'Fast'),
-            ...configEntries.map(([key, value]) => {
-              const parameter = model?.modelConfigOptions?.find(item => item.id === key)
-              const option = parameter?.options?.find(opt => opt.value === value)
-              return h(SettingsTag, { key: 'cfg:' + key }, option?.name ?? value)
-            }),
-            (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复')))),
+          descriptionText ? h('span', { className: 'kode-config-note' }, descriptionText) : null,
+          h('span', { className: 'kode-agent-version-line' }, ...versionTags))),
       editingRole && h(DelegationRoleEditor, {
-        key: role.id, role, profiles, busy: blocked, isNew: false,
+        key: role.id, role, profiles, bots, botsLoaded, currentBotId, busy: blocked, isNew: false,
         onSave, onRemove, onCancel,
       }))
   }
-  function DelegationRolesEditorList({ roles = [], profiles = [], profilesLoaded = true, busy = false, emptyText = '暂无委派职责', onChange }) {
+  function filterDelegationRoles(roles, filter, ctx) {
+    const analyzed = roles.map(role => ({ role, diag: delegationRoleDiagnostics(role, ctx) }))
+    const counts = {
+      all: analyzed.length,
+      bot: analyzed.filter(item => item.diag.isBot).length,
+      agent: analyzed.filter(item => !item.diag.isBot).length,
+      issue: analyzed.filter(item => item.diag.hasIssue).length,
+    }
+    const visible = analyzed.filter(({ diag }) => {
+      if (filter === 'bot') return diag.isBot
+      if (filter === 'agent') return !diag.isBot
+      if (filter === 'issue') return diag.hasIssue
+      return true
+    })
+    return { counts, visible }
+  }
+  function DelegationRolesEditorList({ roles = [], profiles = [], profilesLoaded = true, bots: propBots, botsLoaded: propBotsLoaded, currentBotId = null, busy = false, emptyText = '暂无委派职责', onChange }) {
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const botsData = typeof useBotsData === 'function' ? useBotsData() : null
+    const bots = Array.isArray(propBots) ? propBots : (Array.isArray(botsData?.bots) ? botsData.bots : [])
+    const botsLoaded = propBotsLoaded !== undefined ? Boolean(propBotsLoaded) : (Array.isArray(propBots) || Boolean(botsData))
     const [editing, setEditing] = useState(null)
     const [draft, setDraft] = useState(null)
+    const [filter, setFilter] = useState('all')
+    const { counts, visible } = filterDelegationRoles(roles, filter, { profiles, profilesLoaded, bots, botsLoaded, currentBotId })
     const upsert = (role) => {
       const has = roles.some(r => r.id === role.id)
       const next = has ? roles.map(r => r.id === role.id ? { ...role, enabled: r.enabled } : r) : [...roles, role]
@@ -344,33 +1134,42 @@
       setEditing(null)
       return true
     }
+    const canAdd = !busy && !draft && (profiles.length > 0 || bots.some(b => b && !isBotRecordUnavailable(b) && b.id !== currentBotId)) && roles.length < 64
     return h(React.Fragment, null,
-      h('div', { className: 'kode-settings-card kode-agent-list-card' },
+      roles.length > 0 && h('div', { className: 'kode-del-list-toolbar' },
+        h(DelegationRoleFilterBar, { filter, counts, onChange: setFilter })),
+      h('div', { className: 'kode-settings-card kode-agent-list-card kode-del-list-card' },
         roles.length
-          ? h('ul', { className: 'kode-agent-rows' }, roles.map(role => renderDelegationRoleRow({
-            role,
-            profiles,
-            profilesLoaded,
-            editingRole: editing === role.id,
-            blocked: busy,
-            avatarRules,
-            avatarLibrary,
-            onToggle: enabled => onChange(roles.map(item => item.id === role.id ? { ...item, enabled } : item)),
-            onEditToggle: () => { setDraft(null); setEditing(editing === role.id ? null : role.id) },
-            onSave: upsert,
-            onRemove: () => remove(role.id),
-            onCancel: () => setEditing(null),
-          })))
+          ? (visible.length
+            ? h('ul', { className: 'kode-agent-rows' }, visible.map(({ role, diag }) => renderDelegationRoleRow({
+              role,
+              profiles,
+              profilesLoaded,
+              bots,
+              botsLoaded,
+              currentBotId,
+              diag,
+              editingRole: editing === role.id,
+              blocked: busy,
+              avatarRules,
+              avatarLibrary,
+              onToggle: enabled => onChange(roles.map(item => item.id === role.id ? { ...item, enabled } : item)),
+              onEditToggle: () => { setDraft(null); setEditing(editing === role.id ? null : role.id) },
+              onSave: upsert,
+              onRemove: () => remove(role.id),
+              onCancel: () => setEditing(null),
+            })))
+            : h('p', { className: 'kode-config-note' }, '当前筛选条件下暂无职责'))
           : h('p', { className: 'kode-config-note' }, emptyText)),
       h(SettingsAddButton, {
-        disabled: busy || !!draft || !profiles.length || roles.length >= 64,
-        onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', profileId: profiles[0]?.id || '', enabled: true }) },
+        disabled: !canAdd,
+        onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', targetKind: 'agent', profileId: profiles[0]?.id || '', botSessionMode: 'child', enabled: true }) },
       }, '添加职责'),
       draft && h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-agent-row-head' }, h('strong', { className: 'kode-agent-version-identity' }, '新职责'),
           h(DelegationRoleToggle, { label: '启用新职责', checked: draft.enabled, disabled: busy,
             onChange: enabled => setDraft(value => ({ ...value, enabled })) })),
-        h(DelegationRoleEditor, { key: draft.id, role: draft, profiles, busy, isNew: true,
+        h(DelegationRoleEditor, { key: draft.id, role: draft, profiles, bots, botsLoaded, currentBotId, busy, isNew: true,
           onSave: upsert, onCancel: () => setDraft(null) })))
   }
   function DelegationSettingsBody({ slots } = {}) {
@@ -378,11 +1177,14 @@
     const snap = useSyncExternalStore(reg.subscribe, reg.getSnapshot)
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
-    if (typeof useBotsData === 'function') useBotsData()
+    const botsData = typeof useBotsData === 'function' ? useBotsData() : null
+    const bots = Array.isArray(botsData?.bots) ? botsData.bots : []
+    const botsLoaded = Boolean(botsData)
     const profiles = (snap.data && snap.data.profiles) || []
     const [st, setSt] = useState({ roles: [], loading: true, error: '', stale: false, busy: false })
     const [editing, setEditing] = useState(null)
     const [draft, setDraft] = useState(null)
+    const [filter, setFilter] = useState('all')
     const guard = useRef(false)
     const rev = useRef(null)
     const active = useRef(null)
@@ -415,6 +1217,7 @@
       const controller = new AbortController()
       active.current = controller
       void reg.load()
+      if (typeof refreshBots === 'function') void refreshBots({ minIntervalMs: 30000 })
       void load()
       return () => controller.abort()
     }, [reg])
@@ -452,7 +1255,7 @@
     const upsert = async (role) => {
       const has = st.roles.some(r => r.id === role.id)
       const ok = await save(has ? st.roles.map(r => r.id === role.id ? { ...role, enabled: r.enabled } : r) : [...st.roles, role])
-      if (ok) { setEditing(null); setDraft(null); }
+      if (ok) { setEditing(null); setDraft(null) }
       return ok
     }
     const remove = async (id) => {
@@ -463,11 +1266,16 @@
 
     const { roles, loading, error, stale, busy } = st
     const blocked = busy || stale || rev.current === null
+    const { counts, visible } = filterDelegationRoles(roles, filter, { profiles, profilesLoaded: Boolean(snap.data), bots, botsLoaded, currentBotId: null })
 
-    const row = role => renderDelegationRoleRow({
+    const row = ({ role, diag }) => renderDelegationRoleRow({
       role,
       profiles,
       profilesLoaded: Boolean(snap.data),
+      bots,
+      botsLoaded,
+      currentBotId: null,
+      diag,
       editingRole: editing === role.id,
       blocked,
       avatarRules,
@@ -478,25 +1286,29 @@
       onRemove: () => remove(role.id),
       onCancel: () => setEditing(null),
     })
+    const canAdd = !loading && !blocked && !draft && (profiles.length > 0 || bots.some(b => b && !isBotRecordUnavailable(b))) && roles.length < 64
     return h('section', { className: 'kode-agent-settings', 'aria-label': '会话委派' },
       h('div', { className: 'kode-settings-group', 'aria-label': '委派触发与职责' },
-        h(SettingsTitle, { icon: IconHubOutlineRegular, note: '定义何时拆派给子会话，并为每类职责指定执行 Agent 与模型参数。' }, '委派触发与职责'),
+        h(SettingsTitle, { icon: IconHubOutlineRegular, note: '为每类职责指定 Agent / 模型直跑，或直接委派给已配置的伙伴。' }, '委派触发与职责'),
         h(DelegationTriggerSettings, { slots, embedded: true }),
         loading ? h(SkeletonRows, { label: '正在读取职责', rows: 2 }) : h(React.Fragment, null,
           (error || stale || snap.error) && h(React.Fragment, null,
             h(Failure, { text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error }),
             h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { void reg.load(true); void load() } }, '重新加载')),
-          rev.current !== null && h('div', { className: 'kode-settings-card kode-agent-list-card' },
-            roles.length ? h('ul', { className: 'kode-agent-rows' }, roles.map(row))
+          rev.current !== null && roles.length > 0 && h('div', { className: 'kode-del-list-toolbar' },
+            h(DelegationRoleFilterBar, { filter, counts, onChange: setFilter })),
+          rev.current !== null && h('div', { className: 'kode-settings-card kode-agent-list-card kode-del-list-card' },
+            roles.length
+              ? (visible.length ? h('ul', { className: 'kode-agent-rows' }, visible.map(row)) : h('p', { className: 'kode-config-note' }, '当前筛选条件下暂无职责'))
               : h('p', { className: 'kode-config-note' }, '暂无委派职责'))),
         h(SettingsAddButton, {
-          disabled: loading || blocked || !!draft || !profiles.length || roles.length >= 64,
-          onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', profileId: profiles[0]?.id || '', enabled: true }) },
+          disabled: !canAdd,
+          onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', targetKind: 'agent', profileId: profiles[0]?.id || '', botSessionMode: 'child', enabled: true }) },
         }, '添加职责')),
       draft && h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-agent-row-head' }, h('strong', { className: 'kode-agent-version-identity' }, '新职责'),
           h(DelegationRoleToggle, { label: '启用新职责', checked: draft.enabled, disabled: blocked,
             onChange: enabled => setDraft(value => ({ ...value, enabled })) })),
-        h(DelegationRoleEditor, { key: draft.id, role: draft, profiles, busy: blocked, isNew: true,
+        h(DelegationRoleEditor, { key: draft.id, role: draft, profiles, bots, botsLoaded, currentBotId: null, busy: blocked, isNew: true,
           onSave: upsert, onCancel: () => setDraft(null) })))
   }
